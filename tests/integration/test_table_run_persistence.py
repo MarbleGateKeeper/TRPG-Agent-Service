@@ -1,4 +1,5 @@
 from trpg_service.storage.models import ArtifactRecord
+from trpg_service.storage.db import create_sqlite_engine, create_tables
 from trpg_service.storage.repositories import (
     add_artifact,
     create_run,
@@ -56,3 +57,12 @@ def test_create_run_from_prepared_bundle(db_session):
     assert loaded.current_run_artifact_id == artifact.id
     assert loaded.status == "ready"
     assert loaded.turn_index == 0
+
+
+def test_sqlite_engine_creates_parent_directory(tmp_path):
+    db_path = tmp_path / "missing" / "service.db"
+    engine = create_sqlite_engine(f"sqlite:///{db_path}")
+
+    create_tables(engine)
+
+    assert db_path.exists()

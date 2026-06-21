@@ -1,17 +1,21 @@
 from fastapi import FastAPI
 
-from trpg_service.api import artifacts, napcat, runs
+from trpg_service.api import artifacts, napcat, runs, tables
 from trpg_service.ai.providers.factory import create_model_provider
 from trpg_service.config import Settings
 from trpg_service.floor.runtime import FloorRuntime
+from trpg_service.storage.db import create_sqlite_engine, create_tables
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     app = FastAPI(title="TRPG Service", version="0.1.0")
     app.state.settings = settings
+    app.state.engine = create_sqlite_engine(settings.trpg_db_url)
+    create_tables(app.state.engine)
     app.state.floor_runtime = FloorRuntime(provider=create_model_provider(settings))
     app.include_router(artifacts.router)
+    app.include_router(tables.router)
     app.include_router(runs.router)
     app.include_router(napcat.router)
 
