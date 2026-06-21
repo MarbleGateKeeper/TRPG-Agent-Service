@@ -33,3 +33,33 @@ class ArtifactRecord(Base):
     bundle_manifest: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     source: Mapped[dict] = mapped_column(JSON, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class TableRecord(Base):
+    __tablename__ = "tables"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("tbl"))
+    project_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    scenario_artifact_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    session_artifact_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    prepared_bundle_artifact_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="lobby")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class RunRecord(Base):
+    __tablename__ = "runs"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("run"))
+    table_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    current_run_artifact_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="ready")
+    turn_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_turn_job_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow,
+    )
