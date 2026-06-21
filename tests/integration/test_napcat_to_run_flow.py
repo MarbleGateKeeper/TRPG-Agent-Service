@@ -1,4 +1,5 @@
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from trpg_service.config import Settings
 from trpg_service.main import create_app
@@ -17,6 +18,41 @@ def test_napcat_websocket_accepts_lifecycle_event():
     client = TestClient(create_app())
 
     with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json({"post_type": "meta_event", "meta_event_type": "lifecycle"})
+        response = websocket.receive_json()
+
+    assert response["ok"] is True
+    assert response["kind"] == "meta_event"
+
+
+def test_napcat_websocket_rejects_missing_configured_access_token():
+    client = TestClient(create_app(settings=Settings(napcat_access_token="secret")))
+
+    try:
+        with client.websocket_connect("/ws/napcat"):
+            raise AssertionError("websocket connection unexpectedly accepted")
+    except WebSocketDisconnect as exc:
+        assert exc.code == 1008
+
+
+def test_napcat_websocket_accepts_query_access_token():
+    client = TestClient(create_app(settings=Settings(napcat_access_token="secret")))
+
+    with client.websocket_connect("/ws/napcat?access_token=secret") as websocket:
+        websocket.send_json({"post_type": "meta_event", "meta_event_type": "lifecycle"})
+        response = websocket.receive_json()
+
+    assert response["ok"] is True
+    assert response["kind"] == "meta_event"
+
+
+def test_napcat_websocket_accepts_bearer_access_token():
+    client = TestClient(create_app(settings=Settings(napcat_access_token="secret")))
+
+    with client.websocket_connect(
+        "/ws/napcat",
+        headers={"Authorization": "Bearer secret"},
+    ) as websocket:
         websocket.send_json({"post_type": "meta_event", "meta_event_type": "lifecycle"})
         response = websocket.receive_json()
 
