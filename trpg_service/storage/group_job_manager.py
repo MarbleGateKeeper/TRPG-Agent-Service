@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import re
 from uuid import uuid4
 
 from sqlalchemy.engine import Engine
@@ -153,6 +154,9 @@ class DatabaseGroupJobManager:
                 return self._confirm_prepare_character(session, job, payload)
             if job.type == "prepare-world" and text.strip().startswith("/trpg difficulty"):
                 return self._record_prepare_difficulty(session, job, payload)
+            if job.type == "prepare-world":
+                if result := self._record_prepare_natural_language(session, job, payload):
+                    return result
             update_job_checkpoint(
                 session,
                 job,
@@ -402,6 +406,41 @@ class DatabaseGroupJobManager:
             ),
         )
 
+    def _record_prepare_natural_language(self, session, job, payload: dict) -> GroupJobResult | None:
+        checkpoint = job.checkpoint or {}
+        if checkpoint.get("step") == "difficulty-selection":
+            difficulty_ref = self._match_lobby_option(
+                payload["text"],
+                checkpoint.get("lobby") or {},
+                "difficultyPresets",
+            )
+            if difficulty_ref is not None:
+                return self._record_prepare_difficulty(
+                    session,
+                    job,
+                    {**payload, "text": f"/trpg difficulty {difficulty_ref}", "sourceText": payload["text"]},
+                )
+        return None
+
+    def _match_lobby_option(self, text: str, lobby: dict, option_key: str) -> str | None:
+        normalized_text = text.casefold()
+        matches: list[str] = []
+        for option in lobby.get(option_key) or []:
+            if not isinstance(option, dict):
+                continue
+            candidates = [option.get("id"), option.get("name")]
+            for candidate in candidates:
+                if not candidate:
+                    continue
+                pattern = rf"(?<![\w-]){re.escape(str(candidate).casefold())}(?![\w-])"
+                if re.search(pattern, normalized_text):
+                    matches.append(option["id"])
+                    break
+        unique_matches = sorted(set(matches))
+        if len(unique_matches) == 1:
+            return unique_matches[0]
+        return None
+
     def _record_prepare_difficulty(self, session, job, payload: dict) -> GroupJobResult:
         parts = payload["text"].strip().split()
         checkpoint = job.checkpoint or {}
@@ -425,6 +464,8 @@ class DatabaseGroupJobManager:
             **payload,
             "difficultyPresetRef": difficulty_ref,
         }
+        if "sourceText" in payload:
+            event_payload["sourceText"] = payload["sourceText"]
         if checkpoint.get("step") != "difficulty-selection" or difficulty_ref not in preset_ids:
             add_job_event(
                 session,

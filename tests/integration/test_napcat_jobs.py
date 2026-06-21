@@ -444,6 +444,28 @@ def test_napcat_prepare_job_selects_difficulty_from_scenario_menu(tmp_path):
     assert events[-1]["payload"]["difficultyPresetRef"] == "hard"
 
 
+def test_napcat_prepare_job_selects_difficulty_from_natural_language(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_difficulty_selection(websocket, scenario_bundle_id)
+        websocket.send_json(group_message(915, 200, "I vote for hard."))
+        selected = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert job["checkpoint"]["step"] == "optional-rules-selection"
+    assert job["checkpoint"]["selectedDifficulty"] == "hard"
+    assert "hard" in selected["params"]["message"]
+    assert events[-1]["kind"] == "prepare-difficulty-selected"
+    assert events[-1]["payload"]["difficultyPresetRef"] == "hard"
+    assert events[-1]["payload"]["sourceText"] == "I vote for hard."
+
+
 def test_napcat_prepare_job_rejects_difficulty_outside_scenario_menu(tmp_path):
     app = make_app(tmp_path)
     bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
