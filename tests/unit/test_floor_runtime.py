@@ -62,6 +62,7 @@ async def test_go_settles_batch_and_returns_public_and_private_actions():
     assert actions[0]["params"]["message"] == "The room answers."
     assert actions[1]["params"]["user_id"] == 200
     assert actions[1]["params"]["message"] == "You feel watched."
+    assert [item.status for item in runtime.outbox.items.values()] == ["pending", "pending"]
 
 
 @pytest.mark.asyncio
@@ -73,3 +74,7 @@ async def test_unbound_private_delivery_does_not_fall_back_to_group():
     actions = await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
 
     assert actions == []
+    [item] = list(runtime.outbox.items.values())
+    assert item.status == "failed"
+    assert item.action is None
+    assert item.error == "missing delivery target"

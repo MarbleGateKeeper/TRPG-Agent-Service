@@ -6,6 +6,7 @@ from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
 from trpg_service.ai.providers.base import ModelProvider
 from trpg_service.floor.batching import TurnBatcher
 from trpg_service.floor.delivery_plan import create_delivery_plan
+from trpg_service.floor.outbox import Outbox
 from trpg_service.floor.seats import SeatManager
 from trpg_service.runners.run_turn import RunTurnRunner
 
@@ -29,6 +30,7 @@ class FloorRuntime:
     input_artifact_ids: list[str] = field(default_factory=list)
     seats: SeatManager = field(default_factory=SeatManager)
     batcher: TurnBatcher = field(default_factory=TurnBatcher)
+    outbox: Outbox = field(default_factory=Outbox)
     messages: dict[str, RuntimeMessage] = field(default_factory=dict)
 
     async def handle_event(self, event: NormalizedNapCatEvent) -> list[dict]:
@@ -108,6 +110,9 @@ class FloorRuntime:
                 group_id=event.group_id,
                 user_id_by_seat=user_id_by_seat,
             )
+            item = self.outbox.enqueue(delivery, action)
             if action is not None:
                 actions.append(action)
+            else:
+                self.outbox.mark_failed(item.id, "missing delivery target")
         return actions
