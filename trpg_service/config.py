@@ -13,6 +13,9 @@ class Settings(BaseSettings):
     )
     trpg_db_url: str = "sqlite:///data/trpg-service.db"
 
+    model_provider: str = "fake"
+    fake_run_response: str = "〔公开〕The room answers.\n〔私·s1〕You feel watched."
+
     openai_base_url: str = "https://api.openai.com/v1"
     openai_api_key: str = ""
     openai_model: str = ""
