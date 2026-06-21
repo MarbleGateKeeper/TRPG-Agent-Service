@@ -2,6 +2,11 @@ from dataclasses import dataclass
 
 from sqlalchemy.engine import Engine
 
+from trpg_service.runners.prepare_lobby import (
+    PrepareLobbyError,
+    load_scenario_bundle_lobby,
+    render_prepare_lobby_message,
+)
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.repositories import (
     add_job_event,
@@ -74,11 +79,14 @@ class DatabaseGroupJobManager:
                     ok=False,
                     message="只能用有效的 scenario-bundle 启动 prepare-world。",
                 )
+            lobby = self._load_lobby_if_available(artifact.path)
             checkpoint = {
                 "phase": "prepare-world",
                 "step": "lobby",
                 "initiator": {"platform": "napcat", "platformUserId": user_id},
             }
+            if lobby is not None:
+                checkpoint["lobby"] = lobby
             job = create_job(
                 session,
                 job_type="prepare-world",
@@ -95,12 +103,22 @@ class DatabaseGroupJobManager:
             return GroupJobResult(
                 ok=True,
                 job_id=job.id,
-                message=(
+                message=render_prepare_lobby_message(job.id, lobby)
+                if lobby is not None
+                else (
                     "已开启 prepare-world 入场准备任务。\n"
                     f"activeJob={job.id}\n"
                     "step=lobby"
                 ),
             )
+
+    def _load_lobby_if_available(self, artifact_path: str) -> dict | None:
+        if artifact_path.startswith("memory://"):
+            return None
+        try:
+            return load_scenario_bundle_lobby(artifact_path).lobby
+        except (OSError, PrepareLobbyError):
+            return None
 
     def record_group_input(
         self,

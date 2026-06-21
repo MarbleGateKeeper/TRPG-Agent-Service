@@ -1,5 +1,7 @@
+import json
 import re
 from pathlib import Path
+from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
 
@@ -26,6 +28,77 @@ def add_artifact_record(app, kind: str, bundle_status: str = "not-bundle") -> st
     )
     with session_scope(app.state.engine) as session:
         return add_artifact(session, artifact).id
+
+
+def add_bundle_artifact_record(app, bundle_path: Path, kind: str) -> str:
+    artifact = ArtifactRecord(
+        kind=kind,
+        project_id=None,
+        path=str(bundle_path),
+        sha256="5" * 64,
+        size_bytes=bundle_path.stat().st_size,
+        schema_name=None,
+        validation_status="skipped",
+        validation_report=None,
+        bundle_status="valid",
+        bundle_manifest=None,
+        source={"type": "imported-local", "sourcePath": str(bundle_path)},
+    )
+    with session_scope(app.state.engine) as session:
+        return add_artifact(session, artifact).id
+
+
+def write_scenario_bundle(path: Path) -> Path:
+    manifest = {
+        "bundleType": "scenario",
+        "schemaVersion": "0.1",
+        "scenarioId": "observatory",
+        "producedBy": "build",
+        "handoffTo": "prepare",
+        "primary": {"role": "scenario", "file": "observatory.scn.json"},
+    }
+    scenario = {
+        "meta": {"scenarioId": "observatory", "contentMode": "authored-scenario"},
+        "playerSetup": {
+            "briefSpoilerFree": "The old observatory waits under locked stars.",
+            "partySize": {"min": 1, "max": 3, "supportsSolo": True},
+            "castingOptions": [
+                {
+                    "id": "keeper",
+                    "name": "The Keeper",
+                    "descriptionSpoilerFree": "A careful witness with keys to the sealed wing.",
+                },
+                {
+                    "id": "heir",
+                    "name": "The Heir",
+                    "descriptionSpoilerFree": "Someone whose family name opens doors and wounds.",
+                },
+            ],
+            "optionalRules": [
+                {
+                    "id": "scar-clock",
+                    "name": "Scar Clock",
+                    "impactSpoilerFree": "Adds visible pressure when old mistakes return.",
+                }
+            ],
+        },
+        "difficultyPresets": [
+            {
+                "id": "soft",
+                "name": "Soft landing",
+                "experienceNote": "Mistakes bend the road instead of ending it.",
+            },
+            {
+                "id": "hard",
+                "name": "No safety net",
+                "experienceNote": "Bad calls can close doors permanently.",
+            },
+        ],
+    }
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr("observatory.scn.json", json.dumps(scenario))
+    return path
 
 
 def make_app(tmp_path: Path):
@@ -113,3 +186,30 @@ def test_napcat_prepare_job_command_starts_from_valid_scenario_bundle(tmp_path):
     assert job["status"] == "waiting-for-user"
     assert job["inputArtifactIds"] == [scenario_bundle_id]
     assert job["checkpoint"]["step"] == "lobby"
+
+
+def test_napcat_prepare_job_reads_player_menu_from_scenario_bundle(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(820, 200, f"/trpg prepare {scenario_bundle_id}"))
+        started = websocket.receive_json()
+
+    job_id = extract_job_id(started["params"]["message"])
+    job = client.get(f"/jobs/{job_id}").json()
+    lobby = job["checkpoint"]["lobby"]
+
+    assert lobby["scenarioId"] == "observatory"
+    assert lobby["briefSpoilerFree"] == "The old observatory waits under locked stars."
+    assert lobby["partySize"] == {"min": 1, "max": 3, "supportsSolo": True}
+    assert [option["id"] for option in lobby["castingOptions"]] == ["keeper", "heir"]
+    assert [preset["id"] for preset in lobby["difficultyPresets"]] == ["soft", "hard"]
+    assert [rule["id"] for rule in lobby["optionalRules"]] == ["scar-clock"]
+    assert "The old observatory waits under locked stars." in started["params"]["message"]
+    assert "keeper" in started["params"]["message"]
+    assert "heir" in started["params"]["message"]
+    assert "soft" in started["params"]["message"]
+    assert "hard" in started["params"]["message"]
