@@ -174,6 +174,65 @@ def test_napcat_websocket_receipt_marks_outbox_sent():
     assert app.state.floor_runtime.outbox.items[public["echo"]].status == "sent"
 
 
+def test_napcat_websocket_persists_outbox_actions_and_receipts(tmp_path):
+    settings = Settings(trpg_db_url=f"sqlite:///{tmp_path / 'service.db'}")
+    client = TestClient(create_app(settings=settings))
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 360,
+                "raw_message": "/join",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 361,
+                "raw_message": "I listen.",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 362,
+                "raw_message": "/go",
+            }
+        )
+        public = websocket.receive_json()
+        private = websocket.receive_json()
+
+        outbox_items = client.get("/outbox").json()["items"]
+
+        websocket.send_json({"status": "ok", "echo": public["echo"]})
+        receipt = websocket.receive_json()
+
+    assert receipt == {"ok": True, "kind": "receipt", "echo": public["echo"]}
+    assert {item["id"] for item in outbox_items} == {public["echo"], private["echo"]}
+    assert {item["status"] for item in outbox_items} == {"pending"}
+    actions_by_id = {item["id"]: item["action"] for item in outbox_items}
+    assert actions_by_id[public["echo"]]["action"] == "send_group_msg"
+    assert actions_by_id[public["echo"]]["echo"] == public["echo"]
+    assert actions_by_id[private["echo"]]["action"] == "send_private_msg"
+    assert actions_by_id[private["echo"]]["echo"] == private["echo"]
+
+    persisted_public = client.get(f"/outbox/{public['echo']}").json()
+    assert persisted_public["status"] == "sent"
+    assert persisted_public["response"] == {"status": "ok", "echo": public["echo"]}
+
+
 def test_napcat_websocket_uses_configured_fake_provider_response():
     settings = Settings(fake_run_response="〔公开〕Configured public.\n〔私·s1〕Configured private.")
     client = TestClient(create_app(settings=settings))
