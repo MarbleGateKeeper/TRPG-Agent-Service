@@ -6,6 +6,8 @@ from sqlalchemy.orm import Session
 from trpg_service.floor.delivery_plan import Delivery
 from trpg_service.storage.models import (
     ArtifactRecord,
+    JobEventRecord,
+    JobRecord,
     NapCatBindingRecord,
     OutboxRecord,
     RunRecord,
@@ -70,6 +72,66 @@ def create_run(
 
 def get_run(session: Session, run_id: str) -> RunRecord | None:
     return session.get(RunRecord, run_id)
+
+
+def create_job(
+    session: Session,
+    job_type: str,
+    status: str,
+    checkpoint: dict,
+    project_id: str | None = None,
+    table_id: str | None = None,
+    run_id: str | None = None,
+    input_artifact_ids: list[str] | None = None,
+    output_artifact_ids: list[str] | None = None,
+    input_payload: dict | None = None,
+    result: dict | None = None,
+    error: dict | None = None,
+) -> JobRecord:
+    job = JobRecord(
+        type=job_type,
+        project_id=project_id,
+        table_id=table_id,
+        run_id=run_id,
+        status=status,
+        input_artifact_ids=input_artifact_ids or [],
+        output_artifact_ids=output_artifact_ids or [],
+        input=input_payload or {},
+        result=result,
+        error=error,
+        checkpoint=checkpoint,
+    )
+    session.add(job)
+    session.flush()
+    session.refresh(job)
+    return job
+
+
+def get_job(session: Session, job_id: str) -> JobRecord | None:
+    return session.get(JobRecord, job_id)
+
+
+def add_job_event(
+    session: Session,
+    job_id: str,
+    kind: str,
+    payload: dict,
+) -> JobEventRecord:
+    event = JobEventRecord(job_id=job_id, kind=kind, payload=payload)
+    session.add(event)
+    session.flush()
+    session.refresh(event)
+    return event
+
+
+def list_job_events(session: Session, job_id: str) -> list[JobEventRecord]:
+    return list(
+        session.scalars(
+            select(JobEventRecord)
+            .where(JobEventRecord.job_id == job_id)
+            .order_by(JobEventRecord.created_at)
+        )
+    )
 
 
 def create_outbox_item(

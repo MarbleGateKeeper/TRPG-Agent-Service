@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 
-from trpg_service.api import artifacts, napcat, napcat_bindings, outbox, runs, tables
+from trpg_service.api import artifacts, jobs, napcat, napcat_bindings, outbox, runs, tables
 from trpg_service.ai.providers.factory import create_model_provider
 from trpg_service.config import Settings
 from trpg_service.floor.runtime import FloorRuntime
@@ -23,6 +23,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         artifact_path_resolver=DatabaseArtifactPathResolver(app.state.engine),
     )
     app.include_router(artifacts.router)
+    app.include_router(jobs.router)
     app.include_router(tables.router)
     app.include_router(runs.router)
     app.include_router(outbox.router)
