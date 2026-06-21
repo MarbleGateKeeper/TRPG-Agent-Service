@@ -1,6 +1,10 @@
+from dataclasses import asdict
+
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from trpg_service.storage.models import ArtifactRecord, RunRecord, TableRecord
+from trpg_service.floor.delivery_plan import Delivery
+from trpg_service.storage.models import ArtifactRecord, OutboxRecord, RunRecord, TableRecord
 
 
 def add_artifact(session: Session, artifact: ArtifactRecord) -> ArtifactRecord:
@@ -60,3 +64,45 @@ def create_run(
 
 def get_run(session: Session, run_id: str) -> RunRecord | None:
     return session.get(RunRecord, run_id)
+
+
+def create_outbox_item(
+    session: Session,
+    delivery: Delivery,
+    action: dict | None,
+) -> OutboxRecord:
+    item = OutboxRecord(
+        delivery=asdict(delivery),
+        action=action,
+        status="pending",
+        response=None,
+        error=None,
+    )
+    session.add(item)
+    session.flush()
+    session.refresh(item)
+    return item
+
+
+def get_outbox_item(session: Session, item_id: str) -> OutboxRecord | None:
+    return session.get(OutboxRecord, item_id)
+
+
+def list_outbox_items(session: Session) -> list[OutboxRecord]:
+    return list(session.scalars(select(OutboxRecord).order_by(OutboxRecord.created_at)))
+
+
+def mark_outbox_receipt(session: Session, item_id: str, response: dict) -> OutboxRecord | None:
+    item = get_outbox_item(session, item_id)
+    if item is None:
+        return None
+    item.response = response
+    if response.get("status") == "ok":
+        item.status = "sent"
+        item.error = None
+    else:
+        item.status = "failed"
+        item.error = str(response.get("wording") or response.get("message") or "delivery failed")
+    session.flush()
+    session.refresh(item)
+    return item
