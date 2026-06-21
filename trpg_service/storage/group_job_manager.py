@@ -149,6 +149,8 @@ class DatabaseGroupJobManager:
                 return self._record_prepare_casting_choice(session, job, payload)
             if job.type == "prepare-world" and text.strip().startswith("/trpg character"):
                 return self._record_prepare_character_draft(session, job, payload)
+            if job.type == "prepare-world" and text.strip() == "/trpg confirm character":
+                return self._confirm_prepare_character(session, job, payload)
             update_job_checkpoint(
                 session,
                 job,
@@ -321,6 +323,80 @@ class DatabaseGroupJobManager:
             message=(
                 f"我把 {name} 的角色草案整理好了：{summary}\n"
                 "如果这就是你要带进门的人，请回复 /trpg confirm character。"
+            ),
+        )
+
+    def _confirm_prepare_character(self, session, job, payload: dict) -> GroupJobResult:
+        checkpoint = job.checkpoint or {}
+        pending_drafts = dict(checkpoint.get("pendingCharacterDrafts") or {})
+        draft = pending_drafts.get(payload["userId"])
+        if checkpoint.get("step") != "character-confirmation" or draft is None:
+            add_job_event(
+                session,
+                job_id=job.id,
+                kind="prepare-character-confirm-rejected",
+                payload={**payload, "reason": "no-pending-character-draft"},
+            )
+            update_job_checkpoint(session, job, {**checkpoint, "lastInput": payload})
+            return GroupJobResult(
+                ok=False,
+                job_id=job.id,
+                message="当前没有等待你确认的角色草案。",
+            )
+
+        character = {
+            "id": draft["id"],
+            "name": draft["name"],
+            "stats": draft.get("stats") or {},
+            "preferences": draft["summary"],
+            "castingOptionRef": draft["castingOptionRef"],
+        }
+        confirmed_characters = [
+            character
+            for character in checkpoint.get("confirmedCharacters", [])
+            if character.get("id") != draft["id"]
+        ]
+        confirmed_characters.append(character)
+        existing_selected_casting = checkpoint.get("selectedCasting", [])
+        if not isinstance(existing_selected_casting, list):
+            existing_selected_casting = []
+        selected_casting = [
+            selection
+            for selection in existing_selected_casting
+            if isinstance(selection, dict) and selection.get("pcId") != character["id"]
+        ]
+        selected_casting.append(
+            {
+                "castingOptionRef": character["castingOptionRef"],
+                "pcId": character["id"],
+            }
+        )
+        pending_drafts.pop(payload["userId"], None)
+        next_checkpoint = {
+            **checkpoint,
+            "step": "difficulty-selection",
+            "selectedCasting": selected_casting,
+            "confirmedCharacters": confirmed_characters,
+            "lastInput": payload,
+        }
+        if pending_drafts:
+            next_checkpoint["pendingCharacterDrafts"] = pending_drafts
+        else:
+            next_checkpoint.pop("pendingCharacterDrafts", None)
+        add_job_event(
+            session,
+            job_id=job.id,
+            kind="prepare-character-confirmed",
+            payload={**payload, "character": character},
+        )
+        update_job_checkpoint(session, job, next_checkpoint)
+        return GroupJobResult(
+            ok=True,
+            job_id=job.id,
+            message=(
+                f"{character['name']} 已经准备好踏进这个世界。\n"
+                "step=difficulty-selection\n"
+                "接下来请选择这一桌要承受的路况。"
             ),
         )
 
