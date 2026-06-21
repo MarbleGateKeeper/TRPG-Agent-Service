@@ -1,0 +1,64 @@
+from dataclasses import dataclass, field
+import re
+
+
+@dataclass(frozen=True)
+class AudienceEnvelope:
+    kind: str | None = None
+    text: str = ""
+    seat_keys: list[str] = field(default_factory=list)
+    control: str | None = None
+
+
+_LABEL_PATTERN = re.compile(r"(〔公开〕|〔私·[^〕]+〕|〔仅GM〕|〔待·[^〕]+〕|〔毕〕|〔阶段毕〕)")
+
+
+def _seat_keys(raw: str) -> list[str]:
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
+def parse_audience_text(text: str) -> list[AudienceEnvelope]:
+    if not text.strip():
+        return []
+    parts = _LABEL_PATTERN.split(text)
+    if len(parts) == 1:
+        return [AudienceEnvelope(kind="public", text=text.strip())]
+
+    envelopes: list[AudienceEnvelope] = []
+    pending_label: str | None = None
+    leading = parts[0].strip()
+    if leading:
+        envelopes.append(AudienceEnvelope(kind="public", text=leading))
+
+    for part in parts[1:]:
+        if not part:
+            continue
+        if _LABEL_PATTERN.fullmatch(part):
+            pending_label = part
+            if part == "〔毕〕":
+                envelopes.append(AudienceEnvelope(control="turn-finished"))
+                pending_label = None
+            elif part == "〔阶段毕〕":
+                envelopes.append(AudienceEnvelope(control="phase-finished"))
+                pending_label = None
+            elif part.startswith("〔待·"):
+                seats = part.removeprefix("〔待·").removesuffix("〕")
+                envelopes.append(AudienceEnvelope(control="wait", seat_keys=_seat_keys(seats)))
+                pending_label = None
+            continue
+
+        body = part.strip()
+        if not body or pending_label is None:
+            continue
+        if pending_label == "〔公开〕":
+            envelopes.append(AudienceEnvelope(kind="public", text=body))
+        elif pending_label == "〔仅GM〕":
+            envelopes.append(AudienceEnvelope(kind="gm-only", text=body))
+        elif pending_label.startswith("〔私·"):
+            seats = pending_label.removeprefix("〔私·").removesuffix("〕")
+            envelopes.append(
+                AudienceEnvelope(kind="private", text=body, seat_keys=_seat_keys(seats))
+            )
+        pending_label = None
+
+    return envelopes
