@@ -1,4 +1,6 @@
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Protocol
 
 from trpg_service.adapters.napcat.deliveries import action_for_delivery
@@ -48,6 +50,7 @@ class FloorRuntime:
     run_locks: RunLockRegistry = field(default_factory=RunLockRegistry)
     messages: dict[str, RuntimeMessage] = field(default_factory=dict)
     context_resolver: RuntimeContextResolver | None = None
+    artifact_path_resolver: Callable[[str], Path | None] | None = None
 
     async def handle_event(self, event: NormalizedNapCatEvent) -> list[dict]:
         if event.kind != "message":
@@ -163,6 +166,7 @@ class FloorRuntime:
             run_id=context.run_id,
             input_artifact_ids=context.input_artifact_ids,
             messages=messages,
+            prepared_bundle_paths=self._prepared_bundle_paths(context.input_artifact_ids),
         )
         plan = create_delivery_plan(context.table_id, envelopes)
         user_id_by_seat = {
@@ -184,3 +188,12 @@ class FloorRuntime:
             else:
                 self.outbox.mark_failed(item.id, "missing delivery target")
         return actions
+
+    def _prepared_bundle_paths(self, artifact_ids: list[str]) -> list[Path]:
+        if self.artifact_path_resolver is None:
+            return []
+        return [
+            path
+            for artifact_id in artifact_ids
+            if (path := self.artifact_path_resolver(artifact_id)) is not None
+        ]
