@@ -8,6 +8,7 @@ from trpg_service.floor.batching import TurnBatcher
 from trpg_service.floor.delivery_plan import create_delivery_plan
 from trpg_service.floor.outbox import Outbox
 from trpg_service.floor.seats import SeatManager
+from trpg_service.runners.locks import RunAlreadyLockedError, RunLockRegistry
 from trpg_service.runners.run_turn import RunTurnRunner
 
 
@@ -31,6 +32,7 @@ class FloorRuntime:
     seats: SeatManager = field(default_factory=SeatManager)
     batcher: TurnBatcher = field(default_factory=TurnBatcher)
     outbox: Outbox = field(default_factory=Outbox)
+    run_locks: RunLockRegistry = field(default_factory=RunLockRegistry)
     messages: dict[str, RuntimeMessage] = field(default_factory=dict)
 
     async def handle_event(self, event: NormalizedNapCatEvent) -> list[dict]:
@@ -82,6 +84,13 @@ class FloorRuntime:
     async def _settle(self, event: NormalizedNapCatEvent) -> list[dict]:
         if event.group_id is None:
             return []
+        try:
+            with self.run_locks.acquire(self.run_id):
+                return await self._settle_locked(event)
+        except RunAlreadyLockedError:
+            return []
+
+    async def _settle_locked(self, event: NormalizedNapCatEvent) -> list[dict]:
         batch = self.batcher.settle(self.run_id, trigger="go")
         messages = [
             {

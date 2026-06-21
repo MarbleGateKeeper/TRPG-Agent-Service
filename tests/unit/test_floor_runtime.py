@@ -3,6 +3,7 @@ import pytest
 from trpg_service.adapters.napcat.onebot_events import normalize_event
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.floor.runtime import FloorRuntime
+from trpg_service.runners.locks import RunLockRegistry
 
 
 def group_message(text: str, user_id: int = 200, message_id: int = 300):
@@ -79,3 +80,20 @@ async def test_unbound_private_delivery_does_not_fall_back_to_group():
     assert item.status == "failed"
     assert item.action is None
     assert item.error == "missing delivery target"
+
+
+@pytest.mark.asyncio
+async def test_settle_returns_no_actions_when_run_is_locked():
+    locks = RunLockRegistry()
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": "〔公开〕Should not run."}),
+        run_locks=locks,
+    )
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I listen.", user_id=200, message_id=301))
+
+    with locks.acquire("run_1"):
+        actions = await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
+
+    assert actions == []
+    assert runtime.outbox.items == {}
