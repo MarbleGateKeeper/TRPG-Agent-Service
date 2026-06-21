@@ -1,5 +1,6 @@
 from fastapi.testclient import TestClient
 
+from trpg_service.config import Settings
 from trpg_service.main import create_app
 
 
@@ -89,3 +90,47 @@ def test_napcat_websocket_go_returns_public_and_private_actions():
     assert public["params"]["group_id"] == 100
     assert private["action"] == "send_private_msg"
     assert private["params"]["user_id"] == 200
+
+
+def test_napcat_websocket_uses_configured_fake_provider_response():
+    settings = Settings(fake_run_response="〔公开〕Configured public.\n〔私·s1〕Configured private.")
+    client = TestClient(create_app(settings=settings))
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 400,
+                "raw_message": "/join",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 401,
+                "raw_message": "I listen.",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 402,
+                "raw_message": "/go",
+            }
+        )
+        public = websocket.receive_json()
+        private = websocket.receive_json()
+
+    assert public["params"]["message"] == "Configured public."
+    assert private["params"]["message"] == "Configured private."
