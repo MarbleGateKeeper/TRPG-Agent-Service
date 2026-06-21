@@ -1,0 +1,56 @@
+from trpg_service.adapters.napcat.deliveries import action_for_delivery
+from trpg_service.adapters.napcat.onebot_events import normalize_event
+from trpg_service.floor.delivery_plan import Delivery
+
+
+def test_normalize_group_message_event():
+    event = {
+        "post_type": "message",
+        "message_type": "group",
+        "group_id": 100,
+        "user_id": 200,
+        "message_id": 300,
+        "raw_message": "/join",
+    }
+
+    normalized = normalize_event(event)
+
+    assert normalized.kind == "message"
+    assert normalized.scope == "group"
+    assert normalized.group_id == "100"
+    assert normalized.user_id == "200"
+    assert normalized.text == "/join"
+
+
+def test_normalize_private_message_event():
+    event = {
+        "post_type": "message",
+        "message_type": "private",
+        "user_id": 200,
+        "message_id": 301,
+        "raw_message": "secret",
+    }
+
+    normalized = normalize_event(event)
+
+    assert normalized.scope == "private"
+    assert normalized.group_id is None
+    assert normalized.text == "secret"
+
+
+def test_delivery_to_group_action():
+    delivery = Delivery(kind="table-public", table_id="table_1", text="hello")
+
+    frame = action_for_delivery(delivery, group_id="100", user_id_by_seat={})
+
+    assert frame["action"] == "send_group_msg"
+    assert frame["params"]["group_id"] == 100
+    assert frame["params"]["message"] == "hello"
+
+
+def test_private_delivery_without_binding_is_not_action():
+    delivery = Delivery(kind="seat-private", table_id="table_1", seat_key="s2", text="secret")
+
+    frame = action_for_delivery(delivery, group_id="100", user_id_by_seat={})
+
+    assert frame is None
