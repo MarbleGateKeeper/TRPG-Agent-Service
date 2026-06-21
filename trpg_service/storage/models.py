@@ -129,3 +129,19 @@ class NapCatBindingRecord(Base):
         default=utcnow,
         onupdate=utcnow,
     )
+
+
+class NapCatJobBindingRecord(Base):
+    __tablename__ = "napcat_job_bindings"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("njb"))
+    group_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    job_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    initiator_user_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="active")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow,
+    )

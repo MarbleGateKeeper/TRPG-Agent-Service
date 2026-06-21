@@ -1,0 +1,163 @@
+from dataclasses import dataclass
+
+from sqlalchemy.engine import Engine
+
+from trpg_service.storage.db import session_scope
+from trpg_service.storage.repositories import (
+    add_job_event,
+    create_job,
+    get_artifact,
+    get_job,
+    get_napcat_job_binding_by_group,
+    list_job_events,
+    update_job_checkpoint,
+    upsert_napcat_job_binding,
+)
+
+
+@dataclass(frozen=True)
+class GroupJobResult:
+    ok: bool
+    message: str
+    job_id: str | None = None
+
+
+class DatabaseGroupJobManager:
+    def __init__(self, engine: Engine):
+        self.engine = engine
+
+    def start_build_job(self, group_id: str, user_id: str, brief: str) -> GroupJobResult:
+        with session_scope(self.engine) as session:
+            checkpoint = {
+                "phase": "build-world",
+                "step": "onboarding",
+                "initiator": {"platform": "napcat", "platformUserId": user_id},
+            }
+            job = create_job(
+                session,
+                job_type="build-world",
+                status="waiting-for-user",
+                checkpoint=checkpoint,
+                input_payload={"brief": brief},
+            )
+            upsert_napcat_job_binding(
+                session,
+                group_id=group_id,
+                job_id=job.id,
+                initiator_user_id=user_id,
+            )
+            return GroupJobResult(
+                ok=True,
+                job_id=job.id,
+                message=(
+                    "已开启 build-world 共创任务。\n"
+                    f"activeJob={job.id}\n"
+                    "step=onboarding"
+                ),
+            )
+
+    def start_prepare_job(
+        self,
+        group_id: str,
+        user_id: str,
+        scenario_bundle_artifact_id: str,
+    ) -> GroupJobResult:
+        with session_scope(self.engine) as session:
+            artifact = get_artifact(session, scenario_bundle_artifact_id)
+            if artifact is None:
+                return GroupJobResult(
+                    ok=False,
+                    message=f"找不到 artifact：{scenario_bundle_artifact_id}",
+                )
+            if artifact.kind != "scenario-bundle" or artifact.bundle_status != "valid":
+                return GroupJobResult(
+                    ok=False,
+                    message="只能用有效的 scenario-bundle 启动 prepare-world。",
+                )
+            checkpoint = {
+                "phase": "prepare-world",
+                "step": "lobby",
+                "initiator": {"platform": "napcat", "platformUserId": user_id},
+            }
+            job = create_job(
+                session,
+                job_type="prepare-world",
+                status="waiting-for-user",
+                checkpoint=checkpoint,
+                input_artifact_ids=[scenario_bundle_artifact_id],
+            )
+            upsert_napcat_job_binding(
+                session,
+                group_id=group_id,
+                job_id=job.id,
+                initiator_user_id=user_id,
+            )
+            return GroupJobResult(
+                ok=True,
+                job_id=job.id,
+                message=(
+                    "已开启 prepare-world 入场准备任务。\n"
+                    f"activeJob={job.id}\n"
+                    "step=lobby"
+                ),
+            )
+
+    def record_group_input(
+        self,
+        group_id: str,
+        user_id: str,
+        message_id: str | None,
+        text: str,
+    ) -> GroupJobResult | None:
+        with session_scope(self.engine) as session:
+            binding = get_napcat_job_binding_by_group(session, group_id)
+            if binding is None:
+                return None
+            job = get_job(session, binding.job_id)
+            if job is None:
+                return None
+            role = "initiator" if user_id == binding.initiator_user_id else "coauthor"
+            payload = {
+                "source": "napcat-group",
+                "groupId": group_id,
+                "userId": user_id,
+                "messageId": message_id,
+                "role": role,
+                "text": text,
+            }
+            add_job_event(session, job_id=job.id, kind="user-input", payload=payload)
+            update_job_checkpoint(
+                session,
+                job,
+                {
+                    **job.checkpoint,
+                    "lastInput": payload,
+                },
+            )
+            return GroupJobResult(
+                ok=True,
+                job_id=job.id,
+                message=f"已记录到 activeJob={job.id}",
+            )
+
+    def status_for_group(self, group_id: str) -> GroupJobResult:
+        with session_scope(self.engine) as session:
+            binding = get_napcat_job_binding_by_group(session, group_id)
+            if binding is None:
+                return GroupJobResult(ok=False, message="当前 QQ 群没有 active job。")
+            job = get_job(session, binding.job_id)
+            if job is None:
+                return GroupJobResult(ok=False, message="当前 QQ 群绑定的 active job 不存在。")
+            event_count = len(list_job_events(session, job.id))
+            return GroupJobResult(
+                ok=True,
+                job_id=job.id,
+                message=(
+                    "TRPG Active Job\n"
+                    f"activeJob={job.id}\n"
+                    f"type={job.type}\n"
+                    f"status={job.status}\n"
+                    f"step={job.checkpoint.get('step')}\n"
+                    f"events={event_count}"
+                ),
+            )

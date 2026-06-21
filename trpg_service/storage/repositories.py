@@ -9,6 +9,7 @@ from trpg_service.storage.models import (
     JobEventRecord,
     JobRecord,
     NapCatBindingRecord,
+    NapCatJobBindingRecord,
     OutboxRecord,
     RunRecord,
     TableRecord,
@@ -111,6 +112,13 @@ def get_job(session: Session, job_id: str) -> JobRecord | None:
     return session.get(JobRecord, job_id)
 
 
+def update_job_checkpoint(session: Session, job: JobRecord, checkpoint: dict) -> JobRecord:
+    job.checkpoint = checkpoint
+    session.flush()
+    session.refresh(job)
+    return job
+
+
 def add_job_event(
     session: Session,
     job_id: str,
@@ -210,4 +218,40 @@ def get_napcat_binding_by_group(
 def list_napcat_bindings(session: Session) -> list[NapCatBindingRecord]:
     return list(
         session.scalars(select(NapCatBindingRecord).order_by(NapCatBindingRecord.created_at))
+    )
+
+
+def upsert_napcat_job_binding(
+    session: Session,
+    group_id: str,
+    job_id: str,
+    initiator_user_id: str,
+) -> NapCatJobBindingRecord:
+    binding = get_napcat_job_binding_by_group(session, group_id)
+    if binding is None:
+        binding = NapCatJobBindingRecord(
+            group_id=group_id,
+            job_id=job_id,
+            initiator_user_id=initiator_user_id,
+            status="active",
+        )
+        session.add(binding)
+    else:
+        binding.job_id = job_id
+        binding.initiator_user_id = initiator_user_id
+        binding.status = "active"
+    session.flush()
+    session.refresh(binding)
+    return binding
+
+
+def get_napcat_job_binding_by_group(
+    session: Session,
+    group_id: str,
+) -> NapCatJobBindingRecord | None:
+    return session.scalar(
+        select(NapCatJobBindingRecord).where(
+            NapCatJobBindingRecord.group_id == group_id,
+            NapCatJobBindingRecord.status == "active",
+        )
     )

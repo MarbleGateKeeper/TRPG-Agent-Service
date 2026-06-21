@@ -52,6 +52,20 @@ class GroupRunStarter(Protocol):
         raise NotImplementedError
 
 
+class GroupJobManager(Protocol):
+    def start_build_job(self, group_id: str, user_id: str, brief: str):
+        raise NotImplementedError
+
+    def start_prepare_job(self, group_id: str, user_id: str, scenario_bundle_artifact_id: str):
+        raise NotImplementedError
+
+    def record_group_input(self, group_id: str, user_id: str, message_id: str | None, text: str):
+        raise NotImplementedError
+
+    def status_for_group(self, group_id: str):
+        raise NotImplementedError
+
+
 @dataclass
 class FloorRuntime:
     provider: ModelProvider
@@ -66,6 +80,7 @@ class FloorRuntime:
     context_resolver: RuntimeContextResolver | None = None
     artifact_path_resolver: Callable[[str], Path | None] | None = None
     group_run_starter: GroupRunStarter | None = None
+    group_job_manager: GroupJobManager | None = None
 
     async def handle_event(self, event: NormalizedNapCatEvent) -> list[dict]:
         if event.kind != "message":
@@ -75,6 +90,12 @@ class FloorRuntime:
         text = event.text.strip()
         if text.startswith("/trpg start"):
             return self._start_group_run(event, text)
+        if text.startswith("/trpg build"):
+            return self._start_build_job(event, text)
+        if text.startswith("/trpg prepare"):
+            return self._start_prepare_job(event, text)
+        if text == "/trpg job status":
+            return self._job_status(event)
         context = self._context_for(event)
         if text == "/join":
             return self._join(event, context)
@@ -82,6 +103,8 @@ class FloorRuntime:
             return await self._settle(event, context)
         if text == "/status":
             return self._status(event, context)
+        if (actions := self._record_job_input(event)) is not None:
+            return actions
         self._record_message(event, context)
         return []
 
@@ -152,6 +175,75 @@ class FloorRuntime:
                 "send_group_msg",
                 {
                     "group_id": int(event.group_id),
+                    "message": message,
+                },
+            )
+        ]
+
+    def _start_build_job(self, event: NormalizedNapCatEvent, text: str) -> list[dict]:
+        if event.group_id is None:
+            return []
+        if event.user_id is None:
+            return []
+        brief = text.removeprefix("/trpg build").strip()
+        if not brief:
+            message = "用法：/trpg build <创作简报>"
+        elif self.group_job_manager is None:
+            message = "TRPG job commands are not configured."
+        else:
+            result = self.group_job_manager.start_build_job(event.group_id, event.user_id, brief)
+            message = result.message
+        return self._group_message(event.group_id, message)
+
+    def _start_prepare_job(self, event: NormalizedNapCatEvent, text: str) -> list[dict]:
+        if event.group_id is None:
+            return []
+        if event.user_id is None:
+            return []
+        parts = text.split()
+        if len(parts) != 3 or parts[:2] != ["/trpg", "prepare"]:
+            message = "用法：/trpg prepare <scenario-bundle-artifact-id>"
+        elif self.group_job_manager is None:
+            message = "TRPG job commands are not configured."
+        else:
+            result = self.group_job_manager.start_prepare_job(
+                event.group_id,
+                event.user_id,
+                parts[2],
+            )
+            message = result.message
+        return self._group_message(event.group_id, message)
+
+    def _job_status(self, event: NormalizedNapCatEvent) -> list[dict]:
+        if event.group_id is None:
+            return []
+        if self.group_job_manager is None:
+            message = "TRPG job commands are not configured."
+        else:
+            message = self.group_job_manager.status_for_group(event.group_id).message
+        return self._group_message(event.group_id, message)
+
+    def _record_job_input(self, event: NormalizedNapCatEvent) -> list[dict] | None:
+        if self.group_job_manager is None:
+            return None
+        if event.group_id is None or event.user_id is None:
+            return None
+        result = self.group_job_manager.record_group_input(
+            group_id=event.group_id,
+            user_id=event.user_id,
+            message_id=event.message_id,
+            text=event.text,
+        )
+        if result is None:
+            return None
+        return self._group_message(event.group_id, result.message)
+
+    def _group_message(self, group_id: str, message: str) -> list[dict]:
+        return [
+            onebot_action(
+                "send_group_msg",
+                {
+                    "group_id": int(group_id),
                     "message": message,
                 },
             )
