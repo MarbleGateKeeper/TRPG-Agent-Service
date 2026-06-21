@@ -80,3 +80,19 @@ class OutboxRecord(Base):
         default=utcnow,
         onupdate=utcnow,
     )
+
+
+class NapCatBindingRecord(Base):
+    __tablename__ = "napcat_bindings"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("ncb"))
+    adapter: Mapped[str] = mapped_column(String(32), nullable=False, default="napcat")
+    group_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    table_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    run_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow,
+    )

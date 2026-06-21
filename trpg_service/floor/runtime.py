@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from typing import Protocol
 
 from trpg_service.adapters.napcat.deliveries import action_for_delivery
 from trpg_service.adapters.napcat.onebot_api import onebot_action
@@ -23,6 +24,18 @@ class RuntimeMessage:
     platform_user_id: str | None
 
 
+@dataclass(frozen=True)
+class RuntimeContext:
+    table_id: str
+    run_id: str
+    input_artifact_ids: list[str] = field(default_factory=list)
+
+
+class RuntimeContextResolver(Protocol):
+    def __call__(self, event: NormalizedNapCatEvent) -> RuntimeContext | None:
+        raise NotImplementedError
+
+
 @dataclass
 class FloorRuntime:
     provider: ModelProvider
@@ -34,23 +47,36 @@ class FloorRuntime:
     outbox: Outbox = field(default_factory=Outbox)
     run_locks: RunLockRegistry = field(default_factory=RunLockRegistry)
     messages: dict[str, RuntimeMessage] = field(default_factory=dict)
+    context_resolver: RuntimeContextResolver | None = None
 
     async def handle_event(self, event: NormalizedNapCatEvent) -> list[dict]:
         if event.kind != "message":
             return []
         if event.scope not in {"group", "private"}:
             return []
+        context = self._context_for(event)
         if event.text.strip() == "/join":
-            return self._join(event)
+            return self._join(event, context)
         if event.text.strip() == "/go":
-            return await self._settle(event)
-        self._record_message(event)
+            return await self._settle(event, context)
+        self._record_message(event, context)
         return []
 
-    def _join(self, event: NormalizedNapCatEvent) -> list[dict]:
+    def _context_for(self, event: NormalizedNapCatEvent) -> RuntimeContext:
+        if self.context_resolver is not None:
+            resolved = self.context_resolver(event)
+            if resolved is not None:
+                return resolved
+        return RuntimeContext(
+            table_id=self.table_id,
+            run_id=self.run_id,
+            input_artifact_ids=list(self.input_artifact_ids),
+        )
+
+    def _join(self, event: NormalizedNapCatEvent, context: RuntimeContext) -> list[dict]:
         if event.user_id is None or event.group_id is None:
             return []
-        seat = self.seats.join(self.table_id, event.user_id)
+        seat = self.seats.join(context.table_id, event.user_id)
         return [
             onebot_action(
                 "send_group_msg",
@@ -61,37 +87,41 @@ class FloorRuntime:
             )
         ]
 
-    def _record_message(self, event: NormalizedNapCatEvent) -> None:
+    def _record_message(self, event: NormalizedNapCatEvent, context: RuntimeContext) -> None:
         if event.message_id is None:
             return
         seat = (
-            self.seats.binding_for_user(self.table_id, event.user_id)
+            self.seats.binding_for_user(context.table_id, event.user_id)
             if event.user_id is not None
             else None
         )
         channel = "private" if event.scope == "private" else "public"
         self.messages[event.message_id] = RuntimeMessage(
             id=event.message_id,
-            table_id=self.table_id,
-            run_id=self.run_id,
+            table_id=context.table_id,
+            run_id=context.run_id,
             seat_key=seat.seat_key if seat else None,
             channel=channel,
             text=event.text,
             platform_user_id=event.user_id,
         )
-        self.batcher.add_message(self.run_id, event.message_id)
+        self.batcher.add_message(context.run_id, event.message_id)
 
-    async def _settle(self, event: NormalizedNapCatEvent) -> list[dict]:
+    async def _settle(self, event: NormalizedNapCatEvent, context: RuntimeContext) -> list[dict]:
         if event.group_id is None:
             return []
         try:
-            with self.run_locks.acquire(self.run_id):
-                return await self._settle_locked(event)
+            with self.run_locks.acquire(context.run_id):
+                return await self._settle_locked(event, context)
         except RunAlreadyLockedError:
             return []
 
-    async def _settle_locked(self, event: NormalizedNapCatEvent) -> list[dict]:
-        batch = self.batcher.settle(self.run_id, trigger="go")
+    async def _settle_locked(
+        self,
+        event: NormalizedNapCatEvent,
+        context: RuntimeContext,
+    ) -> list[dict]:
+        batch = self.batcher.settle(context.run_id, trigger="go")
         messages = [
             {
                 "seat": self.messages[message_id].seat_key,
@@ -102,14 +132,14 @@ class FloorRuntime:
             if message_id in self.messages
         ]
         envelopes = await RunTurnRunner(provider=self.provider).run_turn(
-            run_id=self.run_id,
-            input_artifact_ids=self.input_artifact_ids,
+            run_id=context.run_id,
+            input_artifact_ids=context.input_artifact_ids,
             messages=messages,
         )
-        plan = create_delivery_plan(self.table_id, envelopes)
+        plan = create_delivery_plan(context.table_id, envelopes)
         user_id_by_seat = {
             seat.seat_key: seat.platform_user_id
-            for seat in self.seats.seats.get(self.table_id, [])
+            for seat in self.seats.seats.get(context.table_id, [])
             if seat.platform_user_id is not None
         }
         actions: list[dict] = []
