@@ -144,6 +144,8 @@ class DatabaseGroupJobManager:
                 "text": text,
             }
             add_job_event(session, job_id=job.id, kind="user-input", payload=payload)
+            if job.type == "prepare-world" and text.strip().startswith("/trpg choose"):
+                return self._record_prepare_casting_choice(session, job, payload)
             update_job_checkpoint(
                 session,
                 job,
@@ -157,6 +159,79 @@ class DatabaseGroupJobManager:
                 job_id=job.id,
                 message=f"已记录到 activeJob={job.id}",
             )
+
+    def _record_prepare_casting_choice(self, session, job, payload: dict) -> GroupJobResult:
+        parts = payload["text"].strip().split()
+        checkpoint = job.checkpoint or {}
+        if len(parts) != 3 or parts[:2] != ["/trpg", "choose"]:
+            update_job_checkpoint(session, job, {**checkpoint, "lastInput": payload})
+            return GroupJobResult(
+                ok=False,
+                job_id=job.id,
+                message="用法：/trpg choose <casting-option-id>",
+            )
+
+        casting_option_ref = parts[2]
+        lobby = checkpoint.get("lobby") or {}
+        casting_options = lobby.get("castingOptions") or []
+        option_ids = {
+            option.get("id")
+            for option in casting_options
+            if isinstance(option, dict) and option.get("id")
+        }
+        event_payload = {
+            **payload,
+            "castingOptionRef": casting_option_ref,
+        }
+        if checkpoint.get("step") != "lobby" or casting_option_ref not in option_ids:
+            add_job_event(
+                session,
+                job_id=job.id,
+                kind="prepare-casting-rejected",
+                payload=event_payload,
+            )
+            update_job_checkpoint(session, job, {**checkpoint, "lastInput": payload})
+            return GroupJobResult(
+                ok=False,
+                job_id=job.id,
+                message=(
+                    f"无法选择 {casting_option_ref}：它不在当前 scenario-bundle 的玩家菜单内。\n"
+                    "prepare-world 不会临时发明新演绎；如需新增，请回到 build-world 修订剧本包。"
+                ),
+            )
+
+        selected_casting = {
+            "castingOptionRef": casting_option_ref,
+            "selectedBy": {
+                "platform": "napcat",
+                "platformUserId": payload["userId"],
+            },
+        }
+        add_job_event(
+            session,
+            job_id=job.id,
+            kind="prepare-casting-selected",
+            payload={**event_payload, "selectedCasting": selected_casting},
+        )
+        update_job_checkpoint(
+            session,
+            job,
+            {
+                **checkpoint,
+                "step": "character-creation",
+                "selectedCasting": selected_casting,
+                "lastInput": payload,
+            },
+        )
+        return GroupJobResult(
+            ok=True,
+            job_id=job.id,
+            message=(
+                f"已选择演绎选项：{casting_option_ref}\n"
+                "step=character-creation\n"
+                "请开始提交或创建角色。"
+            ),
+        )
 
     def status_for_group(self, group_id: str) -> GroupJobResult:
         with session_scope(self.engine) as session:

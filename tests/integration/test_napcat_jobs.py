@@ -213,3 +213,56 @@ def test_napcat_prepare_job_reads_player_menu_from_scenario_bundle(tmp_path):
     assert "heir" in started["params"]["message"]
     assert "soft" in started["params"]["message"]
     assert "hard" in started["params"]["message"]
+
+
+def test_napcat_prepare_job_choose_casting_option_advances_to_character_creation(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(830, 200, f"/trpg prepare {scenario_bundle_id}"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+
+        websocket.send_json(group_message(831, 200, "/trpg choose keeper"))
+        selected = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert job["checkpoint"]["step"] == "character-creation"
+    assert job["checkpoint"]["selectedCasting"] == {
+        "castingOptionRef": "keeper",
+        "selectedBy": {"platform": "napcat", "platformUserId": "200"},
+    }
+    assert "keeper" in selected["params"]["message"]
+    assert "character-creation" in selected["params"]["message"]
+    assert events[-1]["kind"] == "prepare-casting-selected"
+    assert events[-1]["payload"]["castingOptionRef"] == "keeper"
+
+
+def test_napcat_prepare_job_rejects_casting_option_outside_player_menu(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(840, 200, f"/trpg prepare {scenario_bundle_id}"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+
+        websocket.send_json(group_message(841, 200, "/trpg choose ghost"))
+        rejected = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert job["checkpoint"]["step"] == "lobby"
+    assert "selectedCasting" not in job["checkpoint"]
+    assert "ghost" in rejected["params"]["message"]
+    assert "build-world" in rejected["params"]["message"]
+    assert events[-1]["kind"] == "prepare-casting-rejected"
+    assert events[-1]["payload"]["castingOptionRef"] == "ghost"
