@@ -154,6 +154,8 @@ class DatabaseGroupJobManager:
                 return self._confirm_prepare_character(session, job, payload)
             if job.type == "prepare-world" and text.strip().startswith("/trpg difficulty"):
                 return self._record_prepare_difficulty(session, job, payload)
+            if job.type == "prepare-world" and text.strip().startswith("/trpg optional"):
+                return self._record_prepare_optional_rules(session, job, payload)
             if job.type == "prepare-world":
                 if result := self._record_prepare_natural_language(session, job, payload):
                     return result
@@ -420,6 +422,18 @@ class DatabaseGroupJobManager:
                     job,
                     {**payload, "text": f"/trpg difficulty {difficulty_ref}", "sourceText": payload["text"]},
                 )
+        if checkpoint.get("step") == "optional-rules-selection":
+            optional_rule_ref = self._match_lobby_option(
+                payload["text"],
+                checkpoint.get("lobby") or {},
+                "optionalRules",
+            )
+            if optional_rule_ref is not None:
+                return self._record_prepare_optional_rules(
+                    session,
+                    job,
+                    {**payload, "text": f"/trpg optional {optional_rule_ref}", "sourceText": payload["text"]},
+                )
         return None
 
     def _match_lobby_option(self, text: str, lobby: dict, option_key: str) -> str | None:
@@ -506,6 +520,81 @@ class DatabaseGroupJobManager:
                 f"已选择难度：{difficulty_ref}\n"
                 "step=optional-rules-selection\n"
                 "接下来请选择是否启用可选规则。"
+            ),
+        )
+
+    def _record_prepare_optional_rules(self, session, job, payload: dict) -> GroupJobResult:
+        parts = payload["text"].strip().split()
+        checkpoint = job.checkpoint or {}
+        if len(parts) < 3 or parts[:2] != ["/trpg", "optional"]:
+            update_job_checkpoint(session, job, {**checkpoint, "lastInput": payload})
+            return GroupJobResult(
+                ok=False,
+                job_id=job.id,
+                message="用法：/trpg optional <optional-rule-id...|none>",
+            )
+
+        requested_refs = parts[2:]
+        if requested_refs == ["none"]:
+            optional_rule_refs: list[str] = []
+        else:
+            optional_rule_refs = list(dict.fromkeys(requested_refs))
+        lobby = checkpoint.get("lobby") or {}
+        optional_rules = lobby.get("optionalRules") or []
+        rule_ids = {
+            rule.get("id")
+            for rule in optional_rules
+            if isinstance(rule, dict) and rule.get("id")
+        }
+        event_payload = {
+            **payload,
+            "optionalRuleRefs": optional_rule_refs,
+        }
+        if "sourceText" in payload:
+            event_payload["sourceText"] = payload["sourceText"]
+        outside_menu = [rule_ref for rule_ref in optional_rule_refs if rule_ref not in rule_ids]
+        if checkpoint.get("step") != "optional-rules-selection" or outside_menu:
+            add_job_event(
+                session,
+                job_id=job.id,
+                kind="prepare-optional-rules-rejected",
+                payload=event_payload,
+            )
+            update_job_checkpoint(session, job, {**checkpoint, "lastInput": payload})
+            return GroupJobResult(
+                ok=False,
+                job_id=job.id,
+                message=(
+                    f"无法选择可选规则 {', '.join(outside_menu or optional_rule_refs)}："
+                    "它不在当前 scenario-bundle 的可选规则菜单内。\n"
+                    "prepare-world 不会临时发明新规则；如需新增，请回到 build-world 修订剧本包。"
+                ),
+            )
+
+        add_job_event(
+            session,
+            job_id=job.id,
+            kind="prepare-optional-rules-selected",
+            payload=event_payload,
+        )
+        update_job_checkpoint(
+            session,
+            job,
+            {
+                **checkpoint,
+                "step": "safety-setup",
+                "selectedOptionalRules": optional_rule_refs,
+                "lastInput": payload,
+            },
+        )
+        selected_text = ", ".join(optional_rule_refs) if optional_rule_refs else "不启用可选规则"
+        return GroupJobResult(
+            ok=True,
+            job_id=job.id,
+            message=(
+                f"已记录可选规则：{selected_text}\n"
+                "step=safety-setup\n"
+                "接下来请约定安全工具。"
             ),
         )
 

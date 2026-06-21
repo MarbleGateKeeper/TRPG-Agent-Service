@@ -141,6 +141,13 @@ def advance_prepare_job_to_difficulty_selection(websocket, scenario_bundle_id: s
     return job_id
 
 
+def advance_prepare_job_to_optional_rules_selection(websocket, scenario_bundle_id: str) -> str:
+    job_id = advance_prepare_job_to_difficulty_selection(websocket, scenario_bundle_id)
+    websocket.send_json(group_message(904, 200, "/trpg difficulty hard"))
+    websocket.receive_json()
+    return job_id
+
+
 def test_napcat_build_job_command_binds_group_and_records_multi_author_input(tmp_path):
     app = make_app(tmp_path)
     client = TestClient(app)
@@ -486,3 +493,69 @@ def test_napcat_prepare_job_rejects_difficulty_outside_scenario_menu(tmp_path):
     assert "build-world" in rejected["params"]["message"]
     assert events[-1]["kind"] == "prepare-difficulty-rejected"
     assert events[-1]["payload"]["difficultyPresetRef"] == "nightmare"
+
+
+def test_napcat_prepare_job_selects_optional_rule_from_scenario_menu(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_optional_rules_selection(websocket, scenario_bundle_id)
+        websocket.send_json(group_message(930, 200, "/trpg optional scar-clock"))
+        selected = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert job["checkpoint"]["step"] == "safety-setup"
+    assert job["checkpoint"]["selectedOptionalRules"] == ["scar-clock"]
+    assert "scar-clock" in selected["params"]["message"]
+    assert "safety-setup" in selected["params"]["message"]
+    assert events[-1]["kind"] == "prepare-optional-rules-selected"
+    assert events[-1]["payload"]["optionalRuleRefs"] == ["scar-clock"]
+
+
+def test_napcat_prepare_job_selects_optional_rule_from_natural_language(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_optional_rules_selection(websocket, scenario_bundle_id)
+        websocket.send_json(group_message(940, 200, "Let's use Scar Clock for pressure."))
+        selected = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert job["checkpoint"]["step"] == "safety-setup"
+    assert job["checkpoint"]["selectedOptionalRules"] == ["scar-clock"]
+    assert events[-1]["kind"] == "prepare-optional-rules-selected"
+    assert events[-1]["payload"]["optionalRuleRefs"] == ["scar-clock"]
+    assert events[-1]["payload"]["sourceText"] == "Let's use Scar Clock for pressure."
+    assert "scar-clock" in selected["params"]["message"]
+
+
+def test_napcat_prepare_job_rejects_optional_rule_outside_scenario_menu(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_optional_rules_selection(websocket, scenario_bundle_id)
+        websocket.send_json(group_message(950, 200, "/trpg optional doom-clock"))
+        rejected = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert job["checkpoint"]["step"] == "optional-rules-selection"
+    assert "selectedOptionalRules" not in job["checkpoint"]
+    assert "doom-clock" in rejected["params"]["message"]
+    assert "build-world" in rejected["params"]["message"]
+    assert events[-1]["kind"] == "prepare-optional-rules-rejected"
+    assert events[-1]["payload"]["optionalRuleRefs"] == ["doom-clock"]
