@@ -145,3 +145,22 @@ class NapCatJobBindingRecord(Base):
         default=utcnow,
         onupdate=utcnow,
     )
+
+
+class SeatBindingRecord(Base):
+    __tablename__ = "seat_bindings"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("seat"))
+    platform: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    group_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    table_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    run_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    user_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    seat_key: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="active")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow,
+    )

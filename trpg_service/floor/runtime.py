@@ -33,6 +33,11 @@ class RuntimeContext:
     input_artifact_ids: list[str] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class PrivateRuntimeContext(RuntimeContext):
+    seat_key: str | None = None
+
+
 class RuntimeContextResolver(Protocol):
     def __call__(self, event: NormalizedNapCatEvent) -> RuntimeContext | None:
         raise NotImplementedError
@@ -66,6 +71,21 @@ class GroupJobManager(Protocol):
         raise NotImplementedError
 
 
+class SeatBindingStore(Protocol):
+    def bind(
+        self,
+        group_id: str,
+        table_id: str,
+        run_id: str,
+        user_id: str,
+        seat_key: str,
+    ) -> None:
+        raise NotImplementedError
+
+    def context_for_user(self, user_id: str) -> PrivateRuntimeContext | None:
+        raise NotImplementedError
+
+
 @dataclass
 class FloorRuntime:
     provider: ModelProvider
@@ -81,6 +101,8 @@ class FloorRuntime:
     artifact_path_resolver: Callable[[str], Path | None] | None = None
     group_run_starter: GroupRunStarter | None = None
     group_job_manager: GroupJobManager | None = None
+    seat_binding_store: SeatBindingStore | None = None
+    private_contexts_by_user: dict[str, RuntimeContext] = field(default_factory=dict)
 
     async def handle_event(self, event: NormalizedNapCatEvent) -> list[dict]:
         if event.kind != "message":
@@ -109,6 +131,21 @@ class FloorRuntime:
         return []
 
     def _context_for(self, event: NormalizedNapCatEvent) -> RuntimeContext:
+        if event.scope == "private" and event.user_id is not None:
+            private_context = self.private_contexts_by_user.get(event.user_id)
+            if private_context is not None:
+                return private_context
+            if self.seat_binding_store is not None:
+                stored_context = self.seat_binding_store.context_for_user(event.user_id)
+                if stored_context is not None:
+                    self.private_contexts_by_user[event.user_id] = stored_context
+                    if stored_context.seat_key is not None:
+                        self.seats.bind(
+                            table_id=stored_context.table_id,
+                            platform_user_id=event.user_id,
+                            seat_key=stored_context.seat_key,
+                        )
+                    return stored_context
         if self.context_resolver is not None:
             resolved = self.context_resolver(event)
             if resolved is not None:
@@ -123,6 +160,15 @@ class FloorRuntime:
         if event.user_id is None or event.group_id is None:
             return []
         seat = self.seats.join(context.table_id, event.user_id)
+        self.private_contexts_by_user[event.user_id] = context
+        if self.seat_binding_store is not None:
+            self.seat_binding_store.bind(
+                group_id=event.group_id,
+                table_id=context.table_id,
+                run_id=context.run_id,
+                user_id=event.user_id,
+                seat_key=seat.seat_key,
+            )
         return [
             onebot_action(
                 "send_group_msg",

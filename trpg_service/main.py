@@ -10,6 +10,7 @@ from trpg_service.storage.group_job_manager import DatabaseGroupJobManager
 from trpg_service.storage.group_run_starter import DatabaseGroupRunStarter
 from trpg_service.storage.outbox import SqliteOutbox
 from trpg_service.storage.runtime_context import NapCatBindingRuntimeContextResolver
+from trpg_service.storage.seat_bindings import SeatBindingStore
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -25,6 +26,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         artifact_path_resolver=DatabaseArtifactPathResolver(app.state.engine),
         group_run_starter=DatabaseGroupRunStarter(app.state.engine),
         group_job_manager=DatabaseGroupJobManager(app.state.engine, settings.trpg_artifact_root),
+        seat_binding_store=SeatBindingStore(app.state.engine),
     )
     app.include_router(artifacts.router)
     app.include_router(jobs.router)

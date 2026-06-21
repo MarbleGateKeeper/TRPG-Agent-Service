@@ -2,7 +2,7 @@ import pytest
 
 from trpg_service.adapters.napcat.onebot_events import normalize_event
 from trpg_service.ai.providers.fake import FakeModelProvider
-from trpg_service.floor.runtime import FloorRuntime
+from trpg_service.floor.runtime import FloorRuntime, RuntimeContext
 from trpg_service.runners.locks import RunLockRegistry
 
 
@@ -17,6 +17,27 @@ def group_message(text: str, user_id: int = 200, message_id: int = 300):
             "raw_message": text,
         }
     )
+
+
+def private_message(text: str, user_id: int = 200, message_id: int = 300):
+    return normalize_event(
+        {
+            "post_type": "message",
+            "message_type": "private",
+            "user_id": user_id,
+            "message_id": message_id,
+            "raw_message": text,
+        }
+    )
+
+
+class RecordingProvider:
+    def __init__(self):
+        self.requests = []
+
+    async def complete(self, request):
+        self.requests.append(request)
+        return type("Response", (), {"text": "〔公开〕Noted."})()
 
 
 @pytest.mark.asyncio
@@ -44,6 +65,29 @@ async def test_group_messages_enter_one_open_batch_for_joined_user():
     batch = runtime.batcher.open_batches["run_1"]
     assert batch.status == "open"
     assert batch.message_ids == ["301", "302"]
+
+
+@pytest.mark.asyncio
+async def test_private_messages_from_joined_user_enter_run_batch_as_private():
+    provider = RecordingProvider()
+    bound_context = RuntimeContext(table_id="table_bound", run_id="run_bound")
+    runtime = FloorRuntime(
+        provider=provider,
+        context_resolver=lambda event: bound_context if event.group_id == "100" else None,
+    )
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+
+    await runtime.handle_event(private_message("I palm the brass key.", user_id=200, message_id=301))
+    await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
+
+    assert runtime.messages["301"].channel == "private"
+    assert runtime.messages["301"].seat_key == "s1"
+    assert runtime.messages["301"].table_id == "table_bound"
+    assert runtime.messages["301"].run_id == "run_bound"
+    prompt = provider.requests[0].messages[1]["content"]
+    assert "'channel': 'private'" in prompt
+    assert "'seat': 's1'" in prompt
+    assert "I palm the brass key." in prompt
 
 
 @pytest.mark.asyncio

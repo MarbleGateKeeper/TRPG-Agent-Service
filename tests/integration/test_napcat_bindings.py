@@ -112,6 +112,102 @@ def test_napcat_runtime_uses_group_binding_for_table_and_run(tmp_path):
     assert persisted_public["delivery"]["table_id"] == table_id
 
 
+def test_napcat_private_message_uses_joined_group_run_context(tmp_path):
+    app = create_app(settings=Settings(trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}"))
+    client = TestClient(app)
+    table_id, run_id = create_table_and_run(client)
+    client.post(
+        "/adapters/napcat/bindings",
+        json={"groupId": "100", "tableId": table_id, "runId": run_id},
+    )
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 520,
+                "raw_message": "/join",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "private",
+                "user_id": 200,
+                "message_id": 521,
+                "raw_message": "I hide the key in my sleeve.",
+            }
+        )
+        private_recorded = websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 522,
+                "raw_message": "/go",
+            }
+        )
+        public = websocket.receive_json()
+
+    assert private_recorded == {"ok": True, "kind": "message"}
+    assert app.state.floor_runtime.messages["521"].table_id == table_id
+    assert app.state.floor_runtime.messages["521"].run_id == run_id
+    assert app.state.floor_runtime.messages["521"].seat_key == "s1"
+    assert app.state.floor_runtime.messages["521"].channel == "private"
+    persisted_public = client.get(f"/outbox/{public['echo']}").json()
+    assert persisted_public["delivery"]["table_id"] == table_id
+
+
+def test_napcat_private_message_uses_persisted_seat_binding_after_restart(tmp_path):
+    db_url = f"sqlite:///{tmp_path / 'api.db'}"
+    app = create_app(settings=Settings(trpg_db_url=db_url))
+    client = TestClient(app)
+    table_id, run_id = create_table_and_run(client)
+    client.post(
+        "/adapters/napcat/bindings",
+        json={"groupId": "100", "tableId": table_id, "runId": run_id},
+    )
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 530,
+                "raw_message": "/join",
+            }
+        )
+        websocket.receive_json()
+
+    restarted_app = create_app(settings=Settings(trpg_db_url=db_url))
+    restarted_client = TestClient(restarted_app)
+
+    with restarted_client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "private",
+                "user_id": 200,
+                "message_id": 531,
+                "raw_message": "I keep this from the others.",
+            }
+        )
+        private_recorded = websocket.receive_json()
+
+    assert private_recorded == {"ok": True, "kind": "message"}
+    assert restarted_app.state.floor_runtime.messages["531"].table_id == table_id
+    assert restarted_app.state.floor_runtime.messages["531"].run_id == run_id
+    assert restarted_app.state.floor_runtime.messages["531"].seat_key == "s1"
+    assert restarted_app.state.floor_runtime.messages["531"].channel == "private"
+
+
 def test_napcat_status_reports_bound_runtime_context(tmp_path):
     app = create_app(settings=Settings(trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}"))
     client = TestClient(app)

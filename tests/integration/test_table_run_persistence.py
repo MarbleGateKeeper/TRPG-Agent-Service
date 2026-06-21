@@ -5,7 +5,9 @@ from trpg_service.storage.repositories import (
     create_run,
     create_table,
     get_run,
+    get_seat_binding_by_user,
     get_table,
+    upsert_seat_binding,
 )
 
 
@@ -57,6 +59,26 @@ def test_create_run_from_prepared_bundle(db_session):
     assert loaded.current_run_artifact_id == artifact.id
     assert loaded.status == "ready"
     assert loaded.turn_index == 0
+
+
+def test_upsert_seat_binding_persists_private_message_context(db_session):
+    upsert_seat_binding(
+        db_session,
+        platform="napcat",
+        group_id="100",
+        table_id="tbl_1",
+        run_id="run_1",
+        user_id="200",
+        seat_key="s1",
+    )
+
+    loaded = get_seat_binding_by_user(db_session, platform="napcat", user_id="200")
+
+    assert loaded is not None
+    assert loaded.group_id == "100"
+    assert loaded.table_id == "tbl_1"
+    assert loaded.run_id == "run_1"
+    assert loaded.seat_key == "s1"
 
 
 def test_sqlite_engine_creates_parent_directory(tmp_path):

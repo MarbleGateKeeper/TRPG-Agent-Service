@@ -32,6 +32,25 @@ class SeatManager:
         table_seats.append(seat)
         return seat
 
+    def bind(self, table_id: str, platform_user_id: str, seat_key: str) -> SeatState:
+        existing = self.binding_for_user(table_id, platform_user_id)
+        if existing:
+            existing.seat_key = seat_key
+            return existing
+
+        table_seats = self.seats.setdefault(table_id, [])
+        seat = next((seat for seat in table_seats if seat.seat_key == seat_key), None)
+        if seat is None:
+            seat = SeatState(
+                table_id=table_id,
+                seat_key=seat_key,
+                platform_user_id=platform_user_id,
+            )
+            table_seats.append(seat)
+        else:
+            seat.platform_user_id = platform_user_id
+        return seat
+
     def leave(self, table_id: str, platform_user_id: str) -> None:
         seat = self.binding_for_user(table_id, platform_user_id)
         if seat:
