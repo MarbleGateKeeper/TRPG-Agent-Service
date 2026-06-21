@@ -266,3 +266,66 @@ def test_napcat_prepare_job_rejects_casting_option_outside_player_menu(tmp_path)
     assert "build-world" in rejected["params"]["message"]
     assert events[-1]["kind"] == "prepare-casting-rejected"
     assert events[-1]["payload"]["castingOptionRef"] == "ghost"
+
+
+def test_napcat_prepare_job_records_character_draft_after_casting_selection(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(850, 200, f"/trpg prepare {scenario_bundle_id}"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+
+        websocket.send_json(group_message(851, 200, "/trpg choose keeper"))
+        websocket.receive_json()
+        websocket.send_json(
+            group_message(
+                852,
+                200,
+                "/trpg character Lin | A careful archivist who keeps the sealed-wing keys.",
+            )
+        )
+        drafted = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+    draft = job["checkpoint"]["pendingCharacterDrafts"]["200"]
+
+    assert job["checkpoint"]["step"] == "character-confirmation"
+    assert draft["id"].startswith("pc_")
+    assert draft["name"] == "Lin"
+    assert draft["summary"] == "A careful archivist who keeps the sealed-wing keys."
+    assert draft["castingOptionRef"] == "keeper"
+    assert draft["status"] == "pending-confirmation"
+    assert draft["submittedBy"] == {"platform": "napcat", "platformUserId": "200"}
+    assert "Lin" in drafted["params"]["message"]
+    assert "confirm" in drafted["params"]["message"]
+    assert events[-1]["kind"] == "prepare-character-draft-submitted"
+    assert events[-1]["payload"]["characterDraft"]["name"] == "Lin"
+
+
+def test_napcat_prepare_job_rejects_character_draft_before_casting_selection(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(860, 200, f"/trpg prepare {scenario_bundle_id}"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+
+        websocket.send_json(group_message(861, 200, "/trpg character Lin | Too early."))
+        rejected = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert job["checkpoint"]["step"] == "lobby"
+    assert "pendingCharacterDrafts" not in job["checkpoint"]
+    assert "先完成演绎选择" in rejected["params"]["message"]
+    assert events[-1]["kind"] == "prepare-character-draft-rejected"
+    assert events[-1]["payload"]["reason"] == "casting-not-selected"

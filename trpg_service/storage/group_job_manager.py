@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from uuid import uuid4
 
 from sqlalchemy.engine import Engine
 
@@ -146,6 +147,8 @@ class DatabaseGroupJobManager:
             add_job_event(session, job_id=job.id, kind="user-input", payload=payload)
             if job.type == "prepare-world" and text.strip().startswith("/trpg choose"):
                 return self._record_prepare_casting_choice(session, job, payload)
+            if job.type == "prepare-world" and text.strip().startswith("/trpg character"):
+                return self._record_prepare_character_draft(session, job, payload)
             update_job_checkpoint(
                 session,
                 job,
@@ -230,6 +233,94 @@ class DatabaseGroupJobManager:
                 f"已选择演绎选项：{casting_option_ref}\n"
                 "step=character-creation\n"
                 "请开始提交或创建角色。"
+            ),
+        )
+
+    def _record_prepare_character_draft(self, session, job, payload: dict) -> GroupJobResult:
+        checkpoint = job.checkpoint or {}
+        text = payload["text"].strip()
+        body = text.removeprefix("/trpg character").strip()
+        if checkpoint.get("step") != "character-creation":
+            add_job_event(
+                session,
+                job_id=job.id,
+                kind="prepare-character-draft-rejected",
+                payload={**payload, "reason": "casting-not-selected"},
+            )
+            update_job_checkpoint(session, job, {**checkpoint, "lastInput": payload})
+            return GroupJobResult(
+                ok=False,
+                job_id=job.id,
+                message="请先完成演绎选择，再提交角色草案。",
+            )
+        if "|" not in body:
+            add_job_event(
+                session,
+                job_id=job.id,
+                kind="prepare-character-draft-rejected",
+                payload={**payload, "reason": "invalid-format"},
+            )
+            update_job_checkpoint(session, job, {**checkpoint, "lastInput": payload})
+            return GroupJobResult(
+                ok=False,
+                job_id=job.id,
+                message="用法：/trpg character <角色名> | <角色草案>",
+            )
+
+        name, summary = [part.strip() for part in body.split("|", 1)]
+        if not name or not summary:
+            add_job_event(
+                session,
+                job_id=job.id,
+                kind="prepare-character-draft-rejected",
+                payload={**payload, "reason": "empty-character-field"},
+            )
+            update_job_checkpoint(session, job, {**checkpoint, "lastInput": payload})
+            return GroupJobResult(
+                ok=False,
+                job_id=job.id,
+                message="角色名和角色草案都不能为空。",
+            )
+
+        selected_casting = checkpoint.get("selectedCasting") or {}
+        casting_option_ref = selected_casting.get("castingOptionRef")
+        character_draft = {
+            "id": f"pc_{uuid4().hex}",
+            "name": name,
+            "summary": summary,
+            "castingOptionRef": casting_option_ref,
+            "status": "pending-confirmation",
+            "submittedBy": {
+                "platform": "napcat",
+                "platformUserId": payload["userId"],
+            },
+        }
+        pending_drafts = {
+            **(checkpoint.get("pendingCharacterDrafts") or {}),
+            payload["userId"]: character_draft,
+        }
+        add_job_event(
+            session,
+            job_id=job.id,
+            kind="prepare-character-draft-submitted",
+            payload={**payload, "characterDraft": character_draft},
+        )
+        update_job_checkpoint(
+            session,
+            job,
+            {
+                **checkpoint,
+                "step": "character-confirmation",
+                "pendingCharacterDrafts": pending_drafts,
+                "lastInput": payload,
+            },
+        )
+        return GroupJobResult(
+            ok=True,
+            job_id=job.id,
+            message=(
+                f"我把 {name} 的角色草案整理好了：{summary}\n"
+                "如果这就是你要带进门的人，请回复 /trpg confirm character。"
             ),
         )
 
