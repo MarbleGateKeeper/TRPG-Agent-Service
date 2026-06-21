@@ -151,6 +151,8 @@ class DatabaseGroupJobManager:
                 return self._record_prepare_character_draft(session, job, payload)
             if job.type == "prepare-world" and text.strip() == "/trpg confirm character":
                 return self._confirm_prepare_character(session, job, payload)
+            if job.type == "prepare-world" and text.strip().startswith("/trpg difficulty"):
+                return self._record_prepare_difficulty(session, job, payload)
             update_job_checkpoint(
                 session,
                 job,
@@ -397,6 +399,72 @@ class DatabaseGroupJobManager:
                 f"{character['name']} 已经准备好踏进这个世界。\n"
                 "step=difficulty-selection\n"
                 "接下来请选择这一桌要承受的路况。"
+            ),
+        )
+
+    def _record_prepare_difficulty(self, session, job, payload: dict) -> GroupJobResult:
+        parts = payload["text"].strip().split()
+        checkpoint = job.checkpoint or {}
+        if len(parts) != 3 or parts[:2] != ["/trpg", "difficulty"]:
+            update_job_checkpoint(session, job, {**checkpoint, "lastInput": payload})
+            return GroupJobResult(
+                ok=False,
+                job_id=job.id,
+                message="用法：/trpg difficulty <difficulty-preset-id>",
+            )
+
+        difficulty_ref = parts[2]
+        lobby = checkpoint.get("lobby") or {}
+        difficulty_presets = lobby.get("difficultyPresets") or []
+        preset_ids = {
+            preset.get("id")
+            for preset in difficulty_presets
+            if isinstance(preset, dict) and preset.get("id")
+        }
+        event_payload = {
+            **payload,
+            "difficultyPresetRef": difficulty_ref,
+        }
+        if checkpoint.get("step") != "difficulty-selection" or difficulty_ref not in preset_ids:
+            add_job_event(
+                session,
+                job_id=job.id,
+                kind="prepare-difficulty-rejected",
+                payload=event_payload,
+            )
+            update_job_checkpoint(session, job, {**checkpoint, "lastInput": payload})
+            return GroupJobResult(
+                ok=False,
+                job_id=job.id,
+                message=(
+                    f"无法选择难度 {difficulty_ref}：它不在当前 scenario-bundle 的难度菜单内。\n"
+                    "prepare-world 只记录已写好的难度档；如需新增或改写，请回到 build-world 修订剧本包。"
+                ),
+            )
+
+        add_job_event(
+            session,
+            job_id=job.id,
+            kind="prepare-difficulty-selected",
+            payload=event_payload,
+        )
+        update_job_checkpoint(
+            session,
+            job,
+            {
+                **checkpoint,
+                "step": "optional-rules-selection",
+                "selectedDifficulty": difficulty_ref,
+                "lastInput": payload,
+            },
+        )
+        return GroupJobResult(
+            ok=True,
+            job_id=job.id,
+            message=(
+                f"已选择难度：{difficulty_ref}\n"
+                "step=optional-rules-selection\n"
+                "接下来请选择是否启用可选规则。"
             ),
         )
 

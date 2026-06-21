@@ -122,6 +122,25 @@ def group_message(message_id: int, user_id: int, raw_message: str) -> dict:
     }
 
 
+def advance_prepare_job_to_difficulty_selection(websocket, scenario_bundle_id: str) -> str:
+    websocket.send_json(group_message(900, 200, f"/trpg prepare {scenario_bundle_id}"))
+    started = websocket.receive_json()
+    job_id = extract_job_id(started["params"]["message"])
+    websocket.send_json(group_message(901, 200, "/trpg choose keeper"))
+    websocket.receive_json()
+    websocket.send_json(
+        group_message(
+            902,
+            200,
+            "/trpg character Lin | A careful archivist who keeps the sealed-wing keys.",
+        )
+    )
+    websocket.receive_json()
+    websocket.send_json(group_message(903, 200, "/trpg confirm character"))
+    websocket.receive_json()
+    return job_id
+
+
 def test_napcat_build_job_command_binds_group_and_records_multi_author_input(tmp_path):
     app = make_app(tmp_path)
     client = TestClient(app)
@@ -401,3 +420,47 @@ def test_napcat_prepare_job_rejects_character_confirmation_without_draft(tmp_pat
     assert "等待你确认" in rejected["params"]["message"]
     assert events[-1]["kind"] == "prepare-character-confirm-rejected"
     assert events[-1]["payload"]["reason"] == "no-pending-character-draft"
+
+
+def test_napcat_prepare_job_selects_difficulty_from_scenario_menu(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_difficulty_selection(websocket, scenario_bundle_id)
+        websocket.send_json(group_message(910, 200, "/trpg difficulty hard"))
+        selected = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert job["checkpoint"]["step"] == "optional-rules-selection"
+    assert job["checkpoint"]["selectedDifficulty"] == "hard"
+    assert "hard" in selected["params"]["message"]
+    assert "optional-rules-selection" in selected["params"]["message"]
+    assert events[-1]["kind"] == "prepare-difficulty-selected"
+    assert events[-1]["payload"]["difficultyPresetRef"] == "hard"
+
+
+def test_napcat_prepare_job_rejects_difficulty_outside_scenario_menu(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_difficulty_selection(websocket, scenario_bundle_id)
+        websocket.send_json(group_message(920, 200, "/trpg difficulty nightmare"))
+        rejected = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert job["checkpoint"]["step"] == "difficulty-selection"
+    assert "selectedDifficulty" not in job["checkpoint"]
+    assert "nightmare" in rejected["params"]["message"]
+    assert "build-world" in rejected["params"]["message"]
+    assert events[-1]["kind"] == "prepare-difficulty-rejected"
+    assert events[-1]["payload"]["difficultyPresetRef"] == "nightmare"
