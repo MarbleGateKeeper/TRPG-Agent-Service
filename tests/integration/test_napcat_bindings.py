@@ -4,11 +4,32 @@ from fastapi.testclient import TestClient
 
 from trpg_service.config import Settings
 from trpg_service.main import create_app
+from trpg_service.storage.db import session_scope
+from trpg_service.storage.models import ArtifactRecord
+from trpg_service.storage.repositories import add_artifact
 
 
 def make_client(tmp_path: Path) -> TestClient:
     app = create_app(settings=Settings(trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}"))
     return TestClient(app)
+
+
+def add_artifact_record(app, kind: str, bundle_status: str = "not-bundle") -> str:
+    artifact = ArtifactRecord(
+        kind=kind,
+        project_id=None,
+        path=f"memory://{kind}",
+        sha256="3" * 64,
+        size_bytes=1,
+        schema_name=None,
+        validation_status="valid" if kind.endswith("-json") else "skipped",
+        validation_report=None,
+        bundle_status=bundle_status,
+        bundle_manifest=None,
+        source={"type": "imported-local", "sourcePath": f"memory://{kind}"},
+    )
+    with session_scope(app.state.engine) as session:
+        return add_artifact(session, artifact).id
 
 
 def create_table_and_run(client: TestClient) -> tuple[str, str]:
@@ -144,3 +165,70 @@ def test_napcat_status_reports_bound_runtime_context(tmp_path):
     assert "openBatchMessages=1" in message
     assert "provider=FakeModelProvider" in message
     assert "outbox=SqliteOutbox" in message
+
+
+def test_napcat_start_command_creates_table_run_and_binds_group(tmp_path):
+    app = create_app(settings=Settings(trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}"))
+    prepared_bundle_id = add_artifact_record(app, "prepared-bundle", bundle_status="valid")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 700,
+                "raw_message": f"/trpg start {prepared_bundle_id}",
+            }
+        )
+        started = websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 701,
+                "raw_message": "/status",
+            }
+        )
+        status = websocket.receive_json()
+
+    assert started["action"] == "send_group_msg"
+    assert started["params"]["group_id"] == 100
+    assert prepared_bundle_id in started["params"]["message"]
+    binding = client.get("/adapters/napcat/bindings").json()["items"][0]
+    assert binding["groupId"] == "100"
+
+    table = client.get(f"/tables/{binding['tableId']}").json()
+    run = client.get(f"/runs/{binding['runId']}").json()
+    assert table["preparedBundleArtifactId"] == prepared_bundle_id
+    assert run["currentRunArtifactId"] == prepared_bundle_id
+    assert f"table={binding['tableId']}" in status["params"]["message"]
+    assert f"run={binding['runId']}" in status["params"]["message"]
+
+
+def test_napcat_start_command_rejects_non_prepared_bundle(tmp_path):
+    app = create_app(settings=Settings(trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}"))
+    scenario_bundle_id = add_artifact_record(app, "scenario-bundle", bundle_status="valid")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 710,
+                "raw_message": f"/trpg start {scenario_bundle_id}",
+            }
+        )
+        response = websocket.receive_json()
+
+    assert response["action"] == "send_group_msg"
+    assert response["params"]["group_id"] == 100
+    assert "prepared-bundle" in response["params"]["message"]
+    assert client.get("/adapters/napcat/bindings").json()["items"] == []

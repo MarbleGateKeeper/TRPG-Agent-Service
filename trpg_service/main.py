@@ -6,6 +6,7 @@ from trpg_service.config import Settings
 from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.storage.artifact_paths import DatabaseArtifactPathResolver
 from trpg_service.storage.db import create_sqlite_engine, create_tables
+from trpg_service.storage.group_run_starter import DatabaseGroupRunStarter
 from trpg_service.storage.outbox import SqliteOutbox
 from trpg_service.storage.runtime_context import NapCatBindingRuntimeContextResolver
 
@@ -21,6 +22,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         outbox=SqliteOutbox(app.state.engine),
         context_resolver=NapCatBindingRuntimeContextResolver(app.state.engine),
         artifact_path_resolver=DatabaseArtifactPathResolver(app.state.engine),
+        group_run_starter=DatabaseGroupRunStarter(app.state.engine),
     )
     app.include_router(artifacts.router)
     app.include_router(jobs.router)

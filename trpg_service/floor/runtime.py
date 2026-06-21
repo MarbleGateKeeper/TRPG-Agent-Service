@@ -38,6 +38,20 @@ class RuntimeContextResolver(Protocol):
         raise NotImplementedError
 
 
+@dataclass(frozen=True)
+class GroupRunStartResult:
+    ok: bool
+    message: str
+    table_id: str | None = None
+    run_id: str | None = None
+    prepared_bundle_artifact_id: str | None = None
+
+
+class GroupRunStarter(Protocol):
+    def __call__(self, group_id: str, prepared_bundle_artifact_id: str) -> GroupRunStartResult:
+        raise NotImplementedError
+
+
 @dataclass
 class FloorRuntime:
     provider: ModelProvider
@@ -51,18 +65,22 @@ class FloorRuntime:
     messages: dict[str, RuntimeMessage] = field(default_factory=dict)
     context_resolver: RuntimeContextResolver | None = None
     artifact_path_resolver: Callable[[str], Path | None] | None = None
+    group_run_starter: GroupRunStarter | None = None
 
     async def handle_event(self, event: NormalizedNapCatEvent) -> list[dict]:
         if event.kind != "message":
             return []
         if event.scope not in {"group", "private"}:
             return []
+        text = event.text.strip()
+        if text.startswith("/trpg start"):
+            return self._start_group_run(event, text)
         context = self._context_for(event)
-        if event.text.strip() == "/join":
+        if text == "/join":
             return self._join(event, context)
-        if event.text.strip() == "/go":
+        if text == "/go":
             return await self._settle(event, context)
-        if event.text.strip() == "/status":
+        if text == "/status":
             return self._status(event, context)
         self._record_message(event, context)
         return []
@@ -108,6 +126,27 @@ class FloorRuntime:
                 f"outbox={type(self.outbox).__name__}",
             ]
         )
+        return [
+            onebot_action(
+                "send_group_msg",
+                {
+                    "group_id": int(event.group_id),
+                    "message": message,
+                },
+            )
+        ]
+
+    def _start_group_run(self, event: NormalizedNapCatEvent, text: str) -> list[dict]:
+        if event.group_id is None:
+            return []
+        parts = text.split()
+        if len(parts) != 3 or parts[:2] != ["/trpg", "start"]:
+            message = "用法：/trpg start <prepared-bundle-artifact-id>"
+        elif self.group_run_starter is None:
+            message = "TRPG start command is not configured."
+        else:
+            result = self.group_run_starter(event.group_id, parts[2])
+            message = result.message
         return [
             onebot_action(
                 "send_group_msg",
