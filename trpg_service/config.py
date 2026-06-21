@@ -1,0 +1,20 @@
+from pathlib import Path
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
+
+    trpg_skill_source: Path = Field(default=Path(r"D:\Workspace\TRPG Discussion"))
+    trpg_artifact_root: Path = Field(
+        default=Path(r"C:\Projects\TRPG-Service\data\artifacts")
+    )
+    trpg_db_url: str = "sqlite:///data/trpg-service.db"
+
+    openai_base_url: str = "https://api.openai.com/v1"
+    openai_api_key: str = ""
+    openai_model: str = ""
+
+    napcat_access_token: str = ""
