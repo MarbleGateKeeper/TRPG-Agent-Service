@@ -128,6 +128,52 @@ def test_napcat_websocket_go_returns_public_and_private_actions():
     assert private["params"]["user_id"] == 200
 
 
+def test_napcat_websocket_receipt_marks_outbox_sent():
+    app = create_app()
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 350,
+                "raw_message": "/join",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 351,
+                "raw_message": "I listen.",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 352,
+                "raw_message": "/go",
+            }
+        )
+        public = websocket.receive_json()
+        websocket.receive_json()
+        websocket.send_json({"status": "ok", "echo": public["echo"]})
+        receipt = websocket.receive_json()
+
+    assert receipt == {"ok": True, "kind": "receipt", "echo": public["echo"]}
+    assert app.state.floor_runtime.outbox.items[public["echo"]].status == "sent"
+
+
 def test_napcat_websocket_uses_configured_fake_provider_response():
     settings = Settings(fake_run_response="〔公开〕Configured public.\n〔私·s1〕Configured private.")
     client = TestClient(create_app(settings=settings))

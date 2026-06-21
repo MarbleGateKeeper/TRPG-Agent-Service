@@ -112,6 +112,7 @@ class FloorRuntime:
             )
             item = self.outbox.enqueue(delivery, action)
             if action is not None:
+                action["echo"] = item.id
                 actions.append(action)
             else:
                 self.outbox.mark_failed(item.id, "missing delivery target")

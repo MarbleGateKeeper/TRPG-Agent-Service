@@ -36,3 +36,17 @@ class Outbox:
         item = self.items[item_id]
         item.status = "failed"
         item.error = error
+
+    def mark_receipt(self, item_id: str, response: dict) -> bool:
+        item = self.items.get(item_id)
+        if item is None:
+            return False
+        if response.get("status") == "ok":
+            self.mark_sent(item_id, response=response)
+        else:
+            self.mark_failed(
+                item_id,
+                error=str(response.get("wording") or response.get("message") or "delivery failed"),
+            )
+            item.response = response
+        return True

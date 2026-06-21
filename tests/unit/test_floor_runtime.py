@@ -63,6 +63,7 @@ async def test_go_settles_batch_and_returns_public_and_private_actions():
     assert actions[1]["params"]["user_id"] == 200
     assert actions[1]["params"]["message"] == "You feel watched."
     assert [item.status for item in runtime.outbox.items.values()] == ["pending", "pending"]
+    assert [action["echo"] for action in actions] == list(runtime.outbox.items)
 
 
 @pytest.mark.asyncio

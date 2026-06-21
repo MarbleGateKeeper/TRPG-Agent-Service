@@ -27,8 +27,12 @@ async def napcat_websocket(websocket: WebSocket) -> None:
             event = await websocket.receive_json()
         except WebSocketDisconnect:
             break
-        normalized = normalize_event(event)
         runtime = websocket.app.state.floor_runtime
+        if "echo" in event and "post_type" not in event:
+            runtime.outbox.mark_receipt(str(event["echo"]), event)
+            await websocket.send_json({"ok": True, "kind": "receipt", "echo": event["echo"]})
+            continue
+        normalized = normalize_event(event)
         actions = await runtime.handle_event(normalized)
         if actions:
             for action in actions:
