@@ -59,6 +59,8 @@ class FloorRuntime:
             return self._join(event, context)
         if event.text.strip() == "/go":
             return await self._settle(event, context)
+        if event.text.strip() == "/status":
+            return self._status(event, context)
         self._record_message(event, context)
         return []
 
@@ -83,6 +85,32 @@ class FloorRuntime:
                 {
                     "group_id": int(event.group_id),
                     "message": f"已绑定到座位 {seat.seat_key}",
+                },
+            )
+        ]
+
+    def _status(self, event: NormalizedNapCatEvent, context: RuntimeContext) -> list[dict]:
+        if event.group_id is None:
+            return []
+        open_batch = self.batcher.open_batches.get(context.run_id)
+        open_batch_message_count = len(open_batch.message_ids) if open_batch is not None else 0
+        message = "\n".join(
+            [
+                "TRPG Service Status",
+                f"table={context.table_id}",
+                f"run={context.run_id}",
+                f"seats={len(self.seats.seats.get(context.table_id, []))}",
+                f"openBatchMessages={open_batch_message_count}",
+                f"provider={type(self.provider).__name__}",
+                f"outbox={type(self.outbox).__name__}",
+            ]
+        )
+        return [
+            onebot_action(
+                "send_group_msg",
+                {
+                    "group_id": int(event.group_id),
+                    "message": message,
                 },
             )
         ]
