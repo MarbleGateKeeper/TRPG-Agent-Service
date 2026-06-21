@@ -1,0 +1,113 @@
+from dataclasses import dataclass, field
+
+from trpg_service.adapters.napcat.deliveries import action_for_delivery
+from trpg_service.adapters.napcat.onebot_api import onebot_action
+from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
+from trpg_service.ai.providers.base import ModelProvider
+from trpg_service.floor.batching import TurnBatcher
+from trpg_service.floor.delivery_plan import create_delivery_plan
+from trpg_service.floor.seats import SeatManager
+from trpg_service.runners.run_turn import RunTurnRunner
+
+
+@dataclass
+class RuntimeMessage:
+    id: str
+    table_id: str
+    run_id: str
+    seat_key: str | None
+    channel: str
+    text: str
+    platform_user_id: str | None
+
+
+@dataclass
+class FloorRuntime:
+    provider: ModelProvider
+    table_id: str = "table_1"
+    run_id: str = "run_1"
+    input_artifact_ids: list[str] = field(default_factory=list)
+    seats: SeatManager = field(default_factory=SeatManager)
+    batcher: TurnBatcher = field(default_factory=TurnBatcher)
+    messages: dict[str, RuntimeMessage] = field(default_factory=dict)
+
+    async def handle_event(self, event: NormalizedNapCatEvent) -> list[dict]:
+        if event.kind != "message":
+            return []
+        if event.scope not in {"group", "private"}:
+            return []
+        if event.text.strip() == "/join":
+            return self._join(event)
+        if event.text.strip() == "/go":
+            return await self._settle(event)
+        self._record_message(event)
+        return []
+
+    def _join(self, event: NormalizedNapCatEvent) -> list[dict]:
+        if event.user_id is None or event.group_id is None:
+            return []
+        seat = self.seats.join(self.table_id, event.user_id)
+        return [
+            onebot_action(
+                "send_group_msg",
+                {
+                    "group_id": int(event.group_id),
+                    "message": f"已绑定到座位 {seat.seat_key}",
+                },
+            )
+        ]
+
+    def _record_message(self, event: NormalizedNapCatEvent) -> None:
+        if event.message_id is None:
+            return
+        seat = (
+            self.seats.binding_for_user(self.table_id, event.user_id)
+            if event.user_id is not None
+            else None
+        )
+        channel = "private" if event.scope == "private" else "public"
+        self.messages[event.message_id] = RuntimeMessage(
+            id=event.message_id,
+            table_id=self.table_id,
+            run_id=self.run_id,
+            seat_key=seat.seat_key if seat else None,
+            channel=channel,
+            text=event.text,
+            platform_user_id=event.user_id,
+        )
+        self.batcher.add_message(self.run_id, event.message_id)
+
+    async def _settle(self, event: NormalizedNapCatEvent) -> list[dict]:
+        if event.group_id is None:
+            return []
+        batch = self.batcher.settle(self.run_id, trigger="go")
+        messages = [
+            {
+                "seat": self.messages[message_id].seat_key,
+                "channel": self.messages[message_id].channel,
+                "text": self.messages[message_id].text,
+            }
+            for message_id in batch.message_ids
+            if message_id in self.messages
+        ]
+        envelopes = await RunTurnRunner(provider=self.provider).run_turn(
+            run_id=self.run_id,
+            input_artifact_ids=self.input_artifact_ids,
+            messages=messages,
+        )
+        plan = create_delivery_plan(self.table_id, envelopes)
+        user_id_by_seat = {
+            seat.seat_key: seat.platform_user_id
+            for seat in self.seats.seats.get(self.table_id, [])
+            if seat.platform_user_id is not None
+        }
+        actions: list[dict] = []
+        for delivery in plan.deliveries:
+            action = action_for_delivery(
+                delivery,
+                group_id=event.group_id,
+                user_id_by_seat=user_id_by_seat,
+            )
+            if action is not None:
+                actions.append(action)
+        return actions
