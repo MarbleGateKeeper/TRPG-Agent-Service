@@ -255,3 +255,17 @@ def get_napcat_job_binding_by_group(
             NapCatJobBindingRecord.status == "active",
         )
     )
+
+
+def complete_napcat_job_binding(
+    session: Session,
+    group_id: str,
+    job_id: str,
+) -> NapCatJobBindingRecord | None:
+    binding = get_napcat_job_binding_by_group(session, group_id)
+    if binding is None or binding.job_id != job_id:
+        return None
+    binding.status = "completed"
+    session.flush()
+    session.refresh(binding)
+    return binding

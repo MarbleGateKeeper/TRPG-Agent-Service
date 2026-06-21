@@ -1,17 +1,24 @@
 from dataclasses import dataclass
+import json
+from pathlib import Path
 import re
 from uuid import uuid4
+from zipfile import ZipFile
 
 from sqlalchemy.engine import Engine
 
+from trpg_service.artifacts.hashing import sha256_file
 from trpg_service.runners.prepare_lobby import (
     PrepareLobbyError,
     load_scenario_bundle_lobby,
     render_prepare_lobby_message,
 )
 from trpg_service.storage.db import session_scope
+from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import (
+    add_artifact,
     add_job_event,
+    complete_napcat_job_binding,
     create_job,
     get_artifact,
     get_job,
@@ -30,8 +37,9 @@ class GroupJobResult:
 
 
 class DatabaseGroupJobManager:
-    def __init__(self, engine: Engine):
+    def __init__(self, engine: Engine, artifact_root: str | Path):
         self.engine = engine
+        self.artifact_root = Path(artifact_root)
 
     def start_build_job(self, group_id: str, user_id: str, brief: str) -> GroupJobResult:
         with session_scope(self.engine) as session:
@@ -158,6 +166,8 @@ class DatabaseGroupJobManager:
                 return self._record_prepare_optional_rules(session, job, payload)
             if job.type == "prepare-world" and text.strip().startswith("/trpg safety"):
                 return self._record_prepare_safety(session, job, payload)
+            if job.type == "prepare-world" and text.strip() == "/trpg confirm table":
+                return self._confirm_prepare_table(session, job, payload)
             if job.type == "prepare-world":
                 if result := self._record_prepare_natural_language(session, job, payload):
                     return result
@@ -444,6 +454,14 @@ class DatabaseGroupJobManager:
                     job,
                     {**payload, "text": self._safety_command_text(safety), "sourceText": payload["text"]},
                 )
+        if checkpoint.get("step") == "table-confirmation" and self._is_table_confirmation_text(
+            payload["text"]
+        ):
+            return self._confirm_prepare_table(
+                session,
+                job,
+                {**payload, "text": "/trpg confirm table", "sourceText": payload["text"]},
+            )
         return None
 
     def _match_lobby_option(self, text: str, lobby: dict, option_key: str) -> str | None:
@@ -464,6 +482,20 @@ class DatabaseGroupJobManager:
         if len(unique_matches) == 1:
             return unique_matches[0]
         return None
+
+    def _is_table_confirmation_text(self, text: str) -> bool:
+        normalized_text = text.casefold()
+        patterns = (
+            r"\beverything looks good\b",
+            r"\blooks good\b",
+            r"\ball good\b",
+            r"\bready to start\b",
+            r"\blet'?s start\b",
+            r"\bwe can start\b",
+            r"\bconfirm\b",
+            r"\bapproved\b",
+        )
+        return any(re.search(pattern, normalized_text) for pattern in patterns)
 
     def _record_prepare_difficulty(self, session, job, payload: dict) -> GroupJobResult:
         parts = payload["text"].strip().split()
@@ -655,6 +687,297 @@ class DatabaseGroupJobManager:
                 "接下来会请整桌确认最终准备内容。"
             ),
         )
+
+    def _confirm_prepare_table(self, session, job, payload: dict) -> GroupJobResult:
+        checkpoint = job.checkpoint or {}
+        missing_fields = self._missing_prepare_table_fields(checkpoint)
+        if checkpoint.get("step") != "table-confirmation" or missing_fields:
+            add_job_event(
+                session,
+                job_id=job.id,
+                kind="prepare-table-confirm-rejected",
+                payload={
+                    **payload,
+                    "reason": "not-ready-for-table-confirmation",
+                    "missingFields": missing_fields,
+                },
+            )
+            update_job_checkpoint(session, job, {**checkpoint, "lastInput": payload})
+            missing_text = ", ".join(missing_fields) if missing_fields else "table-confirmation"
+            return GroupJobResult(
+                ok=False,
+                job_id=job.id,
+                message=f"还不能封包：缺少 {missing_text}。",
+            )
+
+        source_artifact_id = job.input_artifact_ids[0] if job.input_artifact_ids else None
+        source_artifact = get_artifact(session, source_artifact_id) if source_artifact_id else None
+        if source_artifact is None or source_artifact.path.startswith("memory://"):
+            add_job_event(
+                session,
+                job_id=job.id,
+                kind="prepare-table-confirm-rejected",
+                payload={
+                    **payload,
+                    "reason": "missing-source-scenario-bundle",
+                    "sourceArtifactId": source_artifact_id,
+                },
+            )
+            update_job_checkpoint(session, job, {**checkpoint, "lastInput": payload})
+            return GroupJobResult(
+                ok=False,
+                job_id=job.id,
+                message="还不能封包：找不到可读取的 scenario-bundle 文件。",
+            )
+
+        scenario_bundle = load_scenario_bundle_lobby(source_artifact.path)
+        scenario_file = scenario_bundle.manifest["primary"]["file"]
+        scenario_id = self._scenario_id(scenario_bundle.manifest, scenario_bundle.scenario)
+        safe_id = self._safe_bundle_id(scenario_id)
+        session_file = f"{safe_id}.session.json"
+        run_file = f"{safe_id}.run.json"
+        session_doc = self._build_session_document(
+            checkpoint=checkpoint,
+            scenario=scenario_bundle.scenario,
+            scenario_id=scenario_id,
+        )
+        run_state = self._build_initial_run_state(
+            session_doc=session_doc,
+            scenario=scenario_bundle.scenario,
+            scenario_file=scenario_file,
+            session_file=session_file,
+        )
+        prepared_manifest = self._build_prepared_manifest(
+            scenario_manifest=scenario_bundle.manifest,
+            scenario_id=scenario_id,
+            session_file=session_file,
+            scenario_file=scenario_file,
+            run_file=run_file,
+        )
+        prepared_bundle_path = self._write_prepared_bundle(
+            source_bundle_path=Path(source_artifact.path),
+            job_id=job.id,
+            safe_id=safe_id,
+            manifest=prepared_manifest,
+            session_file=session_file,
+            session_doc=session_doc,
+            run_file=run_file,
+            run_state=run_state,
+        )
+        artifact = self._register_prepared_bundle(
+            session=session,
+            path=prepared_bundle_path,
+            manifest=prepared_manifest,
+            job_id=job.id,
+            source_artifact_id=source_artifact.id,
+        )
+        next_checkpoint = {
+            **checkpoint,
+            "step": "completed",
+            "sessionDraft": session_doc,
+            "initialRunState": run_state,
+            "preparedBundleArtifactId": artifact.id,
+            "lastInput": payload,
+        }
+        job.status = "completed"
+        job.output_artifact_ids = [artifact.id]
+        job.result = {
+            "preparedBundleArtifactId": artifact.id,
+            "preparedBundlePath": str(prepared_bundle_path),
+        }
+        job.checkpoint = next_checkpoint
+        complete_napcat_job_binding(session, payload["groupId"], job.id)
+        session.flush()
+        session.refresh(job)
+        add_job_event(
+            session,
+            job_id=job.id,
+            kind="prepare-table-confirmed",
+            payload={
+                **payload,
+                "preparedBundleArtifactId": artifact.id,
+                "preparedBundlePath": str(prepared_bundle_path),
+            },
+        )
+        return GroupJobResult(
+            ok=True,
+            job_id=job.id,
+            message=(
+                "整桌准备已确认，prepared-bundle 已生成。\n"
+                f"activeJob={job.id}\n"
+                "step=completed\n"
+                f"preparedBundle={artifact.id}\n"
+                f"接下来可以用 /trpg start {artifact.id} 交给 run-world。"
+            ),
+        )
+
+    def _missing_prepare_table_fields(self, checkpoint: dict) -> list[str]:
+        required = [
+            "selectedCasting",
+            "confirmedCharacters",
+            "selectedDifficulty",
+            "selectedOptionalRules",
+            "safety",
+        ]
+        return [field for field in required if field not in checkpoint]
+
+    def _scenario_id(self, manifest: dict, scenario: dict) -> str:
+        return (
+            ((scenario.get("meta") or {}).get("scenarioId"))
+            or manifest.get("scenarioId")
+            or "scenario"
+        )
+
+    def _safe_bundle_id(self, scenario_id: str) -> str:
+        safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "-", scenario_id).strip(".-")
+        return safe_id or "scenario"
+
+    def _build_session_document(
+        self,
+        checkpoint: dict,
+        scenario: dict,
+        scenario_id: str,
+    ) -> dict:
+        session_doc = {
+            "meta": {"scenarioId": scenario_id, "schemaVersion": "0.1"},
+            "selectedCasting": checkpoint["selectedCasting"],
+            "playerCharacters": checkpoint["confirmedCharacters"],
+            "selectedDifficulty": checkpoint["selectedDifficulty"],
+            "selectedOptionalRules": checkpoint["selectedOptionalRules"],
+            "safety": checkpoint["safety"],
+        }
+        scenario_meta = scenario.get("meta") or {}
+        pins = {
+            "background": scenario_meta.get("backgroundPackages") or [],
+            "rules": scenario_meta.get("rulePackages") or [],
+        }
+        if pins["background"] or pins["rules"]:
+            session_doc["pins"] = pins
+        lobby = checkpoint.get("lobby") or {}
+        if lobby.get("briefSpoilerFree"):
+            session_doc["briefSpoilerFreeShown"] = lobby["briefSpoilerFree"]
+        if checkpoint.get("contentExtensions"):
+            session_doc["contentExtensions"] = checkpoint["contentExtensions"]
+        if checkpoint.get("seats"):
+            session_doc["seats"] = checkpoint["seats"]
+        return session_doc
+
+    def _build_initial_run_state(
+        self,
+        session_doc: dict,
+        scenario: dict,
+        scenario_file: str,
+        session_file: str,
+    ) -> dict:
+        scenario_id = session_doc["meta"]["scenarioId"]
+        scenario_meta = scenario.get("meta") or {}
+        run_state = {
+            "meta": {
+                "campaignId": f"camp_{self._safe_bundle_id(scenario_id)}",
+                "schemaVersion": "0.1",
+            },
+            "activeScenario": {
+                "scenarioId": scenario_id,
+                "scenarioRef": scenario_file,
+                "sessionRef": session_file,
+            },
+            "worldState": {
+                "basePins": scenario_meta.get("backgroundPackages") or [],
+                "overlay": {},
+            },
+            "party": session_doc["playerCharacters"],
+            "sessionLog": [],
+            "pending": [],
+            "focusMemory": [],
+        }
+        if session_doc.get("contentExtensions"):
+            run_state["contentExtensions"] = session_doc["contentExtensions"]
+        return run_state
+
+    def _build_prepared_manifest(
+        self,
+        scenario_manifest: dict,
+        scenario_id: str,
+        session_file: str,
+        scenario_file: str,
+        run_file: str,
+    ) -> dict:
+        manifest = {
+            "bundleType": "prepared",
+            "schemaVersion": scenario_manifest.get("schemaVersion", "0.1"),
+            "scenarioId": scenario_id,
+            "producedBy": "prepare",
+            "handoffTo": "run",
+            "primary": {"role": "session", "file": session_file},
+            "carriedScenario": {"file": scenario_file},
+            "liveSave": {"file": run_file},
+        }
+        for key in ("okfVersion", "vendoredDependencies", "shards", "mustNotContain"):
+            if key in scenario_manifest:
+                manifest[key] = scenario_manifest[key]
+        return manifest
+
+    def _write_prepared_bundle(
+        self,
+        source_bundle_path: Path,
+        job_id: str,
+        safe_id: str,
+        manifest: dict,
+        session_file: str,
+        session_doc: dict,
+        run_file: str,
+        run_state: dict,
+    ) -> Path:
+        target_dir = self.artifact_root / "prepared" / job_id
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / f"{safe_id}.prepared-bundle.zip"
+        with ZipFile(source_bundle_path, "r") as source, ZipFile(target, "w") as output:
+            for member in source.infolist():
+                if member.filename == "manifest.json":
+                    continue
+                if member.filename in {session_file, run_file}:
+                    continue
+                output.writestr(member, source.read(member.filename))
+            output.writestr(
+                "manifest.json",
+                json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True),
+            )
+            output.writestr(
+                session_file,
+                json.dumps(session_doc, ensure_ascii=False, indent=2, sort_keys=True),
+            )
+            output.writestr(
+                run_file,
+                json.dumps(run_state, ensure_ascii=False, indent=2, sort_keys=True),
+            )
+        return target
+
+    def _register_prepared_bundle(
+        self,
+        session,
+        path: Path,
+        manifest: dict,
+        job_id: str,
+        source_artifact_id: str,
+    ) -> ArtifactRecord:
+        artifact = ArtifactRecord(
+            kind="prepared-bundle",
+            project_id=None,
+            path=str(path),
+            sha256=sha256_file(path),
+            size_bytes=path.stat().st_size,
+            schema_name=None,
+            validation_status="skipped",
+            validation_report=None,
+            bundle_status="valid",
+            bundle_manifest=manifest,
+            source={
+                "type": "prepare-world",
+                "jobId": job_id,
+                "sourceArtifactId": source_artifact_id,
+            },
+        )
+        return add_artifact(session, artifact)
 
     def _parse_safety_command(self, text: str) -> dict | None:
         body = text.strip().removeprefix("/trpg safety").strip()

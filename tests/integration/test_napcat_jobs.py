@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from trpg_service.config import Settings
 from trpg_service.main import create_app
+from trpg_service.runners.run_context import load_prepared_bundle_context
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
@@ -102,7 +103,12 @@ def write_scenario_bundle(path: Path) -> Path:
 
 
 def make_app(tmp_path: Path):
-    return create_app(settings=Settings(trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}"))
+    return create_app(
+        settings=Settings(
+            trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}",
+            trpg_artifact_root=tmp_path / "artifacts",
+        )
+    )
 
 
 def extract_job_id(message: str) -> str:
@@ -151,6 +157,19 @@ def advance_prepare_job_to_optional_rules_selection(websocket, scenario_bundle_i
 def advance_prepare_job_to_safety_setup(websocket, scenario_bundle_id: str) -> str:
     job_id = advance_prepare_job_to_optional_rules_selection(websocket, scenario_bundle_id)
     websocket.send_json(group_message(905, 200, "/trpg optional scar-clock"))
+    websocket.receive_json()
+    return job_id
+
+
+def advance_prepare_job_to_table_confirmation(websocket, scenario_bundle_id: str) -> str:
+    job_id = advance_prepare_job_to_safety_setup(websocket, scenario_bundle_id)
+    websocket.send_json(
+        group_message(
+            906,
+            200,
+            "/trpg safety stop=pause; lines=eye injury, animal harm; veils=romance",
+        )
+    )
     websocket.receive_json()
     return job_id
 
@@ -630,3 +649,114 @@ def test_napcat_prepare_job_records_public_safety_from_natural_language(tmp_path
         "Stop signal is pause; lines are eye injury; veils are romance."
     )
     assert "table-confirmation" in recorded["params"]["message"]
+
+
+def test_napcat_prepare_job_confirms_table_and_registers_prepared_bundle(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_table_confirmation(websocket, scenario_bundle_id)
+        websocket.send_json(group_message(980, 200, "/trpg confirm table"))
+        confirmed = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+    prepared_bundle_id = job["outputArtifactIds"][0]
+    artifact = client.get(f"/artifacts/{prepared_bundle_id}").json()
+    prepared_bundle_path = Path(artifact["path"])
+
+    assert job["status"] == "completed"
+    assert job["checkpoint"]["step"] == "completed"
+    assert job["result"]["preparedBundleArtifactId"] == prepared_bundle_id
+    assert artifact["kind"] == "prepared-bundle"
+    assert artifact["bundleStatus"] == "valid"
+    assert prepared_bundle_path.exists()
+    assert prepared_bundle_path.name == "observatory.prepared-bundle.zip"
+    assert f"preparedBundle={prepared_bundle_id}" in confirmed["params"]["message"]
+    assert "run-world" in confirmed["params"]["message"]
+
+    context = load_prepared_bundle_context(prepared_bundle_path)
+    assert context.manifest["bundleType"] == "prepared"
+    assert context.manifest["producedBy"] == "prepare"
+    assert context.manifest["handoffTo"] == "run"
+    assert context.manifest["primary"] == {
+        "role": "session",
+        "file": "observatory.session.json",
+    }
+    assert context.manifest["carriedScenario"] == {"file": "observatory.scn.json"}
+    assert context.manifest["liveSave"] == {"file": "observatory.run.json"}
+    assert context.scenario["meta"]["scenarioId"] == "observatory"
+    assert context.session["meta"] == {"scenarioId": "observatory", "schemaVersion": "0.1"}
+    assert context.session["selectedCasting"] == job["checkpoint"]["selectedCasting"]
+    assert context.session["playerCharacters"] == job["checkpoint"]["confirmedCharacters"]
+    assert context.session["selectedDifficulty"] == "hard"
+    assert context.session["selectedOptionalRules"] == ["scar-clock"]
+    assert context.session["safety"] == {
+        "stopSignal": "pause",
+        "lines": ["eye injury", "animal harm"],
+        "veils": ["romance"],
+    }
+    assert context.run_state["meta"]["schemaVersion"] == "0.1"
+    assert context.run_state["activeScenario"] == {
+        "scenarioId": "observatory",
+        "scenarioRef": "observatory.scn.json",
+        "sessionRef": "observatory.session.json",
+    }
+    assert context.run_state["party"] == context.session["playerCharacters"]
+    assert context.run_state["worldState"] == {"basePins": [], "overlay": {}}
+    assert events[-1]["kind"] == "prepare-table-confirmed"
+    assert events[-1]["payload"]["preparedBundleArtifactId"] == prepared_bundle_id
+
+
+def test_napcat_prepare_job_confirms_table_from_natural_language(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_table_confirmation(websocket, scenario_bundle_id)
+        websocket.send_json(group_message(981, 200, "Everything looks good, let's start."))
+        confirmed = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+    prepared_bundle_id = job["outputArtifactIds"][0]
+
+    assert job["status"] == "completed"
+    assert job["result"]["preparedBundleArtifactId"] == prepared_bundle_id
+    assert f"preparedBundle={prepared_bundle_id}" in confirmed["params"]["message"]
+    assert events[-1]["kind"] == "prepare-table-confirmed"
+    assert events[-1]["payload"]["sourceText"] == "Everything looks good, let's start."
+
+
+def test_napcat_prepare_completion_releases_group_for_run_commands(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_table_confirmation(websocket, scenario_bundle_id)
+        websocket.send_json(group_message(982, 200, "/trpg confirm table"))
+        websocket.receive_json()
+        prepared_bundle_id = client.get(f"/jobs/{job_id}").json()["outputArtifactIds"][0]
+
+        websocket.send_json(group_message(983, 200, f"/trpg start {prepared_bundle_id}"))
+        started = websocket.receive_json()
+        websocket.send_json(group_message(984, 200, "/join"))
+        joined = websocket.receive_json()
+        websocket.send_json(group_message(985, 200, "I listen at the sealed wing."))
+        recorded = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+
+    assert job["status"] == "completed"
+    assert f"preparedBundle={prepared_bundle_id}" in started["params"]["message"]
+    assert joined["action"] == "send_group_msg"
+    assert "s1" in joined["params"]["message"]
+    assert recorded == {"ok": True, "kind": "message"}
+    assert app.state.floor_runtime.messages["985"].text == "I listen at the sealed wing."

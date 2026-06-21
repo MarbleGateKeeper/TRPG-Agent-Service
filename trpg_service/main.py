@@ -24,7 +24,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         context_resolver=NapCatBindingRuntimeContextResolver(app.state.engine),
         artifact_path_resolver=DatabaseArtifactPathResolver(app.state.engine),
         group_run_starter=DatabaseGroupRunStarter(app.state.engine),
-        group_job_manager=DatabaseGroupJobManager(app.state.engine),
+        group_job_manager=DatabaseGroupJobManager(app.state.engine, settings.trpg_artifact_root),
     )
     app.include_router(artifacts.router)
     app.include_router(jobs.router)
