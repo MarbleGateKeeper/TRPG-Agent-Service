@@ -156,6 +156,8 @@ class DatabaseGroupJobManager:
                 return self._record_prepare_difficulty(session, job, payload)
             if job.type == "prepare-world" and text.strip().startswith("/trpg optional"):
                 return self._record_prepare_optional_rules(session, job, payload)
+            if job.type == "prepare-world" and text.strip().startswith("/trpg safety"):
+                return self._record_prepare_safety(session, job, payload)
             if job.type == "prepare-world":
                 if result := self._record_prepare_natural_language(session, job, payload):
                     return result
@@ -434,6 +436,14 @@ class DatabaseGroupJobManager:
                     job,
                     {**payload, "text": f"/trpg optional {optional_rule_ref}", "sourceText": payload["text"]},
                 )
+        if checkpoint.get("step") == "safety-setup":
+            safety = self._parse_natural_safety(payload["text"])
+            if safety is not None:
+                return self._record_prepare_safety(
+                    session,
+                    job,
+                    {**payload, "text": self._safety_command_text(safety), "sourceText": payload["text"]},
+                )
         return None
 
     def _match_lobby_option(self, text: str, lobby: dict, option_key: str) -> str | None:
@@ -597,6 +607,105 @@ class DatabaseGroupJobManager:
                 "接下来请约定安全工具。"
             ),
         )
+
+    def _record_prepare_safety(self, session, job, payload: dict) -> GroupJobResult:
+        checkpoint = job.checkpoint or {}
+        safety = self._parse_safety_command(payload["text"])
+        event_payload = {**payload}
+        if safety is not None:
+            event_payload["safety"] = safety
+        if "sourceText" in payload:
+            event_payload["sourceText"] = payload["sourceText"]
+        if checkpoint.get("step") != "safety-setup" or safety is None:
+            add_job_event(
+                session,
+                job_id=job.id,
+                kind="prepare-safety-rejected",
+                payload={**event_payload, "reason": "invalid-safety-format"},
+            )
+            update_job_checkpoint(session, job, {**checkpoint, "lastInput": payload})
+            return GroupJobResult(
+                ok=False,
+                job_id=job.id,
+                message="用法：/trpg safety stop=<停机词>; lines=<红线...>; veils=<帷幕...>",
+            )
+
+        add_job_event(
+            session,
+            job_id=job.id,
+            kind="prepare-safety-recorded",
+            payload=event_payload,
+        )
+        update_job_checkpoint(
+            session,
+            job,
+            {
+                **checkpoint,
+                "step": "table-confirmation",
+                "safety": safety,
+                "lastInput": payload,
+            },
+        )
+        return GroupJobResult(
+            ok=True,
+            job_id=job.id,
+            message=(
+                f"已记录安全工具：停机词 {safety['stopSignal']}\n"
+                "step=table-confirmation\n"
+                "接下来会请整桌确认最终准备内容。"
+            ),
+        )
+
+    def _parse_safety_command(self, text: str) -> dict | None:
+        body = text.strip().removeprefix("/trpg safety").strip()
+        if not body:
+            return None
+        fields = self._parse_semicolon_fields(body)
+        stop_signal = fields.get("stop") or fields.get("stopSignal") or fields.get("stop signal")
+        if not stop_signal:
+            return None
+        return {
+            "stopSignal": stop_signal,
+            "lines": self._split_safety_items(fields.get("lines", "")),
+            "veils": self._split_safety_items(fields.get("veils", "")),
+        }
+
+    def _parse_natural_safety(self, text: str) -> dict | None:
+        fields: dict[str, str] = {}
+        patterns = {
+            "stop": r"stop signal is (?P<value>[^;.!?]+)",
+            "lines": r"lines are (?P<value>[^;.!?]+)",
+            "veils": r"veils are (?P<value>[^;.!?]+)",
+        }
+        for key, pattern in patterns.items():
+            match = re.search(pattern, text, flags=re.IGNORECASE)
+            if match:
+                fields[key] = match.group("value").strip()
+        stop_signal = fields.get("stop")
+        if not stop_signal:
+            return None
+        return {
+            "stopSignal": stop_signal,
+            "lines": self._split_safety_items(fields.get("lines", "")),
+            "veils": self._split_safety_items(fields.get("veils", "")),
+        }
+
+    def _parse_semicolon_fields(self, body: str) -> dict[str, str]:
+        fields: dict[str, str] = {}
+        for part in body.split(";"):
+            if "=" not in part:
+                continue
+            key, value = part.split("=", 1)
+            fields[key.strip()] = value.strip()
+        return fields
+
+    def _split_safety_items(self, value: str) -> list[str]:
+        return [item.strip().rstrip(".") for item in value.split(",") if item.strip()]
+
+    def _safety_command_text(self, safety: dict) -> str:
+        lines = ", ".join(safety.get("lines") or [])
+        veils = ", ".join(safety.get("veils") or [])
+        return f"/trpg safety stop={safety['stopSignal']}; lines={lines}; veils={veils}"
 
     def status_for_group(self, group_id: str) -> GroupJobResult:
         with session_scope(self.engine) as session:

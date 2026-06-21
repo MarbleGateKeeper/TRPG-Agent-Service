@@ -148,6 +148,13 @@ def advance_prepare_job_to_optional_rules_selection(websocket, scenario_bundle_i
     return job_id
 
 
+def advance_prepare_job_to_safety_setup(websocket, scenario_bundle_id: str) -> str:
+    job_id = advance_prepare_job_to_optional_rules_selection(websocket, scenario_bundle_id)
+    websocket.send_json(group_message(905, 200, "/trpg optional scar-clock"))
+    websocket.receive_json()
+    return job_id
+
+
 def test_napcat_build_job_command_binds_group_and_records_multi_author_input(tmp_path):
     app = make_app(tmp_path)
     client = TestClient(app)
@@ -559,3 +566,67 @@ def test_napcat_prepare_job_rejects_optional_rule_outside_scenario_menu(tmp_path
     assert "build-world" in rejected["params"]["message"]
     assert events[-1]["kind"] == "prepare-optional-rules-rejected"
     assert events[-1]["payload"]["optionalRuleRefs"] == ["doom-clock"]
+
+
+def test_napcat_prepare_job_records_public_safety_from_command(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_safety_setup(websocket, scenario_bundle_id)
+        websocket.send_json(
+            group_message(
+                960,
+                200,
+                "/trpg safety stop=pause; lines=eye injury, animal harm; veils=romance",
+            )
+        )
+        recorded = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert job["checkpoint"]["step"] == "table-confirmation"
+    assert job["checkpoint"]["safety"] == {
+        "stopSignal": "pause",
+        "lines": ["eye injury", "animal harm"],
+        "veils": ["romance"],
+    }
+    assert "table-confirmation" in recorded["params"]["message"]
+    assert events[-1]["kind"] == "prepare-safety-recorded"
+    assert events[-1]["payload"]["safety"]["stopSignal"] == "pause"
+
+
+def test_napcat_prepare_job_records_public_safety_from_natural_language(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_safety_setup(websocket, scenario_bundle_id)
+        websocket.send_json(
+            group_message(
+                970,
+                200,
+                "Stop signal is pause; lines are eye injury; veils are romance.",
+            )
+        )
+        recorded = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert job["checkpoint"]["step"] == "table-confirmation"
+    assert job["checkpoint"]["safety"] == {
+        "stopSignal": "pause",
+        "lines": ["eye injury"],
+        "veils": ["romance"],
+    }
+    assert events[-1]["kind"] == "prepare-safety-recorded"
+    assert events[-1]["payload"]["sourceText"] == (
+        "Stop signal is pause; lines are eye injury; veils are romance."
+    )
+    assert "table-confirmation" in recorded["params"]["message"]
