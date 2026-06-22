@@ -1781,6 +1781,19 @@ class DatabaseGroupJobManager:
                 return option
         return {}
 
+    def _default_table_casting_ref(self, lobby: dict) -> str | None:
+        casting_options = [
+            option
+            for option in lobby.get("castingOptions") or []
+            if isinstance(option, dict)
+        ]
+        if len(casting_options) != 1:
+            return None
+        option = casting_options[0]
+        if option.get("id") != "table-self-build":
+            return None
+        return option["id"]
+
     def _missing_hard_requirements(
         self,
         casting_option: dict,
@@ -2117,6 +2130,19 @@ class DatabaseGroupJobManager:
     def _record_prepare_natural_language(self, session, job, payload: dict) -> GroupJobResult | None:
         checkpoint = job.checkpoint or {}
         if checkpoint.get("step") == "lobby":
+            default_casting_ref = self._default_table_casting_ref(
+                checkpoint.get("lobby") or {}
+            )
+            if default_casting_ref is not None:
+                return self._record_prepare_casting_choice(
+                    session,
+                    job,
+                    {
+                        **payload,
+                        "text": f"/trpg choose {default_casting_ref}",
+                        "sourceText": payload["text"],
+                    },
+                )
             casting_ref = self._match_lobby_option(
                 payload["text"],
                 checkpoint.get("lobby") or {},
@@ -2209,6 +2235,34 @@ class DatabaseGroupJobManager:
         checkpoint = job.checkpoint or {}
         step = checkpoint.get("step")
         if step == "lobby":
+            default_casting_ref = self._default_table_casting_ref(
+                checkpoint.get("lobby") or {}
+            )
+            if default_casting_ref is not None:
+                casting_result = self._record_prepare_casting_choice(
+                    session,
+                    job,
+                    {
+                        **payload,
+                        "text": f"/trpg choose {default_casting_ref}",
+                        "sourceText": payload["text"],
+                    },
+                )
+                if not casting_result.ok:
+                    return casting_result
+                refreshed_job = get_job(session, job.id)
+                if refreshed_job is None:
+                    return casting_result
+                job = refreshed_job
+                checkpoint = job.checkpoint or {}
+                step = checkpoint.get("step")
+                if step == "character-creation":
+                    return await self._record_prepare_natural_language_async(
+                        session,
+                        job,
+                        payload,
+                    )
+                return casting_result
             casting_result = await self.prepare_menu_selection_runner.select_result(
                 player_text=payload["text"],
                 lobby=checkpoint.get("lobby") or {},

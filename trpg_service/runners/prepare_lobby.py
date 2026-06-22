@@ -45,6 +45,48 @@ def _compact_labeled_items(items: list[dict]) -> list[dict]:
     )
 
 
+def _compact_table_character_creation(player_setup: dict) -> dict:
+    character_creation = player_setup.get("characterCreation")
+    if not isinstance(character_creation, dict):
+        return {}
+    return {
+        field: character_creation[field]
+        for field in (
+            "hardRequirements",
+            "recommendedRequirements",
+            "statStandard",
+            "runtimeExtensible",
+            "contentRefs",
+        )
+        if field in character_creation
+    }
+
+
+def _default_table_casting_option(player_setup: dict, character_creation: dict) -> dict | None:
+    if not character_creation:
+        return None
+    option = {
+        "id": "table-self-build",
+        "name": "入场角色",
+        "kind": "self-build",
+        "descriptionSpoilerFree": "按这张桌子的建角标准创建或导入一位角色。",
+        "characterCreation": character_creation,
+    }
+    hard_requirements = character_creation.get("hardRequirements")
+    if hard_requirements:
+        option["hardRequirements"] = hard_requirements
+    recommended_requirements = character_creation.get("recommendedRequirements")
+    if recommended_requirements:
+        option["recommendedRequirements"] = recommended_requirements
+    stat_standard = character_creation.get("statStandard") or player_setup.get("statStandard")
+    if stat_standard:
+        option["statStandard"] = stat_standard
+    content_refs = character_creation.get("contentRefs") or player_setup.get("contentRefs")
+    if content_refs:
+        option["contentRefs"] = content_refs
+    return option
+
+
 def _compact_world_facts(local_canon: dict) -> list[dict]:
     entities = local_canon.get("entities") if isinstance(local_canon, dict) else None
     if not isinstance(entities, list):
@@ -88,30 +130,39 @@ def load_scenario_bundle_lobby(bundle_path: str | Path) -> ScenarioBundleLobby:
         scenario = _read_json_member(archive, scenario_file)
     meta = scenario.get("meta") or {}
     player_setup = scenario.get("playerSetup") or {}
+    table_character_creation = _compact_table_character_creation(player_setup)
+    casting_options = _compact_options(
+        player_setup.get("castingOptions") or [],
+        (
+            "id",
+            "name",
+            "kind",
+            "descriptionSpoilerFree",
+            "hardRequirements",
+            "recommendedRequirements",
+            "characterCreation",
+            "statStandard",
+            "entryRefs",
+            "strongStartRef",
+            "leverage",
+            "contentRefs",
+            "pregenRef",
+            "secretObjective",
+        ),
+    )
+    if not casting_options:
+        default_casting = _default_table_casting_option(
+            player_setup,
+            table_character_creation,
+        )
+        if default_casting is not None:
+            casting_options = [default_casting]
     lobby = {
         "scenarioId": meta.get("scenarioId") or manifest.get("scenarioId"),
         "contentMode": meta.get("contentMode", "authored-scenario"),
         "briefSpoilerFree": player_setup.get("briefSpoilerFree", ""),
         "partySize": player_setup.get("partySize", {}),
-        "castingOptions": _compact_options(
-            player_setup.get("castingOptions") or [],
-            (
-                "id",
-                "name",
-                "kind",
-                "descriptionSpoilerFree",
-                "hardRequirements",
-                "recommendedRequirements",
-                "characterCreation",
-                "statStandard",
-                "entryRefs",
-                "strongStartRef",
-                "leverage",
-                "contentRefs",
-                "pregenRef",
-                "secretObjective",
-            ),
-        ),
+        "castingOptions": casting_options,
         "difficultyPresets": _compact_options(
             scenario.get("difficultyPresets") or [],
             ("id", "name", "experienceNote"),
@@ -121,6 +172,8 @@ def load_scenario_bundle_lobby(bundle_path: str | Path) -> ScenarioBundleLobby:
             ("id", "name", "impactSpoilerFree"),
         ),
     }
+    if table_character_creation:
+        lobby["characterCreation"] = table_character_creation
     access_points = _compact_labeled_items(scenario.get("accessPoints") or [])
     if access_points:
         lobby["accessPoints"] = access_points

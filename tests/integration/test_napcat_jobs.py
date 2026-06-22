@@ -286,6 +286,49 @@ def write_scenario_bundle(
     return path
 
 
+def write_table_character_standard_scenario_bundle(path: Path) -> Path:
+    manifest = {
+        "bundleType": "scenario",
+        "schemaVersion": "0.1",
+        "scenarioId": "open-table",
+        "producedBy": "build",
+        "handoffTo": "prepare",
+        "primary": {"role": "scenario", "file": "open-table.scn.json"},
+    }
+    scenario = {
+        "meta": {"scenarioId": "open-table", "contentMode": "authored-scenario"},
+        "playerSetup": {
+            "briefSpoilerFree": "A frontier city opens its rolls to any plausible arrival.",
+            "partySize": {"min": 1, "max": 4, "supportsSolo": True},
+            "characterCreation": {
+                "hardRequirements": [
+                    {
+                        "id": "frontier-city-reason",
+                        "text": "Must have a concrete reason to enter the frontier city.",
+                        "mustMention": "frontier city",
+                    }
+                ],
+                "recommendedRequirements": [
+                    "Bring one unresolved tie to a guild, family, or expedition."
+                ],
+            },
+            "statStandard": {"scale": "grounded", "maxRank": 2},
+            "optionalRules": [],
+        },
+        "difficultyPresets": [
+            {"id": "standard", "name": "Standard", "experienceNote": "The road stays fair."}
+        ],
+        "statSchema": {
+            "mode": "freeform",
+            "dimensions": [{"id": "grit", "name": "Grit"}],
+        },
+    }
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr("open-table.scn.json", json.dumps(scenario))
+    return path
+
+
 def write_rule_package_runtime_extensible_scenario_bundle(path: Path) -> Path:
     rule_dir = "deps/obsidian-gate-core@0.1.0.ruleengine"
     rule_manifest_file = f"{rule_dir}/obsidian-gate-core.ruleengine.json"
@@ -6109,6 +6152,57 @@ def test_napcat_prepare_job_uses_model_for_casting_natural_language(tmp_path):
     assert events[-1]["kind"] == "prepare-casting-selected"
     assert events[-1]["payload"]["sourceText"] == player_text
     assert "keeper" in selected["params"]["message"]
+
+
+def test_napcat_prepare_job_enters_character_creation_from_table_standard_without_casting_menu(
+    tmp_path,
+):
+    app = make_app(tmp_path)
+    bundle = write_table_character_standard_scenario_bundle(
+        tmp_path / "open-table.scenario-bundle.zip"
+    )
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "name": "Mira",
+                "summary": "A guild cartographer with a family debt in the frontier city.",
+                "stats": {"grit": 2},
+                "requirementSatisfaction": {
+                    "frontier-city-reason": "Has a concrete reason to enter the frontier city."
+                },
+            }
+        )
+    )
+    app.state.floor_runtime.group_job_manager.prepare_character_runner.provider = provider
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(3176, 200, f"/prepare world {scenario_bundle_id}"))
+        lobby_message = websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+        player_text = (
+            "I want to make a guild cartographer whose family debt pulls her into the city."
+        )
+        websocket.send_json(group_message(3177, 200, player_text))
+        drafted = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+    static_prompt = provider.requests[0].messages[1]["content"]
+    dynamic_prompt = provider.requests[0].messages[2]["content"]
+
+    assert "table-self-build" in lobby_message["params"]["message"]
+    assert job["checkpoint"]["step"] == "character-confirmation"
+    assert job["checkpoint"]["selectedCasting"]["castingOptionRef"] == "table-self-build"
+    assert job["checkpoint"]["pendingCharacterDrafts"]["200"]["name"] == "Mira"
+    assert provider.requests[0].purpose == "prepare-character"
+    assert player_text in dynamic_prompt
+    assert "Must have a concrete reason to enter the frontier city." in static_prompt
+    assert events[-2]["kind"] == "prepare-casting-selected"
+    assert events[-2]["payload"]["sourceText"] == player_text
+    assert events[-1]["kind"] == "prepare-character-draft-submitted"
+    assert "Mira" in drafted["params"]["message"]
 
 
 def test_napcat_prepare_job_keeps_build_declared_self_build_standards_in_model_context(

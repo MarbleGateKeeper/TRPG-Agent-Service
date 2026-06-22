@@ -107,6 +107,49 @@ def write_scenario_bundle(path: Path, bundle_type: str = "scenario") -> Path:
     return path
 
 
+def write_scenario_bundle_with_table_character_standard(path: Path) -> Path:
+    manifest = {
+        "bundleType": "scenario",
+        "schemaVersion": "0.1",
+        "scenarioId": "open-table",
+        "producedBy": "build",
+        "handoffTo": "prepare",
+        "primary": {"role": "scenario", "file": "open-table.scn.json"},
+    }
+    scenario = {
+        "meta": {"scenarioId": "open-table", "contentMode": "authored-scenario"},
+        "playerSetup": {
+            "briefSpoilerFree": "A frontier city opens its rolls to any plausible arrival.",
+            "partySize": {"min": 1, "max": 4, "supportsSolo": True},
+            "characterCreation": {
+                "hardRequirements": [
+                    {
+                        "id": "frontier-city-reason",
+                        "text": "Must have a concrete reason to enter the frontier city.",
+                        "mustMention": "frontier city",
+                    }
+                ],
+                "recommendedRequirements": [
+                    "Bring one unresolved tie to a guild, family, or expedition."
+                ],
+                "runtimeExtensible": [{"type": "faction", "stage": "prepare"}],
+            },
+            "statStandard": {"scale": "grounded", "maxRank": 2},
+            "contentRefs": ["starter:traveler"],
+            "optionalRules": [],
+        },
+        "difficultyPresets": [{"id": "standard", "experienceNote": "The road stays fair."}],
+        "statSchema": {
+            "mode": "freeform",
+            "dimensions": [{"id": "grit", "name": "Grit"}],
+        },
+    }
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr("open-table.scn.json", json.dumps(scenario))
+    return path
+
+
 def test_load_scenario_bundle_lobby_extracts_player_menu(tmp_path):
     bundle = write_scenario_bundle(tmp_path / "demo.scenario-bundle.zip")
 
@@ -184,6 +227,63 @@ def test_load_scenario_bundle_lobby_extracts_player_menu(tmp_path):
                     "status": "pending-review",
                 },
             ],
+        }
+    ]
+
+
+def test_load_scenario_bundle_lobby_creates_default_entry_from_table_character_standard(
+    tmp_path,
+):
+    bundle = write_scenario_bundle_with_table_character_standard(
+        tmp_path / "open-table.scenario-bundle.zip"
+    )
+
+    context = load_scenario_bundle_lobby(bundle)
+
+    assert context.lobby["characterCreation"] == {
+        "hardRequirements": [
+            {
+                "id": "frontier-city-reason",
+                "text": "Must have a concrete reason to enter the frontier city.",
+                "mustMention": "frontier city",
+            }
+        ],
+        "recommendedRequirements": [
+            "Bring one unresolved tie to a guild, family, or expedition."
+        ],
+        "runtimeExtensible": [{"type": "faction", "stage": "prepare"}],
+    }
+    assert context.lobby["castingOptions"] == [
+        {
+            "id": "table-self-build",
+            "name": "入场角色",
+            "kind": "self-build",
+            "descriptionSpoilerFree": "按这张桌子的建角标准创建或导入一位角色。",
+            "characterCreation": {
+                "hardRequirements": [
+                    {
+                        "id": "frontier-city-reason",
+                        "text": "Must have a concrete reason to enter the frontier city.",
+                        "mustMention": "frontier city",
+                    }
+                ],
+                "recommendedRequirements": [
+                    "Bring one unresolved tie to a guild, family, or expedition."
+                ],
+                "runtimeExtensible": [{"type": "faction", "stage": "prepare"}],
+            },
+            "hardRequirements": [
+                {
+                    "id": "frontier-city-reason",
+                    "text": "Must have a concrete reason to enter the frontier city.",
+                    "mustMention": "frontier city",
+                }
+            ],
+            "recommendedRequirements": [
+                "Bring one unresolved tie to a guild, family, or expedition."
+            ],
+            "statStandard": {"scale": "grounded", "maxRank": 2},
+            "contentRefs": ["starter:traveler"],
         }
     ]
 
