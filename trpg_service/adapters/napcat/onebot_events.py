@@ -38,14 +38,22 @@ def normalize_event(event: dict) -> NormalizedNapCatEvent:
 
 
 def _message_text(event: dict) -> str:
+    message = event.get("message")
+    if isinstance(message, list):
+        text = _segment_list_text(message)
+        if text:
+            return text
     raw_message = event.get("raw_message")
     if isinstance(raw_message, str) and raw_message:
         return raw_message
-    message = event.get("message")
     if isinstance(message, str):
         return message
     if not isinstance(message, list):
         return ""
+    return ""
+
+
+def _segment_list_text(message: list) -> str:
     text = "".join(piece for segment in message if (piece := _segment_text(segment)))
     return re.sub(r"\s+", " ", text).strip()
 
