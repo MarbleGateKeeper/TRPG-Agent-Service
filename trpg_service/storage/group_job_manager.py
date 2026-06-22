@@ -3451,6 +3451,10 @@ class DatabaseGroupJobManager:
             "",
             str(draft.get("summary") or ""),
         ]
+        self._extend_build_review_section(lines, "作者可读世界图", draft.get("worldMap"))
+        self._extend_build_review_section(lines, "这一轮变更", draft.get("changeLedger"))
+        self._extend_build_review_section(lines, "需要拍板", draft.get("reviewFocus"))
+        self._extend_build_pending_facts(lines, draft.get("pendingFacts"))
         questions = draft.get("questions") or []
         if questions:
             lines.extend(["", "需要作者确认的问题："])
@@ -3462,6 +3466,47 @@ class DatabaseGroupJobManager:
             ]
         )
         return "\n".join(lines)
+
+    def _extend_build_review_section(
+        self,
+        lines: list[str],
+        title: str,
+        items,
+    ) -> None:
+        normalized = self._build_review_items(items)
+        if not normalized:
+            return
+        lines.extend(["", f"{title}："])
+        lines.extend(f"- {item}" for item in normalized)
+
+    def _extend_build_pending_facts(self, lines: list[str], facts) -> None:
+        normalized = self._build_pending_fact_items(facts)
+        if not normalized:
+            return
+        lines.extend(["", "待确认承重事实："])
+        lines.extend(f"- {item}" for item in normalized)
+
+    def _build_review_items(self, items) -> list[str]:
+        if not isinstance(items, list):
+            return []
+        return [str(item).strip() for item in items if str(item).strip()]
+
+    def _build_pending_fact_items(self, facts) -> list[str]:
+        if not isinstance(facts, list):
+            return []
+        rendered = []
+        for fact in facts:
+            if isinstance(fact, dict):
+                subject = str(fact.get("subject") or "").strip()
+                value = str(fact.get("fact") or fact.get("value") or "").strip()
+                status = str(fact.get("status") or "pending-review").strip()
+                if subject and value:
+                    rendered.append(f"{subject}: {value} ({status})")
+                elif value:
+                    rendered.append(f"{value} ({status})")
+            elif str(fact).strip():
+                rendered.append(str(fact).strip())
+        return rendered
 
     def _build_scenario_manifest(
         self,

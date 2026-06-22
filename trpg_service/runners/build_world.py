@@ -150,6 +150,10 @@ class BuildMilestoneRunner:
             "summary": parsed["summary"],
             "proposal": parsed["proposal"],
             "questions": parsed.get("questions") or [],
+            "worldMap": parsed.get("worldMap") or [],
+            "changeLedger": parsed.get("changeLedger") or [],
+            "reviewFocus": parsed.get("reviewFocus") or [],
+            "pendingFacts": parsed.get("pendingFacts") or [],
             "source": "model",
             "confirmedBefore": self._confirmed_ids(confirmed_milestones),
         }
@@ -313,7 +317,14 @@ class BuildMilestoneRunner:
                     "Return one JSON object with keys summary, proposal, and questions. "
                     "summary must be author-facing prose. proposal must contain concrete "
                     "playable decisions for this milestone, not generic labels. questions "
-                    "must be a short list of useful author-facing questions. If you need a "
+                    "must be a short list of useful author-facing questions. Also include "
+                    "worldMap, changeLedger, reviewFocus, and pendingFacts when there is "
+                    "useful author-review context: worldMap is the current author-readable "
+                    "map of what the world has become; changeLedger names what was kept, "
+                    "changed, merged, or set aside in this draft; reviewFocus names the "
+                    "concrete decisions the author should approve or correct; pendingFacts "
+                    "lists load-bearing generated facts that still need author confirmation. "
+                    "Do not expose internal schema or pipeline terms in those fields. If you need a "
                     "registered URL or artifact before drafting, first return JSON with "
                     "toolRequests using tool=read_material. If you need broader subject "
                     "research before drafting, first return JSON with toolRequests using "
@@ -383,6 +394,10 @@ class BuildMilestoneRunner:
             "summary": parsed["summary"].strip(),
             "proposal": parsed["proposal"],
             "questions": [str(question) for question in questions or []],
+            "worldMap": self._string_list(parsed.get("worldMap")),
+            "changeLedger": self._string_list(parsed.get("changeLedger")),
+            "reviewFocus": self._string_list(parsed.get("reviewFocus")),
+            "pendingFacts": self._pending_facts(parsed.get("pendingFacts")),
         }
 
     def _confirmed_ids(self, confirmed_milestones: list[dict]) -> list[str]:
@@ -391,3 +406,33 @@ class BuildMilestoneRunner:
             for milestone in confirmed_milestones
             if isinstance(milestone, dict) and isinstance(milestone.get("id"), str)
         ]
+
+    def _string_list(self, value) -> list[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return [value.strip()] if value.strip() else []
+        if not isinstance(value, list):
+            return []
+        return [str(item).strip() for item in value if str(item).strip()]
+
+    def _pending_facts(self, value) -> list[dict]:
+        if value is None:
+            return []
+        if isinstance(value, dict):
+            value = [value]
+        if not isinstance(value, list):
+            return []
+        facts = []
+        for item in value:
+            if isinstance(item, dict):
+                fact = {
+                    str(key): str(field).strip()
+                    for key, field in item.items()
+                    if str(field).strip()
+                }
+                if fact:
+                    facts.append(fact)
+            elif str(item).strip():
+                facts.append({"fact": str(item).strip(), "status": "pending-review"})
+        return facts

@@ -530,6 +530,63 @@ def test_napcat_build_job_drafts_first_milestone_from_starting_brief(tmp_path):
     )
 
 
+def test_napcat_build_draft_renders_author_world_map_and_review_context(tmp_path):
+    app = make_app(tmp_path)
+    app.state.floor_runtime.group_job_manager.build_runner = BuildMilestoneRunner(
+        provider=RecordingProvider(
+            json.dumps(
+                {
+                    "summary": "The observatory has become a compact ghost mystery.",
+                    "proposal": {"anchor": "the dome clock strikes thirteen"},
+                    "worldMap": [
+                        "The dead astronomer wants the clock repaired, not revenge.",
+                        "The town council benefits if the observatory stays sealed.",
+                    ],
+                    "changeLedger": [
+                        "Kept the kind ghost from the original brief.",
+                        "Set aside the war subplot as a later seed.",
+                    ],
+                    "reviewFocus": [
+                        "Confirm whether the council is corrupt or merely afraid.",
+                    ],
+                    "pendingFacts": [
+                        {
+                            "subject": "dead astronomer",
+                            "fact": "was murdered by the council",
+                            "status": "pending-review",
+                        }
+                    ],
+                    "questions": ["Should the ending feel hopeful or bitter?"],
+                }
+            )
+        )
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(8032, 200, "/trpg build Haunted observatory"))
+        drafted = websocket.receive_json()
+        job_id = extract_job_id(drafted["params"]["message"])
+
+    job = client.get(f"/jobs/{job_id}").json()
+    message = drafted["params"]["message"]
+
+    assert "作者可读世界图" in message
+    assert "The dead astronomer wants the clock repaired" in message
+    assert "这一轮变更" in message
+    assert "Set aside the war subplot" in message
+    assert "需要拍板" in message
+    assert "council is corrupt" in message
+    assert "待确认承重事实" in message
+    assert "dead astronomer" in message
+    assert job["checkpoint"]["currentMilestone"]["worldMap"][0] == (
+        "The dead astronomer wants the clock repaired, not revenge."
+    )
+    assert job["checkpoint"]["currentMilestone"]["pendingFacts"][0]["status"] == (
+        "pending-review"
+    )
+
+
 def test_napcat_build_job_initiator_can_cancel_with_natural_language(tmp_path):
     app = make_app(tmp_path)
     client = TestClient(app)

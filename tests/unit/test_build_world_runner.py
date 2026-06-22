@@ -71,6 +71,10 @@ async def test_build_milestone_runner_uses_provider_for_structured_draft():
             "scope": "one-shot",
         },
         "questions": ["Do you want the ghost to be sympathetic?"],
+        "worldMap": [],
+        "changeLedger": [],
+        "reviewFocus": [],
+        "pendingFacts": [],
         "source": "model",
         "confirmedBefore": [],
     }
@@ -196,6 +200,113 @@ async def test_build_milestone_runner_preserves_player_packaging_proposal():
     assert draft["proposal"]["castingOptions"][0]["id"] == "keeper"
     assert draft["proposal"]["difficultyPresets"][0]["id"] == "soft"
     assert draft["proposal"]["optionalRules"][0]["id"] == "scar-clock"
+
+
+@pytest.mark.asyncio
+async def test_build_milestone_runner_preserves_author_review_context_fields():
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "summary": "The observatory is becoming a compact pressure-cooker mystery.",
+                "proposal": {"anchor": "the dome clock strikes thirteen"},
+                "worldMap": [
+                    "The dead astronomer wants the clock repaired, not revenge.",
+                    "The town council benefits if the observatory stays sealed.",
+                ],
+                "changeLedger": [
+                    "Kept the kind ghost from the original brief.",
+                    "Set aside the war subplot as a later seed.",
+                ],
+                "reviewFocus": [
+                    "Confirm whether the council is corrupt or merely afraid.",
+                ],
+                "pendingFacts": [
+                    {
+                        "subject": "dead astronomer",
+                        "fact": "was murdered by the council",
+                        "status": "pending-review",
+                    }
+                ],
+                "questions": ["Should the ending feel hopeful or bitter?"],
+            }
+        )
+    )
+    runner = BuildMilestoneRunner(provider=provider)
+
+    draft = await runner.draft_milestone(
+        milestone_id="scale-and-budget",
+        title="Scale",
+        brief="Haunted observatory",
+        confirmed_milestones=[],
+        public_notes=[],
+    )
+
+    system_prompt = provider.requests[0].messages[0]["content"]
+    assert "worldMap" in system_prompt
+    assert "changeLedger" in system_prompt
+    assert "pendingFacts" in system_prompt
+    assert draft["worldMap"] == [
+        "The dead astronomer wants the clock repaired, not revenge.",
+        "The town council benefits if the observatory stays sealed.",
+    ]
+    assert draft["changeLedger"] == [
+        "Kept the kind ghost from the original brief.",
+        "Set aside the war subplot as a later seed.",
+    ]
+    assert draft["reviewFocus"] == [
+        "Confirm whether the council is corrupt or merely afraid.",
+    ]
+    assert draft["pendingFacts"] == [
+        {
+            "subject": "dead astronomer",
+            "fact": "was murdered by the council",
+            "status": "pending-review",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_build_milestone_runner_accepts_string_review_context_fields():
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "summary": "The observatory remains playable.",
+                "proposal": {"anchor": "dome clock"},
+                "worldMap": "The ghost asks for repair, not revenge.",
+                "changeLedger": "Merged the clock and ghost pressure into one hook.",
+                "reviewFocus": "Confirm whether the council is afraid or guilty.",
+                "pendingFacts": {
+                    "subject": "town council",
+                    "fact": "covered up the death",
+                    "status": "pending-review",
+                },
+                "questions": [],
+            }
+        )
+    )
+    runner = BuildMilestoneRunner(provider=provider)
+
+    draft = await runner.draft_milestone(
+        milestone_id="scale-and-budget",
+        title="Scale",
+        brief="Haunted observatory",
+        confirmed_milestones=[],
+        public_notes=[],
+    )
+
+    assert draft["source"] == "model"
+    assert draft["worldMap"] == ["The ghost asks for repair, not revenge."]
+    assert draft["changeLedger"] == [
+        "Merged the clock and ghost pressure into one hook."
+    ]
+    assert draft["reviewFocus"] == ["Confirm whether the council is afraid or guilty."]
+    assert draft["pendingFacts"] == [
+        {
+            "subject": "town council",
+            "fact": "covered up the death",
+            "status": "pending-review",
+        }
+    ]
 
 
 @pytest.mark.asyncio
