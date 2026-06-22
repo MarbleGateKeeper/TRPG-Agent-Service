@@ -4,6 +4,7 @@ from collections.abc import Callable
 from trpg_service.ai.providers.base import ModelProvider, ModelRequest
 from trpg_service.floor.audience import AudienceEnvelope, parse_audience_text
 from trpg_service.runners.run_context import load_prepared_bundle_context, load_run_state
+from trpg_service.runners.rule_tools import resolve_rule_request
 from trpg_service.runners.run_turn_output import RunTurnOutput, split_run_state_patch
 from trpg_service.runners.tool_loop import run_tool_requests
 
@@ -22,10 +23,12 @@ class RunTurnRunner:
         provider: ModelProvider,
         material_reader: Callable[[dict], dict] | None = None,
         web_searcher: Callable[[dict], dict] | None = None,
+        rule_resolver: Callable[[dict], dict] | None = None,
     ):
         self.provider = provider
         self.material_reader = material_reader
         self.web_searcher = web_searcher
+        self.rule_resolver = rule_resolver
 
     async def run_turn(
         self,
@@ -73,6 +76,13 @@ class RunTurnRunner:
             response.text,
             material_reader=self.material_reader,
             web_searcher=self.web_searcher,
+            rule_resolver=self.rule_resolver
+            or (
+                lambda request: resolve_rule_request(
+                    prepared_bundle_paths or [],
+                    request,
+                )
+            ),
         )
         if tool_results:
             prompt_messages = self._prompt_messages(
@@ -171,6 +181,11 @@ class RunTurnRunner:
                         "messages": messages,
                         "toolResults": material_tool_results,
                         "materialToolResults": material_tool_results,
+                        "ruleToolResults": [
+                            result
+                            for result in material_tool_results
+                            if result.get("tool") == "resolve_rule"
+                        ],
                     }
                 ),
             },

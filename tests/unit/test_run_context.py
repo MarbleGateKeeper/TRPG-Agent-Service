@@ -52,6 +52,7 @@ def write_rule_package_prepared_bundle(path: Path) -> Path:
     rule_manifest_file = f"{rule_dir}/obsidian-d6.ruleengine.json"
     rule_doc_file = f"{rule_dir}/rules.md"
     engine_file = f"{rule_dir}/engine.py"
+    risk_file = f"{rule_dir}/risk.py"
     content_file = f"{rule_dir}/content/moves.json"
     manifest = {
         "bundleType": "prepared",
@@ -68,7 +69,7 @@ def write_rule_package_prepared_bundle(path: Path) -> Path:
                 "package": "obsidian-d6",
                 "version": "0.1.0",
                 "file": rule_manifest_file,
-                "members": [engine_file, rule_doc_file, content_file],
+                "members": [engine_file, risk_file, rule_doc_file, content_file],
             }
         ],
     }
@@ -112,8 +113,14 @@ def write_rule_package_prepared_bundle(path: Path) -> Path:
         archive.writestr(
             engine_file,
             "def resolve(request, state):\n"
-            "    return {'ok': True, 'request': request, 'state': state}\n",
+            "    return {\n"
+            "        'ok': True,\n"
+            "        'total': request.get('rollTotal'),\n"
+            "        'outcome': 'clean-success' if request.get('rollTotal', 0) >= 10 else 'cost',\n"
+            "        'scene': state.get('position', {}).get('scene'),\n"
+            "    }\n",
         )
+        archive.writestr(risk_file, "RISK = 'fixture'\n")
         archive.writestr(content_file, json.dumps([{"id": "pressure", "kind": "move"}]))
     return path
 
@@ -238,6 +245,7 @@ def test_load_prepared_bundle_context_indexes_vendored_rule_packages(tmp_path):
             "file": "deps/obsidian-d6@0.1.0.ruleengine/obsidian-d6.ruleengine.json",
             "members": [
                 "deps/obsidian-d6@0.1.0.ruleengine/engine.py",
+                "deps/obsidian-d6@0.1.0.ruleengine/risk.py",
                 "deps/obsidian-d6@0.1.0.ruleengine/rules.md",
                 "deps/obsidian-d6@0.1.0.ruleengine/content/moves.json",
             ],
@@ -489,6 +497,55 @@ async def test_run_turn_runner_lets_model_request_web_search_before_narrating(tm
     assert "Eclipse folklore often frames delayed bells" in second_prompt
     assert output.envelopes[0].kind == "public"
     assert output.envelopes[0].text == "The clocktower omen resolves into three delayed chimes."
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_lets_model_request_rule_resolution_before_narrating(tmp_path):
+    bundle = write_rule_package_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    provider = SequencedProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "req_rule",
+                            "tool": "resolve_rule",
+                            "package": "obsidian-d6",
+                            "request": {
+                                "kind": "check",
+                                "actor": "pc1",
+                                "stat": "nerve",
+                                "rollTotal": 11,
+                            },
+                            "state": {
+                                "position": {"scene": "opening"},
+                                "worldState": {"overlay": {}},
+                            },
+                            "reason": "Need the rule package result before narrating the lock test.",
+                        }
+                    ]
+                }
+            ),
+            "The lock gives way cleanly.",
+        ]
+    )
+    runner = RunTurnRunner(provider=provider)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["art_1"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I test the lock."}],
+        prepared_bundle_paths=[bundle],
+    )
+
+    assert len(provider.requests) == 2
+    second_prompt = provider.requests[1].messages[1]["content"]
+    assert "ruleToolResults" in second_prompt
+    assert "req_rule" in second_prompt
+    assert "clean-success" in second_prompt
+    assert "opening" in second_prompt
+    assert output.envelopes[0].kind == "public"
+    assert output.envelopes[0].text == "The lock gives way cleanly."
 
 
 @pytest.mark.asyncio
