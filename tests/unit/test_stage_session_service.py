@@ -126,3 +126,32 @@ async def test_stage_session_returns_unknown_tool_as_controlled_tool_error():
     second_prompt = provider.requests[1].messages[-1]["content"]
     assert "unsupported_tool" in second_prompt
     assert "select_scenario_bundle" in second_prompt
+
+
+@pytest.mark.asyncio
+async def test_stage_session_prompt_lists_available_tools_and_call_format():
+    provider = SequentialProvider(["I can continue naturally."])
+    service = InMemoryStageSessionService(
+        provider=provider,
+        tool_handlers={
+            "save_draft_version": lambda request, workspace: {"ok": True},
+            "update_workspace_summary": lambda request, workspace: {"ok": True},
+        },
+    )
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="Keep building the dragon senate draft.",
+            group_id="100",
+            user_id="200",
+            message_id="m3",
+            raw={},
+        )
+    )
+
+    system_prompt = provider.requests[0].messages[0]["content"]
+    assert "toolRequests" in system_prompt
+    assert "save_draft_version" in system_prompt
+    assert "update_workspace_summary" in system_prompt

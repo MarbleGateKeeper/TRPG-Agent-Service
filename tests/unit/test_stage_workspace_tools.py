@@ -7,7 +7,10 @@ from trpg_service.stage_sessions.service import InMemoryStageSessionService
 from trpg_service.stage_sessions.types import StageInbound
 from trpg_service.stage_sessions.workspace_tools import StageWorkspaceTools
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
-from trpg_service.storage.repositories import get_or_create_stage_session
+from trpg_service.storage.repositories import (
+    append_stage_session_event,
+    get_or_create_stage_session,
+)
 
 
 class QueueProvider:
@@ -170,3 +173,98 @@ async def test_persisted_stage_workspace_is_injected_into_followup_model_prompt(
         assert stage_session.workspace["summaries"][0]["summary"] == (
             "The table is preparing a self-built character."
         )
+
+
+@pytest.mark.asyncio
+async def test_persisted_recent_events_are_injected_into_followup_model_prompt(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-events.db'}")
+    create_tables(engine)
+    first_provider = QueueProvider(["I will keep the old request in view."])
+    first_service = InMemoryStageSessionService(
+        provider=first_provider,
+        engine=engine,
+        tool_handlers=StageWorkspaceTools().tool_handlers(),
+    )
+    await first_service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="Keep the old temple beneath the dragon senate.",
+            group_id="100",
+            user_id="200",
+            message_id="m1",
+            raw={},
+        )
+    )
+
+    second_provider = QueueProvider(["Continuing."])
+    second_service = InMemoryStageSessionService(
+        provider=second_provider,
+        engine=engine,
+        tool_handlers=StageWorkspaceTools().tool_handlers(),
+    )
+    await second_service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="Continue that thread.",
+            group_id="100",
+            user_id="200",
+            message_id="m2",
+            raw={},
+        )
+    )
+
+    first_prompt = "\n".join(
+        message["content"] for message in second_provider.requests[0].messages
+    )
+    assert "STAGE_RECENT_EVENTS" in first_prompt
+    assert "Keep the old temple beneath the dragon senate." in first_prompt
+    assert "Continue that thread." in first_prompt
+
+
+@pytest.mark.asyncio
+async def test_recent_event_prompt_uses_bounded_window(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-event-window.db'}")
+    create_tables(engine)
+    with session_scope(engine) as session:
+        stage_session = get_or_create_stage_session(
+            session,
+            stage="build-world",
+            scope="group",
+            group_id="100",
+            user_id=None,
+        )
+        for index in range(5):
+            append_stage_session_event(
+                session,
+                stage_session.id,
+                "inbound",
+                {"text": f"historical note {index}", "messageId": f"old_{index}"},
+            )
+    provider = QueueProvider(["Continuing with a bounded window."])
+    service = InMemoryStageSessionService(
+        provider=provider,
+        engine=engine,
+        tool_handlers=StageWorkspaceTools().tool_handlers(),
+        recent_event_limit=3,
+    )
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="latest note",
+            group_id="100",
+            user_id="200",
+            message_id="latest",
+            raw={},
+        )
+    )
+
+    first_prompt = "\n".join(message["content"] for message in provider.requests[0].messages)
+    assert "historical note 0" not in first_prompt
+    assert "historical note 1" not in first_prompt
+    assert "historical note 3" in first_prompt
+    assert "historical note 4" in first_prompt
+    assert "latest note" in first_prompt

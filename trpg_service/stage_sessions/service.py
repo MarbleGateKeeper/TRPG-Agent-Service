@@ -10,6 +10,7 @@ from trpg_service.storage.models import StageSessionRecord
 from trpg_service.storage.repositories import (
     append_stage_session_event,
     get_or_create_stage_session,
+    list_stage_session_events,
     update_stage_session_workspace,
 )
 from trpg_service.stage_sessions.types import (
@@ -29,6 +30,8 @@ class InMemoryStageSessionService:
     workspace: dict = field(default_factory=dict)
     engine: Engine | None = None
     max_tool_rounds: int = 3
+    recent_event_limit: int = 8
+    recent_events: list[dict] = field(default_factory=list)
 
     async def handle_inbound(self, inbound: StageInbound) -> StageSessionResult:
         stage_session_id = self._load_persisted_session(inbound)
@@ -37,6 +40,17 @@ class InMemoryStageSessionService:
             "inbound": inbound,
         }
         self.events.append(inbound_event)
+        self.recent_events.append(
+            {
+                "kind": "inbound",
+                "payload": {
+                    "messageId": inbound.message_id,
+                    "text": inbound.text,
+                    "userId": inbound.user_id,
+                },
+            }
+        )
+        self.recent_events = self.recent_events[-self.recent_event_limit :]
         self._persist_event(
             stage_session_id,
             "inbound",
@@ -92,6 +106,15 @@ class InMemoryStageSessionService:
                 self.workspace = dict(stage_session.workspace)
             else:
                 self.workspace = {}
+            self.recent_events = [
+                {
+                    "kind": event.kind,
+                    "payload": dict(event.payload),
+                }
+                for event in list_stage_session_events(session, stage_session.id)[
+                    -self.recent_event_limit :
+                ]
+            ]
             return stage_session.id
 
     def _persist_event(
@@ -125,6 +148,8 @@ class InMemoryStageSessionService:
             "text": text,
         }
         self.events.append(event)
+        self.recent_events.append({"kind": "model-response", "payload": {"text": text}})
+        self.recent_events = self.recent_events[-self.recent_event_limit :]
         self._persist_event(
             stage_session_id,
             "model-response",
@@ -149,6 +174,18 @@ class InMemoryStageSessionService:
             "payload": result.payload,
         }
         self.events.append(event)
+        self.recent_events.append(
+            {
+                "kind": "tool-result",
+                "payload": {
+                    "tool": result.tool,
+                    "requestId": result.request_id,
+                    "status": result.status,
+                    "payload": result.payload,
+                },
+            }
+        )
+        self.recent_events = self.recent_events[-self.recent_event_limit :]
         self._persist_event(
             stage_session_id,
             "tool-result",
@@ -205,7 +242,10 @@ class InMemoryStageSessionService:
                     f"{inbound.stage} conversation directly with users. "
                     "Use tools for validation, persistence, material reading, "
                     "and artifact operations; do not expose internal schema "
-                    "or workflow jargon in player-facing replies."
+                    "or workflow jargon in player-facing replies. "
+                    "When a tool is needed, reply with JSON containing "
+                    'toolRequests:[{id,tool,...payload}]. Available tools: '
+                    f"{', '.join(sorted(self.tool_handlers)) or '(none)'}."
                 ),
             },
             {
@@ -228,6 +268,14 @@ class InMemoryStageSessionService:
                 {
                     "role": "user",
                     "content": "STAGE_WORKSPACE\n" + _stable_json(self.workspace),
+                }
+            )
+        if self.recent_events:
+            messages.append(
+                {
+                    "role": "user",
+                    "content": "STAGE_RECENT_EVENTS\n"
+                    + _stable_json(self.recent_events[-self.recent_event_limit :]),
                 }
             )
         if tool_results:
