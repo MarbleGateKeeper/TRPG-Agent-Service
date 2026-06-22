@@ -908,6 +908,10 @@ class DatabaseGroupJobManager:
         engine_source = self._confirmed_rule_engine_source(
             self._confirmed_build_proposals(job),
         )
+        member_contents = self._confirmed_rule_package_member_contents(
+            self._confirmed_build_proposals(job),
+            self._rule_package_declared_members(package, package_file),
+        )
         build_provenance = self._build_provenance_document(job)
         manifest = self._build_library_manifest(
             bundle_type="rule-package",
@@ -923,6 +927,7 @@ class DatabaseGroupJobManager:
             package=package,
             rules_text=self._rules_markdown_from_confirmed_proposals(job),
             engine_source=engine_source,
+            member_contents=member_contents,
             public_notes=public_notes,
             build_provenance=build_provenance,
         )
@@ -3882,6 +3887,32 @@ class DatabaseGroupJobManager:
             return source
         return None
 
+    def _confirmed_rule_package_member_contents(
+        self,
+        proposals: list[dict],
+        declared_members: list[str],
+    ) -> dict[str, str]:
+        declared = set(declared_members)
+        contents: dict[str, str] = {}
+        for proposal in proposals:
+            for file_entry in self._proposal_objects([proposal], "files"):
+                member = self._safe_zip_member_path(file_entry.get("path") or file_entry.get("file"))
+                if member in declared and "content" in file_entry:
+                    contents[member] = self._rule_package_member_text(file_entry["content"])
+
+            mapping = proposal.get("fileContents")
+            if isinstance(mapping, dict):
+                for raw_member, content in mapping.items():
+                    member = self._safe_zip_member_path(raw_member)
+                    if member in declared:
+                        contents[member] = self._rule_package_member_text(content)
+        return contents
+
+    def _rule_package_member_text(self, content) -> str:
+        if isinstance(content, str):
+            return content if content.endswith("\n") else f"{content}\n"
+        return json.dumps(content, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+
     def _build_provenance_document(self, job) -> dict:
         checkpoint = job.checkpoint or {}
         job_input = job.input or {}
@@ -4147,6 +4178,7 @@ class DatabaseGroupJobManager:
         package: dict,
         rules_text: str,
         engine_source: str | None,
+        member_contents: dict[str, str],
         public_notes: list[dict],
         build_provenance: dict,
     ) -> Path:
@@ -4169,7 +4201,10 @@ class DatabaseGroupJobManager:
             output.writestr("engine.py", self._rule_engine_python_from_source(engine_source))
             output.writestr("rules.md", rules_text)
             for member in self._rule_package_declared_members(package, package_file):
-                output.writestr(member, self._placeholder_rule_package_member(member))
+                output.writestr(
+                    member,
+                    member_contents.get(member, self._placeholder_rule_package_member(member)),
+                )
             output.writestr(
                 "index.md",
                 self._library_index_markdown(

@@ -2312,6 +2312,16 @@ def test_napcat_build_rule_package_body_uses_confirmed_proposals(tmp_path):
                     "summary": "确认 2d6 + 风险骰。",
                     "proposal": {
                         "modules": ["risk.py"],
+                        "files": [
+                            {
+                                "path": "risk.py",
+                                "content": (
+                                    "RISK_TABLE = {'clean': 10, 'cost': 7}\n"
+                                    "def risk_label(total):\n"
+                                    "    return 'clean' if total >= 10 else 'cost'\n"
+                                ),
+                            }
+                        ],
                         "rulesDoc": (
                             "Resolve rolls 2d6 plus a risk die. 10+ is clean success, "
                             "7-9 is costly success, 6- is a GM move."
@@ -2327,6 +2337,28 @@ def test_napcat_build_rule_package_body_uses_confirmed_proposals(tmp_path):
                         "vocab": "vocab.json",
                         "contentSchema": "content-schema.json",
                         "content": ["content/moves.json"],
+                        "fileContents": {
+                            "vocab.json": {
+                                "outcomes": ["clean-success", "costly-success", "gm-move"]
+                            },
+                            "content-schema.json": {
+                                "types": {
+                                    "move": {
+                                        "shape": {
+                                            "required": ["id", "type", "trigger"],
+                                            "fields": {
+                                                "id": {"type": "string"},
+                                                "type": {"type": "string"},
+                                                "trigger": {"type": "string"},
+                                            },
+                                        }
+                                    }
+                                }
+                            },
+                            "content/moves.json": [
+                                {"id": "gm-pressure", "type": "move", "trigger": "6-"}
+                            ],
+                        },
                     },
                 },
                 {
@@ -2336,6 +2368,14 @@ def test_napcat_build_rule_package_body_uses_confirmed_proposals(tmp_path):
                     "summary": "确认例题。",
                     "proposal": {
                         "data": ["examples.json"],
+                        "fileContents": {
+                            "examples.json": [
+                                {
+                                    "desc": "10+ produces a clean success",
+                                    "expected": "clean-success",
+                                }
+                            ]
+                        },
                         "localOverrides": [
                             {
                                 "overrides": "base-d6:assist",
@@ -2372,6 +2412,11 @@ def test_napcat_build_rule_package_body_uses_confirmed_proposals(tmp_path):
         manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
         package = json.loads(archive.read(manifest["primary"]["file"]).decode("utf-8"))
         rules_doc = archive.read(package["rulesDoc"]).decode("utf-8")
+        risk_module = archive.read("risk.py").decode("utf-8")
+        examples = json.loads(archive.read("examples.json").decode("utf-8"))
+        vocab = json.loads(archive.read("vocab.json").decode("utf-8"))
+        content_schema = json.loads(archive.read("content-schema.json").decode("utf-8"))
+        moves = json.loads(archive.read("content/moves.json").decode("utf-8"))
         archive_members = set(archive.namelist())
 
     assert package["meta"]["title"] == "潮门 d6 引擎"
@@ -2385,6 +2430,12 @@ def test_napcat_build_rule_package_body_uses_confirmed_proposals(tmp_path):
     assert package["conflicts"][0]["with"] == "heroic-d6"
     assert "Resolve rolls 2d6 plus a risk die" in rules_doc
     assert {"risk.py", "examples.json", "vocab.json", "content-schema.json", "content/moves.json"} <= archive_members
+    assert "RISK_TABLE" in risk_module
+    assert "Placeholder module" not in risk_module
+    assert examples[0]["expected"] == "clean-success"
+    assert "clean-success" in vocab["outcomes"]
+    assert "move" in content_schema["types"]
+    assert moves[0]["id"] == "gm-pressure"
 
 
 def test_napcat_build_rule_package_uses_confirmed_engine_source(tmp_path):
