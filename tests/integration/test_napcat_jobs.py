@@ -1206,6 +1206,11 @@ def test_napcat_build_draft_includes_campaign_carryover_context(tmp_path):
     assert "Lin opened the sealed wing" in prompt
     assert "Bell Scar" in prompt
     assert "Every winter night is one hour longer" in prompt
+    assert "promotionCandidates" in prompt
+    assert "authorConfirmationRequired" in prompt
+    assert "background-package" in prompt
+    assert "rule-package" in prompt
+    assert "serviceMustNotAutoPromote" in prompt
 
 
 def test_napcat_build_confirm_folds_campaign_json_into_continuation(tmp_path):

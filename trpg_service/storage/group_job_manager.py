@@ -3579,6 +3579,7 @@ class DatabaseGroupJobManager:
                 campaign.get("promotionLog") or [],
                 limit=5,
             ),
+            "promotionCandidates": self._campaign_promotion_candidates(campaign),
         }
 
     def _continuation_from_campaign_document(self, campaign: dict) -> dict | None:
@@ -3679,6 +3680,69 @@ class DatabaseGroupJobManager:
             if compact:
                 entries.append(compact)
         return entries
+
+    def _campaign_promotion_candidates(self, campaign: dict) -> dict:
+        world_state = campaign.get("worldState") or {}
+        overlay = world_state.get("overlay") if isinstance(world_state, dict) else {}
+        return {
+            "authorConfirmationRequired": True,
+            "serviceMustNotAutoPromote": True,
+            "background-package": self._background_promotion_candidates(
+                overlay if isinstance(overlay, dict) else {},
+                campaign.get("longHorizon") or {},
+            ),
+            "rule-package": self._compact_content_extensions(
+                campaign.get("ruleDataExtensions") or []
+            ),
+            "promotionLog": self._clip_sequence(
+                campaign.get("promotionLog") or [],
+                limit=5,
+            ),
+        }
+
+    def _background_promotion_candidates(
+        self,
+        overlay: dict,
+        long_horizon,
+    ) -> list[dict]:
+        candidates: list[dict] = []
+        for event in (overlay.get("events") or [])[:5]:
+            if not isinstance(event, dict):
+                continue
+            compact = {
+                "kind": "event",
+                "id": event.get("id"),
+                "when": event.get("when"),
+                "description": self._clip_text(
+                    event.get("description"),
+                    max_length=300,
+                ),
+                "provenance": event.get("provenance"),
+            }
+            candidates.append(
+                {key: value for key, value in compact.items() if value is not None}
+            )
+        for clock in (overlay.get("clocks") or [])[:5]:
+            if not isinstance(clock, dict):
+                continue
+            compact = {
+                "kind": "clock",
+                "id": clock.get("id"),
+                "name": self._clip_text(clock.get("name"), max_length=200),
+                "segments": clock.get("segments"),
+                "filled": clock.get("filled"),
+            }
+            candidates.append(
+                {key: value for key, value in compact.items() if value is not None}
+            )
+        if isinstance(long_horizon, dict) and long_horizon:
+            candidates.append(
+                {
+                    "kind": "longHorizon",
+                    "summary": self._compact_json(long_horizon),
+                }
+            )
+        return candidates
 
     def _compact_json(self, value) -> str:
         text = json.dumps(value, ensure_ascii=False, sort_keys=True)
