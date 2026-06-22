@@ -2523,6 +2523,123 @@ def test_napcat_build_confirm_uses_confirmed_scenario_structure_proposals(tmp_pa
     ]
 
 
+def test_napcat_build_confirm_preserves_scenario_local_canon_core_facts(tmp_path):
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(8101, 200, "/trpg build Haunted observatory"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+
+        set_confirmed_build_milestones(
+            app,
+            job_id,
+            [
+                {
+                    "id": "scale-and-budget",
+                    "title": "Scale and budget",
+                    "status": "confirmed",
+                    "summary": "Confirmed a one-shot scale.",
+                    "proposal": {"scope": "one-shot"},
+                },
+                {
+                    "id": "diversity-skeleton",
+                    "title": "Diversity skeleton",
+                    "status": "confirmed",
+                    "summary": "Confirmed viewpoint diversity.",
+                    "proposal": {},
+                },
+                {
+                    "id": "default-timeline",
+                    "title": "Default timeline",
+                    "status": "confirmed",
+                    "summary": "Confirmed the default pressure.",
+                    "proposal": {},
+                },
+                {
+                    "id": "beats-and-details",
+                    "title": "Beats and details",
+                    "status": "confirmed",
+                    "summary": "Confirmed local canon facts.",
+                    "proposal": {
+                        "localCanon": {
+                            "entities": [
+                                {
+                                    "id": "star-lens",
+                                    "type": "item",
+                                    "name": "Star Lens",
+                                    "summary": "A lens that answers only unasked questions.",
+                                    "coreFacts": [
+                                        {
+                                            "key": "activation",
+                                            "value": "answers only unasked questions",
+                                            "salience": "always",
+                                            "provenance": "generated",
+                                        },
+                                        {
+                                            "key": "owner",
+                                            "value": "observatory keepers",
+                                            "status": "confirmed",
+                                            "provenance": "established",
+                                            "evidence": "The author confirmed the keepers own it.",
+                                        },
+                                    ],
+                                }
+                            ]
+                        }
+                    },
+                },
+                {
+                    "id": "player-facing-packaging",
+                    "title": "Player-facing packaging",
+                    "status": "confirmed",
+                    "summary": "Confirmed player setup.",
+                    "proposal": {},
+                },
+            ],
+        )
+
+        websocket.send_json(group_message(8102, 200, "/trpg build confirm"))
+        confirmed = websocket.receive_json()
+
+    scenario_bundle_id = re.search(
+        r"scenarioBundle=(art_[0-9a-f]+)",
+        confirmed["params"]["message"],
+    ).group(1)
+    artifact = client.get(f"/artifacts/{scenario_bundle_id}").json()
+
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        scenario = json.loads(archive.read(manifest["primary"]["file"]).decode("utf-8"))
+
+    assert scenario["localCanon"]["entities"] == [
+        {
+            "id": "star-lens",
+            "type": "item",
+            "name": "Star Lens",
+            "provenance": "generated",
+            "summary": "A lens that answers only unasked questions.",
+            "coreFacts": [
+                {
+                    "key": "activation",
+                    "value": "answers only unasked questions",
+                    "salience": "always",
+                    "provenance": "generated",
+                    "status": "pending-review",
+                },
+                {
+                    "key": "owner",
+                    "value": "observatory keepers",
+                    "provenance": "established",
+                    "status": "confirmed",
+                    "evidence": "The author confirmed the keepers own it.",
+                },
+            ],
+        }
+    ]
+
+
 def test_napcat_build_confirm_exports_background_package_bundle(tmp_path):
     app = make_app(tmp_path)
     client = TestClient(app)

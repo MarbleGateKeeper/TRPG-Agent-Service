@@ -3848,6 +3848,9 @@ class DatabaseGroupJobManager:
                     }
                 ],
             }
+        local_canon = self._scenario_local_canon_from_milestones(confirmed_milestones)
+        if local_canon:
+            scenario["localCanon"] = local_canon
         return scenario
 
     def _build_scenario_dependencies(self, session, job) -> dict:
@@ -4336,6 +4339,41 @@ class DatabaseGroupJobManager:
             endings.append(normalized)
         return endings
 
+    def _scenario_local_canon_from_milestones(
+        self,
+        confirmed_milestones: list[dict],
+    ) -> dict:
+        proposals = [
+            milestone["proposal"]
+            for milestone in confirmed_milestones
+            if isinstance(milestone, dict) and isinstance(milestone.get("proposal"), dict)
+        ]
+        local_canon_proposals = [
+            proposal["localCanon"]
+            for proposal in proposals
+            if isinstance(proposal.get("localCanon"), dict)
+        ]
+        local_canon: dict = {}
+        entities = self._world_model_entities_from_items(
+            [
+                *self._proposal_objects(local_canon_proposals, "entities"),
+                *self._proposal_objects(proposals, "entities"),
+            ],
+            default_provenance="generated",
+        )
+        if entities:
+            local_canon["entities"] = entities
+        relations = self._world_model_relations_from_items(
+            [
+                *self._proposal_objects(local_canon_proposals, "relations"),
+                *self._proposal_objects(proposals, "relations"),
+            ],
+            include_canon_provenance=True,
+        )
+        if relations:
+            local_canon["relations"] = relations
+        return local_canon
+
     def _normalize_party_size(self, party_size: dict) -> dict:
         normalized = dict(party_size)
         min_size = normalized.get("min")
@@ -4718,14 +4756,27 @@ class DatabaseGroupJobManager:
         return objects
 
     def _background_entities_from_proposals(self, proposals: list[dict]) -> list[dict]:
+        return self._world_model_entities_from_items(
+            self._proposal_objects(proposals, "entities"),
+            default_provenance="canon",
+        )
+
+    def _world_model_entities_from_items(
+        self,
+        items: list[dict],
+        default_provenance: str,
+    ) -> list[dict]:
         entities = []
-        for item in self._proposal_objects(proposals, "entities"):
+        for item in items:
             entity_id = self._string_field(item, "id")
             name = self._string_field(item, "name") or entity_id
             entity_type = self._string_field(item, "type") or self._string_field(item, "kind")
             if not entity_id or not name or not entity_type:
                 continue
-            entity_provenance = self._valid_provenance(item.get("provenance"))
+            entity_provenance = self._valid_provenance(
+                item.get("provenance"),
+                default=default_provenance,
+            )
             entity = {
                 "id": entity_id,
                 "type": entity_type,
@@ -4740,7 +4791,7 @@ class DatabaseGroupJobManager:
                 values = self._string_values(item.get(key))
                 if values:
                     entity[key] = values
-            core_facts = self._background_core_facts_from_entity(item, entity_provenance)
+            core_facts = self._world_model_core_facts_from_entity(item, entity_provenance)
             if core_facts:
                 entity["coreFacts"] = core_facts
             if isinstance(item.get("attributes"), dict):
@@ -4748,7 +4799,7 @@ class DatabaseGroupJobManager:
             entities.append(entity)
         return entities
 
-    def _background_core_facts_from_entity(
+    def _world_model_core_facts_from_entity(
         self,
         entity: dict,
         entity_provenance: str,
@@ -4783,8 +4834,18 @@ class DatabaseGroupJobManager:
         return facts
 
     def _background_relations_from_proposals(self, proposals: list[dict]) -> list[dict]:
+        return self._world_model_relations_from_items(
+            self._proposal_objects(proposals, "relations"),
+            include_canon_provenance=False,
+        )
+
+    def _world_model_relations_from_items(
+        self,
+        items: list[dict],
+        include_canon_provenance: bool,
+    ) -> list[dict]:
         relations = []
-        for item in self._proposal_objects(proposals, "relations"):
+        for item in items:
             relation_id = self._string_field(item, "id")
             relation_type = self._string_field(item, "type") or self._string_field(item, "kind")
             source = self._string_field(item, "from")
@@ -4797,8 +4858,9 @@ class DatabaseGroupJobManager:
                 "from": source,
                 "to": target,
             }
-            if self._valid_provenance(item.get("provenance")) != "canon":
-                relation["provenance"] = self._valid_provenance(item.get("provenance"))
+            provenance = self._valid_provenance(item.get("provenance"))
+            if include_canon_provenance or provenance != "canon":
+                relation["provenance"] = provenance
             summary = self._string_field(item, "summary")
             attributes = dict(item.get("attributes") or {})
             if summary:
@@ -4900,9 +4962,11 @@ class DatabaseGroupJobManager:
                 objects.append(normalized)
         return objects
 
-    def _valid_provenance(self, value) -> str:
+    def _valid_provenance(self, value, default: str = "canon") -> str:
         if value in {"canon", "established", "generated", "improvised-pending"}:
             return value
+        if default in {"canon", "established", "generated", "improvised-pending"}:
+            return default
         return "canon"
 
     def _valid_fact_status(self, value, provenance: str) -> str:
