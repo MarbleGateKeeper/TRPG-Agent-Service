@@ -74,6 +74,7 @@ def run_offline_napcat_flow(root: str | Path | None = None) -> dict:
         "buildScenarioBundleCreated": bool(build["scenarioBundleId"]),
         "preparedBundleCreated": bool(prepare["preparedBundleId"]),
         "runStarted": bool(run["runId"]),
+        "naturalLanguageSettle": run["settleText"] == "结算这一轮",
         "publicAndPrivateDelivery": run["groupActions"] >= 1 and run["privateActions"] >= 1,
         "multiUserPrivateRouting": run["privateRoutes"] == [
             {"userId": 200, "message": "Only Lin feels the key warm."},
@@ -162,13 +163,15 @@ def _drive_run(client: Any, websocket, prepared_bundle_id: str) -> dict:
     websocket.receive_json()
     websocket.send_json(_group_message(304, 201, "I watch the telescope stairs."))
     websocket.receive_json()
-    websocket.send_json(_group_message(305, 200, "/go"))
+    settle_text = "结算这一轮"
+    websocket.send_json(_group_message(305, 200, settle_text))
     actions = [websocket.receive_json() for _ in range(5)]
     run = client.get(f"/runs/{binding['runId']}").json()
     return {
         "tableId": binding["tableId"],
         "runId": binding["runId"],
         "currentRunArtifactId": run["currentRunArtifactId"],
+        "settleText": settle_text,
         "groupActions": sum(1 for action in actions if action["action"] == "send_group_msg"),
         "privateActions": sum(1 for action in actions if action["action"] == "send_private_msg"),
         "privateRoutes": [

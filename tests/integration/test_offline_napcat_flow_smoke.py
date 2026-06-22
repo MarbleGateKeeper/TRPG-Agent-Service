@@ -19,6 +19,7 @@ def test_offline_napcat_flow_smoke_runs_representative_build_prepare_run(tmp_pat
         "optionalRules": "No optional rules for this table.",
         "safety": "The stop signal is pause; lines are eye injury; veils are romance.",
     }
+    assert report["run"]["settleText"] == "结算这一轮"
     assert report["run"]["groupActions"] >= 1
     assert report["run"]["privateActions"] >= 4
     assert report["run"]["privateRoutes"] == [
@@ -32,6 +33,7 @@ def test_offline_napcat_flow_smoke_runs_representative_build_prepare_run(tmp_pat
         "buildScenarioBundleCreated": True,
         "preparedBundleCreated": True,
         "runStarted": True,
+        "naturalLanguageSettle": True,
         "publicAndPrivateDelivery": True,
         "multiUserPrivateRouting": True,
         "runStatePersisted": True,
