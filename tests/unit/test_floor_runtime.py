@@ -93,6 +93,18 @@ async def test_group_messages_enter_one_open_batch_for_joined_user():
 
 
 @pytest.mark.asyncio
+async def test_blank_group_message_is_ignored_without_entering_batch():
+    runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+
+    actions = await runtime.handle_event(group_message("   ", user_id=200, message_id=301))
+
+    assert actions == []
+    assert "301" not in runtime.messages
+    assert "run_1" not in runtime.batcher.open_batches
+
+
+@pytest.mark.asyncio
 async def test_replayed_group_message_id_is_not_added_to_batch_twice():
     runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
     await runtime.handle_event(group_message("/join", user_id=200, message_id=300))

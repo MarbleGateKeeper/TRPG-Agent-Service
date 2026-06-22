@@ -461,6 +461,53 @@ def test_napcat_websocket_segment_only_message_reaches_run_prompt(tmp_path):
     assert "I inspect [at:300] and share this clue [image:clue.png]" in prompt
 
 
+def test_napcat_websocket_blank_segment_message_is_not_batched(tmp_path):
+    app = create_app(settings=make_settings(tmp_path))
+    app.state.floor_runtime.provider = RecordingProvider(response_text="Noted.")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 386,
+                "raw_message": "/join",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 387,
+                "message": [{"type": "text", "data": {"text": "   "}}],
+            }
+        )
+        blank_ack = websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 388,
+                "raw_message": "/go",
+            }
+        )
+        public = websocket.receive_json()
+
+    prompt = app.state.floor_runtime.provider.requests[0].messages[1]["content"]
+    assert blank_ack == {"ok": True, "kind": "message"}
+    assert public["params"]["message"] == "Noted."
+    assert "387" not in app.state.floor_runtime.messages
+    assert "'text': ''" not in prompt
+
+
 def test_napcat_websocket_deduplicates_replayed_inbound_message_ids_after_restart(tmp_path):
     db_url = f"sqlite:///{tmp_path / 'service.db'}"
     app = create_app(settings=make_settings(tmp_path, trpg_db_url=db_url))

@@ -192,6 +192,8 @@ class FloorRuntime:
         if self._is_duplicate_inbound_event(event):
             return [{"ok": True, "kind": "message", "duplicate": True}]
         text = event.text.strip()
+        if not text:
+            return []
         if text.startswith("/trpg start"):
             return self._start_group_run(event, text)
         if self._is_build_control_command(text):
