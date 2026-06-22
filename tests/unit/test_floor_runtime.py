@@ -267,6 +267,25 @@ async def test_malformed_sensitive_audience_label_is_not_sent_to_group():
     [item] = list(runtime.outbox.items.values())
     assert item.delivery.kind == "audit-only"
     assert item.action is None
+    assert item.status == "sent"
+
+
+@pytest.mark.asyncio
+async def test_gm_only_delivery_is_audit_handled_not_failed():
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": "〔公开〕The room answers.\n〔仅GM〕trace stays hidden."})
+    )
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I listen.", user_id=200, message_id=301))
+
+    actions = await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
+
+    assert [action["params"]["message"] for action in actions] == ["The room answers."]
+    items = list(runtime.outbox.items.values())
+    assert [item.delivery.kind for item in items] == ["table-public", "audit-only"]
+    assert [item.status for item in items] == ["pending", "sent"]
+    assert items[1].action is None
+    assert items[1].response == {"status": "ok", "auditOnly": True}
 
 
 @pytest.mark.asyncio

@@ -1057,7 +1057,9 @@ class FloorRuntime:
                 user_id_by_seat=user_id_by_seat,
             )
             item = self.outbox.enqueue(delivery, action)
-            if action is not None:
+            if delivery.kind == "audit-only":
+                self.outbox.mark_sent(item.id, {"status": "ok", "auditOnly": True})
+            elif action is not None:
                 action["echo"] = item.id
                 actions.append(action)
             else:
