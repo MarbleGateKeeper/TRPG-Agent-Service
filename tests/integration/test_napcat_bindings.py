@@ -892,6 +892,141 @@ def test_napcat_rule_engine_edits_and_trace_persist_to_run_state(tmp_path):
     ]
 
 
+def test_napcat_run_turn_chains_search_then_rule_resolution(tmp_path):
+    app = create_app(
+        settings=Settings(
+            trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}",
+            trpg_artifact_root=tmp_path / "artifacts",
+        )
+    )
+    app.state.floor_runtime.provider = SequencedProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "req_search",
+                            "tool": "search_web",
+                            "query": "rusted observatory lock omen",
+                        }
+                    ]
+                }
+            ),
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "req_rule",
+                            "tool": "resolve_rule",
+                            "package": "obsidian-d6",
+                            "request": {
+                                "kind": "check",
+                                "actor": "pc_1",
+                                "stat": "nerve",
+                                "rollTotal": 12,
+                            },
+                            "state": {"position": {"scene": "opening"}},
+                        }
+                    ]
+                }
+            ),
+            "The searched omen and clean check open the lock.",
+        ]
+    )
+    search_calls = []
+
+    def search_web(request: dict) -> dict:
+        search_calls.append(request)
+        return {
+            "requestId": request["id"],
+            "tool": "search_web",
+            "status": "ok",
+            "results": [
+                {
+                    "title": "Rusted Locks",
+                    "url": "https://example.test/locks",
+                    "snippet": "Rusted observatory locks are read as delayed warnings.",
+                }
+            ],
+        }
+
+    app.state.floor_runtime.web_searcher = search_web
+    prepared_bundle = write_rule_prepared_bundle_with_edits(
+        tmp_path / "observatory.prepared-bundle.zip"
+    )
+    prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 729,
+                "raw_message": f"/trpg start {prepared_bundle_id}",
+            }
+        )
+        websocket.receive_json()
+        binding = client.get("/adapters/napcat/bindings").json()["items"][0]
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 730,
+                "raw_message": "/join",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 731,
+                "raw_message": "I test the lock after recalling the omen.",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 732,
+                "raw_message": "/go",
+            }
+        )
+        public = websocket.receive_json()
+
+    provider = app.state.floor_runtime.provider
+    updated_run = client.get(f"/runs/{binding['runId']}").json()
+    next_artifact = client.get(f"/artifacts/{updated_run['currentRunArtifactId']}").json()
+    next_run_state = json.loads(Path(next_artifact["path"]).read_text(encoding="utf-8"))
+    third_prompt = provider.requests[2].messages[1]["content"]
+
+    assert len(provider.requests) == 3
+    assert search_calls == [
+        {
+            "id": "req_search",
+            "tool": "search_web",
+            "query": "rusted observatory lock omen",
+        }
+    ]
+    assert "Rusted observatory locks are read as delayed warnings" in third_prompt
+    assert "clean-success" in third_prompt
+    assert public["params"]["message"] == "The searched omen and clean check open the lock."
+    assert next_run_state["worldState"]["overlay"]["clocks"] == [
+        {"id": "lock-pressure", "ticks": 1}
+    ]
+    assert next_run_state["ruleTraceLog"][0]["requestId"] == "req_rule"
+
+
 def test_napcat_go_applies_run_state_patch_without_sending_patch_text(tmp_path):
     app = create_app(
         settings=Settings(

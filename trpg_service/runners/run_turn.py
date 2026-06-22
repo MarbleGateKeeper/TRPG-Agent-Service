@@ -6,7 +6,7 @@ from trpg_service.floor.audience import AudienceEnvelope, parse_audience_text
 from trpg_service.runners.run_context import load_prepared_bundle_context, load_run_state
 from trpg_service.runners.rule_tools import resolve_rule_request
 from trpg_service.runners.run_turn_output import RunTurnOutput, split_run_state_patch
-from trpg_service.runners.tool_loop import run_tool_requests
+from trpg_service.runners.tool_loop import has_tool_requests, run_tool_requests
 
 
 _RUN_STATE_PATCH_FENCE = "```trpg-run-state-patch"
@@ -72,19 +72,25 @@ class RunTurnRunner:
         response = await self.provider.complete(
             ModelRequest(purpose="run", messages=prompt_messages, temperature=0.4)
         )
-        tool_results = run_tool_requests(
-            response.text,
-            material_reader=self.material_reader,
-            web_searcher=self.web_searcher,
-            rule_resolver=self.rule_resolver
-            or (
-                lambda request: resolve_rule_request(
-                    prepared_bundle_paths or [],
-                    request,
-                )
-            ),
+        tool_results: list[dict] = []
+        rule_resolver = self.rule_resolver or (
+            lambda request: resolve_rule_request(
+                prepared_bundle_paths or [],
+                request,
+            )
         )
-        if tool_results:
+        for tool_round in range(1, 4):
+            if not has_tool_requests(response.text):
+                break
+            new_tool_results = run_tool_requests(
+                response.text,
+                material_reader=self.material_reader,
+                web_searcher=self.web_searcher,
+                rule_resolver=rule_resolver,
+            )
+            if not new_tool_results:
+                break
+            tool_results.extend(new_tool_results)
             prompt_messages = self._prompt_messages(
                 run_id=run_id,
                 input_artifact_ids=input_artifact_ids,
@@ -98,9 +104,9 @@ class RunTurnRunner:
                     purpose="run",
                     messages=prompt_messages,
                     temperature=0.4,
-                    metadata={"materialToolRound": 1, "runId": run_id},
+                    metadata={"materialToolRound": tool_round, "runId": run_id},
                 )
-        )
+            )
         safety_terms = _safety_terms_from_contexts(prepared_contexts)
         output = self._apply_safety_gate(
             self._parse_output(response.text, tool_results),

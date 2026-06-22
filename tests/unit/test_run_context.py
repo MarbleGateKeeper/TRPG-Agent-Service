@@ -576,6 +576,106 @@ async def test_run_turn_runner_lets_model_request_rule_resolution_before_narrati
 
 
 @pytest.mark.asyncio
+async def test_run_turn_runner_allows_chained_model_tool_requests(tmp_path):
+    bundle = write_rule_package_with_edits_prepared_bundle(
+        tmp_path / "demo.prepared-bundle.zip"
+    )
+    provider = SequencedProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "req_search",
+                            "tool": "search_web",
+                            "query": "rusted observatory lock omen",
+                        }
+                    ]
+                }
+            ),
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "req_rule",
+                            "tool": "resolve_rule",
+                            "package": "obsidian-d6",
+                            "request": {
+                                "kind": "check",
+                                "actor": "pc1",
+                                "stat": "nerve",
+                                "rollTotal": 12,
+                            },
+                            "state": {
+                                "position": {"scene": "opening"},
+                                "worldState": {"overlay": {}},
+                            },
+                        }
+                    ]
+                }
+            ),
+            "The searched omen and clean check open the lock.",
+        ]
+    )
+    search_calls = []
+
+    def search_web(request: dict) -> dict:
+        search_calls.append(request)
+        return {
+            "requestId": request["id"],
+            "tool": "search_web",
+            "status": "ok",
+            "results": [
+                {
+                    "title": "Rusted Locks",
+                    "url": "https://example.test/locks",
+                    "snippet": "Rusted observatory locks are read as delayed warnings.",
+                }
+            ],
+        }
+
+    runner = RunTurnRunner(provider=provider, web_searcher=search_web)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["art_1"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I test the lock."}],
+        prepared_bundle_paths=[bundle],
+    )
+
+    assert len(provider.requests) == 3
+    assert search_calls == [
+        {
+            "id": "req_search",
+            "tool": "search_web",
+            "query": "rusted observatory lock omen",
+        }
+    ]
+    third_prompt = provider.requests[2].messages[1]["content"]
+    assert "Rusted observatory locks are read as delayed warnings" in third_prompt
+    assert "ruleToolResults" in third_prompt
+    assert "clean-success" in third_prompt
+    assert output.envelopes[0].text == "The searched omen and clean check open the lock."
+    assert output.run_state_patch == {
+        "edits": [
+            {
+                "op": "add",
+                "path": "worldState.overlay.clocks",
+                "value": {"id": "rule-clock", "ticks": 1},
+            }
+        ],
+        "ruleTrace": [
+            {
+                "requestId": "req_rule",
+                "rulePackId": "obsidian-d6",
+                "ruleRef": "obsidian-d6.check",
+                "trace": {"total": 12},
+            }
+        ],
+    }
+
+
+@pytest.mark.asyncio
 async def test_run_turn_runner_merges_rule_engine_edits_and_trace_into_patch(tmp_path):
     bundle = write_rule_package_with_edits_prepared_bundle(
         tmp_path / "demo.prepared-bundle.zip"
