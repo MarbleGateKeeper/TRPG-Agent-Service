@@ -1992,6 +1992,47 @@ def test_napcat_build_scenario_vendors_referenced_library_artifacts(tmp_path):
     assert "visible risk die" in vendored_rules
 
 
+def test_scenario_library_dependency_dest_paths_sanitize_package_id_and_version(tmp_path):
+    app = make_app(tmp_path)
+    manager = app.state.floor_runtime.group_job_manager
+    bundle = write_library_bundle(
+        tmp_path / "unsafe.background-package-bundle.zip",
+        bundle_type="background-package",
+        primary_role="background-package",
+        primary_file="unsafe.bgpkg.json",
+        primary_doc={
+            "meta": {
+                "id": "guild/../../unsafe",
+                "version": "0.1/../2",
+                "title": "Unsafe Path Package",
+            },
+            "canon": {"summaries": [{"id": "core", "text": "Canon body."}]},
+            "hardConstraints": ["Keep path safe."],
+        },
+        build_provenance={"phase": "build-world", "productType": "background-package"},
+    )
+    artifact = ArtifactRecord(
+        kind="background-package",
+        project_id=None,
+        path=str(bundle),
+        sha256="8" * 64,
+        size_bytes=bundle.stat().st_size,
+        schema_name=None,
+        validation_status="skipped",
+        validation_report=None,
+        bundle_status="valid",
+        bundle_manifest=None,
+        source={"type": "test"},
+    )
+
+    dependency = manager._scenario_dependency_from_library_artifact(artifact)
+
+    assert dependency is not None
+    assert dependency["ref"] == {"package": "guild/../../unsafe", "version": "0.1/../2"}
+    assert dependency["manifestEntry"]["file"] == "deps/guild-unsafe@0.1-2.bgpkg.json"
+    assert list(dependency["members"]) == ["deps/guild-unsafe@0.1-2.bgpkg.json"]
+
+
 def test_napcat_build_confirm_uses_confirmed_scenario_structure_proposals(tmp_path):
     app = make_app(tmp_path)
     client = TestClient(app)

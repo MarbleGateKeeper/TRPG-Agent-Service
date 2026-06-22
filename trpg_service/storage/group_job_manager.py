@@ -3441,7 +3441,9 @@ class DatabaseGroupJobManager:
         package_id: str,
         version: str,
     ) -> dict:
-        dest = f"deps/{package_id}@{version}.bgpkg.json"
+        path_id = self._safe_dependency_path_segment(package_id)
+        path_version = self._safe_dependency_path_segment(version)
+        dest = f"deps/{path_id}@{path_version}.bgpkg.json"
         data = archive.read(primary_file)
         return {
             "ref": {"package": package_id, "version": version},
@@ -3462,7 +3464,9 @@ class DatabaseGroupJobManager:
         package_id: str,
         version: str,
     ) -> dict:
-        root = f"deps/{package_id}@{version}.ruleengine"
+        path_id = self._safe_dependency_path_segment(package_id)
+        path_version = self._safe_dependency_path_segment(version)
+        root = f"deps/{path_id}@{path_version}.ruleengine"
         members: dict[str, bytes] = {}
         member_names: list[str] = []
         primary_dest = f"{root}/{Path(primary_file).name}"
@@ -3508,6 +3512,17 @@ class DatabaseGroupJobManager:
 
     def _sha256_bytes(self, data: bytes) -> str:
         return sha256(data).hexdigest()
+
+    def _safe_dependency_path_segment(self, value: str) -> str:
+        parts = []
+        for part in value.replace("\\", "/").split("/"):
+            if part in {"", ".", ".."}:
+                continue
+            safe_part = re.sub(r"[^A-Za-z0-9_.-]+", "-", part).strip(".-")
+            if safe_part:
+                parts.append(safe_part)
+        safe = re.sub(r"-+", "-", "-".join(parts)).strip(".-")
+        return safe or "package"
 
     def _infer_intended_experience(
         self,
