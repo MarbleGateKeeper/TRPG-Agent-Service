@@ -106,6 +106,12 @@ def session_draft() -> dict:
     }
 
 
+def session_draft_with_seat() -> dict:
+    draft = session_draft()
+    draft["seats"] = [{"seatId": "s1", "pcId": "pc_drake"}]
+    return draft
+
+
 def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal.db'}")
     create_tables(engine)
@@ -176,6 +182,47 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
     assert carried_scenario["playerSetup"]["briefSpoilerFree"] == "A dragon gate waits."
     assert validator.calls[0]["path"].name == "dragon-gate.session.json"
     assert bundle_bridge.calls == [bundle_path]
+
+
+def test_seal_prepared_bundle_records_prepare_seat_bindings_as_source_metadata(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal.db'}")
+    create_tables(engine)
+    scenario_path, scenario_manifest = write_scenario_bundle(
+        tmp_path / "dragon-gate.scenario-bundle.zip"
+    )
+    scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
+    tools = StagePrepareBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {"artifactId": scenario_artifact_id},
+            "seatBindings": [
+                {"platform": "napcat", "userId": "200", "seatId": "s1"},
+            ],
+        },
+        "draftVersions": [
+            {
+                "id": "draft_session_1",
+                "draftType": "session",
+                "version": 1,
+                "title": "Dragon Gate table",
+                "content": session_draft_with_seat(),
+            }
+        ],
+    }
+
+    result = tools.seal_prepared_bundle(
+        {"draftId": "draft_session_1", "bundleId": "dragon-gate"},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    [artifact] = prepared_artifacts(engine)
+    assert artifact["source"]["prepareSeatBindings"] == {"200": "s1"}
 
 
 def test_seal_prepared_bundle_rejects_missing_source_scenario_without_registering(tmp_path):

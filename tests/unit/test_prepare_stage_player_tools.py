@@ -134,6 +134,43 @@ def test_assign_prepare_seat_upserts_schema_shaped_seat():
     ]
 
 
+def test_assign_prepare_seat_records_platform_binding_outside_session_seat():
+    tools = StagePreparePlayerTools()
+    workspace = {}
+
+    result = tools.assign_prepare_seat(
+        {
+            "seatId": "s1",
+            "pcId": "pc_drake",
+            "displayName": "Gate keeper",
+            "platformUserId": "200",
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["seatBinding"] == {
+        "platform": "napcat",
+        "userId": "200",
+        "seatId": "s1",
+    }
+    assert workspace["prepareWorkspace"]["seatDrafts"] == [
+        {
+            "seatId": "s1",
+            "pcId": "pc_drake",
+            "displayName": "Gate keeper",
+            "sourceEventIds": [],
+        }
+    ]
+    assert workspace["prepareWorkspace"]["seatBindings"] == [
+        {
+            "platform": "napcat",
+            "userId": "200",
+            "seatId": "s1",
+        }
+    ]
+
+
 def test_assign_prepare_seat_rejects_missing_seat_without_mutation():
     tools = StagePreparePlayerTools()
     workspace = {}

@@ -12,6 +12,7 @@ from trpg_service.storage.repositories import (
     create_run,
     create_table,
     get_artifact,
+    upsert_seat_binding,
     upsert_napcat_binding,
 )
 from trpg_service.storage.run_artifacts import register_initial_run_from_prepared_bundle
@@ -111,6 +112,16 @@ class RunStageTools:
                 table_id=table.id,
                 run_id=run.id,
             )
+            for user_id, seat_key in self._prepare_seat_bindings(artifact.source).items():
+                upsert_seat_binding(
+                    session,
+                    platform="napcat",
+                    group_id=group_id,
+                    table_id=table.id,
+                    run_id=run.id,
+                    user_id=user_id,
+                    seat_key=seat_key,
+                )
             active_run = {
                 "tableId": table.id,
                 "runId": run.id,
@@ -148,3 +159,15 @@ class RunStageTools:
             return None
         artifact_id = source.get("artifactId")
         return artifact_id.strip() if isinstance(artifact_id, str) and artifact_id.strip() else None
+
+    def _prepare_seat_bindings(self, source: dict | None) -> dict[str, str]:
+        if not isinstance(source, dict):
+            return {}
+        bindings = source.get("prepareSeatBindings")
+        if not isinstance(bindings, dict):
+            return {}
+        return {
+            str(user_id): str(seat_key)
+            for user_id, seat_key in bindings.items()
+            if str(user_id).strip() and str(seat_key).strip()
+        }

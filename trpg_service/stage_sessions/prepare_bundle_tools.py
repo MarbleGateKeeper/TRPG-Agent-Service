@@ -138,6 +138,7 @@ class StagePrepareBundleTools:
                 source_artifact_id=source_artifact.id,
                 draft_id=draft["id"],
                 validation_report=validation_report,
+                prepare_seat_bindings=self._prepare_seat_bindings(workspace),
             )
             prepared_bundle = {
                 "artifactId": artifact.id,
@@ -386,7 +387,15 @@ class StagePrepareBundleTools:
         source_artifact_id: str,
         draft_id: str,
         validation_report: dict,
+        prepare_seat_bindings: dict[str, str],
     ) -> ArtifactRecord:
+        source = {
+            "type": "prepare-world-stage",
+            "sourceArtifactId": source_artifact_id,
+            "draftId": draft_id,
+        }
+        if prepare_seat_bindings:
+            source["prepareSeatBindings"] = prepare_seat_bindings
         artifact = ArtifactRecord(
             kind="prepared-bundle",
             project_id=None,
@@ -398,13 +407,26 @@ class StagePrepareBundleTools:
             validation_report=validation_report,
             bundle_status="valid",
             bundle_manifest=manifest,
-            source={
-                "type": "prepare-world-stage",
-                "sourceArtifactId": source_artifact_id,
-                "draftId": draft_id,
-            },
+            source=source,
         )
         return add_artifact(session, artifact)
+
+    def _prepare_seat_bindings(self, workspace: dict) -> dict[str, str]:
+        prepare_workspace = workspace.get("prepareWorkspace")
+        if not isinstance(prepare_workspace, dict):
+            return {}
+        bindings = {}
+        for binding in prepare_workspace.get("seatBindings") or []:
+            if not isinstance(binding, dict):
+                continue
+            platform = _request_string(binding, "platform") or "napcat"
+            if platform != "napcat":
+                continue
+            user_id = _request_string(binding, "userId")
+            seat_id = _request_string(binding, "seatId")
+            if user_id and seat_id:
+                bindings[user_id] = seat_id
+        return bindings
 
 
 def _request_string(request: dict, key: str) -> str | None:

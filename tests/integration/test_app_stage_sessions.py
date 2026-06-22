@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
 
@@ -20,6 +21,21 @@ class SequentialProvider:
         self.requests.append(request)
         index = min(len(self.requests) - 1, len(self.responses) - 1)
         return ModelResponse(text=self.responses[index], raw={"index": index})
+
+
+class PurposeSequencedProvider:
+    def __init__(self, responses_by_purpose: dict[str, list[str]]):
+        self.responses_by_purpose = responses_by_purpose
+        self.requests = []
+        self.counts: dict[str, int] = {}
+
+    async def complete(self, request):
+        self.requests.append(request)
+        responses = self.responses_by_purpose[request.purpose]
+        count = self.counts.get(request.purpose, 0)
+        self.counts[request.purpose] = count + 1
+        index = min(count, len(responses) - 1)
+        return ModelResponse(text=responses[index], raw={"index": index})
 
 
 def make_app(tmp_path: Path):
@@ -77,6 +93,102 @@ def add_prepared_artifact(app) -> str:
             "primary": {"role": "session", "file": "dragon-table.session.json"},
         },
         source={"type": "test"},
+    )
+    with session_scope(app.state.engine) as session:
+        return add_artifact(session, artifact).id
+
+
+def write_prepared_bundle(path: Path) -> Path:
+    manifest = {
+        "bundleType": "prepared",
+        "schemaVersion": "0.1",
+        "scenarioId": "storm-gate",
+        "producedBy": "prepare",
+        "handoffTo": "run",
+        "primary": {"role": "session", "file": "storm-gate.session.json"},
+        "carriedScenario": {"file": "storm-gate.scn.json"},
+        "liveSave": {"file": "storm-gate.run.json"},
+    }
+    scenario = {
+        "meta": {"scenarioId": "storm-gate", "contentMode": "authored-scenario"},
+        "playerSetup": {"briefSpoilerFree": "The storm gate waits."},
+    }
+    session_doc = {
+        "meta": {"scenarioId": "storm-gate", "schemaVersion": "0.1"},
+        "playerCharacters": [{"id": "pc_1", "name": "Lin", "stats": {}}],
+        "selectedDifficulty": "normal",
+        "selectedOptionalRules": [],
+        "safety": {"stopSignal": "pause"},
+    }
+    run_state = {
+        "meta": {"campaignId": "camp_storm-gate", "schemaVersion": "0.1"},
+        "activeScenario": {
+            "scenarioId": "storm-gate",
+            "scenarioRef": "storm-gate.scn.json",
+            "sessionRef": "storm-gate.session.json",
+        },
+        "worldState": {"basePins": [], "overlay": {}},
+        "party": session_doc["playerCharacters"],
+        "sessionLog": [],
+    }
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr("storm-gate.scn.json", json.dumps(scenario))
+        archive.writestr("storm-gate.session.json", json.dumps(session_doc))
+        archive.writestr("storm-gate.run.json", json.dumps(run_state))
+    return path
+
+
+def add_real_prepared_artifact(app, bundle_path: Path) -> str:
+    artifact = ArtifactRecord(
+        kind="prepared-bundle",
+        project_id=None,
+        path=str(bundle_path),
+        sha256="8" * 64,
+        size_bytes=bundle_path.stat().st_size,
+        schema_name=None,
+        validation_status="valid",
+        validation_report=None,
+        bundle_status="valid",
+        bundle_manifest={
+            "bundleType": "prepared",
+            "schemaVersion": "0.1",
+            "scenarioId": "storm-gate",
+            "producedBy": "prepare",
+            "handoffTo": "run",
+            "primary": {"role": "session", "file": "storm-gate.session.json"},
+            "liveSave": {"file": "storm-gate.run.json"},
+        },
+        source={"type": "test"},
+    )
+    with session_scope(app.state.engine) as session:
+        return add_artifact(session, artifact).id
+
+
+def add_real_prepared_artifact_with_seat_binding(app, bundle_path: Path) -> str:
+    artifact = ArtifactRecord(
+        kind="prepared-bundle",
+        project_id=None,
+        path=str(bundle_path),
+        sha256="a" * 64,
+        size_bytes=bundle_path.stat().st_size,
+        schema_name=None,
+        validation_status="valid",
+        validation_report=None,
+        bundle_status="valid",
+        bundle_manifest={
+            "bundleType": "prepared",
+            "schemaVersion": "0.1",
+            "scenarioId": "storm-gate",
+            "producedBy": "prepare",
+            "handoffTo": "run",
+            "primary": {"role": "session", "file": "storm-gate.session.json"},
+            "liveSave": {"file": "storm-gate.run.json"},
+        },
+        source={
+            "type": "prepare-world-stage",
+            "prepareSeatBindings": {"200": "s1"},
+        },
     )
     with session_scope(app.state.engine) as session:
         return add_artifact(session, artifact).id
@@ -186,6 +298,175 @@ def test_app_stage_session_service_wires_workspace_and_run_tools(tmp_path):
     ]["artifactId"] == prepared_id
     assert provider.requests[0].purpose == "run-world"
     assert "start_run_from_prepared_bundle" in app.state.stage_session_service.tool_handlers
+
+
+def test_app_run_started_by_stage_session_accepts_group_messages_and_go(tmp_path):
+    app = make_app(tmp_path)
+    prepared_path = write_prepared_bundle(tmp_path / "storm-gate.prepared-bundle.zip")
+    prepared_id = add_real_prepared_artifact(app, prepared_path)
+    provider = PurposeSequencedProvider(
+        {
+            "run-world": [
+                json.dumps(
+                    {
+                        "toolRequests": [
+                            {
+                                "id": "select_1",
+                                "tool": "select_prepared_bundle",
+                                "artifactId": prepared_id,
+                            },
+                            {
+                                "id": "start_1",
+                                "tool": "start_run_from_prepared_bundle",
+                            },
+                        ]
+                    },
+                    ensure_ascii=False,
+                ),
+                "The storm gate opens.",
+            ],
+            "run": [
+                json.dumps(
+                    {
+                        "deliveries": [
+                            {
+                                "audience": "public",
+                                "text": "The lens answers from the rain.",
+                            }
+                        ]
+                    },
+                    ensure_ascii=False,
+                )
+            ],
+        }
+    )
+    app.state.stage_session_service.provider = provider
+    app.state.floor_runtime.provider = provider
+
+    client = TestClient(app)
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                301,
+                f"/enter world Use {prepared_id} and open on the storm gate.",
+            )
+        )
+        opened = websocket.receive_json()
+        websocket.send_json(group_message(302, "I inspect the cracked lens."))
+        recorded = websocket.receive_json()
+        websocket.send_json(group_message(303, "/go"))
+        public = websocket.receive_json()
+
+    binding = client.get("/adapters/napcat/bindings").json()["items"][0]
+    run = client.get(f"/runs/{binding['runId']}").json()
+    run_artifact = client.get(f"/artifacts/{run['currentRunArtifactId']}").json()
+    run_state = json.loads(Path(run_artifact["path"]).read_text(encoding="utf-8"))
+    run_request = [request for request in provider.requests if request.purpose == "run"][0]
+    dynamic_context = json.loads(run_request.messages[2]["content"])
+
+    assert opened["action"] == "send_group_msg"
+    assert opened["params"]["message"] == "The storm gate opens."
+    assert recorded == {"ok": True, "kind": "message"}
+    assert public["action"] == "send_group_msg"
+    assert public["params"]["message"] == "The lens answers from the rain."
+    assert binding["groupId"] == "100"
+    assert dynamic_context["messages"] == [
+        {"seat": None, "channel": "public", "text": "I inspect the cracked lens."}
+    ]
+    assert run_state["sessionLog"] == [
+        {
+            "seq": 1,
+            "recap": "The lens answers from the rain.",
+            "turn": 1,
+            "messages": [
+                {
+                    "seat": None,
+                    "channel": "public",
+                    "text": "I inspect the cracked lens.",
+                }
+            ],
+            "outputs": [
+                {
+                    "kind": "public",
+                    "seatKeys": [],
+                    "text": "The lens answers from the rain.",
+                }
+            ],
+        }
+    ]
+
+
+def test_app_stage_started_run_uses_prepare_seat_binding_for_private_delivery(tmp_path):
+    app = make_app(tmp_path)
+    prepared_path = write_prepared_bundle(tmp_path / "storm-gate.prepared-bundle.zip")
+    prepared_id = add_real_prepared_artifact_with_seat_binding(app, prepared_path)
+    provider = PurposeSequencedProvider(
+        {
+            "run-world": [
+                json.dumps(
+                    {
+                        "toolRequests": [
+                            {
+                                "id": "select_1",
+                                "tool": "select_prepared_bundle",
+                                "artifactId": prepared_id,
+                            },
+                            {
+                                "id": "start_1",
+                                "tool": "start_run_from_prepared_bundle",
+                            },
+                        ]
+                    },
+                    ensure_ascii=False,
+                ),
+                "The storm gate opens.",
+            ],
+            "run": [
+                json.dumps(
+                    {
+                        "deliveries": [
+                            {"audience": "public", "text": "Rain hits the lens."},
+                            {
+                                "audience": "private",
+                                "seatKeys": ["s1"],
+                                "text": "Only Lin hears the glass hum.",
+                            },
+                        ]
+                    },
+                    ensure_ascii=False,
+                )
+            ],
+        }
+    )
+    app.state.stage_session_service.provider = provider
+    app.state.floor_runtime.provider = provider
+
+    client = TestClient(app)
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                401,
+                f"/enter world Use {prepared_id} and open on the storm gate.",
+            )
+        )
+        websocket.receive_json()
+        websocket.send_json(group_message(402, "I inspect the cracked lens."))
+        websocket.receive_json()
+        websocket.send_json(group_message(403, "/go"))
+        public = websocket.receive_json()
+        private = websocket.receive_json()
+
+    run_request = [request for request in provider.requests if request.purpose == "run"][0]
+    dynamic_context = json.loads(run_request.messages[2]["content"])
+
+    assert dynamic_context["messages"] == [
+        {"seat": "s1", "channel": "public", "text": "I inspect the cracked lens."}
+    ]
+    assert public["action"] == "send_group_msg"
+    assert public["params"]["message"] == "Rain hits the lens."
+    assert private["action"] == "send_private_msg"
+    assert private["params"]["user_id"] == 200
+    assert private["params"]["message"] == "Only Lin hears the glass hum."
 
 
 def test_app_stage_session_service_wires_material_tools(tmp_path):

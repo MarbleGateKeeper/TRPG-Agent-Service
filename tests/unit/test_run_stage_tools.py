@@ -8,6 +8,7 @@ from trpg_service.storage.db import create_sqlite_engine, create_tables, session
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import (
     add_artifact,
+    get_seat_binding_for_run_user,
     get_napcat_binding_by_group,
     get_run,
     get_table,
@@ -214,6 +215,46 @@ def test_start_run_from_prepared_bundle_registers_initial_run_and_binding(tmp_pa
     assert stored["currentArtifactKind"] == "run-json"
     run_state = json.loads(Path(stored["currentArtifactPath"]).read_text(encoding="utf-8"))
     assert run_state["party"][0]["seatId"] == "s1"
+
+
+def test_start_run_from_prepared_bundle_imports_prepare_seat_bindings(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-start.db'}")
+    create_tables(engine)
+    prepared_path = write_prepared_bundle(tmp_path / "dragon-gate.prepared-bundle.zip")
+    prepared_id = add_prepared_artifact(engine, prepared_path)
+    with session_scope(engine) as session:
+        artifact = session.get(ArtifactRecord, prepared_id)
+        artifact.source = {
+            "type": "prepare-world-stage",
+            "prepareSeatBindings": {"200": "s1"},
+        }
+    workspace = {
+        "_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"},
+        "runWorkspace": {
+            "sourcePreparedBundle": {
+                "artifactId": prepared_id,
+                "path": str(prepared_path),
+            }
+        },
+    }
+
+    result = RunStageTools(
+        engine,
+        artifact_root=tmp_path / "artifacts",
+    ).start_run_from_prepared_bundle({}, workspace)
+
+    assert result["ok"] is True
+    with session_scope(engine) as session:
+        binding = get_seat_binding_for_run_user(
+            session,
+            platform="napcat",
+            table_id=result["tableId"],
+            run_id=result["runId"],
+            user_id="200",
+        )
+        assert binding is not None
+        assert binding.group_id == "100"
+        assert binding.seat_key == "s1"
 
 
 def test_start_run_from_prepared_bundle_rejects_missing_group_context(tmp_path):

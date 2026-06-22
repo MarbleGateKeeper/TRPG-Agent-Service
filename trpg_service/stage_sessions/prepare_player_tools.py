@@ -71,7 +71,12 @@ class StagePreparePlayerTools:
         if existing is not None and entry["secretObjective"] is None:
             entry["secretObjective"] = existing.get("secretObjective")
         _upsert_by_key(seats, "seatId", entry)
-        return {"ok": True, "seatDraft": entry}
+        result = {"ok": True, "seatDraft": entry}
+        if seat_binding := self._seat_binding(request, seat_id):
+            bindings = prepare_workspace.setdefault("seatBindings", [])
+            _upsert_by_key(bindings, "userId", seat_binding)
+            result["seatBinding"] = seat_binding
+        return result
 
     def _upsert_selected_casting(
         self,
@@ -84,6 +89,17 @@ class StagePreparePlayerTools:
         selected = prepare_workspace.setdefault("selectedCastingDrafts", [])
         entry = {"castingOptionRef": casting_option_ref, "pcId": pc_id}
         _upsert_by_key(selected, "pcId", entry)
+
+    def _seat_binding(self, request: dict, seat_id: str) -> dict | None:
+        user_id = (
+            _request_string(request, "platformUserId")
+            or _request_string(request, "userId")
+            or _request_string(request, "qqUserId")
+        )
+        if user_id is None:
+            return None
+        platform = _request_string(request, "platform") or "napcat"
+        return {"platform": platform, "userId": user_id, "seatId": seat_id}
 
 
 def _find_by_key(items: list, key: str, value: str) -> dict | None:
