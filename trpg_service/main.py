@@ -10,6 +10,7 @@ from trpg_service.materials import ConfigurableWebSearcher
 from trpg_service.runners.build_world import BuildMilestoneRunner
 from trpg_service.runners.prepare_character import PrepareCharacterRunner
 from trpg_service.runners.prepare_menu_selection import PrepareMenuSelectionRunner
+from trpg_service.runners.prepare_safety import PrepareSafetyRunner
 from trpg_service.storage.artifact_paths import DatabaseArtifactPathResolver
 from trpg_service.storage.db import create_sqlite_engine, create_tables
 from trpg_service.storage.group_job_manager import DatabaseGroupJobManager
@@ -41,6 +42,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             web_searcher=web_searcher.search,
         ),
         prepare_menu_selection_runner=PrepareMenuSelectionRunner(model_provider),
+        prepare_safety_runner=PrepareSafetyRunner(model_provider),
         validation_bridge=ValidationBridge(settings.trpg_skill_source),
         bundle_bridge=BundleBridge(settings.trpg_skill_source),
     )

@@ -800,6 +800,30 @@ class FloorRuntime:
             return None
         if event.user_id is None:
             return None
+        if event.scope == "private":
+            if hasattr(self.group_job_manager, "record_private_input_async"):
+                result = await self.group_job_manager.record_private_input_async(
+                    user_id=event.user_id,
+                    message_id=event.message_id,
+                    text=event.text,
+                )
+            else:
+                result = self.group_job_manager.record_private_input(
+                    user_id=event.user_id,
+                    message_id=event.message_id,
+                    text=event.text,
+                )
+            if result is None:
+                return None
+            return [
+                onebot_action(
+                    "send_private_msg",
+                    {
+                        "user_id": int(event.user_id),
+                        "message": result.message,
+                    },
+                )
+            ]
         if event.scope != "group" or event.group_id is None:
             return self._record_job_input(event)
         if hasattr(self.group_job_manager, "record_group_input_async"):

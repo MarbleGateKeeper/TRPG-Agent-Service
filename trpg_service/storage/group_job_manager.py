@@ -24,6 +24,7 @@ from trpg_service.runners.prepare_lobby import (
     render_prepare_lobby_message,
 )
 from trpg_service.runners.prepare_menu_selection import PrepareMenuSelectionRunner
+from trpg_service.runners.prepare_safety import PrepareSafetyRunner
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import (
@@ -70,6 +71,7 @@ class DatabaseGroupJobManager:
         build_runner: BuildMilestoneRunner | None = None,
         prepare_character_runner: PrepareCharacterRunner | None = None,
         prepare_menu_selection_runner: PrepareMenuSelectionRunner | None = None,
+        prepare_safety_runner: PrepareSafetyRunner | None = None,
         validation_bridge=None,
         bundle_bridge=None,
         url_material_fetcher=None,
@@ -81,6 +83,7 @@ class DatabaseGroupJobManager:
         self.prepare_menu_selection_runner = (
             prepare_menu_selection_runner or PrepareMenuSelectionRunner()
         )
+        self.prepare_safety_runner = prepare_safety_runner or PrepareSafetyRunner()
         self.validation_bridge = validation_bridge
         self.bundle_bridge = bundle_bridge
         self.url_material_fetcher = url_material_fetcher or UrlMaterialFetcher()
@@ -478,6 +481,54 @@ class DatabaseGroupJobManager:
                     ok=True,
                     job_id=job.id,
                     message=f"宸茶褰曞埌 activeJob={job.id}",
+                )
+            return None
+
+    async def record_private_input_async(
+        self,
+        user_id: str,
+        message_id: str | None,
+        text: str,
+    ) -> GroupJobResult | None:
+        with session_scope(self.engine) as session:
+            for binding in list_active_napcat_job_bindings(session):
+                job = get_job(session, binding.job_id)
+                if job is None or job.type != "prepare-world":
+                    continue
+                checkpoint = job.checkpoint or {}
+                seat_key = self._prepare_seat_key_for_user(checkpoint, user_id)
+                if seat_key is None and binding.initiator_user_id != user_id:
+                    continue
+                payload = {
+                    "source": "napcat-private",
+                    "groupId": binding.group_id,
+                    "userId": user_id,
+                    "messageId": message_id,
+                    "role": "initiator" if user_id == binding.initiator_user_id else "participant",
+                    "seatKey": seat_key,
+                    "text": text,
+                }
+                add_job_event(session, job_id=job.id, kind="user-input", payload=payload)
+                if text.strip().startswith("/trpg safety"):
+                    return self._record_prepare_safety(session, job, payload)
+                if result := await self._record_prepare_natural_language_async(
+                    session,
+                    job,
+                    payload,
+                ):
+                    return result
+                update_job_checkpoint(
+                    session,
+                    job,
+                    {
+                        **checkpoint,
+                        "lastInput": payload,
+                    },
+                )
+                return GroupJobResult(
+                    ok=True,
+                    job_id=job.id,
+                    message=f"瀹歌尪顔囪ぐ鏇炲煂 activeJob={job.id}",
                 )
             return None
 
@@ -1699,6 +1750,25 @@ class DatabaseGroupJobManager:
                     {
                         **payload,
                         "text": f"/trpg optional {command_refs}",
+                        "sourceText": payload["text"],
+                    },
+                )
+        if step == "safety-setup" or (
+            step == "table-confirmation" and payload.get("source") == "napcat-private"
+        ):
+            safety = await self.prepare_safety_runner.extract(
+                player_text=payload["text"],
+                lobby=checkpoint.get("lobby") or {},
+                existing_safety=checkpoint.get("safety"),
+                source=payload.get("source", ""),
+            )
+            if safety is not None:
+                return self._record_prepare_safety(
+                    session,
+                    job,
+                    {
+                        **payload,
+                        "text": self._safety_command_text(safety),
                         "sourceText": payload["text"],
                     },
                 )

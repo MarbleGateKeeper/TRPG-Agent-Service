@@ -3113,6 +3113,71 @@ def test_napcat_prepare_allows_second_private_safety_before_table_confirmation(t
     }
 
 
+def test_napcat_prepare_uses_model_for_private_safety_before_table_confirmation(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "stopSignal": "pause",
+                "lines": ["family harm"],
+                "veils": ["betrayal"],
+            }
+        )
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(10180, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+        websocket.send_json(group_message(10181, 200, "/trpg choose keeper"))
+        websocket.receive_json()
+        websocket.send_json(group_message(10182, 200, "/trpg character Lin | Keeper of old keys."))
+        websocket.receive_json()
+        websocket.send_json(group_message(10183, 200, "/trpg confirm character"))
+        websocket.receive_json()
+        websocket.send_json(group_message(10184, 201, "/trpg choose heir"))
+        websocket.receive_json()
+        websocket.send_json(group_message(10185, 201, "/trpg character Mara | Heir to the sealed wing."))
+        websocket.receive_json()
+        websocket.send_json(group_message(10186, 201, "/trpg confirm character"))
+        websocket.receive_json()
+        websocket.send_json(group_message(10187, 200, "/trpg difficulty hard"))
+        websocket.receive_json()
+        websocket.send_json(group_message(10188, 200, "/trpg optional scar-clock"))
+        websocket.receive_json()
+        websocket.send_json(private_message(10189, 200, "/trpg safety stop=pause; lines=eye injury; veils=romance"))
+        websocket.receive_json()
+
+        app.state.floor_runtime.group_job_manager.prepare_safety_runner.provider = provider
+        player_text = "For me, family harm is out and betrayal should fade away."
+        websocket.send_json(private_message(10190, 201, player_text))
+        second_recorded = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert provider.requests[0].metadata["source"] == "napcat-private"
+    assert player_text in provider.requests[0].messages[1]["content"]
+    assert second_recorded["action"] == "send_private_msg"
+    assert second_recorded["params"]["user_id"] == 201
+    assert "family harm" not in second_recorded["params"]["message"]
+    assert job["checkpoint"]["safety"] == {
+        "stopSignal": "pause",
+        "lines": ["eye injury", "family harm"],
+        "veils": ["romance", "betrayal"],
+        "perPlayer": [
+            {"seat": "s1", "lines": ["eye injury"], "veils": ["romance"]},
+            {"seat": "s2", "lines": ["family harm"], "veils": ["betrayal"]},
+        ],
+    }
+    assert events[-1]["kind"] == "prepare-safety-recorded"
+    assert events[-1]["payload"]["sourceText"] == player_text
+    assert events[-1]["payload"]["seatKey"] == "s2"
+
+
 def test_napcat_prepare_job_rejects_character_confirmation_without_draft(tmp_path):
     app = make_app(tmp_path)
     bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
@@ -3438,6 +3503,47 @@ def test_napcat_prepare_job_records_public_safety_from_natural_language(tmp_path
     assert events[-1]["payload"]["sourceText"] == (
         "Stop signal is pause; lines are eye injury; veils are romance."
     )
+    assert_player_facing_prepare_message(recorded["params"]["message"])
+
+
+def test_napcat_prepare_job_uses_model_for_public_safety_natural_language(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "stopSignal": "pause",
+                "lines": ["eye injury", "real-world self harm"],
+                "veils": ["romance"],
+            }
+        )
+    )
+    app.state.floor_runtime.group_job_manager.prepare_safety_runner.provider = provider
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_safety_setup(app, websocket, scenario_bundle_id)
+        player_text = (
+            "Let's use pause if anyone needs to stop. I do not want eye injuries "
+            "or real-world self harm, and romance should fade out."
+        )
+        websocket.send_json(group_message(9701, 200, player_text))
+        recorded = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert provider.requests[0].purpose == "prepare-safety"
+    assert player_text in provider.requests[0].messages[1]["content"]
+    assert job["checkpoint"]["step"] == "table-confirmation"
+    assert job["checkpoint"]["safety"] == {
+        "stopSignal": "pause",
+        "lines": ["eye injury", "real-world self harm"],
+        "veils": ["romance"],
+    }
+    assert events[-1]["kind"] == "prepare-safety-recorded"
+    assert events[-1]["payload"]["sourceText"] == player_text
     assert_player_facing_prepare_message(recorded["params"]["message"])
 
 
