@@ -84,8 +84,8 @@ def run_offline_napcat_flow(root: str | Path | None = None) -> dict:
 
 def _drive_build(client: Any, websocket) -> dict:
     websocket.send_json(_group_message(100, 200, "/create world Haunted observatory"))
-    started = websocket.receive_json()
-    job_id = _extract_job_id(started["params"]["message"])
+    websocket.receive_json()
+    job_id = _active_job_id(client)
     for index in range(5):
         websocket.send_json(
             _group_message(101 + index, 200, "Looks good, accept this milestone.")
@@ -217,13 +217,6 @@ def _active_job_id(client: Any) -> str:
         if binding is None:
             raise RuntimeError("no active NapCat job binding found")
         return binding.job_id
-
-
-def _extract_job_id(message: str) -> str:
-    match = re.search(r"job_[0-9a-f]+", message)
-    if match is None:
-        raise RuntimeError(f"job id not found in message: {message}")
-    return match.group(0)
 
 
 def _extract_artifact_id(message: str, key: str) -> str:
