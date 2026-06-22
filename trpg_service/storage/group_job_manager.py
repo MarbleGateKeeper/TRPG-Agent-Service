@@ -4725,11 +4725,12 @@ class DatabaseGroupJobManager:
             entity_type = self._string_field(item, "type") or self._string_field(item, "kind")
             if not entity_id or not name or not entity_type:
                 continue
+            entity_provenance = self._valid_provenance(item.get("provenance"))
             entity = {
                 "id": entity_id,
                 "type": entity_type,
                 "name": name,
-                "provenance": self._valid_provenance(item.get("provenance")),
+                "provenance": entity_provenance,
             }
             for key in ("summary", "status", "lod"):
                 value = self._string_field(item, key)
@@ -4739,10 +4740,47 @@ class DatabaseGroupJobManager:
                 values = self._string_values(item.get(key))
                 if values:
                     entity[key] = values
+            core_facts = self._background_core_facts_from_entity(item, entity_provenance)
+            if core_facts:
+                entity["coreFacts"] = core_facts
             if isinstance(item.get("attributes"), dict):
                 entity["attributes"] = item["attributes"]
             entities.append(entity)
         return entities
+
+    def _background_core_facts_from_entity(
+        self,
+        entity: dict,
+        entity_provenance: str,
+    ) -> list[dict]:
+        values = entity.get("coreFacts")
+        if not isinstance(values, list):
+            return []
+        facts = []
+        for item in values:
+            if not isinstance(item, dict):
+                continue
+            key = self._string_field(item, "key")
+            value = self._string_field(item, "value")
+            if not key or not value:
+                continue
+            provenance = self._valid_provenance(
+                item.get("provenance") or entity_provenance
+            )
+            fact = {
+                "key": key,
+                "value": value,
+            }
+            for field in ("type", "salience", "evidence", "validFrom", "validUntil"):
+                field_value = self._string_field(item, field)
+                if field_value:
+                    fact[field] = field_value
+            fact["provenance"] = provenance
+            fact["status"] = self._valid_fact_status(item.get("status"), provenance)
+            if isinstance(item.get("recruitable"), bool):
+                fact["recruitable"] = item["recruitable"]
+            facts.append(fact)
+        return facts
 
     def _background_relations_from_proposals(self, proposals: list[dict]) -> list[dict]:
         relations = []
@@ -4866,6 +4904,13 @@ class DatabaseGroupJobManager:
         if value in {"canon", "established", "generated", "improvised-pending"}:
             return value
         return "canon"
+
+    def _valid_fact_status(self, value, provenance: str) -> str:
+        if value in {"confirmed", "draft", "pending-review"}:
+            return value
+        if provenance in {"generated", "improvised-pending"}:
+            return "pending-review"
+        return "confirmed"
 
     def _string_field(self, item: dict, key: str) -> str | None:
         value = item.get(key)

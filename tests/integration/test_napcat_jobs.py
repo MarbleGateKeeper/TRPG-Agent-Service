@@ -2687,6 +2687,117 @@ def test_napcat_build_background_package_body_uses_confirmed_proposals(tmp_path)
     assert package["conflicts"][0]["with"] == "storm-canon"
 
 
+def test_napcat_build_background_package_preserves_entity_core_facts(tmp_path):
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(81921, 200, "/trpg build 做一个可复用的城市背景包。"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+
+        set_confirmed_build_milestones(
+            app,
+            job_id,
+            [
+                {
+                    "id": "canon-scope",
+                    "title": "正典范围",
+                    "status": "confirmed",
+                    "summary": "确认正典只覆盖潮汐城邦。",
+                    "proposal": {
+                        "scope": "潮汐城邦与七座潮门",
+                        "summary": "潮汐城邦靠七座潮门维持昼夜与航路。",
+                    },
+                },
+                {
+                    "id": "canon-entities",
+                    "title": "正典实体",
+                    "status": "confirmed",
+                    "summary": "确认潮门和守门家族是核心实体。",
+                    "proposal": {
+                        "entities": [
+                            {
+                                "id": "gate-seven",
+                                "kind": "place",
+                                "name": "第七潮门",
+                                "summary": "只在无月夜开启的城门。",
+                                "provenance": "generated",
+                                "coreFacts": [
+                                    {
+                                        "key": "opening-condition",
+                                        "value": "只在无月夜开启",
+                                        "type": "string",
+                                        "salience": "always",
+                                        "provenance": "generated",
+                                    },
+                                    {
+                                        "key": "builder",
+                                        "value": "第一任潮王",
+                                        "status": "confirmed",
+                                        "provenance": "generated",
+                                        "evidence": "作者明确拍板第一任潮王建造第七潮门。",
+                                    },
+                                ],
+                            }
+                        ]
+                    },
+                },
+                {
+                    "id": "constraints-and-dependencies",
+                    "title": "约束与依赖",
+                    "status": "confirmed",
+                    "summary": "确认硬约束。",
+                    "proposal": {"hardConstraints": ["第七潮门不能在满月夜开启。"]},
+                },
+                {
+                    "id": "summaries-and-export",
+                    "title": "摘要与导出",
+                    "status": "confirmed",
+                    "summary": "确认摘要。",
+                    "proposal": {},
+                },
+                {
+                    "id": "background-verification",
+                    "title": "背景包校验",
+                    "status": "confirmed",
+                    "summary": "确认导出。",
+                    "proposal": {},
+                },
+            ],
+        )
+
+        websocket.send_json(group_message(81922, 200, "/trpg build confirm"))
+        confirmed = websocket.receive_json()
+
+    package_id = re.search(r"backgroundPackage=(art_[0-9a-f]+)", confirmed["params"]["message"]).group(1)
+    artifact = client.get(f"/artifacts/{package_id}").json()
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        package = json.loads(archive.read(manifest["primary"]["file"]).decode("utf-8"))
+
+    entity = package["canon"]["entities"][0]
+    assert entity["id"] == "gate-seven"
+    assert entity["provenance"] == "generated"
+    assert entity["coreFacts"] == [
+        {
+            "key": "opening-condition",
+            "value": "只在无月夜开启",
+            "type": "string",
+            "salience": "always",
+            "provenance": "generated",
+            "status": "pending-review",
+        },
+        {
+            "key": "builder",
+            "value": "第一任潮王",
+            "provenance": "generated",
+            "status": "confirmed",
+            "evidence": "作者明确拍板第一任潮王建造第七潮门。",
+        },
+    ]
+
+
 def test_napcat_build_confirm_exports_rule_package_bundle(tmp_path):
     app = make_app(tmp_path)
     client = TestClient(app)
