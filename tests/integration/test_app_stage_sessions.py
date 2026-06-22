@@ -544,6 +544,8 @@ def test_app_stage_session_service_wires_build_tools(tmp_path):
     assert "save_scenario_draft" in tool_names
     assert "validate_scenario_draft" in tool_names
     assert "seal_scenario_bundle" in tool_names
+    assert "seal_background_package" in tool_names
+    assert "seal_rule_package" in tool_names
 
 
 def test_app_stage_session_service_wires_prepare_draft_tools(tmp_path):

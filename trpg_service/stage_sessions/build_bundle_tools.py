@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 import json
 from pathlib import Path
+from pathlib import PurePosixPath
 import re
 from uuid import uuid4
 from zipfile import ZipFile
@@ -21,7 +22,11 @@ class StageBuildBundleTools:
     bundle_bridge: object | None = None
 
     def tool_handlers(self) -> dict:
-        return {"seal_scenario_bundle": self.seal_scenario_bundle}
+        return {
+            "seal_background_package": self.seal_background_package,
+            "seal_rule_package": self.seal_rule_package,
+            "seal_scenario_bundle": self.seal_scenario_bundle,
+        }
 
     def seal_scenario_bundle(self, request: dict, workspace: dict) -> dict:
         draft = self._scenario_draft(request, workspace)
@@ -90,9 +95,139 @@ class StageBuildBundleTools:
             "validationReport": validation_report,
         }
 
+    def seal_background_package(self, request: dict, workspace: dict) -> dict:
+        draft = self._draft(request, workspace, "background-package")
+        if draft is None:
+            return {
+                "ok": False,
+                "reason": "draft_not_found",
+                "draftId": request.get("draftId"),
+            }
+        package = draft.get("content")
+        if not isinstance(package, dict):
+            return {"ok": False, "reason": "invalid_background_package_draft"}
+        package_id = self._package_id(request, package, "background-package")
+        package_file = f"{package_id}.bgpkg.json"
+        manifest = self._build_library_manifest(
+            bundle_type="background-package",
+            package_id=package_id,
+            primary_role="background-package",
+            primary_file=package_file,
+        )
+        seal_id = _request_string(request, "sealId") or f"stage-{uuid4().hex}"
+        provenance = self._build_provenance(draft, workspace)
+        bundle_path = self._write_background_package_bundle(
+            seal_id=seal_id,
+            safe_id=package_id,
+            manifest=manifest,
+            package_file=package_file,
+            package=package,
+            build_provenance=provenance,
+        )
+        verification_report = self._verify_library_bundle(
+            bundle_path,
+            "verify-background-package-bundle",
+        )
+        if verification_report["status"] != "valid":
+            return {
+                "ok": False,
+                "reason": "background_package_bundle_verification_failed",
+                "verificationReport": verification_report,
+            }
+        with session_scope(self.engine) as session:
+            artifact = self._register_library_bundle(
+                session=session,
+                path=bundle_path,
+                manifest=manifest,
+                draft_id=draft["id"],
+                kind="background-package",
+                verification_report=verification_report,
+            )
+            background_package = {
+                "artifactId": artifact.id,
+                "path": artifact.path,
+                "draftId": draft["id"],
+                "validationStatus": artifact.validation_status,
+            }
+        build_workspace = workspace.setdefault("buildWorkspace", {})
+        build_workspace["sealedBackgroundPackage"] = background_package
+        draft["sealedBackgroundPackage"] = background_package
+        return {
+            "ok": True,
+            "backgroundPackage": background_package,
+            "verificationReport": verification_report,
+        }
+
+    def seal_rule_package(self, request: dict, workspace: dict) -> dict:
+        draft = self._draft(request, workspace, "rule-package")
+        if draft is None:
+            return {
+                "ok": False,
+                "reason": "draft_not_found",
+                "draftId": request.get("draftId"),
+            }
+        package = draft.get("content")
+        if not isinstance(package, dict):
+            return {"ok": False, "reason": "invalid_rule_package_draft"}
+        package_id = self._package_id(request, package, "rule-package")
+        package_file = f"{package_id}.ruleengine.json"
+        manifest = self._build_library_manifest(
+            bundle_type="rule-package",
+            package_id=package_id,
+            primary_role="rule-engine",
+            primary_file=package_file,
+        )
+        seal_id = _request_string(request, "sealId") or f"stage-{uuid4().hex}"
+        provenance = self._build_provenance(draft, workspace)
+        bundle_path = self._write_rule_package_bundle(
+            seal_id=seal_id,
+            safe_id=package_id,
+            manifest=manifest,
+            package_file=package_file,
+            package=package,
+            rules_text=self._rules_text(request, package_id),
+            engine_source=self._engine_source(request),
+            member_contents=self._member_contents(request),
+            build_provenance=provenance,
+        )
+        verification_report = self._verify_library_bundle(
+            bundle_path,
+            "verify-rule-package-bundle",
+        )
+        if verification_report["status"] != "valid":
+            return {
+                "ok": False,
+                "reason": "rule_package_bundle_verification_failed",
+                "verificationReport": verification_report,
+            }
+        with session_scope(self.engine) as session:
+            artifact = self._register_library_bundle(
+                session=session,
+                path=bundle_path,
+                manifest=manifest,
+                draft_id=draft["id"],
+                kind="rule-package",
+                verification_report=verification_report,
+            )
+            rule_package = {
+                "artifactId": artifact.id,
+                "path": artifact.path,
+                "draftId": draft["id"],
+                "validationStatus": artifact.validation_status,
+            }
+        build_workspace = workspace.setdefault("buildWorkspace", {})
+        build_workspace["sealedRulePackage"] = rule_package
+        draft["sealedRulePackage"] = rule_package
+        return {
+            "ok": True,
+            "rulePackage": rule_package,
+            "verificationReport": verification_report,
+        }
+
     def _scenario_draft(self, request: dict, workspace: dict) -> dict | None:
-        draft_id = _request_string(request, "draftId") or self._current_scenario_draft_id(
-            workspace
+        draft_id = _request_string(request, "draftId") or self._current_draft_id(
+            workspace,
+            "scenario",
         )
         if draft_id is None:
             return None
@@ -103,17 +238,31 @@ class StageBuildBundleTools:
                 return draft
         return None
 
-    def _current_scenario_draft_id(self, workspace: dict) -> str | None:
+    def _draft(self, request: dict, workspace: dict, draft_type: str) -> dict | None:
+        draft_id = _request_string(request, "draftId") or self._current_draft_id(
+            workspace,
+            draft_type,
+        )
+        if draft_id is None:
+            return None
+        for draft in workspace.get("draftVersions") or []:
+            if not isinstance(draft, dict):
+                continue
+            if draft.get("id") == draft_id and draft.get("draftType") == draft_type:
+                return draft
+        return None
+
+    def _current_draft_id(self, workspace: dict, draft_type: str) -> str | None:
         build_workspace = workspace.get("buildWorkspace")
         if not isinstance(build_workspace, dict):
             return None
         draft_artifacts = build_workspace.get("draftArtifacts")
         if not isinstance(draft_artifacts, dict):
             return None
-        scenario_pointer = draft_artifacts.get("scenario")
-        if not isinstance(scenario_pointer, dict):
+        pointer = draft_artifacts.get(draft_type)
+        if not isinstance(pointer, dict):
             return None
-        return _request_string(scenario_pointer, "draftId")
+        return _request_string(pointer, "draftId")
 
     def _scenario_id(self, request: dict, scenario: dict) -> str:
         requested = _request_string(request, "bundleId")
@@ -126,6 +275,32 @@ class StageBuildBundleTools:
     def _safe_bundle_id(self, scenario_id: str) -> str:
         safe_id = re.sub(r"[^\w.-]+", "-", scenario_id, flags=re.UNICODE).strip(".-")
         return safe_id or "scenario"
+
+    def _package_id(self, request: dict, package: dict, default: str) -> str:
+        requested = _request_string(request, "bundleId")
+        if requested:
+            return self._safe_bundle_id(requested)
+        meta = package.get("meta") if isinstance(package.get("meta"), dict) else {}
+        package_id = _request_string(meta, "id")
+        return self._safe_bundle_id(package_id or default)
+
+    def _build_library_manifest(
+        self,
+        bundle_type: str,
+        package_id: str,
+        primary_role: str,
+        primary_file: str,
+    ) -> dict:
+        return {
+            "bundleType": bundle_type,
+            "schemaVersion": "0.1",
+            "okfVersion": "0.1",
+            "scenarioId": package_id,
+            "producedBy": "build",
+            "primary": {"role": primary_role, "file": primary_file},
+            "vendoredDependencies": [],
+            "mustNotContain": ["*.review.md", "*.camp.json"],
+        }
 
     def _build_provenance(self, draft: dict, workspace: dict) -> dict:
         return {
@@ -165,6 +340,97 @@ class StageBuildBundleTools:
             output.writestr("index.md", self._scenario_index_markdown(safe_id, scenario_file))
         return target
 
+    def _write_background_package_bundle(
+        self,
+        seal_id: str,
+        safe_id: str,
+        manifest: dict,
+        package_file: str,
+        package: dict,
+        build_provenance: dict,
+    ) -> Path:
+        target_dir = self.artifact_root / "background-package" / seal_id
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / f"{safe_id}.background-package-bundle.zip"
+        with ZipFile(target, "w") as output:
+            output.writestr(
+                "manifest.json",
+                json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True),
+            )
+            output.writestr(
+                package_file,
+                json.dumps(package, ensure_ascii=False, indent=2, sort_keys=True),
+            )
+            output.writestr(
+                "build-provenance.json",
+                json.dumps(build_provenance, ensure_ascii=False, indent=2, sort_keys=True),
+            )
+            output.writestr(
+                "index.md",
+                self._library_index_markdown(
+                    safe_id,
+                    "background-package",
+                    package_file,
+                ),
+            )
+        return target
+
+    def _write_rule_package_bundle(
+        self,
+        seal_id: str,
+        safe_id: str,
+        manifest: dict,
+        package_file: str,
+        package: dict,
+        rules_text: str,
+        engine_source: str,
+        member_contents: dict[str, str],
+        build_provenance: dict,
+    ) -> Path:
+        target_dir = self.artifact_root / "rule-package" / seal_id
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / f"{safe_id}.rule-package-bundle.zip"
+        with ZipFile(target, "w") as output:
+            output.writestr(
+                "manifest.json",
+                json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True),
+            )
+            output.writestr(
+                package_file,
+                json.dumps(package, ensure_ascii=False, indent=2, sort_keys=True),
+            )
+            output.writestr(
+                "build-provenance.json",
+                json.dumps(build_provenance, ensure_ascii=False, indent=2, sort_keys=True),
+            )
+            output.writestr("engine.py", engine_source)
+            output.writestr("rules.md", rules_text)
+            for member in self._rule_package_declared_members(package, package_file):
+                output.writestr(
+                    member,
+                    member_contents.get(member, self._placeholder_rule_package_member(member)),
+                )
+            output.writestr(
+                "index.md",
+                self._library_index_markdown(safe_id, "rule-package", package_file),
+            )
+        return target
+
+    def _library_index_markdown(
+        self,
+        safe_id: str,
+        bundle_type: str,
+        primary_file: str,
+    ) -> str:
+        return "\n".join(
+            [
+                f"# {safe_id} {bundle_type}",
+                "",
+                f"- Primary: `{primary_file}`",
+                "- Handoff: standalone build-world library product",
+            ]
+        )
+
     def _scenario_index_markdown(self, safe_id: str, scenario_file: str) -> str:
         return "\n".join(
             [
@@ -200,6 +466,15 @@ class StageBuildBundleTools:
             report["checks"].append(
                 self._bridge_result_payload("verify-scenario-bundle", result)
             )
+            if not result.ok:
+                report["status"] = "invalid"
+        return report
+
+    def _verify_library_bundle(self, bundle_path: Path, check_name: str) -> dict:
+        report: dict = {"status": "valid", "checks": []}
+        if self.bundle_bridge is not None:
+            result = self.bundle_bridge.verify(bundle_path)
+            report["checks"].append(self._bridge_result_payload(check_name, result))
             if not result.ok:
                 report["status"] = "invalid"
         return report
@@ -252,6 +527,116 @@ class StageBuildBundleTools:
             },
         )
         return add_artifact(session, artifact)
+
+    def _register_library_bundle(
+        self,
+        session,
+        path: Path,
+        manifest: dict,
+        draft_id: str,
+        kind: str,
+        verification_report: dict,
+    ) -> ArtifactRecord:
+        artifact = ArtifactRecord(
+            kind=kind,
+            project_id=None,
+            path=str(path),
+            sha256=sha256_file(path),
+            size_bytes=path.stat().st_size,
+            schema_name=None,
+            validation_status=verification_report.get("status") or "skipped",
+            validation_report=verification_report,
+            bundle_status="valid",
+            bundle_manifest=manifest,
+            source={
+                "type": "build-world-stage",
+                "draftId": draft_id,
+            },
+        )
+        return add_artifact(session, artifact)
+
+    def _rules_text(self, request: dict, package_id: str) -> str:
+        text = _request_string(request, "rulesText") or _request_string(request, "rulesDoc")
+        if text:
+            return text
+        return "\n".join(
+            [
+                f"# {package_id}",
+                "",
+                "This rule package was sealed from a build-world stage draft.",
+            ]
+        )
+
+    def _engine_source(self, request: dict) -> str:
+        source = _request_string(request, "engineSource")
+        if source and "def resolve(" in source and "def run_examples(" in source:
+            return source if source.endswith("\n") else f"{source}\n"
+        return "\n".join(
+            [
+                "def resolve(request, state):",
+                "    return {'ok': True, 'request': request, 'state': state}",
+                "",
+                "",
+                "def run_examples():",
+                "    return [{'desc': 'smoke', 'passed': True, 'expected': True, 'got': True}]",
+                "",
+            ]
+        )
+
+    def _member_contents(self, request: dict) -> dict[str, str]:
+        raw = request.get("fileContents")
+        if not isinstance(raw, dict):
+            return {}
+        contents: dict[str, str] = {}
+        for raw_member, content in raw.items():
+            member = self._safe_zip_member_path(raw_member)
+            if member is not None:
+                contents[member] = self._member_text(content)
+        return contents
+
+    def _member_text(self, content) -> str:
+        if isinstance(content, str):
+            return content if content.endswith("\n") else f"{content}\n"
+        return json.dumps(content, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+
+    def _rule_package_declared_members(self, package: dict, package_file: str) -> list[str]:
+        reserved = {"manifest.json", package_file, "engine.py", "rules.md", "index.md"}
+        members = []
+        for key in ("modules", "data", "content"):
+            value = package.get(key)
+            if isinstance(value, list):
+                members.extend(value)
+        for key in ("vocab", "contentSchema"):
+            value = package.get(key)
+            if isinstance(value, str):
+                members.append(value)
+        safe_members = []
+        for member in members:
+            safe_member = self._safe_zip_member_path(member)
+            if safe_member and safe_member not in reserved and safe_member not in safe_members:
+                safe_members.append(safe_member)
+        return safe_members
+
+    def _safe_zip_member_path(self, value) -> str | None:
+        if not isinstance(value, str) or not value.strip():
+            return None
+        normalized = value.strip().replace("\\", "/")
+        raw_parts = normalized.split("/")
+        if any(part in {"", ".", ".."} for part in raw_parts):
+            return None
+        path = PurePosixPath(normalized)
+        if path.is_absolute():
+            return None
+        return path.as_posix()
+
+    def _placeholder_rule_package_member(self, member: str) -> str:
+        if member.endswith(".py"):
+            return "# Placeholder module reserved by the rule-package draft.\n"
+        if member.endswith(".md"):
+            return "# Placeholder\n"
+        if member.endswith(".json"):
+            return "{}\n"
+        return ""
 
 
 def _request_string(request: dict, key: str) -> str | None:
