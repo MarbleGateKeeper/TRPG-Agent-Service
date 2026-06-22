@@ -149,6 +149,16 @@ class QueueProvider:
         return ModelResponse(text=self.responses.pop(0))
 
 
+class SingleResponseProvider:
+    def __init__(self, text: str):
+        self.text = text
+        self.requests = []
+
+    async def complete(self, request):
+        self.requests.append(request)
+        return ModelResponse(text=self.text)
+
+
 def test_stage_session_service_keeps_group_workspaces_isolated(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-isolation.db'}")
     create_tables(engine)
@@ -211,3 +221,54 @@ def test_stage_session_service_keeps_group_workspaces_isolated(tmp_path):
 
         assert first.workspace["notes"] == ["第一群"]
         assert "notes" not in second.workspace
+
+
+def test_stage_session_service_persists_structured_delivery_audit_events(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-delivery.db'}")
+    create_tables(engine)
+    provider = SingleResponseProvider(
+        '{"deliveries":[{"audience":"audit","text":"private route checked",'
+        '"reason":"delivery-routing"}]}'
+    )
+    service = InMemoryStageSessionService(provider=provider, engine=engine)
+
+    import asyncio
+
+    asyncio.run(
+        service.handle_inbound(
+            StageInbound(
+                stage="prepare-world",
+                scope="group",
+                text="record private routing",
+                group_id="100",
+                user_id="200",
+                message_id="m_delivery",
+                raw={},
+            )
+        )
+    )
+
+    with session_scope(engine) as session:
+        stage_session = get_or_create_stage_session(
+            session,
+            stage="prepare-world",
+            scope="group",
+            group_id="100",
+            user_id=None,
+        )
+        events = list_stage_session_events(session, stage_session.id)
+        event_kinds = [event.kind for event in events]
+        last_payload = dict(events[-1].payload)
+
+    assert event_kinds == [
+        "inbound",
+        "model-response",
+        "delivery-plan",
+        "audit-event",
+    ]
+    assert last_payload == {
+        "stage": "prepare-world",
+        "kind": "audit",
+        "text": "private route checked",
+        "reason": "delivery-routing",
+    }

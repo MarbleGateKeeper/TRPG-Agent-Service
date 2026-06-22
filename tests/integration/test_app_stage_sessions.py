@@ -9,7 +9,12 @@ from trpg_service.config import Settings
 from trpg_service.main import create_app
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
-from trpg_service.storage.repositories import add_artifact, get_napcat_job_binding_by_group
+from trpg_service.storage.repositories import (
+    add_artifact,
+    get_or_create_stage_session,
+    get_napcat_job_binding_by_group,
+    list_stage_session_events,
+)
 
 
 class SequentialProvider:
@@ -328,6 +333,100 @@ def test_app_prepare_world_stage_ai_can_save_table_choices_and_safety(tmp_path):
         "veils": ["romance"],
         "sourceEventIds": [],
     }
+
+
+def test_app_stage_session_structured_delivery_routes_public_private_and_audit(
+    tmp_path,
+):
+    app = make_app(tmp_path)
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "seat_1",
+                            "tool": "assign_prepare_seat",
+                            "seatId": "s1",
+                            "pcId": "pc_lan",
+                            "platform": "napcat",
+                            "userId": "201",
+                        }
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps(
+                {
+                    "deliveries": [
+                        {
+                            "audience": "public",
+                            "text": "Seat one is ready in the lobby.",
+                        },
+                        {
+                            "audience": "private",
+                            "seatId": "s1",
+                            "text": "Your secret prologue is stored.",
+                        },
+                        {
+                            "audience": "audit",
+                            "text": "Private prologue routed by seat binding.",
+                            "reason": "prepare_private_prologue",
+                        },
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+        ]
+    )
+    app.state.stage_session_service.provider = provider
+
+    client = TestClient(app)
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 31,
+                "raw_message": "/prepare world bind s1 to 201 and send a private prologue",
+            }
+        )
+        public = websocket.receive_json()
+        private = websocket.receive_json()
+
+    with session_scope(app.state.engine) as session:
+        stage_session = get_or_create_stage_session(
+            session,
+            stage="prepare-world",
+            scope="group",
+            group_id="100",
+            user_id=None,
+        )
+        event_kinds = [
+            event.kind
+            for event in list_stage_session_events(session, stage_session.id)
+        ]
+
+    assert public["action"] == "send_group_msg"
+    assert public["params"] == {
+        "group_id": 100,
+        "message": "Seat one is ready in the lobby.",
+    }
+    assert private["action"] == "send_private_msg"
+    assert private["params"] == {
+        "user_id": 201,
+        "message": "Your secret prologue is stored.",
+    }
+    assert event_kinds == [
+        "inbound",
+        "model-response",
+        "tool-result",
+        "model-response",
+        "delivery-plan",
+        "audit-event",
+    ]
 
 
 def test_app_stage_session_service_wires_workspace_and_run_tools(tmp_path):

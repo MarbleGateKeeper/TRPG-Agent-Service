@@ -4,6 +4,17 @@ from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.stage_sessions.scripted import ScriptedStageSessionService
+from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
+
+
+class DeliveryStageSessionService:
+    def __init__(self, result: StageSessionResult):
+        self.result = result
+        self.inbounds: list[StageInbound] = []
+
+    async def handle_inbound(self, inbound: StageInbound) -> StageSessionResult:
+        self.inbounds.append(inbound)
+        return self.result
 
 
 @pytest.mark.asyncio
@@ -37,6 +48,52 @@ async def test_prepare_world_routes_tail_text_unchanged_to_stage_session():
         "group_id": 100,
         "message": "准备大厅已接住你的话。",
     }
+
+
+@pytest.mark.asyncio
+async def test_stage_session_result_routes_public_private_and_ignores_audit_for_qq_actions():
+    service = DeliveryStageSessionService(
+        StageSessionResult(
+            public_replies=["The public lobby reply."],
+            private_replies=[("201", "The private character note.")],
+            audit_events=[{"kind": "audit", "text": "internal only"}],
+        )
+    )
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=service,
+    )
+    event = NormalizedNapCatEvent(
+        kind="message",
+        scope="group",
+        text="/prepare world keep the secret private",
+        group_id="100",
+        user_id="200",
+        message_id="m3",
+        raw={},
+    )
+
+    actions = await runtime.handle_event(event)
+
+    assert [
+        {"action": action["action"], "params": action["params"]}
+        for action in actions
+    ] == [
+        {
+            "action": "send_group_msg",
+            "params": {
+                "group_id": 100,
+                "message": "The public lobby reply.",
+            },
+        },
+        {
+            "action": "send_private_msg",
+            "params": {
+                "user_id": 201,
+                "message": "The private character note.",
+            },
+        },
+    ]
 
 
 @pytest.mark.asyncio

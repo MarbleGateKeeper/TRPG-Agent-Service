@@ -241,3 +241,150 @@ async def test_stage_session_injects_runtime_context_for_tools():
             "messageId": "m4",
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_stage_session_parses_structured_public_private_and_audit_deliveries():
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "deliveries": [
+                        {"audience": "public", "text": "The lobby stays open."},
+                        {
+                            "audience": "private",
+                            "userId": "201",
+                            "text": "Your character secret is recorded.",
+                        },
+                        {
+                            "audience": "audit",
+                            "text": "Private character note routed to user 201.",
+                            "reason": "private_character_note",
+                        },
+                    ],
+                    "auditEvents": [
+                        {
+                            "type": "delivery_plan",
+                            "message": "Structured delivery used.",
+                        }
+                    ],
+                }
+            )
+        ]
+    )
+    service = InMemoryStageSessionService(provider=provider)
+
+    result = await service.handle_inbound(
+        StageInbound(
+            stage="prepare-world",
+            scope="group",
+            text="Keep my character secret private.",
+            group_id="100",
+            user_id="200",
+            message_id="m_delivery",
+            raw={},
+        )
+    )
+
+    assert result.public_replies == ["The lobby stays open."]
+    assert result.private_replies == [("201", "Your character secret is recorded.")]
+    assert result.audit_events == [
+        {
+            "kind": "audit",
+            "text": "Private character note routed to user 201.",
+            "reason": "private_character_note",
+        },
+        {
+            "type": "delivery_plan",
+            "message": "Structured delivery used.",
+        },
+    ]
+    assert [event["kind"] for event in service.events[-3:]] == [
+        "delivery-plan",
+        "audit-event",
+        "audit-event",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_stage_session_resolves_private_delivery_by_prepare_seat_binding():
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "deliveries": [
+                        {
+                            "audience": "private",
+                            "seatId": "s1",
+                            "text": "Only seat one sees this clue.",
+                        }
+                    ]
+                }
+            )
+        ]
+    )
+    service = InMemoryStageSessionService(provider=provider)
+    service.workspace["prepareWorkspace"] = {
+        "seatBindings": [
+            {"platform": "napcat", "userId": "201", "seatId": "s1"},
+        ]
+    }
+
+    result = await service.handle_inbound(
+        StageInbound(
+            stage="prepare-world",
+            scope="group",
+            text="Give s1 a private clue.",
+            group_id="100",
+            user_id="200",
+            message_id="m_seat_delivery",
+            raw={},
+        )
+    )
+
+    assert result.public_replies == []
+    assert result.private_replies == [("201", "Only seat one sees this clue.")]
+    assert result.audit_events == []
+
+
+@pytest.mark.asyncio
+async def test_stage_session_withholds_unroutable_private_delivery():
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "deliveries": [
+                        {
+                            "audience": "private",
+                            "seatId": "s9",
+                            "text": "This should not leak to the group.",
+                        }
+                    ]
+                }
+            )
+        ]
+    )
+    service = InMemoryStageSessionService(provider=provider)
+
+    result = await service.handle_inbound(
+        StageInbound(
+            stage="prepare-world",
+            scope="group",
+            text="Whisper to an unbound seat.",
+            group_id="100",
+            user_id="200",
+            message_id="m_unroutable_delivery",
+            raw={},
+        )
+    )
+
+    assert result.public_replies == []
+    assert result.private_replies == []
+    assert result.audit_events == [
+        {
+            "kind": "delivery-withheld",
+            "reason": "missing_private_target",
+            "audience": "private",
+            "text": "This should not leak to the group.",
+        }
+    ]
