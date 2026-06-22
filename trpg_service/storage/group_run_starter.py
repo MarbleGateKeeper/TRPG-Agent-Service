@@ -30,12 +30,12 @@ class DatabaseGroupRunStarter:
             if artifact is None:
                 return GroupRunStartResult(
                     ok=False,
-                    message=f"找不到 artifact：{prepared_bundle_artifact_id}",
+                    message=f"找不到这个准备产物：{prepared_bundle_artifact_id}",
                 )
             if not artifact_satisfies_bundle_contract(artifact, PREPARED_TO_RUN):
                 return GroupRunStartResult(
                     ok=False,
-                    message="只能用有效的 prepared-bundle 启动跑团。",
+                    message="这不是可以开场的有效准备产物。",
                 )
             table = create_table(
                 session,

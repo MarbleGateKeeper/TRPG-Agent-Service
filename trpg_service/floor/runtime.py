@@ -843,7 +843,7 @@ class FloorRuntime:
             return []
         artifact_id = self._single_artifact_id_from_text(text)
         if artifact_id is None:
-            message = "请在开场说明里带上一个 prepared-bundle 的 art_... 编号。"
+            message = "请在开场说明里带上一个准备产物的 art_... 编号。"
         elif self.group_run_starter is None:
             message = "TRPG start command is not configured."
         else:
@@ -895,7 +895,7 @@ class FloorRuntime:
             return []
         artifact_id = self._single_artifact_id_from_text(text)
         if artifact_id is None:
-            message = "请在准备说明里带上一个 scenario-bundle 的 art_... 编号。"
+            message = "请在准备说明里带上一个剧本产物的 art_... 编号。"
         elif self.group_job_manager is None:
             message = "TRPG job commands are not configured."
         else:

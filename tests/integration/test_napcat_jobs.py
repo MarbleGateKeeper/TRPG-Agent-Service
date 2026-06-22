@@ -489,6 +489,7 @@ def assert_player_facing_prepare_message(message: str) -> None:
         "prepare-world",
         "build-world",
         "scenario-bundle",
+        "artifact",
         "/trpg",
     ]
     for term in forbidden_terms:
@@ -530,6 +531,21 @@ def assert_player_facing_build_completion_message(message: str) -> None:
         "scenario-bundle",
         "background-package",
         "rule-package",
+        "job_",
+    ]
+    for term in forbidden_terms:
+        assert term not in message
+
+
+def assert_player_facing_run_start_message(message: str) -> None:
+    forbidden_terms = [
+        "/trpg",
+        "activeJob=",
+        "step=",
+        "preparedBundle=",
+        "prepared-bundle",
+        "run-world",
+        "artifact",
         "job_",
     ]
     for term in forbidden_terms:
@@ -4437,6 +4453,7 @@ def test_napcat_build_confirm_rejects_when_scenario_bundle_verification_fails(
     job = client.get(f"/jobs/{job_id}").json()
 
     assert rejected["action"] == "send_group_msg"
+    assert_player_facing_build_completion_message(rejected["params"]["message"])
     assert "scenarioBundle=" not in rejected["params"]["message"]
     assert job["status"] == "waiting-for-user"
     assert job["checkpoint"]["step"] == "ready-for-final-confirm"
@@ -4467,6 +4484,7 @@ def test_napcat_build_confirm_rejects_when_scenario_validation_fails(
     job = client.get(f"/jobs/{job_id}").json()
 
     assert rejected["action"] == "send_group_msg"
+    assert_player_facing_build_completion_message(rejected["params"]["message"])
     assert "scenarioBundle=" not in rejected["params"]["message"]
     assert job["status"] == "waiting-for-user"
     assert job["checkpoint"]["step"] == "ready-for-final-confirm"
@@ -4497,6 +4515,30 @@ def test_napcat_prepare_job_command_starts_from_valid_scenario_bundle(tmp_path):
     assert job["status"] == "waiting-for-user"
     assert job["inputArtifactIds"] == [scenario_bundle_id]
     assert job["checkpoint"]["step"] == "lobby"
+
+
+def test_napcat_prepare_start_errors_are_player_facing(tmp_path):
+    app = make_app(tmp_path)
+    wrong_artifact_id = add_artifact_record(app, "prepared-bundle", bundle_status="valid")
+    missing_artifact_id = "art_deadbeef"
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(81001, 200, "/prepare world"))
+        missing_id = websocket.receive_json()
+        websocket.send_json(group_message(81002, 200, f"/prepare world {missing_artifact_id}"))
+        not_found = websocket.receive_json()
+        websocket.send_json(group_message(81003, 200, f"/prepare world {wrong_artifact_id}"))
+        wrong_kind = websocket.receive_json()
+
+    for response in (missing_id, not_found, wrong_kind):
+        assert response["action"] == "send_group_msg"
+        assert_player_facing_prepare_message(response["params"]["message"])
+
+    assert "剧本" in missing_id["params"]["message"]
+    assert "找不到" in not_found["params"]["message"]
+    assert missing_artifact_id in not_found["params"]["message"]
+    assert "剧本" in wrong_kind["params"]["message"]
 
 
 def test_napcat_prepare_job_initiator_can_cancel_with_natural_language(tmp_path):
@@ -7118,6 +7160,51 @@ def test_napcat_prepare_table_rejects_when_engine_validation_fails(tmp_path):
     assert rejection["payload"]["validationReport"]["checks"][0]["check"] == "validate-session"
 
 
+def test_napcat_prepare_table_rejects_unreadable_source_with_player_facing_message(tmp_path):
+    app = make_app(tmp_path)
+    scenario_bundle_id = add_artifact_record(app, "scenario-bundle", bundle_status="valid")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(1797, 200, f"/prepare world {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+        with session_scope(app.state.engine) as session:
+            job = get_job(session, job_id)
+            update_job_checkpoint(
+                session,
+                job,
+                {
+                    **(job.checkpoint or {}),
+                    "step": "table-confirmation",
+                    "selectedCasting": {"200": "keeper"},
+                    "confirmedCharacters": [{"id": "pc_lin", "name": "Lin"}],
+                    "selectedDifficulty": "hard",
+                    "selectedOptionalRules": [],
+                    "safety": {"stopSignal": "pause", "lines": [], "veils": []},
+                },
+            )
+
+        websocket.send_json(group_message(1798, 200, "/trpg confirm table"))
+        rejected = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+    rejection = [
+        event
+        for event in events
+        if event["kind"] == "prepare-table-confirm-rejected"
+        and event["payload"].get("reason") == "missing-source-scenario-bundle"
+    ][0]
+
+    assert job["status"] == "waiting-for-user"
+    assert job["checkpoint"]["step"] == "table-confirmation"
+    assert job["outputArtifactIds"] == []
+    assert_player_facing_prepare_message(rejected["params"]["message"])
+    assert "剧本" in rejected["params"]["message"]
+    assert rejection["payload"]["sourceArtifactId"] == scenario_bundle_id
+
+
 def test_napcat_prepare_job_rejects_table_confirmation_below_party_size_min(tmp_path):
     app = make_app(tmp_path)
     bundle = write_scenario_bundle(
@@ -7339,8 +7426,7 @@ def test_napcat_prepare_completion_releases_group_for_run_commands(tmp_path):
     job = client.get(f"/jobs/{job_id}").json()
 
     assert job["status"] == "completed"
-    assert "preparedBundle=" not in started["params"]["message"]
-    assert "/trpg" not in started["params"]["message"]
+    assert_player_facing_run_start_message(started["params"]["message"])
     assert joined["action"] == "send_group_msg"
     assert "s1" in joined["params"]["message"]
     assert recorded == {"ok": True, "kind": "message"}
@@ -7368,9 +7454,32 @@ def test_napcat_run_start_accepts_artifact_id_inside_natural_language(tmp_path):
         )
         started = receive_group_action(websocket)
 
-    assert "preparedBundle=" not in started["params"]["message"]
-    assert "/trpg" not in started["params"]["message"]
+    assert_player_facing_run_start_message(started["params"]["message"])
     assert prepared_bundle_id
+
+
+def test_napcat_run_start_errors_are_player_facing(tmp_path):
+    app = make_app(tmp_path)
+    wrong_artifact_id = add_artifact_record(app, "scenario-bundle", bundle_status="valid")
+    missing_artifact_id = "art_deadbeef"
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(98701, 200, "/enter world"))
+        missing_id = websocket.receive_json()
+        websocket.send_json(group_message(98702, 200, f"/enter world {missing_artifact_id}"))
+        not_found = websocket.receive_json()
+        websocket.send_json(group_message(98703, 200, f"/enter world {wrong_artifact_id}"))
+        wrong_kind = websocket.receive_json()
+
+    for response in (missing_id, not_found, wrong_kind):
+        assert response["action"] == "send_group_msg"
+        assert_player_facing_run_start_message(response["params"]["message"])
+
+    assert "准备" in missing_id["params"]["message"]
+    assert "找不到" in not_found["params"]["message"]
+    assert missing_artifact_id in not_found["params"]["message"]
+    assert "准备" in wrong_kind["params"]["message"]
 
 
 def test_napcat_prepare_seat_binding_applies_to_run_group_messages_without_rejoin(tmp_path):

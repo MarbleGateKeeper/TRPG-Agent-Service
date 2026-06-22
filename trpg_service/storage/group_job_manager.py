@@ -292,12 +292,12 @@ class DatabaseGroupJobManager:
             if artifact is None:
                 return GroupJobResult(
                     ok=False,
-                    message=f"找不到 artifact：{scenario_bundle_artifact_id}",
+                    message=f"找不到这个剧本产物：{scenario_bundle_artifact_id}",
                 )
             if not artifact_satisfies_bundle_contract(artifact, SCENARIO_TO_PREPARE):
                 return GroupJobResult(
                     ok=False,
-                    message="只能用有效的 scenario-bundle 启动 prepare-world。",
+                    message="这不是可以进入准备大厅的有效剧本产物。",
                 )
             lobby = self._load_lobby_if_available(artifact.path)
             checkpoint = {
@@ -968,7 +968,7 @@ class DatabaseGroupJobManager:
                 ok=False,
                 job_id=job.id,
                 message=(
-                    "还不能封包：这份 scenario-bundle 没有通过出厂校验。"
+                    "还不能封包：这份剧本产物没有通过出厂校验。"
                     "我会保留当前确认状态，等待修正后重新封包。"
                 ),
             )
@@ -2921,7 +2921,7 @@ class DatabaseGroupJobManager:
             return GroupJobResult(
                 ok=False,
                 job_id=job.id,
-                message="还不能封包：找不到可读取的 scenario-bundle 文件。",
+                message="还不能封包：找不到可读取的剧本产物文件。",
             )
 
         scenario_bundle = load_scenario_bundle_lobby(source_artifact.path)
