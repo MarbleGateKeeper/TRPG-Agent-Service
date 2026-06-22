@@ -901,6 +901,31 @@ async def test_run_turn_runner_replaces_output_that_hits_session_safety_line(tmp
 
 
 @pytest.mark.asyncio
+async def test_run_turn_runner_drops_patch_when_output_hits_session_safety_line(tmp_path):
+    bundle = write_safety_lines_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    provider = RecordingProvider(
+        "〔公开〕The lens shows an eye injury in detail.\n"
+        "```trpg-run-state-patch\n"
+        '{"edits":[{"op":"add","path":"worldState.overlay.events",'
+        '"value":{"id":"evt_unsafe","summary":"Eye injury revealed."}}]}\n'
+        "```"
+    )
+    runner = RunTurnRunner(provider=provider)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["art_1"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I inspect the lens."}],
+        prepared_bundle_paths=[bundle],
+    )
+
+    assert output.envelopes[0].kind == "public"
+    assert "eye injury" not in output.envelopes[0].text.lower()
+    assert "安全" in output.envelopes[0].text
+    assert output.run_state_patch is None
+
+
+@pytest.mark.asyncio
 async def test_run_turn_runner_repairs_malformed_sensitive_audience_label_before_delivery():
     provider = SequencedProvider(
         [

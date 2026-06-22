@@ -253,12 +253,15 @@ class RunTurnRunner:
     ) -> RunTurnOutput:
         if not safety_terms.lines and not safety_terms.veils:
             return output
+        checked_envelopes: list[AudienceEnvelope] = []
+        blocked = False
+        for envelope in output.envelopes:
+            checked, was_blocked = _safety_checked_envelope(envelope, safety_terms)
+            checked_envelopes.append(checked)
+            blocked = blocked or was_blocked
         return RunTurnOutput(
-            envelopes=[
-                _safety_checked_envelope(envelope, safety_terms)
-                for envelope in output.envelopes
-            ],
-            run_state_patch=output.run_state_patch,
+            envelopes=checked_envelopes,
+            run_state_patch=None if blocked else output.run_state_patch,
         )
 
 
@@ -290,25 +293,31 @@ def _safety_terms_from_contexts(prepared_contexts: list) -> SafetyTerms:
 def _safety_checked_envelope(
     envelope: AudienceEnvelope,
     safety_terms: SafetyTerms,
-) -> AudienceEnvelope:
+) -> tuple[AudienceEnvelope, bool]:
     if envelope.kind not in {"public", "private"}:
-        return envelope
+        return envelope, False
     text = envelope.text.casefold()
     if any(term in text for term in safety_terms.lines):
-        return AudienceEnvelope(
-            kind=envelope.kind,
-            text=_LINE_SAFETY_MESSAGE,
-            seat_keys=envelope.seat_keys,
-            control=envelope.control,
+        return (
+            AudienceEnvelope(
+                kind=envelope.kind,
+                text=_LINE_SAFETY_MESSAGE,
+                seat_keys=envelope.seat_keys,
+                control=envelope.control,
+            ),
+            True,
         )
     if any(term in text for term in safety_terms.veils):
-        return AudienceEnvelope(
-            kind=envelope.kind,
-            text=_VEIL_SAFETY_MESSAGE,
-            seat_keys=envelope.seat_keys,
-            control=envelope.control,
+        return (
+            AudienceEnvelope(
+                kind=envelope.kind,
+                text=_VEIL_SAFETY_MESSAGE,
+                seat_keys=envelope.seat_keys,
+                control=envelope.control,
+            ),
+            True,
         )
-    return envelope
+    return envelope, False
 
 
 def _string_list(value) -> list[str]:
