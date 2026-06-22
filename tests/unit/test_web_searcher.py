@@ -126,9 +126,11 @@ def test_web_searcher_can_use_openai_responses_web_search_backend():
             {
                 "model": "gpt-5.1",
                 "tools": [{"type": "web_search"}],
+                "tool_choice": {"type": "web_search"},
                 "input": (
                     "Search the web for: coastal lighthouse folklore\n"
-                    "Return concise source-backed results."
+                    "Return concise source-backed results as JSON with a sources array. "
+                    "Each source must include url, title, and snippet when available."
                 ),
             },
             8.0,
@@ -147,3 +149,59 @@ def test_web_searcher_can_use_openai_responses_web_search_backend():
             }
         ],
     }
+
+
+def test_web_searcher_normalizes_openai_structured_sources():
+    def post_json(url: str, headers: dict, payload: dict, timeout_sec: float) -> dict:
+        return {
+            "output": [
+                {
+                    "type": "message",
+                    "content": [
+                        {
+                            "type": "output_text",
+                            "text": json_text,
+                        }
+                    ],
+                }
+            ]
+        }
+
+    json_text = """
+    {
+      "sources": [
+        {
+          "title": "False lights",
+          "url": "https://example.test/false-lights",
+          "snippet": "Coastal legends connect deceptive lights with wrecking."
+        },
+        {
+          "title": "No URL",
+          "snippet": "This item should be ignored."
+        }
+      ]
+    }
+    """
+    searcher = ConfigurableWebSearcher(
+        provider="openai-responses",
+        openai_base_url="https://api.openai.test/v1",
+        openai_api_key="openai-secret",
+        openai_model="gpt-5.1",
+        post_json=post_json,
+    )
+
+    result = searcher.search(
+        {
+            "id": "req_search",
+            "tool": "search_web",
+            "query": "coastal lighthouse folklore",
+        }
+    )
+
+    assert result["results"] == [
+        {
+            "title": "False lights",
+            "url": "https://example.test/false-lights",
+            "snippet": "Coastal legends connect deceptive lights with wrecking.",
+        }
+    ]

@@ -1,4 +1,5 @@
 from collections.abc import Callable
+import json
 
 import httpx
 
@@ -95,9 +96,11 @@ class ConfigurableWebSearcher:
         payload = {
             "model": self.openai_model,
             "tools": [{"type": "web_search"}],
+            "tool_choice": {"type": "web_search"},
             "input": (
                 f"Search the web for: {query}\n"
-                "Return concise source-backed results."
+                "Return concise source-backed results as JSON with a sources array. "
+                "Each source must include url, title, and snippet when available."
             ),
         }
         try:
@@ -172,6 +175,19 @@ def _normalize_openai_response_results(payload: dict) -> list[dict]:
         if isinstance(text, str) and text.strip():
             result["snippet"] = text.strip()
         results.append(result)
+    if results:
+        return results
+    return _normalize_openai_structured_sources(payload)
+
+
+def _normalize_openai_structured_sources(payload: dict) -> list[dict]:
+    for text in _iter_openai_output_text(payload):
+        parsed = _parse_json_object(text)
+        if not parsed:
+            continue
+        results = _normalize_results(parsed.get("sources") or parsed.get("results"))
+        if results:
+            return results
     return results
 
 
@@ -185,3 +201,28 @@ def _iter_openai_text_annotations(payload: dict):
             text = content.get("text")
             for annotation in content.get("annotations") or []:
                 yield text, annotation
+
+
+def _iter_openai_output_text(payload: dict):
+    for item in payload.get("output") or []:
+        if not isinstance(item, dict):
+            continue
+        for content in item.get("content") or []:
+            if not isinstance(content, dict):
+                continue
+            text = content.get("text")
+            if isinstance(text, str) and text.strip():
+                yield text
+
+
+def _parse_json_object(text: str) -> dict | None:
+    stripped = text.strip()
+    if stripped.startswith("```"):
+        stripped = stripped.strip("`").strip()
+        if stripped.lower().startswith("json"):
+            stripped = stripped[4:].strip()
+    try:
+        parsed = json.loads(stripped)
+    except json.JSONDecodeError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
