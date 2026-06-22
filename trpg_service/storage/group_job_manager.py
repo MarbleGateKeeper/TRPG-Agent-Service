@@ -94,6 +94,22 @@ class DatabaseGroupJobManager:
         self.bundle_bridge = bundle_bridge
         self.url_material_fetcher = url_material_fetcher or UrlMaterialFetcher()
 
+    def _job_display_label(self, job_type: str) -> str:
+        if job_type == "build-world":
+            return "共创任务"
+        if job_type == "prepare-world":
+            return "准备流程"
+        return "任务"
+
+    def _render_job_input_recorded_message(self, job_type: str) -> str:
+        return f"已记录到当前{self._job_display_label(job_type)}。"
+
+    def _render_job_cancelled_message(self, job_type: str) -> str:
+        return f"已取消当前{self._job_display_label(job_type)}。"
+
+    def _render_job_cancel_rejected_message(self, job_type: str) -> str:
+        return f"只有发起者可以取消当前{self._job_display_label(job_type)}。"
+
     def start_build_job(self, group_id: str, user_id: str, brief: str) -> GroupJobResult:
         with session_scope(self.engine) as session:
             source_artifacts = self._build_source_artifacts_from_text(session, brief)
@@ -416,7 +432,7 @@ class DatabaseGroupJobManager:
             return GroupJobResult(
                 ok=True,
                 job_id=job.id,
-                message=f"已记录到 activeJob={job.id}",
+                message=self._render_job_input_recorded_message(job.type),
             )
 
     async def record_group_input_async(
@@ -570,7 +586,7 @@ class DatabaseGroupJobManager:
         return GroupJobResult(
             ok=True,
             job_id=job.id,
-            message=f"已记录到 activeJob={job.id}",
+            message=self._render_job_input_recorded_message(job.type),
         )
 
     def _cancel_active_job(
@@ -603,7 +619,7 @@ class DatabaseGroupJobManager:
             return GroupJobResult(
                 ok=False,
                 job_id=job.id,
-                message=f"只有发起者可以取消当前 {job.type} 任务。",
+                message=self._render_job_cancel_rejected_message(job.type),
             )
         cancel_record = {
             "platform": "napcat",
@@ -630,7 +646,7 @@ class DatabaseGroupJobManager:
         return GroupJobResult(
             ok=True,
             job_id=job.id,
-            message=f"已取消当前 {job.type} 任务。activeJob={job.id}",
+            message=self._render_job_cancelled_message(job.type),
         )
 
     def _is_job_cancel_request(self, text: str) -> bool:
@@ -720,7 +736,7 @@ class DatabaseGroupJobManager:
                 return GroupJobResult(
                     ok=True,
                     job_id=job.id,
-                    message=f"已记录到 activeJob={job.id}",
+                    message=self._render_job_input_recorded_message(job.type),
                 )
             return None
 
@@ -768,7 +784,7 @@ class DatabaseGroupJobManager:
                 return GroupJobResult(
                     ok=True,
                     job_id=job.id,
-                    message=f"已记录到 activeJob={job.id}",
+                    message=self._render_job_input_recorded_message(job.type),
                 )
             return None
 

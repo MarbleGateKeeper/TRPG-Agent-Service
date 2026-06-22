@@ -790,8 +790,9 @@ def test_napcat_build_job_initiator_can_cancel_with_natural_language(tmp_path):
     events = client.get(f"/jobs/{job_id}/events").json()["events"]
 
     assert cancelled["action"] == "send_group_msg"
-    assert "已取消" in cancelled["params"]["message"]
-    assert job_id in cancelled["params"]["message"]
+    assert cancelled["params"]["message"] == "已取消当前共创任务。"
+    assert "activeJob=" not in cancelled["params"]["message"]
+    assert job_id not in cancelled["params"]["message"]
     assert status["params"]["message"] == "当前 QQ 群没有 active job。"
     assert after_cancel["ok"] is True
     assert after_cancel["kind"] == "message"
@@ -822,7 +823,7 @@ def test_napcat_build_job_coauthor_cannot_cancel(tmp_path):
 
     job = client.get(f"/jobs/{job_id}").json()
 
-    assert "只有发起者" in rejected["params"]["message"]
+    assert rejected["params"]["message"] == "只有发起者可以取消当前共创任务。"
     assert f"activeJob={job_id}" in status["params"]["message"]
     assert job["status"] == "waiting-for-user"
 
@@ -4481,8 +4482,9 @@ def test_napcat_prepare_job_initiator_can_cancel_with_natural_language(tmp_path)
     job = client.get(f"/jobs/{job_id}").json()
 
     assert cancelled["action"] == "send_group_msg"
-    assert "已取消" in cancelled["params"]["message"]
-    assert job_id in cancelled["params"]["message"]
+    assert_player_facing_prepare_message(cancelled["params"]["message"])
+    assert cancelled["params"]["message"] == "已取消当前准备流程。"
+    assert job_id not in cancelled["params"]["message"]
     assert status["params"]["message"] == "当前 QQ 群没有 active job。"
     assert job["status"] == "cancelled"
     assert job["checkpoint"]["cancelledBy"]["platformUserId"] == "200"
@@ -6224,13 +6226,14 @@ def test_napcat_prepare_private_note_acknowledgement_is_readable_chinese(tmp_pat
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        job_id = advance_prepare_job_to_safety_setup(app, websocket, scenario_bundle_id)
+        advance_prepare_job_to_safety_setup(app, websocket, scenario_bundle_id)
         websocket.send_json(private_message(1019, 200, "I am not ready to lock safety yet."))
         private_recorded = websocket.receive_json()
 
     assert private_recorded["action"] == "send_private_msg"
     assert private_recorded["params"]["user_id"] == 200
-    assert private_recorded["params"]["message"] == f"已记录到 activeJob={job_id}"
+    assert_player_facing_prepare_message(private_recorded["params"]["message"])
+    assert private_recorded["params"]["message"] == "已记录到当前准备流程。"
 
 
 def test_napcat_prepare_uses_model_for_private_safety_before_table_confirmation(tmp_path):
