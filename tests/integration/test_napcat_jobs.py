@@ -3576,6 +3576,206 @@ def test_napcat_prepare_character_natural_language_prefers_model_over_heuristic_
     )
 
 
+def test_napcat_prepare_character_model_structured_fields_are_preserved(tmp_path):
+    app = make_app(tmp_path)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "name": "Lin",
+                "summary": (
+                    "A careful archivist carrying the sealed wing key. "
+                    "She stays steady when the dome clock breaks."
+                ),
+                "stats": {"nerve": 2},
+                "leverage": ["old etiquette"],
+                "drives": {"primary": "protect the sealed wing"},
+                "requirementSatisfaction": {
+                    "sealed-wing-tie": "She carries the sealed wing key."
+                },
+                "mechanics": [
+                    {"contentRef": "starter:archivist", "params": {"rank": 1}},
+                    {"ruleRef": "ritual:lockpick", "params": {}},
+                ],
+            }
+        )
+    )
+    app.state.floor_runtime.group_job_manager.prepare_character_runner.provider = provider
+    scenario_bundle_id = add_bundle_artifact_record(
+        app,
+        write_scenario_bundle(
+            tmp_path / "observatory.scenario-bundle.zip",
+            include_hard_requirements=True,
+            include_player_entry_context=True,
+            include_character_mapping_context=True,
+        ),
+        "scenario-bundle",
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(8584, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+        websocket.send_json(group_message(8585, 200, "I want to be the Keeper."))
+        websocket.receive_json()
+        websocket.send_json(
+            group_message(
+                8586,
+                200,
+                "Make Lin a careful archivist with a key, but keep the card readable.",
+            )
+        )
+        drafted = websocket.receive_json()
+        websocket.send_json(group_message(8587, 200, "Yes, that is right."))
+        websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    draft_event = [
+        event
+        for event in client.get(f"/jobs/{job_id}/events").json()["events"]
+        if event["kind"] == "prepare-character-draft-submitted"
+    ][0]
+    character = job["checkpoint"]["confirmedCharacters"][0]
+
+    assert "Lin" in drafted["params"]["message"]
+    assert_player_facing_prepare_message(drafted["params"]["message"])
+    assert "statSchema" not in drafted["params"]["message"]
+    assert "nerve" not in drafted["params"]["message"].casefold()
+    assert draft_event["payload"]["characterDraft"]["stats"] == {"nerve": 2}
+    assert draft_event["payload"]["characterDraft"]["requirementsChecked"] == {
+        "hardRequirements": [
+            {
+                "id": "sealed-wing-tie",
+                "text": "Must explain why the sealed wing matters.",
+                "mustMention": "sealed wing key",
+            }
+        ],
+        "requirementSatisfaction": {
+            "sealed-wing-tie": "She carries the sealed wing key."
+        },
+    }
+    assert character["stats"] == {"nerve": 2}
+    assert character["leverage"] == ["old etiquette"]
+    assert character["drives"] == {"primary": "protect the sealed wing"}
+    assert character["mechanics"] == [
+        {"contentRef": "starter:archivist", "params": {"rank": 1}},
+        {"ruleRef": "ritual:lockpick", "params": {}},
+    ]
+
+
+def test_napcat_prepare_character_model_structured_stats_are_validated(tmp_path):
+    app = make_app(tmp_path)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "name": "Lin",
+                "summary": "A careful archivist carrying the sealed wing key.",
+                "stats": {"nerve": 5},
+                "questions": [],
+            }
+        )
+    )
+    app.state.floor_runtime.group_job_manager.prepare_character_runner.provider = provider
+    scenario_bundle_id = add_bundle_artifact_record(
+        app,
+        write_scenario_bundle(
+            tmp_path / "observatory.scenario-bundle.zip",
+            include_hard_requirements=True,
+            include_player_entry_context=True,
+            include_character_mapping_context=True,
+        ),
+        "scenario-bundle",
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(8588, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+        websocket.send_json(group_message(8589, 200, "I want to be the Keeper."))
+        websocket.receive_json()
+        websocket.send_json(
+            group_message(
+                8590,
+                200,
+                "Make Lin a careful archivist with a key, but keep the card readable.",
+            )
+        )
+        rejected = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    rejection = [
+        event
+        for event in client.get(f"/jobs/{job_id}/events").json()["events"]
+        if event["kind"] == "prepare-character-draft-rejected"
+        and event["payload"].get("reason") == "stat-standard-not-met"
+    ][0]
+
+    assert job["checkpoint"]["step"] == "character-creation"
+    assert "pendingCharacterDrafts" not in job["checkpoint"]
+    assert "建卡强度超出了" in rejected["params"]["message"]
+    assert_player_facing_prepare_message(rejected["params"]["message"])
+    assert rejection["payload"]["statIssues"] == [
+        {"statId": "nerve", "label": "Nerve", "value": 5, "maxRank": 2}
+    ]
+
+
+def test_napcat_prepare_character_model_requirement_satisfaction_can_support_hard_check(
+    tmp_path,
+):
+    app = make_app(tmp_path)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "name": "Lin",
+                "summary": "A careful archivist carrying the forbidden brass key.",
+                "stats": {"nerve": 1},
+                "requirementSatisfaction": {
+                    "sealed-wing-tie": "The forbidden brass key is the sealed wing key."
+                },
+                "questions": [],
+            }
+        )
+    )
+    app.state.floor_runtime.group_job_manager.prepare_character_runner.provider = provider
+    scenario_bundle_id = add_bundle_artifact_record(
+        app,
+        write_scenario_bundle(
+            tmp_path / "observatory.scenario-bundle.zip",
+            include_hard_requirements=True,
+            include_player_entry_context=True,
+            include_character_mapping_context=True,
+        ),
+        "scenario-bundle",
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(8591, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+        websocket.send_json(group_message(8592, 200, "I want to be the Keeper."))
+        websocket.receive_json()
+        websocket.send_json(
+            group_message(
+                8593,
+                200,
+                "Make Lin a careful archivist with the old forbidden brass key.",
+            )
+        )
+        drafted = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    draft = job["checkpoint"]["pendingCharacterDrafts"]["200"]
+
+    assert job["checkpoint"]["step"] == "character-confirmation"
+    assert "Lin" in drafted["params"]["message"]
+    assert_player_facing_prepare_message(drafted["params"]["message"])
+    assert draft["requirementsChecked"]["requirementSatisfaction"] == {
+        "sealed-wing-tie": "The forbidden brass key is the sealed wing key."
+    }
+
+
 def test_napcat_prepare_job_records_character_draft_from_chinese_natural_language(tmp_path):
     app = make_app(tmp_path)
     bundle = write_scenario_bundle(

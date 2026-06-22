@@ -315,6 +315,82 @@ async def test_prepare_character_runner_accepts_json_wrapped_in_explanation():
 
 
 @pytest.mark.asyncio
+async def test_prepare_character_runner_preserves_structured_character_fields():
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "name": "Lin",
+                    "summary": (
+                        "A careful archivist carrying the sealed wing key. "
+                        "She steadies herself when the dome clock breaks."
+                    ),
+                    "stats": {"nerve": 2},
+                    "leverage": ["old etiquette"],
+                    "drives": {"primary": "protect the sealed wing"},
+                    "mechanics": [
+                        {"contentRef": "starter:archivist", "params": {"rank": 1}},
+                        {"ruleRef": "ritual:lockpick", "params": {}},
+                    ],
+                    "requirementSatisfaction": {
+                        "sealed-wing-tie": "carrying the sealed wing key"
+                    },
+                    "questions": [],
+                }
+            )
+        ]
+    )
+    runner = PrepareCharacterRunner(provider=provider)
+
+    draft = await runner.draft_character(
+        player_text="I want a grounded archivist.",
+        lobby={
+            "briefSpoilerFree": "The old observatory waits.",
+            "statSchema": {
+                "dimensions": [
+                    {"id": "nerve", "name": "Nerve"},
+                ]
+            },
+        },
+        casting_option={
+            "id": "keeper",
+            "name": "The Keeper",
+            "contentRefs": ["starter:archivist"],
+            "hardRequirements": [
+                {
+                    "id": "sealed-wing-tie",
+                    "mustMention": "sealed wing key",
+                }
+            ],
+            "statStandard": {"maxRank": 2},
+        },
+    )
+
+    assert draft == {
+        "name": "Lin",
+        "summary": (
+            "A careful archivist carrying the sealed wing key. "
+            "She steadies herself when the dome clock breaks."
+        ),
+        "stats": {"nerve": 2},
+        "leverage": ["old etiquette"],
+        "drives": {"primary": "protect the sealed wing"},
+        "mechanics": [
+            {"contentRef": "starter:archivist", "params": {"rank": 1}},
+            {"ruleRef": "ritual:lockpick", "params": {}},
+        ],
+        "requirementSatisfaction": {
+            "sealed-wing-tie": "carrying the sealed wing key"
+        },
+        "questions": [],
+        "source": "model",
+    }
+    prompt = provider.requests[0].messages[0]["content"]
+    assert "stats" in prompt
+    assert "mechanics" in prompt
+
+
+@pytest.mark.asyncio
 async def test_prepare_character_runner_includes_available_material_index():
     provider = SequentialProvider(
         [

@@ -90,12 +90,23 @@ class PrepareCharacterRunner:
         questions = parsed.get("questions") or []
         if not isinstance(questions, list):
             questions = []
-        return {
+        draft = {
             "name": name.strip(),
             "summary": summary.strip(),
             "questions": [str(question) for question in questions],
             "source": "model",
         }
+        for field in (
+            "stats",
+            "leverage",
+            "drives",
+            "mechanics",
+            "requirementSatisfaction",
+        ):
+            value = parsed.get(field)
+            if self._is_supported_structured_field(field, value):
+                draft[field] = value
+        return draft
 
     def _prompt_messages(
         self,
@@ -114,9 +125,13 @@ class PrepareCharacterRunner:
                     "Turn the player's natural-language character intent into one character draft "
                     "that fits the selected casting option and scenario lobby. Do not create new "
                     "world premises, rules, or menu options. Return JSON with keys name, summary, "
-                    "and optional questions. The summary must include any hard requirements in "
-                    "ordinary prose if they are required by the selected casting option. If you need "
-                    "to inspect a referenced URL or artifact before drafting, first return JSON with "
+                    "and optional questions. Also return structured stats when a statSchema exists, "
+                    "plus optional leverage, drives, mechanics, and requirementSatisfaction when "
+                    "the selected casting option or player intent provides them. Keep summary "
+                    "player-facing ordinary prose; do not expose schema internals just to explain "
+                    "your mapping. The summary must include any hard requirements in ordinary "
+                    "prose if they are required by the selected casting option. If you need to "
+                    "inspect a referenced URL or artifact before drafting, first return JSON with "
                     "a toolRequests list using tool=read_material. If you need broader subject "
                     "research before drafting, first return JSON with toolRequests using "
                     "tool=search_web and query."
@@ -148,6 +163,13 @@ class PrepareCharacterRunner:
                 ),
             },
         ]
+
+    def _is_supported_structured_field(self, field: str, value) -> bool:
+        if field in {"stats", "drives", "requirementSatisfaction"}:
+            return isinstance(value, dict)
+        if field in {"leverage", "mechanics"}:
+            return isinstance(value, list)
+        return False
 
     def _strip_json_fence(self, text: str) -> str:
         return strip_json_fence(text)

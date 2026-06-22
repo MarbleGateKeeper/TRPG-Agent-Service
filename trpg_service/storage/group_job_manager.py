@@ -1356,9 +1356,17 @@ class DatabaseGroupJobManager:
             checkpoint.get("lobby") or {},
             casting_option_ref,
         )
+        structured_details = self._structured_character_details(payload)
+        requirement_satisfaction = self._character_requirement_satisfaction(
+            structured_details.get("requirementSatisfaction")
+        )
         missing_requirements = self._missing_hard_requirements(
             casting_option,
-            f"{name}\n{summary}",
+            self._character_requirement_check_text(
+                name,
+                summary,
+                requirement_satisfaction,
+            ),
         )
         if missing_requirements:
             add_job_event(
@@ -1389,6 +1397,7 @@ class DatabaseGroupJobManager:
             summary,
             checkpoint.get("lobby") or {},
             casting_option,
+            structured_details,
         )
         if stat_issues:
             add_job_event(
@@ -1412,18 +1421,22 @@ class DatabaseGroupJobManager:
             summary,
             checkpoint.get("lobby") or {},
             casting_option,
+            structured_details,
         )
+        requirements_checked = {
+            "hardRequirements": casting_option.get("hardRequirements", [])
+            if casting_option
+            else [],
+        }
+        if requirement_satisfaction:
+            requirements_checked["requirementSatisfaction"] = requirement_satisfaction
         character_draft = {
             "id": f"pc_{uuid4().hex}",
             "name": name,
             "summary": summary,
             "castingOptionRef": casting_option_ref,
             **character_details,
-            "requirementsChecked": {
-                "hardRequirements": casting_option.get("hardRequirements", [])
-                if casting_option
-                else [],
-            },
+            "requirementsChecked": requirements_checked,
             "status": "pending-confirmation",
             "submittedBy": {
                 "platform": "napcat",
@@ -1459,21 +1472,52 @@ class DatabaseGroupJobManager:
             message=self._render_prepare_character_draft_message(name, summary),
         )
 
+    def _structured_character_details(self, payload: dict) -> dict:
+        details = payload.get("characterDetails")
+        return details if isinstance(details, dict) else {}
+
+    def _character_requirement_satisfaction(self, value) -> dict[str, str]:
+        if not isinstance(value, dict):
+            return {}
+        return {
+            str(key): str(item)
+            for key, item in value.items()
+            if str(key).strip() and str(item).strip()
+        }
+
+    def _character_requirement_check_text(
+        self,
+        name: str,
+        summary: str,
+        requirement_satisfaction: dict[str, str],
+    ) -> str:
+        return "\n".join([name, summary, *requirement_satisfaction.values()])
+
     def _build_character_draft_details(
         self,
         summary: str,
         lobby: dict,
         casting_option: dict,
+        structured_details: dict | None = None,
     ) -> dict:
+        structured_details = structured_details or {}
         return {
-            "stats": self._parse_character_stats(
+            "stats": self._character_stats(
                 summary,
                 lobby.get("statSchema") or {},
-                casting_option.get("statStandard") or {},
+                structured_details.get("stats"),
             ),
-            "leverage": self._parse_character_leverage(summary, casting_option),
-            "drives": self._parse_character_drives(summary),
-            "mechanics": self._parse_character_mechanics(summary, casting_option),
+            "leverage": self._character_leverage(
+                summary,
+                casting_option,
+                structured_details.get("leverage"),
+            ),
+            "drives": self._character_drives(summary, structured_details.get("drives")),
+            "mechanics": self._character_mechanics(
+                summary,
+                casting_option,
+                structured_details.get("mechanics"),
+            ),
         }
 
     def _character_stat_standard_issues(
@@ -1481,6 +1525,7 @@ class DatabaseGroupJobManager:
         summary: str,
         lobby: dict,
         casting_option: dict,
+        structured_details: dict | None = None,
     ) -> list[dict]:
         stat_standard = casting_option.get("statStandard") or {}
         max_rank = stat_standard.get("maxRank")
@@ -1490,6 +1535,11 @@ class DatabaseGroupJobManager:
         dimensions = (lobby.get("statSchema") or {}).get("dimensions")
         if not isinstance(dimensions, list):
             return []
+        structured_stats = (
+            structured_details.get("stats")
+            if isinstance(structured_details, dict)
+            else None
+        )
         issues: list[dict] = []
         for dimension in dimensions:
             if not isinstance(dimension, dict):
@@ -1497,38 +1547,107 @@ class DatabaseGroupJobManager:
             stat_id = dimension.get("id")
             if not isinstance(stat_id, str) or not stat_id.strip():
                 continue
+            structured_value = self._structured_stat_value(structured_stats, stat_id)
+            if structured_value is not None:
+                label = self._stat_issue_label(dimension, stat_id)
+                self._append_stat_standard_issues(
+                    issues,
+                    stat_id=stat_id,
+                    label=label,
+                    value=structured_value,
+                    max_rank=max_rank,
+                    min_rank=min_rank,
+                )
+                continue
             for label in (dimension.get("name"), stat_id):
                 if not isinstance(label, str) or not label.strip():
                     continue
                 value = self._parse_labeled_integer(summary, label)
                 if value is None:
                     continue
-                if isinstance(max_rank, int) and value > max_rank:
-                    issues.append(
-                        {
-                            "statId": stat_id,
-                            "label": label,
-                            "value": value,
-                            "maxRank": max_rank,
-                        }
-                    )
-                if isinstance(min_rank, int) and value < min_rank:
-                    issues.append(
-                        {
-                            "statId": stat_id,
-                            "label": label,
-                            "value": value,
-                            "minRank": min_rank,
-                        }
-                    )
+                self._append_stat_standard_issues(
+                    issues,
+                    stat_id=stat_id,
+                    label=label,
+                    value=value,
+                    max_rank=max_rank,
+                    min_rank=min_rank,
+                )
                 break
         return issues
+
+    def _append_stat_standard_issues(
+        self,
+        issues: list[dict],
+        *,
+        stat_id: str,
+        label: str,
+        value: int,
+        max_rank,
+        min_rank,
+    ) -> None:
+        if isinstance(max_rank, int) and value > max_rank:
+            issues.append(
+                {
+                    "statId": stat_id,
+                    "label": label,
+                    "value": value,
+                    "maxRank": max_rank,
+                }
+            )
+        if isinstance(min_rank, int) and value < min_rank:
+            issues.append(
+                {
+                    "statId": stat_id,
+                    "label": label,
+                    "value": value,
+                    "minRank": min_rank,
+                }
+            )
+
+    def _stat_issue_label(self, dimension: dict, stat_id: str) -> str:
+        name = dimension.get("name")
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+        return stat_id
+
+    def _structured_stat_value(self, stats, stat_id: str) -> int | None:
+        if not isinstance(stats, dict):
+            return None
+        value = stats.get(stat_id)
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return value
+        return None
+
+    def _character_stats(
+        self,
+        summary: str,
+        stat_schema: dict,
+        structured_stats,
+    ) -> dict[str, int]:
+        parsed = self._parse_character_stats(summary, stat_schema)
+        if not isinstance(structured_stats, dict):
+            return parsed
+        dimensions = stat_schema.get("dimensions")
+        if not isinstance(dimensions, list):
+            return parsed
+        allowed_ids = {
+            dimension.get("id")
+            for dimension in dimensions
+            if isinstance(dimension, dict) and isinstance(dimension.get("id"), str)
+        }
+        for stat_id, value in structured_stats.items():
+            if stat_id not in allowed_ids or isinstance(value, bool) or not isinstance(value, int):
+                continue
+            parsed[stat_id] = value
+        return parsed
 
     def _parse_character_stats(
         self,
         summary: str,
         stat_schema: dict,
-        stat_standard: dict,
     ) -> dict[str, int]:
         dimensions = stat_schema.get("dimensions")
         if not isinstance(dimensions, list):
@@ -1557,19 +1676,32 @@ class DatabaseGroupJobManager:
             return None
         return int(match.group(1))
 
-    def _parse_character_leverage(
+    def _character_leverage(
         self,
         summary: str,
         casting_option: dict,
+        structured_leverage,
     ) -> list[str]:
         leverage: list[str] = []
         for item in casting_option.get("leverage") or []:
             if isinstance(item, str) and item.strip():
                 leverage.append(item.strip())
         leverage.extend(self._parse_labeled_list(summary, ("Leverage", "Leverages")))
+        if isinstance(structured_leverage, list):
+            leverage.extend(
+                item.strip()
+                for item in structured_leverage
+                if isinstance(item, str) and item.strip()
+            )
         return self._dedupe_strings(leverage)
 
-    def _parse_character_drives(self, summary: str) -> dict:
+    def _character_drives(self, summary: str, structured_drives) -> dict:
+        if isinstance(structured_drives, dict) and structured_drives:
+            return {
+                str(key): str(value)
+                for key, value in structured_drives.items()
+                if str(key).strip() and str(value).strip()
+            }
         drives = self._parse_labeled_list(summary, ("Drive", "Drives"))
         if not drives:
             return {}
@@ -1577,12 +1709,17 @@ class DatabaseGroupJobManager:
             return {"primary": drives[0]}
         return {f"drive{i + 1}": drive for i, drive in enumerate(drives)}
 
-    def _parse_character_mechanics(
+    def _character_mechanics(
         self,
         summary: str,
         casting_option: dict,
+        structured_mechanics,
     ) -> list[dict]:
         mechanics: list[dict] = []
+        if isinstance(structured_mechanics, list):
+            mechanics.extend(
+                mechanic for mechanic in structured_mechanics if isinstance(mechanic, dict)
+            )
         for content_ref in casting_option.get("contentRefs") or []:
             if isinstance(content_ref, str) and content_ref.strip():
                 mechanics.append({"contentRef": content_ref.strip(), "params": {}})
@@ -2071,6 +2208,17 @@ class DatabaseGroupJobManager:
                 "text": f"/trpg character {draft['name']} | {draft['summary']}",
                 "sourceText": payload["text"],
                 "modelQuestions": draft.get("questions") or [],
+                "characterDetails": {
+                    key: draft[key]
+                    for key in (
+                        "stats",
+                        "leverage",
+                        "drives",
+                        "mechanics",
+                        "requirementSatisfaction",
+                    )
+                    if key in draft
+                },
             },
         )
 
