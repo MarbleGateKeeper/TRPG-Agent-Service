@@ -1,0 +1,75 @@
+import json
+
+import pytest
+
+from trpg_service.ai.providers.base import ModelRequest, ModelResponse
+from trpg_service.runners.prepare_menu_selection import PrepareMenuSelectionRunner
+
+
+class RecordingProvider:
+    def __init__(self, response_text: str):
+        self.response_text = response_text
+        self.requests: list[ModelRequest] = []
+
+    async def complete(self, request: ModelRequest) -> ModelResponse:
+        self.requests.append(request)
+        return ModelResponse(text=self.response_text)
+
+
+@pytest.mark.asyncio
+async def test_prepare_menu_selection_runner_uses_model_to_select_menu_option():
+    provider = RecordingProvider(json.dumps({"selectedIds": ["hard"]}))
+    runner = PrepareMenuSelectionRunner(provider=provider)
+
+    selected = await runner.select(
+        player_text="Can we make it tense without making combat the focus?",
+        lobby={
+            "difficultyPresets": [
+                {"id": "soft", "name": "Soft", "experienceNote": "Gentler pacing."},
+                {"id": "hard", "name": "Hard", "experienceNote": "More pressure."},
+            ]
+        },
+        option_key="difficultyPresets",
+        mode="single",
+    )
+
+    assert selected == ["hard"]
+    assert provider.requests[0].purpose == "prepare-menu-selection"
+    assert provider.requests[0].metadata == {
+        "optionKey": "difficultyPresets",
+        "mode": "single",
+    }
+    prompt = provider.requests[0].messages[1]["content"]
+    assert "Can we make it tense" in prompt
+    assert "difficultyPresets" in prompt
+    assert "More pressure" in prompt
+
+
+@pytest.mark.asyncio
+async def test_prepare_menu_selection_runner_rejects_model_choice_outside_menu():
+    provider = RecordingProvider(json.dumps({"selectedIds": ["nightmare"]}))
+    runner = PrepareMenuSelectionRunner(provider=provider)
+
+    selected = await runner.select(
+        player_text="Make it brutal.",
+        lobby={"difficultyPresets": [{"id": "hard", "name": "Hard"}]},
+        option_key="difficultyPresets",
+        mode="single",
+    )
+
+    assert selected is None
+
+
+@pytest.mark.asyncio
+async def test_prepare_menu_selection_runner_accepts_empty_multi_selection():
+    provider = RecordingProvider(json.dumps({"selectedIds": []}))
+    runner = PrepareMenuSelectionRunner(provider=provider)
+
+    selected = await runner.select(
+        player_text="No extras this time.",
+        lobby={"optionalRules": [{"id": "scar-clock", "name": "Scar Clock"}]},
+        option_key="optionalRules",
+        mode="multi",
+    )
+
+    assert selected == []

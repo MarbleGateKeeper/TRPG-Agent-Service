@@ -23,6 +23,7 @@ from trpg_service.runners.prepare_lobby import (
     load_scenario_bundle_lobby,
     render_prepare_lobby_message,
 )
+from trpg_service.runners.prepare_menu_selection import PrepareMenuSelectionRunner
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import (
@@ -68,6 +69,7 @@ class DatabaseGroupJobManager:
         artifact_root: str | Path,
         build_runner: BuildMilestoneRunner | None = None,
         prepare_character_runner: PrepareCharacterRunner | None = None,
+        prepare_menu_selection_runner: PrepareMenuSelectionRunner | None = None,
         validation_bridge=None,
         bundle_bridge=None,
         url_material_fetcher=None,
@@ -76,6 +78,9 @@ class DatabaseGroupJobManager:
         self.artifact_root = Path(artifact_root)
         self.build_runner = build_runner or BuildMilestoneRunner()
         self.prepare_character_runner = prepare_character_runner or PrepareCharacterRunner()
+        self.prepare_menu_selection_runner = (
+            prepare_menu_selection_runner or PrepareMenuSelectionRunner()
+        )
         self.validation_bridge = validation_bridge
         self.bundle_bridge = bundle_bridge
         self.url_material_fetcher = url_material_fetcher or UrlMaterialFetcher()
@@ -1644,6 +1649,59 @@ class DatabaseGroupJobManager:
         payload: dict,
     ) -> GroupJobResult | None:
         checkpoint = job.checkpoint or {}
+        step = checkpoint.get("step")
+        if step == "lobby":
+            casting_refs = await self.prepare_menu_selection_runner.select(
+                player_text=payload["text"],
+                lobby=checkpoint.get("lobby") or {},
+                option_key="castingOptions",
+                mode="single",
+            )
+            if casting_refs is not None:
+                return self._record_prepare_casting_choice(
+                    session,
+                    job,
+                    {
+                        **payload,
+                        "text": f"/trpg choose {casting_refs[0]}",
+                        "sourceText": payload["text"],
+                    },
+                )
+        if step == "difficulty-selection":
+            difficulty_refs = await self.prepare_menu_selection_runner.select(
+                player_text=payload["text"],
+                lobby=checkpoint.get("lobby") or {},
+                option_key="difficultyPresets",
+                mode="single",
+            )
+            if difficulty_refs is not None:
+                return self._record_prepare_difficulty(
+                    session,
+                    job,
+                    {
+                        **payload,
+                        "text": f"/trpg difficulty {difficulty_refs[0]}",
+                        "sourceText": payload["text"],
+                    },
+                )
+        if step == "optional-rules-selection":
+            optional_rule_refs = await self.prepare_menu_selection_runner.select(
+                player_text=payload["text"],
+                lobby=checkpoint.get("lobby") or {},
+                option_key="optionalRules",
+                mode="multi",
+            )
+            if optional_rule_refs is not None:
+                command_refs = " ".join(optional_rule_refs) if optional_rule_refs else "none"
+                return self._record_prepare_optional_rules(
+                    session,
+                    job,
+                    {
+                        **payload,
+                        "text": f"/trpg optional {command_refs}",
+                        "sourceText": payload["text"],
+                    },
+                )
         if checkpoint.get("step") != "character-creation":
             if result := self._record_prepare_natural_language(session, job, payload):
                 return result

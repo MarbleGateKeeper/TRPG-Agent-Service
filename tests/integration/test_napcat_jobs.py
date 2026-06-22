@@ -3183,6 +3183,90 @@ def test_napcat_prepare_job_selects_difficulty_from_natural_language(tmp_path):
     assert events[-1]["payload"]["sourceText"] == "I vote for hard."
 
 
+def test_napcat_prepare_job_uses_model_for_casting_natural_language(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    provider = RecordingProvider(json.dumps({"selectedIds": ["keeper"]}))
+    app.state.floor_runtime.group_job_manager.prepare_menu_selection_runner.provider = provider
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(3170, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+        player_text = "I want to play the person responsible for the sealed wing."
+        websocket.send_json(group_message(3171, 200, player_text))
+        selected = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert provider.requests[0].metadata["optionKey"] == "castingOptions"
+    assert player_text in provider.requests[0].messages[1]["content"]
+    assert job["checkpoint"]["step"] == "character-creation"
+    assert job["checkpoint"]["selectedCasting"]["castingOptionRef"] == "keeper"
+    assert events[-1]["kind"] == "prepare-casting-selected"
+    assert events[-1]["payload"]["sourceText"] == player_text
+    assert "keeper" in selected["params"]["message"]
+
+
+def test_napcat_prepare_job_uses_model_for_difficulty_natural_language(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    provider = RecordingProvider(json.dumps({"selectedIds": ["hard"]}))
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_difficulty_selection(app, websocket, scenario_bundle_id)
+        app.state.floor_runtime.group_job_manager.prepare_menu_selection_runner.provider = provider
+        player_text = "Can we make the table more tense without changing the premise?"
+        websocket.send_json(group_message(916, 200, player_text))
+        selected = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert provider.requests[0].purpose == "prepare-menu-selection"
+    assert provider.requests[0].metadata["optionKey"] == "difficultyPresets"
+    assert player_text in provider.requests[0].messages[1]["content"]
+    assert job["checkpoint"]["step"] == "optional-rules-selection"
+    assert job["checkpoint"]["selectedDifficulty"] == "hard"
+    assert events[-1]["kind"] == "prepare-difficulty-selected"
+    assert events[-1]["payload"]["difficultyPresetRef"] == "hard"
+    assert events[-1]["payload"]["sourceText"] == player_text
+    assert "hard" in selected["params"]["message"]
+
+
+def test_napcat_prepare_job_uses_model_for_empty_optional_rules_selection(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    provider = RecordingProvider(json.dumps({"selectedIds": []}))
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_optional_rules_selection(app, websocket, scenario_bundle_id)
+        app.state.floor_runtime.group_job_manager.prepare_menu_selection_runner.provider = provider
+        player_text = "Let's keep the rules plain and avoid extra pressure tools."
+        websocket.send_json(group_message(3180, 200, player_text))
+        selected = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert provider.requests[0].metadata["optionKey"] == "optionalRules"
+    assert provider.requests[0].metadata["mode"] == "multi"
+    assert player_text in provider.requests[0].messages[1]["content"]
+    assert job["checkpoint"]["step"] == "safety-setup"
+    assert job["checkpoint"]["selectedOptionalRules"] == []
+    assert events[-1]["kind"] == "prepare-optional-rules-selected"
+    assert events[-1]["payload"]["optionalRuleRefs"] == []
+    assert events[-1]["payload"]["sourceText"] == player_text
+    assert_player_facing_prepare_message(selected["params"]["message"])
+
+
 def test_napcat_prepare_job_rejects_difficulty_outside_scenario_menu(tmp_path):
     app = make_app(tmp_path)
     bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
