@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     prepare_openai_model: str = ""
     prepare_openai_timeout_sec: float | None = None
 
+    web_search_provider: str = "bridge"
     web_search_endpoint_url: str = ""
     web_search_api_key: str = ""
 

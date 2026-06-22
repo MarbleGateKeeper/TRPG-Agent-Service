@@ -75,3 +75,75 @@ def test_web_searcher_normalizes_json_results_from_configured_endpoint():
             }
         ],
     }
+
+
+def test_web_searcher_can_use_openai_responses_web_search_backend():
+    calls = []
+
+    def post_json(url: str, headers: dict, payload: dict, timeout_sec: float) -> dict:
+        calls.append((url, headers, payload, timeout_sec))
+        return {
+            "output": [
+                {
+                    "type": "message",
+                    "content": [
+                        {
+                            "type": "output_text",
+                            "text": "False lights are tied to coastal wrecking folklore.",
+                            "annotations": [
+                                {
+                                    "type": "url_citation",
+                                    "url": "https://example.test/false-lights",
+                                    "title": "False lights",
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ]
+        }
+
+    searcher = ConfigurableWebSearcher(
+        provider="openai-responses",
+        openai_base_url="https://api.openai.test/v1",
+        openai_api_key="openai-secret",
+        openai_model="gpt-5.1",
+        post_json=post_json,
+    )
+
+    result = searcher.search(
+        {
+            "id": "req_search",
+            "tool": "search_web",
+            "query": "coastal lighthouse folklore",
+        }
+    )
+
+    assert calls == [
+        (
+            "https://api.openai.test/v1/responses",
+            {"Authorization": "Bearer openai-secret"},
+            {
+                "model": "gpt-5.1",
+                "tools": [{"type": "web_search"}],
+                "input": (
+                    "Search the web for: coastal lighthouse folklore\n"
+                    "Return concise source-backed results."
+                ),
+            },
+            8.0,
+        )
+    ]
+    assert result == {
+        "requestId": "req_search",
+        "tool": "search_web",
+        "status": "readable",
+        "query": "coastal lighthouse folklore",
+        "results": [
+            {
+                "title": "False lights",
+                "url": "https://example.test/false-lights",
+                "snippet": "False lights are tied to coastal wrecking folklore.",
+            }
+        ],
+    }

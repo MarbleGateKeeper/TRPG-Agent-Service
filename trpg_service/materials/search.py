@@ -9,14 +9,22 @@ PostJson = Callable[[str, dict, dict, float], dict]
 class ConfigurableWebSearcher:
     def __init__(
         self,
+        provider: str = "bridge",
         endpoint_url: str = "",
         api_key: str = "",
+        openai_base_url: str = "",
+        openai_api_key: str = "",
+        openai_model: str = "",
         timeout_sec: float = 8.0,
         result_limit: int = 5,
         post_json: PostJson | None = None,
     ):
+        self.provider = provider.strip().casefold() or "bridge"
         self.endpoint_url = endpoint_url.strip()
         self.api_key = api_key
+        self.openai_base_url = openai_base_url.strip().rstrip("/")
+        self.openai_api_key = openai_api_key
+        self.openai_model = openai_model
         self.timeout_sec = timeout_sec
         self.result_limit = result_limit
         self._post_json = post_json or _post_json
@@ -33,6 +41,8 @@ class ConfigurableWebSearcher:
                 "error": "missing query",
             }
         query = query.strip()
+        if self.provider == "openai-responses":
+            return self._search_openai_responses(request_id, query)
         if not self.endpoint_url:
             return {
                 "requestId": request_id,
@@ -65,6 +75,54 @@ class ConfigurableWebSearcher:
             "results": _normalize_results(payload.get("results")),
         }
 
+    def _search_openai_responses(self, request_id, query: str) -> dict:
+        missing = []
+        if not self.openai_base_url:
+            missing.append("OPENAI_BASE_URL")
+        if not self.openai_api_key:
+            missing.append("OPENAI_API_KEY")
+        if not self.openai_model:
+            missing.append("OPENAI_MODEL")
+        if missing:
+            return {
+                "requestId": request_id,
+                "tool": "search_web",
+                "status": "disabled",
+                "query": query,
+                "error": "openai-responses web search requires " + ", ".join(missing),
+            }
+        headers = {"Authorization": f"Bearer {self.openai_api_key}"}
+        payload = {
+            "model": self.openai_model,
+            "tools": [{"type": "web_search"}],
+            "input": (
+                f"Search the web for: {query}\n"
+                "Return concise source-backed results."
+            ),
+        }
+        try:
+            response = self._post_json(
+                f"{self.openai_base_url}/responses",
+                headers,
+                payload,
+                self.timeout_sec,
+            )
+        except httpx.HTTPError as exc:
+            return {
+                "requestId": request_id,
+                "tool": "search_web",
+                "status": "unreadable",
+                "query": query,
+                "error": str(exc),
+            }
+        return {
+            "requestId": request_id,
+            "tool": "search_web",
+            "status": "readable",
+            "query": query,
+            "results": _normalize_openai_response_results(response),
+        }
+
 
 def _post_json(url: str, headers: dict, payload: dict, timeout_sec: float) -> dict:
     with httpx.Client(timeout=timeout_sec, follow_redirects=True) as client:
@@ -93,3 +151,37 @@ def _normalize_results(value) -> list[dict]:
             result["snippet"] = snippet.strip()
         results.append(result)
     return results
+
+
+def _normalize_openai_response_results(payload: dict) -> list[dict]:
+    if not isinstance(payload, dict):
+        return []
+    results = []
+    seen: set[str] = set()
+    for text, annotation in _iter_openai_text_annotations(payload):
+        if not isinstance(annotation, dict) or annotation.get("type") != "url_citation":
+            continue
+        url = annotation.get("url")
+        if not isinstance(url, str) or not url.strip() or url in seen:
+            continue
+        seen.add(url)
+        result = {"url": url.strip()}
+        title = annotation.get("title")
+        if isinstance(title, str) and title.strip():
+            result["title"] = title.strip()
+        if isinstance(text, str) and text.strip():
+            result["snippet"] = text.strip()
+        results.append(result)
+    return results
+
+
+def _iter_openai_text_annotations(payload: dict):
+    for item in payload.get("output") or []:
+        if not isinstance(item, dict):
+            continue
+        for content in item.get("content") or []:
+            if not isinstance(content, dict):
+                continue
+            text = content.get("text")
+            for annotation in content.get("annotations") or []:
+                yield text, annotation

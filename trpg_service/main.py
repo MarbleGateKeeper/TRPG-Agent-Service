@@ -30,8 +30,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     create_tables(app.state.engine)
     model_provider = create_model_provider(settings)
     web_searcher = ConfigurableWebSearcher(
+        provider=settings.web_search_provider,
         endpoint_url=settings.web_search_endpoint_url,
         api_key=settings.web_search_api_key,
+        openai_base_url=settings.openai_base_url,
+        openai_api_key=settings.openai_api_key,
+        openai_model=settings.openai_model,
     )
     group_job_manager = DatabaseGroupJobManager(
         app.state.engine,
@@ -89,8 +93,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "phaseOverrides": _model_phase_overrides(settings),
             },
             "webSearch": {
-                "enabled": bool(settings.web_search_endpoint_url),
+                "provider": settings.web_search_provider,
+                "enabled": _web_search_enabled(settings),
                 "apiKeyConfigured": bool(settings.web_search_api_key),
+                "openaiApiKeyConfigured": bool(settings.openai_api_key),
             },
             "napcat": {
                 "accessTokenConfigured": bool(settings.napcat_access_token),
@@ -130,6 +136,13 @@ def _phase_model_override_enabled(settings: Settings, phase: str) -> bool:
             getattr(settings, f"{phase}_openai_timeout_sec") is not None,
         ]
     )
+
+
+def _web_search_enabled(settings: Settings) -> bool:
+    provider = settings.web_search_provider.strip().casefold()
+    if provider == "openai-responses":
+        return bool(settings.openai_api_key and settings.openai_model)
+    return bool(settings.web_search_endpoint_url)
 
 
 app = create_app()

@@ -70,7 +70,12 @@ def test_diagnostics_endpoint_reports_runtime_configuration_without_secrets(tmp_
     assert payload["model"]["phaseOverrides"]["run"]["enabled"] is False
     assert payload["model"]["phaseOverrides"]["build"]["enabled"] is False
     assert payload["model"]["phaseOverrides"]["prepare"]["enabled"] is False
-    assert payload["webSearch"] == {"enabled": True, "apiKeyConfigured": True}
+    assert payload["webSearch"] == {
+        "provider": "bridge",
+        "enabled": True,
+        "apiKeyConfigured": True,
+        "openaiApiKeyConfigured": True,
+    }
     assert payload["napcat"] == {"accessTokenConfigured": True}
     assert payload["storage"]["dbUrl"].startswith("sqlite:///")
     assert payload["storage"]["artifactRoot"].endswith("artifacts")
@@ -120,6 +125,28 @@ def test_diagnostics_endpoint_reports_phase_model_overrides_without_secrets(tmp_
     }
     assert "default-secret" not in response.text
     assert "run-secret" not in response.text
+
+
+def test_diagnostics_endpoint_reports_openai_responses_web_search(tmp_path):
+    settings = make_settings(
+        tmp_path,
+        model_provider="openai-compatible",
+        openai_api_key="default-secret",
+        openai_model="default-model",
+        web_search_provider="openai-responses",
+    )
+    client = TestClient(create_app(settings=settings))
+
+    response = client.get("/diagnostics")
+
+    assert response.status_code == 200
+    assert response.json()["webSearch"] == {
+        "provider": "openai-responses",
+        "enabled": True,
+        "apiKeyConfigured": False,
+        "openaiApiKeyConfigured": True,
+    }
+    assert "default-secret" not in response.text
 
 
 def test_napcat_websocket_accepts_lifecycle_event(tmp_path):
