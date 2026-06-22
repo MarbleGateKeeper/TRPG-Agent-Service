@@ -87,7 +87,15 @@ class BuildMilestoneRunner:
                 product_type=product_type,
             ),
         )
-        response = await self.provider.complete(request)
+        try:
+            response = await self.provider.complete(request)
+        except Exception:
+            return self.fallback_milestone_draft(
+                milestone_id,
+                title,
+                brief,
+                confirmed_milestones,
+            )
         tool_results = run_tool_requests(
             response.text,
             material_reader=self.material_reader,
@@ -111,7 +119,15 @@ class BuildMilestoneRunner:
                     product_type=product_type,
                 ),
             )
-            response = await self.provider.complete(request)
+            try:
+                response = await self.provider.complete(request)
+            except Exception:
+                return self.fallback_milestone_draft(
+                    milestone_id,
+                    title,
+                    brief,
+                    confirmed_milestones,
+                )
         try:
             parsed = self._parse_model_draft(response.text)
         except (TypeError, ValueError, json.JSONDecodeError):

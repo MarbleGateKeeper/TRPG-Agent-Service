@@ -39,7 +39,10 @@ class PrepareCharacterRunner:
                 tool_results=[],
             ),
         )
-        response = await self.provider.complete(request)
+        try:
+            response = await self.provider.complete(request)
+        except Exception:
+            return None
         tool_results = run_tool_requests(
             response.text,
             material_reader=self.material_reader,
@@ -62,7 +65,10 @@ class PrepareCharacterRunner:
                     tool_results=tool_results,
                 ),
             )
-            response = await self.provider.complete(request)
+            try:
+                response = await self.provider.complete(request)
+            except Exception:
+                return None
         try:
             parsed = json.loads(self._strip_json_fence(response.text))
         except (TypeError, ValueError, json.JSONDecodeError):

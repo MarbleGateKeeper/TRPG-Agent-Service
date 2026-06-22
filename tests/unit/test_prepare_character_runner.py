@@ -17,6 +17,11 @@ class SequentialProvider:
         return ModelResponse(text=self.response_texts[index])
 
 
+class FailingProvider:
+    async def complete(self, request: ModelRequest) -> ModelResponse:
+        raise RuntimeError("provider unavailable")
+
+
 @pytest.mark.asyncio
 async def test_prepare_character_runner_lets_model_request_material_before_drafting():
     provider = SequentialProvider(
@@ -165,6 +170,19 @@ async def test_prepare_character_runner_lets_model_request_web_search_before_dra
         "questions": [],
         "source": "model",
     }
+
+
+@pytest.mark.asyncio
+async def test_prepare_character_runner_returns_none_when_provider_raises():
+    runner = PrepareCharacterRunner(provider=FailingProvider())
+
+    draft = await runner.draft_character(
+        player_text="I want a doomed scholar.",
+        lobby={"briefSpoilerFree": "The old observatory waits."},
+        casting_option={"id": "keeper", "name": "The Keeper"},
+    )
+
+    assert draft is None
 
 
 @pytest.mark.asyncio

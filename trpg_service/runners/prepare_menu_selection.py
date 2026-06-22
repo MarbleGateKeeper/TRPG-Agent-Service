@@ -36,7 +36,10 @@ class PrepareMenuSelectionRunner:
                 options=options,
             ),
         )
-        response = await self.provider.complete(request)
+        try:
+            response = await self.provider.complete(request)
+        except Exception:
+            return None
         try:
             parsed = json.loads(strip_json_fence(response.text))
         except (TypeError, ValueError, json.JSONDecodeError):

@@ -16,6 +16,11 @@ class RecordingProvider:
         return ModelResponse(text=self.response_text)
 
 
+class FailingProvider:
+    async def complete(self, request: ModelRequest) -> ModelResponse:
+        raise RuntimeError("provider unavailable")
+
+
 @pytest.mark.asyncio
 async def test_prepare_menu_selection_runner_uses_model_to_select_menu_option():
     provider = RecordingProvider(json.dumps({"selectedIds": ["hard"]}))
@@ -52,6 +57,20 @@ async def test_prepare_menu_selection_runner_rejects_model_choice_outside_menu()
 
     selected = await runner.select(
         player_text="Make it brutal.",
+        lobby={"difficultyPresets": [{"id": "hard", "name": "Hard"}]},
+        option_key="difficultyPresets",
+        mode="single",
+    )
+
+    assert selected is None
+
+
+@pytest.mark.asyncio
+async def test_prepare_menu_selection_runner_returns_none_when_provider_raises():
+    runner = PrepareMenuSelectionRunner(provider=FailingProvider())
+
+    selected = await runner.select(
+        player_text="Make it hard.",
         lobby={"difficultyPresets": [{"id": "hard", "name": "Hard"}]},
         option_key="difficultyPresets",
         mode="single",

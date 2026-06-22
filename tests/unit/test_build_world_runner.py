@@ -27,6 +27,11 @@ class SequentialProvider:
         return ModelResponse(text=self.response_texts[index])
 
 
+class FailingProvider:
+    async def complete(self, request: ModelRequest) -> ModelResponse:
+        raise RuntimeError("provider unavailable")
+
+
 @pytest.mark.asyncio
 async def test_build_milestone_runner_uses_provider_for_structured_draft():
     provider = RecordingProvider(
@@ -91,6 +96,23 @@ async def test_build_milestone_runner_falls_back_when_model_returns_invalid_json
     assert draft["source"] == "fallback"
     assert draft["confirmedBefore"] == ["scale-and-budget"]
     assert "proposal" in draft
+
+
+@pytest.mark.asyncio
+async def test_build_milestone_runner_falls_back_when_provider_raises():
+    runner = BuildMilestoneRunner(provider=FailingProvider())
+
+    draft = await runner.draft_milestone(
+        milestone_id="scale-and-budget",
+        title="Scale",
+        brief="Haunted observatory",
+        confirmed_milestones=[{"id": "previous"}],
+        public_notes=[],
+    )
+
+    assert draft["source"] == "fallback"
+    assert draft["id"] == "scale-and-budget"
+    assert draft["confirmedBefore"] == ["previous"]
 
 
 @pytest.mark.asyncio

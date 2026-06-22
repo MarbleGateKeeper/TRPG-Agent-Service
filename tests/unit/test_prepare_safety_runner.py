@@ -16,6 +16,11 @@ class RecordingProvider:
         return ModelResponse(text=self.response_text)
 
 
+class FailingProvider:
+    async def complete(self, request: ModelRequest) -> ModelResponse:
+        raise RuntimeError("provider unavailable")
+
+
 @pytest.mark.asyncio
 async def test_prepare_safety_runner_uses_model_to_extract_safety_agreement():
     provider = RecordingProvider(
@@ -56,6 +61,15 @@ async def test_prepare_safety_runner_rejects_missing_stop_signal():
     runner = PrepareSafetyRunner(provider=provider)
 
     assert await runner.extract("No gore.", {}, None, "napcat-group") is None
+
+
+@pytest.mark.asyncio
+async def test_prepare_safety_runner_returns_none_when_provider_raises():
+    runner = PrepareSafetyRunner(provider=FailingProvider())
+
+    safety = await runner.extract("Use pause. No gore.", {}, None, "napcat-group")
+
+    assert safety is None
 
 
 @pytest.mark.asyncio
