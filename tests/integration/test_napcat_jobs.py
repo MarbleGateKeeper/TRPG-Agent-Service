@@ -1077,6 +1077,66 @@ def test_napcat_build_start_registers_url_material_without_prefetching(tmp_path)
     assert "impossible low tides before every disappearance" not in prompt
 
 
+def test_napcat_build_start_indexes_attachment_segment_url_without_prefetching(tmp_path):
+    app = make_app(tmp_path)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "summary": "The attached handout is available as unread material.",
+                "proposal": {"sourceMotif": "pending attachment reading"},
+                "questions": [],
+            }
+        )
+    )
+    fetcher = FakeUrlMaterialFetcher(
+        {
+            "https://example.test/handout.png": {
+                "url": "https://example.test/handout.png",
+                "status": "readable",
+                "title": "Handout",
+                "text": "The attached handout contains a hidden star map.",
+                "truncated": False,
+            }
+        }
+    )
+    app.state.floor_runtime.group_job_manager.build_runner.provider = provider
+    app.state.floor_runtime.group_job_manager.url_material_fetcher = fetcher
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 837,
+                "message": [
+                    {"type": "text", "data": {"text": "/trpg build Use this handout "}},
+                    {
+                        "type": "image",
+                        "data": {
+                            "file": "handout.png",
+                            "url": "https://example.test/handout.png",
+                        },
+                    },
+                    {"type": "text", "data": {"text": " as visual inspiration."}},
+                ],
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(group_message(838, 200, "Keep the image source model-readable."))
+        websocket.receive_json()
+
+    prompt = provider.requests[0].messages[1]["content"]
+
+    assert fetcher.calls == []
+    assert "researchMaterials" in prompt
+    assert "https://example.test/handout.png" in prompt
+    assert "unread" in prompt
+    assert "hidden star map" not in prompt
+
+
 def test_napcat_build_model_can_request_url_material_before_drafting(tmp_path):
     app = make_app(tmp_path)
     provider = SequentialProvider(

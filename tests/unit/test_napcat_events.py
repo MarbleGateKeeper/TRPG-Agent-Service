@@ -58,6 +58,30 @@ def test_normalize_message_event_reads_onebot_segments_when_raw_message_missing(
     assert normalized.text == "I inspect [at:300] and share this clue [image:clue.png]"
 
 
+def test_normalize_attachment_segment_prefers_url_for_material_indexing():
+    event = {
+        "post_type": "message",
+        "message_type": "group",
+        "group_id": 100,
+        "user_id": 200,
+        "message_id": 303,
+        "message": [
+            {"type": "text", "data": {"text": "Use this handout "}},
+            {
+                "type": "image",
+                "data": {
+                    "file": "handout.png",
+                    "url": "https://example.test/handout.png",
+                },
+            },
+        ],
+    }
+
+    normalized = normalize_event(event)
+
+    assert normalized.text == "Use this handout [image:https://example.test/handout.png]"
+
+
 def test_delivery_to_group_action():
     delivery = Delivery(kind="table-public", table_id="table_1", text="hello")
 

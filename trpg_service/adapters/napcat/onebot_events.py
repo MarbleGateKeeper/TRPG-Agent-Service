@@ -68,7 +68,7 @@ def _segment_text(segment: dict) -> str:
 
 
 def _segment_label(segment_type: str, data: dict) -> str | None:
-    for key in ("file", "url", "id", "text"):
+    for key in ("url", "file", "id", "text"):
         value = data.get(key)
         if isinstance(value, str) and value:
             return value
