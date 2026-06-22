@@ -105,6 +105,48 @@ def test_select_prepared_bundle_rejects_wrong_contract(tmp_path):
     assert workspace == {}
 
 
+def test_read_prepared_bundle_context_loads_session_and_live_save(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-context.db'}")
+    create_tables(engine)
+    prepared_path = write_prepared_bundle(tmp_path / "dragon-gate.prepared-bundle.zip")
+    prepared_id = add_prepared_artifact(engine, prepared_path)
+    workspace = {
+        "runWorkspace": {
+            "sourcePreparedBundle": {
+                "artifactId": prepared_id,
+                "path": str(prepared_path),
+            }
+        }
+    }
+
+    result = RunStageTools(engine).read_prepared_bundle_context({}, workspace)
+
+    assert result["ok"] is True
+    assert result["preparedBundleContext"]["artifactId"] == prepared_id
+    assert result["preparedBundleContext"]["manifest"]["scenarioId"] == "dragon-gate"
+    assert result["preparedBundleContext"]["session"]["meta"]["scenarioId"] == "dragon-gate"
+    assert result["preparedBundleContext"]["session"]["seats"] == [
+        {"seatId": "s1", "pcId": "pc_drake"}
+    ]
+    assert result["preparedBundleContext"]["liveSave"]["activeScenario"] == {
+        "scenarioId": "dragon-gate"
+    }
+    assert workspace["runWorkspace"]["preparedBundleContext"] == result[
+        "preparedBundleContext"
+    ]
+
+
+def test_read_prepared_bundle_context_rejects_missing_source_without_mutation(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-context.db'}")
+    create_tables(engine)
+    workspace = {}
+
+    result = RunStageTools(engine).read_prepared_bundle_context({}, workspace)
+
+    assert result == {"ok": False, "reason": "missing_prepared_bundle"}
+    assert workspace == {}
+
+
 def write_prepared_bundle(path: Path) -> Path:
     session_doc = {
         "meta": {"scenarioId": "dragon-gate", "schemaVersion": "0.1"},

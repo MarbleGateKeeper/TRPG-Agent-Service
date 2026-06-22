@@ -354,7 +354,57 @@ def test_app_stage_session_service_wires_workspace_and_run_tools(tmp_path):
         "sourcePreparedBundle"
     ]["artifactId"] == prepared_id
     assert provider.requests[0].purpose == "run-world"
+    assert "read_prepared_bundle_context" in app.state.stage_session_service.tool_handlers
     assert "start_run_from_prepared_bundle" in app.state.stage_session_service.tool_handlers
+
+
+def test_app_run_world_stage_ai_can_read_prepared_bundle_context(tmp_path):
+    app = make_app(tmp_path)
+    prepared_path = write_prepared_bundle(tmp_path / "storm-gate.prepared-bundle.zip")
+    prepared_id = add_real_prepared_artifact(app, prepared_path)
+    provider = PurposeSequencedProvider(
+        {
+            "run-world": [
+                json.dumps(
+                    {
+                        "toolRequests": [
+                            {
+                                "id": "select_1",
+                                "tool": "select_prepared_bundle",
+                                "artifactId": prepared_id,
+                            },
+                            {
+                                "id": "read_1",
+                                "tool": "read_prepared_bundle_context",
+                            },
+                        ]
+                    },
+                    ensure_ascii=False,
+                ),
+                "I have the prepared table context in view.",
+            ],
+        }
+    )
+    app.state.stage_session_service.provider = provider
+
+    client = TestClient(app)
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                1,
+                f"/enter world Read {prepared_id} before starting.",
+            )
+        )
+        response = websocket.receive_json()
+
+    context = app.state.stage_session_service.workspace["runWorkspace"][
+        "preparedBundleContext"
+    ]
+    assert response["params"]["message"] == "I have the prepared table context in view."
+    assert context["artifactId"] == prepared_id
+    assert context["manifest"]["scenarioId"] == "storm-gate"
+    assert context["session"]["meta"]["scenarioId"] == "storm-gate"
+    assert context["liveSave"]["activeScenario"]["scenarioId"] == "storm-gate"
 
 
 def test_app_run_started_by_stage_session_accepts_group_messages_and_go(tmp_path):

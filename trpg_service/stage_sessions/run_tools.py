@@ -1,5 +1,7 @@
 from dataclasses import dataclass
+import json
 from pathlib import Path
+from zipfile import BadZipFile, ZipFile
 
 from sqlalchemy.engine import Engine
 
@@ -26,6 +28,7 @@ class RunStageTools:
     def tool_handlers(self) -> dict:
         return {
             "select_prepared_bundle": self.select_prepared_bundle,
+            "read_prepared_bundle_context": self.read_prepared_bundle_context,
             "start_run_from_prepared_bundle": self.start_run_from_prepared_bundle,
         }
 
@@ -64,6 +67,43 @@ class RunStageTools:
             "ok": True,
             "sourcePreparedBundle": source_prepared_bundle,
         }
+
+    def read_prepared_bundle_context(self, request: dict, workspace: dict) -> dict:
+        artifact_id = self._prepared_bundle_artifact_id(request, workspace)
+        if artifact_id is None:
+            return {"ok": False, "reason": "missing_prepared_bundle"}
+        with session_scope(self.engine) as session:
+            artifact = get_artifact(session, artifact_id)
+            if artifact is None:
+                return {
+                    "ok": False,
+                    "reason": "artifact_not_found",
+                    "artifactId": artifact_id,
+                }
+            if not artifact_satisfies_bundle_contract(artifact, PREPARED_TO_RUN):
+                return {
+                    "ok": False,
+                    "reason": "invalid_prepared_bundle",
+                    "artifactId": artifact_id,
+                    "kind": artifact.kind,
+                    "bundleStatus": artifact.bundle_status,
+                }
+            artifact_path = artifact.path
+        try:
+            prepared_context = self._read_prepared_zip_context(
+                artifact_id,
+                Path(artifact_path),
+            )
+        except (BadZipFile, OSError, KeyError, json.JSONDecodeError) as exc:
+            return {
+                "ok": False,
+                "reason": "unreadable_prepared_bundle",
+                "artifactId": artifact_id,
+                "error": str(exc),
+            }
+        run_workspace = workspace.setdefault("runWorkspace", {})
+        run_workspace["preparedBundleContext"] = prepared_context
+        return {"ok": True, "preparedBundleContext": prepared_context}
 
     def start_run_from_prepared_bundle(self, request: dict, workspace: dict) -> dict:
         group_id = self._group_id(workspace)
@@ -137,6 +177,33 @@ class RunStageTools:
             return None
         session_id = manifest.get("sessionId")
         return session_id if isinstance(session_id, str) else None
+
+    def _read_prepared_zip_context(self, artifact_id: str, path: Path) -> dict:
+        with ZipFile(path, "r") as archive:
+            manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+            primary_file = self._manifest_file(manifest, "primary")
+            live_save_file = self._manifest_file(manifest, "liveSave")
+            session_doc = json.loads(archive.read(primary_file).decode("utf-8"))
+            live_save = (
+                json.loads(archive.read(live_save_file).decode("utf-8"))
+                if live_save_file
+                else None
+            )
+        context = {
+            "artifactId": artifact_id,
+            "manifest": manifest,
+            "session": session_doc,
+        }
+        if live_save is not None:
+            context["liveSave"] = live_save
+        return context
+
+    def _manifest_file(self, manifest: dict, key: str) -> str | None:
+        entry = manifest.get(key)
+        if not isinstance(entry, dict):
+            return None
+        file_name = entry.get("file")
+        return file_name if isinstance(file_name, str) and file_name.strip() else None
 
     def _group_id(self, workspace: dict) -> str | None:
         runtime_context = workspace.get("_runtimeContext")
