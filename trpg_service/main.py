@@ -20,6 +20,7 @@ from trpg_service.stage_sessions.material_tools import StageMaterialTools
 from trpg_service.stage_sessions.prepare_tools import PrepareStageTools
 from trpg_service.stage_sessions.run_tools import RunStageTools
 from trpg_service.stage_sessions.service import InMemoryStageSessionService
+from trpg_service.stage_sessions.validation import StageJsonValidationBridge
 from trpg_service.stage_sessions.workspace_tools import StageWorkspaceTools
 from trpg_service.storage.artifact_paths import DatabaseArtifactPathResolver
 from trpg_service.storage.db import create_sqlite_engine, create_tables
@@ -73,8 +74,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     stage_tool_handlers = StageWorkspaceTools().tool_handlers()
     stage_tool_handlers.update(
-        StageBuildTools(validation_bridge=ValidationBridge(settings.trpg_skill_source))
-        .tool_handlers()
+        StageBuildTools(
+            validation_bridge=StageJsonValidationBridge(
+                ValidationBridge(settings.trpg_skill_source),
+                settings.trpg_artifact_root / ".stage-validation",
+            )
+        ).tool_handlers()
     )
     stage_tool_handlers.update(
         StageMaterialTools(
