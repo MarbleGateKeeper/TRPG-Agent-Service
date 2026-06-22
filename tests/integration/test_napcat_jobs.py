@@ -606,7 +606,7 @@ def test_napcat_build_job_command_binds_group_and_records_multi_author_input(tmp
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(800, 200, "/trpg build Haunted observatory"))
+        websocket.send_json(group_message(800, 200, "/create world Haunted observatory"))
         started = websocket.receive_json()
         job_id = extract_job_id(started["params"]["message"])
 
@@ -670,7 +670,7 @@ def test_napcat_build_job_drafts_first_milestone_from_starting_brief(tmp_path):
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(8031, 200, "/trpg build Haunted observatory"))
+        websocket.send_json(group_message(8031, 200, "/create world Haunted observatory"))
         started = websocket.receive_json()
         job_id = extract_job_id(started["params"]["message"])
 
@@ -720,7 +720,7 @@ def test_napcat_build_draft_renders_author_world_map_and_review_context(tmp_path
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(8032, 200, "/trpg build Haunted observatory"))
+        websocket.send_json(group_message(8032, 200, "/create world Haunted observatory"))
         drafted = websocket.receive_json()
         job_id = extract_job_id(drafted["params"]["message"])
 
