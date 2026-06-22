@@ -18,6 +18,10 @@ from trpg_service.runners.build_world import (
     BuildMilestoneRunner,
     build_milestones_for_product,
 )
+from trpg_service.runners.content_extensions import (
+    ContentExtensionValidationResult,
+    validate_content_extensions,
+)
 from trpg_service.runners.prepare_character import PrepareCharacterRunner
 from trpg_service.runners.prepare_lobby import (
     PrepareLobbyError,
@@ -1870,6 +1874,43 @@ class DatabaseGroupJobManager:
             "这需要改剧本本身；我先把这笔记下，等作者回头加进可选内容。"
         )
 
+    def _render_prepare_content_extension_errors(self, errors: list[dict]) -> str:
+        details = "; ".join(
+            str(error.get("message") or "invalid content extension")
+            for error in errors[:3]
+            if isinstance(error, dict)
+        )
+        if not details:
+            details = "content extension validation failed"
+        return (
+            "这个角色里有一段自定义规则内容还不能落进这次准备。\n"
+            f"{details}\n"
+            "请把这段设定改成规则包允许的类型，或回到 create world 阶段把规则包/剧本开放标准补上。"
+        )
+
+    def _validate_prepare_content_extensions(
+        self,
+        session,
+        job,
+        content_extensions: list[dict],
+    ):
+        source_artifact_id = job.input_artifact_ids[0] if job.input_artifact_ids else None
+        source_artifact = get_artifact(session, source_artifact_id) if source_artifact_id else None
+        if source_artifact is None or source_artifact.path.startswith("memory://"):
+            return ContentExtensionValidationResult(
+                ok=False,
+                errors=[
+                    {
+                        "message": "could not read source scenario bundle for content extension validation"
+                    }
+                ],
+            )
+        return validate_content_extensions(
+            source_artifact.path,
+            content_extensions,
+            stage="prepare",
+        )
+
     def _reject_prepare_outside_menu_request(
         self,
         session,
@@ -1932,6 +1973,35 @@ class DatabaseGroupJobManager:
                 message="当前没有等待你确认的角色草案。",
             )
 
+        draft_content_extensions = self._normalize_prepare_content_extensions(
+            draft.get("contentExtensions")
+        )
+        if draft_content_extensions:
+            validation_result = self._validate_prepare_content_extensions(
+                session,
+                job,
+                draft_content_extensions,
+            )
+            if not validation_result.ok:
+                add_job_event(
+                    session,
+                    job_id=job.id,
+                    kind="prepare-character-confirm-rejected",
+                    payload={
+                        **payload,
+                        "reason": "content-extension-validation-failed",
+                        "contentExtensionErrors": validation_result.errors,
+                    },
+                )
+                update_job_checkpoint(session, job, {**checkpoint, "lastInput": payload})
+                return GroupJobResult(
+                    ok=False,
+                    job_id=job.id,
+                    message=self._render_prepare_content_extension_errors(
+                        validation_result.errors
+                    ),
+                )
+
         character = {
             "id": draft["id"],
             "name": draft["name"],
@@ -1943,9 +2013,6 @@ class DatabaseGroupJobManager:
             value = draft.get(optional_field)
             if value:
                 character[optional_field] = value
-        draft_content_extensions = self._normalize_prepare_content_extensions(
-            draft.get("contentExtensions")
-        )
         confirmed_characters = [
             character
             for character in checkpoint.get("confirmedCharacters", [])

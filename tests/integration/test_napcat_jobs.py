@@ -286,6 +286,101 @@ def write_scenario_bundle(
     return path
 
 
+def write_rule_package_runtime_extensible_scenario_bundle(path: Path) -> Path:
+    rule_dir = "deps/obsidian-gate-core@0.1.0.ruleengine"
+    rule_manifest_file = f"{rule_dir}/obsidian-gate-core.ruleengine.json"
+    manifest = {
+        "bundleType": "scenario",
+        "schemaVersion": "0.1",
+        "scenarioId": "observatory",
+        "producedBy": "build",
+        "handoffTo": "prepare",
+        "primary": {"role": "scenario", "file": "observatory.scn.json"},
+        "vendoredDependencies": [
+            {
+                "role": "rule-engine",
+                "package": "obsidian-gate-core",
+                "version": "0.1.0",
+                "file": rule_manifest_file,
+                "members": [
+                    f"{rule_dir}/engine.py",
+                    f"{rule_dir}/content-schema.json",
+                    f"{rule_dir}/vocab.json",
+                ],
+            }
+        ],
+    }
+    keeper_option = {
+        "id": "keeper",
+        "name": "The Keeper",
+        "descriptionSpoilerFree": "A careful witness with keys to the sealed wing.",
+        "contentRefs": ["starter:archivist"],
+        "hardRequirements": [
+            {
+                "id": "sealed-wing-tie",
+                "text": "Must explain why the sealed wing matters.",
+                "mustMention": "sealed wing key",
+            }
+        ],
+        "characterCreation": {
+            "hardRequirements": ["Must be a local with a reason to enter the sealed wing."],
+            "runtimeExtensible": [{"type": "background", "stage": "prepare"}],
+        },
+    }
+    scenario = {
+        "meta": {
+            "scenarioId": "observatory",
+            "contentMode": "authored-scenario",
+            "rulePackages": [{"package": "obsidian-gate-core", "version": "0.1.0"}],
+        },
+        "playerSetup": {
+            "briefSpoilerFree": "The old observatory waits under locked stars.",
+            "partySize": {"min": 1, "max": 3, "supportsSolo": True},
+            "castingOptions": [keeper_option],
+            "optionalRules": [],
+        },
+        "difficultyPresets": [
+            {"id": "normal", "name": "Normal", "experienceNote": "The road stays steady."},
+            {"id": "hard", "name": "Hard", "experienceNote": "The road bites back."},
+        ],
+    }
+    rule_manifest = {
+        "meta": {"id": "obsidian-gate-core", "version": "0.1.0"},
+        "entry": "engine.py",
+        "vocab": "vocab.json",
+        "contentSchema": "content-schema.json",
+    }
+    content_schema = {
+        "types": {
+            "background": {
+                "shape": {
+                    "required": ["name", "features"],
+                    "fields": {
+                        "name": {"type": "string"},
+                        "features": {"type": "array", "minItems": 1},
+                    },
+                },
+                "runtimeExtensible": {"stage": "prepare"},
+            },
+            "artifact": {
+                "shape": {"required": ["name"], "fields": {"name": {"type": "string"}}}
+            },
+        }
+    }
+    engine = (
+        "def validate_content(content_type, item):\n"
+        "    return []\n"
+    )
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr("observatory.scn.json", json.dumps(scenario))
+        archive.writestr(rule_manifest_file, json.dumps(rule_manifest))
+        archive.writestr(f"{rule_dir}/engine.py", engine)
+        archive.writestr(f"{rule_dir}/content-schema.json", json.dumps(content_schema))
+        archive.writestr(f"{rule_dir}/vocab.json", json.dumps({}))
+    return path
+
+
 def write_library_bundle(
     path: Path,
     *,
@@ -4540,11 +4635,8 @@ def test_napcat_prepare_character_content_extensions_reach_prepared_bundle(tmp_p
     app.state.floor_runtime.group_job_manager.prepare_character_runner.provider = provider
     scenario_bundle_id = add_bundle_artifact_record(
         app,
-        write_scenario_bundle(
+        write_rule_package_runtime_extensible_scenario_bundle(
             tmp_path / "observatory.scenario-bundle.zip",
-            include_hard_requirements=True,
-            include_player_entry_context=True,
-            include_character_mapping_context=True,
         ),
         "scenario-bundle",
     )
@@ -4628,9 +4720,8 @@ def test_napcat_prepare_character_content_extensions_are_deduplicated(tmp_path):
     manager.prepare_character_runner.provider = provider
     scenario_bundle_id = add_bundle_artifact_record(
         app,
-        write_scenario_bundle(
+        write_rule_package_runtime_extensible_scenario_bundle(
             tmp_path / "observatory.scenario-bundle.zip",
-            include_hard_requirements=True,
         ),
         "scenario-bundle",
     )
@@ -4657,6 +4748,129 @@ def test_napcat_prepare_character_content_extensions_are_deduplicated(tmp_path):
     job = client.get(f"/jobs/{job_id}").json()
 
     assert job["checkpoint"]["contentExtensions"] == [updated_extension]
+
+
+def test_napcat_prepare_character_rejects_content_extensions_without_runtime_permission(tmp_path):
+    app = make_app(tmp_path)
+    extension = {
+        "type": "artifact",
+        "id": "custom.artifact.clockwork-lens",
+        "def": {"name": "Clockwork Lens"},
+        "rulePackage": "obsidian-gate-core",
+        "origin": "player-custom-artifact",
+        "stage": "prepare",
+    }
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "name": "Lin",
+                "summary": "A keeper carrying the sealed wing key.",
+                "requirementSatisfaction": {
+                    "sealed-wing-tie": "Lin carries the sealed wing key."
+                },
+                "mechanics": [
+                    {"contentRef": "custom.artifact.clockwork-lens", "params": {}}
+                ],
+                "contentExtensions": [extension],
+                "questions": [],
+            }
+        )
+    )
+    app.state.floor_runtime.group_job_manager.prepare_character_runner.provider = provider
+    scenario_bundle_id = add_bundle_artifact_record(
+        app,
+        write_rule_package_runtime_extensible_scenario_bundle(
+            tmp_path / "observatory.scenario-bundle.zip"
+        ),
+        "scenario-bundle",
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(8606, 200, f"/prepare world {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+        websocket.send_json(group_message(8607, 200, "I want to be the Keeper."))
+        websocket.receive_json()
+        websocket.send_json(group_message(8608, 200, "Give Lin a custom clockwork lens."))
+        websocket.receive_json()
+        websocket.send_json(group_message(8609, 200, "Yes, that is right."))
+        rejected = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert rejected["params"]["message"]
+    assert job["checkpoint"]["step"] == "character-confirmation"
+    assert "contentExtensions" not in job["checkpoint"]
+    assert events[-1]["kind"] == "prepare-character-confirm-rejected"
+    assert events[-1]["payload"]["reason"] == "content-extension-validation-failed"
+
+
+def test_napcat_prepare_character_accepts_runtime_extensible_content_extensions(tmp_path):
+    app = make_app(tmp_path)
+    extension = {
+        "type": "background",
+        "id": "custom.background.clockmaker",
+        "def": {
+            "name": "Clockmaker",
+            "features": ["Repair old observatory machinery"],
+        },
+        "rulePackage": "obsidian-gate-core",
+        "origin": "player-custom-background",
+        "stage": "prepare",
+    }
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "name": "Lin",
+                "summary": "A keeper carrying the sealed wing key.",
+                "requirementSatisfaction": {
+                    "sealed-wing-tie": "Lin carries the sealed wing key."
+                },
+                "mechanics": [
+                    {"contentRef": "custom.background.clockmaker", "params": {}}
+                ],
+                "contentExtensions": [extension],
+                "questions": [],
+            }
+        )
+    )
+    app.state.floor_runtime.group_job_manager.prepare_character_runner.provider = provider
+    scenario_bundle_id = add_bundle_artifact_record(
+        app,
+        write_rule_package_runtime_extensible_scenario_bundle(
+            tmp_path / "observatory.scenario-bundle.zip"
+        ),
+        "scenario-bundle",
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(8610, 200, f"/prepare world {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+        websocket.send_json(group_message(8611, 200, "I want to be the Keeper."))
+        websocket.receive_json()
+        websocket.send_json(group_message(8612, 200, "Make Lin a clockmaker."))
+        websocket.receive_json()
+        websocket.send_json(group_message(8613, 200, "Yes, that is right."))
+        websocket.receive_json()
+        websocket.send_json(group_message(8614, 200, "/trpg difficulty normal"))
+        websocket.receive_json()
+        websocket.send_json(group_message(8615, 200, "/trpg optional none"))
+        websocket.receive_json()
+        websocket.send_json(group_message(8616, 200, "/trpg safety stop=pause"))
+        websocket.receive_json()
+        websocket.send_json(group_message(8617, 200, "/trpg confirm table"))
+        websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    artifact = client.get(f"/artifacts/{job['outputArtifactIds'][0]}").json()
+    context = load_prepared_bundle_context(Path(artifact["path"]))
+
+    assert context.session["contentExtensions"] == [extension]
+    assert context.run_state["contentExtensions"] == [extension]
 
 
 def test_napcat_prepare_character_model_structured_stats_are_validated(tmp_path):
