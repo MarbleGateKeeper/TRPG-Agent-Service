@@ -2,6 +2,10 @@ from fastapi import FastAPI
 
 from trpg_service.api import artifacts, jobs, napcat, napcat_bindings, outbox, runs, tables
 from trpg_service.ai.providers.factory import create_model_provider
+from trpg_service.ai.providers.metrics import (
+    InstrumentedModelProvider,
+    ModelProviderMetrics,
+)
 from trpg_service.config import Settings, resolve_web_search_openai_config
 from trpg_service.engine_bridge.bundle import BundleBridge
 from trpg_service.engine_bridge.validate import ValidationBridge
@@ -28,7 +32,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.engine = create_sqlite_engine(settings.trpg_db_url)
     create_tables(app.state.engine)
-    model_provider = create_model_provider(settings)
+    model_metrics = ModelProviderMetrics()
+    model_provider = InstrumentedModelProvider(
+        create_model_provider(settings),
+        model_metrics,
+    )
+    app.state.model_metrics = model_metrics
     web_search_openai_config = resolve_web_search_openai_config(settings)
     web_searcher = ConfigurableWebSearcher(
         provider=settings.web_search_provider,
@@ -94,6 +103,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "apiKeyConfigured": bool(settings.openai_api_key),
                 "responseCacheEnabled": settings.model_response_cache_enabled,
                 "phaseOverrides": _model_phase_overrides(settings),
+                "runtime": app.state.model_metrics.snapshot(),
             },
             "webSearch": {
                 "provider": settings.web_search_provider,

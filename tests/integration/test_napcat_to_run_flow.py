@@ -68,6 +68,18 @@ def test_diagnostics_endpoint_reports_runtime_configuration_without_secrets(tmp_
     assert payload["model"]["timeoutSec"] == 45.0
     assert payload["model"]["apiKeyConfigured"] is True
     assert payload["model"]["responseCacheEnabled"] is True
+    assert payload["model"]["runtime"] == {
+        "requests": 0,
+        "completed": 0,
+        "failed": 0,
+        "byPurpose": {},
+        "cache": {
+            "hits": 0,
+            "misses": 0,
+            "disabledOrUnavailable": 0,
+        },
+        "lastRequest": None,
+    }
     assert payload["model"]["phaseOverrides"]["run"]["enabled"] is False
     assert payload["model"]["phaseOverrides"]["build"]["enabled"] is False
     assert payload["model"]["phaseOverrides"]["prepare"]["enabled"] is False
@@ -84,6 +96,46 @@ def test_diagnostics_endpoint_reports_runtime_configuration_without_secrets(tmp_
     assert "secret-key" not in response.text
     assert "search-secret" not in response.text
     assert "napcat-secret" not in response.text
+
+
+def test_diagnostics_endpoint_reports_model_runtime_after_service_model_call(tmp_path):
+    settings = make_settings(
+        tmp_path,
+        model_provider="fake",
+        fake_build_response='{"milestone":"premise","summary":"same"}',
+    )
+    app = create_app(settings=settings)
+    client = TestClient(app)
+
+    request = {
+        "post_type": "message",
+        "message_type": "group",
+        "group_id": 10001,
+        "user_id": 90001,
+        "message_id": 1,
+        "raw_message": "/trpg build 创作一个雨夜列车上的悬疑短团",
+    }
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(request)
+        websocket.receive_json()
+
+    response = client.get("/diagnostics")
+
+    assert response.status_code == 200
+    runtime = response.json()["model"]["runtime"]
+    assert runtime["requests"] == 1
+    assert runtime["completed"] == 1
+    assert runtime["failed"] == 0
+    assert runtime["byPurpose"] == {"build": 1}
+    assert runtime["cache"]["misses"] == 1
+    assert runtime["cache"]["hits"] == 0
+    assert runtime["lastRequest"] == {
+        "purpose": "build",
+        "completed": True,
+        "cacheHit": False,
+        "errorType": None,
+    }
+    assert "雨夜列车" not in response.text
 
 
 def test_diagnostics_endpoint_reports_phase_model_overrides_without_secrets(tmp_path):
