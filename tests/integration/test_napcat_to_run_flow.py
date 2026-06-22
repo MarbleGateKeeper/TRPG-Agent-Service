@@ -28,6 +28,11 @@ class RecordingProvider:
         return ModelResponse(text=self.response_text)
 
 
+class FailingProvider:
+    async def complete(self, request):
+        raise RuntimeError("provider unavailable")
+
+
 def test_health_endpoint_still_works(tmp_path):
     client = TestClient(create_app(settings=make_settings(tmp_path)))
 
@@ -523,3 +528,51 @@ def test_napcat_websocket_uses_configured_fake_provider_response(tmp_path):
 
     assert public["params"]["message"] == "Configured public."
     assert private["params"]["message"] == "Configured private."
+
+
+def test_napcat_websocket_provider_failure_returns_group_error_without_losing_batch(tmp_path):
+    app = create_app(settings=make_settings(tmp_path))
+    app.state.floor_runtime.provider = FailingProvider()
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 410,
+                "raw_message": "/join",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 411,
+                "raw_message": "I listen.",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 412,
+                "raw_message": "/go",
+            }
+        )
+        error = websocket.receive_json()
+
+    assert error["action"] == "send_group_msg"
+    assert error["params"]["group_id"] == 100
+    assert "模型调用失败" in error["params"]["message"]
+    assert "provider unavailable" in error["params"]["message"]
+    assert app.state.floor_runtime.batcher.open_batches["run_1"].message_ids == ["411"]
+    assert client.get("/outbox").json()["items"] == []

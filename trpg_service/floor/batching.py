@@ -30,3 +30,17 @@ class TurnBatcher:
         batch.trigger = trigger
         batch.status = "submitted"
         return batch
+
+    def reopen(self, batch: BatchState) -> None:
+        if not batch.message_ids:
+            return
+        batch.trigger = None
+        batch.status = "open"
+        existing = self.open_batches.get(batch.run_id)
+        if existing is None:
+            self.open_batches[batch.run_id] = batch
+            return
+        existing_ids = set(existing.message_ids)
+        for message_id in batch.message_ids:
+            if message_id not in existing_ids:
+                existing.message_ids.append(message_id)

@@ -52,6 +52,11 @@ class SequentialProvider:
         return ModelResponse(text=self.response_texts[index])
 
 
+class FailingProvider:
+    async def complete(self, request):
+        raise RuntimeError("provider unavailable")
+
+
 class RecordingRunStateStore:
     def __init__(self):
         self.persisted_turns = []
@@ -186,6 +191,23 @@ async def test_go_passes_material_reader_to_run_turn():
     assert len(provider.requests) == 2
     assert "A sealed note says the door is already open." in provider.requests[1].messages[1]["content"]
     assert actions[0]["params"]["message"] == "The note changes the answer."
+
+
+@pytest.mark.asyncio
+async def test_go_provider_failure_returns_group_error_and_keeps_batch_open():
+    runtime = FloorRuntime(provider=FailingProvider())
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I listen.", user_id=200, message_id=301))
+
+    actions = await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
+
+    assert len(actions) == 1
+    assert actions[0]["action"] == "send_group_msg"
+    assert actions[0]["params"]["group_id"] == 100
+    assert "模型调用失败" in actions[0]["params"]["message"]
+    assert "provider unavailable" in actions[0]["params"]["message"]
+    assert runtime.batcher.open_batches["run_1"].message_ids == ["301"]
+    assert runtime.outbox.items == {}
 
 
 @pytest.mark.asyncio

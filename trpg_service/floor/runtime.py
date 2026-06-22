@@ -928,17 +928,29 @@ class FloorRuntime:
             for message_id in batch.message_ids
             if message_id in self.messages
         ]
-        run_turn_output = await RunTurnRunner(
-            provider=self.provider,
-            material_reader=self.material_reader,
-            web_searcher=self.web_searcher,
-        ).run_turn_output(
-            run_id=context.run_id,
-            input_artifact_ids=context.input_artifact_ids,
-            messages=messages,
-            prepared_bundle_paths=self._prepared_bundle_paths(context.input_artifact_ids),
-            current_run_state_path=self._current_run_state_path(context.input_artifact_ids),
-        )
+        try:
+            run_turn_output = await RunTurnRunner(
+                provider=self.provider,
+                material_reader=self.material_reader,
+                web_searcher=self.web_searcher,
+            ).run_turn_output(
+                run_id=context.run_id,
+                input_artifact_ids=context.input_artifact_ids,
+                messages=messages,
+                prepared_bundle_paths=self._prepared_bundle_paths(context.input_artifact_ids),
+                current_run_state_path=self._current_run_state_path(context.input_artifact_ids),
+            )
+        except Exception as exc:
+            self.batcher.reopen(batch)
+            return [
+                {
+                    "action": "send_group_msg",
+                    "params": {
+                        "group_id": int(event.group_id),
+                        "message": f"模型调用失败，本回合未结算，可修复配置后重试 /go。{exc}",
+                    },
+                }
+            ]
         envelopes = run_turn_output.envelopes
         if self.run_state_store is not None:
             self.run_state_store.persist_turn(
