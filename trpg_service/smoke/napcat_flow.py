@@ -107,33 +107,35 @@ def _drive_prepare(client: Any, websocket, scenario_bundle_id: str) -> dict:
     websocket.send_json(_group_message(200, 200, f"/prepare world {scenario_bundle_id}"))
     websocket.receive_json()
     job_id = _active_job_id(client)
-    websocket.send_json(_group_message(201, 200, "/trpg choose investigator"))
-    websocket.receive_json()
-    websocket.send_json(
-        _group_message(
-            202,
-            200,
-            "/trpg character Lin | An investigator with a personal reason to enter.",
-        )
+    casting_text = "I want to enter as the investigator with a personal reason."
+    character_text = (
+        "My character is Lin, a careful investigator carrying the sealed wing key "
+        "and looking for a personal reason to enter."
     )
+    difficulty_text = "Keep the difficulty standard and readable."
+    optional_rules_text = "No optional rules for this table."
+    safety_text = "The stop signal is pause; lines are eye injury; veils are romance."
+    websocket.send_json(_group_message(201, 200, casting_text))
     websocket.receive_json()
-    websocket.send_json(_group_message(203, 200, "/trpg confirm character"))
+    websocket.send_json(_group_message(202, 200, character_text))
     websocket.receive_json()
-    websocket.send_json(_group_message(204, 200, "/trpg difficulty standard"))
+    websocket.send_json(_group_message(203, 200, "Yes, that is right."))
     websocket.receive_json()
-    websocket.send_json(_group_message(205, 200, "/trpg optional low-combat"))
+    websocket.send_json(_group_message(204, 200, difficulty_text))
     websocket.receive_json()
-    websocket.send_json(
-        _group_message(206, 200, "/trpg safety stop=pause; lines=eye injury; veils=romance")
-    )
+    websocket.send_json(_group_message(205, 200, optional_rules_text))
+    websocket.receive_json()
+    websocket.send_json(_group_message(206, 200, safety_text))
     websocket.receive_json()
     websocket.send_json(_group_message(207, 200, "Everything looks good, let's start."))
     websocket.receive_json()
     job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
     return {
         "jobId": job_id,
         "jobStatus": job["status"],
         "preparedBundleId": job["outputArtifactIds"][0],
+        "sourceTexts": _prepare_source_texts(events),
     }
 
 
@@ -153,6 +155,25 @@ def _drive_run(client: Any, websocket, prepared_bundle_id: str) -> dict:
         "groupActions": sum(1 for action in actions if action["action"] == "send_group_msg"),
         "privateActions": sum(1 for action in actions if action["action"] == "send_private_msg"),
     }
+
+
+def _prepare_source_texts(events: list[dict]) -> dict:
+    source_by_kind = {
+        "prepare-casting-selected": "casting",
+        "prepare-character-draft-submitted": "character",
+        "prepare-difficulty-selected": "difficulty",
+        "prepare-optional-rules-selected": "optionalRules",
+        "prepare-safety-recorded": "safety",
+    }
+    source_texts: dict[str, str] = {}
+    for event in events:
+        label = source_by_kind.get(event.get("kind"))
+        if label is None:
+            continue
+        source_text = (event.get("payload") or {}).get("sourceText")
+        if isinstance(source_text, str) and source_text:
+            source_texts[label] = source_text
+    return source_texts
 
 
 def _make_fake_skill_source(root: Path) -> Path:

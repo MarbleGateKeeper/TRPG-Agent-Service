@@ -9,6 +9,16 @@ def test_offline_napcat_flow_smoke_runs_representative_build_prepare_run(tmp_pat
     assert report["build"]["jobStatus"] == "completed"
     assert report["prepare"]["preparedBundleId"].startswith("art_")
     assert report["prepare"]["jobStatus"] == "completed"
+    assert report["prepare"]["sourceTexts"] == {
+        "casting": "I want to enter as the investigator with a personal reason.",
+        "character": (
+            "My character is Lin, a careful investigator carrying the sealed wing key "
+            "and looking for a personal reason to enter."
+        ),
+        "difficulty": "Keep the difficulty standard and readable.",
+        "optionalRules": "No optional rules for this table.",
+        "safety": "The stop signal is pause; lines are eye injury; veils are romance.",
+    }
     assert report["run"]["groupActions"] >= 1
     assert report["run"]["privateActions"] >= 1
     assert report["run"]["currentRunArtifactId"].startswith("art_")
