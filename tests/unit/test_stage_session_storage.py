@@ -99,7 +99,6 @@ async def _run_service_once(engine) -> None:
         engine=engine,
         tool_handlers={"record_note": record_note},
     )
-    service.workspace["seed"] = "existing"
     await service.handle_inbound(
         StageInbound(
             stage="prepare-world",
@@ -131,7 +130,6 @@ def test_stage_session_service_persists_workspace_and_events(tmp_path):
         )
         events = list_stage_session_events(session, stage_session.id)
 
-        assert stage_session.workspace["seed"] == "existing"
         assert stage_session.workspace["notes"] == ["龙族入场"]
         assert [event.kind for event in events] == [
             "inbound",
@@ -139,3 +137,77 @@ def test_stage_session_service_persists_workspace_and_events(tmp_path):
             "tool-result",
             "model-response",
         ]
+
+
+class QueueProvider:
+    def __init__(self, responses: list[str]):
+        self.responses = responses
+        self.requests = []
+
+    async def complete(self, request):
+        self.requests.append(request)
+        return ModelResponse(text=self.responses.pop(0))
+
+
+def test_stage_session_service_keeps_group_workspaces_isolated(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-isolation.db'}")
+    create_tables(engine)
+    service = InMemoryStageSessionService(
+        provider=QueueProvider(
+            [
+                '{"toolRequests":[{"id":"note_1","tool":"record_note","note":"第一群"}]}',
+                "第一群已记录。",
+                "第二群只是路过。",
+            ]
+        ),
+        engine=engine,
+        tool_handlers={"record_note": record_note},
+    )
+
+    import asyncio
+
+    asyncio.run(
+        service.handle_inbound(
+            StageInbound(
+                stage="prepare-world",
+                scope="group",
+                text="第一群准备。",
+                group_id="100",
+                user_id="200",
+                message_id="m1",
+                raw={},
+            )
+        )
+    )
+    asyncio.run(
+        service.handle_inbound(
+            StageInbound(
+                stage="prepare-world",
+                scope="group",
+                text="第二群准备。",
+                group_id="101",
+                user_id="201",
+                message_id="m2",
+                raw={},
+            )
+        )
+    )
+
+    with session_scope(engine) as session:
+        first = get_or_create_stage_session(
+            session,
+            stage="prepare-world",
+            scope="group",
+            group_id="100",
+            user_id=None,
+        )
+        second = get_or_create_stage_session(
+            session,
+            stage="prepare-world",
+            scope="group",
+            group_id="101",
+            user_id=None,
+        )
+
+        assert first.workspace["notes"] == ["第一群"]
+        assert "notes" not in second.workspace

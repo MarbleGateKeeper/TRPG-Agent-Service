@@ -90,6 +90,8 @@ class InMemoryStageSessionService:
             )
             if stage_session.workspace:
                 self.workspace = dict(stage_session.workspace)
+            else:
+                self.workspace = {}
             return stage_session.id
 
     def _persist_event(

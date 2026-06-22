@@ -15,6 +15,8 @@ from trpg_service.runners.build_world import BuildMilestoneRunner
 from trpg_service.runners.prepare_character import PrepareCharacterRunner
 from trpg_service.runners.prepare_menu_selection import PrepareMenuSelectionRunner
 from trpg_service.runners.prepare_safety import PrepareSafetyRunner
+from trpg_service.stage_sessions.prepare_tools import PrepareStageTools
+from trpg_service.stage_sessions.service import InMemoryStageSessionService
 from trpg_service.storage.artifact_paths import DatabaseArtifactPathResolver
 from trpg_service.storage.db import create_sqlite_engine, create_tables
 from trpg_service.storage.group_job_manager import DatabaseGroupJobManager
@@ -65,6 +67,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     group_job_manager.prepare_character_runner.material_reader = (
         group_job_manager.read_material
     )
+    app.state.stage_session_service = InMemoryStageSessionService(
+        provider=model_provider,
+        engine=app.state.engine,
+        tool_handlers=PrepareStageTools(app.state.engine).tool_handlers(),
+    )
     app.state.floor_runtime = FloorRuntime(
         provider=model_provider,
         outbox=SqliteOutbox(app.state.engine),
@@ -75,6 +82,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         run_state_store=DatabaseRunStateStore(app.state.engine, settings.trpg_artifact_root),
         group_run_starter=DatabaseGroupRunStarter(app.state.engine, settings.trpg_artifact_root),
         group_job_manager=group_job_manager,
+        stage_session_service=app.state.stage_session_service,
         seat_binding_store=SeatBindingStore(app.state.engine),
         inbound_event_store=SqliteInboundEventStore(app.state.engine),
     )
