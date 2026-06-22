@@ -944,6 +944,20 @@ def test_napcat_build_job_records_rule_package_product_type(tmp_path):
     assert job["checkpoint"]["currentMilestone"]["title"] == "规则范围"
 
 
+def test_napcat_build_control_without_active_job_is_player_facing(tmp_path):
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(82701, 200, "/trpg build accept"))
+        response = websocket.receive_json()
+
+    assert response["action"] == "send_group_msg"
+    assert_player_facing_build_guidance(response["params"]["message"])
+    assert "没有" in response["params"]["message"]
+    assert "共创" in response["params"]["message"]
+
+
 def test_napcat_build_background_package_accept_advances_product_milestone(tmp_path):
     app = make_app(tmp_path)
     client = TestClient(app)
