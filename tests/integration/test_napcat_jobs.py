@@ -213,6 +213,10 @@ def write_scenario_bundle(
             keeper_option["statStandard"]["minRank"] = 0
         keeper_option["leverage"] = ["old etiquette"]
         keeper_option["contentRefs"] = ["starter:archivist"]
+        keeper_option["characterCreation"] = {
+            "hardRequirements": ["Must be a local with a reason to enter the sealed wing."],
+            "recommendedRequirements": ["Has a practical skill useful in an old observatory."],
+        }
     scenario = {
         "meta": {"scenarioId": "observatory", "contentMode": "authored-scenario"},
         "playerSetup": {
@@ -384,7 +388,7 @@ def private_message(message_id: int, user_id: int, raw_message: str) -> dict:
 
 
 def advance_prepare_job_to_difficulty_selection(app, websocket, scenario_bundle_id: str) -> str:
-    websocket.send_json(group_message(900, 200, f"/trpg prepare {scenario_bundle_id}"))
+    websocket.send_json(group_message(900, 200, f"/prepare world {scenario_bundle_id}"))
     websocket.receive_json()
     job_id = active_prepare_job_id(app)
     websocket.send_json(group_message(901, 200, "/trpg choose keeper"))
@@ -5723,7 +5727,7 @@ def test_napcat_prepare_job_uses_model_for_casting_natural_language(tmp_path):
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(3170, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(3170, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
         player_text = "I want to play the person responsible for the sealed wing."
@@ -5740,6 +5744,75 @@ def test_napcat_prepare_job_uses_model_for_casting_natural_language(tmp_path):
     assert events[-1]["kind"] == "prepare-casting-selected"
     assert events[-1]["payload"]["sourceText"] == player_text
     assert "keeper" in selected["params"]["message"]
+
+
+def test_napcat_prepare_job_keeps_build_declared_self_build_standards_in_model_context(
+    tmp_path,
+):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(
+        tmp_path / "observatory.scenario-bundle.zip",
+        include_character_mapping_context=True,
+    )
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    provider = RecordingProvider(json.dumps({"selectedIds": ["keeper"]}))
+    app.state.floor_runtime.group_job_manager.prepare_menu_selection_runner.provider = provider
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(3174, 200, f"/prepare world {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+        player_text = (
+            "I want to make a local clockmaker who knows the sealed wing machinery."
+        )
+        websocket.send_json(group_message(3175, 200, player_text))
+        selected = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    prompt = provider.requests[0].messages[1]["content"]
+
+    assert provider.requests[0].metadata["optionKey"] == "castingOptions"
+    assert player_text in prompt
+    assert "characterCreation" in prompt
+    assert "Must be a local with a reason to enter the sealed wing." in prompt
+    assert "starter:archivist" in prompt
+    assert job["checkpoint"]["step"] == "character-creation"
+    assert job["checkpoint"]["selectedCasting"]["castingOptionRef"] == "keeper"
+    assert "keeper" in selected["params"]["message"]
+
+
+def test_napcat_prepare_job_rejects_model_detected_casting_outside_menu(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    provider = RecordingProvider(
+        json.dumps({"outsideMenuRequest": True, "requestedText": "play a ghost child"})
+    )
+    app.state.floor_runtime.group_job_manager.prepare_menu_selection_runner.provider = provider
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(3172, 200, f"/prepare world {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+        player_text = "I want to play a ghost, not one of these listed people."
+        websocket.send_json(group_message(3173, 200, player_text))
+        rejected = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert provider.requests[0].metadata["optionKey"] == "castingOptions"
+    assert player_text in provider.requests[0].messages[1]["content"]
+    assert job["checkpoint"]["step"] == "lobby"
+    assert "selectedCasting" not in job["checkpoint"]
+    assert "play a ghost child" in rejected["params"]["message"]
+    assert_player_facing_prepare_message(rejected["params"]["message"])
+    assert events[-1]["kind"] == "prepare-casting-rejected"
+    assert events[-1]["payload"]["castingOptionRef"] == "play a ghost child"
+    assert events[-1]["payload"]["sourceText"] == player_text
+    assert events[-1]["payload"]["reason"] == "outside-menu-request"
 
 
 def test_napcat_prepare_job_uses_model_for_difficulty_natural_language(tmp_path):
@@ -5770,6 +5843,36 @@ def test_napcat_prepare_job_uses_model_for_difficulty_natural_language(tmp_path)
     assert "hard" in selected["params"]["message"]
 
 
+def test_napcat_prepare_job_rejects_model_detected_difficulty_outside_menu(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    provider = RecordingProvider(
+        json.dumps({"outsideMenuRequest": True, "requestedText": "nightmare"})
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_difficulty_selection(app, websocket, scenario_bundle_id)
+        app.state.floor_runtime.group_job_manager.prepare_menu_selection_runner.provider = provider
+        player_text = "Can we use a nightmare mode beyond the listed difficulty?"
+        websocket.send_json(group_message(917, 200, player_text))
+        rejected = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert provider.requests[0].metadata["optionKey"] == "difficultyPresets"
+    assert job["checkpoint"]["step"] == "difficulty-selection"
+    assert "selectedDifficulty" not in job["checkpoint"]
+    assert "nightmare" in rejected["params"]["message"]
+    assert_player_facing_prepare_message(rejected["params"]["message"])
+    assert events[-1]["kind"] == "prepare-difficulty-rejected"
+    assert events[-1]["payload"]["difficultyPresetRef"] == "nightmare"
+    assert events[-1]["payload"]["sourceText"] == player_text
+    assert events[-1]["payload"]["reason"] == "outside-menu-request"
+
+
 def test_napcat_prepare_job_uses_model_for_empty_optional_rules_selection(tmp_path):
     app = make_app(tmp_path)
     bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
@@ -5796,6 +5899,36 @@ def test_napcat_prepare_job_uses_model_for_empty_optional_rules_selection(tmp_pa
     assert events[-1]["payload"]["optionalRuleRefs"] == []
     assert events[-1]["payload"]["sourceText"] == player_text
     assert_player_facing_prepare_message(selected["params"]["message"])
+
+
+def test_napcat_prepare_job_rejects_model_detected_optional_rule_outside_menu(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    provider = RecordingProvider(
+        json.dumps({"outsideMenuRequest": True, "requestedText": "doom-clock"})
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_optional_rules_selection(app, websocket, scenario_bundle_id)
+        app.state.floor_runtime.group_job_manager.prepare_menu_selection_runner.provider = provider
+        player_text = "Can we add a doom clock rule for this table?"
+        websocket.send_json(group_message(3181, 200, player_text))
+        rejected = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert provider.requests[0].metadata["optionKey"] == "optionalRules"
+    assert job["checkpoint"]["step"] == "optional-rules-selection"
+    assert "selectedOptionalRules" not in job["checkpoint"]
+    assert "doom-clock" in rejected["params"]["message"]
+    assert_player_facing_prepare_message(rejected["params"]["message"])
+    assert events[-1]["kind"] == "prepare-optional-rules-rejected"
+    assert events[-1]["payload"]["optionalRuleRefs"] == ["doom-clock"]
+    assert events[-1]["payload"]["sourceText"] == player_text
+    assert events[-1]["payload"]["reason"] == "outside-menu-request"
 
 
 def test_napcat_prepare_job_rejects_difficulty_outside_scenario_menu(tmp_path):

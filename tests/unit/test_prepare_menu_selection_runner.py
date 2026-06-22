@@ -85,6 +85,51 @@ async def test_prepare_menu_selection_runner_rejects_model_choice_outside_menu()
 
 
 @pytest.mark.asyncio
+async def test_prepare_menu_selection_runner_reports_invented_id_as_outside_menu_request():
+    provider = RecordingProvider(json.dumps({"selectedIds": ["nightmare"]}))
+    runner = PrepareMenuSelectionRunner(provider=provider)
+
+    result = await runner.select_result(
+        player_text="Make it brutal.",
+        lobby={"difficultyPresets": [{"id": "hard", "name": "Hard"}]},
+        option_key="difficultyPresets",
+        mode="single",
+    )
+
+    assert result is not None
+    assert result.outside_menu_request is True
+    assert result.requested_text == "nightmare"
+    assert result.selected_ids == []
+
+
+@pytest.mark.asyncio
+async def test_prepare_menu_selection_runner_reports_model_detected_outside_menu_request():
+    provider = RecordingProvider(
+        json.dumps({"outsideMenuRequest": True, "requestedText": "ghost"})
+    )
+    runner = PrepareMenuSelectionRunner(provider=provider)
+
+    result = await runner.select_result(
+        player_text="I want to play a ghost, not one of these roles.",
+        lobby={"castingOptions": [{"id": "keeper", "name": "Keeper"}]},
+        option_key="castingOptions",
+        mode="single",
+    )
+    selected = await runner.select(
+        player_text="I want to play a ghost, not one of these roles.",
+        lobby={"castingOptions": [{"id": "keeper", "name": "Keeper"}]},
+        option_key="castingOptions",
+        mode="single",
+    )
+
+    assert result is not None
+    assert result.outside_menu_request is True
+    assert result.requested_text == "ghost"
+    assert result.selected_ids == []
+    assert selected is None
+
+
+@pytest.mark.asyncio
 async def test_prepare_menu_selection_runner_returns_none_when_provider_raises():
     runner = PrepareMenuSelectionRunner(provider=FailingProvider())
 

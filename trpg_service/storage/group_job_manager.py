@@ -1814,6 +1814,38 @@ class DatabaseGroupJobManager:
             "这需要改剧本本身；我先把这笔记下，等作者回头加进可选内容。"
         )
 
+    def _reject_prepare_outside_menu_request(
+        self,
+        session,
+        job,
+        payload: dict,
+        *,
+        kind: str,
+        label: str,
+        requested_ref: str | None,
+        event_extra: dict,
+    ) -> GroupJobResult:
+        checkpoint = job.checkpoint or {}
+        requested_ref = requested_ref or payload["text"].strip()
+        event_payload = {
+            **payload,
+            **event_extra,
+            "sourceText": payload["text"],
+            "reason": "outside-menu-request",
+        }
+        add_job_event(
+            session,
+            job_id=job.id,
+            kind=kind,
+            payload=event_payload,
+        )
+        update_job_checkpoint(session, job, {**checkpoint, "lastInput": payload})
+        return GroupJobResult(
+            ok=False,
+            job_id=job.id,
+            message=self._render_prepare_outside_menu_message(label, requested_ref),
+        )
+
     def _render_prepare_table_confirmed_message(self) -> str:
         return (
             "整桌准备已经确认，人物、难度、规矩和安全边界都已收束成可以开场的一桌。\n"
@@ -2046,48 +2078,92 @@ class DatabaseGroupJobManager:
         checkpoint = job.checkpoint or {}
         step = checkpoint.get("step")
         if step == "lobby":
-            casting_refs = await self.prepare_menu_selection_runner.select(
+            casting_result = await self.prepare_menu_selection_runner.select_result(
                 player_text=payload["text"],
                 lobby=checkpoint.get("lobby") or {},
                 option_key="castingOptions",
                 mode="single",
             )
-            if casting_refs is not None:
+            if casting_result is not None and casting_result.outside_menu_request:
+                return self._reject_prepare_outside_menu_request(
+                    session,
+                    job,
+                    payload,
+                    kind="prepare-casting-rejected",
+                    label="入场身份",
+                    requested_ref=casting_result.requested_text,
+                    event_extra={
+                        "castingOptionRef": casting_result.requested_text
+                        or payload["text"].strip()
+                    },
+                )
+            if casting_result is not None:
                 return self._record_prepare_casting_choice(
                     session,
                     job,
                     {
                         **payload,
-                        "text": f"/trpg choose {casting_refs[0]}",
+                        "text": f"/trpg choose {casting_result.selected_ids[0]}",
                         "sourceText": payload["text"],
                     },
                 )
         if step == "difficulty-selection":
-            difficulty_refs = await self.prepare_menu_selection_runner.select(
+            difficulty_result = await self.prepare_menu_selection_runner.select_result(
                 player_text=payload["text"],
                 lobby=checkpoint.get("lobby") or {},
                 option_key="difficultyPresets",
                 mode="single",
             )
-            if difficulty_refs is not None:
+            if difficulty_result is not None and difficulty_result.outside_menu_request:
+                return self._reject_prepare_outside_menu_request(
+                    session,
+                    job,
+                    payload,
+                    kind="prepare-difficulty-rejected",
+                    label="难度",
+                    requested_ref=difficulty_result.requested_text,
+                    event_extra={
+                        "difficultyPresetRef": difficulty_result.requested_text
+                        or payload["text"].strip()
+                    },
+                )
+            if difficulty_result is not None:
                 return self._record_prepare_difficulty(
                     session,
                     job,
                     {
                         **payload,
-                        "text": f"/trpg difficulty {difficulty_refs[0]}",
+                        "text": f"/trpg difficulty {difficulty_result.selected_ids[0]}",
                         "sourceText": payload["text"],
                     },
                 )
         if step == "optional-rules-selection":
-            optional_rule_refs = await self.prepare_menu_selection_runner.select(
+            optional_rule_result = await self.prepare_menu_selection_runner.select_result(
                 player_text=payload["text"],
                 lobby=checkpoint.get("lobby") or {},
                 option_key="optionalRules",
                 mode="multi",
             )
-            if optional_rule_refs is not None:
-                command_refs = " ".join(optional_rule_refs) if optional_rule_refs else "none"
+            if optional_rule_result is not None and optional_rule_result.outside_menu_request:
+                return self._reject_prepare_outside_menu_request(
+                    session,
+                    job,
+                    payload,
+                    kind="prepare-optional-rules-rejected",
+                    label="可选规则",
+                    requested_ref=optional_rule_result.requested_text,
+                    event_extra={
+                        "optionalRuleRefs": [
+                            optional_rule_result.requested_text or payload["text"].strip()
+                        ]
+                    },
+                )
+            if optional_rule_result is not None:
+                command_refs = (
+                    " ".join(optional_rule_result.selected_ids)
+                    if optional_rule_result.selected_ids
+                    else "none"
+                )
                 return self._record_prepare_optional_rules(
                     session,
                     job,

@@ -102,6 +102,7 @@ def load_scenario_bundle_lobby(bundle_path: str | Path) -> ScenarioBundleLobby:
                 "descriptionSpoilerFree",
                 "hardRequirements",
                 "recommendedRequirements",
+                "characterCreation",
                 "statStandard",
                 "entryRefs",
                 "strongStartRef",
@@ -197,11 +198,17 @@ def render_prepare_lobby_message(job_id: str, lobby: dict) -> str:
         for option in casting:
             detail = option.get("descriptionSpoilerFree") or option.get("name") or ""
             lines.append(f"- {option.get('id')}: {detail}")
+            character_creation = option.get("characterCreation")
+            if not isinstance(character_creation, dict):
+                character_creation = {}
             requirements = [
                 label
                 for label in (
                     _requirement_label(requirement)
-                    for requirement in option.get("hardRequirements") or []
+                    for requirement in [
+                        *(option.get("hardRequirements") or []),
+                        *(character_creation.get("hardRequirements") or []),
+                    ]
                 )
                 if label
             ]

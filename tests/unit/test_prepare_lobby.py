@@ -43,6 +43,10 @@ def write_scenario_bundle(path: Path, bundle_type: str = "scenario") -> Path:
                         }
                     ],
                     "recommendedRequirements": ["Knows at least one missing name."],
+                    "characterCreation": {
+                        "hardRequirements": ["Must be tied to the old garden."],
+                        "recommendedRequirements": ["Carries a keepsake from the host."],
+                    },
                     "statStandard": {"scale": "grounded", "maxRank": 2},
                     "entryRefs": ["gate"],
                     "strongStartRef": "rain",
@@ -124,6 +128,10 @@ def test_load_scenario_bundle_lobby_extracts_player_menu(tmp_path):
                 }
             ],
             "recommendedRequirements": ["Knows at least one missing name."],
+            "characterCreation": {
+                "hardRequirements": ["Must be tied to the old garden."],
+                "recommendedRequirements": ["Carries a keepsake from the host."],
+            },
             "statStandard": {"scale": "grounded", "maxRank": 2},
             "entryRefs": ["gate"],
             "strongStartRef": "rain",
