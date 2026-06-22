@@ -6,7 +6,55 @@ from trpg_service.stage_sessions.prepare_draft_tools import StagePrepareDraftToo
 @dataclass
 class StagePrepareSessionTools:
     def tool_handlers(self) -> dict:
-        return {"assemble_session_draft": self.assemble_session_draft}
+        return {
+            "assemble_session_draft": self.assemble_session_draft,
+            "save_safety_draft": self.save_safety_draft,
+            "save_table_choices": self.save_table_choices,
+        }
+
+    def save_table_choices(self, request: dict, workspace: dict) -> dict:
+        selected_difficulty = _request_string(request, "selectedDifficulty")
+        selected_optional_rules = (
+            _string_list(request["selectedOptionalRules"])
+            if isinstance(request.get("selectedOptionalRules"), list)
+            else None
+        )
+        if selected_difficulty is None and selected_optional_rules is None:
+            return {"ok": False, "reason": "missing_table_choice"}
+        prepare_workspace = workspace.setdefault("prepareWorkspace", {})
+        table_choices = prepare_workspace.setdefault("tableChoices", {})
+        if selected_difficulty is not None:
+            table_choices["selectedDifficulty"] = selected_difficulty
+        if selected_optional_rules is not None:
+            table_choices["selectedOptionalRules"] = _merged_unique(
+                _string_list(table_choices.get("selectedOptionalRules")),
+                selected_optional_rules,
+            )
+        table_choices["sourceEventIds"] = _merged_unique(
+            _string_list(table_choices.get("sourceEventIds")),
+            _string_list(request.get("sourceEventIds")),
+        )
+        return {"ok": True, "tableChoices": dict(table_choices)}
+
+    def save_safety_draft(self, request: dict, workspace: dict) -> dict:
+        stop_signal = _request_string(request, "stopSignal")
+        lines = _string_list(request.get("lines")) if isinstance(request.get("lines"), list) else None
+        veils = _string_list(request.get("veils")) if isinstance(request.get("veils"), list) else None
+        if stop_signal is None and lines is None and veils is None:
+            return {"ok": False, "reason": "missing_safety_choice"}
+        prepare_workspace = workspace.setdefault("prepareWorkspace", {})
+        safety = prepare_workspace.setdefault("safetyDraft", {})
+        if stop_signal is not None:
+            safety["stopSignal"] = stop_signal
+        if lines is not None:
+            safety["lines"] = _merged_unique(_string_list(safety.get("lines")), lines)
+        if veils is not None:
+            safety["veils"] = _merged_unique(_string_list(safety.get("veils")), veils)
+        safety["sourceEventIds"] = _merged_unique(
+            _string_list(safety.get("sourceEventIds")),
+            _string_list(request.get("sourceEventIds")),
+        )
+        return {"ok": True, "safetyDraft": dict(safety)}
 
     def assemble_session_draft(self, request: dict, workspace: dict) -> dict:
         prepare_workspace = workspace.get("prepareWorkspace")
@@ -171,3 +219,7 @@ def _string_list(value) -> list[str]:
     if not isinstance(value, list):
         return []
     return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+
+
+def _merged_unique(existing: list[str], incoming: list[str]) -> list[str]:
+    return list(dict.fromkeys([*existing, *incoming]))

@@ -1,6 +1,66 @@
 from trpg_service.stage_sessions.prepare_session_tools import StagePrepareSessionTools
 
 
+def test_save_table_choices_merges_difficulty_and_optional_rules():
+    tools = StagePrepareSessionTools()
+    workspace = {}
+
+    first = tools.save_table_choices(
+        {
+            "selectedDifficulty": "normal",
+            "selectedOptionalRules": ["sky-duels"],
+            "sourceEventIds": ["sev_1"],
+        },
+        workspace,
+    )
+    second = tools.save_table_choices(
+        {
+            "selectedOptionalRules": ["sky-duels", "wound-clock"],
+            "sourceEventIds": ["sev_2"],
+        },
+        workspace,
+    )
+
+    assert first["ok"] is True
+    assert second["ok"] is True
+    assert workspace["prepareWorkspace"]["tableChoices"] == {
+        "selectedDifficulty": "normal",
+        "selectedOptionalRules": ["sky-duels", "wound-clock"],
+        "sourceEventIds": ["sev_1", "sev_2"],
+    }
+
+
+def test_save_safety_draft_merges_stop_signal_lines_and_veils():
+    tools = StagePrepareSessionTools()
+    workspace = {}
+
+    first = tools.save_safety_draft(
+        {
+            "stopSignal": "pause",
+            "lines": ["eye injury"],
+            "sourceEventIds": ["sev_1"],
+        },
+        workspace,
+    )
+    second = tools.save_safety_draft(
+        {
+            "veils": ["romance"],
+            "lines": ["eye injury", "body horror"],
+            "sourceEventIds": ["sev_2"],
+        },
+        workspace,
+    )
+
+    assert first["ok"] is True
+    assert second["ok"] is True
+    assert workspace["prepareWorkspace"]["safetyDraft"] == {
+        "stopSignal": "pause",
+        "lines": ["eye injury", "body horror"],
+        "veils": ["romance"],
+        "sourceEventIds": ["sev_1", "sev_2"],
+    }
+
+
 def test_assemble_session_draft_builds_schema_shaped_session_from_workspace():
     tools = StagePrepareSessionTools()
     workspace = {

@@ -251,6 +251,63 @@ def test_app_prepare_world_uses_stage_session_service_not_legacy_job(tmp_path):
     assert provider.requests[0].purpose == "prepare-world"
 
 
+def test_app_prepare_world_stage_ai_can_save_table_choices_and_safety(tmp_path):
+    app = make_app(tmp_path)
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "choices_1",
+                            "tool": "save_table_choices",
+                            "selectedDifficulty": "normal",
+                            "selectedOptionalRules": ["sky-duels"],
+                        },
+                        {
+                            "id": "safety_1",
+                            "tool": "save_safety_draft",
+                            "stopSignal": "pause",
+                            "lines": ["eye injury"],
+                            "veils": ["romance"],
+                        },
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            "Table tone and safety are noted.",
+        ]
+    )
+    app.state.stage_session_service.provider = provider
+
+    client = TestClient(app)
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                11,
+                "/prepare world Difficulty normal, add sky duels, pause means stop.",
+            )
+        )
+        response = websocket.receive_json()
+
+    assert response["params"]["message"] == "Table tone and safety are noted."
+    assert app.state.stage_session_service.workspace["prepareWorkspace"][
+        "tableChoices"
+    ] == {
+        "selectedDifficulty": "normal",
+        "selectedOptionalRules": ["sky-duels"],
+        "sourceEventIds": [],
+    }
+    assert app.state.stage_session_service.workspace["prepareWorkspace"][
+        "safetyDraft"
+    ] == {
+        "stopSignal": "pause",
+        "lines": ["eye injury"],
+        "veils": ["romance"],
+        "sourceEventIds": [],
+    }
+
+
 def test_app_stage_session_service_wires_workspace_and_run_tools(tmp_path):
     app = make_app(tmp_path)
     prepared_id = add_prepared_artifact(app)
@@ -521,3 +578,5 @@ def test_app_stage_session_service_wires_prepare_session_tools(tmp_path):
     tool_names = set(app.state.stage_session_service.tool_handlers)
 
     assert "assemble_session_draft" in tool_names
+    assert "save_table_choices" in tool_names
+    assert "save_safety_draft" in tool_names
