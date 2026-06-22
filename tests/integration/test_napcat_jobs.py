@@ -165,6 +165,7 @@ def write_scenario_bundle(
     include_character_mapping_context: bool = False,
     include_stat_minimum: bool = False,
     party_size: dict | None = None,
+    build_provenance: dict | None = None,
 ) -> Path:
     manifest = {
         "bundleType": "scenario",
@@ -266,6 +267,36 @@ def write_scenario_bundle(
     with ZipFile(path, "w") as archive:
         archive.writestr("manifest.json", json.dumps(manifest))
         archive.writestr("observatory.scn.json", json.dumps(scenario))
+        if build_provenance is not None:
+            archive.writestr(
+                "build-provenance.json",
+                json.dumps(build_provenance, ensure_ascii=False),
+            )
+    return path
+
+
+def write_library_bundle(
+    path: Path,
+    *,
+    bundle_type: str,
+    primary_role: str,
+    primary_file: str,
+    primary_doc: dict,
+    build_provenance: dict,
+) -> Path:
+    manifest = {
+        "bundleType": bundle_type,
+        "schemaVersion": "0.1",
+        "producedBy": "build",
+        "primary": {"role": primary_role, "file": primary_file},
+    }
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr(primary_file, json.dumps(primary_doc))
+        archive.writestr(
+            "build-provenance.json",
+            json.dumps(build_provenance, ensure_ascii=False),
+        )
     return path
 
 
@@ -905,6 +936,276 @@ def test_napcat_build_draft_includes_existing_build_artifact_summary_in_model_co
     assert "The old observatory waits under locked stars" in prompt
     assert "The Keeper" in prompt
     assert "Scar Clock" in prompt
+
+
+def test_napcat_build_draft_indexes_existing_bundle_build_provenance(tmp_path):
+    app = make_app(tmp_path)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "summary": "Use the previous author decisions as iteration material.",
+                "proposal": {"iteration": "colder sequel"},
+                "questions": [],
+            }
+        )
+    )
+    app.state.floor_runtime.group_job_manager.build_runner.provider = provider
+    provenance = {
+        "phase": "build-world",
+        "jobId": "job_previous",
+        "productType": "scenario-bundle",
+        "brief": "Original haunted observatory",
+        "sourceArtifacts": [],
+        "researchMaterials": [],
+        "confirmedMilestones": [
+            {
+                "id": "scale-and-budget",
+                "summary": "Confirmed scale keeps two players trapped overnight.",
+                "proposal": {
+                    "clock": "CLOCK_STRIKES_THIRTEEN",
+                    "pressure": "The sealed wing answers only after midnight.",
+                },
+            }
+        ],
+    }
+    bundle = write_scenario_bundle(
+        tmp_path / "observatory.scenario-bundle.zip",
+        build_provenance=provenance,
+    )
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                827,
+                200,
+                f"/trpg build Revise {scenario_bundle_id} into a colder sequel.",
+            )
+        )
+        websocket.receive_json()
+        websocket.send_json(group_message(828, 200, "Carry forward the accepted decisions."))
+        websocket.receive_json()
+
+    prompt = provider.requests[0].messages[1]["content"]
+
+    assert scenario_bundle_id in prompt
+    assert "artifactSummaries" in prompt
+    assert "buildProvenance" in prompt
+    assert "Original haunted observatory" in prompt
+    assert "Confirmed scale keeps two players trapped overnight" in prompt
+    assert "CLOCK_STRIKES_THIRTEEN" not in prompt
+
+
+def test_napcat_build_model_can_request_bundle_build_provenance_before_drafting(tmp_path):
+    app = make_app(tmp_path)
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "req_bundle",
+                            "tool": "read_material",
+                            "materialRef": {
+                                "kind": "artifact",
+                                "artifactId": "ARTIFACT_ID_PLACEHOLDER",
+                            },
+                            "reason": "Need the previous accepted build decisions.",
+                        }
+                    ]
+                }
+            ),
+            json.dumps(
+                {
+                    "summary": "The previous build provenance anchors the sequel.",
+                    "proposal": {"clock": "CLOCK_STRIKES_THIRTEEN"},
+                    "questions": [],
+                }
+            ),
+        ]
+    )
+    provenance = {
+        "phase": "build-world",
+        "jobId": "job_previous",
+        "productType": "scenario-bundle",
+        "brief": "Original haunted observatory",
+        "sourceArtifacts": [],
+        "researchMaterials": [],
+        "confirmedMilestones": [
+            {
+                "id": "scale-and-budget",
+                "summary": "Confirmed scale keeps two players trapped overnight.",
+                "proposal": {
+                    "clock": "CLOCK_STRIKES_THIRTEEN",
+                    "pressure": "The sealed wing answers only after midnight.",
+                },
+            }
+        ],
+    }
+    bundle = write_scenario_bundle(
+        tmp_path / "observatory.scenario-bundle.zip",
+        build_provenance=provenance,
+    )
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    provider.response_texts[0] = provider.response_texts[0].replace(
+        "ARTIFACT_ID_PLACEHOLDER",
+        scenario_bundle_id,
+    )
+    app.state.floor_runtime.group_job_manager.build_runner.provider = provider
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                829,
+                200,
+                f"/trpg build Revise {scenario_bundle_id} into a colder sequel.",
+            )
+        )
+        websocket.receive_json()
+        websocket.send_json(group_message(830, 200, "Read the prior accepted decisions first."))
+        drafted = websocket.receive_json()
+
+    second_prompt = provider.requests[1].messages[1]["content"]
+
+    assert "The previous build provenance anchors the sequel." in drafted["params"]["message"]
+    assert "materialToolResults" in second_prompt
+    assert "buildProvenance" in second_prompt
+    assert "confirmedMilestones" in second_prompt
+    assert "CLOCK_STRIKES_THIRTEEN" in second_prompt
+
+
+def test_napcat_build_draft_indexes_existing_background_package_provenance(tmp_path):
+    app = make_app(tmp_path)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "summary": "Use the reusable background package as source canon.",
+                "proposal": {"source": "tide city canon"},
+                "questions": [],
+            }
+        )
+    )
+    app.state.floor_runtime.group_job_manager.build_runner.provider = provider
+    provenance = {
+        "phase": "build-world",
+        "jobId": "job_background",
+        "productType": "background-package",
+        "brief": "Reusable tide city canon",
+        "sourceArtifacts": [],
+        "researchMaterials": [],
+        "confirmedMilestones": [
+            {
+                "id": "canon-scope",
+                "summary": "Confirmed canon covers the seventh tide gate.",
+                "proposal": {"gate": "SEVENTH_TIDE_GATE"},
+            }
+        ],
+    }
+    bundle = write_library_bundle(
+        tmp_path / "tide-city.background-package-bundle.zip",
+        bundle_type="background-package",
+        primary_role="background-package",
+        primary_file="tide-city.bgpkg.json",
+        primary_doc={"meta": {"id": "tide-city"}},
+        build_provenance=provenance,
+    )
+    package_id = add_bundle_artifact_record(app, bundle, "background-package")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(831, 200, f"/trpg build Make a scenario from {package_id}.")
+        )
+        websocket.receive_json()
+        websocket.send_json(group_message(832, 200, "Use the canon, but decide details later."))
+        websocket.receive_json()
+
+    prompt = provider.requests[0].messages[1]["content"]
+
+    assert package_id in prompt
+    assert "background-package" in prompt
+    assert "buildProvenance" in prompt
+    assert "Reusable tide city canon" in prompt
+    assert "Confirmed canon covers the seventh tide gate" in prompt
+    assert "SEVENTH_TIDE_GATE" not in prompt
+
+
+def test_napcat_build_model_can_request_rule_package_provenance_before_drafting(tmp_path):
+    app = make_app(tmp_path)
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "req_rule_pkg",
+                            "tool": "read_material",
+                            "materialRef": {
+                                "kind": "artifact",
+                                "artifactId": "ARTIFACT_ID_PLACEHOLDER",
+                            },
+                        }
+                    ]
+                }
+            ),
+            json.dumps(
+                {
+                    "summary": "The previous rule-package decisions anchor the new draft.",
+                    "proposal": {"resolution": "RISK_DIE_2D6"},
+                    "questions": [],
+                }
+            ),
+        ]
+    )
+    provenance = {
+        "phase": "build-world",
+        "jobId": "job_rule",
+        "productType": "rule-package",
+        "brief": "Reusable risk die rules",
+        "sourceArtifacts": [],
+        "researchMaterials": [],
+        "confirmedMilestones": [
+            {
+                "id": "mechanics-model",
+                "summary": "Confirmed 2d6 plus a risk die as the core resolution.",
+                "proposal": {"resolution": "RISK_DIE_2D6"},
+            }
+        ],
+    }
+    bundle = write_library_bundle(
+        tmp_path / "risk-die.rule-package-bundle.zip",
+        bundle_type="rule-package",
+        primary_role="rule-engine",
+        primary_file="risk-die.ruleengine.json",
+        primary_doc={"meta": {"id": "risk-die"}, "entry": "engine.py", "rulesDoc": "rules.md"},
+        build_provenance=provenance,
+    )
+    package_id = add_bundle_artifact_record(app, bundle, "rule-package")
+    provider.response_texts[0] = provider.response_texts[0].replace(
+        "ARTIFACT_ID_PLACEHOLDER",
+        package_id,
+    )
+    app.state.floor_runtime.group_job_manager.build_runner.provider = provider
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(833, 200, f"/trpg build Iterate this rule package {package_id}.")
+        )
+        websocket.receive_json()
+        websocket.send_json(group_message(834, 200, "Read the accepted mechanics first."))
+        drafted = websocket.receive_json()
+
+    second_prompt = provider.requests[1].messages[1]["content"]
+
+    assert "previous rule-package decisions anchor" in drafted["params"]["message"]
+    assert "materialToolResults" in second_prompt
+    assert "rule-package" in second_prompt
+    assert "buildProvenance" in second_prompt
+    assert "Confirmed 2d6 plus a risk die" in second_prompt
+    assert "RISK_DIE_2D6" in second_prompt
 
 
 def test_napcat_build_draft_includes_imported_text_material_in_model_context(tmp_path):

@@ -2726,13 +2726,17 @@ class DatabaseGroupJobManager:
                     }
                 summary = self._summarize_authoring_artifact(artifact)
                 if summary is not None:
-                    return {
+                    result = {
                         "requestId": request_id,
                         "status": "summary-only",
                         "artifactId": artifact.id,
                         "kind": artifact.kind,
                         "summary": summary,
                     }
+                    build_provenance = self._read_build_provenance_from_bundle(path)
+                    if build_provenance is not None:
+                        result["buildProvenance"] = build_provenance
+                    return result
             except (BadZipFile, OSError, KeyError, ValueError, json.JSONDecodeError) as exc:
                 return {
                     "requestId": request_id,
@@ -2802,6 +2806,8 @@ class DatabaseGroupJobManager:
                 return self._summarize_scenario_bundle(path)
             if artifact.kind == "prepared-bundle":
                 return self._summarize_prepared_bundle(path)
+            if artifact.kind in {"background-package", "rule-package"}:
+                return self._summarize_library_bundle(path)
             if artifact.kind == "review-md":
                 return self._summarize_text_material(artifact, path)
             if artifact.kind == "other" and path.suffix.lower() in _TEXT_MATERIAL_SUFFIXES:
@@ -2831,11 +2837,16 @@ class DatabaseGroupJobManager:
                 if scenario_file
                 else {}
             )
-        return {
+            build_provenance = self._read_build_provenance_sidecar(archive)
+        summary = {
             "bundleType": manifest.get("bundleType"),
             "scenarioId": manifest.get("scenarioId") or self._scenario_document_id(scenario),
             **self._summarize_scenario_document(scenario),
         }
+        compact_provenance = self._compact_build_provenance(build_provenance)
+        if compact_provenance is not None:
+            summary["buildProvenance"] = compact_provenance
+        return summary
 
     def _summarize_prepared_bundle(self, path: Path) -> dict:
         with ZipFile(path, "r") as archive:
@@ -2856,6 +2867,7 @@ class DatabaseGroupJobManager:
             run_state = (
                 json.loads(archive.read(run_file).decode("utf-8")) if run_file else {}
             )
+            build_provenance = self._read_build_provenance_sidecar(archive)
         summary = {
             "bundleType": manifest.get("bundleType"),
             "scenarioId": manifest.get("scenarioId") or self._scenario_document_id(scenario),
@@ -2864,7 +2876,100 @@ class DatabaseGroupJobManager:
         }
         if run_state:
             summary["run"] = self._summarize_run_document(run_state)
+        compact_provenance = self._compact_build_provenance(build_provenance)
+        if compact_provenance is not None:
+            summary["buildProvenance"] = compact_provenance
         return summary
+
+    def _summarize_library_bundle(self, path: Path) -> dict:
+        with ZipFile(path, "r") as archive:
+            manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+            primary = manifest.get("primary") or {}
+            primary_file = primary.get("file")
+            primary_doc = (
+                json.loads(archive.read(primary_file).decode("utf-8"))
+                if primary_file
+                else {}
+            )
+            build_provenance = self._read_build_provenance_sidecar(archive)
+        summary = {
+            "bundleType": manifest.get("bundleType"),
+            "primaryRole": primary.get("role"),
+            "primaryFile": primary_file,
+            "packageId": (primary_doc.get("meta") or {}).get("id"),
+        }
+        compact_provenance = self._compact_build_provenance(build_provenance)
+        if compact_provenance is not None:
+            summary["buildProvenance"] = compact_provenance
+        return {key: value for key, value in summary.items() if value is not None}
+
+    def _read_build_provenance_from_bundle(self, path: Path) -> dict | None:
+        try:
+            with ZipFile(path, "r") as archive:
+                return self._read_build_provenance_sidecar(archive)
+        except (BadZipFile, OSError):
+            return None
+
+    def _read_build_provenance_sidecar(self, archive: ZipFile) -> dict | None:
+        try:
+            value = json.loads(archive.read("build-provenance.json").decode("utf-8"))
+        except (KeyError, UnicodeDecodeError, json.JSONDecodeError):
+            return None
+        return value if isinstance(value, dict) else None
+
+    def _compact_build_provenance(self, provenance: dict | None) -> dict | None:
+        if not isinstance(provenance, dict):
+            return None
+        compact = {
+            "phase": provenance.get("phase"),
+            "jobId": provenance.get("jobId"),
+            "productType": provenance.get("productType"),
+            "brief": self._clip_text(provenance.get("brief"), max_length=500),
+            "sourceArtifacts": self._compact_provenance_refs(
+                provenance.get("sourceArtifacts") or [],
+                keys=("artifactId", "kind"),
+            ),
+            "researchMaterials": self._compact_provenance_refs(
+                provenance.get("researchMaterials") or [],
+                keys=("kind", "url", "status"),
+            ),
+            "confirmedMilestones": [
+                self._compact_confirmed_milestone(milestone)
+                for milestone in (provenance.get("confirmedMilestones") or [])[:8]
+                if isinstance(milestone, dict)
+            ],
+        }
+        return {
+            key: value
+            for key, value in compact.items()
+            if value is not None and value != []
+        }
+
+    def _compact_provenance_refs(self, refs: list, keys: tuple[str, ...]) -> list[dict]:
+        compact_refs = []
+        for ref in refs[:8]:
+            if not isinstance(ref, dict):
+                continue
+            compact = {}
+            for key in keys:
+                value = ref.get(key)
+                if isinstance(value, str) and value.strip():
+                    compact[key] = self._clip_text(value, max_length=500)
+            if compact:
+                compact_refs.append(compact)
+        return compact_refs
+
+    def _compact_confirmed_milestone(self, milestone: dict) -> dict:
+        compact = {
+            "id": milestone.get("id"),
+            "title": milestone.get("title"),
+            "summary": self._clip_text(milestone.get("summary"), max_length=700),
+        }
+        return {
+            key: value
+            for key, value in compact.items()
+            if isinstance(value, str) and value.strip()
+        }
 
     def _summarize_scenario_document(self, scenario: dict) -> dict:
         player_setup = scenario.get("playerSetup") or {}
