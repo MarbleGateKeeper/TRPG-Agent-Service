@@ -905,6 +905,9 @@ class DatabaseGroupJobManager:
         package_file = f"{package_id}.ruleengine.json"
         public_notes = self._build_public_notes(session, job.id)
         package = self._build_minimal_rule_package_document(job, package_id)
+        engine_source = self._confirmed_rule_engine_source(
+            self._confirmed_build_proposals(job),
+        )
         build_provenance = self._build_provenance_document(job)
         manifest = self._build_library_manifest(
             bundle_type="rule-package",
@@ -919,6 +922,7 @@ class DatabaseGroupJobManager:
             package_file=package_file,
             package=package,
             rules_text=self._rules_markdown_from_confirmed_proposals(job),
+            engine_source=engine_source,
             public_notes=public_notes,
             build_provenance=build_provenance,
         )
@@ -3868,6 +3872,16 @@ class DatabaseGroupJobManager:
             package["conflicts"] = conflicts
         return package
 
+    def _confirmed_rule_engine_source(self, proposals: list[dict]) -> str | None:
+        source = self._first_proposal_string(proposals, "engineSource")
+        if (
+            source
+            and "def resolve(" in source
+            and "def run_examples(" in source
+        ):
+            return source
+        return None
+
     def _build_provenance_document(self, job) -> dict:
         checkpoint = job.checkpoint or {}
         job_input = job.input or {}
@@ -4132,6 +4146,7 @@ class DatabaseGroupJobManager:
         package_file: str,
         package: dict,
         rules_text: str,
+        engine_source: str | None,
         public_notes: list[dict],
         build_provenance: dict,
     ) -> Path:
@@ -4151,7 +4166,7 @@ class DatabaseGroupJobManager:
                 "build-provenance.json",
                 json.dumps(build_provenance, ensure_ascii=False, indent=2, sort_keys=True),
             )
-            output.writestr("engine.py", self._minimal_rule_engine_python())
+            output.writestr("engine.py", self._rule_engine_python_from_source(engine_source))
             output.writestr("rules.md", rules_text)
             for member in self._rule_package_declared_members(package, package_file):
                 output.writestr(member, self._placeholder_rule_package_member(member))
@@ -4197,6 +4212,15 @@ class DatabaseGroupJobManager:
                 "",
             ]
         )
+
+    def _rule_engine_python_from_source(self, source: str | None) -> str:
+        if (
+            isinstance(source, str)
+            and "def resolve(" in source
+            and "def run_examples(" in source
+        ):
+            return source if source.endswith("\n") else f"{source}\n"
+        return self._minimal_rule_engine_python()
 
     def _rules_markdown_from_confirmed_proposals(self, job) -> str:
         rules_doc = self._first_proposal_string(

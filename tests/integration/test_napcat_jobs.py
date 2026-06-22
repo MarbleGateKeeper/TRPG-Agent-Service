@@ -2387,6 +2387,103 @@ def test_napcat_build_rule_package_body_uses_confirmed_proposals(tmp_path):
     assert {"risk.py", "examples.json", "vocab.json", "content-schema.json", "content/moves.json"} <= archive_members
 
 
+def test_napcat_build_rule_package_uses_confirmed_engine_source(tmp_path):
+    app = make_app(tmp_path)
+    client = TestClient(app)
+    engine_source = "\n".join(
+        [
+            "def resolve(request, state):",
+            "    target = request.get('target', 7)",
+            "    total = sum(request.get('dice', []))",
+            "    return {'ok': True, 'result': 'risk_result', 'passed': total >= target}",
+            "",
+            "",
+            "def run_examples():",
+            "    return [",
+            "        {",
+            "            'desc': 'risk check passes on 8 vs 7',",
+            "            'passed': resolve({'dice': [4, 4], 'target': 7}, {})['passed'] is True,",
+            "            'expected': True,",
+            "            'got': True,",
+            "        }",
+            "    ]",
+            "",
+        ]
+    )
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(8223, 200, "/trpg build Create a reusable rule package."))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+
+        set_confirmed_build_milestones(
+            app,
+            job_id,
+            [
+                {
+                    "id": "rules-scope",
+                    "title": "Rules scope",
+                    "status": "confirmed",
+                    "summary": "Confirm a reusable risk check package.",
+                    "proposal": {"title": "Risk Check Package"},
+                },
+                {
+                    "id": "mechanics-model",
+                    "title": "Mechanics model",
+                    "status": "confirmed",
+                    "summary": "Confirm executable engine source.",
+                    "proposal": {
+                        "engineSource": engine_source,
+                        "rulesDoc": (
+                            "Call resolve with dice and target. The engine returns risk_result."
+                        ),
+                    },
+                },
+                {
+                    "id": "content-catalog",
+                    "title": "Content catalog",
+                    "status": "confirmed",
+                    "summary": "No extra content files.",
+                    "proposal": {},
+                },
+                {
+                    "id": "examples-and-verification",
+                    "title": "Examples and verification",
+                    "status": "confirmed",
+                    "summary": "The engine source includes run_examples.",
+                    "proposal": {},
+                },
+                {
+                    "id": "rule-package-export",
+                    "title": "Rule package export",
+                    "status": "confirmed",
+                    "summary": "Confirm export.",
+                    "proposal": {},
+                },
+            ],
+        )
+
+        websocket.send_json(group_message(8224, 200, "/trpg build confirm"))
+        confirmed = websocket.receive_json()
+
+    package_id = re.search(r"rulePackage=(art_[0-9a-f]+)", confirmed["params"]["message"]).group(1)
+    artifact = client.get(f"/artifacts/{package_id}").json()
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        package = json.loads(archive.read(manifest["primary"]["file"]).decode("utf-8"))
+        written_engine = archive.read(package["entry"]).decode("utf-8")
+        rules_doc = archive.read(package["rulesDoc"]).decode("utf-8")
+
+    assert package["entry"] == "engine.py"
+    assert "engineSource" not in package["meta"]
+    assert "risk_result" in written_engine
+    assert "def resolve(request, state):" in written_engine
+    assert "def run_examples():" in written_engine
+    assert "return {'ok': True, 'request': request, 'state': state}" not in written_engine
+    assert "The current service artifact is a minimal executable package contract." not in rules_doc
+    assert "risk_result" in rules_doc
+
+
 def test_rule_package_declared_members_ignore_unsafe_or_reserved_paths(tmp_path):
     app = make_app(tmp_path)
     manager = app.state.floor_runtime.group_job_manager
