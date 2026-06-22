@@ -1,0 +1,91 @@
+from copy import deepcopy
+from dataclasses import replace
+from hashlib import sha256
+import json
+from threading import Lock
+
+from trpg_service.ai.providers.base import ModelProvider, ModelRequest, ModelResponse
+
+
+class InMemoryModelResponseCache:
+    def __init__(self):
+        self._responses: dict[str, ModelResponse] = {}
+        self._lock = Lock()
+
+    def get(self, key: str) -> ModelResponse | None:
+        with self._lock:
+            response = self._responses.get(key)
+        if response is None:
+            return None
+        return _copy_response(response)
+
+    def set(self, key: str, response: ModelResponse) -> None:
+        with self._lock:
+            self._responses[key] = _copy_response(response)
+
+
+class CachedModelProvider:
+    def __init__(
+        self,
+        inner: ModelProvider,
+        cache: InMemoryModelResponseCache | None = None,
+    ):
+        self.inner = inner
+        self.cache = cache or InMemoryModelResponseCache()
+
+    async def complete(self, request: ModelRequest) -> ModelResponse:
+        if not _cache_enabled(request):
+            return await self.inner.complete(request)
+        key = cache_key_for_request(request)
+        cached = self.cache.get(key)
+        if cached is not None:
+            return _with_cache_metadata(cached, key=key, hit=True)
+        response = await self.inner.complete(request)
+        self.cache.set(key, response)
+        return _with_cache_metadata(response, key=key, hit=False)
+
+
+def cache_key_for_request(request: ModelRequest) -> str:
+    payload = {
+        "purpose": request.purpose,
+        "messages": request.messages,
+        "temperature": request.temperature,
+        "metadata": _cache_relevant_metadata(request.metadata),
+    }
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _cache_relevant_metadata(metadata: dict) -> dict:
+    return {
+        str(key): value
+        for key, value in metadata.items()
+        if key not in {"cache", "cacheKey", "cacheScope"} and _json_serializable(value)
+    }
+
+
+def _cache_enabled(request: ModelRequest) -> bool:
+    cache_metadata = request.metadata.get("cache")
+    if isinstance(cache_metadata, dict) and cache_metadata.get("enabled") is False:
+        return False
+    if request.metadata.get("cacheEnabled") is False:
+        return False
+    return True
+
+
+def _json_serializable(value) -> bool:
+    try:
+        json.dumps(value, ensure_ascii=False, sort_keys=True)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _copy_response(response: ModelResponse) -> ModelResponse:
+    return ModelResponse(text=response.text, raw=deepcopy(response.raw))
+
+
+def _with_cache_metadata(response: ModelResponse, key: str, hit: bool) -> ModelResponse:
+    raw = deepcopy(response.raw) if isinstance(response.raw, dict) else {}
+    raw["cache"] = {"key": key, "hit": hit}
+    return replace(response, raw=raw)

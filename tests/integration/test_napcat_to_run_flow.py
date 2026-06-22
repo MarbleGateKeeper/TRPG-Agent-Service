@@ -12,7 +12,7 @@ def make_settings(tmp_path, **overrides) -> Settings:
         "trpg_artifact_root": tmp_path / "artifacts",
     }
     values.update(overrides)
-    return Settings(**values)
+    return Settings(_env_file=None, **values)
 
 
 class RecordingProvider:
@@ -67,6 +67,7 @@ def test_diagnostics_endpoint_reports_runtime_configuration_without_secrets(tmp_
     assert payload["model"]["model"] == "model-a"
     assert payload["model"]["timeoutSec"] == 45.0
     assert payload["model"]["apiKeyConfigured"] is True
+    assert payload["model"]["responseCacheEnabled"] is True
     assert payload["model"]["phaseOverrides"]["run"]["enabled"] is False
     assert payload["model"]["phaseOverrides"]["build"]["enabled"] is False
     assert payload["model"]["phaseOverrides"]["prepare"]["enabled"] is False

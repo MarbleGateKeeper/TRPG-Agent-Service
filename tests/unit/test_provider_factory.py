@@ -1,6 +1,7 @@
 import pytest
 
 from trpg_service.ai.providers.base import ModelRequest, ModelResponse
+from trpg_service.ai.providers.cached import CachedModelProvider
 from trpg_service.ai.providers.factory import ProviderConfigurationError, create_model_provider
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.ai.providers.openai_compatible import OpenAICompatibleProvider
@@ -27,7 +28,8 @@ def test_default_provider_is_fake_for_local_smoke():
 
     provider = create_model_provider(settings)
 
-    assert isinstance(provider, FakeModelProvider)
+    assert isinstance(provider, CachedModelProvider)
+    assert isinstance(provider.inner, FakeModelProvider)
 
 
 @pytest.mark.asyncio
@@ -56,11 +58,12 @@ def test_openai_compatible_provider_uses_settings():
 
     provider = create_model_provider(settings)
 
-    assert isinstance(provider, OpenAICompatibleProvider)
-    assert provider.base_url == "https://api.example.test/v1"
-    assert provider.api_key == "key"
-    assert provider.model == "model-a"
-    assert provider.timeout_sec == 45
+    assert isinstance(provider, CachedModelProvider)
+    assert isinstance(provider.inner, OpenAICompatibleProvider)
+    assert provider.inner.base_url == "https://api.example.test/v1"
+    assert provider.inner.api_key == "key"
+    assert provider.inner.model == "model-a"
+    assert provider.inner.timeout_sec == 45
 
 
 def test_openai_compatible_provider_accepts_common_vendor_aliases():
@@ -73,9 +76,10 @@ def test_openai_compatible_provider_accepts_common_vendor_aliases():
 
     provider = create_model_provider(settings)
 
-    assert isinstance(provider, OpenAICompatibleProvider)
-    assert provider.base_url == "https://api.packy.example/v1"
-    assert provider.model == "deepseek-v4-pro"
+    assert isinstance(provider, CachedModelProvider)
+    assert isinstance(provider.inner, OpenAICompatibleProvider)
+    assert provider.inner.base_url == "https://api.packy.example/v1"
+    assert provider.inner.model == "deepseek-v4-pro"
 
 
 def test_openai_compatible_provider_can_route_by_phase_settings():
@@ -97,6 +101,8 @@ def test_openai_compatible_provider_can_route_by_phase_settings():
 
     provider = create_model_provider(settings)
 
+    assert isinstance(provider, CachedModelProvider)
+    provider = provider.inner
     assert isinstance(provider, PhaseRoutedModelProvider)
     assert provider.provider_for_purpose("run").model == "run-model"
     assert provider.provider_for_purpose("build").model == "build-model"
@@ -106,6 +112,14 @@ def test_openai_compatible_provider_can_route_by_phase_settings():
     assert provider.provider_for_purpose("other").model == "default-model"
     assert provider.provider_for_purpose("run").base_url == "https://run.example.test/v1"
     assert provider.provider_for_purpose("build").api_key == "build-key"
+
+
+def test_model_cache_can_be_disabled_from_settings():
+    settings = make_test_settings(model_response_cache_enabled=False)
+
+    provider = create_model_provider(settings)
+
+    assert isinstance(provider, FakeModelProvider)
 
 
 @pytest.mark.asyncio

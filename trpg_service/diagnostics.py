@@ -33,12 +33,14 @@ def _model_check(settings: Settings) -> dict[str, Any]:
         return {
             "status": "warning",
             "provider": settings.model_provider,
+            "responseCacheEnabled": settings.model_response_cache_enabled,
             "message": "MODEL_PROVIDER=fake is suitable for local plumbing tests only.",
         }
     if provider not in OPENAI_COMPATIBLE_PROVIDERS:
         return {
             "status": "error",
             "provider": settings.model_provider,
+            "responseCacheEnabled": settings.model_response_cache_enabled,
             "message": "Unsupported MODEL_PROVIDER for the current service build.",
         }
     missing = []
@@ -50,12 +52,14 @@ def _model_check(settings: Settings) -> dict[str, Any]:
         return {
             "status": "error",
             "provider": settings.model_provider,
+            "responseCacheEnabled": settings.model_response_cache_enabled,
             "missing": missing,
             "message": "OpenAI-compatible provider requires configured model credentials.",
         }
     return {
         "status": "ok",
         "provider": settings.model_provider,
+        "responseCacheEnabled": settings.model_response_cache_enabled,
         "baseUrl": settings.openai_base_url,
         "model": settings.openai_model,
         "phaseOverrides": _phase_override_summary(settings),

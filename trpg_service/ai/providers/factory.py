@@ -1,4 +1,5 @@
 from trpg_service.ai.providers.base import ModelProvider
+from trpg_service.ai.providers.cached import CachedModelProvider
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.ai.providers.openai_compatible import OpenAICompatibleProvider
 from trpg_service.ai.providers.phase_routing import PhaseRoutedModelProvider
@@ -20,11 +21,14 @@ _OPENAI_COMPATIBLE_PROVIDER_NAMES = {
 def create_model_provider(settings: Settings) -> ModelProvider:
     provider_name = settings.model_provider.strip().casefold()
     if provider_name == "fake":
-        return FakeModelProvider(
-            {
-                "run": settings.fake_run_response,
-                "build": settings.fake_build_response,
-            }
+        return _maybe_cached(
+            FakeModelProvider(
+                {
+                    "run": settings.fake_run_response,
+                    "build": settings.fake_build_response,
+                }
+            ),
+            settings,
         )
     if provider_name in _OPENAI_COMPATIBLE_PROVIDER_NAMES:
         missing = []
@@ -46,12 +50,15 @@ def create_model_provider(settings: Settings) -> ModelProvider:
         build_provider = _phase_openai_provider(settings, "build")
         prepare_provider = _phase_openai_provider(settings, "prepare")
         if run_provider is None and build_provider is None and prepare_provider is None:
-            return default_provider
-        return PhaseRoutedModelProvider(
-            default_provider,
-            run_provider=run_provider,
-            build_provider=build_provider,
-            prepare_provider=prepare_provider,
+            return _maybe_cached(default_provider, settings)
+        return _maybe_cached(
+            PhaseRoutedModelProvider(
+                default_provider,
+                run_provider=run_provider,
+                build_provider=build_provider,
+                prepare_provider=prepare_provider,
+            ),
+            settings,
         )
     raise ProviderConfigurationError(
         f"unsupported model provider: {settings.model_provider}"
@@ -85,3 +92,9 @@ def _openai_provider(
         model=model,
         timeout_sec=timeout_sec,
     )
+
+
+def _maybe_cached(provider: ModelProvider, settings: Settings) -> ModelProvider:
+    if not settings.model_response_cache_enabled:
+        return provider
+    return CachedModelProvider(provider)

@@ -21,6 +21,7 @@ def test_diagnostics_report_marks_local_napcat_without_token_as_warning():
 
     assert report["ok"] is True
     assert report["checks"]["model"]["status"] == "ok"
+    assert report["checks"]["model"]["responseCacheEnabled"] is True
     assert report["checks"]["napcat"]["status"] == "warning"
     assert report["checks"]["napcat"]["message"] == (
         "NAPCAT_ACCESS_TOKEN is unset; acceptable for short local 127.0.0.1 smoke "
@@ -103,3 +104,15 @@ def test_diagnostics_report_fails_openai_provider_without_model_or_key():
     assert report["ok"] is False
     assert report["checks"]["model"]["status"] == "error"
     assert report["checks"]["model"]["missing"] == ["OPENAI_API_KEY", "OPENAI_MODEL"]
+
+
+def test_diagnostics_report_exposes_disabled_model_response_cache():
+    settings = Settings(
+        model_provider="fake",
+        model_response_cache_enabled=False,
+        web_search_provider="bridge",
+    )
+
+    report = build_diagnostics_report(settings)
+
+    assert report["checks"]["model"]["responseCacheEnabled"] is False

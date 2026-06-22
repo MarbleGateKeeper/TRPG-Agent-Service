@@ -92,6 +92,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "model": settings.openai_model,
                 "timeoutSec": settings.openai_timeout_sec,
                 "apiKeyConfigured": bool(settings.openai_api_key),
+                "responseCacheEnabled": settings.model_response_cache_enabled,
                 "phaseOverrides": _model_phase_overrides(settings),
             },
             "webSearch": {
