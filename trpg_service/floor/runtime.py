@@ -234,7 +234,7 @@ class FloorRuntime:
                 return actions
             return []
         if self._is_prepare_world_command(text):
-            return self._start_prepare_job(event, text)
+            return await self._start_prepare_job_async(event, text)
         if text.startswith("/trpg prepare") or text.startswith("/trpg start"):
             if (actions := await self._record_job_input_async(event)) is not None:
                 return actions
@@ -907,11 +907,72 @@ class FloorRuntime:
             message = result.message
         return self._group_message(event.group_id, message)
 
+    async def _start_prepare_job_async(
+        self,
+        event: NormalizedNapCatEvent,
+        text: str,
+    ) -> list[dict]:
+        if event.group_id is None:
+            return []
+        if event.user_id is None:
+            return []
+        artifact_id = self._single_artifact_id_from_text(text)
+        if artifact_id is None or self.group_job_manager is None:
+            return self._start_prepare_job(event, text)
+        result = self.group_job_manager.start_prepare_job(
+            event.group_id,
+            event.user_id,
+            artifact_id,
+        )
+        message = result.message
+        if result.ok and result.job_id is not None:
+            trailing_text = self._command_text_without_single_artifact(
+                text,
+                ("/prepare world",),
+                artifact_id,
+            )
+            if trailing_text:
+                synthetic_event = NormalizedNapCatEvent(
+                    kind=event.kind,
+                    scope=event.scope,
+                    text=trailing_text,
+                    group_id=event.group_id,
+                    user_id=event.user_id,
+                    message_id=(
+                        f"{event.message_id}:prepare-start-input"
+                        if event.message_id is not None
+                        else None
+                    ),
+                    raw={**event.raw, "raw_message": trailing_text},
+                )
+                if (
+                    actions := await self._record_job_input_async(synthetic_event)
+                ) is not None:
+                    return actions
+        return self._group_message(event.group_id, message)
+
     def _single_artifact_id_from_text(self, text: str) -> str | None:
         artifact_ids = list(dict.fromkeys(re.findall(r"\bart_[0-9a-fA-F]+\b", text)))
         if len(artifact_ids) != 1:
             return None
         return artifact_ids[0]
+
+    def _command_text_without_single_artifact(
+        self,
+        text: str,
+        prefixes: tuple[str, ...],
+        artifact_id: str,
+    ) -> str:
+        body = self._command_body(text, prefixes)
+        if body is None:
+            return ""
+        without_artifact = re.sub(
+            rf"\b{re.escape(artifact_id)}\b",
+            "",
+            body,
+            count=1,
+        )
+        return re.sub(r"\s+", " ", without_artifact).strip()
 
     def _job_status(self, event: NormalizedNapCatEvent) -> list[dict]:
         if event.group_id is None:

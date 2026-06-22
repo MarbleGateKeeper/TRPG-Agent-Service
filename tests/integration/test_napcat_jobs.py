@@ -4607,6 +4607,39 @@ def test_napcat_prepare_start_accepts_artifact_id_inside_natural_language(tmp_pa
     assert job["checkpoint"]["step"] == "lobby"
 
 
+def test_napcat_prepare_start_uses_trailing_natural_language_as_lobby_input(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                8111,
+                200,
+                f"/prepare world 用这个剧本 {scenario_bundle_id} 开一桌，我想成为 keeper。",
+            )
+        )
+        selected = websocket.receive_json()
+
+    job_id = active_prepare_job_id(app)
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert job["type"] == "prepare-world"
+    assert job["inputArtifactIds"] == [scenario_bundle_id]
+    assert job["checkpoint"]["step"] == "character-creation"
+    assert job["checkpoint"]["selectedCasting"] == {
+        "castingOptionRef": "keeper",
+        "selectedBy": {"platform": "napcat", "platformUserId": "200"},
+    }
+    assert_player_facing_prepare_message(selected["params"]["message"])
+    assert "keeper" in selected["params"]["message"]
+    assert events[-1]["kind"] == "prepare-casting-selected"
+    assert events[-1]["payload"]["sourceText"] == "用这个剧本 开一桌，我想成为 keeper。"
+
+
 def test_napcat_prepare_job_reads_player_menu_from_scenario_bundle(tmp_path):
     app = make_app(tmp_path)
     bundle = write_scenario_bundle(
