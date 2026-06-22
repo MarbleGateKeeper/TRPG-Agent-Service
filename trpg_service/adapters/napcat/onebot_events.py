@@ -17,10 +17,22 @@ def normalize_event(event: dict) -> NormalizedNapCatEvent:
     post_type = event.get("post_type")
     if post_type == "message":
         message_type = event.get("message_type")
+        user_id = str(event["user_id"]) if event.get("user_id") is not None else None
+        self_id = str(event["self_id"]) if event.get("self_id") is not None else None
+        if self_id is not None and user_id == self_id:
+            return NormalizedNapCatEvent(
+                kind="self-message",
+                scope=message_type,
+                user_id=user_id,
+                group_id=str(event["group_id"]) if event.get("group_id") is not None else None,
+                message_id=str(event["message_id"]) if event.get("message_id") is not None else None,
+                text="",
+                raw=event,
+            )
         return NormalizedNapCatEvent(
             kind="message",
             scope=message_type,
-            user_id=str(event["user_id"]) if event.get("user_id") is not None else None,
+            user_id=user_id,
             group_id=str(event["group_id"]) if event.get("group_id") is not None else None,
             message_id=str(event["message_id"]) if event.get("message_id") is not None else None,
             text=_message_text(event),

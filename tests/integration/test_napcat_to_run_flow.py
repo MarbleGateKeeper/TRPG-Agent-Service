@@ -284,6 +284,29 @@ def test_napcat_legacy_build_start_command_is_ignored(tmp_path):
     assert response == {"ok": True, "kind": "message"}
 
 
+def test_napcat_websocket_ignores_self_messages(tmp_path):
+    client = TestClient(create_app(settings=make_settings(tmp_path)))
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "self_id": 200,
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 2601,
+                "raw_message": "/create world this should not start a build",
+            }
+        )
+        response = websocket.receive_json()
+
+    diagnostics = client.get("/diagnostics").json()
+
+    assert response == {"ok": True, "kind": "self-message"}
+    assert diagnostics["model"]["runtime"]["requests"] == 0
+
+
 def test_napcat_create_world_without_brief_returns_readable_usage(tmp_path):
     client = TestClient(create_app(settings=make_settings(tmp_path)))
 

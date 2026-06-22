@@ -38,6 +38,25 @@ def test_normalize_private_message_event():
     assert normalized.text == "secret"
 
 
+def test_normalize_self_message_is_not_user_message():
+    event = {
+        "post_type": "message",
+        "message_type": "group",
+        "self_id": 200,
+        "group_id": 100,
+        "user_id": 200,
+        "message_id": 302,
+        "raw_message": "bot echo",
+    }
+
+    normalized = normalize_event(event)
+
+    assert normalized.kind == "self-message"
+    assert normalized.scope == "group"
+    assert normalized.user_id == "200"
+    assert normalized.text == ""
+
+
 def test_normalize_message_event_reads_onebot_segments_when_raw_message_missing():
     event = {
         "post_type": "message",
