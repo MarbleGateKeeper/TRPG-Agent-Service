@@ -24,6 +24,7 @@ from trpg_service.stage_sessions.prepare_draft_tools import StagePrepareDraftToo
 from trpg_service.stage_sessions.prepare_player_tools import StagePreparePlayerTools
 from trpg_service.stage_sessions.prepare_session_tools import StagePrepareSessionTools
 from trpg_service.stage_sessions.prepare_tools import PrepareStageTools
+from trpg_service.stage_sessions.profiles import StageProfileProvider
 from trpg_service.stage_sessions.run_tools import RunStageTools
 from trpg_service.stage_sessions.service import InMemoryStageSessionService
 from trpg_service.stage_sessions.validation import StageJsonValidationBridge
@@ -131,6 +132,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         provider=model_provider,
         engine=app.state.engine,
         tool_handlers=stage_tool_handlers,
+        stage_profiles=StageProfileProvider(settings.trpg_skill_source),
     )
     app.state.floor_runtime = FloorRuntime(
         provider=model_provider,

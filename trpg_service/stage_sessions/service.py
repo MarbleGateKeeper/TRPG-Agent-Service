@@ -20,6 +20,7 @@ from trpg_service.stage_sessions.types import (
     StageToolRequest,
     StageToolResult,
 )
+from trpg_service.stage_sessions.profiles import StageProfileProvider
 
 
 @dataclass
@@ -32,6 +33,7 @@ class InMemoryStageSessionService:
     max_tool_rounds: int = 3
     recent_event_limit: int = 8
     recent_events: list[dict] = field(default_factory=list)
+    stage_profiles: StageProfileProvider | None = None
 
     async def handle_inbound(self, inbound: StageInbound) -> StageSessionResult:
         stage_session_id = self._load_persisted_session(inbound)
@@ -246,19 +248,29 @@ class InMemoryStageSessionService:
         inbound: StageInbound,
         tool_results: list[StageToolResult],
     ) -> list[dict]:
+        system_content = (
+            "You are an Obsidian Gate stage agent. Continue the "
+            f"{inbound.stage} conversation directly with users. "
+            "Use tools for validation, persistence, material reading, "
+            "and artifact operations; do not expose internal schema "
+            "or workflow jargon in player-facing replies. "
+            "When a tool is needed, reply with JSON containing "
+            'toolRequests:[{id,tool,...payload}]. Available tools: '
+            f"{', '.join(sorted(self.tool_handlers)) or '(none)'}."
+        )
+        if self.stage_profiles is not None:
+            profile = self.stage_profiles.profile_for(inbound.stage)
+            if profile is not None:
+                system_content += (
+                    "\n\nSTAGE_PROFILE "
+                    f"{profile.stage} path={profile.path} "
+                    f"profileSha256={profile.sha256}\n"
+                    f"{profile.content}"
+                )
         messages = [
             {
                 "role": "system",
-                "content": (
-                    "You are an Obsidian Gate stage agent. Continue the "
-                    f"{inbound.stage} conversation directly with users. "
-                    "Use tools for validation, persistence, material reading, "
-                    "and artifact operations; do not expose internal schema "
-                    "or workflow jargon in player-facing replies. "
-                    "When a tool is needed, reply with JSON containing "
-                    'toolRequests:[{id,tool,...payload}]. Available tools: '
-                    f"{', '.join(sorted(self.tool_handlers)) or '(none)'}."
-                ),
+                "content": system_content,
             },
             {
                 "role": "user",

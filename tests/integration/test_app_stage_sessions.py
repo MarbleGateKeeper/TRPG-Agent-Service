@@ -48,6 +48,28 @@ def make_app(tmp_path: Path):
     )
 
 
+def make_skill_source(root: Path) -> Path:
+    for stage in ("build-world", "prepare-world", "run-world"):
+        skill_dir = root / "skills" / stage
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        (skill_dir / "SKILL.md").write_text(
+            f"{stage} app profile",
+            encoding="utf-8",
+        )
+    return root
+
+
+def make_app_with_skill_source(tmp_path: Path):
+    return create_app(
+        settings=Settings(
+            trpg_db_url=f"sqlite:///{tmp_path / 'app-stage.db'}",
+            trpg_artifact_root=tmp_path / "artifacts",
+            trpg_skill_source=make_skill_source(tmp_path / "skill-source"),
+            model_provider="fake",
+        )
+    )
+
+
 def add_scenario_artifact(app) -> str:
     artifact = ArtifactRecord(
         kind="scenario-bundle",
@@ -597,6 +619,27 @@ def test_app_stage_session_service_wires_workspace_tools(tmp_path):
     assert "read_draft_version" in tool_names
     assert "register_authoring_material" in tool_names
     assert "record_workspace_note" in tool_names
+
+
+def test_app_stage_session_service_injects_skill_source_profile(tmp_path):
+    app = make_app_with_skill_source(tmp_path)
+    provider = SequentialProvider(["The profile is loaded."])
+    app.state.stage_session_service.provider = provider
+
+    client = TestClient(app)
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                21,
+                "/create world Build from the app skill profile.",
+            )
+        )
+        websocket.receive_json()
+
+    system_prompt = provider.requests[0].messages[0]["content"]
+    assert "STAGE_PROFILE build-world" in system_prompt
+    assert "build-world app profile" in system_prompt
+    assert "prepare-world app profile" not in system_prompt
 
 
 def test_app_stage_session_service_wires_build_tools(tmp_path):

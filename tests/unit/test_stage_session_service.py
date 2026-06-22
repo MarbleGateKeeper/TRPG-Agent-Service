@@ -5,6 +5,7 @@ import pytest
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.stage_sessions.service import InMemoryStageSessionService
 from trpg_service.stage_sessions.types import StageInbound
+from trpg_service.stage_sessions.profiles import StageProfileProvider
 
 
 class SequentialProvider:
@@ -155,6 +156,43 @@ async def test_stage_session_prompt_lists_available_tools_and_call_format():
     assert "toolRequests" in system_prompt
     assert "save_draft_version" in system_prompt
     assert "update_workspace_summary" in system_prompt
+
+
+@pytest.mark.asyncio
+async def test_stage_session_prompt_includes_matching_skill_profile(tmp_path):
+    source = tmp_path / "skill-source"
+    for stage, body in {
+        "build-world": "BUILD WORLD PROFILE: preserve author intent.",
+        "prepare-world": "PREPARE WORLD PROFILE: host session zero.",
+        "run-world": "RUN WORLD PROFILE: route private delivery.",
+    }.items():
+        skill_dir = source / "skills" / stage
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(body, encoding="utf-8")
+    provider = SequentialProvider(["I can continue naturally."])
+    service = InMemoryStageSessionService(
+        provider=provider,
+        stage_profiles=StageProfileProvider(source),
+    )
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="Create a dragon senate world.",
+            group_id="100",
+            user_id="200",
+            message_id="m_profile",
+            raw={},
+        )
+    )
+
+    system_prompt = provider.requests[0].messages[0]["content"]
+    assert "STAGE_PROFILE build-world" in system_prompt
+    assert "BUILD WORLD PROFILE: preserve author intent." in system_prompt
+    assert "profileSha256" in system_prompt
+    assert "PREPARE WORLD PROFILE" not in system_prompt
+    assert "RUN WORLD PROFILE" not in system_prompt
 
 
 @pytest.mark.asyncio
