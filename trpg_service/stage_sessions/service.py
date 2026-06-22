@@ -274,7 +274,8 @@ class InMemoryStageSessionService:
             messages.append(
                 {
                     "role": "user",
-                    "content": "STAGE_WORKSPACE\n" + _stable_json(self.workspace),
+                    "content": "STAGE_WORKSPACE\n"
+                    + _stable_json(_workspace_prompt_view(self.workspace)),
                 }
             )
         if self.recent_events:
@@ -336,3 +337,126 @@ def parse_stage_tool_requests(text: str) -> list[StageToolRequest]:
 
 def _stable_json(value) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _workspace_prompt_view(workspace: dict) -> dict:
+    view: dict = {}
+    if isinstance(workspace.get("summaries"), list):
+        view["summaries"] = workspace["summaries"]
+    if isinstance(workspace.get("notes"), list):
+        view["notes"] = workspace["notes"]
+    if isinstance(workspace.get("_runtimeContext"), dict):
+        view["_runtimeContext"] = workspace["_runtimeContext"]
+    if isinstance(workspace.get("materialIndex"), list):
+        view["materialIndex"] = [
+            _material_prompt_entry(material)
+            for material in workspace["materialIndex"]
+            if isinstance(material, dict)
+        ]
+    if isinstance(workspace.get("draftVersions"), list):
+        view["draftVersions"] = [
+            _draft_prompt_entry(draft)
+            for draft in workspace["draftVersions"]
+            if isinstance(draft, dict)
+        ]
+    for key in ("buildWorkspace", "prepareWorkspace", "runWorkspace"):
+        stage_workspace = workspace.get(key)
+        if isinstance(stage_workspace, dict):
+            view[key] = _stage_workspace_prompt_entry(stage_workspace)
+    return view
+
+
+def _draft_prompt_entry(draft: dict) -> dict:
+    entry = {
+        "id": draft.get("id"),
+        "draftType": draft.get("draftType"),
+        "version": draft.get("version"),
+        "title": draft.get("title"),
+        "sourceEventIds": draft.get("sourceEventIds"),
+        "hasContent": "content" in draft,
+    }
+    validation = draft.get("validation")
+    if isinstance(validation, dict):
+        entry["validation"] = _validation_prompt_entry(validation)
+    return _without_none(entry)
+
+
+def _validation_prompt_entry(validation: dict) -> dict:
+    return {
+        key: validation[key]
+        for key in ("ok", "schema", "errorCount", "errors")
+        if key in validation
+    }
+
+
+def _material_prompt_entry(material: dict) -> dict:
+    allowed_keys = (
+        "id",
+        "kind",
+        "title",
+        "summary",
+        "artifactId",
+        "url",
+        "status",
+        "sourceEventIds",
+    )
+    return {key: material[key] for key in allowed_keys if key in material}
+
+
+def _stage_workspace_prompt_entry(stage_workspace: dict) -> dict:
+    entry: dict = {}
+    for key, value in stage_workspace.items():
+        if key.startswith("sealed"):
+            entry[key] = _sealed_artifact_prompt_entry(value)
+        elif key == "activeRun":
+            entry[key] = _active_run_prompt_entry(value)
+        elif key in {
+            "draftArtifacts",
+            "sourceScenario",
+            "sourcePreparedBundle",
+            "tableChoices",
+            "safetyDraft",
+            "playerCharacterDrafts",
+            "seatDrafts",
+            "seatBindings",
+        }:
+            entry[key] = _compact_prompt_value(value)
+    return entry
+
+
+def _sealed_artifact_prompt_entry(value) -> dict:
+    if not isinstance(value, dict):
+        return {"sealed": True}
+    return {
+        "sealed": True,
+        "kind": value.get("kind"),
+        "path": value.get("path"),
+        "bundleStatus": value.get("bundleStatus"),
+        "validationStatus": value.get("validationStatus"),
+    }
+
+
+def _active_run_prompt_entry(value) -> dict:
+    if not isinstance(value, dict):
+        return {"active": True}
+    return {
+        key: value[key]
+        for key in ("tableId", "runId", "groupId", "turnIndex")
+        if key in value
+    }
+
+
+def _compact_prompt_value(value):
+    if isinstance(value, dict):
+        return {
+            key: _compact_prompt_value(child)
+            for key, child in value.items()
+            if key not in {"content", "raw", "text", "secretObjective"}
+        }
+    if isinstance(value, list):
+        return [_compact_prompt_value(item) for item in value]
+    return value
+
+
+def _without_none(value: dict) -> dict:
+    return {key: item for key, item in value.items() if item is not None}

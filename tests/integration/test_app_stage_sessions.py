@@ -536,6 +536,18 @@ def test_app_stage_session_service_wires_material_tools(tmp_path):
     assert "read_material" in tool_names
 
 
+def test_app_stage_session_service_wires_workspace_tools(tmp_path):
+    app = make_app(tmp_path)
+
+    tool_names = set(app.state.stage_session_service.tool_handlers)
+
+    assert "update_workspace_summary" in tool_names
+    assert "save_draft_version" in tool_names
+    assert "read_draft_version" in tool_names
+    assert "register_authoring_material" in tool_names
+    assert "record_workspace_note" in tool_names
+
+
 def test_app_stage_session_service_wires_build_tools(tmp_path):
     app = make_app(tmp_path)
 

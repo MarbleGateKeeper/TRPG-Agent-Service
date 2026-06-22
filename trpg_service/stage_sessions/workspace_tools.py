@@ -8,6 +8,7 @@ class StageWorkspaceTools:
         return {
             "update_workspace_summary": self.update_workspace_summary,
             "save_draft_version": self.save_draft_version,
+            "read_draft_version": self.read_draft_version,
             "register_authoring_material": self.register_authoring_material,
             "record_workspace_note": self.record_workspace_note,
         }
@@ -56,6 +57,17 @@ class StageWorkspaceTools:
         }
         drafts.append(entry)
         return {"ok": True, "draft": entry}
+
+    def read_draft_version(self, request: dict, workspace: dict) -> dict:
+        draft_id = _request_string(request, "draftId")
+        if draft_id is None:
+            return {"ok": False, "reason": "missing_draft_id"}
+        for draft in workspace.get("draftVersions") or []:
+            if not isinstance(draft, dict):
+                continue
+            if draft.get("id") == draft_id:
+                return {"ok": True, "draft": draft}
+        return {"ok": False, "reason": "draft_not_found", "draftId": draft_id}
 
     def register_authoring_material(self, request: dict, workspace: dict) -> dict:
         material = request.get("material")

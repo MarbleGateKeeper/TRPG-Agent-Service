@@ -176,6 +176,134 @@ async def test_persisted_stage_workspace_is_injected_into_followup_model_prompt(
 
 
 @pytest.mark.asyncio
+async def test_stage_workspace_prompt_injects_indexes_without_large_draft_bodies(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-workspace-index.db'}")
+    create_tables(engine)
+    with session_scope(engine) as session:
+        stage_session = get_or_create_stage_session(
+            session,
+            stage="build-world",
+            scope="group",
+            group_id="100",
+            user_id=None,
+        )
+        stage_session.workspace = {
+            "summaries": [{"summary": "Keep lineage politics in focus."}],
+            "materialIndex": [
+                {
+                    "id": "mat_full_lore",
+                    "kind": "external-text",
+                    "title": "Long lore packet",
+                    "summary": "A lore packet about rites.",
+                    "text": "NEVER_PROMPT_MATERIAL_BODY",
+                }
+            ],
+            "draftVersions": [
+                {
+                    "id": "draft_full_scenario",
+                    "draftType": "scenario",
+                    "version": 7,
+                    "title": "Current scenario",
+                    "content": {"body": "NEVER_PROMPT_DRAFT_BODY"},
+                    "validation": {"ok": True},
+                    "sourceEventIds": ["sev_1"],
+                }
+            ],
+            "buildWorkspace": {
+                "draftArtifacts": {
+                    "scenario": {
+                        "draftId": "draft_full_scenario",
+                        "version": 7,
+                    }
+                },
+                "sourceScenario": {"artifactId": "art_source_keep"},
+                "sealedScenarioBundle": {"artifactId": "art_prompt_hidden"},
+            },
+        }
+
+    provider = QueueProvider(["Continuing from indexed context."])
+    service = InMemoryStageSessionService(
+        provider=provider,
+        engine=engine,
+        tool_handlers=StageWorkspaceTools().tool_handlers(),
+    )
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="Continue without loading everything.",
+            group_id="100",
+            user_id="200",
+            message_id="m2",
+            raw={},
+        )
+    )
+
+    prompt = "\n".join(message["content"] for message in provider.requests[0].messages)
+    assert "STAGE_WORKSPACE" in prompt
+    assert "Keep lineage politics in focus." in prompt
+    assert "draft_full_scenario" in prompt
+    assert "Long lore packet" in prompt
+    assert "art_source_keep" in prompt
+    assert "NEVER_PROMPT_DRAFT_BODY" not in prompt
+    assert "NEVER_PROMPT_MATERIAL_BODY" not in prompt
+    assert "art_prompt_hidden" not in prompt
+
+
+@pytest.mark.asyncio
+async def test_read_draft_version_tool_returns_full_draft_on_demand():
+    provider = QueueProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "read_1",
+                            "tool": "read_draft_version",
+                            "draftId": "draft_full_scenario",
+                        }
+                    ]
+                }
+            ),
+            "I can revise the loaded draft now.",
+        ]
+    )
+    service = InMemoryStageSessionService(
+        provider=provider,
+        tool_handlers=StageWorkspaceTools().tool_handlers(),
+    )
+    service.workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_full_scenario",
+                "draftType": "scenario",
+                "version": 3,
+                "title": "Full scenario",
+                "content": {"body": "FULL_DRAFT_BODY_ON_DEMAND"},
+                "validation": {"ok": True},
+            }
+        ]
+    }
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="Load the current draft before revising.",
+            group_id="100",
+            user_id="200",
+            message_id="m3",
+            raw={},
+        )
+    )
+
+    tool_result_prompt = provider.requests[1].messages[-1]["content"]
+    assert "STAGE_TOOL_RESULTS" in tool_result_prompt
+    assert "FULL_DRAFT_BODY_ON_DEMAND" in tool_result_prompt
+
+
+@pytest.mark.asyncio
 async def test_persisted_recent_events_are_injected_into_followup_model_prompt(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-events.db'}")
     create_tables(engine)
