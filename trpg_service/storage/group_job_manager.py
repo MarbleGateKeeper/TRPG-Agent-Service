@@ -370,10 +370,9 @@ class DatabaseGroupJobManager:
                     message="这不是可以进入准备大厅的有效剧本产物。",
                 )
             lobby = self._load_lobby_if_available(artifact.path)
-            step = "table-generation" if self._is_table_generation_lobby(lobby) else "lobby"
             checkpoint = {
                 "phase": "prepare-world",
-                "step": step,
+                "step": "lobby",
                 "initiator": {"platform": "napcat", "platformUserId": user_id},
             }
             if lobby is not None:
@@ -409,11 +408,6 @@ class DatabaseGroupJobManager:
             return load_scenario_bundle_lobby(artifact_path).lobby
         except (OSError, PrepareLobbyError):
             return None
-
-    def _is_table_generation_lobby(self, lobby: dict | None) -> bool:
-        if not isinstance(lobby, dict):
-            return False
-        return lobby.get("contentMode") in {"toolkit-generator", "hybrid"}
 
     def record_group_input(
         self,
@@ -1964,51 +1958,10 @@ class DatabaseGroupJobManager:
             "接下来把安全边界说清楚：停机词、红线和帷幕都会先摆到桌面上。"
         )
 
-    def _render_prepare_safety_recorded_message(
-        self,
-        stop_signal: str,
-        checkpoint: dict | None = None,
-    ) -> str:
-        if self._is_table_generation_lobby((checkpoint or {}).get("lobby") or {}):
-            return (
-                f"安全边界已经立好，停机词是 {stop_signal}。\n"
-                "最后请整桌确认：世界起点、关系、主持方式和安全约定都没问题，就可以开场。"
-            )
+    def _render_prepare_safety_recorded_message(self, stop_signal: str) -> str:
         return (
             f"安全边界已经立好，停机词是 {stop_signal}。\n"
             "最后请整桌确认：人物、难度、可选规矩和安全约定都没问题，就可以开场。"
-        )
-
-    def _render_prepare_table_generation_hint(self, lobby: dict) -> str:
-        steps = [
-            str(step.get("step"))
-            for step in ((lobby.get("worldGenProtocol") or {}).get("genProcedure") or [])
-            if isinstance(step, dict) and step.get("step")
-        ]
-        step_text = ", ".join(steps) if steps else "世界起点"
-        return (
-            "我还没有看清这一桌的开局共创答案。\n"
-            f"请先说明 {step_text}，也可以补上 Relationship、Initial world 和 Facilitator。"
-        )
-
-    def _render_prepare_table_generation_recorded_message(
-        self,
-        table_gen_setup: dict,
-    ) -> str:
-        parts = []
-        tone_answers = table_gen_setup.get("toneAnswers") or {}
-        if tone_answers:
-            parts.append("共创答案")
-        if table_gen_setup.get("relationshipSeeds"):
-            parts.append("关系种子")
-        if table_gen_setup.get("initialWorld"):
-            parts.append("初始世界")
-        if table_gen_setup.get("facilitatorAssignment"):
-            parts.append("主持方式")
-        detail = "、".join(parts) if parts else "开局共识"
-        return (
-            f"{detail}已经记下。\n"
-            "接下来把安全边界说清楚：停机词、红线和帷幕都会先摆到桌面上。"
         )
 
     def _render_prepare_natural_language_hint(self, label: str) -> str:
@@ -2089,16 +2042,7 @@ class DatabaseGroupJobManager:
             message=self._render_prepare_outside_menu_message(label, requested_ref),
         )
 
-    def _render_prepare_table_confirmed_message(
-        self,
-        artifact_id: str,
-        checkpoint: dict | None = None,
-    ) -> str:
-        if self._is_table_generation_lobby((checkpoint or {}).get("lobby") or {}):
-            return (
-                "整桌准备已经确认，世界起点、关系、主持方式和安全边界都已收束成可以开场的一桌。\n"
-                f"要进入世界，请发送 /enter world {artifact_id}。"
-            )
+    def _render_prepare_table_confirmed_message(self, artifact_id: str) -> str:
         return (
             "整桌准备已经确认，人物、难度、规矩和安全边界都已收束成可以开场的一桌。\n"
             f"要进入世界，请发送 /enter world {artifact_id}。"
@@ -2271,8 +2215,6 @@ class DatabaseGroupJobManager:
 
     def _record_prepare_natural_language(self, session, job, payload: dict) -> GroupJobResult | None:
         checkpoint = job.checkpoint or {}
-        if checkpoint.get("step") == "table-generation":
-            return self._record_prepare_table_generation_setup(session, job, payload)
         if checkpoint.get("step") == "lobby":
             default_casting_ref = self._default_table_casting_ref(
                 checkpoint.get("lobby") or {}
@@ -2378,8 +2320,6 @@ class DatabaseGroupJobManager:
     ) -> GroupJobResult | None:
         checkpoint = job.checkpoint or {}
         step = checkpoint.get("step")
-        if step == "table-generation":
-            return self._record_prepare_table_generation_setup(session, job, payload)
         if step == "lobby":
             default_casting_ref = self._default_table_casting_ref(
                 checkpoint.get("lobby") or {}
@@ -3179,94 +3119,8 @@ class DatabaseGroupJobManager:
         return GroupJobResult(
             ok=True,
             job_id=job.id,
-            message=self._render_prepare_safety_recorded_message(
-                safety["stopSignal"],
-                checkpoint,
-            ),
+            message=self._render_prepare_safety_recorded_message(safety["stopSignal"]),
         )
-
-    def _record_prepare_table_generation_setup(self, session, job, payload: dict) -> GroupJobResult | None:
-        checkpoint = job.checkpoint or {}
-        table_gen_setup = self._parse_table_generation_setup(
-            payload["text"],
-            checkpoint.get("lobby") or {},
-        )
-        if table_gen_setup is None:
-            update_job_checkpoint(session, job, {**checkpoint, "lastInput": payload})
-            return GroupJobResult(
-                ok=False,
-                job_id=job.id,
-                message=self._render_prepare_table_generation_hint(
-                    checkpoint.get("lobby") or {}
-                ),
-            )
-        next_checkpoint = {
-            **checkpoint,
-            "step": "safety-setup",
-            "tableGenSetup": table_gen_setup,
-            "lastInput": payload,
-        }
-        add_job_event(
-            session,
-            job_id=job.id,
-            kind="prepare-table-generation-recorded",
-            payload={**payload, "tableGenSetup": table_gen_setup},
-        )
-        update_job_checkpoint(session, job, next_checkpoint)
-        return GroupJobResult(
-            ok=True,
-            job_id=job.id,
-            message=self._render_prepare_table_generation_recorded_message(
-                table_gen_setup
-            ),
-        )
-
-    def _parse_table_generation_setup(self, text: str, lobby: dict) -> dict | None:
-        fields = self._parse_labeled_text_fields(text)
-        if not fields:
-            return None
-        tone_answers = {}
-        for step in ((lobby.get("worldGenProtocol") or {}).get("genProcedure") or []):
-            if not isinstance(step, dict):
-                continue
-            step_id = step.get("step")
-            if not isinstance(step_id, str) or not step_id.strip():
-                continue
-            value = fields.get(step_id.casefold())
-            if value:
-                tone_answers[step_id.strip()] = value
-        setup: dict = {}
-        if tone_answers:
-            setup["toneAnswers"] = tone_answers
-        relationship = fields.get("relationship") or fields.get("relationships")
-        if relationship:
-            setup["relationshipSeeds"] = [relationship]
-        initial_world = (
-            fields.get("initial world")
-            or fields.get("world")
-            or fields.get("initialworld")
-        )
-        if initial_world:
-            setup["initialWorld"] = {"summary": initial_world}
-        facilitator = fields.get("facilitator")
-        if facilitator:
-            setup["facilitatorAssignment"] = facilitator
-        return setup if setup else None
-
-    def _parse_labeled_text_fields(self, text: str) -> dict[str, str]:
-        fields: dict[str, str] = {}
-        for part in re.split(r"[;\n]+", text):
-            if ":" in part:
-                key, value = part.split(":", 1)
-            elif "=" in part:
-                key, value = part.split("=", 1)
-            else:
-                continue
-            normalized_key = re.sub(r"\s+", " ", key.strip().casefold())
-            normalized_value = value.strip()
-            if normalized_key and normalized_value:
-                fields[normalized_key] = normalized_value
-        return fields
 
     def _merge_private_safety(
         self,
@@ -3461,16 +3315,10 @@ class DatabaseGroupJobManager:
         return GroupJobResult(
             ok=True,
             job_id=job.id,
-            message=self._render_prepare_table_confirmed_message(artifact.id, checkpoint),
+            message=self._render_prepare_table_confirmed_message(artifact.id),
         )
 
     def _missing_prepare_table_fields(self, checkpoint: dict) -> list[str]:
-        if self._is_table_generation_lobby(checkpoint.get("lobby") or {}):
-            required = [
-                "tableGenSetup",
-                "safety",
-            ]
-            return [field for field in required if field not in checkpoint]
         required = [
             "selectedCasting",
             "confirmedCharacters",
@@ -3481,8 +3329,6 @@ class DatabaseGroupJobManager:
         return [field for field in required if field not in checkpoint]
 
     def _prepare_party_size_issue(self, checkpoint: dict, lobby: dict) -> dict | None:
-        if self._is_table_generation_lobby(lobby):
-            return None
         party_size = lobby.get("partySize") or {}
         if not isinstance(party_size, dict):
             return None
@@ -3533,20 +3379,14 @@ class DatabaseGroupJobManager:
         scenario: dict,
         scenario_id: str,
     ) -> dict:
-        session_doc = {"meta": {"scenarioId": scenario_id, "schemaVersion": "0.1"}}
-        if self._is_table_generation_lobby(checkpoint.get("lobby") or {}):
-            session_doc["tableGenSetup"] = checkpoint["tableGenSetup"]
-            session_doc["safety"] = checkpoint["safety"]
-        else:
-            session_doc.update(
-                {
-                    "selectedCasting": checkpoint["selectedCasting"],
-                    "playerCharacters": checkpoint["confirmedCharacters"],
-                    "selectedDifficulty": checkpoint["selectedDifficulty"],
-                    "selectedOptionalRules": checkpoint["selectedOptionalRules"],
-                    "safety": checkpoint["safety"],
-                }
-            )
+        session_doc = {
+            "meta": {"scenarioId": scenario_id, "schemaVersion": "0.1"},
+            "selectedCasting": checkpoint["selectedCasting"],
+            "playerCharacters": checkpoint["confirmedCharacters"],
+            "selectedDifficulty": checkpoint["selectedDifficulty"],
+            "selectedOptionalRules": checkpoint["selectedOptionalRules"],
+            "safety": checkpoint["safety"],
+        }
         scenario_meta = scenario.get("meta") or {}
         pins = {
             "background": scenario_meta.get("backgroundPackages") or [],
@@ -3598,12 +3438,6 @@ class DatabaseGroupJobManager:
         secret_objectives = self._run_secret_objective_overlay(session_doc)
         if secret_objectives:
             run_state["worldState"]["overlay"]["secretObjectives"] = secret_objectives
-        if session_doc.get("tableGenSetup"):
-            table_gen_setup = session_doc["tableGenSetup"]
-            run_state["worldState"]["overlay"]["tableGenSetup"] = table_gen_setup
-            initial_world = table_gen_setup.get("initialWorld")
-            if isinstance(initial_world, dict):
-                run_state["worldState"]["overlay"]["initialWorld"] = initial_world
         if session_doc.get("contentExtensions"):
             run_state["contentExtensions"] = session_doc["contentExtensions"]
         return run_state
@@ -3617,7 +3451,7 @@ class DatabaseGroupJobManager:
             and isinstance(seat.get("seatId"), str)
         }
         party: list[dict] = []
-        for character in session_doc.get("playerCharacters") or []:
+        for character in session_doc["playerCharacters"]:
             if not isinstance(character, dict):
                 party.append(character)
                 continue

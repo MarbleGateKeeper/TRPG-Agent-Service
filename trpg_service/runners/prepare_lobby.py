@@ -186,34 +186,7 @@ def load_scenario_bundle_lobby(bundle_path: str | Path) -> ScenarioBundleLobby:
     world_facts = _compact_world_facts(scenario.get("localCanon") or {})
     if world_facts:
         lobby["worldFacts"] = world_facts
-    authority_distribution = meta.get("authorityDistribution")
-    if isinstance(authority_distribution, str) and authority_distribution.strip():
-        lobby["authorityDistribution"] = authority_distribution.strip()
-    world_gen_protocol = meta.get("worldGenProtocol")
-    if isinstance(world_gen_protocol, dict) and world_gen_protocol:
-        lobby["worldGenProtocol"] = _compact_world_gen_protocol(world_gen_protocol)
     return ScenarioBundleLobby(manifest=manifest, scenario=scenario, lobby=lobby)
-
-
-def _compact_world_gen_protocol(protocol: dict) -> dict:
-    compact: dict = {}
-    gen_procedure = _compact_options(
-        protocol.get("genProcedure") or [],
-        ("step", "question", "table"),
-    )
-    if gen_procedure:
-        compact["genProcedure"] = gen_procedure
-    prompt_decks = _compact_options(
-        protocol.get("promptDecks") or [],
-        ("id", "theme", "cards"),
-    )
-    if prompt_decks:
-        compact["promptDecks"] = prompt_decks
-    for field in ("safetyMechanics", "facilitationKit"):
-        value = protocol.get(field)
-        if value:
-            compact[field] = value
-    return compact
 
 
 def _requirement_label(requirement) -> str | None:
@@ -273,8 +246,6 @@ def _player_facing_option_label(option: dict) -> str:
 
 
 def render_prepare_lobby_message(job_id: str, lobby: dict) -> str:
-    if lobby.get("contentMode") in {"toolkit-generator", "hybrid"}:
-        return _render_prepare_table_generation_lobby_message(lobby)
     lines = [
         "这扇门已经推开，桌前可以开始认领入场身份。",
         "先看这次世界给出的路、身份和路况；想选谁，直接说想成为哪一位。",
@@ -325,47 +296,4 @@ def render_prepare_lobby_message(job_id: str, lobby: dict) -> str:
         for rule in optional_rules:
             detail = rule.get("impactSpoilerFree") or rule.get("name") or ""
             lines.append(f"- {rule.get('id')}: {detail}")
-    return "\n".join(lines)
-
-
-def _render_prepare_table_generation_lobby_message(lobby: dict) -> str:
-    lines = [
-        "这扇门已经推开，但这一桌不是从写死的菜单里选人。",
-        "先一起把世界的起点、关系和主持方式说清楚；这些会成为开场前的桌面共识。",
-    ]
-    if lobby.get("briefSpoilerFree"):
-        lines.extend(["", lobby["briefSpoilerFree"]])
-    protocol = lobby.get("worldGenProtocol") or {}
-    gen_procedure = protocol.get("genProcedure") or []
-    if gen_procedure:
-        lines.append("开局共创问题：")
-        for step in gen_procedure:
-            if not isinstance(step, dict):
-                continue
-            step_id = step.get("step")
-            question = step.get("question")
-            if step_id and question:
-                lines.append(f"- {step_id}: {question}")
-            elif question:
-                lines.append(f"- {question}")
-            table = step.get("table")
-            if isinstance(table, list) and table:
-                lines.append(f"  可参考：{'; '.join(map(str, table[:4]))}")
-    prompt_decks = protocol.get("promptDecks") or []
-    if prompt_decks:
-        lines.append("提示牌：")
-        for deck in prompt_decks:
-            if not isinstance(deck, dict):
-                continue
-            deck_label = deck.get("theme") or deck.get("id")
-            cards = deck.get("cards") or []
-            if deck_label and isinstance(cards, list) and cards:
-                lines.append(f"- {deck_label}: {'; '.join(map(str, cards[:4]))}")
-            elif deck_label:
-                lines.append(f"- {deck_label}")
-    if protocol.get("safetyMechanics"):
-        lines.append(f"安全工具：{protocol['safetyMechanics']}")
-    if lobby.get("authorityDistribution"):
-        lines.append(f"主持方式：{lobby['authorityDistribution']}")
-    lines.append("可以直接用自然语言回答这些问题，也可以用 Tone/Need/Relationship/Initial world/Facilitator 这样的短标签。")
     return "\n".join(lines)
