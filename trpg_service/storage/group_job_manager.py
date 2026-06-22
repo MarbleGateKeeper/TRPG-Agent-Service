@@ -282,6 +282,16 @@ class DatabaseGroupJobManager:
             add_job_event(session, job_id=job.id, kind="user-input", payload=payload)
             if job.type == "build-world" and text.strip() == "/trpg build accept":
                 return self._accept_build_milestone(session, job, payload)
+            if job.type == "build-world" and self._is_build_milestone_acceptance_text(text):
+                return self._accept_build_milestone(
+                    session,
+                    job,
+                    {
+                        **payload,
+                        "text": "/trpg build accept",
+                        "sourceText": text,
+                    },
+                )
             if job.type == "build-world" and text.strip().startswith("/trpg build revise"):
                 return self._revise_build_milestone(session, job, payload)
             if job.type == "build-world" and text.strip() == "/trpg build confirm":
@@ -353,6 +363,16 @@ class DatabaseGroupJobManager:
                 return self._record_non_build_group_input(session, job, payload)
             if text.strip() == "/trpg build accept":
                 return self._accept_build_milestone(session, job, payload)
+            if self._is_build_milestone_acceptance_text(text):
+                return self._accept_build_milestone(
+                    session,
+                    job,
+                    {
+                        **payload,
+                        "text": "/trpg build accept",
+                        "sourceText": text,
+                    },
+                )
             if text.strip().startswith("/trpg build revise"):
                 return self._revise_build_milestone(session, job, payload)
             if text.strip() == "/trpg build confirm":
@@ -559,7 +579,7 @@ class DatabaseGroupJobManager:
             **current,
             "status": "confirmed",
             "acceptedBy": {"platform": "napcat", "platformUserId": payload["userId"]},
-            "acceptedInput": payload["text"],
+            "acceptedInput": payload.get("sourceText") or payload["text"],
         }
         confirmed.append(accepted)
         product_type = self._build_product_type(job)
@@ -2012,6 +2032,27 @@ class DatabaseGroupJobManager:
             r"没问题",
             r"确认",
             r"就这样",
+        )
+        return any(re.search(pattern, normalized_text) for pattern in patterns)
+
+    def _is_build_milestone_acceptance_text(self, text: str) -> bool:
+        normalized_text = text.strip().casefold()
+        if not normalized_text:
+            return False
+        patterns = (
+            r"\baccept (this|the) milestone\b",
+            r"\bconfirm (this|the) milestone\b",
+            r"\bapprove (this|the) milestone\b",
+            r"\bthis milestone (looks good|is good)\b",
+            r"\blooks good[,， ]+accept\b",
+            r"\blooks good[,， ]+confirm\b",
+            r"确认(当前|这个|这一段)?里程碑",
+            r"接受(当前|这个|这一段)?里程碑",
+            r"通过(当前|这个|这一段)?里程碑",
+            r"这个里程碑(可以|没问题|通过)",
+            r"当前里程碑(可以|没问题|通过)",
+            r"这一段(可以|没问题|通过)",
+            r"就这样(吧)?[。！!]*$",
         )
         return any(re.search(pattern, normalized_text) for pattern in patterns)
 

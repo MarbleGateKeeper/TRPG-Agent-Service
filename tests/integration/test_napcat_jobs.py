@@ -700,6 +700,42 @@ def test_napcat_build_job_requires_initiator_to_accept_milestone(tmp_path):
     ]
 
 
+def test_napcat_build_job_accepts_milestone_from_clear_natural_language(tmp_path):
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(8061, 200, "/trpg build Haunted observatory"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+
+        websocket.send_json(group_message(8062, 201, "Looks good, accept this milestone."))
+        rejected = websocket.receive_json()
+
+        websocket.send_json(group_message(8063, 200, "Looks good, accept this milestone."))
+        accepted = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+    build_events = [event for event in events if event["kind"].startswith("build-")]
+
+    assert rejected["params"]["message"]
+    assert "step=diversity-skeleton" in accepted["params"]["message"]
+    assert job["checkpoint"]["step"] == "diversity-skeleton"
+    assert job["checkpoint"]["confirmedMilestones"][0]["id"] == "scale-and-budget"
+    assert job["checkpoint"]["confirmedMilestones"][0]["acceptedInput"] == (
+        "Looks good, accept this milestone."
+    )
+    assert build_events[0]["kind"] == "build-milestone-rejected"
+    assert build_events[0]["payload"]["sourceText"] == "Looks good, accept this milestone."
+    assert build_events[1]["kind"] == "build-milestone-accepted"
+    assert build_events[1]["payload"]["sourceText"] == "Looks good, accept this milestone."
+    assert [event["kind"] for event in build_events] == [
+        "build-milestone-rejected",
+        "build-milestone-accepted",
+    ]
+
+
 def test_napcat_build_job_revise_updates_current_milestone_without_advancing(tmp_path):
     app = make_app(tmp_path)
     client = TestClient(app)
