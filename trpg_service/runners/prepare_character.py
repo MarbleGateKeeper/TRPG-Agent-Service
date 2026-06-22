@@ -141,9 +141,9 @@ class PrepareCharacterRunner:
             },
             {
                 "role": "user",
-                "content": repr(
+                "content": "STATIC_PREPARE_CHARACTER_CONTEXT\n"
+                + _stable_json(
                     {
-                        "playerText": player_text,
                         "selectedCastingOption": casting_option,
                         "lobby": {
                             "briefSpoilerFree": lobby.get("briefSpoilerFree"),
@@ -153,6 +153,15 @@ class PrepareCharacterRunner:
                         },
                         "existingCharacters": existing_characters,
                         "availableMaterials": available_materials,
+                    }
+                ),
+            },
+            {
+                "role": "user",
+                "content": "DYNAMIC_PREPARE_CHARACTER_CONTEXT\n"
+                + _stable_json(
+                    {
+                        "playerText": player_text,
                         "toolResults": tool_results,
                         "materialToolResults": [
                             result
@@ -176,3 +185,7 @@ class PrepareCharacterRunner:
 
     def _strip_json_fence(self, text: str) -> str:
         return strip_json_fence(text)
+
+
+def _stable_json(value: dict) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))

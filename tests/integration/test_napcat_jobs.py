@@ -1082,7 +1082,7 @@ def test_napcat_build_draft_includes_existing_artifact_sources_in_model_context(
         websocket.send_json(group_message(826, 200, "/trpg build draft"))
         websocket.receive_json()
 
-    prompt = provider.requests[0].messages[1]["content"]
+    prompt = provider.requests[0].messages[2]["content"]
 
     assert run_artifact_id in prompt
     assert "authoringSources" in prompt
@@ -1122,7 +1122,7 @@ def test_napcat_build_draft_includes_existing_build_artifact_summary_in_model_co
         websocket.send_json(group_message(828, 200, "/trpg build draft"))
         websocket.receive_json()
 
-    prompt = provider.requests[0].messages[1]["content"]
+    prompt = provider.requests[0].messages[2]["content"]
 
     assert scenario_bundle_id in prompt
     assert "artifactSummaries" in prompt
@@ -1182,7 +1182,7 @@ def test_napcat_build_draft_indexes_existing_bundle_build_provenance(tmp_path):
         websocket.send_json(group_message(828, 200, "Carry forward the accepted decisions."))
         websocket.receive_json()
 
-    prompt = provider.requests[0].messages[1]["content"]
+    prompt = provider.requests[0].messages[2]["content"]
 
     assert scenario_bundle_id in prompt
     assert "artifactSummaries" in prompt
@@ -4044,7 +4044,7 @@ def test_napcat_prepare_character_natural_language_prefers_model_over_heuristic_
         websocket.receive_json()
 
     job = client.get(f"/jobs/{job_id}").json()
-    prompt = provider.requests[0].messages[1]["content"]
+    prompt = provider.requests[0].messages[2]["content"]
     draft = job["checkpoint"]["pendingCharacterDrafts"]["200"]
 
     assert "inspired by a doomed scholar from another work" in prompt
@@ -4337,12 +4337,13 @@ def test_napcat_prepare_character_creation_can_use_model_for_freeform_reference(
 
     job_id = active_prepare_job_id(app)
     job = client.get(f"/jobs/{job_id}").json()
-    prompt = provider.requests[0].messages[1]["content"]
+    dynamic_prompt = provider.requests[0].messages[2]["content"]
+    static_prompt = provider.requests[0].messages[1]["content"]
     draft = job["checkpoint"]["pendingCharacterDrafts"]["200"]
 
     assert "Lin" in drafted["params"]["message"]
-    assert "像某部作品里的悲剧学者" in prompt
-    assert "hardRequirements" in prompt
+    assert "像某部作品里的悲剧学者" in dynamic_prompt
+    assert "hardRequirements" in static_prompt
     assert draft["name"] == "Lin"
     assert draft["summary"].endswith("carrying the sealed wing key.")
     assert draft["status"] == "pending-confirmation"
@@ -4419,7 +4420,7 @@ def test_napcat_prepare_character_creation_model_can_request_url_material(tmp_pa
 
     job_id = active_prepare_job_id(app)
     job = client.get(f"/jobs/{job_id}").json()
-    second_prompt = provider.requests[1].messages[1]["content"]
+    second_prompt = provider.requests[1].messages[2]["content"]
 
     assert fetcher.calls == ["https://example.test/tragic-scholar"]
     assert "forbidden notes and fears locked rooms" in second_prompt
@@ -4521,7 +4522,7 @@ def test_napcat_prepare_character_model_can_chain_search_then_read_material(tmp_
 
     job_id = active_prepare_job_id(app)
     job = client.get(f"/jobs/{job_id}").json()
-    third_prompt = provider.requests[2].messages[1]["content"]
+    third_prompt = provider.requests[2].messages[2]["content"]
 
     assert search_calls == [
         {

@@ -23,6 +23,70 @@ class FailingProvider:
 
 
 @pytest.mark.asyncio
+async def test_prepare_character_runner_keeps_static_context_stable():
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "name": "Lin",
+                    "summary": "A careful archivist carrying the sealed wing key.",
+                    "questions": [],
+                }
+            ),
+            json.dumps(
+                {
+                    "name": "Mara",
+                    "summary": "A patient keeper carrying the sealed wing key.",
+                    "questions": [],
+                }
+            ),
+        ]
+    )
+    runner = PrepareCharacterRunner(provider=provider)
+    lobby = {
+        "briefSpoilerFree": "The old observatory waits.",
+        "partySize": {"min": 1, "max": 2},
+        "statSchema": {"dimensions": [{"id": "nerve"}]},
+        "worldFacts": [{"name": "Brass Plate", "coreFacts": ["names fade in rain"]}],
+    }
+    casting_option = {
+        "id": "keeper",
+        "name": "The Keeper",
+        "hardRequirements": [{"mustMention": "sealed wing key"}],
+    }
+    available_materials = [
+        {
+            "kind": "artifact",
+            "artifactId": "art_character_notes",
+            "summary": "Reference notes readable on demand.",
+        }
+    ]
+
+    await runner.draft_character(
+        player_text="I want a careful archivist.",
+        lobby=lobby,
+        casting_option=casting_option,
+        available_materials=available_materials,
+    )
+    await runner.draft_character(
+        player_text="I want a patient keeper.",
+        lobby=lobby,
+        casting_option=casting_option,
+        available_materials=available_materials,
+    )
+
+    first, second = provider.requests
+    assert len(first.messages) == 3
+    assert first.messages[0] == second.messages[0]
+    assert first.messages[1] == second.messages[1]
+    assert first.messages[2] != second.messages[2]
+    assert "Brass Plate" in first.messages[1]["content"]
+    assert "art_character_notes" in first.messages[1]["content"]
+    assert "I want a careful archivist." in first.messages[2]["content"]
+    assert "I want a patient keeper." in second.messages[2]["content"]
+
+
+@pytest.mark.asyncio
 async def test_prepare_character_runner_lets_model_request_material_before_drafting():
     provider = SequentialProvider(
         [
@@ -85,7 +149,7 @@ async def test_prepare_character_runner_lets_model_request_material_before_draft
             "reason": "Need the referenced character notes before adaptation.",
         }
     ]
-    second_prompt = provider.requests[1].messages[1]["content"]
+    second_prompt = provider.requests[1].messages[2]["content"]
     assert "materialToolResults" in second_prompt
     assert "doomed scholar with careful habits" in second_prompt
     assert draft == {
@@ -160,7 +224,7 @@ async def test_prepare_character_runner_lets_model_request_web_search_before_dra
             "reason": "Need genre reference before adapting the player intent.",
         }
     ]
-    second_prompt = provider.requests[1].messages[1]["content"]
+    second_prompt = provider.requests[1].messages[2]["content"]
     assert "我想要一个某部作品里钟表匠角色那种感觉" in second_prompt
     assert "toolResults" in second_prompt
     assert "Clockmaker figures often combine precision" in second_prompt
@@ -255,7 +319,7 @@ async def test_prepare_character_runner_allows_chained_model_tool_requests():
     assert len(provider.requests) == 3
     assert calls[0][0] == "search"
     assert calls[1][0] == "read"
-    third_prompt = provider.requests[2].messages[1]["content"]
+    third_prompt = provider.requests[2].messages[2]["content"]
     assert "forbidden knowledge" in third_prompt
     assert "careful habits and sealed secrets" in third_prompt
     assert draft == {
