@@ -849,6 +849,34 @@ class FloorRuntime:
         else:
             result = self.group_run_starter(event.group_id, artifact_id)
             message = result.message
+            if result.ok and result.table_id is not None and result.run_id is not None:
+                trailing_text = self._command_text_without_single_artifact(
+                    text,
+                    ("/enter world",),
+                    artifact_id,
+                )
+                if trailing_text:
+                    self._record_message(
+                        NormalizedNapCatEvent(
+                            kind=event.kind,
+                            scope=event.scope,
+                            text=trailing_text,
+                            group_id=event.group_id,
+                            user_id=event.user_id,
+                            message_id=(
+                                f"{event.message_id}:run-start-input"
+                                if event.message_id is not None
+                                else None
+                            ),
+                            raw={**event.raw, "raw_message": trailing_text},
+                        ),
+                        RuntimeContext(
+                            table_id=result.table_id,
+                            run_id=result.run_id,
+                            input_artifact_ids=[artifact_id],
+                            platform_group_id=event.group_id,
+                        ),
+                    )
         return [
             onebot_action(
                 "send_group_msg",

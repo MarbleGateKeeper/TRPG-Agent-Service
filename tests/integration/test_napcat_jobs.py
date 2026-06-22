@@ -7505,6 +7505,45 @@ def test_napcat_run_start_accepts_artifact_id_inside_natural_language(tmp_path):
     assert prepared_bundle_id
 
 
+def test_napcat_run_start_records_trailing_natural_language_as_first_input(tmp_path):
+    app = make_app(tmp_path)
+    app.state.floor_runtime.provider = RecordingProvider()
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_table_confirmation(app, websocket, scenario_bundle_id)
+        websocket.send_json(group_message(9871, 200, "/trpg confirm table"))
+        websocket.receive_json()
+        prepared_bundle_id = client.get(f"/jobs/{job_id}").json()["outputArtifactIds"][0]
+
+        websocket.send_json(
+            group_message(
+                9872,
+                200,
+                f"/enter world {prepared_bundle_id} 我先检查观测镜上的裂纹。",
+            )
+        )
+        started = receive_group_action(websocket)
+        websocket.send_json(group_message(9873, 200, "/go"))
+        public = receive_group_action(websocket)
+
+    prompt = app.state.floor_runtime.provider.requests[0].messages[2]["content"]
+    dynamic_context = json.loads(prompt)
+    run_messages = dynamic_context["messages"]
+
+    assert_player_facing_run_start_message(started["params"]["message"])
+    assert public["action"] == "send_group_msg"
+    assert app.state.floor_runtime.messages["9872:run-start-input"].text == "我先检查观测镜上的裂纹。"
+    assert run_messages == [
+        {"seat": "s1", "channel": "public", "text": "我先检查观测镜上的裂纹。"}
+    ]
+    assert "我先检查观测镜上的裂纹。" in prompt
+    assert all("/enter world" not in message["text"] for message in run_messages)
+    assert all(prepared_bundle_id not in message["text"] for message in run_messages)
+
+
 def test_napcat_run_start_errors_are_player_facing(tmp_path):
     app = make_app(tmp_path)
     wrong_artifact_id = add_artifact_record(app, "scenario-bundle", bundle_status="valid")
