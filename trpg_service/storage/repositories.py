@@ -15,6 +15,8 @@ from trpg_service.storage.models import (
     OutboxRecord,
     RunRecord,
     SeatBindingRecord,
+    StageSessionEventRecord,
+    StageSessionRecord,
     TableRecord,
 )
 
@@ -153,6 +155,78 @@ def list_job_events(session: Session, job_id: str) -> list[JobEventRecord]:
             select(JobEventRecord)
             .where(JobEventRecord.job_id == job_id)
             .order_by(JobEventRecord.created_at)
+        )
+    )
+
+
+def get_or_create_stage_session(
+    session: Session,
+    stage: str,
+    scope: str,
+    group_id: str | None,
+    user_id: str | None,
+) -> StageSessionRecord:
+    record = session.scalar(
+        select(StageSessionRecord).where(
+            StageSessionRecord.stage == stage,
+            StageSessionRecord.scope == scope,
+            StageSessionRecord.group_id == group_id,
+            StageSessionRecord.user_id == user_id,
+            StageSessionRecord.status == "active",
+        )
+    )
+    if record is None:
+        record = StageSessionRecord(
+            stage=stage,
+            scope=scope,
+            group_id=group_id,
+            user_id=user_id,
+            status="active",
+            workspace={},
+        )
+        session.add(record)
+        session.flush()
+        session.refresh(record)
+    return record
+
+
+def update_stage_session_workspace(
+    session: Session,
+    stage_session: StageSessionRecord,
+    workspace: dict,
+) -> StageSessionRecord:
+    stage_session.workspace = workspace
+    session.flush()
+    session.refresh(stage_session)
+    return stage_session
+
+
+def append_stage_session_event(
+    session: Session,
+    stage_session_id: str,
+    kind: str,
+    payload: dict,
+) -> StageSessionEventRecord:
+    event = StageSessionEventRecord(
+        stage_session_id=stage_session_id,
+        kind=kind,
+        payload=payload,
+    )
+    session.add(event)
+    session.flush()
+    session.refresh(event)
+    return event
+
+
+def list_stage_session_events(
+    session: Session,
+    stage_session_id: str,
+) -> list[StageSessionEventRecord]:
+    return list(
+        session.scalars(
+            select(StageSessionEventRecord)
+            .where(StageSessionEventRecord.stage_session_id == stage_session_id)
+            .order_by(StageSessionEventRecord.created_at)
         )
     )
 

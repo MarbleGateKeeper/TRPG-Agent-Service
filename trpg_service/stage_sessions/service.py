@@ -1,8 +1,17 @@
 from dataclasses import dataclass, field
 import json
 
+from sqlalchemy.engine import Engine
+
 from trpg_service.ai.providers.base import ModelProvider, ModelRequest
 from trpg_service.runners.tool_loop import strip_json_fence
+from trpg_service.storage.db import session_scope
+from trpg_service.storage.models import StageSessionRecord
+from trpg_service.storage.repositories import (
+    append_stage_session_event,
+    get_or_create_stage_session,
+    update_stage_session_workspace,
+)
 from trpg_service.stage_sessions.types import (
     StageInbound,
     StageSessionResult,
@@ -18,21 +27,35 @@ class InMemoryStageSessionService:
     tool_handlers: dict[str, StageToolHandler] = field(default_factory=dict)
     events: list[dict] = field(default_factory=list)
     workspace: dict = field(default_factory=dict)
+    engine: Engine | None = None
     max_tool_rounds: int = 3
 
     async def handle_inbound(self, inbound: StageInbound) -> StageSessionResult:
-        self.events.append({"kind": "inbound", "inbound": inbound})
+        stage_session_id = self._load_persisted_session(inbound)
+        inbound_event = {
+            "kind": "inbound",
+            "inbound": inbound,
+        }
+        self.events.append(inbound_event)
+        self._persist_event(
+            stage_session_id,
+            "inbound",
+            {
+                "stage": inbound.stage,
+                "scope": inbound.scope,
+                "groupId": inbound.group_id,
+                "userId": inbound.user_id,
+                "messageId": inbound.message_id,
+                "text": inbound.text,
+                "raw": inbound.raw,
+            },
+        )
         messages = self._messages_for_inbound(inbound, [])
         response = await self.provider.complete(
             ModelRequest(purpose=inbound.stage, messages=messages)
         )
-        self.events.append(
-            {
-                "kind": "model-response",
-                "stage": inbound.stage,
-                "text": response.text,
-            }
-        )
+        self._record_model_response(stage_session_id, inbound.stage, response.text)
+        self._persist_workspace(stage_session_id)
         tool_results: list[StageToolResult] = []
         for _tool_round in range(self.max_tool_rounds):
             tool_requests = parse_stage_tool_requests(response.text)
@@ -41,31 +64,100 @@ class InMemoryStageSessionService:
             for tool_request in tool_requests:
                 tool_result = self._execute_tool_request(tool_request)
                 tool_results.append(tool_result)
-                self.events.append(
-                    {
-                        "kind": "tool-result",
-                        "stage": inbound.stage,
-                        "tool": tool_result.tool,
-                        "requestId": tool_result.request_id,
-                        "status": tool_result.status,
-                        "payload": tool_result.payload,
-                    }
-                )
+                self._record_tool_result(stage_session_id, inbound.stage, tool_result)
+            self._persist_workspace(stage_session_id)
             response = await self.provider.complete(
                 ModelRequest(
                     purpose=inbound.stage,
                     messages=self._messages_for_inbound(inbound, tool_results),
                 )
             )
-            self.events.append(
-                {
-                    "kind": "model-response",
-                    "stage": inbound.stage,
-                    "text": response.text,
-                }
-            )
+            self._record_model_response(stage_session_id, inbound.stage, response.text)
+            self._persist_workspace(stage_session_id)
         final_text = response.text.strip()
         return StageSessionResult(public_replies=[final_text] if final_text else [])
+
+    def _load_persisted_session(self, inbound: StageInbound) -> str | None:
+        if self.engine is None:
+            return None
+        with session_scope(self.engine) as session:
+            stage_session = get_or_create_stage_session(
+                session,
+                stage=inbound.stage,
+                scope=inbound.scope,
+                group_id=inbound.group_id,
+                user_id=None if inbound.scope == "group" else inbound.user_id,
+            )
+            if stage_session.workspace:
+                self.workspace = dict(stage_session.workspace)
+            return stage_session.id
+
+    def _persist_event(
+        self,
+        stage_session_id: str | None,
+        kind: str,
+        payload: dict,
+    ) -> None:
+        if self.engine is None or stage_session_id is None:
+            return
+        with session_scope(self.engine) as session:
+            append_stage_session_event(session, stage_session_id, kind, payload)
+
+    def _persist_workspace(self, stage_session_id: str | None) -> None:
+        if self.engine is None or stage_session_id is None:
+            return
+        with session_scope(self.engine) as session:
+            stage_session = session.get(StageSessionRecord, stage_session_id)
+            if stage_session is not None:
+                update_stage_session_workspace(session, stage_session, dict(self.workspace))
+
+    def _record_model_response(
+        self,
+        stage_session_id: str | None,
+        stage: str,
+        text: str,
+    ) -> None:
+        event = {
+            "kind": "model-response",
+            "stage": stage,
+            "text": text,
+        }
+        self.events.append(event)
+        self._persist_event(
+            stage_session_id,
+            "model-response",
+            {
+                "stage": stage,
+                "text": text,
+            },
+        )
+
+    def _record_tool_result(
+        self,
+        stage_session_id: str | None,
+        stage: str,
+        result: StageToolResult,
+    ) -> None:
+        event = {
+            "kind": "tool-result",
+            "stage": stage,
+            "tool": result.tool,
+            "requestId": result.request_id,
+            "status": result.status,
+            "payload": result.payload,
+        }
+        self.events.append(event)
+        self._persist_event(
+            stage_session_id,
+            "tool-result",
+            {
+                "stage": stage,
+                "tool": result.tool,
+                "requestId": result.request_id,
+                "status": result.status,
+                "payload": result.payload,
+            },
+        )
 
     def _execute_tool_request(self, request: StageToolRequest) -> StageToolResult:
         handler = self.tool_handlers.get(request.tool)
