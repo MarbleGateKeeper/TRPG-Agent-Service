@@ -743,6 +743,8 @@ def test_napcat_websocket_provider_failure_returns_group_error_without_losing_ba
     assert error["action"] == "send_group_msg"
     assert error["params"]["group_id"] == 100
     assert "模型调用失败" in error["params"]["message"]
-    assert "provider unavailable" in error["params"]["message"]
+    assert "/go" in error["params"]["message"]
+    assert "provider unavailable" not in error["params"]["message"]
+    assert "RuntimeError" not in error["params"]["message"]
     assert app.state.floor_runtime.batcher.open_batches["run_1"].message_ids == ["411"]
     assert client.get("/outbox").json()["items"] == []

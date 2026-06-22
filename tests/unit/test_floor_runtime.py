@@ -206,7 +206,7 @@ async def test_go_passes_material_reader_to_run_turn():
 
 
 @pytest.mark.asyncio
-async def test_go_provider_failure_returns_group_error_and_keeps_batch_open():
+async def test_go_provider_failure_returns_safe_group_error_and_keeps_batch_open(caplog):
     runtime = FloorRuntime(provider=FailingProvider())
     await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
     await runtime.handle_event(group_message("I listen.", user_id=200, message_id=301))
@@ -216,8 +216,10 @@ async def test_go_provider_failure_returns_group_error_and_keeps_batch_open():
     assert len(actions) == 1
     assert actions[0]["action"] == "send_group_msg"
     assert actions[0]["params"]["group_id"] == 100
-    assert "模型调用失败" in actions[0]["params"]["message"]
-    assert "provider unavailable" in actions[0]["params"]["message"]
+    assert "/go" in actions[0]["params"]["message"]
+    assert "provider unavailable" not in actions[0]["params"]["message"]
+    assert "RuntimeError" not in actions[0]["params"]["message"]
+    assert "provider unavailable" in caplog.text
     assert runtime.batcher.open_batches["run_1"].message_ids == ["301"]
     assert runtime.outbox.items == {}
 

@@ -1,6 +1,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass, field
 import json
+import logging
 from pathlib import Path
 import re
 from typing import Protocol
@@ -17,6 +18,9 @@ from trpg_service.floor.outbox import Outbox
 from trpg_service.floor.seats import SeatManager
 from trpg_service.runners.locks import RunAlreadyLockedError, RunLockRegistry
 from trpg_service.runners.run_turn import RunTurnRunner
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -942,14 +946,24 @@ class FloorRuntime:
                 prepared_bundle_paths=self._prepared_bundle_paths(context.input_artifact_ids),
                 current_run_state_path=self._current_run_state_path(context.input_artifact_ids),
             )
-        except Exception as exc:
+        except Exception:
+            logger.exception(
+                "Run turn failed for run_id=%s table_id=%s provider=%s",
+                context.run_id,
+                context.table_id,
+                type(self.provider).__name__,
+            )
             self.batcher.reopen(batch)
             return [
                 {
                     "action": "send_group_msg",
                     "params": {
                         "group_id": int(event.group_id),
-                        "message": f"模型调用失败，本回合未结算，可修复配置后重试 /go。{exc}",
+                        "message": (
+                            "\u6a21\u578b\u8c03\u7528\u5931\u8d25\uff0c"
+                            "\u672c\u56de\u5408\u672a\u7ed3\u7b97\uff0c"
+                            "\u53ef\u4fee\u590d\u914d\u7f6e\u540e\u91cd\u8bd5 /go\u3002"
+                        ),
                     },
                 }
             ]
