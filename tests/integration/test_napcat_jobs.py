@@ -1395,7 +1395,7 @@ def test_napcat_build_draft_includes_campaign_carryover_context(tmp_path):
             group_message(
                 827,
                 200,
-                f"/trpg build Continue from {campaign_artifact_id} and make the next winter scenario.",
+                f"/create world Continue from {campaign_artifact_id} and make the next winter scenario.",
             )
         )
         websocket.receive_json()
@@ -1497,7 +1497,7 @@ def test_napcat_build_confirm_folds_campaign_json_into_continuation(tmp_path):
             group_message(
                 829,
                 200,
-                f"/trpg build Continue from {campaign_artifact_id} and make the next winter scenario.",
+                f"/create world Continue from {campaign_artifact_id} and make the next winter scenario.",
             )
         )
         started = websocket.receive_json()
@@ -1550,14 +1550,14 @@ def test_napcat_build_draft_includes_existing_build_artifact_summary_in_model_co
             group_message(
                 827,
                 200,
-                f"/trpg build Revise {scenario_bundle_id} into a colder sequel.",
+                f"/create world Revise {scenario_bundle_id} into a colder sequel.",
             )
         )
         websocket.receive_json()
         websocket.send_json(group_message(828, 200, "/trpg build draft"))
         websocket.receive_json()
 
-    prompt = provider.requests[0].messages[2]["content"]
+    prompt = provider.requests[-1].messages[1]["content"]
 
     assert scenario_bundle_id in prompt
     assert "artifactSummaries" in prompt
@@ -1610,14 +1610,14 @@ def test_napcat_build_draft_indexes_existing_bundle_build_provenance(tmp_path):
             group_message(
                 827,
                 200,
-                f"/trpg build Revise {scenario_bundle_id} into a colder sequel.",
+                f"/create world Revise {scenario_bundle_id} into a colder sequel.",
             )
         )
         websocket.receive_json()
         websocket.send_json(group_message(828, 200, "Carry forward the accepted decisions."))
         websocket.receive_json()
 
-    prompt = provider.requests[0].messages[2]["content"]
+    prompt = provider.requests[-1].messages[1]["content"]
 
     assert scenario_bundle_id in prompt
     assert "artifactSummaries" in prompt
@@ -1690,7 +1690,7 @@ def test_napcat_build_model_can_request_bundle_build_provenance_before_drafting(
             group_message(
                 829,
                 200,
-                f"/trpg build Revise {scenario_bundle_id} into a colder sequel.",
+                f"/create world Revise {scenario_bundle_id} into a colder sequel.",
             )
         )
         websocket.receive_json()
@@ -1746,13 +1746,13 @@ def test_napcat_build_draft_indexes_existing_background_package_provenance(tmp_p
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(
-            group_message(831, 200, f"/trpg build Make a scenario from {package_id}.")
+            group_message(831, 200, f"/create world Make a scenario from {package_id}.")
         )
         websocket.receive_json()
         websocket.send_json(group_message(832, 200, "Use the canon, but decide details later."))
         websocket.receive_json()
 
-    prompt = provider.requests[0].messages[1]["content"]
+    prompt = provider.requests[-1].messages[1]["content"]
 
     assert package_id in prompt
     assert "background-package" in prompt
@@ -1822,7 +1822,7 @@ def test_napcat_build_model_can_request_rule_package_provenance_before_drafting(
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(
-            group_message(833, 200, f"/trpg build Iterate this rule package {package_id}.")
+            group_message(833, 200, f"/create world Iterate this rule package {package_id}.")
         )
         websocket.receive_json()
         websocket.send_json(group_message(834, 200, "Read the accepted mechanics first."))
@@ -1867,7 +1867,7 @@ def test_napcat_build_draft_includes_imported_text_material_in_model_context(tmp
             group_message(
                 829,
                 200,
-                f"/trpg build 把这份民俗材料 {notes_artifact_id} 做成调查本。",
+                f"/create world 把这份民俗材料 {notes_artifact_id} 做成调查本。",
             )
         )
         websocket.receive_json()
@@ -1904,7 +1904,7 @@ def test_napcat_build_natural_language_can_add_text_material_after_start(tmp_pat
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(831, 200, "/trpg build 做一个雨夜城市传说调查本。"))
+        websocket.send_json(group_message(831, 200, "/create world 做一个雨夜城市传说调查本。"))
         started = websocket.receive_json()
         job_id = extract_job_id(started["params"]["message"])
 
@@ -1948,7 +1948,7 @@ def test_napcat_build_text_material_summary_is_clipped(tmp_path):
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(
-            group_message(833, 200, f"/trpg build 读取这份长材料 {long_artifact_id} 作为素材。")
+            group_message(833, 200, f"/create world 读取这份长材料 {long_artifact_id} 作为素材。")
         )
         websocket.receive_json()
         websocket.send_json(group_message(834, 200, "先估算这份材料适合的体量。"))
@@ -1992,7 +1992,7 @@ def test_napcat_build_start_registers_url_material_without_prefetching(tmp_path)
             group_message(
                 835,
                 200,
-                "/trpg build 用 https://example.test/tide-gauge 这篇资料做一个海岸调查本。",
+                "/create world 用 https://example.test/tide-gauge 这篇资料做一个海岸调查本。",
             )
         )
         websocket.receive_json()
@@ -2043,7 +2043,7 @@ def test_napcat_build_start_indexes_attachment_segment_url_without_prefetching(t
                 "user_id": 200,
                 "message_id": 837,
                 "message": [
-                    {"type": "text", "data": {"text": "/trpg build Use this handout "}},
+                    {"type": "text", "data": {"text": "/create world Use this handout "}},
                     {
                         "type": "image",
                         "data": {
@@ -2117,7 +2117,7 @@ def test_napcat_build_model_can_request_url_material_before_drafting(tmp_path):
             group_message(
                 839,
                 200,
-                "/trpg build 先研究 https://example.test/full-tide-notes 再确定规模。",
+                "/create world 先研究 https://example.test/full-tide-notes 再确定规模。",
             )
         )
         websocket.receive_json()
@@ -2207,7 +2207,7 @@ def test_napcat_build_model_can_chain_search_then_read_material(tmp_path):
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(841, 200, "/trpg build Research false lights."))
+        websocket.send_json(group_message(841, 200, "/create world Research false lights."))
         websocket.receive_json()
         websocket.send_json(group_message(842, 200, "Use the strongest playable source."))
         drafted = websocket.receive_json()
@@ -2270,7 +2270,7 @@ def test_napcat_build_model_can_request_text_artifact_material_before_drafting(t
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(841, 200, f"/trpg build 参考这份材料 {notes_id}。"))
+        websocket.send_json(group_message(841, 200, f"/create world 参考这份材料 {notes_id}。"))
         websocket.receive_json()
         websocket.send_json(group_message(842, 200, "先完整读取材料再定规模。"))
         drafted = websocket.receive_json()
@@ -2350,7 +2350,7 @@ def test_napcat_build_active_job_registers_new_url_material_without_prefetching(
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(837, 200, "/trpg build 做一个夜祭面具调查本。"))
+        websocket.send_json(group_message(837, 200, "/create world 做一个夜祭面具调查本。"))
         started = websocket.receive_json()
         job_id = extract_job_id(started["params"]["message"])
         websocket.send_json(
@@ -2363,7 +2363,7 @@ def test_napcat_build_active_job_registers_new_url_material_without_prefetching(
         websocket.receive_json()
 
     job = client.get(f"/jobs/{job_id}").json()
-    prompt = provider.requests[0].messages[1]["content"]
+    prompt = provider.requests[-1].messages[1]["content"]
 
     assert fetcher.calls == []
     assert job["input"]["researchMaterials"][0]["url"] == "https://example.test/festival-route"
@@ -2553,7 +2553,7 @@ def test_napcat_build_revise_preserves_source_scenario_origin(tmp_path):
             group_message(
                 8081,
                 200,
-                f"/trpg build Revise {source_bundle_id} into a colder sequel.",
+                f"/create world Revise {source_bundle_id} into a colder sequel.",
             )
         )
         started = websocket.receive_json()
@@ -2597,7 +2597,7 @@ def test_napcat_build_revise_preserves_continue_origin_context(tmp_path):
             group_message(
                 8088,
                 200,
-                f"/trpg build Continue from {source_bundle_id} with a harsher winter.",
+                f"/create world Continue from {source_bundle_id} with a harsher winter.",
             )
         )
         started = websocket.receive_json()
@@ -2667,7 +2667,7 @@ def test_napcat_build_scenario_vendors_referenced_library_artifacts(tmp_path):
             group_message(
                 820,
                 200,
-                f"/trpg build Make a scenario using {background_id} and {rule_id}.",
+                f"/create world Make a scenario using {background_id} and {rule_id}.",
             )
         )
         started = websocket.receive_json()
@@ -2773,7 +2773,7 @@ def test_napcat_build_scenario_keeps_colliding_vendored_rule_paths_distinct(tmp_
             group_message(
                 827,
                 200,
-                f"/trpg build Make a scenario using {first_id} and {second_id}.",
+                f"/create world Make a scenario using {first_id} and {second_id}.",
             )
         )
         started = websocket.receive_json()
@@ -3573,7 +3573,7 @@ def test_napcat_build_background_package_preserves_canon_events_and_narratives(
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(81923, 200, "/trpg build reusable city background package"))
+        websocket.send_json(group_message(81923, 200, "/create world reusable city background package"))
         started = websocket.receive_json()
         job_id = extract_job_id(started["params"]["message"])
 
@@ -3912,7 +3912,7 @@ def test_napcat_build_rule_package_uses_confirmed_engine_source(tmp_path):
     )
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(8223, 200, "/trpg build Create a reusable rule package."))
+        websocket.send_json(group_message(8223, 200, "/create world Create a reusable rule package."))
         started = websocket.receive_json()
         job_id = extract_job_id(started["params"]["message"])
 
