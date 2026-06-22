@@ -83,6 +83,321 @@ def test_register_next_run_rejects_invalid_run_state_patch(db_session, artifact_
     assert run.turn_index == 0
 
 
+def write_prepared_bundle_with_content_rules(path: Path) -> Path:
+    rule_dir = "deps/obsidian-gate-core@0.1.0.ruleengine"
+    rule_manifest_file = f"{rule_dir}/obsidian-gate-core.ruleengine.json"
+    manifest = {
+        "bundleType": "prepared",
+        "schemaVersion": "0.1",
+        "scenarioId": "observatory",
+        "producedBy": "prepare",
+        "handoffTo": "run",
+        "primary": {"role": "session", "file": "observatory.session.json"},
+        "carriedScenario": {"role": "scenario", "file": "observatory.scn.json"},
+        "liveSave": {"file": "observatory.run.json"},
+        "vendoredDependencies": [
+            {
+                "role": "rule-engine",
+                "package": "obsidian-gate-core",
+                "version": "0.1.0",
+                "file": rule_manifest_file,
+                "members": [
+                    f"{rule_dir}/engine.py",
+                    f"{rule_dir}/content-schema.json",
+                    f"{rule_dir}/vocab.json",
+                ],
+            }
+        ],
+    }
+    rule_manifest = {
+        "meta": {"id": "obsidian-gate-core", "version": "0.1.0"},
+        "entry": "engine.py",
+        "vocab": "vocab.json",
+        "contentSchema": "content-schema.json",
+    }
+    content_schema = {
+        "types": {
+            "background": {
+                "shape": {
+                    "required": ["name", "features"],
+                    "fields": {
+                        "name": {"type": "string"},
+                        "features": {"type": "array", "minItems": 1},
+                    },
+                },
+                "runtimeExtensible": {"stage": "prepare"},
+            },
+            "artifact": {
+                "shape": {
+                    "required": ["name", "material"],
+                    "fields": {
+                        "name": {"type": "string"},
+                        "material": {"type": "string"},
+                    },
+                },
+                "runtimeExtensible": {"stage": "run", "createGate": "can_forge"},
+            },
+        }
+    }
+    engine = (
+        "def validate_content(content_type, item):\n"
+        "    if item.get('name') == 'Broken':\n"
+        "        return ['broken content']\n"
+        "    return []\n"
+        "\n"
+        "def can_forge(item, state):\n"
+        "    if item.get('material') == 'void':\n"
+        "        return ['void cannot be forged']\n"
+        "    return []\n"
+    )
+    run_state = {
+        "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
+        "activeScenario": {"scenarioId": "observatory"},
+        "worldState": {"basePins": [], "overlay": {}},
+        "sessionLog": [],
+    }
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr(
+            "observatory.session.json",
+            json.dumps({"meta": {"scenarioId": "observatory"}}),
+        )
+        archive.writestr(
+            "observatory.scn.json",
+            json.dumps({"meta": {"scenarioId": "observatory"}}),
+        )
+        archive.writestr("observatory.run.json", json.dumps(run_state))
+        archive.writestr(rule_manifest_file, json.dumps(rule_manifest))
+        archive.writestr(f"{rule_dir}/engine.py", engine)
+        archive.writestr(f"{rule_dir}/content-schema.json", json.dumps(content_schema))
+        archive.writestr(f"{rule_dir}/vocab.json", json.dumps({}))
+    return path
+
+
+def create_run_with_prepared_bundle(
+    db_session,
+    tmp_path: Path,
+    prepared_bundle: Path,
+    run_state: dict,
+):
+    prepared_artifact = add_artifact(
+        db_session,
+        ArtifactRecord(
+            kind="prepared-bundle",
+            project_id=None,
+            path=str(prepared_bundle),
+            sha256="5" * 64,
+            size_bytes=prepared_bundle.stat().st_size,
+            schema_name=None,
+            validation_status="valid",
+            validation_report=None,
+            bundle_status="valid",
+            bundle_manifest=None,
+            source={"type": "test"},
+        ),
+    )
+    current_run = tmp_path / "current.run.json"
+    current_run.write_text(
+        json.dumps(run_state, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    current_artifact = add_artifact(
+        db_session,
+        ArtifactRecord(
+            kind="run-json",
+            project_id=None,
+            path=str(current_run),
+            sha256="6" * 64,
+            size_bytes=current_run.stat().st_size,
+            schema_name="run-state",
+            validation_status="valid",
+            validation_report=None,
+            bundle_status="not-bundle",
+            bundle_manifest=None,
+            source={"type": "test"},
+        ),
+    )
+    table = create_table(
+        db_session,
+        name="Table",
+        prepared_bundle_artifact_id=prepared_artifact.id,
+    )
+    return create_run(
+        db_session,
+        table_id=table.id,
+        current_run_artifact_id=current_artifact.id,
+    )
+
+
+def test_register_next_run_rejects_run_content_extension_without_run_permission(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    prepared_bundle = write_prepared_bundle_with_content_rules(
+        tmp_path / "observatory.prepared-bundle.zip"
+    )
+    run_state = {
+        "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
+        "activeScenario": {"scenarioId": "observatory"},
+        "worldState": {"basePins": [], "overlay": {}},
+        "sessionLog": [],
+    }
+    run = create_run_with_prepared_bundle(
+        db_session,
+        tmp_path,
+        prepared_bundle,
+        run_state,
+    )
+    original_artifact_id = run.current_run_artifact_id
+
+    next_artifact = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[],
+        run_state_patch={
+            "edits": [
+                {
+                    "op": "add",
+                    "path": "contentExtensions",
+                    "value": {
+                        "type": "background",
+                        "id": "custom.background.illegal-run",
+                        "def": {
+                            "name": "Forbidden Background",
+                            "features": ["Not run-built"],
+                        },
+                        "rulePackage": "obsidian-gate-core",
+                        "stage": "run",
+                    },
+                }
+            ]
+        },
+    )
+
+    assert next_artifact is None
+    assert run.current_run_artifact_id == original_artifact_id
+    assert run.turn_index == 0
+
+
+def test_register_next_run_rejects_non_object_content_extension_patch(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    current_run = tmp_path / "current.run.json"
+    current_run.write_text(
+        json.dumps(
+            {
+                "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
+                "activeScenario": {"scenarioId": "demo"},
+                "worldState": {"basePins": [], "overlay": {}},
+                "sessionLog": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    artifact = add_artifact(
+        db_session,
+        ArtifactRecord(
+            kind="run-json",
+            project_id=None,
+            path=str(current_run),
+            sha256="4" * 64,
+            size_bytes=current_run.stat().st_size,
+            schema_name="run-state",
+            validation_status="valid",
+            validation_report=None,
+            bundle_status="not-bundle",
+            bundle_manifest=None,
+            source={"type": "test"},
+        ),
+    )
+    table = create_table(db_session, name="Table")
+    run = create_run(db_session, table_id=table.id, current_run_artifact_id=artifact.id)
+
+    next_artifact = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[],
+        run_state_patch={
+            "edits": [
+                {
+                    "op": "add",
+                    "path": "contentExtensions",
+                    "value": "not-an-extension",
+                }
+            ]
+        },
+    )
+
+    assert next_artifact is None
+    assert run.current_run_artifact_id == artifact.id
+    assert run.turn_index == 0
+
+
+def test_register_next_run_accepts_valid_run_extension_without_revalidating_prepare_extensions(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    prepared_bundle = write_prepared_bundle_with_content_rules(
+        tmp_path / "observatory.prepared-bundle.zip"
+    )
+    prepare_extension = {
+        "type": "background",
+        "id": "custom.background.clockmaker",
+        "def": {"name": "Clockmaker", "features": ["Repairs brass doors"]},
+        "rulePackage": "obsidian-gate-core",
+        "stage": "prepare",
+    }
+    run_extension = {
+        "type": "artifact",
+        "id": "custom.artifact.moon-lens",
+        "def": {"name": "Moon Lens", "material": "silver"},
+        "rulePackage": "obsidian-gate-core",
+        "stage": "run",
+    }
+    run_state = {
+        "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
+        "activeScenario": {"scenarioId": "observatory"},
+        "worldState": {"basePins": [], "overlay": {}},
+        "contentExtensions": [prepare_extension],
+        "sessionLog": [],
+    }
+    run = create_run_with_prepared_bundle(
+        db_session,
+        tmp_path,
+        prepared_bundle,
+        run_state,
+    )
+
+    next_artifact = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="The lens takes shape.")],
+        run_state_patch={
+            "edits": [
+                {
+                    "op": "add",
+                    "path": "contentExtensions",
+                    "value": run_extension,
+                }
+            ]
+        },
+    )
+
+    assert next_artifact is not None
+    next_state = json.loads(Path(next_artifact.path).read_text(encoding="utf-8"))
+    assert next_state["contentExtensions"] == [prepare_extension, run_extension]
+
+
 def test_register_next_run_adds_turn_seq_to_rule_trace_patch(
     db_session,
     artifact_root,

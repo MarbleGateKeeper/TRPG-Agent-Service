@@ -6,11 +6,13 @@ from sqlalchemy.orm import Session
 
 from trpg_service.artifacts.hashing import sha256_file
 from trpg_service.floor.audience import AudienceEnvelope
+from trpg_service.runners.content_extensions import validate_content_extensions
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import (
     add_artifact,
     get_artifact,
     get_run,
+    get_table,
     update_run_current_artifact,
 )
 
@@ -79,9 +81,23 @@ def register_next_run_after_turn(
 
     current_path = Path(current_artifact.path)
     run_state = json.loads(current_path.read_text(encoding="utf-8"))
+    before_content_extensions = _content_extension_fingerprints(
+        run_state.get("contentExtensions")
+    )
     turn_seq = run.turn_index + 1
     if run_state_patch:
         _apply_run_state_patch(run_state, run_state_patch, turn_seq=turn_seq)
+        changed_content_extensions = _changed_content_extensions(
+            before_content_extensions,
+            run_state.get("contentExtensions"),
+        )
+        if changed_content_extensions and not _validate_run_content_extensions(
+            session,
+            run,
+            changed_content_extensions,
+            run_state,
+        ):
+            return None
     _append_private_logs(run_state, turn_seq, envelopes)
     session_log = list(run_state.get("sessionLog") or [])
     session_log.append(
@@ -250,8 +266,13 @@ def _is_valid_run_state(run_state: dict) -> bool:
         return False
     if "party" in run_state and not isinstance(run_state["party"], list):
         return False
-    if "contentExtensions" in run_state and not isinstance(run_state["contentExtensions"], list):
-        return False
+    if "contentExtensions" in run_state:
+        content_extensions = run_state["contentExtensions"]
+        if not isinstance(content_extensions, list):
+            return False
+        for extension in content_extensions:
+            if not isinstance(extension, dict):
+                return False
     session_log = run_state.get("sessionLog")
     if session_log is not None:
         if not isinstance(session_log, list):
@@ -264,6 +285,72 @@ def _is_valid_run_state(run_state: dict) -> bool:
             if not isinstance(entry.get("recap"), str):
                 return False
     return True
+
+
+def _validate_run_content_extensions(
+    session: Session,
+    run,
+    content_extensions: list[dict],
+    run_state: dict,
+) -> bool:
+    table = get_table(session, run.table_id)
+    if table is None or not table.prepared_bundle_artifact_id:
+        return False
+    prepared_bundle_artifact = get_artifact(session, table.prepared_bundle_artifact_id)
+    if prepared_bundle_artifact is None or prepared_bundle_artifact.kind != "prepared-bundle":
+        return False
+    result = validate_content_extensions(
+        prepared_bundle_artifact.path,
+        content_extensions,
+        stage="run",
+        state=run_state,
+    )
+    return result.ok
+
+
+def _content_extension_fingerprints(value) -> dict[tuple[str, str], str]:
+    if not isinstance(value, list):
+        return {}
+    fingerprints: dict[tuple[str, str], str] = {}
+    for extension in value:
+        key = _content_extension_key(extension)
+        if key is None:
+            continue
+        fingerprints[key] = _content_extension_fingerprint(extension)
+    return fingerprints
+
+
+def _changed_content_extensions(
+    before_fingerprints: dict[tuple[str, str], str],
+    value,
+) -> list[dict]:
+    if not isinstance(value, list):
+        return []
+    changed: list[dict] = []
+    for extension in value:
+        if not isinstance(extension, dict):
+            continue
+        key = _content_extension_key(extension)
+        if key is None:
+            changed.append(extension)
+            continue
+        if before_fingerprints.get(key) != _content_extension_fingerprint(extension):
+            changed.append(extension)
+    return changed
+
+
+def _content_extension_key(extension) -> tuple[str, str] | None:
+    if not isinstance(extension, dict):
+        return None
+    extension_type = extension.get("type")
+    extension_id = extension.get("id")
+    if not isinstance(extension_type, str) or not isinstance(extension_id, str):
+        return None
+    return (extension_type, extension_id)
+
+
+def _content_extension_fingerprint(extension: dict) -> str:
+    return json.dumps(extension, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 _ALLOWED_EDIT_PREFIXES = (
