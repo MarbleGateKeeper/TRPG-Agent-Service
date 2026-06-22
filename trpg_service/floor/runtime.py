@@ -203,6 +203,7 @@ class FloorRuntime:
     seat_binding_store: SeatBindingStore | None = None
     inbound_event_store: InboundEventStore | None = None
     private_contexts_by_user: dict[str, RuntimeContext] = field(default_factory=dict)
+    active_group_stages: dict[str, str] = field(default_factory=dict)
     run_controls: dict[str, RunControlState] = field(default_factory=dict)
     stop_signals_by_artifact_id: dict[str, str | None] = field(default_factory=dict)
     processed_inbound_event_keys: set[tuple[str | None, str | None, str | None, str]] = field(
@@ -225,7 +226,10 @@ class FloorRuntime:
                     event,
                     "run-world",
                     enter_world_body,
+                    activate_group_stage=False,
+                    clear_group_stage=True,
                 )
+            self._clear_group_stage(event.group_id)
             return self._start_group_run(event, text)
         if self._is_build_control_command(text):
             if (actions := await self._record_job_input_async(event)) is not None:
@@ -247,6 +251,7 @@ class FloorRuntime:
                     event,
                     "build-world",
                     create_world_brief,
+                    activate_group_stage=True,
                 )
             if (actions := await self._record_job_input_async(event)) is not None:
                 return actions
@@ -263,6 +268,7 @@ class FloorRuntime:
                     event,
                     "prepare-world",
                     prepare_world_body,
+                    activate_group_stage=True,
                 )
             return await self._start_prepare_job_async(event, text)
         if text.startswith("/trpg prepare") or text.startswith("/trpg start"):
@@ -271,6 +277,15 @@ class FloorRuntime:
             return []
         if text == "/trpg job status":
             return self._job_status(event)
+        if (active_stage := self._active_group_stage(event)) is not None:
+            if self._is_unknown_slash_command(text):
+                return []
+            return await self._handle_stage_command_async(
+                event,
+                active_stage,
+                text,
+                activate_group_stage=True,
+            )
         context = self._context_for(event)
         if context is None:
             if (actions := await self._record_job_input_async(event)) is not None:
@@ -372,6 +387,21 @@ class FloorRuntime:
 
     def _is_enter_world_command(self, text: str) -> bool:
         return self._command_body(text, ("/enter world",)) is not None
+
+    def _active_group_stage(self, event: NormalizedNapCatEvent) -> str | None:
+        if self.stage_session_service is None:
+            return None
+        if event.scope != "group" or event.group_id is None:
+            return None
+        return self.active_group_stages.get(event.group_id)
+
+    def _activate_group_stage(self, group_id: str | None, stage: str) -> None:
+        if group_id is not None and stage in {"build-world", "prepare-world"}:
+            self.active_group_stages[group_id] = stage
+
+    def _clear_group_stage(self, group_id: str | None) -> None:
+        if group_id is not None:
+            self.active_group_stages.pop(group_id, None)
 
     def _command_body(self, text: str, prefixes: tuple[str, ...]) -> str | None:
         stripped = text.strip()
@@ -957,6 +987,9 @@ class FloorRuntime:
         event: NormalizedNapCatEvent,
         stage: str,
         body: str,
+        *,
+        activate_group_stage: bool = False,
+        clear_group_stage: bool = False,
     ) -> list[dict]:
         if event.group_id is None:
             return []
@@ -975,6 +1008,10 @@ class FloorRuntime:
                 raw=event.raw,
             )
         )
+        if clear_group_stage:
+            self._clear_group_stage(event.group_id)
+        if activate_group_stage:
+            self._activate_group_stage(event.group_id, stage)
         actions: list[dict] = []
         for message in result.public_replies:
             actions.extend(self._group_message(event.group_id, message))

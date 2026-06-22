@@ -137,3 +137,126 @@ async def test_prepare_world_does_not_call_legacy_start_prepare_job_when_stage_s
 
     assert service.inbounds[0].text == "art_deadbeef"
     assert actions[0]["params"]["message"] == "我会先确认你要进入哪一扇门。"
+
+
+@pytest.mark.asyncio
+async def test_create_world_followup_group_message_continues_active_stage_session():
+    service = ScriptedStageSessionService(
+        replies=["build started", "build continued"],
+    )
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=service,
+    )
+
+    await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/create world dragon courts",
+            group_id="100",
+            user_id="200",
+            message_id="m_start",
+            raw={},
+        )
+    )
+    actions = await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="add memory politics before drafting",
+            group_id="100",
+            user_id="201",
+            message_id="m_follow",
+            raw={},
+        )
+    )
+
+    assert [inbound.stage for inbound in service.inbounds] == [
+        "build-world",
+        "build-world",
+    ]
+    assert service.inbounds[1].text == "add memory politics before drafting"
+    assert actions[0]["params"] == {
+        "group_id": 100,
+        "message": "build continued",
+    }
+    assert "m_follow" not in runtime.messages
+
+
+@pytest.mark.asyncio
+async def test_prepare_world_followup_group_message_continues_active_stage_session():
+    service = ScriptedStageSessionService(
+        replies=["prepare started", "prepare continued"],
+    )
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=service,
+    )
+
+    await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/prepare world use art_deadbeef",
+            group_id="100",
+            user_id="200",
+            message_id="m_prepare",
+            raw={},
+        )
+    )
+    actions = await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="I want to self-build a dragon archivist.",
+            group_id="100",
+            user_id="201",
+            message_id="m_prepare_follow",
+            raw={},
+        )
+    )
+
+    assert [inbound.stage for inbound in service.inbounds] == [
+        "prepare-world",
+        "prepare-world",
+    ]
+    assert service.inbounds[1].text == "I want to self-build a dragon archivist."
+    assert actions[0]["params"]["message"] == "prepare continued"
+    assert "m_prepare_follow" not in runtime.messages
+
+
+@pytest.mark.asyncio
+async def test_legacy_trpg_build_subcommand_is_ignored_during_active_stage_session():
+    service = ScriptedStageSessionService(replies=["build started"])
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=service,
+    )
+
+    await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/create world dragon courts",
+            group_id="100",
+            user_id="200",
+            message_id="m_start",
+            raw={},
+        )
+    )
+    actions = await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/trpg build draft a fixed command shape",
+            group_id="100",
+            user_id="200",
+            message_id="m_legacy",
+            raw={},
+        )
+    )
+
+    assert actions == []
+    assert len(service.inbounds) == 1
+    assert "m_legacy" not in runtime.messages
