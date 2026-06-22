@@ -3286,14 +3286,20 @@ class DatabaseGroupJobManager:
                     }
                 ],
             ),
-            "hardConstraints": [
+            "hardConstraints": self._scenario_hard_constraints_from_milestones(
+                confirmed_milestones
+            )
+            or [
                 {
                     "constraint": "Respect the established premise and player-facing menu.",
                     "tier": "locked",
                 }
             ],
-            "arc": {"throughline": brief},
-            "defaultTimeline": [
+            "arc": self._scenario_arc_from_milestones(confirmed_milestones, brief),
+            "defaultTimeline": self._scenario_default_timeline_from_milestones(
+                confirmed_milestones
+            )
+            or [
                 {
                     "seq": 1,
                     "description": (
@@ -3302,9 +3308,10 @@ class DatabaseGroupJobManager:
                     ),
                 }
             ],
-            "endingConditions": [
-                {"trigger": "The table resolves the central question of the scenario."}
-            ],
+            "endingConditions": self._scenario_ending_conditions_from_milestones(
+                confirmed_milestones
+            )
+            or [{"trigger": "The table resolves the central question of the scenario."}],
         }
         if "accessPoints" in player_packaging:
             scenario["accessPoints"] = self._normalize_access_points(
@@ -3354,13 +3361,28 @@ class DatabaseGroupJobManager:
 
     def _scenario_scope_from_milestones(self, confirmed_milestones: list[dict]) -> dict:
         scope = self._proposal_value(confirmed_milestones, "scope")
-        target_scale = scope if isinstance(scope, str) and scope else "one-shot"
+        target_scale = self._proposal_string(confirmed_milestones, "targetScale")
+        primary_currency = self._proposal_string(confirmed_milestones, "primaryCurrency")
+        content_budget = self._proposal_dict(confirmed_milestones, "contentBudget")
+        if isinstance(scope, dict):
+            target_scale = target_scale or self._string_field(scope, "targetScale")
+            primary_currency = primary_currency or self._string_field(
+                scope,
+                "primaryCurrency",
+            )
+            if not content_budget and isinstance(scope.get("contentBudget"), dict):
+                content_budget = dict(scope["contentBudget"])
+        elif isinstance(scope, str) and scope:
+            target_scale = target_scale or scope
+        target_scale = target_scale or "one-shot"
         if target_scale not in {"one-shot", "mini-campaign", "long-campaign"}:
             target_scale = "one-shot"
+        if primary_currency not in {"beats", "nodes", "fronts"}:
+            primary_currency = "beats"
         return {
             "targetScale": target_scale,
-            "primaryCurrency": "beats",
-            "contentBudget": {"beats": 3},
+            "primaryCurrency": primary_currency,
+            "contentBudget": self._normalize_content_budget(content_budget),
         }
 
     def _proposal_value(self, confirmed_milestones: list[dict], key: str):
@@ -3371,6 +3393,193 @@ class DatabaseGroupJobManager:
             if isinstance(proposal, dict) and key in proposal:
                 return proposal[key]
         return None
+
+    def _proposal_string(self, confirmed_milestones: list[dict], key: str) -> str | None:
+        value = self._proposal_value(confirmed_milestones, key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        return None
+
+    def _proposal_dict(self, confirmed_milestones: list[dict], key: str) -> dict | None:
+        value = self._proposal_value(confirmed_milestones, key)
+        if isinstance(value, dict) and value:
+            return dict(value)
+        return None
+
+    def _normalize_content_budget(self, value) -> dict:
+        allowed_keys = ("beats", "nodes", "fronts")
+        if not isinstance(value, dict):
+            return {"beats": 3}
+        budget = {}
+        for key in allowed_keys:
+            amount = value.get(key)
+            if isinstance(amount, int) and amount > 0:
+                budget[key] = amount
+        return budget or {"beats": 3}
+
+    def _scenario_hard_constraints_from_milestones(
+        self,
+        confirmed_milestones: list[dict],
+    ) -> list:
+        value = self._proposal_value(confirmed_milestones, "hardConstraints")
+        if not isinstance(value, list):
+            return []
+        constraints = []
+        for item in value:
+            if isinstance(item, str) and item.strip():
+                constraints.append(item.strip())
+                continue
+            if not isinstance(item, dict):
+                continue
+            constraint = self._string_field(item, "constraint")
+            tier = self._string_field(item, "tier")
+            if not constraint or tier not in {"locked", "overridable"}:
+                continue
+            normalized = {"constraint": constraint, "tier": tier}
+            override_cost = self._string_field(item, "overrideCost")
+            if override_cost:
+                normalized["overrideCost"] = override_cost
+            constraints.append(normalized)
+        return constraints
+
+    def _scenario_arc_from_milestones(
+        self,
+        confirmed_milestones: list[dict],
+        brief: str,
+    ) -> dict:
+        value = self._proposal_value(confirmed_milestones, "arc")
+        if not isinstance(value, dict):
+            return {"throughline": brief}
+        throughline = self._string_field(value, "throughline")
+        if not throughline:
+            return {"throughline": brief}
+        arc = {"throughline": throughline}
+        for key in ("stakesOrDraw", "climax", "curveNote"):
+            text = self._string_field(value, key)
+            if text:
+                arc[key] = text
+        beats = self._normalize_scenario_beats(value.get("beats"))
+        if beats:
+            arc["beats"] = beats
+        return arc
+
+    def _normalize_scenario_beats(self, value) -> list[dict]:
+        if not isinstance(value, list):
+            return []
+        beats = []
+        for beat in value:
+            if not isinstance(beat, dict):
+                continue
+            beat_id = self._string_field(beat, "id")
+            agenda = self._string_field(beat, "agenda")
+            if not beat_id or not agenda:
+                continue
+            normalized = {"id": beat_id, "agenda": agenda}
+            beat_kind = self._string_field(beat, "beatKind")
+            if beat_kind in {"agenda", "draw", "texture"}:
+                normalized["beatKind"] = beat_kind
+            for key in (
+                "summary",
+                "resolution",
+                "carryingCapacity",
+                "crystallizeCharter",
+            ):
+                text = self._string_field(beat, key)
+                if text:
+                    normalized[key] = text
+            scale_hint = self._string_field(beat, "scaleHint")
+            if scale_hint in {"moment", "scene", "sequence", "arc", "campaign"}:
+                normalized["scaleHint"] = scale_hint
+            tension = beat.get("tension")
+            if isinstance(tension, int | float) and 0 <= tension <= 1:
+                normalized["tension"] = tension
+            leads_to = self._string_values(beat.get("leadsTo"))
+            if leads_to:
+                normalized["leadsTo"] = leads_to
+            if isinstance(beat.get("expandable"), bool):
+                normalized["expandable"] = beat["expandable"]
+            children = self._normalize_scenario_beats(beat.get("children"))
+            if children:
+                normalized["children"] = children
+            beats.append(normalized)
+        return beats
+
+    def _scenario_default_timeline_from_milestones(
+        self,
+        confirmed_milestones: list[dict],
+    ) -> list[dict]:
+        value = self._proposal_value(confirmed_milestones, "defaultTimeline")
+        if not isinstance(value, list):
+            return []
+        entries = []
+        for entry in value:
+            if not isinstance(entry, dict):
+                continue
+            seq = entry.get("seq")
+            description = self._string_field(entry, "description")
+            if not isinstance(seq, int) or not description:
+                continue
+            normalized = {"seq": seq, "description": description}
+            participants = self._string_values(entry.get("participants"))
+            if participants:
+                normalized["participants"] = participants
+            for key in (
+                "effects",
+                "drivenBy",
+                "simTraceRef",
+                "randomnessNote",
+            ):
+                text = self._string_field(entry, key)
+                if text:
+                    normalized[key] = text
+            ripples = self._string_values(entry.get("secondOrderRipples"))
+            if ripples:
+                normalized["secondOrderRipples"] = ripples
+            ripple_status = self._normalize_ripple_status(entry.get("rippleStatus"))
+            if ripple_status:
+                normalized["rippleStatus"] = ripple_status
+            entries.append(normalized)
+        return entries
+
+    def _normalize_ripple_status(self, value) -> list[dict]:
+        if not isinstance(value, list):
+            return []
+        statuses = []
+        for item in value:
+            if not isinstance(item, dict):
+                continue
+            ripple = self._string_field(item, "ripple")
+            status = self._string_field(item, "status")
+            if not ripple or status not in {"fired", "fizzled"}:
+                continue
+            normalized = {"ripple": ripple, "status": status}
+            roll_ref = self._string_field(item, "rollRef")
+            if roll_ref:
+                normalized["rollRef"] = roll_ref
+            statuses.append(normalized)
+        return statuses
+
+    def _scenario_ending_conditions_from_milestones(
+        self,
+        confirmed_milestones: list[dict],
+    ) -> list[dict]:
+        value = self._proposal_value(confirmed_milestones, "endingConditions")
+        if not isinstance(value, list):
+            return []
+        endings = []
+        for ending in value:
+            if not isinstance(ending, dict):
+                continue
+            trigger = self._string_field(ending, "trigger")
+            if not trigger:
+                continue
+            normalized = {"trigger": trigger}
+            for key in ("towardClose", "openness"):
+                text = self._string_field(ending, key)
+                if text:
+                    normalized[key] = text
+            endings.append(normalized)
+        return endings
 
     def _normalize_party_size(self, party_size: dict) -> dict:
         normalized = dict(party_size)

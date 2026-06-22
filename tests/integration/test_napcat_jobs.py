@@ -1878,6 +1878,198 @@ def test_napcat_build_job_confirm_exports_scenario_bundle_for_prepare(tmp_path):
     assert Path(engine_calls[-1]["args"][1]) == Path(artifact["path"])
 
 
+def test_napcat_build_confirm_uses_confirmed_scenario_structure_proposals(tmp_path):
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(809, 200, "/trpg build Haunted observatory"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+
+        set_confirmed_build_milestones(
+            app,
+            job_id,
+            [
+                {
+                    "id": "scale-and-budget",
+                    "title": "Scale and budget",
+                    "status": "confirmed",
+                    "summary": "Confirmed a compact mini-campaign with four major beats.",
+                    "proposal": {
+                        "scope": "mini-campaign",
+                        "primaryCurrency": "beats",
+                        "contentBudget": {"beats": 4},
+                    },
+                },
+                {
+                    "id": "diversity-skeleton",
+                    "title": "Diversity skeleton",
+                    "status": "confirmed",
+                    "summary": "Confirmed keeper and heir viewpoints.",
+                    "proposal": {},
+                },
+                {
+                    "id": "default-timeline",
+                    "title": "Default timeline",
+                    "status": "confirmed",
+                    "summary": "Confirmed the world moves if the players wait.",
+                    "proposal": {
+                        "defaultTimeline": [
+                            {
+                                "seq": 1,
+                                "description": (
+                                    "The star lens begins answering questions no one asked."
+                                ),
+                                "participants": ["star-lens", "sealed-wing"],
+                                "effects": "The dome door warms and old records unlock.",
+                                "drivenBy": "The lens wants a witness before dawn.",
+                            },
+                            {
+                                "seq": 2,
+                                "description": "The sealed wing calls the old families home.",
+                                "participants": ["sealed-wing"],
+                                "effects": "Absent heirs receive identical invitations.",
+                            },
+                        ]
+                    },
+                },
+                {
+                    "id": "beats-and-details",
+                    "title": "Beats and details",
+                    "status": "confirmed",
+                    "summary": "Confirmed the core playable arc and hard locks.",
+                    "proposal": {
+                        "arc": {
+                            "throughline": (
+                                "The keepers decide whether truth is safer sealed."
+                            ),
+                            "stakesOrDraw": (
+                                "Every answer makes the dome easier to open."
+                            ),
+                            "climax": "The locked star lens turns toward the town.",
+                            "beats": [
+                                {
+                                    "id": "arrival-clock",
+                                    "agenda": (
+                                        "Find why the dome clock struck thirteen."
+                                    ),
+                                    "beatKind": "agenda",
+                                    "summary": "The clock strikes with no mechanism.",
+                                    "scaleHint": "scene",
+                                },
+                                {
+                                    "id": "ledger-choice",
+                                    "agenda": (
+                                        "Choose what to do with the family ledger."
+                                    ),
+                                    "beatKind": "agenda",
+                                    "summary": "The ledger names every false witness.",
+                                    "scaleHint": "scene",
+                                },
+                            ],
+                        },
+                        "hardConstraints": [
+                            {
+                                "constraint": (
+                                    "The sealed wing cannot open before the clock "
+                                    "strikes thirteen."
+                                ),
+                                "tier": "locked",
+                            }
+                        ],
+                        "endingConditions": [
+                            {
+                                "trigger": (
+                                    "The table decides whether to reveal the observatory ledger."
+                                ),
+                                "towardClose": (
+                                    "The dome either opens or remains sealed by choice."
+                                ),
+                                "openness": "Other truthful resolutions remain possible.",
+                            }
+                        ],
+                    },
+                },
+                {
+                    "id": "player-facing-packaging",
+                    "title": "Player-facing packaging",
+                    "status": "confirmed",
+                    "summary": "Confirmed the player-facing menu.",
+                    "proposal": {},
+                },
+            ],
+        )
+
+        websocket.send_json(group_message(810, 200, "/trpg build confirm"))
+        confirmed = websocket.receive_json()
+
+    scenario_bundle_id = re.search(
+        r"scenarioBundle=(art_[0-9a-f]+)",
+        confirmed["params"]["message"],
+    ).group(1)
+    artifact = client.get(f"/artifacts/{scenario_bundle_id}").json()
+
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        scenario = json.loads(archive.read(manifest["primary"]["file"]).decode("utf-8"))
+
+    assert scenario["meta"]["scope"] == {
+        "targetScale": "mini-campaign",
+        "primaryCurrency": "beats",
+        "contentBudget": {"beats": 4},
+    }
+    assert scenario["hardConstraints"] == [
+        {
+            "constraint": "The sealed wing cannot open before the clock strikes thirteen.",
+            "tier": "locked",
+        }
+    ]
+    assert scenario["arc"] == {
+        "throughline": "The keepers decide whether truth is safer sealed.",
+        "stakesOrDraw": "Every answer makes the dome easier to open.",
+        "climax": "The locked star lens turns toward the town.",
+        "beats": [
+            {
+                "id": "arrival-clock",
+                "agenda": "Find why the dome clock struck thirteen.",
+                "beatKind": "agenda",
+                "summary": "The clock strikes with no mechanism.",
+                "scaleHint": "scene",
+            },
+            {
+                "id": "ledger-choice",
+                "agenda": "Choose what to do with the family ledger.",
+                "beatKind": "agenda",
+                "summary": "The ledger names every false witness.",
+                "scaleHint": "scene",
+            },
+        ],
+    }
+    assert scenario["defaultTimeline"] == [
+        {
+            "seq": 1,
+            "description": "The star lens begins answering questions no one asked.",
+            "participants": ["star-lens", "sealed-wing"],
+            "effects": "The dome door warms and old records unlock.",
+            "drivenBy": "The lens wants a witness before dawn.",
+        },
+        {
+            "seq": 2,
+            "description": "The sealed wing calls the old families home.",
+            "participants": ["sealed-wing"],
+            "effects": "Absent heirs receive identical invitations.",
+        },
+    ]
+    assert scenario["endingConditions"] == [
+        {
+            "trigger": "The table decides whether to reveal the observatory ledger.",
+            "towardClose": "The dome either opens or remains sealed by choice.",
+            "openness": "Other truthful resolutions remain possible.",
+        }
+    ]
+
+
 def test_napcat_build_confirm_exports_background_package_bundle(tmp_path):
     app = make_app(tmp_path)
     client = TestClient(app)
