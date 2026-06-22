@@ -195,3 +195,12 @@ def test_app_stage_session_service_wires_material_tools(tmp_path):
     assert "inspect_artifact" in tool_names
     assert "register_material_ref" in tool_names
     assert "read_material" in tool_names
+
+
+def test_app_stage_session_service_wires_build_tools(tmp_path):
+    app = make_app(tmp_path)
+
+    tool_names = set(app.state.stage_session_service.tool_handlers)
+
+    assert "save_scenario_draft" in tool_names
+    assert "validate_scenario_draft" in tool_names
