@@ -75,6 +75,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/diagnostics")
+    def diagnostics() -> dict:
+        return {
+            "status": "ok",
+            "service": "Obsidian Gate",
+            "model": {
+                "provider": settings.model_provider,
+                "baseUrl": settings.openai_base_url,
+                "model": settings.openai_model,
+                "apiKeyConfigured": bool(settings.openai_api_key),
+            },
+            "webSearch": {
+                "enabled": bool(settings.web_search_endpoint_url),
+                "apiKeyConfigured": bool(settings.web_search_api_key),
+            },
+            "napcat": {
+                "accessTokenConfigured": bool(settings.napcat_access_token),
+            },
+            "storage": {
+                "dbUrl": settings.trpg_db_url,
+                "artifactRoot": str(settings.trpg_artifact_root),
+            },
+        }
+
     return app
 
 

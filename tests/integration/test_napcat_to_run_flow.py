@@ -37,6 +37,40 @@ def test_health_endpoint_still_works(tmp_path):
     assert response.json() == {"status": "ok"}
 
 
+def test_diagnostics_endpoint_reports_runtime_configuration_without_secrets(tmp_path):
+    settings = make_settings(
+        tmp_path,
+        model_provider="openai-compatible",
+        openai_base_url="https://api.example.test/v1/",
+        openai_api_key="secret-key",
+        openai_model="model-a",
+        web_search_endpoint_url="https://search.example.test/query",
+        web_search_api_key="search-secret",
+        napcat_access_token="napcat-secret",
+    )
+    client = TestClient(create_app(settings=settings))
+
+    response = client.get("/diagnostics")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "ok"
+    assert payload["service"] == "Obsidian Gate"
+    assert payload["model"] == {
+        "provider": "openai-compatible",
+        "baseUrl": "https://api.example.test/v1/",
+        "model": "model-a",
+        "apiKeyConfigured": True,
+    }
+    assert payload["webSearch"] == {"enabled": True, "apiKeyConfigured": True}
+    assert payload["napcat"] == {"accessTokenConfigured": True}
+    assert payload["storage"]["dbUrl"].startswith("sqlite:///")
+    assert payload["storage"]["artifactRoot"].endswith("artifacts")
+    assert "secret-key" not in response.text
+    assert "search-secret" not in response.text
+    assert "napcat-secret" not in response.text
+
+
 def test_napcat_websocket_accepts_lifecycle_event(tmp_path):
     client = TestClient(create_app(settings=make_settings(tmp_path)))
 
