@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
@@ -28,11 +29,13 @@ _TEXT_MATERIAL_SUFFIXES = {
 class StageMaterialTools:
     engine: Engine | None
     url_material_fetcher: UrlMaterialFetcher | None = None
+    web_searcher: Callable[[dict], dict] | None = None
 
     def tool_handlers(self) -> dict:
         return {
             "inspect_artifact": self.inspect_artifact,
             "register_material_ref": self.register_material_ref,
+            "search_web": self.search_web,
             "read_material": self.read_material,
         }
 
@@ -67,8 +70,25 @@ class StageMaterialTools:
         workspace.setdefault("materialIndex", []).append(material)
         return {"ok": True, "material": material}
 
+    def search_web(self, request: dict, workspace: dict) -> dict:
+        if self.web_searcher is None:
+            return {
+                "requestId": request.get("id") if isinstance(request, dict) else None,
+                "tool": "search_web",
+                "status": "disabled",
+                "query": request.get("query") if isinstance(request, dict) else None,
+                "error": "web search is not configured",
+            }
+        result = self.web_searcher(request)
+        material_refs = self._material_refs_from_search_result(request, result)
+        if material_refs:
+            workspace.setdefault("materialIndex", []).extend(material_refs)
+        return {**result, "materials": material_refs}
+
     def read_material(self, request: dict, workspace: dict) -> dict:
         material_ref = request.get("materialRef") if isinstance(request, dict) else None
+        if not isinstance(material_ref, dict):
+            material_ref = self._workspace_material_ref(request, workspace)
         if not isinstance(material_ref, dict):
             return {
                 "requestId": request.get("id") if isinstance(request, dict) else None,
@@ -89,6 +109,47 @@ class StageMaterialTools:
             "status": "unsupported",
             "materialRef": material_ref,
         }
+
+    def _material_refs_from_search_result(self, request: dict, result: dict) -> list[dict]:
+        if result.get("status") != "readable":
+            return []
+        query = result.get("query")
+        request_id = result.get("requestId") or request.get("id")
+        refs = []
+        for item in result.get("results") or []:
+            if not isinstance(item, dict):
+                continue
+            url = item.get("url")
+            if not isinstance(url, str) or not url.strip():
+                continue
+            ref = {
+                "id": f"mat_{uuid4().hex}",
+                "kind": "url",
+                "url": url.strip(),
+                "status": "unread",
+                "source": {"tool": "search_web", "requestId": request_id},
+            }
+            title = item.get("title")
+            if isinstance(title, str) and title.strip():
+                ref["title"] = title.strip()
+            summary = item.get("snippet") or item.get("summary")
+            if isinstance(summary, str) and summary.strip():
+                ref["summary"] = summary.strip()
+            if isinstance(query, str) and query.strip():
+                ref["searchQuery"] = query.strip()
+            refs.append(ref)
+        return refs
+
+    def _workspace_material_ref(self, request: dict, workspace: dict) -> dict | None:
+        material_id = request.get("materialId") if isinstance(request, dict) else None
+        if not isinstance(material_id, str) or not material_id.strip():
+            return None
+        for material in workspace.get("materialIndex") or []:
+            if not isinstance(material, dict):
+                continue
+            if material.get("id") == material_id.strip():
+                return dict(material)
+        return None
 
     def _read_artifact_material(self, request_id: str | None, material_ref: dict) -> dict:
         artifact_id = material_ref["artifactId"]

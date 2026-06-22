@@ -5,6 +5,7 @@ import pytest
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.stage_sessions.service import InMemoryStageSessionService
 from trpg_service.stage_sessions.types import StageInbound
+from trpg_service.stage_sessions.material_tools import StageMaterialTools
 from trpg_service.stage_sessions.workspace_tools import StageWorkspaceTools
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.repositories import (
@@ -470,3 +471,102 @@ async def test_recent_event_prompt_uses_sanitized_event_views(tmp_path):
             for event in list_stage_session_events(session, stage_session.id)
         ]
     assert any(event.get("text") == "NEVER_PROMPT_MODEL_TEXT" for event in events)
+
+
+@pytest.mark.asyncio
+async def test_stage_session_ai_can_search_then_read_material_by_registered_id():
+    search_calls = []
+    fetched_urls = []
+
+    def search_web(request: dict) -> dict:
+        search_calls.append(request)
+        return {
+            "requestId": request.get("id"),
+            "tool": "search_web",
+            "status": "readable",
+            "query": request["query"],
+            "results": [
+                {
+                    "url": "https://example.test/dragon-courts",
+                    "title": "Dragon Courts",
+                    "snippet": "Lineage courts use oath tablets.",
+                }
+            ],
+        }
+
+    class FakeFetcher:
+        def fetch(self, url: str) -> dict:
+            fetched_urls.append(url)
+            return {
+                "url": url,
+                "status": "readable",
+                "title": "Dragon Courts",
+                "text": "Full dragon-court research body.",
+                "truncated": False,
+            }
+
+    provider = QueueProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "search_1",
+                            "tool": "search_web",
+                            "query": "dragon court rituals",
+                        }
+                    ]
+                }
+            ),
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "read_1",
+                            "tool": "read_material",
+                            "materialId": "__FIRST_SEARCH_RESULT__",
+                        }
+                    ]
+                }
+            ),
+            "I read the research and can keep designing.",
+        ]
+    )
+    tools = StageMaterialTools(
+        engine=None,
+        url_material_fetcher=FakeFetcher(),
+        web_searcher=search_web,
+    )
+    service = InMemoryStageSessionService(
+        provider=provider,
+        tool_handlers=tools.tool_handlers(),
+    )
+
+    async def complete_with_material_id(request):
+        if len(provider.requests) == 1:
+            material_id = service.workspace["materialIndex"][0]["id"]
+            provider.responses[0] = provider.responses[0].replace(
+                "__FIRST_SEARCH_RESULT__",
+                material_id,
+            )
+        return await QueueProvider.complete(provider, request)
+
+    provider.complete = complete_with_material_id
+
+    result = await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="Research dragon-court rituals before drafting.",
+            group_id="100",
+            user_id="200",
+            message_id="m1",
+            raw={},
+        )
+    )
+
+    assert result.public_replies == ["I read the research and can keep designing."]
+    assert search_calls[0]["query"] == "dragon court rituals"
+    assert fetched_urls == ["https://example.test/dragon-courts"]
+    assert service.workspace["materialIndex"][0]["status"] == "unread"
+    assert "Full dragon-court research body." in provider.requests[2].messages[-1]["content"]

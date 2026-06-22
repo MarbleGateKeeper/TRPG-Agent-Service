@@ -583,6 +583,7 @@ def test_app_stage_session_service_wires_material_tools(tmp_path):
 
     assert "inspect_artifact" in tool_names
     assert "register_material_ref" in tool_names
+    assert "search_web" in tool_names
     assert "read_material" in tool_names
 
 

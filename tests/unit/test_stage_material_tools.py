@@ -108,6 +108,93 @@ def test_register_material_ref_adds_material_index_entry():
     ]
 
 
+def test_search_web_registers_search_results_as_material_refs():
+    search_calls = []
+
+    def search_web(request: dict) -> dict:
+        search_calls.append(request)
+        return {
+            "requestId": request.get("id"),
+            "tool": "search_web",
+            "status": "readable",
+            "query": request["query"],
+            "results": [
+                {
+                    "url": "https://example.test/dragon-courts",
+                    "title": "Dragon Courts",
+                    "snippet": "Lineage courts use oath tablets.",
+                }
+            ],
+        }
+
+    tools = StageMaterialTools(engine=None, web_searcher=search_web)
+    workspace = {}
+
+    result = tools.search_web(
+        {"id": "search_1", "tool": "search_web", "query": "dragon court rituals"},
+        workspace,
+    )
+
+    assert search_calls == [
+        {"id": "search_1", "tool": "search_web", "query": "dragon court rituals"}
+    ]
+    assert result["status"] == "readable"
+    assert result["materials"] == [
+        {
+            "id": workspace["materialIndex"][0]["id"],
+            "kind": "url",
+            "url": "https://example.test/dragon-courts",
+            "title": "Dragon Courts",
+            "summary": "Lineage courts use oath tablets.",
+            "source": {"tool": "search_web", "requestId": "search_1"},
+            "searchQuery": "dragon court rituals",
+            "status": "unread",
+        }
+    ]
+    assert workspace["materialIndex"] == result["materials"]
+
+
+def test_read_material_resolves_workspace_material_id_to_url_ref():
+    class FakeFetcher:
+        def __init__(self):
+            self.urls = []
+
+        def fetch(self, url: str) -> dict:
+            self.urls.append(url)
+            return {
+                "url": url,
+                "status": "readable",
+                "title": "Dragon Courts",
+                "text": "Full article text.",
+                "truncated": False,
+            }
+
+    fetcher = FakeFetcher()
+    tools = StageMaterialTools(engine=None, url_material_fetcher=fetcher)
+    workspace = {
+        "materialIndex": [
+            {
+                "id": "mat_court",
+                "kind": "url",
+                "url": "https://example.test/dragon-courts",
+                "title": "Dragon Courts",
+            }
+        ]
+    }
+
+    result = tools.read_material({"id": "read_1", "materialId": "mat_court"}, workspace)
+
+    assert fetcher.urls == ["https://example.test/dragon-courts"]
+    assert result == {
+        "requestId": "read_1",
+        "url": "https://example.test/dragon-courts",
+        "status": "readable",
+        "title": "Dragon Courts",
+        "text": "Full article text.",
+        "truncated": False,
+    }
+
+
 def test_read_material_reads_text_artifact_slice(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'read-materials.db'}")
     create_tables(engine)

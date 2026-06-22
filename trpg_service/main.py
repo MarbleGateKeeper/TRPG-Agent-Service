@@ -99,6 +99,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         StageMaterialTools(
             app.state.engine,
             url_material_fetcher=group_job_manager.url_material_fetcher,
+            web_searcher=web_searcher.search,
         ).tool_handlers()
     )
     stage_tool_handlers.update(
