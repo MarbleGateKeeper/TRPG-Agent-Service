@@ -537,6 +537,24 @@ def assert_player_facing_build_completion_message(message: str) -> None:
         assert term not in message
 
 
+def assert_player_facing_job_status_message(message: str) -> None:
+    forbidden_terms = [
+        "TRPG Active Job",
+        "activeJob=",
+        "type=",
+        "status=",
+        "step=",
+        "events=",
+        "build-world",
+        "prepare-world",
+        "run-world",
+        "job_",
+        "active job",
+    ]
+    for term in forbidden_terms:
+        assert term not in message
+
+
 def assert_player_facing_run_start_message(message: str) -> None:
     forbidden_terms = [
         "/trpg",
@@ -692,9 +710,10 @@ def test_napcat_build_job_command_binds_group_and_records_multi_author_input(tmp
     assert user_inputs[0]["payload"]["groupId"] == "100"
     assert user_inputs[0]["payload"]["userId"] == "200"
     assert user_inputs[0]["payload"]["messageId"] == "801"
-    assert f"activeJob={job_id}" in status["params"]["message"]
-    assert "type=build-world" in status["params"]["message"]
-    assert "step=scale-and-budget" in status["params"]["message"]
+    assert_player_facing_job_status_message(status["params"]["message"])
+    assert "共创" in status["params"]["message"]
+    assert "进行中" in status["params"]["message"]
+    assert "世界规模" in status["params"]["message"]
 
 
 def test_napcat_build_guidance_uses_natural_language_not_legacy_commands(tmp_path):
@@ -836,7 +855,8 @@ def test_napcat_build_job_initiator_can_cancel_with_natural_language(tmp_path):
     assert cancelled["params"]["message"] == "已取消当前共创任务。"
     assert "activeJob=" not in cancelled["params"]["message"]
     assert job_id not in cancelled["params"]["message"]
-    assert status["params"]["message"] == "当前 QQ 群没有 active job。"
+    assert_player_facing_job_status_message(status["params"]["message"])
+    assert status["params"]["message"] == "当前 QQ 群没有正在进行的流程。"
     assert after_cancel["ok"] is True
     assert after_cancel["kind"] == "message"
     assert job["status"] == "cancelled"
@@ -867,7 +887,9 @@ def test_napcat_build_job_coauthor_cannot_cancel(tmp_path):
     job = client.get(f"/jobs/{job_id}").json()
 
     assert rejected["params"]["message"] == "只有发起者可以取消当前共创任务。"
-    assert f"activeJob={job_id}" in status["params"]["message"]
+    assert_player_facing_job_status_message(status["params"]["message"])
+    assert "共创" in status["params"]["message"]
+    assert "进行中" in status["params"]["message"]
     assert job["status"] == "waiting-for-user"
 
 
@@ -4576,7 +4598,8 @@ def test_napcat_prepare_job_initiator_can_cancel_with_natural_language(tmp_path)
     assert_player_facing_prepare_message(cancelled["params"]["message"])
     assert cancelled["params"]["message"] == "已取消当前准备流程。"
     assert job_id not in cancelled["params"]["message"]
-    assert status["params"]["message"] == "当前 QQ 群没有 active job。"
+    assert_player_facing_job_status_message(status["params"]["message"])
+    assert status["params"]["message"] == "当前 QQ 群没有正在进行的流程。"
     assert job["status"] == "cancelled"
     assert job["checkpoint"]["cancelledBy"]["platformUserId"] == "200"
     assert job["checkpoint"]["cancelledBy"]["sourceText"] == "这次准备先取消。"

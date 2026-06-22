@@ -110,6 +110,76 @@ class DatabaseGroupJobManager:
     def _render_job_cancel_rejected_message(self, job_type: str) -> str:
         return f"只有发起者可以取消当前{self._job_display_label(job_type)}。"
 
+    def _job_status_display_label(self, status: str) -> str:
+        labels = {
+            "waiting-for-user": "进行中",
+            "completed": "已完成",
+            "cancelled": "已取消",
+            "failed": "失败",
+        }
+        return labels.get(status, "处理中")
+
+    def _job_step_display_label(self, job_type: str, step: str | None) -> str | None:
+        if not step:
+            return None
+        if job_type == "build-world":
+            labels = {
+                "scale-and-budget": "世界规模与创作边界",
+                "diversity-skeleton": "多样化骨架",
+                "default-timeline": "默认时间线",
+                "beats-and-details": "关键段落与细节",
+                "player-facing-packaging": "玩家可见封装",
+                "canon-scope": "正典范围",
+                "canon-entities": "正典实体",
+                "constraints-and-dependencies": "约束与依赖",
+                "summaries-and-export": "摘要与导出",
+                "background-verification": "背景包校验",
+                "rules-scope": "规则范围",
+                "mechanics-model": "机制模型",
+                "content-catalog": "内容目录",
+                "examples-and-verification": "例题与校验",
+                "rule-package-export": "规则包导出",
+                "ready-for-final-confirm": "等待最终确认",
+                "completed": "已完成",
+            }
+            return labels.get(step, "当前创作环节")
+        if job_type == "prepare-world":
+            labels = {
+                "lobby": "准备大厅",
+                "character-creation": "角色创建",
+                "character-confirmation": "角色确认",
+                "difficulty-selection": "难度确认",
+                "optional-rules-selection": "可选规则确认",
+                "safety-setup": "安全边界确认",
+                "table-confirmation": "整桌确认",
+                "completed": "已完成",
+            }
+            return labels.get(step, "当前准备环节")
+        return "当前环节"
+
+    def _job_next_action_hint(self, job_type: str) -> str:
+        if job_type == "build-world":
+            return "继续直接发送创作意见；发起者可以用自然语言确认当前环节。"
+        if job_type == "prepare-world":
+            return "继续直接发送准备内容；整桌就绪后可以用自然语言确认封包。"
+        return "继续直接发送下一步内容。"
+
+    def _render_job_status_message(self, job, event_count: int) -> str:
+        lines = [
+            f"当前{self._job_display_label(job.type)}："
+            f"{self._job_status_display_label(job.status)}"
+        ]
+        step_label = self._job_step_display_label(
+            job.type,
+            (job.checkpoint or {}).get("step"),
+        )
+        if step_label is not None:
+            lines.append(f"当前环节：{step_label}")
+        lines.append(f"已收到 {event_count} 条记录。")
+        if job.status == "waiting-for-user":
+            lines.append(self._job_next_action_hint(job.type))
+        return "\n".join(lines)
+
     def start_build_job(self, group_id: str, user_id: str, brief: str) -> GroupJobResult:
         with session_scope(self.engine) as session:
             source_artifacts = self._build_source_artifacts_from_text(session, brief)
@@ -6400,22 +6470,18 @@ class DatabaseGroupJobManager:
         with session_scope(self.engine) as session:
             binding = get_napcat_job_binding_by_group(session, group_id)
             if binding is None:
-                return GroupJobResult(ok=False, message="当前 QQ 群没有 active job。")
+                return GroupJobResult(ok=False, message="当前 QQ 群没有正在进行的流程。")
             job = get_job(session, binding.job_id)
             if job is None:
-                return GroupJobResult(ok=False, message="当前 QQ 群绑定的 active job 不存在。")
+                return GroupJobResult(
+                    ok=False,
+                    message="当前 QQ 群记录的流程已经不存在，可以重新开始。",
+                )
             event_count = len(list_job_events(session, job.id))
             return GroupJobResult(
                 ok=True,
                 job_id=job.id,
-                message=(
-                    "TRPG Active Job\n"
-                    f"activeJob={job.id}\n"
-                    f"type={job.type}\n"
-                    f"status={job.status}\n"
-                    f"step={job.checkpoint.get('step')}\n"
-                    f"events={event_count}"
-                ),
+                message=self._render_job_status_message(job, event_count),
             )
 
     def latest_prepared_bundle_for_group(self, group_id: str) -> str | None:
