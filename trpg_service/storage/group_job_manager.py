@@ -3257,6 +3257,10 @@ class DatabaseGroupJobManager:
                 return self._summarize_scenario_bundle(path)
             if artifact.kind == "prepared-bundle":
                 return self._summarize_prepared_bundle(path)
+            if artifact.kind == "campaign-json":
+                return self._summarize_campaign_document(
+                    json.loads(path.read_text(encoding="utf-8"))
+                )
             if artifact.kind in {"background-package", "rule-package"}:
                 return self._summarize_library_bundle(path)
             if artifact.kind == "review-md":
@@ -3322,6 +3326,32 @@ class DatabaseGroupJobManager:
             if source == "continue" and isinstance(scenario.get("continuation"), dict):
                 context["continuation"] = scenario["continuation"]
             return context
+        return self._campaign_context_from_build_inputs(session, job)
+
+    def _campaign_context_from_build_inputs(self, session, job) -> dict | None:
+        for artifact_id in job.input_artifact_ids or []:
+            artifact = get_artifact(session, artifact_id)
+            if (
+                artifact is None
+                or artifact.kind != "campaign-json"
+                or artifact.path.startswith("memory://")
+            ):
+                continue
+            try:
+                campaign = json.loads(Path(artifact.path).read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                continue
+            if not isinstance(campaign, dict):
+                continue
+            continuation = self._continuation_from_campaign_document(campaign)
+            if continuation is None:
+                continue
+            return {
+                "artifactId": artifact.id,
+                "kind": artifact.kind,
+                "source": "continue",
+                "continuation": continuation,
+            }
         return None
 
     def _source_scenario_document_from_artifact(self, artifact: ArtifactRecord) -> dict | None:
@@ -3525,6 +3555,50 @@ class DatabaseGroupJobManager:
             "worldState": self._compact_json(run_state.get("worldState") or {}),
         }
 
+    def _summarize_campaign_document(self, campaign: dict) -> dict:
+        meta = campaign.get("meta") or {}
+        return {
+            "campaignId": meta.get("campaignId"),
+            "title": self._clip_text(meta.get("title")),
+            "backgroundStack": meta.get("backgroundStack") or [],
+            "worldState": self._compact_json(campaign.get("worldState") or {}),
+            "party": [
+                self._compact_character(member)
+                for member in (campaign.get("party") or [])[:6]
+                if isinstance(member, dict)
+            ],
+            "scenarioLog": self._compact_scenario_log(
+                campaign.get("scenarioLog") or []
+            ),
+            "standingConfig": self._compact_json(campaign.get("standingConfig") or {}),
+            "longHorizon": self._compact_json(campaign.get("longHorizon") or {}),
+            "ruleDataExtensions": self._compact_content_extensions(
+                campaign.get("ruleDataExtensions") or []
+            ),
+            "promotionLog": self._clip_sequence(
+                campaign.get("promotionLog") or [],
+                limit=5,
+            ),
+        }
+
+    def _continuation_from_campaign_document(self, campaign: dict) -> dict | None:
+        meta = campaign.get("meta") or {}
+        campaign_id = self._string_field(meta, "campaignId")
+        if not campaign_id:
+            return None
+        continuation = {"fromCampaign": campaign_id}
+        if isinstance(campaign.get("worldState"), dict):
+            continuation["carriedWorld"] = campaign["worldState"]
+        if isinstance(campaign.get("party"), list):
+            continuation["carriedParty"] = campaign["party"]
+        if isinstance(campaign.get("standingConfig"), dict):
+            continuation["carriedStandingConfig"] = campaign["standingConfig"]
+        if isinstance(campaign.get("longHorizon"), dict):
+            continuation["carriedLongHorizon"] = campaign["longHorizon"]
+        if isinstance(campaign.get("ruleDataExtensions"), list):
+            continuation["carriedRuleData"] = campaign["ruleDataExtensions"]
+        return continuation
+
     def _scenario_document_id(self, scenario: dict) -> str | None:
         meta = scenario.get("meta") or {}
         value = meta.get("scenarioId") or scenario.get("scenarioId")
@@ -3568,6 +3642,42 @@ class DatabaseGroupJobManager:
                 entries.append({key: value for key, value in compact.items() if value is not None})
             else:
                 entries.append(self._clip_text(entry, max_length=240))
+        return entries
+
+    def _compact_scenario_log(self, scenario_log: list) -> list:
+        entries = []
+        for entry in scenario_log[-5:]:
+            if not isinstance(entry, dict):
+                continue
+            compact = {
+                "scenarioId": entry.get("scenarioId"),
+                "status": entry.get("status"),
+                "outcome": self._clip_text(entry.get("outcome"), max_length=240),
+                "recap": self._clip_text(entry.get("recap"), max_length=360),
+            }
+            entries.append(
+                {key: value for key, value in compact.items() if value is not None}
+            )
+        return entries
+
+    def _compact_content_extensions(self, extensions: list) -> list:
+        entries = []
+        for extension in extensions[:8]:
+            if not isinstance(extension, dict):
+                continue
+            compact = {}
+            for key in ("id", "type", "rulePackage", "origin", "stage"):
+                value = extension.get(key)
+                if isinstance(value, str) and value.strip():
+                    compact[key] = self._clip_text(value, max_length=300)
+            definition = extension.get("def")
+            if isinstance(definition, dict):
+                for key in ("label", "name", "summary", "rules"):
+                    value = definition.get(key)
+                    if isinstance(value, str) and value.strip():
+                        compact[key] = self._clip_text(value, max_length=300)
+            if compact:
+                entries.append(compact)
         return entries
 
     def _compact_json(self, value) -> str:

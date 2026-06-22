@@ -1088,7 +1088,7 @@ def test_napcat_build_draft_includes_existing_artifact_sources_in_model_context(
         websocket.send_json(group_message(826, 200, "/trpg build draft"))
         websocket.receive_json()
 
-    prompt = provider.requests[0].messages[2]["content"]
+    prompt = provider.requests[0].messages[1]["content"]
 
     assert run_artifact_id in prompt
     assert "authoringSources" in prompt
@@ -1098,6 +1098,226 @@ def test_napcat_build_draft_includes_existing_artifact_sources_in_model_context(
     assert "Lin" in prompt
     assert "opened the sealed wing" in prompt
     assert "Decide what the clock wants next" in prompt
+
+
+def test_napcat_build_draft_includes_campaign_carryover_context(tmp_path):
+    app = make_app(tmp_path)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "summary": "Carry the campaign aftermath into the next scenario.",
+                "proposal": {"scope": "one-shot"},
+                "questions": [],
+            }
+        )
+    )
+    app.state.floor_runtime.group_job_manager.build_runner.provider = provider
+    campaign_artifact_id = add_json_artifact_record(
+        app,
+        tmp_path / "sealed-wing.camp.json",
+        "campaign-json",
+        {
+            "meta": {
+                "campaignId": "camp_observatory",
+                "schemaVersion": "0.1",
+                "title": "Sealed Wing Campaign",
+                "backgroundStack": [{"package": "observatory", "version": "1.2.0"}],
+            },
+            "worldState": {
+                "basePins": [{"package": "observatory", "version": "1.2.0"}],
+                "overlay": {
+                    "events": [
+                        {
+                            "id": "event_clock_freed",
+                            "seq": 1,
+                            "when": "past",
+                            "description": "Lin freed the clock under the sealed dome.",
+                            "provenance": "established",
+                        }
+                    ],
+                    "clocks": [
+                        {
+                            "id": "clock_star_lens",
+                            "name": "Star Lens wakes",
+                            "segments": 6,
+                            "filled": 2,
+                        }
+                    ],
+                },
+            },
+            "party": [
+                {
+                    "id": "pc_lin",
+                    "name": "Lin",
+                    "stats": {"nerve": 2},
+                    "growth": {"scar": "heard the thirteenth bell"},
+                }
+            ],
+            "scenarioLog": [
+                {
+                    "scenarioId": "sealed-wing-aftermath",
+                    "status": "played",
+                    "outcome": "The clock escaped its observatory prison.",
+                    "recap": "Lin opened the sealed wing and changed the town calendar.",
+                }
+            ],
+            "standingConfig": {
+                "safety": {"lines": ["eye injury"], "stopSignal": "pause"},
+                "difficulty": {"selected": "hard", "runtimeAdjustable": True},
+            },
+            "longHorizon": {
+                "fronts": ["the freed clock seeks witnesses"],
+                "eraNotes": "Every winter night is one hour longer.",
+            },
+            "ruleDataExtensions": [
+                {
+                    "type": "condition",
+                    "id": "bell-scar",
+                    "def": {
+                        "label": "Bell Scar",
+                        "rules": "Once per session, hear the missing hour.",
+                    },
+                    "rulePackage": "bell-omens",
+                    "origin": "crafted",
+                    "stage": "run",
+                }
+            ],
+        },
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                827,
+                200,
+                f"/trpg build Continue from {campaign_artifact_id} and make the next winter scenario.",
+            )
+        )
+        websocket.receive_json()
+        websocket.send_json(group_message(828, 200, "Use the campaign carry-over first."))
+        websocket.receive_json()
+
+    prompt = provider.requests[0].messages[1]["content"]
+
+    assert campaign_artifact_id in prompt
+    assert "campaign-json" in prompt
+    assert "camp_observatory" in prompt
+    assert "Lin opened the sealed wing" in prompt
+    assert "Bell Scar" in prompt
+    assert "Every winter night is one hour longer" in prompt
+
+
+def test_napcat_build_confirm_folds_campaign_json_into_continuation(tmp_path):
+    app = make_app(tmp_path)
+    campaign = {
+        "meta": {
+            "campaignId": "camp_observatory",
+            "schemaVersion": "0.1",
+            "backgroundStack": [{"package": "observatory", "version": "1.2.0"}],
+        },
+        "worldState": {
+            "basePins": [{"package": "observatory", "version": "1.2.0"}],
+            "overlay": {
+                "events": [
+                    {
+                        "id": "event_clock_freed",
+                        "seq": 1,
+                        "when": "past",
+                        "description": "Lin freed the clock under the sealed dome.",
+                        "provenance": "established",
+                    }
+                ],
+                "clocks": [
+                    {
+                        "id": "clock_star_lens",
+                        "name": "Star Lens wakes",
+                        "segments": 6,
+                        "filled": 2,
+                    }
+                ],
+            },
+        },
+        "party": [
+            {
+                "id": "pc_lin",
+                "name": "Lin",
+                "stats": {"nerve": 2},
+                "growth": {"scar": "heard the thirteenth bell"},
+            }
+        ],
+        "scenarioLog": [
+            {
+                "scenarioId": "sealed-wing-aftermath",
+                "status": "played",
+                "recap": "Lin opened the sealed wing and changed the town calendar.",
+            }
+        ],
+        "standingConfig": {
+            "safety": {"lines": ["eye injury"], "stopSignal": "pause"},
+            "difficulty": {"selected": "hard", "runtimeAdjustable": True},
+        },
+        "longHorizon": {
+            "fronts": ["the freed clock seeks witnesses"],
+            "eraNotes": "Every winter night is one hour longer.",
+        },
+        "ruleDataExtensions": [
+            {
+                "type": "condition",
+                "id": "bell-scar",
+                "def": {
+                    "label": "Bell Scar",
+                    "rules": "Once per session, hear the missing hour.",
+                },
+                "rulePackage": "bell-omens",
+                "origin": "crafted",
+                "stage": "run",
+            }
+        ],
+    }
+    campaign_artifact_id = add_json_artifact_record(
+        app,
+        tmp_path / "sealed-wing.camp.json",
+        "campaign-json",
+        campaign,
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                829,
+                200,
+                f"/trpg build Continue from {campaign_artifact_id} and make the next winter scenario.",
+            )
+        )
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+        accept_all_build_milestones(websocket, 8291)
+        websocket.send_json(group_message(8296, 200, "/trpg build confirm"))
+        confirmed = websocket.receive_json()
+
+    scenario_bundle_id = re.search(
+        r"scenarioBundle=(art_[0-9a-f]+)",
+        confirmed["params"]["message"],
+    ).group(1)
+    artifact = client.get(f"/artifacts/{scenario_bundle_id}").json()
+    job = client.get(f"/jobs/{job_id}").json()
+
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        scenario = json.loads(archive.read(manifest["primary"]["file"]).decode("utf-8"))
+
+    assert job["status"] == "completed"
+    assert scenario["meta"]["source"] == "continue"
+    assert scenario["continuation"] == {
+        "fromCampaign": "camp_observatory",
+        "carriedWorld": campaign["worldState"],
+        "carriedParty": campaign["party"],
+        "carriedStandingConfig": campaign["standingConfig"],
+        "carriedLongHorizon": campaign["longHorizon"],
+        "carriedRuleData": campaign["ruleDataExtensions"],
+    }
 
 
 def test_napcat_build_draft_includes_existing_build_artifact_summary_in_model_context(tmp_path):
