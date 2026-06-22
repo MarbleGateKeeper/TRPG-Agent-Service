@@ -167,6 +167,8 @@ def write_scenario_bundle(
     include_stat_minimum: bool = False,
     party_size: dict | None = None,
     build_provenance: dict | None = None,
+    source: str | None = None,
+    continuation: dict | None = None,
 ) -> Path:
     manifest = {
         "bundleType": "scenario",
@@ -238,6 +240,10 @@ def write_scenario_bundle(
             },
         ],
     }
+    if source:
+        scenario["meta"]["source"] = source
+    if continuation:
+        scenario["continuation"] = continuation
     if include_player_entry_context:
         scenario["accessPoints"] = [
             {
@@ -2102,6 +2108,89 @@ def test_napcat_build_job_confirms_bundle_from_clear_natural_language(tmp_path):
     assert job["checkpoint"]["step"] == "completed"
     assert scenario_bundle_id.startswith("art_")
     assert bundle_event["payload"]["sourceText"] == "Looks good, export the bundle."
+
+
+def test_napcat_build_revise_preserves_source_scenario_origin(tmp_path):
+    app = make_app(tmp_path)
+    source_bundle = write_scenario_bundle(
+        tmp_path / "imported-observatory.scenario-bundle.zip",
+        source="import",
+    )
+    source_bundle_id = add_bundle_artifact_record(app, source_bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                8081,
+                200,
+                f"/trpg build Revise {source_bundle_id} into a colder sequel.",
+            )
+        )
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+        accept_all_build_milestones(websocket, 8082)
+        websocket.send_json(group_message(8087, 200, "/trpg build confirm"))
+        confirmed = websocket.receive_json()
+
+    scenario_bundle_id = re.search(
+        r"scenarioBundle=(art_[0-9a-f]+)",
+        confirmed["params"]["message"],
+    ).group(1)
+    artifact = client.get(f"/artifacts/{scenario_bundle_id}").json()
+    job = client.get(f"/jobs/{job_id}").json()
+
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        scenario = json.loads(archive.read(manifest["primary"]["file"]).decode("utf-8"))
+
+    assert job["status"] == "completed"
+    assert scenario["meta"]["source"] == "import"
+
+
+def test_napcat_build_revise_preserves_continue_origin_context(tmp_path):
+    app = make_app(tmp_path)
+    continuation = {
+        "campaignId": "camp_stars",
+        "carriedParty": ["keeper"],
+        "openClocks": ["star-lens-wakes"],
+    }
+    source_bundle = write_scenario_bundle(
+        tmp_path / "continued-observatory.scenario-bundle.zip",
+        source="continue",
+        continuation=continuation,
+    )
+    source_bundle_id = add_bundle_artifact_record(app, source_bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                8088,
+                200,
+                f"/trpg build Continue from {source_bundle_id} with a harsher winter.",
+            )
+        )
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+        accept_all_build_milestones(websocket, 8089)
+        websocket.send_json(group_message(8094, 200, "/trpg build confirm"))
+        confirmed = websocket.receive_json()
+
+    scenario_bundle_id = re.search(
+        r"scenarioBundle=(art_[0-9a-f]+)",
+        confirmed["params"]["message"],
+    ).group(1)
+    artifact = client.get(f"/artifacts/{scenario_bundle_id}").json()
+    job = client.get(f"/jobs/{job_id}").json()
+
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        scenario = json.loads(archive.read(manifest["primary"]["file"]).decode("utf-8"))
+
+    assert job["status"] == "completed"
+    assert scenario["meta"]["source"] == "continue"
+    assert scenario["continuation"] == continuation
 
 
 def test_napcat_build_scenario_vendors_referenced_library_artifacts(tmp_path):

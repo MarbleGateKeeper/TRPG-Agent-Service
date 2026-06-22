@@ -950,6 +950,7 @@ class DatabaseGroupJobManager:
         scenario_file = f"{scenario_id}.scn.json"
         public_notes = self._build_public_notes(session, job.id)
         scenario_dependencies = self._build_scenario_dependencies(session, job)
+        source_scenario_context = self._source_scenario_context_from_build_inputs(session, job)
         manifest = self._build_scenario_manifest(
             scenario_id,
             scenario_file,
@@ -959,6 +960,7 @@ class DatabaseGroupJobManager:
             job,
             scenario_id,
             scenario_dependencies=scenario_dependencies,
+            source_scenario_context=source_scenario_context,
         )
         build_provenance = self._build_provenance_document(job)
         bundle_path = self._write_scenario_bundle(
@@ -3297,6 +3299,58 @@ class DatabaseGroupJobManager:
             summary["buildProvenance"] = compact_provenance
         return summary
 
+    def _source_scenario_context_from_build_inputs(self, session, job) -> dict | None:
+        for artifact_id in job.input_artifact_ids or []:
+            artifact = get_artifact(session, artifact_id)
+            if artifact is None or artifact.path.startswith("memory://"):
+                continue
+            try:
+                scenario = self._source_scenario_document_from_artifact(artifact)
+            except (BadZipFile, OSError, KeyError, UnicodeDecodeError, json.JSONDecodeError):
+                continue
+            if not isinstance(scenario, dict):
+                continue
+            meta = scenario.get("meta") or {}
+            source = self._valid_scenario_source(meta.get("source"), default=None)
+            if source is None:
+                continue
+            context = {
+                "artifactId": artifact.id,
+                "kind": artifact.kind,
+                "source": source,
+            }
+            if source == "continue" and isinstance(scenario.get("continuation"), dict):
+                context["continuation"] = scenario["continuation"]
+            return context
+        return None
+
+    def _source_scenario_document_from_artifact(self, artifact: ArtifactRecord) -> dict | None:
+        path = Path(artifact.path)
+        if artifact.kind == "scenario-json":
+            value = json.loads(path.read_text(encoding="utf-8"))
+            return value if isinstance(value, dict) else None
+        if artifact.kind == "scenario-bundle":
+            with ZipFile(path, "r") as archive:
+                manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+                primary_file = self._safe_zip_member_path(
+                    (manifest.get("primary") or {}).get("file")
+                )
+                if primary_file is None:
+                    return None
+                value = json.loads(archive.read(primary_file).decode("utf-8"))
+                return value if isinstance(value, dict) else None
+        if artifact.kind == "prepared-bundle":
+            with ZipFile(path, "r") as archive:
+                manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+                scenario_file = self._safe_zip_member_path(
+                    (manifest.get("carriedScenario") or {}).get("file")
+                )
+                if scenario_file is None:
+                    return None
+                value = json.loads(archive.read(scenario_file).decode("utf-8"))
+                return value if isinstance(value, dict) else None
+        return None
+
     def _summarize_prepared_bundle(self, path: Path) -> dict:
         with ZipFile(path, "r") as archive:
             manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
@@ -3680,11 +3734,17 @@ class DatabaseGroupJobManager:
         job,
         scenario_id: str,
         scenario_dependencies: dict | None = None,
+        source_scenario_context: dict | None = None,
     ) -> dict:
         brief = str(job.input.get("brief") or "Untitled scenario").strip() or "Untitled scenario"
         confirmed_milestones = (job.checkpoint or {}).get("confirmedMilestones") or []
         player_packaging = self._player_packaging_from_milestones(confirmed_milestones)
         intended_experience = self._infer_intended_experience(brief, confirmed_milestones)
+        source_scenario_context = source_scenario_context or {}
+        scenario_source = self._valid_scenario_source(
+            source_scenario_context.get("source"),
+            default="request",
+        )
         player_setup = {
             "briefSpoilerFree": player_packaging.get("briefSpoilerFree", brief),
             "partySize": self._normalize_party_size(
@@ -3754,7 +3814,7 @@ class DatabaseGroupJobManager:
                 "scenarioId": scenario_id,
                 "schemaVersion": "0.1",
                 "contentMode": "authored-scenario",
-                "source": "request",
+                "source": scenario_source,
                 "intendedExperience": intended_experience,
                 "experienceProfile": {
                     "anchor": brief,
@@ -3827,6 +3887,11 @@ class DatabaseGroupJobManager:
             scenario["meta"]["backgroundPackages"] = background_refs
         if rule_refs:
             scenario["meta"]["rulePackages"] = rule_refs
+        if scenario_source == "continue" and isinstance(
+            source_scenario_context.get("continuation"),
+            dict,
+        ):
+            scenario["continuation"] = source_scenario_context["continuation"]
         if "accessPoints" in player_packaging:
             scenario["accessPoints"] = self._normalize_access_points(
                 player_packaging["accessPoints"]
@@ -5144,6 +5209,13 @@ class DatabaseGroupJobManager:
         if default in {"canon", "established", "generated", "improvised-pending"}:
             return default
         return "canon"
+
+    def _valid_scenario_source(self, value, default: str | None = "request") -> str | None:
+        if value in {"import", "request", "random", "continue"}:
+            return value
+        if default in {"import", "request", "random", "continue"}:
+            return default
+        return None
 
     def _valid_fact_status(self, value, provenance: str) -> str:
         if value in {"confirmed", "draft", "pending-review"}:
