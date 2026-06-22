@@ -17,6 +17,7 @@ from trpg_service.runners.prepare_menu_selection import PrepareMenuSelectionRunn
 from trpg_service.runners.prepare_safety import PrepareSafetyRunner
 from trpg_service.stage_sessions.build_tools import StageBuildTools
 from trpg_service.stage_sessions.material_tools import StageMaterialTools
+from trpg_service.stage_sessions.prepare_bundle_tools import StagePrepareBundleTools
 from trpg_service.stage_sessions.prepare_draft_tools import StagePrepareDraftTools
 from trpg_service.stage_sessions.prepare_tools import PrepareStageTools
 from trpg_service.stage_sessions.run_tools import RunStageTools
@@ -94,6 +95,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 ValidationBridge(settings.trpg_skill_source),
                 settings.trpg_artifact_root / ".stage-validation",
             )
+        ).tool_handlers()
+    )
+    stage_tool_handlers.update(
+        StagePrepareBundleTools(
+            engine=app.state.engine,
+            artifact_root=settings.trpg_artifact_root,
+            validation_bridge=ValidationBridge(settings.trpg_skill_source),
+            bundle_bridge=BundleBridge(settings.trpg_skill_source),
         ).tool_handlers()
     )
     stage_tool_handlers.update(PrepareStageTools(app.state.engine).tool_handlers())
