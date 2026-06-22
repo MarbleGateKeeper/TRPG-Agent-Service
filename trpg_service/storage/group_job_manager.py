@@ -4954,47 +4954,125 @@ class DatabaseGroupJobManager:
         proposal = packaging.get("proposal")
         if not isinstance(proposal, dict):
             return {}
+        option_catalog = self._player_packaging_option_catalog(confirmed_milestones)
         result: dict = {}
         brief = proposal.get("briefSpoilerFree")
         if isinstance(brief, str) and brief.strip():
             result["briefSpoilerFree"] = brief.strip()
         party_size = proposal.get("partySize")
+        if not isinstance(party_size, dict):
+            party_size = self._last_proposal_dict_before_packaging(
+                confirmed_milestones,
+                "partySize",
+            )
         if isinstance(party_size, dict):
             result["partySize"] = dict(party_size)
-        casting_options = self._valid_options(
+        casting_options = self._resolve_valid_options(
             proposal.get("castingOptions"),
             required_fields=("id", "descriptionSpoilerFree"),
+            catalog=option_catalog.get("castingOptions", {}),
         )
         if casting_options:
             result["castingOptions"] = casting_options
-        difficulty_presets = self._valid_options(
+        difficulty_presets = self._resolve_valid_options(
             proposal.get("difficultyPresets"),
             required_fields=("id", "experienceNote"),
+            catalog=option_catalog.get("difficultyPresets", {}),
         )
         if difficulty_presets:
             result["difficultyPresets"] = difficulty_presets
-        optional_rules = self._valid_options(
+        optional_rules = self._resolve_valid_options(
             proposal.get("optionalRules"),
             required_fields=("id", "impactSpoilerFree"),
+            catalog=option_catalog.get("optionalRules", {}),
         )
         if optional_rules:
             result["optionalRules"] = optional_rules
-        access_points = self._valid_options(
+        access_points = self._resolve_valid_options(
             proposal.get("accessPoints"),
             required_fields=("id",),
+            catalog=option_catalog.get("accessPoints", {}),
         )
         if access_points:
             result["accessPoints"] = access_points
-        strong_start = self._valid_options(
+        strong_start = self._resolve_valid_options(
             proposal.get("strongStart"),
             required_fields=("id",),
+            catalog=option_catalog.get("strongStart", {}),
         )
         if strong_start:
             result["strongStart"] = strong_start
         stat_schema = proposal.get("statSchema")
+        if not isinstance(stat_schema, dict) or not stat_schema:
+            stat_schema = self._last_proposal_dict_before_packaging(
+                confirmed_milestones,
+                "statSchema",
+            )
         if isinstance(stat_schema, dict) and stat_schema:
             result["statSchema"] = dict(stat_schema)
         return result
+
+    def _player_packaging_option_catalog(
+        self,
+        confirmed_milestones: list[dict],
+    ) -> dict[str, dict[str, dict]]:
+        catalog: dict[str, dict[str, dict]] = {
+            "castingOptions": {},
+            "difficultyPresets": {},
+            "optionalRules": {},
+            "accessPoints": {},
+            "strongStart": {},
+        }
+        for milestone in confirmed_milestones:
+            if not isinstance(milestone, dict):
+                continue
+            proposal = milestone.get("proposal")
+            if not isinstance(proposal, dict):
+                continue
+            for key, options in catalog.items():
+                for option in self._valid_options(
+                    proposal.get(key),
+                    required_fields=("id",),
+                ):
+                    options[option["id"]] = option
+        return catalog
+
+    def _last_proposal_dict_before_packaging(
+        self,
+        confirmed_milestones: list[dict],
+        key: str,
+    ) -> dict | None:
+        for milestone in reversed(confirmed_milestones):
+            if not isinstance(milestone, dict):
+                continue
+            if milestone.get("id") == "player-facing-packaging":
+                continue
+            proposal = milestone.get("proposal")
+            if not isinstance(proposal, dict):
+                continue
+            value = proposal.get(key)
+            if isinstance(value, dict) and value:
+                return dict(value)
+        return None
+
+    def _resolve_valid_options(
+        self,
+        value,
+        required_fields: tuple[str, ...],
+        catalog: dict[str, dict],
+    ) -> list[dict]:
+        if not isinstance(value, list):
+            return []
+        resolved = []
+        for option in value:
+            if isinstance(option, str):
+                candidate = catalog.get(option.strip())
+                if candidate is not None:
+                    resolved.append(dict(candidate))
+                continue
+            if isinstance(option, dict):
+                resolved.append(dict(option))
+        return self._valid_options(resolved, required_fields)
 
     def _valid_options(self, value, required_fields: tuple[str, ...]) -> list[dict]:
         if not isinstance(value, list):

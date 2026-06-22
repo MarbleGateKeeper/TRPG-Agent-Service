@@ -504,6 +504,14 @@ def assert_player_facing_prepare_completion_message(message: str) -> None:
         assert term not in message
 
 
+def receive_group_action(websocket) -> dict:
+    for _ in range(10):
+        action = websocket.receive_json()
+        if action.get("action") == "send_group_msg":
+            return action
+    raise AssertionError("No send_group_msg action received")
+
+
 def group_message(message_id: int, user_id: int, raw_message: str) -> dict:
     return {
         "post_type": "message",
@@ -740,7 +748,7 @@ def test_napcat_build_job_initiator_can_cancel_with_natural_language(tmp_path):
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(804, 200, "/trpg build Haunted observatory"))
+        websocket.send_json(group_message(804, 200, "/create world Haunted observatory"))
         started = websocket.receive_json()
         job_id = extract_job_id(started["params"]["message"])
 
@@ -972,7 +980,7 @@ def test_napcat_build_job_requires_initiator_to_accept_milestone(tmp_path):
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(804, 200, "/trpg build Haunted observatory"))
+        websocket.send_json(group_message(804, 200, "/create world Haunted observatory"))
         started = websocket.receive_json()
         job_id = extract_job_id(started["params"]["message"])
 
@@ -993,7 +1001,12 @@ def test_napcat_build_job_requires_initiator_to_accept_milestone(tmp_path):
     assert job["checkpoint"]["currentMilestone"]["id"] == "diversity-skeleton"
     assert job["checkpoint"]["confirmedMilestones"][0]["id"] == "scale-and-budget"
     assert job["checkpoint"]["confirmedMilestones"][0]["acceptedBy"]["platformUserId"] == "200"
-    assert [event["kind"] for event in events if event["kind"].startswith("build-")] == [
+    decision_events = [
+        event["kind"]
+        for event in events
+        if event["kind"] in {"build-milestone-rejected", "build-milestone-accepted"}
+    ]
+    assert decision_events == [
         "build-milestone-rejected",
         "build-milestone-accepted",
     ]
@@ -1167,7 +1180,7 @@ def test_napcat_build_natural_language_input_refreshes_model_draft(tmp_path):
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(812, 200, "/trpg build Haunted observatory"))
+        websocket.send_json(group_message(812, 200, "/create world Haunted observatory"))
         started = websocket.receive_json()
         job_id = extract_job_id(started["params"]["message"])
 
@@ -2365,7 +2378,7 @@ def test_napcat_build_job_confirm_exports_scenario_bundle_for_prepare(tmp_path):
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(804, 200, "/trpg build Haunted observatory"))
+        websocket.send_json(group_message(804, 200, "/create world Haunted observatory"))
         started = websocket.receive_json()
         job_id = extract_job_id(started["params"]["message"])
         websocket.send_json(group_message(805, 200, "Keep it investigative and low combat."))
@@ -2380,8 +2393,8 @@ def test_napcat_build_job_confirm_exports_scenario_bundle_for_prepare(tmp_path):
         assert prepared_match is not None, confirmed["params"]["message"]
         scenario_bundle_id = prepared_match.group(1)
 
-        websocket.send_json(group_message(808, 200, f"/trpg prepare {scenario_bundle_id}"))
-        prepare_started = websocket.receive_json()
+        websocket.send_json(group_message(808, 200, f"/prepare world {scenario_bundle_id}"))
+        prepare_started = receive_group_action(websocket)
 
     job = client.get(f"/jobs/{job_id}").json()
     artifact = client.get(f"/artifacts/{scenario_bundle_id}").json()
@@ -4081,7 +4094,7 @@ def test_napcat_build_confirm_uses_player_facing_packaging_proposal(tmp_path, mo
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(812, 200, "/trpg build Haunted observatory"))
+        websocket.send_json(group_message(812, 200, "/create world Haunted observatory"))
         started = websocket.receive_json()
         job_id = extract_job_id(started["params"]["message"])
         for offset in range(4):
@@ -4142,8 +4155,8 @@ def test_napcat_build_confirm_uses_player_facing_packaging_proposal(tmp_path, mo
 
     websocket_lobby = TestClient(app)
     with websocket_lobby.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(820, 200, f"/trpg prepare {scenario_bundle_id}"))
-        prepare_started = websocket.receive_json()
+        websocket.send_json(group_message(820, 200, f"/prepare world {scenario_bundle_id}"))
+        prepare_started = receive_group_action(websocket)
 
     assert_player_facing_prepare_message(prepare_started["params"]["message"])
     assert "keeper" in prepare_started["params"]["message"]
@@ -4157,6 +4170,188 @@ def test_napcat_build_confirm_uses_player_facing_packaging_proposal(tmp_path, mo
     assert "investigator" not in prepare_started["params"]["message"]
 
 
+def test_napcat_build_confirm_resolves_player_packaging_string_refs(
+    tmp_path,
+    monkeypatch,
+):
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(8201, 200, "/create world Haunted observatory"))
+        started = receive_group_action(websocket)
+        job_id = extract_job_id(started["params"]["message"])
+
+    casting_source = [
+        {
+            "id": "keeper",
+            "name": "The Keeper",
+            "kind": "self-build",
+            "descriptionSpoilerFree": "A keyholder with reasons to delay sunrise.",
+            "hardRequirements": [
+                {
+                    "id": "sealed-wing-tie",
+                    "text": "Must explain why the sealed wing matters.",
+                    "mustMention": "sealed wing key",
+                }
+            ],
+            "entryRefs": ["locked-stair"],
+            "strongStartRef": "clock-strikes",
+        },
+        {
+            "id": "heir",
+            "name": "The Heir",
+            "kind": "archetype",
+            "descriptionSpoilerFree": "A claimant looking for the family ledger.",
+            "hardRequirements": [
+                {
+                    "id": "family-ledger",
+                    "text": "Must care about the family ledger.",
+                    "mustMention": "family ledger",
+                }
+            ],
+        },
+    ]
+    difficulty_source = [
+        {
+            "id": "soft",
+            "name": "Soft landing",
+            "experienceNote": "Mistakes bend the road instead of ending it.",
+        }
+    ]
+    optional_source = [
+        {
+            "id": "scar-clock",
+            "name": "Scar Clock",
+            "impactSpoilerFree": "Adds visible pressure when old mistakes return.",
+        }
+    ]
+    access_source = [
+        {
+            "id": "locked-stair",
+            "title": "Locked Stair",
+            "descriptionSpoilerFree": "A stairwell lock recognizes an old brass key.",
+            "appliesToCasting": ["keeper"],
+        }
+    ]
+    start_source = [
+        {
+            "id": "clock-strikes",
+            "title": "Clock Strikes",
+            "descriptionSpoilerFree": "The table opens as the dome clock strikes thirteen.",
+            "appliesToCasting": ["keeper"],
+        }
+    ]
+    confirmed = [
+        {
+            "id": "scale-and-budget",
+            "title": "Scale",
+            "status": "confirmed",
+            "proposal": {
+                "partySize": {"min": 2, "max": 3, "supportsSolo": False},
+                "castingOptions": casting_source,
+            },
+        },
+        {
+            "id": "diversity-skeleton",
+            "title": "Diversity",
+            "status": "confirmed",
+            "proposal": {},
+        },
+        {
+            "id": "default-timeline",
+            "title": "Timeline",
+            "status": "confirmed",
+            "proposal": {},
+        },
+        {
+            "id": "beats-and-details",
+            "title": "Details",
+            "status": "confirmed",
+            "proposal": {
+                "difficultyPresets": difficulty_source,
+                "optionalRules": optional_source,
+                "accessPoints": access_source,
+                "strongStart": start_source,
+                "statSchema": {
+                    "mode": "freeform",
+                    "dimensions": [
+                        {
+                            "id": "nerve",
+                            "name": "Nerve",
+                            "meaning": "Holding steady under impossible astronomy.",
+                        }
+                    ],
+                },
+            },
+        },
+        {
+            "id": "player-facing-packaging",
+            "title": "Player Packaging",
+            "status": "confirmed",
+            "proposal": {
+                "briefSpoilerFree": "A sealed observatory asks who gets to open the sky.",
+                "castingOptions": ["keeper", "heir"],
+                "difficultyPresets": ["soft"],
+                "optionalRules": ["scar-clock"],
+                "accessPoints": ["locked-stair"],
+                "strongStart": ["clock-strikes"],
+            },
+        },
+    ]
+    with session_scope(app.state.engine) as session:
+        job = get_job(session, job_id)
+        update_job_checkpoint(
+            session,
+            job,
+            {
+                **(job.checkpoint or {}),
+                "step": "ready-for-final-confirm",
+                "currentMilestone": None,
+                "confirmedMilestones": confirmed,
+            },
+        )
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(8202, 200, "/trpg build confirm"))
+        confirmed_message = receive_group_action(websocket)
+
+    scenario_bundle_id = re.search(
+        r"scenarioBundle=(art_[0-9a-f]+)",
+        confirmed_message["params"]["message"],
+    ).group(1)
+    artifact = client.get(f"/artifacts/{scenario_bundle_id}").json()
+
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        scenario = json.loads(archive.read(manifest["primary"]["file"]).decode("utf-8"))
+
+    assert scenario["playerSetup"]["partySize"] == {
+        "min": 2,
+        "max": 3,
+        "supportsSolo": False,
+        "supportsMulti": True,
+    }
+    assert [option["id"] for option in scenario["playerSetup"]["castingOptions"]] == [
+        "keeper",
+        "heir",
+    ]
+    assert scenario["playerSetup"]["castingOptions"][0]["hardRequirements"][0][
+        "mustMention"
+    ] == "sealed wing key"
+    assert scenario["playerSetup"]["castingOptions"][1]["kind"] == "archetype"
+    assert [preset["id"] for preset in scenario["difficultyPresets"]] == ["soft"]
+    assert [rule["id"] for rule in scenario["playerSetup"]["optionalRules"]] == [
+        "scar-clock"
+    ]
+    assert [point["id"] for point in scenario["accessPoints"]] == ["locked-stair"]
+    assert [start["id"] for start in scenario["strongStart"]] == ["clock-strikes"]
+    assert scenario["statSchema"]["dimensions"][0]["id"] == "nerve"
+    assert "investigator" not in {
+        option["id"] for option in scenario["playerSetup"]["castingOptions"]
+    }
+
+
 def test_napcat_build_confirm_rejects_when_scenario_bundle_verification_fails(
     tmp_path,
     monkeypatch,
@@ -4166,7 +4361,7 @@ def test_napcat_build_confirm_rejects_when_scenario_bundle_verification_fails(
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(821, 200, "/trpg build Haunted observatory"))
+        websocket.send_json(group_message(821, 200, "/create world Haunted observatory"))
         started = websocket.receive_json()
         job_id = extract_job_id(started["params"]["message"])
         accept_all_build_milestones(websocket, 830)
