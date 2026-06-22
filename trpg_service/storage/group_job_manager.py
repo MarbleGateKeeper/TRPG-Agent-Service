@@ -857,7 +857,7 @@ class DatabaseGroupJobManager:
             manifest=manifest,
             package_file=package_file,
             package=package,
-            rules_text=self._minimal_rules_markdown(job),
+            rules_text=self._rules_markdown_from_confirmed_proposals(job),
             public_notes=public_notes,
         )
         verification_report = self._validate_library_bundle(
@@ -3343,40 +3343,288 @@ class DatabaseGroupJobManager:
 
     def _build_minimal_background_package_document(self, job, package_id: str) -> dict:
         brief = str(job.input.get("brief") or package_id).strip() or package_id
-        return {
+        proposals = self._confirmed_build_proposals(job)
+        scope = self._first_proposal_string(
+            proposals,
+            "scope",
+            default="Reusable background package created through build-world.",
+        )
+        summaries = self._background_summaries_from_proposals(
+            proposals,
+            package_id=package_id,
+            fallback_summary=self._first_proposal_string(proposals, "summary", default=brief),
+        )
+        canon = {
+            "summaries": summaries,
+        }
+        entities = self._background_entities_from_proposals(proposals)
+        relations = self._background_relations_from_proposals(proposals)
+        if entities:
+            canon["entities"] = entities
+        if relations:
+            canon["relations"] = relations
+        hard_constraints = self._first_proposal_string_list(
+            proposals,
+            "hardConstraints",
+            default=[
+                "Preserve the reusable canon established during build-world confirmation."
+            ],
+        )
+        package = {
             "meta": {
                 "id": package_id,
                 "version": "0.1.0",
                 "title": brief,
-                "scope": "Reusable background package created through build-world.",
+                "scope": scope,
             },
-            "canon": {
-                "summaries": [
-                    {
-                        "id": f"{package_id}-summary",
-                        "altitude": 0,
-                        "covers": [],
-                        "summary": brief,
-                    }
-                ]
-            },
-            "hardConstraints": [
-                "Preserve the reusable canon established during build-world confirmation."
-            ],
+            "canon": canon,
+            "hardConstraints": hard_constraints,
         }
+        depends_on = self._valid_depends_on(proposals)
+        local_overrides = self._valid_local_overrides(proposals)
+        conflicts = self._valid_conflicts(proposals)
+        if depends_on:
+            package["dependsOn"] = depends_on
+        if local_overrides:
+            package["localOverrides"] = local_overrides
+        if conflicts:
+            package["conflicts"] = conflicts
+        return package
 
     def _build_minimal_rule_package_document(self, job, package_id: str) -> dict:
         brief = str(job.input.get("brief") or package_id).strip() or package_id
-        return {
+        proposals = self._confirmed_build_proposals(job)
+        package = {
             "meta": {
                 "id": package_id,
                 "version": "0.1.0",
-                "title": brief,
-                "deps": [],
+                "title": self._first_proposal_string(proposals, "title", default=brief),
+                "deps": self._valid_rule_deps(proposals),
             },
             "entry": "engine.py",
             "rulesDoc": "rules.md",
         }
+        for key in ("modules", "data", "content"):
+            values = self._first_proposal_string_list(proposals, key)
+            if values:
+                package[key] = values
+        for key in ("vocab", "contentSchema"):
+            value = self._first_proposal_string(proposals, key)
+            if value:
+                package[key] = value
+        local_overrides = self._valid_local_overrides(proposals)
+        conflicts = self._valid_conflicts(proposals)
+        if local_overrides:
+            package["localOverrides"] = local_overrides
+        if conflicts:
+            package["conflicts"] = conflicts
+        return package
+
+    def _confirmed_build_proposals(self, job) -> list[dict]:
+        proposals = []
+        for milestone in (job.checkpoint or {}).get("confirmedMilestones") or []:
+            if not isinstance(milestone, dict):
+                continue
+            proposal = milestone.get("proposal")
+            if isinstance(proposal, dict):
+                proposals.append(proposal)
+        return proposals
+
+    def _first_proposal_string(
+        self,
+        proposals: list[dict],
+        key: str,
+        default: str | None = None,
+    ) -> str | None:
+        for proposal in proposals:
+            value = proposal.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        return default
+
+    def _first_proposal_string_list(
+        self,
+        proposals: list[dict],
+        key: str,
+        default: list[str] | None = None,
+    ) -> list[str]:
+        for proposal in proposals:
+            values = proposal.get(key)
+            if isinstance(values, list):
+                strings = [value.strip() for value in values if isinstance(value, str) and value.strip()]
+                if strings:
+                    return list(dict.fromkeys(strings))
+        return list(default or [])
+
+    def _proposal_objects(self, proposals: list[dict], key: str) -> list[dict]:
+        objects = []
+        for proposal in proposals:
+            values = proposal.get(key)
+            if not isinstance(values, list):
+                continue
+            objects.extend(value for value in values if isinstance(value, dict))
+        return objects
+
+    def _background_entities_from_proposals(self, proposals: list[dict]) -> list[dict]:
+        entities = []
+        for item in self._proposal_objects(proposals, "entities"):
+            entity_id = self._string_field(item, "id")
+            name = self._string_field(item, "name") or entity_id
+            entity_type = self._string_field(item, "type") or self._string_field(item, "kind")
+            if not entity_id or not name or not entity_type:
+                continue
+            entity = {
+                "id": entity_id,
+                "type": entity_type,
+                "name": name,
+                "provenance": self._valid_provenance(item.get("provenance")),
+            }
+            for key in ("summary", "status", "lod"):
+                value = self._string_field(item, key)
+                if value:
+                    entity[key] = value
+            for key in ("aliases", "tags"):
+                values = self._string_values(item.get(key))
+                if values:
+                    entity[key] = values
+            if isinstance(item.get("attributes"), dict):
+                entity["attributes"] = item["attributes"]
+            entities.append(entity)
+        return entities
+
+    def _background_relations_from_proposals(self, proposals: list[dict]) -> list[dict]:
+        relations = []
+        for item in self._proposal_objects(proposals, "relations"):
+            relation_id = self._string_field(item, "id")
+            relation_type = self._string_field(item, "type") or self._string_field(item, "kind")
+            source = self._string_field(item, "from")
+            target = self._string_field(item, "to")
+            if not relation_id or not relation_type or not source or not target:
+                continue
+            relation = {
+                "id": relation_id,
+                "type": relation_type,
+                "from": source,
+                "to": target,
+            }
+            if self._valid_provenance(item.get("provenance")) != "canon":
+                relation["provenance"] = self._valid_provenance(item.get("provenance"))
+            summary = self._string_field(item, "summary")
+            attributes = dict(item.get("attributes") or {})
+            if summary:
+                attributes.setdefault("summary", summary)
+            if attributes:
+                relation["attributes"] = attributes
+            relations.append(relation)
+        return relations
+
+    def _background_summaries_from_proposals(
+        self,
+        proposals: list[dict],
+        package_id: str,
+        fallback_summary: str,
+    ) -> list[dict]:
+        summaries = []
+        for item in self._proposal_objects(proposals, "summaries"):
+            summary_id = self._string_field(item, "id")
+            summary = self._string_field(item, "summary")
+            if not summary_id or not summary:
+                continue
+            altitude = item.get("altitude")
+            if not isinstance(altitude, int):
+                altitude = 0
+            summaries.append(
+                {
+                    "id": summary_id,
+                    "altitude": max(0, altitude),
+                    "covers": self._string_values(item.get("covers")),
+                    "summary": summary,
+                }
+            )
+        if summaries:
+            return summaries
+        return [
+            {
+                "id": f"{package_id}-summary",
+                "altitude": 0,
+                "covers": [],
+                "summary": fallback_summary,
+            }
+        ]
+
+    def _valid_depends_on(self, proposals: list[dict]) -> list[dict]:
+        deps = []
+        for item in self._proposal_objects(proposals, "dependsOn"):
+            package = self._string_field(item, "package")
+            version = self._string_field(item, "version")
+            if package and version:
+                deps.append({"package": package, "version": version})
+        return deps
+
+    def _valid_rule_deps(self, proposals: list[dict]) -> list[dict]:
+        deps = []
+        for item in self._proposal_objects(proposals, "deps"):
+            pack = self._string_field(item, "pack")
+            version = self._string_field(item, "version")
+            if pack and version:
+                deps.append({"pack": pack, "version": version})
+        return deps
+
+    def _valid_local_overrides(self, proposals: list[dict]) -> list[dict]:
+        return self._valid_override_like_objects(
+            proposals,
+            key="localOverrides",
+            required=("overrides", "newView", "reason"),
+        )
+
+    def _valid_conflicts(self, proposals: list[dict]) -> list[dict]:
+        conflicts = []
+        for item in self._proposal_objects(proposals, "conflicts"):
+            conflict = {
+                "with": self._string_field(item, "with"),
+                "about": self._string_field(item, "about"),
+                "resolution": self._string_field(item, "resolution"),
+                "by": self._string_field(item, "by"),
+            }
+            if all(conflict.values()) and conflict["by"] in {
+                "dependency-precedence",
+                "arbitration",
+                "author",
+            }:
+                conflicts.append(conflict)
+        return conflicts
+
+    def _valid_override_like_objects(
+        self,
+        proposals: list[dict],
+        key: str,
+        required: tuple[str, ...],
+    ) -> list[dict]:
+        objects = []
+        for item in self._proposal_objects(proposals, key):
+            normalized = {
+                field: self._string_field(item, field)
+                for field in required
+            }
+            if all(normalized.values()):
+                objects.append(normalized)
+        return objects
+
+    def _valid_provenance(self, value) -> str:
+        if value in {"canon", "established", "generated", "improvised-pending"}:
+            return value
+        return "canon"
+
+    def _string_field(self, item: dict, key: str) -> str | None:
+        value = item.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        return None
+
+    def _string_values(self, value) -> list[str]:
+        if not isinstance(value, list):
+            return []
+        return [item.strip() for item in value if isinstance(item, str) and item.strip()]
 
     def _write_background_package_bundle(
         self,
@@ -3476,6 +3724,18 @@ class DatabaseGroupJobManager:
                 "",
             ]
         )
+
+    def _rules_markdown_from_confirmed_proposals(self, job) -> str:
+        rules_doc = self._first_proposal_string(
+            self._confirmed_build_proposals(job),
+            "rulesDoc",
+        )
+        if not rules_doc:
+            return self._minimal_rules_markdown(job)
+        if rules_doc.startswith("#"):
+            return rules_doc
+        brief = str(job.input.get("brief") or "Rule package").strip() or "Rule package"
+        return "\n".join([f"# {brief}", "", rules_doc])
 
     def _minimal_rules_markdown(self, job) -> str:
         brief = str(job.input.get("brief") or "Rule package").strip() or "Rule package"

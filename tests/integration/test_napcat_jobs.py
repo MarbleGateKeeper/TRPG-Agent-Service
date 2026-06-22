@@ -11,7 +11,12 @@ from trpg_service.main import create_app
 from trpg_service.runners.run_context import load_prepared_bundle_context
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
-from trpg_service.storage.repositories import add_artifact, get_napcat_job_binding_by_group
+from trpg_service.storage.repositories import (
+    add_artifact,
+    get_job,
+    get_napcat_job_binding_by_group,
+    update_job_checkpoint,
+)
 
 
 def make_fake_skill_source(root: Path) -> Path:
@@ -384,6 +389,22 @@ def accept_all_build_milestones(websocket, first_message_id: int = 700) -> None:
     for offset in range(5):
         websocket.send_json(group_message(first_message_id + offset, 200, "/trpg build accept"))
         websocket.receive_json()
+
+
+def set_confirmed_build_milestones(app, job_id: str, milestones: list[dict]) -> None:
+    with session_scope(app.state.engine) as session:
+        job = get_job(session, job_id)
+        assert job is not None
+        update_job_checkpoint(
+            session,
+            job,
+            {
+                **(job.checkpoint or {}),
+                "step": "ready-for-final-confirm",
+                "currentMilestone": None,
+                "confirmedMilestones": milestones,
+            },
+        )
 
 
 def test_napcat_build_job_command_binds_group_and_records_multi_author_input(tmp_path):
@@ -1432,6 +1453,124 @@ def test_napcat_build_confirm_exports_background_package_bundle(tmp_path):
     assert package["canon"]["summaries"]
 
 
+def test_napcat_build_background_package_body_uses_confirmed_proposals(tmp_path):
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(8191, 200, "/trpg build 做一个可复用的城市背景包。"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+
+        set_confirmed_build_milestones(
+            app,
+            job_id,
+            [
+                {
+                    "id": "canon-scope",
+                    "title": "正典范围",
+                    "status": "confirmed",
+                    "summary": "确认正典只覆盖潮汐城邦。",
+                    "proposal": {
+                        "scope": "潮汐城邦与七座潮门",
+                        "summary": "潮汐城邦靠七座潮门维持昼夜与航路。",
+                    },
+                },
+                {
+                    "id": "canon-entities",
+                    "title": "正典实体",
+                    "status": "confirmed",
+                    "summary": "确认潮门和守门家族是核心实体。",
+                    "proposal": {
+                        "entities": [
+                            {
+                                "id": "gate-seven",
+                                "kind": "place",
+                                "name": "第七潮门",
+                                "summary": "只在无月夜开启的城门。",
+                            }
+                        ],
+                        "relations": [
+                            {
+                                "id": "gate-family-duty",
+                                "from": "gate-seven",
+                                "to": "tide-keepers",
+                                "kind": "guarded-by",
+                                "summary": "守门家族负责记录每次开启。",
+                            }
+                        ],
+                    },
+                },
+                {
+                    "id": "constraints-and-dependencies",
+                    "title": "约束与依赖",
+                    "status": "confirmed",
+                    "summary": "确认硬约束。",
+                    "proposal": {
+                        "hardConstraints": ["第七潮门不能在满月夜开启。"],
+                        "dependsOn": [{"package": "old-sea", "version": ">=1.0.0 <2.0.0"}],
+                        "localOverrides": [
+                            {
+                                "overrides": "old-sea:moon-tides",
+                                "newView": "本城邦以潮门仪式修正潮汐。",
+                                "reason": "作者确认的局部视角。",
+                            }
+                        ],
+                        "conflicts": [
+                            {
+                                "with": "storm-canon",
+                                "about": "潮门是否能被风暴强行打开",
+                                "resolution": "本包中不能。",
+                                "by": "author",
+                            }
+                        ],
+                    },
+                },
+                {
+                    "id": "summaries-and-export",
+                    "title": "摘要与导出",
+                    "status": "confirmed",
+                    "summary": "确认摘要。",
+                    "proposal": {
+                        "summaries": [
+                            {
+                                "id": "tidal-city-summary",
+                                "altitude": 1,
+                                "covers": ["gate-seven"],
+                                "summary": "潮汐城邦的政治和航路都围绕潮门。",
+                            }
+                        ]
+                    },
+                },
+                {
+                    "id": "background-verification",
+                    "title": "背景包校验",
+                    "status": "confirmed",
+                    "summary": "确认导出。",
+                    "proposal": {},
+                },
+            ],
+        )
+
+        websocket.send_json(group_message(8192, 200, "/trpg build confirm"))
+        confirmed = websocket.receive_json()
+
+    package_id = re.search(r"backgroundPackage=(art_[0-9a-f]+)", confirmed["params"]["message"]).group(1)
+    artifact = client.get(f"/artifacts/{package_id}").json()
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        package = json.loads(archive.read(manifest["primary"]["file"]).decode("utf-8"))
+
+    assert package["meta"]["scope"] == "潮汐城邦与七座潮门"
+    assert package["canon"]["entities"][0]["id"] == "gate-seven"
+    assert package["canon"]["relations"][0]["id"] == "gate-family-duty"
+    assert package["canon"]["summaries"][0]["id"] == "tidal-city-summary"
+    assert package["hardConstraints"] == ["第七潮门不能在满月夜开启。"]
+    assert package["dependsOn"] == [{"package": "old-sea", "version": ">=1.0.0 <2.0.0"}]
+    assert package["localOverrides"][0]["overrides"] == "old-sea:moon-tides"
+    assert package["conflicts"][0]["with"] == "storm-canon"
+
+
 def test_napcat_build_confirm_exports_rule_package_bundle(tmp_path):
     app = make_app(tmp_path)
     client = TestClient(app)
@@ -1473,6 +1612,109 @@ def test_napcat_build_confirm_exports_rule_package_bundle(tmp_path):
     assert package["entry"] == "engine.py"
     assert package["rulesDoc"] == "rules.md"
     assert "轻量 d6" in rules_doc
+
+
+def test_napcat_build_rule_package_body_uses_confirmed_proposals(tmp_path):
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(8221, 200, "/trpg build 做一套轻量 d6 规则引擎包。"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+
+        set_confirmed_build_milestones(
+            app,
+            job_id,
+            [
+                {
+                    "id": "rules-scope",
+                    "title": "规则范围",
+                    "status": "confirmed",
+                    "summary": "确认规则包覆盖轻量 d6 调查判定。",
+                    "proposal": {
+                        "title": "潮门 d6 引擎",
+                        "deps": [{"pack": "base-d6", "version": ">=1.0.0 <2.0.0"}],
+                    },
+                },
+                {
+                    "id": "mechanics-model",
+                    "title": "机制模型",
+                    "status": "confirmed",
+                    "summary": "确认 2d6 + 风险骰。",
+                    "proposal": {
+                        "modules": ["risk.py"],
+                        "rulesDoc": (
+                            "Resolve rolls 2d6 plus a risk die. 10+ is clean success, "
+                            "7-9 is costly success, 6- is a GM move."
+                        ),
+                    },
+                },
+                {
+                    "id": "content-catalog",
+                    "title": "内容目录",
+                    "status": "confirmed",
+                    "summary": "确认技能与状态词表。",
+                    "proposal": {
+                        "vocab": "vocab.json",
+                        "contentSchema": "content-schema.json",
+                        "content": ["content/moves.json"],
+                    },
+                },
+                {
+                    "id": "examples-and-verification",
+                    "title": "例题与验证",
+                    "status": "confirmed",
+                    "summary": "确认例题。",
+                    "proposal": {
+                        "data": ["examples.json"],
+                        "localOverrides": [
+                            {
+                                "overrides": "base-d6:assist",
+                                "newView": "协助只给风险骰重掷。",
+                                "reason": "降低叠加加值。",
+                            }
+                        ],
+                        "conflicts": [
+                            {
+                                "with": "heroic-d6",
+                                "about": "10+ 是否额外给资源",
+                                "resolution": "本包不给。",
+                                "by": "author",
+                            }
+                        ],
+                    },
+                },
+                {
+                    "id": "rule-package-export",
+                    "title": "规则包导出",
+                    "status": "confirmed",
+                    "summary": "确认导出。",
+                    "proposal": {},
+                },
+            ],
+        )
+
+        websocket.send_json(group_message(8222, 200, "/trpg build confirm"))
+        confirmed = websocket.receive_json()
+
+    package_id = re.search(r"rulePackage=(art_[0-9a-f]+)", confirmed["params"]["message"]).group(1)
+    artifact = client.get(f"/artifacts/{package_id}").json()
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        package = json.loads(archive.read(manifest["primary"]["file"]).decode("utf-8"))
+        rules_doc = archive.read(package["rulesDoc"]).decode("utf-8")
+
+    assert package["meta"]["title"] == "潮门 d6 引擎"
+    assert package["meta"]["deps"] == [{"pack": "base-d6", "version": ">=1.0.0 <2.0.0"}]
+    assert package["modules"] == ["risk.py"]
+    assert package["data"] == ["examples.json"]
+    assert package["vocab"] == "vocab.json"
+    assert package["contentSchema"] == "content-schema.json"
+    assert package["content"] == ["content/moves.json"]
+    assert package["localOverrides"][0]["overrides"] == "base-d6:assist"
+    assert package["conflicts"][0]["with"] == "heroic-d6"
+    assert "Resolve rolls 2d6 plus a risk die" in rules_doc
 
 
 def test_napcat_build_confirm_uses_player_facing_packaging_proposal(tmp_path, monkeypatch):
