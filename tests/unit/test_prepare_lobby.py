@@ -352,3 +352,34 @@ def test_render_prepare_lobby_message_names_menu_items():
     assert "statStandard" not in message
     assert "scale" not in message
     assert "grounded" not in message
+
+
+def test_render_prepare_lobby_message_hides_internal_table_self_build_id():
+    message = render_prepare_lobby_message(
+        "job_abc",
+        {
+            "briefSpoilerFree": "A frontier city opens its rolls to any plausible arrival.",
+            "partySize": {"min": 1, "max": 4},
+            "castingOptions": [
+                {
+                    "id": "table-self-build",
+                    "name": "入场角色",
+                    "descriptionSpoilerFree": "按这张桌子的建角标准创建或导入一位角色。",
+                    "hardRequirements": [
+                        {
+                            "id": "frontier-city-reason",
+                            "text": "Must have a concrete reason to enter the frontier city.",
+                            "mustMention": "frontier city",
+                        }
+                    ],
+                }
+            ],
+            "difficultyPresets": [{"id": "standard", "experienceNote": "The road stays fair."}],
+        },
+    )
+
+    assert_player_facing_lobby_message(message)
+    assert "table-self-build" not in message
+    assert "入场角色" in message
+    assert "按这张桌子的建角标准创建或导入一位角色" in message
+    assert "frontier city" in message

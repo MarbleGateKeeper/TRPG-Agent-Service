@@ -6390,7 +6390,8 @@ def test_napcat_prepare_job_enters_character_creation_from_table_standard_withou
     static_prompt = provider.requests[0].messages[1]["content"]
     dynamic_prompt = provider.requests[0].messages[2]["content"]
 
-    assert "table-self-build" in lobby_message["params"]["message"]
+    assert "table-self-build" not in lobby_message["params"]["message"]
+    assert "入场角色" in lobby_message["params"]["message"]
     assert job["checkpoint"]["step"] == "character-confirmation"
     assert job["checkpoint"]["selectedCasting"]["castingOptionRef"] == "table-self-build"
     assert job["checkpoint"]["pendingCharacterDrafts"]["200"]["name"] == "Mira"

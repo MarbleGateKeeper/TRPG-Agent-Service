@@ -232,6 +232,19 @@ def _stat_schema_labels(stat_schema: dict) -> list[str]:
     return labels
 
 
+def _player_facing_option_label(option: dict) -> str:
+    option_id = str(option.get("id") or "").strip()
+    name = str(option.get("name") or "").strip()
+    detail = str(option.get("descriptionSpoilerFree") or "").strip()
+    if option_id == "table-self-build":
+        if name and detail:
+            return f"{name}: {detail}"
+        return name or detail or "入场角色"
+    if option_id and detail:
+        return f"{option_id}: {detail}"
+    return option_id or name or detail
+
+
 def render_prepare_lobby_message(job_id: str, lobby: dict) -> str:
     lines = [
         "这扇门已经推开，桌前可以开始认领入场身份。",
@@ -249,8 +262,9 @@ def render_prepare_lobby_message(job_id: str, lobby: dict) -> str:
     if casting:
         lines.append("可选演绎：")
         for option in casting:
-            detail = option.get("descriptionSpoilerFree") or option.get("name") or ""
-            lines.append(f"- {option.get('id')}: {detail}")
+            label = _player_facing_option_label(option)
+            if label:
+                lines.append(f"- {label}")
             character_creation = option.get("characterCreation")
             if not isinstance(character_creation, dict):
                 character_creation = {}
