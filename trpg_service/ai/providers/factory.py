@@ -2,7 +2,7 @@ from trpg_service.ai.providers.base import ModelProvider
 from trpg_service.ai.providers.cached import CachedModelProvider
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.ai.providers.openai_compatible import OpenAICompatibleProvider
-from trpg_service.ai.providers.phase_routing import PhaseRoutedModelProvider
+from trpg_service.ai.providers.run_override import RunOverrideModelProvider
 from trpg_service.config import Settings
 
 
@@ -50,7 +50,7 @@ def create_model_provider(settings: Settings) -> ModelProvider:
         if run_provider is None:
             return _maybe_cached(default_provider, settings)
         return _maybe_cached(
-            PhaseRoutedModelProvider(
+            RunOverrideModelProvider(
                 default_provider,
                 run_provider=run_provider,
             ),

@@ -5,7 +5,7 @@ from trpg_service.ai.providers.cached import CachedModelProvider
 from trpg_service.ai.providers.factory import ProviderConfigurationError, create_model_provider
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.ai.providers.openai_compatible import OpenAICompatibleProvider
-from trpg_service.ai.providers.phase_routing import PhaseRoutedModelProvider
+from trpg_service.ai.providers.run_override import RunOverrideModelProvider
 from trpg_service.config import Settings
 
 
@@ -97,7 +97,7 @@ def test_openai_compatible_provider_only_routes_run_override():
 
     assert isinstance(provider, CachedModelProvider)
     provider = provider.inner
-    assert isinstance(provider, PhaseRoutedModelProvider)
+    assert isinstance(provider, RunOverrideModelProvider)
     assert provider.provider_for_purpose("run").model == "run-model"
     assert provider.provider_for_purpose("build").model == "default-model"
     assert provider.provider_for_purpose("prepare-character").model == "default-model"
@@ -117,9 +117,9 @@ def test_model_cache_can_be_disabled_from_settings():
 
 
 @pytest.mark.asyncio
-async def test_phase_routed_provider_delegates_complete_to_selected_provider():
+async def test_run_override_provider_delegates_only_run_to_selected_provider():
     run_provider = RecordingProvider("run-output")
-    provider = PhaseRoutedModelProvider(
+    provider = RunOverrideModelProvider(
         RecordingProvider("default-output"),
         run_provider=run_provider,
     )

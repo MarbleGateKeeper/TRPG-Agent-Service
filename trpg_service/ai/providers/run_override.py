@@ -1,7 +1,7 @@
 from trpg_service.ai.providers.base import ModelProvider, ModelRequest, ModelResponse
 
 
-class PhaseRoutedModelProvider:
+class RunOverrideModelProvider:
     def __init__(
         self,
         default_provider: ModelProvider,
