@@ -173,6 +173,100 @@ async def test_prepare_character_runner_lets_model_request_web_search_before_dra
 
 
 @pytest.mark.asyncio
+async def test_prepare_character_runner_allows_chained_model_tool_requests():
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "req_search",
+                            "tool": "search_web",
+                            "query": "tragic scholar character archetype",
+                        }
+                    ]
+                }
+            ),
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "req_read",
+                            "tool": "read_material",
+                            "materialRef": {
+                                "kind": "url",
+                                "url": "https://example.test/scholar",
+                            },
+                        }
+                    ]
+                }
+            ),
+            json.dumps(
+                {
+                    "name": "Iris",
+                    "summary": "A tragic scholar who carries the sealed wing key.",
+                    "questions": [],
+                }
+            ),
+        ]
+    )
+    calls = []
+
+    def search_web(request: dict) -> dict:
+        calls.append(("search", request))
+        return {
+            "requestId": request["id"],
+            "tool": "search_web",
+            "status": "ok",
+            "results": [
+                {
+                    "title": "Tragic Scholar",
+                    "url": "https://example.test/scholar",
+                    "snippet": "A scholar archetype is defined by guilt and forbidden knowledge.",
+                }
+            ],
+        }
+
+    def read_material(request: dict) -> dict:
+        calls.append(("read", request))
+        return {
+            "requestId": request["id"],
+            "status": "readable",
+            "url": request["materialRef"]["url"],
+            "text": "The full source emphasizes careful habits and sealed secrets.",
+        }
+
+    runner = PrepareCharacterRunner(
+        provider=provider,
+        material_reader=read_material,
+        web_searcher=search_web,
+    )
+
+    draft = await runner.draft_character(
+        player_text="I want a character like a tragic scholar.",
+        lobby={"briefSpoilerFree": "The old observatory waits."},
+        casting_option={
+            "id": "keeper",
+            "name": "The Keeper",
+            "hardRequirements": [{"mustMention": "sealed wing key"}],
+        },
+    )
+
+    assert len(provider.requests) == 3
+    assert calls[0][0] == "search"
+    assert calls[1][0] == "read"
+    third_prompt = provider.requests[2].messages[1]["content"]
+    assert "forbidden knowledge" in third_prompt
+    assert "careful habits and sealed secrets" in third_prompt
+    assert draft == {
+        "name": "Iris",
+        "summary": "A tragic scholar who carries the sealed wing key.",
+        "questions": [],
+        "source": "model",
+    }
+
+
+@pytest.mark.asyncio
 async def test_prepare_character_runner_returns_none_when_provider_raises():
     runner = PrepareCharacterRunner(provider=FailingProvider())
 

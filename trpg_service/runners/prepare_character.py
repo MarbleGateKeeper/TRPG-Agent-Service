@@ -2,7 +2,7 @@ import json
 from collections.abc import Callable
 
 from trpg_service.ai.providers.base import ModelProvider, ModelRequest
-from trpg_service.runners.tool_loop import run_tool_requests, strip_json_fence
+from trpg_service.runners.tool_loop import has_tool_requests, run_tool_requests, strip_json_fence
 
 
 class PrepareCharacterRunner:
@@ -43,18 +43,24 @@ class PrepareCharacterRunner:
             response = await self.provider.complete(request)
         except Exception:
             return None
-        tool_results = run_tool_requests(
-            response.text,
-            material_reader=self.material_reader,
-            web_searcher=self.web_searcher,
-        )
-        if tool_results:
+        tool_results: list[dict] = []
+        for tool_round in range(1, 4):
+            if not has_tool_requests(response.text):
+                break
+            new_tool_results = run_tool_requests(
+                response.text,
+                material_reader=self.material_reader,
+                web_searcher=self.web_searcher,
+            )
+            if not new_tool_results:
+                break
+            tool_results.extend(new_tool_results)
             request = ModelRequest(
                 purpose="prepare-character",
                 temperature=0.4,
                 metadata={
                     "castingOptionRef": casting_option.get("id"),
-                    "toolRound": 1,
+                    "toolRound": tool_round,
                 },
                 messages=self._prompt_messages(
                     player_text=player_text,

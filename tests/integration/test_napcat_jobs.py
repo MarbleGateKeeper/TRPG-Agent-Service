@@ -2607,6 +2607,116 @@ def test_napcat_prepare_character_creation_model_can_request_url_material(tmp_pa
     assert job["checkpoint"]["pendingCharacterDrafts"]["200"]["name"] == "Lin"
 
 
+def test_napcat_prepare_character_model_can_chain_search_then_read_material(tmp_path):
+    app = make_app(tmp_path)
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "req_search",
+                            "tool": "search_web",
+                            "query": "tragic scholar character archetype",
+                        }
+                    ]
+                }
+            ),
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "req_read",
+                            "tool": "read_material",
+                            "materialRef": {
+                                "kind": "url",
+                                "url": "https://example.test/scholar",
+                            },
+                        }
+                    ]
+                }
+            ),
+            json.dumps(
+                {
+                    "name": "Iris",
+                    "summary": (
+                        "A tragic scholar adapted for the Keeper, carrying the sealed wing key."
+                    ),
+                    "questions": [],
+                }
+            ),
+        ]
+    )
+    search_calls = []
+
+    def search_web(request: dict) -> dict:
+        search_calls.append(request)
+        return {
+            "requestId": request["id"],
+            "tool": "search_web",
+            "status": "ok",
+            "results": [
+                {
+                    "title": "Tragic Scholar",
+                    "url": "https://example.test/scholar",
+                    "snippet": "The archetype centers guilt and forbidden knowledge.",
+                }
+            ],
+        }
+
+    fetcher = FakeUrlMaterialFetcher(
+        {
+            "https://example.test/scholar": {
+                "url": "https://example.test/scholar",
+                "status": "readable",
+                "title": "Tragic Scholar",
+                "text": "The full source emphasizes careful habits and locked secrets.",
+                "truncated": False,
+            }
+        }
+    )
+    manager = app.state.floor_runtime.group_job_manager
+    manager.prepare_character_runner.provider = provider
+    manager.prepare_character_runner.web_searcher = search_web
+    manager.url_material_fetcher = fetcher
+    scenario_bundle_id = add_bundle_artifact_record(
+        app,
+        write_scenario_bundle(
+            tmp_path / "observatory.scenario-bundle.zip",
+            include_hard_requirements=True,
+        ),
+        "scenario-bundle",
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(862, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.receive_json()
+        websocket.send_json(group_message(863, 200, "I want to be the Keeper."))
+        websocket.receive_json()
+        websocket.send_json(
+            group_message(864, 200, "Make me a tragic scholar adapted for this scenario.")
+        )
+        drafted = websocket.receive_json()
+
+    job_id = active_prepare_job_id(app)
+    job = client.get(f"/jobs/{job_id}").json()
+    third_prompt = provider.requests[2].messages[1]["content"]
+
+    assert search_calls == [
+        {
+            "id": "req_search",
+            "tool": "search_web",
+            "query": "tragic scholar character archetype",
+        }
+    ]
+    assert fetcher.calls == ["https://example.test/scholar"]
+    assert "guilt and forbidden knowledge" in third_prompt
+    assert "careful habits and locked secrets" in third_prompt
+    assert "Iris" in drafted["params"]["message"]
+    assert job["checkpoint"]["pendingCharacterDrafts"]["200"]["name"] == "Iris"
+
+
 def test_napcat_prepare_character_model_sees_available_material_index(tmp_path):
     app = make_app(tmp_path)
     provider = RecordingProvider(
