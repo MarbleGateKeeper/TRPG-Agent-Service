@@ -20,12 +20,19 @@ def test_offline_napcat_flow_smoke_runs_representative_build_prepare_run(tmp_pat
         "safety": "The stop signal is pause; lines are eye injury; veils are romance.",
     }
     assert report["run"]["groupActions"] >= 1
-    assert report["run"]["privateActions"] >= 1
+    assert report["run"]["privateActions"] >= 4
+    assert report["run"]["privateRoutes"] == [
+        {"userId": 200, "message": "Only Lin feels the key warm."},
+        {"userId": 201, "message": "Only Mara hears the second bell."},
+        {"userId": 200, "message": "Both keys turn in the hidden lock."},
+        {"userId": 201, "message": "Both keys turn in the hidden lock."},
+    ]
     assert report["run"]["currentRunArtifactId"].startswith("art_")
     assert report["checks"] == {
         "buildScenarioBundleCreated": True,
         "preparedBundleCreated": True,
         "runStarted": True,
         "publicAndPrivateDelivery": True,
+        "multiUserPrivateRouting": True,
         "runStatePersisted": True,
     }

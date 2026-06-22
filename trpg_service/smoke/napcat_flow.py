@@ -23,7 +23,12 @@ def run_offline_napcat_flow(root: str | Path | None = None) -> dict:
             trpg_artifact_root=root_path / "artifacts",
             trpg_skill_source=_make_fake_skill_source(root_path / "skill-source"),
             model_provider="fake",
-            fake_run_response="〔公开〕The observatory answers.\n〔私·s1〕Your key warms.",
+            fake_run_response=(
+                "〔公开〕The observatory answers.\n"
+                "〔私·s1〕Only Lin feels the key warm.\n"
+                "〔私·s2〕Only Mara hears the second bell.\n"
+                "〔私·s1,s2〕Both keys turn in the hidden lock."
+            ),
             fake_build_response=json.dumps(
                 {
                     "summary": "A compact observatory mystery ready for table setup.",
@@ -70,6 +75,12 @@ def run_offline_napcat_flow(root: str | Path | None = None) -> dict:
         "preparedBundleCreated": bool(prepare["preparedBundleId"]),
         "runStarted": bool(run["runId"]),
         "publicAndPrivateDelivery": run["groupActions"] >= 1 and run["privateActions"] >= 1,
+        "multiUserPrivateRouting": run["privateRoutes"] == [
+            {"userId": 200, "message": "Only Lin feels the key warm."},
+            {"userId": 201, "message": "Only Mara hears the second bell."},
+            {"userId": 200, "message": "Both keys turn in the hidden lock."},
+            {"userId": 201, "message": "Both keys turn in the hidden lock."},
+        ],
         "runStatePersisted": bool(run["currentRunArtifactId"]),
     }
     return {
@@ -143,10 +154,16 @@ def _drive_run(client: Any, websocket, prepared_bundle_id: str) -> dict:
     websocket.send_json(_group_message(300, 200, f"/enter world {prepared_bundle_id}"))
     websocket.receive_json()
     binding = client.get("/adapters/napcat/bindings").json()["items"][0]
-    websocket.send_json(_group_message(301, 200, "I listen at the sealed wing."))
+    websocket.send_json(_group_message(301, 200, "/join"))
     websocket.receive_json()
-    websocket.send_json(_group_message(302, 200, "/go"))
-    actions = [websocket.receive_json() for _ in range(2)]
+    websocket.send_json(_group_message(302, 201, "/join"))
+    websocket.receive_json()
+    websocket.send_json(_group_message(303, 200, "I listen at the sealed wing."))
+    websocket.receive_json()
+    websocket.send_json(_group_message(304, 201, "I watch the telescope stairs."))
+    websocket.receive_json()
+    websocket.send_json(_group_message(305, 200, "/go"))
+    actions = [websocket.receive_json() for _ in range(5)]
     run = client.get(f"/runs/{binding['runId']}").json()
     return {
         "tableId": binding["tableId"],
@@ -154,6 +171,14 @@ def _drive_run(client: Any, websocket, prepared_bundle_id: str) -> dict:
         "currentRunArtifactId": run["currentRunArtifactId"],
         "groupActions": sum(1 for action in actions if action["action"] == "send_group_msg"),
         "privateActions": sum(1 for action in actions if action["action"] == "send_private_msg"),
+        "privateRoutes": [
+            {
+                "userId": action["params"]["user_id"],
+                "message": action["params"]["message"],
+            }
+            for action in actions
+            if action["action"] == "send_private_msg"
+        ],
     }
 
 
