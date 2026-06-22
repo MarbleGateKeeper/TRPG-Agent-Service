@@ -105,7 +105,7 @@ def write_prepared_bundle(path: Path, safety: dict | None = None) -> Path:
     return path
 
 
-def write_rule_prepared_bundle(path: Path) -> Path:
+def write_rule_prepared_bundle(path: Path, engine_text: str | None = None) -> Path:
     rule_dir = "deps/obsidian-d6@0.1.0.ruleengine"
     manifest = {
         "bundleType": "prepared",
@@ -170,16 +170,43 @@ def write_rule_prepared_bundle(path: Path) -> Path:
         archive.writestr(f"{rule_dir}/rules.md", "Roll 2d6; 10+ is a clean success.")
         archive.writestr(
             f"{rule_dir}/engine.py",
+            engine_text
+            or (
+                "def resolve(request, state):\n"
+                "    return {\n"
+                "        'ok': True,\n"
+                "        'outcome': 'clean-success',\n"
+                "        'total': request.get('rollTotal'),\n"
+                "        'scene': state.get('position', {}).get('scene'),\n"
+                "    }\n"
+            ),
+        )
+        archive.writestr(f"{rule_dir}/content/moves.json", "[]")
+    return path
+
+
+def write_rule_prepared_bundle_with_edits(path: Path) -> Path:
+    return write_rule_prepared_bundle(
+        path,
+        engine_text=(
             "def resolve(request, state):\n"
             "    return {\n"
             "        'ok': True,\n"
             "        'outcome': 'clean-success',\n"
-            "        'total': request.get('rollTotal'),\n"
-            "        'scene': state.get('position', {}).get('scene'),\n"
-            "    }\n",
-        )
-        archive.writestr(f"{rule_dir}/content/moves.json", "[]")
-    return path
+            "        'edits': [\n"
+            "            {\n"
+            "                'op': 'add',\n"
+            "                'path': 'worldState.overlay.clocks',\n"
+            "                'value': {'id': 'lock-pressure', 'ticks': 1},\n"
+            "            }\n"
+            "        ],\n"
+            "        'trace': {\n"
+            "            'ruleRef': 'obsidian-d6.check',\n"
+            "            'trace': {'total': request.get('rollTotal')},\n"
+            "        },\n"
+            "    }\n"
+        ),
+    )
 
 
 def create_table_and_run(client: TestClient) -> tuple[str, str]:
@@ -761,6 +788,107 @@ def test_napcat_run_turn_can_resolve_vendored_rule_package(tmp_path):
     assert "opening" in second_prompt
     assert public["action"] == "send_group_msg"
     assert public["params"]["message"] == "The lock opens after a clean success."
+
+
+def test_napcat_rule_engine_edits_and_trace_persist_to_run_state(tmp_path):
+    app = create_app(
+        settings=Settings(
+            trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}",
+            trpg_artifact_root=tmp_path / "artifacts",
+        )
+    )
+    app.state.floor_runtime.provider = SequencedProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "req_rule",
+                            "tool": "resolve_rule",
+                            "package": "obsidian-d6",
+                            "request": {
+                                "kind": "check",
+                                "actor": "pc_1",
+                                "stat": "nerve",
+                                "rollTotal": 12,
+                            },
+                            "state": {"position": {"scene": "opening"}},
+                        }
+                    ]
+                }
+            ),
+            "The lock opens after a clean success.",
+        ]
+    )
+    prepared_bundle = write_rule_prepared_bundle_with_edits(
+        tmp_path / "observatory.prepared-bundle.zip"
+    )
+    prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 725,
+                "raw_message": f"/trpg start {prepared_bundle_id}",
+            }
+        )
+        websocket.receive_json()
+        binding = client.get("/adapters/napcat/bindings").json()["items"][0]
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 726,
+                "raw_message": "/join",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 727,
+                "raw_message": "I test the lock with nerve.",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 728,
+                "raw_message": "/go",
+            }
+        )
+        public = websocket.receive_json()
+
+    updated_run = client.get(f"/runs/{binding['runId']}").json()
+    next_artifact = client.get(f"/artifacts/{updated_run['currentRunArtifactId']}").json()
+    next_run_state = json.loads(Path(next_artifact["path"]).read_text(encoding="utf-8"))
+
+    assert public["params"]["message"] == "The lock opens after a clean success."
+    assert next_run_state["worldState"]["overlay"]["clocks"] == [
+        {"id": "lock-pressure", "ticks": 1}
+    ]
+    assert next_run_state["ruleTraceLog"] == [
+        {
+            "requestId": "req_rule",
+            "rulePackId": "obsidian-d6",
+            "ruleRef": "obsidian-d6.check",
+            "trace": {"total": 12},
+        }
+    ]
 
 
 def test_napcat_go_applies_run_state_patch_without_sending_patch_text(tmp_path):
