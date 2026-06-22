@@ -479,6 +479,111 @@ def test_napcat_go_persists_next_run_artifact(tmp_path):
     ]
 
 
+def test_napcat_go_routes_multi_seat_private_outputs_to_exact_users(tmp_path):
+    app = create_app(
+        settings=Settings(
+            trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}",
+            trpg_artifact_root=tmp_path / "artifacts",
+            fake_run_response=(
+                "〔公开〕The hall clock strikes.\n"
+                "〔私·s1〕Only Lin sees the first key.\n"
+                "〔私·s2〕Only Mara hears the second chime.\n"
+                "〔私·s1,s2〕Both of you feel the hidden stair shift."
+            ),
+        )
+    )
+    prepared_bundle = write_prepared_bundle(tmp_path / "observatory.prepared-bundle.zip")
+    prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 715,
+                "raw_message": f"/trpg start {prepared_bundle_id}",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 716,
+                "raw_message": "/join",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 201,
+                "message_id": 717,
+                "raw_message": "/join",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 718,
+                "raw_message": "I listen for the clock.",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 201,
+                "message_id": 719,
+                "raw_message": "I watch the staircase.",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 720,
+                "raw_message": "/go",
+            }
+        )
+        actions = [websocket.receive_json() for _ in range(5)]
+
+    assert actions[0]["action"] == "send_group_msg"
+    assert actions[0]["params"] == {
+        "group_id": 100,
+        "message": "The hall clock strikes.",
+    }
+    private_actions = actions[1:]
+    assert [action["action"] for action in private_actions] == [
+        "send_private_msg",
+        "send_private_msg",
+        "send_private_msg",
+        "send_private_msg",
+    ]
+    assert [(action["params"]["user_id"], action["params"]["message"]) for action in private_actions] == [
+        (200, "Only Lin sees the first key."),
+        (201, "Only Mara hears the second chime."),
+        (200, "Both of you feel the hidden stair shift."),
+        (201, "Both of you feel the hidden stair shift."),
+    ]
+
+
 def test_napcat_go_applies_run_state_patch_without_sending_patch_text(tmp_path):
     app = create_app(
         settings=Settings(
