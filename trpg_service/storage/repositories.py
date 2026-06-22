@@ -484,3 +484,25 @@ def get_seat_binding_for_run_user(
             SeatBindingRecord.status == "active",
         )
     )
+
+
+def deactivate_seat_binding_for_run_user(
+    session: Session,
+    platform: str,
+    table_id: str,
+    run_id: str,
+    user_id: str,
+) -> SeatBindingRecord | None:
+    binding = get_seat_binding_for_run_user(
+        session,
+        platform=platform,
+        table_id=table_id,
+        run_id=run_id,
+        user_id=user_id,
+    )
+    if binding is None:
+        return None
+    binding.status = "inactive"
+    session.flush()
+    session.refresh(binding)
+    return binding

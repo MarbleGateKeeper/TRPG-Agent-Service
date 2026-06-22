@@ -289,6 +289,69 @@ def test_napcat_runtime_uses_group_binding_for_table_and_run(tmp_path):
     assert persisted_public["delivery"]["table_id"] == table_id
 
 
+def test_napcat_leave_releases_joined_seat_and_private_context(tmp_path):
+    app = create_app(settings=Settings(trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}"))
+    client = TestClient(app)
+    table_id, run_id = create_table_and_run(client)
+    client.post(
+        "/adapters/napcat/bindings",
+        json={"groupId": "100", "tableId": table_id, "runId": run_id},
+    )
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 503,
+                "raw_message": "/join",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 504,
+                "raw_message": "/leave",
+            }
+        )
+        left = websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "private",
+                "user_id": 200,
+                "message_id": 505,
+                "raw_message": "This should not be tied to s1.",
+            }
+        )
+        private_ack = websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 201,
+                "message_id": 506,
+                "raw_message": "/join",
+            }
+        )
+        rejoined = websocket.receive_json()
+
+    assert left["action"] == "send_group_msg"
+    assert "已离开座位 s1" in left["params"]["message"]
+    assert private_ack == {"ok": True, "kind": "message"}
+    assert rejoined["params"]["message"].endswith("s1")
+    assert app.state.floor_runtime.seats.binding_for_user(table_id, "200") is None
+    assert app.state.floor_runtime.seats.binding_for_user(table_id, "201").seat_key == "s1"
+    assert "505" not in app.state.floor_runtime.messages
+
+
 def test_napcat_private_message_uses_joined_group_run_context(tmp_path):
     app = create_app(settings=Settings(trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}"))
     client = TestClient(app)

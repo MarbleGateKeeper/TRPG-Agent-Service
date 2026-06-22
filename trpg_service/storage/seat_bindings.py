@@ -5,6 +5,7 @@ from sqlalchemy.engine import Engine
 from trpg_service.floor.runtime import PrivateRuntimeContext
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.repositories import (
+    deactivate_seat_binding_for_run_user,
     get_run,
     get_seat_binding_by_user,
     get_seat_binding_for_run_user,
@@ -72,3 +73,18 @@ class SeatBindingStore:
                 user_id=user_id,
             )
             return binding.seat_key if binding is not None else None
+
+    def leave(
+        self,
+        table_id: str,
+        run_id: str,
+        user_id: str,
+    ) -> None:
+        with session_scope(self.engine) as session:
+            deactivate_seat_binding_for_run_user(
+                session,
+                platform=self.platform,
+                table_id=table_id,
+                run_id=run_id,
+                user_id=user_id,
+            )

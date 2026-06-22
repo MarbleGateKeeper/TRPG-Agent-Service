@@ -132,6 +132,9 @@ class SeatBindingStore(Protocol):
     def seat_key_for_run_user(self, table_id: str, run_id: str, user_id: str) -> str | None:
         raise NotImplementedError
 
+    def leave(self, table_id: str, run_id: str, user_id: str) -> None:
+        raise NotImplementedError
+
 
 class RunStateStore(Protocol):
     def persist_turn(
@@ -215,6 +218,10 @@ class FloorRuntime:
         if text == "/trpg job status":
             return self._job_status(event)
         context = self._context_for(event)
+        if event.scope == "private" and not self._has_private_run_context(event.user_id):
+            if (actions := await self._record_job_input_async(event)) is not None:
+                return actions
+            return []
         if (rewrite_instruction := self._safety_rewrite_instruction(text)) is not None:
             return self._handle_safety_rewrite(event, context, rewrite_instruction)
         if self._is_safety_rewind_request(text):
@@ -229,6 +236,8 @@ class FloorRuntime:
             return self._handle_safety_signal(event, context, text)
         if text == "/join":
             return self._join(event, context)
+        if text == "/leave":
+            return self._leave(event, context)
         if text == "/go":
             if self._safety_pause_active(context.run_id):
                 return self._safety_pause_message(event, context)
@@ -624,6 +633,11 @@ class FloorRuntime:
             platform_group_id=event.group_id,
         )
 
+    def _has_private_run_context(self, user_id: str | None) -> bool:
+        if user_id is None:
+            return False
+        return user_id in self.private_contexts_by_user
+
     def _join(self, event: NormalizedNapCatEvent, context: RuntimeContext) -> list[dict]:
         if event.user_id is None or event.group_id is None:
             return []
@@ -659,6 +673,29 @@ class FloorRuntime:
                 },
             )
         ]
+
+    def _leave(self, event: NormalizedNapCatEvent, context: RuntimeContext) -> list[dict]:
+        if event.user_id is None or event.group_id is None:
+            return []
+        seat = self.seats.binding_for_user(context.table_id, event.user_id)
+        seat_key = seat.seat_key if seat is not None else None
+        if seat_key is None and self.seat_binding_store is not None:
+            seat_key = self.seat_binding_store.seat_key_for_run_user(
+                context.table_id,
+                context.run_id,
+                event.user_id,
+            )
+        if seat_key is None:
+            return self._group_message(event.group_id, "当前没有绑定座位。")
+        self.seats.leave(context.table_id, event.user_id)
+        self.private_contexts_by_user.pop(event.user_id, None)
+        if self.seat_binding_store is not None:
+            self.seat_binding_store.leave(
+                table_id=context.table_id,
+                run_id=context.run_id,
+                user_id=event.user_id,
+            )
+        return self._group_message(event.group_id, f"已离开座位 {seat_key}")
 
     def _status(self, event: NormalizedNapCatEvent, context: RuntimeContext) -> list[dict]:
         if event.group_id is None:
