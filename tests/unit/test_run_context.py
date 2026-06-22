@@ -973,6 +973,34 @@ async def test_run_turn_runner_accepts_structured_delivery_envelope():
 
 
 @pytest.mark.asyncio
+async def test_run_turn_runner_accepts_common_structured_private_target_aliases():
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "deliveries": [
+                    {
+                        "audience": "private",
+                        "target": "s2",
+                        "text": "Only you hear the second bell.",
+                    }
+                ]
+            }
+        )
+    )
+    runner = RunTurnRunner(provider=provider)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["run_art"],
+        messages=[{"seat": "s2", "channel": "public", "text": "I listen."}],
+    )
+
+    assert output.envelopes[0].kind == "private"
+    assert output.envelopes[0].seat_keys == ["s2"]
+    assert output.envelopes[0].text == "Only you hear the second bell."
+
+
+@pytest.mark.asyncio
 async def test_run_turn_runner_prompt_prefers_structured_delivery_envelope():
     provider = RecordingProvider()
     runner = RunTurnRunner(provider=provider)

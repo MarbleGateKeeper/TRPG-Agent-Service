@@ -443,6 +443,11 @@ def _structured_seat_keys(delivery: dict) -> list[str]:
         or delivery.get("seat")
         or delivery.get("seatKey")
         or delivery.get("seat_key")
+        or delivery.get("target")
+        or delivery.get("targets")
+        or delivery.get("recipient")
+        or delivery.get("recipients")
+        or delivery.get("to")
     )
     if isinstance(value, str):
         return [part.strip() for part in value.split(",") if part.strip()]
