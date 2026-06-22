@@ -852,6 +852,7 @@ class FloorRuntime:
             return []
         open_batch = self.batcher.open_batches.get(context.run_id)
         open_batch_message_count = len(open_batch.message_ids) if open_batch is not None else 0
+        provider_name = _provider_status_name(self.provider)
         message = "\n".join(
             [
                 "TRPG Service Status",
@@ -859,7 +860,7 @@ class FloorRuntime:
                 f"run={context.run_id}",
                 f"seats={len(self.seats.seats.get(context.table_id, []))}",
                 f"openBatchMessages={open_batch_message_count}",
-                f"provider={type(self.provider).__name__}",
+                f"provider={provider_name}",
                 f"outbox={type(self.outbox).__name__}",
             ]
         )
@@ -1362,3 +1363,18 @@ class FloorRuntime:
             if resolved is not None and resolved.kind == "run-json":
                 return resolved.path
         return None
+
+
+def _provider_status_name(provider: ModelProvider) -> str:
+    seen: set[int] = set()
+    current = provider
+    while id(current) not in seen:
+        seen.add(id(current))
+        for attr in ("inner", "default_provider"):
+            child = getattr(current, attr, None)
+            if child is not None:
+                current = child
+                break
+        else:
+            return type(current).__name__
+    return type(provider).__name__

@@ -52,7 +52,34 @@ def add_bundle_artifact_record(app, bundle_path: Path, kind: str) -> str:
         source={"type": "imported-local", "sourcePath": str(bundle_path)},
     )
     with session_scope(app.state.engine) as session:
-        return add_artifact(session, artifact).id
+        artifact_id = add_artifact(session, artifact).id
+    if kind == "prepared-bundle":
+        script_stage_run_start(app, artifact_id)
+    return artifact_id
+
+
+def script_stage_run_start(app, prepared_bundle_id: str) -> None:
+    app.state.stage_session_service.provider = SequencedProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "select_prepared",
+                            "tool": "select_prepared_bundle",
+                            "artifactId": prepared_bundle_id,
+                        },
+                        {
+                            "id": "start_run",
+                            "tool": "start_run_from_prepared_bundle",
+                        },
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            "The world opens.",
+        ]
+    )
 
 
 class SequencedProvider:
@@ -2242,6 +2269,23 @@ def test_napcat_skip_during_safety_pause_clears_pause_without_model_call(tmp_pat
 def test_napcat_enter_world_command_rejects_non_prepared_bundle(tmp_path):
     app = create_app(settings=Settings(trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}"))
     scenario_bundle_id = add_artifact_record(app, "scenario-bundle", bundle_status="valid")
+    app.state.stage_session_service.provider = SequencedProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "select_prepared",
+                            "tool": "select_prepared_bundle",
+                            "artifactId": scenario_bundle_id,
+                        }
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            "That artifact is not a prepared-bundle, so I cannot enter it as a world.",
+        ]
+    )
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:

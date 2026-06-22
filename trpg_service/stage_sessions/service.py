@@ -280,6 +280,13 @@ class InMemoryStageSessionService:
                     f"profileSha256={profile.sha256}\n"
                     f"{profile.content}"
                 )
+                for reference in profile.references:
+                    system_content += (
+                        "\n\nSTAGE_PROFILE_REFERENCE "
+                        f"{profile.stage} path={reference.path} "
+                        f"referenceSha256={reference.sha256}\n"
+                        f"{reference.content}"
+                    )
         messages = [
             {
                 "role": "system",

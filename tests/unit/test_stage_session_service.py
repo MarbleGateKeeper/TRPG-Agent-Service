@@ -236,6 +236,73 @@ async def test_stage_session_prompt_includes_matching_skill_profile(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_stage_session_prompt_includes_matching_profile_references(tmp_path):
+    source = tmp_path / "skill-source"
+    for stage, body in {
+        "build-world": "BUILD WORLD PROFILE.",
+        "prepare-world": "PREPARE WORLD PROFILE.",
+        "run-world": "RUN WORLD PROFILE.",
+    }.items():
+        skill_dir = source / "skills" / stage
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(body, encoding="utf-8")
+        (skill_dir / "references").mkdir()
+    (source / "skills" / "build-world" / "references" / "worldgen-protocol.md").write_text(
+        "BUILD WORLDGEN REFERENCE",
+        encoding="utf-8",
+    )
+    (source / "skills" / "build-world" / "references" / "canon-fidelity.md").write_text(
+        "BUILD CANON REFERENCE",
+        encoding="utf-8",
+    )
+    (source / "skills" / "build-world" / "references" / "creation-texture.md").write_text(
+        "UNLISTED BUILD REFERENCE",
+        encoding="utf-8",
+    )
+    (source / "skills" / "prepare-world" / "references" / "session-zero.md").write_text(
+        "PREPARE SESSION REFERENCE",
+        encoding="utf-8",
+    )
+    (source / "skills" / "run-world" / "references" / "session-state.md").write_text(
+        "RUN SESSION STATE REFERENCE",
+        encoding="utf-8",
+    )
+    provider = SequentialProvider(["I can continue naturally."])
+    service = InMemoryStageSessionService(
+        provider=provider,
+        stage_profiles=StageProfileProvider(source),
+    )
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="Create a dragon senate world.",
+            group_id="100",
+            user_id="200",
+            message_id="m_profile_refs",
+            raw={},
+        )
+    )
+
+    system_prompt = provider.requests[0].messages[0]["content"]
+    assert (
+        "STAGE_PROFILE_REFERENCE build-world "
+        "path=skills/build-world/references/worldgen-protocol.md"
+    ) in system_prompt
+    assert (
+        "STAGE_PROFILE_REFERENCE build-world "
+        "path=skills/build-world/references/canon-fidelity.md"
+    ) in system_prompt
+    assert "BUILD WORLDGEN REFERENCE" in system_prompt
+    assert "BUILD CANON REFERENCE" in system_prompt
+    assert "referenceSha256" in system_prompt
+    assert "UNLISTED BUILD REFERENCE" not in system_prompt
+    assert "PREPARE SESSION REFERENCE" not in system_prompt
+    assert "RUN SESSION STATE REFERENCE" not in system_prompt
+
+
+@pytest.mark.asyncio
 async def test_stage_session_injects_runtime_context_for_tools():
     seen_contexts = []
 

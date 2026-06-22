@@ -456,13 +456,15 @@ def write_library_bundle(
 
 
 def make_app(tmp_path: Path):
-    return create_app(
+    app = create_app(
         settings=Settings(
             trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}",
             trpg_artifact_root=tmp_path / "artifacts",
             trpg_skill_source=make_fake_skill_source(tmp_path / "skill-source"),
         )
     )
+    app.state.floor_runtime.stage_session_service = None
+    return app
 
 
 def active_prepare_job_id(app, group_id: str = "100") -> str:
@@ -975,7 +977,7 @@ def test_napcat_build_job_records_rule_package_product_type(tmp_path):
     assert job["checkpoint"]["currentMilestone"]["title"] == "规则范围"
 
 
-def test_napcat_build_control_without_active_job_is_player_facing(tmp_path):
+def test_napcat_build_control_without_active_job_is_ignored(tmp_path):
     app = make_app(tmp_path)
     client = TestClient(app)
 
@@ -983,10 +985,7 @@ def test_napcat_build_control_without_active_job_is_player_facing(tmp_path):
         websocket.send_json(group_message(82701, 200, "/trpg build accept"))
         response = websocket.receive_json()
 
-    assert response["action"] == "send_group_msg"
-    assert_player_facing_build_guidance(response["params"]["message"])
-    assert "没有" in response["params"]["message"]
-    assert "共创" in response["params"]["message"]
+    assert response == {"ok": True, "kind": "message"}
 
 
 def test_napcat_build_background_package_accept_advances_product_milestone(tmp_path):

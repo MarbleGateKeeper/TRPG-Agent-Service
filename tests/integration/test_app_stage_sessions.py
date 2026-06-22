@@ -61,6 +61,35 @@ def make_skill_source(root: Path) -> Path:
             f"{stage} app profile",
             encoding="utf-8",
         )
+        (skill_dir / "references").mkdir()
+    (
+        root
+        / "skills"
+        / "build-world"
+        / "references"
+        / "worldgen-protocol.md"
+    ).write_text("build-world app worldgen reference", encoding="utf-8")
+    (
+        root
+        / "skills"
+        / "build-world"
+        / "references"
+        / "canon-fidelity.md"
+    ).write_text("build-world app canon reference", encoding="utf-8")
+    (
+        root
+        / "skills"
+        / "prepare-world"
+        / "references"
+        / "session-zero.md"
+    ).write_text("prepare-world app session reference", encoding="utf-8")
+    (
+        root
+        / "skills"
+        / "run-world"
+        / "references"
+        / "session-state.md"
+    ).write_text("run-world app session-state reference", encoding="utf-8")
     return root
 
 
@@ -764,6 +793,32 @@ def test_app_stage_session_service_injects_skill_source_profile(tmp_path):
     assert "STAGE_PROFILE build-world" in system_prompt
     assert "build-world app profile" in system_prompt
     assert "prepare-world app profile" not in system_prompt
+
+
+def test_app_stage_session_service_injects_allowed_skill_reference_profiles(tmp_path):
+    app = make_app_with_skill_source(tmp_path)
+    provider = SequentialProvider(["The profile references are loaded."])
+    app.state.stage_session_service.provider = provider
+
+    client = TestClient(app)
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                23,
+                "/create world Build from the app skill profile references.",
+            )
+        )
+        websocket.receive_json()
+
+    system_prompt = provider.requests[0].messages[0]["content"]
+    assert (
+        "STAGE_PROFILE_REFERENCE build-world "
+        "path=skills/build-world/references/worldgen-protocol.md"
+    ) in system_prompt
+    assert "build-world app worldgen reference" in system_prompt
+    assert "build-world app canon reference" in system_prompt
+    assert "prepare-world app session reference" not in system_prompt
+    assert "run-world app session-state reference" not in system_prompt
 
 
 def test_app_stage_session_service_wires_build_tools(tmp_path):
