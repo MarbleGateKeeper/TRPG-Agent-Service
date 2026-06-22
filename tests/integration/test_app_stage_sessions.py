@@ -185,3 +185,13 @@ def test_app_stage_session_service_wires_workspace_and_run_tools(tmp_path):
         "sourcePreparedBundle"
     ]["artifactId"] == prepared_id
     assert provider.requests[0].purpose == "run-world"
+
+
+def test_app_stage_session_service_wires_material_tools(tmp_path):
+    app = make_app(tmp_path)
+
+    tool_names = set(app.state.stage_session_service.tool_handlers)
+
+    assert "inspect_artifact" in tool_names
+    assert "register_material_ref" in tool_names
+    assert "read_material" in tool_names

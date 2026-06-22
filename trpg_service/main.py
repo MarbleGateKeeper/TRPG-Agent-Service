@@ -15,6 +15,7 @@ from trpg_service.runners.build_world import BuildMilestoneRunner
 from trpg_service.runners.prepare_character import PrepareCharacterRunner
 from trpg_service.runners.prepare_menu_selection import PrepareMenuSelectionRunner
 from trpg_service.runners.prepare_safety import PrepareSafetyRunner
+from trpg_service.stage_sessions.material_tools import StageMaterialTools
 from trpg_service.stage_sessions.prepare_tools import PrepareStageTools
 from trpg_service.stage_sessions.run_tools import RunStageTools
 from trpg_service.stage_sessions.service import InMemoryStageSessionService
@@ -70,6 +71,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         group_job_manager.read_material
     )
     stage_tool_handlers = StageWorkspaceTools().tool_handlers()
+    stage_tool_handlers.update(
+        StageMaterialTools(
+            app.state.engine,
+            url_material_fetcher=group_job_manager.url_material_fetcher,
+        ).tool_handlers()
+    )
     stage_tool_handlers.update(PrepareStageTools(app.state.engine).tool_handlers())
     stage_tool_handlers.update(RunStageTools(app.state.engine).tool_handlers())
     app.state.stage_session_service = InMemoryStageSessionService(
