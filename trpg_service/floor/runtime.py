@@ -238,6 +238,11 @@ class FloorRuntime:
             )
         ) is not None:
             if self.stage_session_service is not None:
+                if not create_world_brief:
+                    return self._group_message(
+                        event.group_id,
+                        "用法：/create world <自然语言创作需求>",
+                    )
                 return await self._handle_stage_command_async(
                     event,
                     "build-world",

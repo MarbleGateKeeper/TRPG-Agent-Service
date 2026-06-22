@@ -81,3 +81,27 @@ async def test_create_world_does_not_call_legacy_build_job_when_stage_session_ex
     assert service.inbounds[0].stage == "build-world"
     assert service.inbounds[0].text == "从昨晚的 run 结局继续创作一个新剧本"
     assert actions[0]["params"]["message"] == "我会先把这当作创世会话。"
+
+
+@pytest.mark.asyncio
+async def test_empty_create_world_command_returns_usage_without_stage_call():
+    service = ScriptedStageSessionService(replies=["should not be used"])
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=service,
+    )
+    event = NormalizedNapCatEvent(
+        kind="message",
+        scope="group",
+        text="/create world",
+        group_id="100",
+        user_id="200",
+        message_id="m3",
+        raw={},
+    )
+
+    actions = await runtime.handle_event(event)
+
+    assert service.inbounds == []
+    assert actions[0]["action"] == "send_group_msg"
+    assert actions[0]["params"]["message"].startswith("用法：/create world")

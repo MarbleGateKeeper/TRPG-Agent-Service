@@ -21,6 +21,12 @@ def make_settings(tmp_path, **overrides) -> Settings:
     return Settings(_env_file=None, **values)
 
 
+def make_memory_runtime_app(tmp_path, **overrides):
+    app = create_app(settings=make_settings(tmp_path, **overrides))
+    app.state.floor_runtime.context_resolver = None
+    return app
+
+
 class RecordingProvider:
     def __init__(
         self,
@@ -428,7 +434,8 @@ def test_napcat_create_world_without_brief_returns_readable_usage(tmp_path):
 
 
 def test_napcat_websocket_join_returns_group_action(tmp_path):
-    client = TestClient(create_app(settings=make_settings(tmp_path)))
+    app = make_memory_runtime_app(tmp_path)
+    client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(
@@ -449,7 +456,8 @@ def test_napcat_websocket_join_returns_group_action(tmp_path):
 
 
 def test_napcat_websocket_go_returns_public_and_private_actions(tmp_path):
-    client = TestClient(create_app(settings=make_settings(tmp_path)))
+    app = make_memory_runtime_app(tmp_path)
+    client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(
@@ -498,7 +506,7 @@ def test_napcat_websocket_go_returns_public_and_private_actions(tmp_path):
 
 
 def test_napcat_websocket_receipt_marks_outbox_sent(tmp_path):
-    app = create_app(settings=make_settings(tmp_path))
+    app = make_memory_runtime_app(tmp_path)
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
@@ -544,7 +552,7 @@ def test_napcat_websocket_receipt_marks_outbox_sent(tmp_path):
 
 
 def test_napcat_websocket_receipt_accepts_onebot_retcode_success(tmp_path):
-    app = create_app(settings=make_settings(tmp_path))
+    app = make_memory_runtime_app(tmp_path)
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
@@ -593,7 +601,9 @@ def test_napcat_websocket_receipt_accepts_onebot_retcode_success(tmp_path):
 
 def test_napcat_websocket_persists_outbox_actions_and_receipts(tmp_path):
     settings = make_settings(tmp_path)
-    client = TestClient(create_app(settings=settings))
+    app = create_app(settings=settings)
+    app.state.floor_runtime.context_resolver = None
+    client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(
@@ -653,7 +663,9 @@ def test_napcat_websocket_persists_outbox_actions_and_receipts(tmp_path):
 def test_napcat_websocket_replays_only_pending_outbox_after_restart(tmp_path):
     db_url = f"sqlite:///{tmp_path / 'service.db'}"
     settings = make_settings(tmp_path, trpg_db_url=db_url)
-    client = TestClient(create_app(settings=settings))
+    app = create_app(settings=settings)
+    app.state.floor_runtime.context_resolver = None
+    client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(
@@ -693,7 +705,9 @@ def test_napcat_websocket_replays_only_pending_outbox_after_restart(tmp_path):
         websocket.send_json({"status": "ok", "echo": public["echo"]})
         websocket.receive_json()
 
-    restarted_client = TestClient(create_app(settings=make_settings(tmp_path, trpg_db_url=db_url)))
+    restarted_app = create_app(settings=make_settings(tmp_path, trpg_db_url=db_url))
+    restarted_app.state.floor_runtime.context_resolver = None
+    restarted_client = TestClient(restarted_app)
 
     with restarted_client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json({"post_type": "meta_event", "meta_event_type": "lifecycle"})
@@ -709,7 +723,7 @@ def test_napcat_websocket_replays_only_pending_outbox_after_restart(tmp_path):
 
 
 def test_napcat_websocket_deduplicates_replayed_inbound_message_ids(tmp_path):
-    app = create_app(settings=make_settings(tmp_path))
+    app = make_memory_runtime_app(tmp_path)
     app.state.floor_runtime.provider = RecordingProvider()
     client = TestClient(app)
 
@@ -759,7 +773,7 @@ def test_napcat_websocket_deduplicates_replayed_inbound_message_ids(tmp_path):
 
 
 def test_napcat_websocket_segment_only_message_reaches_run_prompt(tmp_path):
-    app = create_app(settings=make_settings(tmp_path))
+    app = make_memory_runtime_app(tmp_path)
     app.state.floor_runtime.provider = RecordingProvider(response_text="Noted.")
     client = TestClient(app)
 
@@ -809,7 +823,7 @@ def test_napcat_websocket_segment_only_message_reaches_run_prompt(tmp_path):
 
 
 def test_napcat_websocket_blank_segment_message_is_not_batched(tmp_path):
-    app = create_app(settings=make_settings(tmp_path))
+    app = make_memory_runtime_app(tmp_path)
     app.state.floor_runtime.provider = RecordingProvider(response_text="Noted.")
     client = TestClient(app)
 
@@ -858,6 +872,7 @@ def test_napcat_websocket_blank_segment_message_is_not_batched(tmp_path):
 def test_napcat_websocket_deduplicates_replayed_inbound_message_ids_after_restart(tmp_path):
     db_url = f"sqlite:///{tmp_path / 'service.db'}"
     app = create_app(settings=make_settings(tmp_path, trpg_db_url=db_url))
+    app.state.floor_runtime.context_resolver = None
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
@@ -887,6 +902,7 @@ def test_napcat_websocket_deduplicates_replayed_inbound_message_ids_after_restar
         websocket.receive_json()
 
     restarted_app = create_app(settings=make_settings(tmp_path, trpg_db_url=db_url))
+    restarted_app.state.floor_runtime.context_resolver = None
     restarted_app.state.floor_runtime.provider = RecordingProvider()
     restarted_client = TestClient(restarted_app)
 
@@ -932,7 +948,9 @@ def test_napcat_websocket_uses_configured_fake_provider_response(tmp_path):
         tmp_path,
         fake_run_response="〔公开〕Configured public.\n〔私·s1〕Configured private.",
     )
-    client = TestClient(create_app(settings=settings))
+    app = create_app(settings=settings)
+    app.state.floor_runtime.context_resolver = None
+    client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(
@@ -975,7 +993,7 @@ def test_napcat_websocket_uses_configured_fake_provider_response(tmp_path):
 
 
 def test_napcat_websocket_provider_failure_returns_group_error_without_losing_batch(tmp_path):
-    app = create_app(settings=make_settings(tmp_path))
+    app = make_memory_runtime_app(tmp_path)
     app.state.floor_runtime.provider = FailingProvider()
     client = TestClient(app)
 
