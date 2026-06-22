@@ -86,6 +86,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "model": settings.openai_model,
                 "timeoutSec": settings.openai_timeout_sec,
                 "apiKeyConfigured": bool(settings.openai_api_key),
+                "phaseOverrides": _model_phase_overrides(settings),
             },
             "webSearch": {
                 "enabled": bool(settings.web_search_endpoint_url),
@@ -101,6 +102,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         }
 
     return app
+
+
+def _model_phase_overrides(settings: Settings) -> dict:
+    return {
+        phase: {
+            "enabled": _phase_model_override_enabled(settings, phase),
+            "baseUrl": getattr(settings, f"{phase}_openai_base_url")
+            or settings.openai_base_url,
+            "model": getattr(settings, f"{phase}_openai_model")
+            or settings.openai_model,
+            "apiKeyConfigured": bool(
+                getattr(settings, f"{phase}_openai_api_key")
+                or settings.openai_api_key
+            ),
+        }
+        for phase in ("run", "build", "prepare")
+    }
+
+
+def _phase_model_override_enabled(settings: Settings, phase: str) -> bool:
+    return any(
+        [
+            getattr(settings, f"{phase}_openai_base_url"),
+            getattr(settings, f"{phase}_openai_api_key"),
+            getattr(settings, f"{phase}_openai_model"),
+            getattr(settings, f"{phase}_openai_timeout_sec") is not None,
+        ]
+    )
 
 
 app = create_app()

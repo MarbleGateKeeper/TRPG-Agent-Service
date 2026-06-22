@@ -1,8 +1,12 @@
 from pathlib import Path
+import os
 
 import pytest
 
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
+
+
+os.environ.setdefault("MODEL_PROVIDER", "fake")
 
 
 @pytest.fixture()

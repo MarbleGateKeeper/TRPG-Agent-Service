@@ -62,13 +62,14 @@ def test_diagnostics_endpoint_reports_runtime_configuration_without_secrets(tmp_
     payload = response.json()
     assert payload["status"] == "ok"
     assert payload["service"] == "Obsidian Gate"
-    assert payload["model"] == {
-        "provider": "openai-compatible",
-        "baseUrl": "https://api.example.test/v1/",
-        "model": "model-a",
-        "timeoutSec": 45.0,
-        "apiKeyConfigured": True,
-    }
+    assert payload["model"]["provider"] == "openai-compatible"
+    assert payload["model"]["baseUrl"] == "https://api.example.test/v1/"
+    assert payload["model"]["model"] == "model-a"
+    assert payload["model"]["timeoutSec"] == 45.0
+    assert payload["model"]["apiKeyConfigured"] is True
+    assert payload["model"]["phaseOverrides"]["run"]["enabled"] is False
+    assert payload["model"]["phaseOverrides"]["build"]["enabled"] is False
+    assert payload["model"]["phaseOverrides"]["prepare"]["enabled"] is False
     assert payload["webSearch"] == {"enabled": True, "apiKeyConfigured": True}
     assert payload["napcat"] == {"accessTokenConfigured": True}
     assert payload["storage"]["dbUrl"].startswith("sqlite:///")
@@ -76,6 +77,49 @@ def test_diagnostics_endpoint_reports_runtime_configuration_without_secrets(tmp_
     assert "secret-key" not in response.text
     assert "search-secret" not in response.text
     assert "napcat-secret" not in response.text
+
+
+def test_diagnostics_endpoint_reports_phase_model_overrides_without_secrets(tmp_path):
+    settings = make_settings(
+        tmp_path,
+        model_provider="openai-compatible",
+        openai_base_url="https://api.example.test/v1",
+        openai_api_key="default-secret",
+        openai_model="default-model",
+        run_openai_base_url="https://run.example.test/v1",
+        run_openai_api_key="run-secret",
+        run_openai_model="deepseek-roleplay",
+        build_openai_model="builder-model",
+        prepare_openai_model="prepare-model",
+    )
+    client = TestClient(create_app(settings=settings))
+
+    response = client.get("/diagnostics")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["model"]["phaseOverrides"] == {
+        "run": {
+            "enabled": True,
+            "baseUrl": "https://run.example.test/v1",
+            "model": "deepseek-roleplay",
+            "apiKeyConfigured": True,
+        },
+        "build": {
+            "enabled": True,
+            "baseUrl": "https://api.example.test/v1",
+            "model": "builder-model",
+            "apiKeyConfigured": True,
+        },
+        "prepare": {
+            "enabled": True,
+            "baseUrl": "https://api.example.test/v1",
+            "model": "prepare-model",
+            "apiKeyConfigured": True,
+        },
+    }
+    assert "default-secret" not in response.text
+    assert "run-secret" not in response.text
 
 
 def test_napcat_websocket_accepts_lifecycle_event(tmp_path):

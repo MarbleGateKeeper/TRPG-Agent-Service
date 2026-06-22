@@ -1,14 +1,29 @@
 import pytest
 
-from trpg_service.ai.providers.base import ModelRequest
+from trpg_service.ai.providers.base import ModelRequest, ModelResponse
 from trpg_service.ai.providers.factory import ProviderConfigurationError, create_model_provider
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.ai.providers.openai_compatible import OpenAICompatibleProvider
+from trpg_service.ai.providers.phase_routing import PhaseRoutedModelProvider
 from trpg_service.config import Settings
 
 
+class RecordingProvider:
+    def __init__(self, name: str):
+        self.name = name
+        self.requests = []
+
+    async def complete(self, request):
+        self.requests.append(request)
+        return ModelResponse(text=self.name)
+
+
+def make_test_settings(**values) -> Settings:
+    return Settings(_env_file=None, **values)
+
+
 def test_default_provider_is_fake_for_local_smoke():
-    settings = Settings()
+    settings = make_test_settings()
 
     provider = create_model_provider(settings)
 
@@ -17,7 +32,10 @@ def test_default_provider_is_fake_for_local_smoke():
 
 @pytest.mark.asyncio
 async def test_fake_provider_separates_build_and_run_responses():
-    settings = Settings(fake_run_response="run-output", fake_build_response="build-output")
+    settings = make_test_settings(
+        fake_run_response="run-output",
+        fake_build_response="build-output",
+    )
 
     provider = create_model_provider(settings)
 
@@ -28,7 +46,7 @@ async def test_fake_provider_separates_build_and_run_responses():
 
 
 def test_openai_compatible_provider_uses_settings():
-    settings = Settings(
+    settings = make_test_settings(
         model_provider="openai-compatible",
         openai_base_url="https://api.example.test/v1/",
         openai_api_key="key",
@@ -45,8 +63,70 @@ def test_openai_compatible_provider_uses_settings():
     assert provider.timeout_sec == 45
 
 
+def test_openai_compatible_provider_accepts_common_vendor_aliases():
+    settings = make_test_settings(
+        model_provider="packyapi",
+        openai_base_url="https://api.packy.example/v1",
+        openai_api_key="key",
+        openai_model="deepseek-v4-pro",
+    )
+
+    provider = create_model_provider(settings)
+
+    assert isinstance(provider, OpenAICompatibleProvider)
+    assert provider.base_url == "https://api.packy.example/v1"
+    assert provider.model == "deepseek-v4-pro"
+
+
+def test_openai_compatible_provider_can_route_by_phase_settings():
+    settings = make_test_settings(
+        model_provider="openai-compatible",
+        openai_base_url="https://default.example.test/v1",
+        openai_api_key="default-key",
+        openai_model="default-model",
+        run_openai_base_url="https://run.example.test/v1",
+        run_openai_api_key="run-key",
+        run_openai_model="run-model",
+        build_openai_base_url="https://build.example.test/v1",
+        build_openai_api_key="build-key",
+        build_openai_model="build-model",
+        prepare_openai_base_url="https://prepare.example.test/v1",
+        prepare_openai_api_key="prepare-key",
+        prepare_openai_model="prepare-model",
+    )
+
+    provider = create_model_provider(settings)
+
+    assert isinstance(provider, PhaseRoutedModelProvider)
+    assert provider.provider_for_purpose("run").model == "run-model"
+    assert provider.provider_for_purpose("build").model == "build-model"
+    assert provider.provider_for_purpose("prepare-character").model == "prepare-model"
+    assert provider.provider_for_purpose("prepare-menu-selection").model == "prepare-model"
+    assert provider.provider_for_purpose("prepare-safety").model == "prepare-model"
+    assert provider.provider_for_purpose("other").model == "default-model"
+    assert provider.provider_for_purpose("run").base_url == "https://run.example.test/v1"
+    assert provider.provider_for_purpose("build").api_key == "build-key"
+
+
+@pytest.mark.asyncio
+async def test_phase_routed_provider_delegates_complete_to_selected_provider():
+    run_provider = RecordingProvider("run-output")
+    prepare_provider = RecordingProvider("prepare-output")
+    provider = PhaseRoutedModelProvider(
+        RecordingProvider("default-output"),
+        run_provider=run_provider,
+        prepare_provider=prepare_provider,
+    )
+
+    response = await provider.complete(ModelRequest(purpose="prepare-character", messages=[]))
+
+    assert response.text == "prepare-output"
+    assert len(prepare_provider.requests) == 1
+    assert run_provider.requests == []
+
+
 def test_openai_compatible_provider_requires_api_key_and_model():
-    settings = Settings(
+    settings = make_test_settings(
         model_provider="openai-compatible",
         openai_api_key="",
         openai_model="",
@@ -57,7 +137,7 @@ def test_openai_compatible_provider_requires_api_key_and_model():
 
 
 def test_unknown_provider_is_rejected():
-    settings = Settings(model_provider="unknown")
+    settings = make_test_settings(model_provider="unknown")
 
     with pytest.raises(ProviderConfigurationError, match="unsupported model provider"):
         create_model_provider(settings)
