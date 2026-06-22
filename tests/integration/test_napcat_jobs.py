@@ -1992,6 +1992,84 @@ def test_napcat_build_scenario_vendors_referenced_library_artifacts(tmp_path):
     assert "visible risk die" in vendored_rules
 
 
+def test_napcat_build_scenario_keeps_colliding_vendored_rule_paths_distinct(tmp_path):
+    app = make_app(tmp_path)
+    client = TestClient(app)
+    first_bundle = write_library_bundle(
+        tmp_path / "risk-slash.rule-package-bundle.zip",
+        bundle_type="rule-package",
+        primary_role="rule-engine",
+        primary_file="package.ruleengine.json",
+        primary_doc={
+            "meta": {"id": "risk/die", "version": "0.1.0", "title": "Slash Risk Die"},
+            "entry": "engine.py",
+            "rulesDoc": "rules.md",
+        },
+        build_provenance={"phase": "build-world", "productType": "rule-package"},
+        extra_members={
+            "engine.py": "def resolve(request, state):\n    return {'ok': True, 'src': 'slash'}\n",
+            "rules.md": "# Slash Risk Die\n\nUse the slash package rule.",
+        },
+    )
+    second_bundle = write_library_bundle(
+        tmp_path / "risk-space.rule-package-bundle.zip",
+        bundle_type="rule-package",
+        primary_role="rule-engine",
+        primary_file="package.ruleengine.json",
+        primary_doc={
+            "meta": {"id": "risk die", "version": "0.1.0", "title": "Space Risk Die"},
+            "entry": "engine.py",
+            "rulesDoc": "rules.md",
+        },
+        build_provenance={"phase": "build-world", "productType": "rule-package"},
+        extra_members={
+            "engine.py": "def resolve(request, state):\n    return {'ok': True, 'src': 'space'}\n",
+            "rules.md": "# Space Risk Die\n\nUse the space package rule.",
+        },
+    )
+    first_id = add_bundle_artifact_record(app, first_bundle, "rule-package")
+    second_id = add_bundle_artifact_record(app, second_bundle, "rule-package")
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                827,
+                200,
+                f"/trpg build Make a scenario using {first_id} and {second_id}.",
+            )
+        )
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+        accept_all_build_milestones(websocket, 828)
+        websocket.send_json(group_message(833, 200, "/trpg build confirm"))
+        confirmed = websocket.receive_json()
+
+    scenario_bundle_id = re.search(
+        r"scenarioBundle=(art_[0-9a-f]+)",
+        confirmed["params"]["message"],
+    ).group(1)
+    artifact = client.get(f"/artifacts/{scenario_bundle_id}").json()
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        rule_entries = [
+            item
+            for item in manifest["vendoredDependencies"]
+            if item["role"] == "rule-engine"
+        ]
+        archive_text = {
+            name: archive.read(name).decode("utf-8")
+            for name in archive.namelist()
+            if name.endswith("rules.md")
+        }
+
+    assert job_id
+    assert [entry["package"] for entry in rule_entries] == ["risk/die", "risk die"]
+    assert len({entry["file"] for entry in rule_entries}) == 2
+    assert len(archive_text) == 2
+    assert any("slash package rule" in text for text in archive_text.values())
+    assert any("space package rule" in text for text in archive_text.values())
+
+
 def test_scenario_library_dependency_dest_paths_sanitize_package_id_and_version(tmp_path):
     app = make_app(tmp_path)
     manager = app.state.floor_runtime.group_job_manager

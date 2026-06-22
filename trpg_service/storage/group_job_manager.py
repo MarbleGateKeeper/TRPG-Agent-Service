@@ -3383,11 +3383,17 @@ class DatabaseGroupJobManager:
             "manifestEntries": [],
             "members": {},
         }
+        reserved_member_paths: set[str] = set()
+        reserved_dependency_roots: set[str] = set()
         for artifact_id in job.input_artifact_ids or []:
             artifact = get_artifact(session, artifact_id)
             if artifact is None or artifact.kind not in {"background-package", "rule-package"}:
                 continue
-            dependency = self._scenario_dependency_from_library_artifact(artifact)
+            dependency = self._scenario_dependency_from_library_artifact(
+                artifact,
+                reserved_member_paths=reserved_member_paths,
+                reserved_dependency_roots=reserved_dependency_roots,
+            )
             if dependency is None:
                 continue
             if artifact.kind == "background-package":
@@ -3396,6 +3402,10 @@ class DatabaseGroupJobManager:
                 dependency_state["rulePackages"].append(dependency["ref"])
             dependency_state["manifestEntries"].append(dependency["manifestEntry"])
             dependency_state["members"].update(dependency["members"])
+            reserved_member_paths.update(dependency["members"])
+            dependency_root = dependency.get("dependencyRoot")
+            if isinstance(dependency_root, str):
+                reserved_dependency_roots.add(dependency_root)
         dependency_state["backgroundPackages"] = self._dedupe_dependency_refs(
             dependency_state["backgroundPackages"],
         )
@@ -3404,7 +3414,12 @@ class DatabaseGroupJobManager:
         )
         return dependency_state
 
-    def _scenario_dependency_from_library_artifact(self, artifact: ArtifactRecord) -> dict | None:
+    def _scenario_dependency_from_library_artifact(
+        self,
+        artifact: ArtifactRecord,
+        reserved_member_paths: set[str] | None = None,
+        reserved_dependency_roots: set[str] | None = None,
+    ) -> dict | None:
         path = Path(artifact.path)
         try:
             with ZipFile(path, "r") as archive:
@@ -3424,12 +3439,14 @@ class DatabaseGroupJobManager:
                         primary_file,
                         package_id,
                         version,
+                        reserved_member_paths or set(),
                     )
                 return self._rule_dependency_from_archive(
                     archive,
                     primary_file,
                     package_id,
                     version,
+                    reserved_dependency_roots or set(),
                 )
         except (BadZipFile, OSError, KeyError, UnicodeDecodeError, json.JSONDecodeError):
             return None
@@ -3440,10 +3457,18 @@ class DatabaseGroupJobManager:
         primary_file: str,
         package_id: str,
         version: str,
+        reserved_member_paths: set[str],
     ) -> dict:
         path_id = self._safe_dependency_path_segment(package_id)
         path_version = self._safe_dependency_path_segment(version)
-        dest = f"deps/{path_id}@{path_version}.bgpkg.json"
+        base_name = f"{path_id}@{path_version}"
+        dest = self._unique_background_dependency_file(
+            base_name,
+            package_id,
+            version,
+            primary_file,
+            reserved_member_paths,
+        )
         data = archive.read(primary_file)
         return {
             "ref": {"package": package_id, "version": version},
@@ -3455,6 +3480,7 @@ class DatabaseGroupJobManager:
                 "sha256": self._sha256_bytes(data),
             },
             "members": {dest: data},
+            "dependencyRoot": dest,
         }
 
     def _rule_dependency_from_archive(
@@ -3463,10 +3489,18 @@ class DatabaseGroupJobManager:
         primary_file: str,
         package_id: str,
         version: str,
+        reserved_dependency_roots: set[str],
     ) -> dict:
         path_id = self._safe_dependency_path_segment(package_id)
         path_version = self._safe_dependency_path_segment(version)
-        root = f"deps/{path_id}@{path_version}.ruleengine"
+        base_name = f"{path_id}@{path_version}"
+        root = self._unique_rule_dependency_root(
+            base_name,
+            package_id,
+            version,
+            primary_file,
+            reserved_dependency_roots,
+        )
         members: dict[str, bytes] = {}
         member_names: list[str] = []
         primary_dest = f"{root}/{Path(primary_file).name}"
@@ -3497,6 +3531,7 @@ class DatabaseGroupJobManager:
                 "sha256": self._sha256_bytes(primary_data),
             },
             "members": members,
+            "dependencyRoot": root,
         }
 
     def _dedupe_dependency_refs(self, refs: list[dict]) -> list[dict]:
@@ -3523,6 +3558,64 @@ class DatabaseGroupJobManager:
                 parts.append(safe_part)
         safe = re.sub(r"-+", "-", "-".join(parts)).strip(".-")
         return safe or "package"
+
+    def _unique_background_dependency_file(
+        self,
+        base_name: str,
+        package_id: str,
+        version: str,
+        primary_file: str,
+        reserved_member_paths: set[str],
+    ) -> str:
+        dest = f"deps/{base_name}.bgpkg.json"
+        if dest not in reserved_member_paths:
+            return dest
+        suffix = self._dependency_path_fingerprint(
+            "background-package",
+            package_id,
+            version,
+            primary_file,
+        )
+        candidate = f"deps/{base_name}--{suffix}.bgpkg.json"
+        counter = 2
+        while candidate in reserved_member_paths:
+            candidate = f"deps/{base_name}--{suffix}-{counter}.bgpkg.json"
+            counter += 1
+        return candidate
+
+    def _unique_rule_dependency_root(
+        self,
+        base_name: str,
+        package_id: str,
+        version: str,
+        primary_file: str,
+        reserved_dependency_roots: set[str],
+    ) -> str:
+        root = f"deps/{base_name}.ruleengine"
+        if root not in reserved_dependency_roots:
+            return root
+        suffix = self._dependency_path_fingerprint(
+            "rule-engine",
+            package_id,
+            version,
+            primary_file,
+        )
+        candidate = f"deps/{base_name}--{suffix}.ruleengine"
+        counter = 2
+        while candidate in reserved_dependency_roots:
+            candidate = f"deps/{base_name}--{suffix}-{counter}.ruleengine"
+            counter += 1
+        return candidate
+
+    def _dependency_path_fingerprint(
+        self,
+        role: str,
+        package_id: str,
+        version: str,
+        primary_file: str,
+    ) -> str:
+        raw = "\0".join([role, package_id, version, primary_file]).encode("utf-8")
+        return sha256(raw).hexdigest()[:8]
 
     def _infer_intended_experience(
         self,
