@@ -983,7 +983,7 @@ def test_napcat_build_natural_language_input_refreshes_model_draft(tmp_path):
 
     job = client.get(f"/jobs/{job_id}").json()
     milestone = job["checkpoint"]["currentMilestone"]
-    prompt = provider.requests[-1].messages[1]["content"]
+    prompt = provider.requests[-1].messages[2]["content"]
 
     assert "A low-combat investigative observatory mystery" in drafted["params"]["message"]
     assert "Should the ghost be an ally or a pressure source?" in drafted["params"]["message"]
@@ -1017,7 +1017,7 @@ def test_napcat_build_prefixed_natural_language_during_active_job_refreshes_draf
         drafted = websocket.receive_json()
 
     job = client.get(f"/jobs/{job_id}").json()
-    prompt = provider.requests[-1].messages[1]["content"]
+    prompt = provider.requests[-1].messages[2]["content"]
 
     assert "The active build absorbed the authoring note." in drafted["params"]["message"]
     assert "build-world 已在运行" not in drafted["params"]["message"]
@@ -1262,7 +1262,7 @@ def test_napcat_build_model_can_request_bundle_build_provenance_before_drafting(
         websocket.send_json(group_message(830, 200, "Read the prior accepted decisions first."))
         drafted = websocket.receive_json()
 
-    second_prompt = provider.requests[1].messages[1]["content"]
+    second_prompt = provider.requests[1].messages[2]["content"]
 
     assert "The previous build provenance anchors the sequel." in drafted["params"]["message"]
     assert "materialToolResults" in second_prompt
@@ -1393,7 +1393,7 @@ def test_napcat_build_model_can_request_rule_package_provenance_before_drafting(
         websocket.send_json(group_message(834, 200, "Read the accepted mechanics first."))
         drafted = websocket.receive_json()
 
-    second_prompt = provider.requests[1].messages[1]["content"]
+    second_prompt = provider.requests[1].messages[2]["content"]
 
     assert "previous rule-package decisions anchor" in drafted["params"]["message"]
     assert "materialToolResults" in second_prompt
@@ -1689,7 +1689,7 @@ def test_napcat_build_model_can_request_url_material_before_drafting(tmp_path):
         websocket.send_json(group_message(840, 200, "开始看这份材料的可玩承载力。"))
         drafted = websocket.receive_json()
 
-    second_prompt = provider.requests[1].messages[1]["content"]
+    second_prompt = provider.requests[1].messages[2]["content"]
 
     assert fetcher.calls == [
         "https://example.test/full-tide-notes",
@@ -1777,7 +1777,7 @@ def test_napcat_build_model_can_chain_search_then_read_material(tmp_path):
         websocket.send_json(group_message(842, 200, "Use the strongest playable source."))
         drafted = websocket.receive_json()
 
-    third_prompt = provider.requests[2].messages[1]["content"]
+    third_prompt = provider.requests[2].messages[2]["content"]
 
     assert search_calls == [
         {
@@ -1840,7 +1840,7 @@ def test_napcat_build_model_can_request_text_artifact_material_before_drafting(t
         websocket.send_json(group_message(842, 200, "先完整读取材料再定规模。"))
         drafted = websocket.receive_json()
 
-    second_prompt = provider.requests[1].messages[1]["content"]
+    second_prompt = provider.requests[1].messages[2]["content"]
 
     assert "The complete local notes define the premise." in drafted["params"]["message"]
     assert "materialToolResults" in second_prompt

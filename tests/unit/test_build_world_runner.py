@@ -33,6 +33,76 @@ class FailingProvider:
 
 
 @pytest.mark.asyncio
+async def test_build_milestone_runner_keeps_static_authoring_context_stable():
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "summary": "First milestone.",
+                    "proposal": {"scope": "one-shot"},
+                    "questions": [],
+                }
+            ),
+            json.dumps(
+                {
+                    "summary": "Second milestone.",
+                    "proposal": {"casting": ["keeper"]},
+                    "questions": [],
+                }
+            ),
+        ]
+    )
+    runner = BuildMilestoneRunner(provider=provider)
+    shared_sources = [{"artifactId": "art_run", "kind": "run-json"}]
+    shared_summaries = [
+        {
+            "artifactId": "art_run",
+            "kind": "run-json",
+            "summary": {"party": ["Lin"], "pending": ["clock wants a sequel"]},
+        }
+    ]
+    shared_research = [
+        {
+            "kind": "url",
+            "url": "https://example.test/observatory",
+            "status": "unread",
+        }
+    ]
+
+    await runner.draft_milestone(
+        milestone_id="scale-and-budget",
+        title="规模与预算",
+        brief="从上一场余波继续创作废弃天文台短团。",
+        confirmed_milestones=[],
+        public_notes=[{"role": "initiator", "text": "保留温和结局。"}],
+        authoring_sources=shared_sources,
+        artifact_summaries=shared_summaries,
+        research_materials=shared_research,
+    )
+    await runner.draft_milestone(
+        milestone_id="diversity-skeleton",
+        title="多样化骨架",
+        brief="从上一场余波继续创作废弃天文台短团。",
+        confirmed_milestones=[{"id": "scale-and-budget", "summary": "First milestone."}],
+        public_notes=[{"role": "coauthor", "text": "加入不同玩家入口。"}],
+        authoring_sources=shared_sources,
+        artifact_summaries=shared_summaries,
+        research_materials=shared_research,
+    )
+
+    first, second = provider.requests
+    assert len(first.messages) == 3
+    assert first.messages[0] == second.messages[0]
+    assert first.messages[1] == second.messages[1]
+    assert first.messages[2] != second.messages[2]
+    assert "从上一场余波继续创作废弃天文台短团。" in first.messages[1]["content"]
+    assert "art_run" in first.messages[1]["content"]
+    assert "https://example.test/observatory" in first.messages[1]["content"]
+    assert "保留温和结局。" in first.messages[2]["content"]
+    assert "加入不同玩家入口。" in second.messages[2]["content"]
+
+
+@pytest.mark.asyncio
 async def test_build_milestone_runner_uses_provider_for_structured_draft():
     provider = RecordingProvider(
         json.dumps(
@@ -60,7 +130,7 @@ async def test_build_milestone_runner_uses_provider_for_structured_draft():
     assert provider.requests[0].temperature == 0.5
     assert provider.requests[0].metadata == {"milestoneId": "scale-and-budget"}
     assert "Haunted observatory" in provider.requests[0].messages[1]["content"]
-    assert "Keep it investigative." in provider.requests[0].messages[1]["content"]
+    assert "Keep it investigative." in provider.requests[0].messages[2]["content"]
     assert draft == {
         "id": "scale-and-budget",
         "title": "规模与预算",
@@ -469,7 +539,7 @@ async def test_build_milestone_runner_lets_model_request_material_before_draftin
             "reason": "Need the linked article before deciding the premise.",
         }
     ]
-    second_prompt = provider.requests[1].messages[1]["content"]
+    second_prompt = provider.requests[1].messages[2]["content"]
     assert "materialToolResults" in second_prompt
     assert "impossible tides before each disappearance" in second_prompt
     assert draft["source"] == "model"
@@ -557,7 +627,7 @@ async def test_build_milestone_runner_allows_chained_model_tool_requests():
     assert len(provider.requests) == 3
     assert calls[0][0] == "search"
     assert calls[1][0] == "read"
-    third_prompt = provider.requests[2].messages[1]["content"]
+    third_prompt = provider.requests[2].messages[2]["content"]
     assert "Wreckers lure ships with false lights" in third_prompt
     assert "full note links false lights" in third_prompt
     assert draft["source"] == "model"
@@ -625,7 +695,7 @@ async def test_build_milestone_runner_lets_model_request_web_search_before_draft
             "reason": "Need genre references before proposing details.",
         }
     ]
-    second_prompt = provider.requests[1].messages[1]["content"]
+    second_prompt = provider.requests[1].messages[2]["content"]
     assert "toolResults" in second_prompt
     assert "false lights with shipwrecks" in second_prompt
     assert draft["source"] == "model"

@@ -344,15 +344,25 @@ class BuildMilestoneRunner:
             },
             {
                 "role": "user",
-                "content": repr(
+                "content": "STATIC_BUILD_AUTHORING_CONTEXT\n"
+                + _stable_json(
                     {
-                        "milestoneId": milestone_id,
-                        "title": title,
                         "productType": product_type,
                         "brief": brief,
                         "authoringSources": authoring_sources,
                         "artifactSummaries": artifact_summaries,
                         "researchMaterials": research_materials,
+                    }
+                ),
+            },
+            {
+                "role": "user",
+                "content": "DYNAMIC_BUILD_MILESTONE_CONTEXT\n"
+                + _stable_json(
+                    {
+                        "milestoneId": milestone_id,
+                        "title": title,
+                        "productType": product_type,
                         "toolResults": tool_results,
                         "materialToolResults": [
                             result
@@ -447,3 +457,7 @@ class BuildMilestoneRunner:
             elif str(item).strip():
                 facts.append({"fact": str(item).strip(), "status": "pending-review"})
         return facts
+
+
+def _stable_json(value: dict) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
