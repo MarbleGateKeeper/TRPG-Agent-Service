@@ -5,6 +5,7 @@ from zipfile import ZipFile
 from fastapi.testclient import TestClient
 
 from trpg_service.adapters.napcat.onebot_events import normalize_event
+from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.config import Settings
 from trpg_service.main import create_app
 from trpg_service.storage.db import session_scope
@@ -53,6 +54,17 @@ def add_bundle_artifact_record(app, bundle_path: Path, kind: str) -> str:
         return add_artifact(session, artifact).id
 
 
+class SequencedProvider:
+    def __init__(self, response_texts: list[str]):
+        self.response_texts = response_texts
+        self.requests = []
+
+    async def complete(self, request):
+        self.requests.append(request)
+        index = min(len(self.requests) - 1, len(self.response_texts) - 1)
+        return ModelResponse(text=self.response_texts[index])
+
+
 def write_prepared_bundle(path: Path, safety: dict | None = None) -> Path:
     manifest = {
         "bundleType": "prepared",
@@ -90,6 +102,83 @@ def write_prepared_bundle(path: Path, safety: dict | None = None) -> Path:
         archive.writestr("observatory.scn.json", json.dumps(scenario))
         archive.writestr("observatory.session.json", json.dumps(session_doc))
         archive.writestr("observatory.run.json", json.dumps(run_state))
+    return path
+
+
+def write_rule_prepared_bundle(path: Path) -> Path:
+    rule_dir = "deps/obsidian-d6@0.1.0.ruleengine"
+    manifest = {
+        "bundleType": "prepared",
+        "schemaVersion": "0.1",
+        "scenarioId": "observatory",
+        "producedBy": "prepare",
+        "handoffTo": "run",
+        "primary": {"role": "session", "file": "observatory.session.json"},
+        "carriedScenario": {"file": "observatory.scn.json"},
+        "liveSave": {"file": "observatory.run.json"},
+        "vendoredDependencies": [
+            {
+                "role": "rule-engine",
+                "package": "obsidian-d6",
+                "version": "0.1.0",
+                "file": f"{rule_dir}/obsidian-d6.ruleengine.json",
+                "members": [
+                    f"{rule_dir}/engine.py",
+                    f"{rule_dir}/rules.md",
+                    f"{rule_dir}/content/moves.json",
+                ],
+            }
+        ],
+    }
+    scenario = {
+        "meta": {
+            "scenarioId": "observatory",
+            "contentMode": "authored-scenario",
+            "rulePackages": [{"package": "obsidian-d6", "version": "0.1.0"}],
+        },
+        "playerSetup": {"briefSpoilerFree": "The old observatory waits."},
+    }
+    session_doc = {
+        "meta": {"scenarioId": "observatory", "schemaVersion": "0.1"},
+        "playerCharacters": [{"id": "pc_1", "name": "Lin", "stats": {"nerve": 2}}],
+        "selectedDifficulty": "hard",
+        "safety": {"stopSignal": "pause"},
+    }
+    run_state = {
+        "meta": {"campaignId": "camp_observatory", "schemaVersion": "0.1"},
+        "activeScenario": {"scenarioId": "observatory"},
+        "worldState": {"basePins": [], "overlay": {}},
+        "position": {"scene": "opening"},
+        "party": session_doc["playerCharacters"],
+        "sessionLog": [],
+    }
+    rule_manifest = {
+        "meta": {"id": "obsidian-d6", "version": "0.1.0", "title": "Obsidian d6"},
+        "entry": "engine.py",
+        "rulesDoc": "rules.md",
+        "content": ["content/moves.json"],
+    }
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr("observatory.scn.json", json.dumps(scenario))
+        archive.writestr("observatory.session.json", json.dumps(session_doc))
+        archive.writestr("observatory.run.json", json.dumps(run_state))
+        archive.writestr(
+            f"{rule_dir}/obsidian-d6.ruleengine.json",
+            json.dumps(rule_manifest),
+        )
+        archive.writestr(f"{rule_dir}/rules.md", "Roll 2d6; 10+ is a clean success.")
+        archive.writestr(
+            f"{rule_dir}/engine.py",
+            "def resolve(request, state):\n"
+            "    return {\n"
+            "        'ok': True,\n"
+            "        'outcome': 'clean-success',\n"
+            "        'total': request.get('rollTotal'),\n"
+            "        'scene': state.get('position', {}).get('scene'),\n"
+            "    }\n",
+        )
+        archive.writestr(f"{rule_dir}/content/moves.json", "[]")
     return path
 
 
@@ -582,6 +671,96 @@ def test_napcat_go_routes_multi_seat_private_outputs_to_exact_users(tmp_path):
         (200, "Both of you feel the hidden stair shift."),
         (201, "Both of you feel the hidden stair shift."),
     ]
+
+
+def test_napcat_run_turn_can_resolve_vendored_rule_package(tmp_path):
+    app = create_app(
+        settings=Settings(
+            trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}",
+            trpg_artifact_root=tmp_path / "artifacts",
+        )
+    )
+    app.state.floor_runtime.provider = SequencedProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "req_rule",
+                            "tool": "resolve_rule",
+                            "package": "obsidian-d6",
+                            "request": {
+                                "kind": "check",
+                                "actor": "pc_1",
+                                "stat": "nerve",
+                                "rollTotal": 12,
+                            },
+                            "state": {"position": {"scene": "opening"}},
+                        }
+                    ]
+                }
+            ),
+            "〔公开〕The lock opens after a clean success.",
+        ]
+    )
+    prepared_bundle = write_rule_prepared_bundle(tmp_path / "observatory.prepared-bundle.zip")
+    prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 721,
+                "raw_message": f"/trpg start {prepared_bundle_id}",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 722,
+                "raw_message": "/join",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 723,
+                "raw_message": "I test the lock with nerve.",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 724,
+                "raw_message": "/go",
+            }
+        )
+        public = websocket.receive_json()
+
+    provider = app.state.floor_runtime.provider
+    assert len(provider.requests) == 2
+    second_prompt = provider.requests[1].messages[1]["content"]
+    assert "ruleToolResults" in second_prompt
+    assert "clean-success" in second_prompt
+    assert "opening" in second_prompt
+    assert public["action"] == "send_group_msg"
+    assert public["params"]["message"] == "The lock opens after a clean success."
 
 
 def test_napcat_go_applies_run_state_patch_without_sending_patch_text(tmp_path):
