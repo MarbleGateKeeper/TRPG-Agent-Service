@@ -280,6 +280,41 @@ async def test_prepare_character_runner_returns_none_when_provider_raises():
 
 
 @pytest.mark.asyncio
+async def test_prepare_character_runner_accepts_json_wrapped_in_explanation():
+    provider = SequentialProvider(
+        [
+            "Here is a fitting character draft:\n```json\n"
+            + json.dumps(
+                {
+                    "name": "Lin",
+                    "summary": "A careful archivist carrying the sealed wing key.",
+                    "questions": [],
+                }
+            )
+            + "\n```"
+        ]
+    )
+    runner = PrepareCharacterRunner(provider=provider)
+
+    draft = await runner.draft_character(
+        player_text="I want a careful archivist.",
+        lobby={"briefSpoilerFree": "The old observatory waits."},
+        casting_option={
+            "id": "keeper",
+            "name": "The Keeper",
+            "hardRequirements": [{"mustMention": "sealed wing key"}],
+        },
+    )
+
+    assert draft == {
+        "name": "Lin",
+        "summary": "A careful archivist carrying the sealed wing key.",
+        "questions": [],
+        "source": "model",
+    }
+
+
+@pytest.mark.asyncio
 async def test_prepare_character_runner_includes_available_material_index():
     provider = SequentialProvider(
         [

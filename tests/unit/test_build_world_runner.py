@@ -99,6 +99,37 @@ async def test_build_milestone_runner_falls_back_when_model_returns_invalid_json
 
 
 @pytest.mark.asyncio
+async def test_build_milestone_runner_accepts_model_json_wrapped_in_explanation():
+    provider = RecordingProvider(
+        "Here is the milestone draft:\n\n"
+        "```json\n"
+        + json.dumps(
+            {
+                "summary": "Keep the ruined hotel as a tense two-seat mystery.",
+                "proposal": {"scope": "one-shot", "anchor": "locked ballroom"},
+                "questions": ["Should the hotel be modern or historical?"],
+            }
+        )
+        + "\n```\n"
+        "This keeps the QQ-facing review compact."
+    )
+    runner = BuildMilestoneRunner(provider=provider)
+
+    draft = await runner.draft_milestone(
+        milestone_id="scale-and-budget",
+        title="Scale",
+        brief="Ruined hotel",
+        confirmed_milestones=[],
+        public_notes=[],
+    )
+
+    assert draft["source"] == "model"
+    assert draft["summary"] == "Keep the ruined hotel as a tense two-seat mystery."
+    assert draft["proposal"] == {"scope": "one-shot", "anchor": "locked ballroom"}
+    assert draft["questions"] == ["Should the hotel be modern or historical?"]
+
+
+@pytest.mark.asyncio
 async def test_build_milestone_runner_falls_back_when_provider_raises():
     runner = BuildMilestoneRunner(provider=FailingProvider())
 
@@ -236,7 +267,9 @@ async def test_build_milestone_runner_prompts_for_rule_package_product():
 async def test_build_milestone_runner_lets_model_request_material_before_drafting():
     provider = SequentialProvider(
         [
-            json.dumps(
+            "I need to inspect the linked source first.\n"
+            "```json\n"
+            + json.dumps(
                 {
                     "toolRequests": [
                         {
@@ -247,7 +280,8 @@ async def test_build_milestone_runner_lets_model_request_material_before_draftin
                         }
                     ]
                 }
-            ),
+            )
+            + "\n```",
             json.dumps(
                 {
                     "summary": "The source article supports a coastal investigation.",

@@ -1,5 +1,9 @@
 import json
+import re
 from collections.abc import Callable
+
+
+_FENCED_BLOCK_RE = re.compile(r"```(?:json)?\s*(?P<body>.*?)```", re.DOTALL | re.IGNORECASE)
 
 
 def parse_tool_requests(text: str) -> list[dict]:
@@ -74,6 +78,8 @@ def run_material_tool_requests(
 
 def strip_json_fence(text: str) -> str:
     stripped = text.strip()
+    if _looks_like_json_object(stripped):
+        return stripped
     if stripped.startswith("```"):
         lines = stripped.splitlines()
         if lines and lines[0].startswith("```"):
@@ -81,4 +87,41 @@ def strip_json_fence(text: str) -> str:
         if lines and lines[-1].strip() == "```":
             lines = lines[:-1]
         return "\n".join(lines).strip()
+    fenced = _FENCED_BLOCK_RE.search(stripped)
+    if fenced:
+        return fenced.group("body").strip()
+    embedded = _first_balanced_json_object(stripped)
+    if embedded is not None:
+        return embedded
     return stripped
+
+
+def _looks_like_json_object(text: str) -> bool:
+    return text.startswith("{") and text.endswith("}")
+
+
+def _first_balanced_json_object(text: str) -> str | None:
+    start = text.find("{")
+    if start < 0:
+        return None
+    depth = 0
+    in_string = False
+    escape = False
+    for index, char in enumerate(text[start:], start=start):
+        if in_string:
+            if escape:
+                escape = False
+            elif char == "\\":
+                escape = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : index + 1].strip()
+    return None

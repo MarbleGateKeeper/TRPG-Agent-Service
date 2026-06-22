@@ -51,6 +51,25 @@ async def test_prepare_menu_selection_runner_uses_model_to_select_menu_option():
 
 
 @pytest.mark.asyncio
+async def test_prepare_menu_selection_runner_accepts_json_wrapped_in_explanation():
+    provider = RecordingProvider(
+        "The closest menu option is hard.\n```json\n"
+        + json.dumps({"selectedIds": ["hard"]})
+        + "\n```"
+    )
+    runner = PrepareMenuSelectionRunner(provider=provider)
+
+    selected = await runner.select(
+        player_text="Can we raise the pressure?",
+        lobby={"difficultyPresets": [{"id": "hard", "name": "Hard"}]},
+        option_key="difficultyPresets",
+        mode="single",
+    )
+
+    assert selected == ["hard"]
+
+
+@pytest.mark.asyncio
 async def test_prepare_menu_selection_runner_rejects_model_choice_outside_menu():
     provider = RecordingProvider(json.dumps({"selectedIds": ["nightmare"]}))
     runner = PrepareMenuSelectionRunner(provider=provider)

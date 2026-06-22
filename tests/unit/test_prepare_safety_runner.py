@@ -56,6 +56,35 @@ async def test_prepare_safety_runner_uses_model_to_extract_safety_agreement():
 
 
 @pytest.mark.asyncio
+async def test_prepare_safety_runner_accepts_json_wrapped_in_explanation():
+    provider = RecordingProvider(
+        "Extracted safety agreement:\n"
+        + json.dumps(
+            {
+                "stopSignal": "pause",
+                "lines": ["eye injury"],
+                "veils": ["romance"],
+            }
+        )
+        + "\nPlease confirm in the table record."
+    )
+    runner = PrepareSafetyRunner(provider=provider)
+
+    safety = await runner.extract(
+        player_text="Use pause. No eye injury. Romance can fade out.",
+        lobby={"briefSpoilerFree": "A sealed observatory."},
+        existing_safety=None,
+        source="napcat-group",
+    )
+
+    assert safety == {
+        "stopSignal": "pause",
+        "lines": ["eye injury"],
+        "veils": ["romance"],
+    }
+
+
+@pytest.mark.asyncio
 async def test_prepare_safety_runner_rejects_missing_stop_signal():
     provider = RecordingProvider(json.dumps({"stopSignal": "", "lines": ["gore"], "veils": []}))
     runner = PrepareSafetyRunner(provider=provider)
