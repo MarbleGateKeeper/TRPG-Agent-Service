@@ -4,6 +4,12 @@ from starlette.websockets import WebSocketDisconnect
 from trpg_service.config import Settings
 from trpg_service.main import create_app
 from trpg_service.ai.providers.base import ModelResponse
+from trpg_service.storage.db import session_scope
+from trpg_service.storage.repositories import (
+    append_stage_session_event,
+    get_or_create_stage_session,
+    update_stage_session_workspace,
+)
 
 
 def make_settings(tmp_path, **overrides) -> Settings:
@@ -124,11 +130,11 @@ def test_diagnostics_endpoint_reports_model_runtime_after_service_model_call(tmp
     assert runtime["requests"] == 1
     assert runtime["completed"] == 1
     assert runtime["failed"] == 0
-    assert runtime["byPurpose"] == {"build": 1}
+    assert runtime["byPurpose"] == {"build-world": 1}
     assert runtime["cache"]["misses"] == 1
     assert runtime["cache"]["hits"] == 0
     assert runtime["lastRequest"] == {
-        "purpose": "build",
+        "purpose": "build-world",
         "completed": True,
         "cacheHit": False,
         "errorType": None,
@@ -211,6 +217,100 @@ def test_diagnostics_endpoint_reports_dedicated_openai_responses_search(tmp_path
     }
     assert "default-secret" not in response.text
     assert "search-secret" not in response.text
+
+
+def test_diagnostics_endpoint_reports_stage_sessions_without_raw_content(tmp_path):
+    app = create_app(settings=make_settings(tmp_path))
+    client = TestClient(app)
+    with session_scope(app.state.engine) as session:
+        stage_session = get_or_create_stage_session(
+            session,
+            stage="build-world",
+            scope="group",
+            group_id="100",
+            user_id=None,
+        )
+        update_stage_session_workspace(
+            session,
+            stage_session,
+            {
+                "summaries": [{"summary": "NeverLeak summary text"}],
+                "materialIndex": [{"title": "NeverLeak material title"}],
+                "draftVersions": [
+                    {
+                        "draftType": "scenario",
+                        "content": {"body": "NeverLeak draft body"},
+                    }
+                ],
+                "buildWorkspace": {
+                    "sealedScenarioBundle": {"artifactId": "art_NeverLeak_bundle"}
+                },
+            },
+        )
+        append_stage_session_event(
+            session,
+            stage_session.id,
+            "inbound",
+            {"text": "NeverLeak inbound text", "raw": {"message": "NeverLeak raw"}},
+        )
+        append_stage_session_event(
+            session,
+            stage_session.id,
+            "model-response",
+            {"text": "NeverLeak model text"},
+        )
+        append_stage_session_event(
+            session,
+            stage_session.id,
+            "tool-result",
+            {"tool": "save_draft_version", "payload": {"ok": True}},
+        )
+        stage_session_id = stage_session.id
+
+    response = client.get("/diagnostics")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["stageSessions"] == {
+        "total": 1,
+        "active": 1,
+        "byStage": {"build-world": 1},
+        "events": {
+            "total": 3,
+            "byKind": {
+                "inbound": 1,
+                "model-response": 1,
+                "tool-result": 1,
+            },
+        },
+        "workspace": {
+            "withSummaries": 1,
+            "withDraftVersions": 1,
+            "withMaterials": 1,
+            "withNotes": 0,
+            "withSealedArtifacts": 1,
+            "withRuntimeContext": 0,
+        },
+        "sessions": [
+            {
+                "id": stage_session_id,
+                "stage": "build-world",
+                "scope": "group",
+                "status": "active",
+                "eventCount": 3,
+                "workspace": {
+                    "hasSummaries": True,
+                    "draftVersionCount": 1,
+                    "materialCount": 1,
+                    "noteCount": 0,
+                    "hasSealedArtifacts": True,
+                    "hasRuntimeContext": False,
+                    "stageWorkspaces": ["buildWorkspace"],
+                },
+            }
+        ],
+    }
+    assert "NeverLeak" not in response.text
 
 
 def test_napcat_websocket_accepts_lifecycle_event(tmp_path):

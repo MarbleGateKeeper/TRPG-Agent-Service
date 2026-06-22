@@ -7,6 +7,7 @@ from trpg_service.ai.providers.metrics import (
     ModelProviderMetrics,
 )
 from trpg_service.config import Settings, resolve_web_search_openai_config
+from trpg_service.diagnostics import build_stage_session_diagnostics
 from trpg_service.engine_bridge.bundle import BundleBridge
 from trpg_service.engine_bridge.validate import ValidationBridge
 from trpg_service.floor.runtime import FloorRuntime
@@ -187,6 +188,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "dbUrl": settings.trpg_db_url,
                 "artifactRoot": str(settings.trpg_artifact_root),
             },
+            "stageSessions": build_stage_session_diagnostics(app.state.engine),
         }
 
     return app

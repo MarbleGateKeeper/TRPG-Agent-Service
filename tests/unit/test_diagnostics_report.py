@@ -2,6 +2,12 @@ from pathlib import Path
 
 from trpg_service.config import Settings
 from trpg_service.diagnostics import build_diagnostics_report
+from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
+from trpg_service.storage.repositories import (
+    append_stage_session_event,
+    get_or_create_stage_session,
+    update_stage_session_workspace,
+)
 
 
 def test_diagnostics_report_marks_local_napcat_without_token_as_warning():
@@ -116,3 +122,103 @@ def test_diagnostics_report_exposes_disabled_model_response_cache():
     report = build_diagnostics_report(settings)
 
     assert report["checks"]["model"]["responseCacheEnabled"] is False
+
+
+def test_diagnostics_report_includes_stage_session_counts_without_content(tmp_path):
+    db_path = tmp_path / "diagnostics.db"
+    engine = create_sqlite_engine(f"sqlite:///{db_path}")
+    create_tables(engine)
+    with session_scope(engine) as session:
+        stage_session = get_or_create_stage_session(
+            session,
+            stage="prepare-world",
+            scope="group",
+            group_id="100",
+            user_id=None,
+        )
+        update_stage_session_workspace(
+            session,
+            stage_session,
+            {
+                "summaries": [{"summary": "NeverLeak prepare summary"}],
+                "notes": [{"note": "NeverLeak note"}],
+                "_runtimeContext": {"groupId": "100"},
+                "prepareWorkspace": {
+                    "sealedPreparedBundle": {"artifactId": "art_NeverLeak"}
+                },
+            },
+        )
+        append_stage_session_event(
+            session,
+            stage_session.id,
+            "inbound",
+            {"text": "NeverLeak player text"},
+        )
+        stage_session_id = stage_session.id
+    settings = Settings(
+        trpg_db_url=f"sqlite:///{db_path}",
+        model_provider="fake",
+        web_search_provider="bridge",
+    )
+
+    report = build_diagnostics_report(settings)
+
+    assert report["stageSessions"] == {
+        "total": 1,
+        "active": 1,
+        "byStage": {"prepare-world": 1},
+        "events": {"total": 1, "byKind": {"inbound": 1}},
+        "workspace": {
+            "withSummaries": 1,
+            "withDraftVersions": 0,
+            "withMaterials": 0,
+            "withNotes": 1,
+            "withSealedArtifacts": 1,
+            "withRuntimeContext": 1,
+        },
+        "sessions": [
+            {
+                "id": stage_session_id,
+                "stage": "prepare-world",
+                "scope": "group",
+                "status": "active",
+                "eventCount": 1,
+                "workspace": {
+                    "hasSummaries": True,
+                    "draftVersionCount": 0,
+                    "materialCount": 0,
+                    "noteCount": 1,
+                    "hasSealedArtifacts": True,
+                    "hasRuntimeContext": True,
+                    "stageWorkspaces": ["prepareWorkspace"],
+                },
+            }
+        ],
+    }
+    assert "NeverLeak" not in str(report)
+
+
+def test_diagnostics_report_handles_uninitialized_stage_session_tables(tmp_path):
+    settings = Settings(
+        trpg_db_url=f"sqlite:///{tmp_path / 'fresh.db'}",
+        model_provider="fake",
+        web_search_provider="bridge",
+    )
+
+    report = build_diagnostics_report(settings)
+
+    assert report["stageSessions"] == {
+        "total": 0,
+        "active": 0,
+        "byStage": {},
+        "events": {"total": 0, "byKind": {}},
+        "workspace": {
+            "withSummaries": 0,
+            "withDraftVersions": 0,
+            "withMaterials": 0,
+            "withNotes": 0,
+            "withSealedArtifacts": 0,
+            "withRuntimeContext": 0,
+        },
+        "sessions": [],
+    }

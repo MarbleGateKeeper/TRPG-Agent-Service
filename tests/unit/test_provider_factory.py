@@ -45,6 +45,9 @@ async def test_fake_provider_separates_build_and_run_responses():
     assert (
         await provider.complete(ModelRequest(purpose="build", messages=[]))
     ).text == "build-output"
+    assert (
+        await provider.complete(ModelRequest(purpose="build-world", messages=[]))
+    ).text == "build-output"
 
 
 def test_openai_compatible_provider_uses_settings():

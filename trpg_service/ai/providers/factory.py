@@ -25,7 +25,10 @@ def create_model_provider(settings: Settings) -> ModelProvider:
             FakeModelProvider(
                 {
                     "run": settings.fake_run_response,
+                    "run-world": settings.fake_run_response,
                     "build": settings.fake_build_response,
+                    "build-world": settings.fake_build_response,
+                    "prepare-world": "",
                 }
             ),
             settings,

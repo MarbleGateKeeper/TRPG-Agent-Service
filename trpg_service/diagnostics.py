@@ -2,7 +2,13 @@ import argparse
 import json
 from typing import Any
 
+from sqlalchemy import func, select
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.engine import Engine
+
 from trpg_service.config import Settings, resolve_web_search_openai_config
+from trpg_service.storage.db import create_sqlite_engine, session_scope
+from trpg_service.storage.models import StageSessionEventRecord, StageSessionRecord
 
 
 OPENAI_COMPATIBLE_PROVIDERS = {
@@ -24,6 +30,122 @@ def build_diagnostics_report(settings: Settings) -> dict[str, Any]:
     return {
         "ok": all(check["status"] != "error" for check in checks.values()),
         "checks": checks,
+        "stageSessions": build_stage_session_diagnostics(
+            create_sqlite_engine(settings.trpg_db_url)
+        ),
+    }
+
+
+def build_stage_session_diagnostics(engine: Engine) -> dict[str, Any]:
+    try:
+        with session_scope(engine) as session:
+            stage_sessions = [
+                {
+                    "id": record.id,
+                    "stage": record.stage,
+                    "scope": record.scope,
+                    "status": record.status,
+                    "workspace": dict(record.workspace or {}),
+                }
+                for record in session.scalars(
+                    select(StageSessionRecord).order_by(StageSessionRecord.created_at)
+                )
+            ]
+            events_by_session = {
+                stage_session_id: event_count
+                for stage_session_id, event_count in session.execute(
+                    select(
+                        StageSessionEventRecord.stage_session_id,
+                        func.count(StageSessionEventRecord.id),
+                    ).group_by(StageSessionEventRecord.stage_session_id)
+                )
+            }
+            event_kinds = {
+                kind: event_count
+                for kind, event_count in session.execute(
+                    select(
+                        StageSessionEventRecord.kind,
+                        func.count(StageSessionEventRecord.id),
+                    ).group_by(StageSessionEventRecord.kind)
+                )
+            }
+
+            workspace_summaries = [
+                _stage_workspace_summary(stage_session["workspace"])
+                for stage_session in stage_sessions
+            ]
+            sessions = [
+                {
+                    "id": stage_session["id"],
+                    "stage": stage_session["stage"],
+                    "scope": stage_session["scope"],
+                    "status": stage_session["status"],
+                    "eventCount": int(events_by_session.get(stage_session["id"], 0)),
+                    "workspace": workspace_summary,
+                }
+                for stage_session, workspace_summary in zip(
+                    stage_sessions,
+                    workspace_summaries,
+                    strict=True,
+                )
+            ]
+    except OperationalError:
+        return _empty_stage_session_diagnostics()
+
+    by_stage: dict[str, int] = {}
+    for stage_session in stage_sessions:
+        stage = stage_session["stage"]
+        by_stage[stage] = by_stage.get(stage, 0) + 1
+
+    return {
+        "total": len(stage_sessions),
+        "active": sum(
+            1 for stage_session in stage_sessions if stage_session["status"] == "active"
+        ),
+        "byStage": by_stage,
+        "events": {
+            "total": sum(int(count) for count in events_by_session.values()),
+            "byKind": {kind: int(count) for kind, count in event_kinds.items()},
+        },
+        "workspace": {
+            "withSummaries": sum(
+                1 for summary in workspace_summaries if summary["hasSummaries"]
+            ),
+            "withDraftVersions": sum(
+                1 for summary in workspace_summaries if summary["draftVersionCount"] > 0
+            ),
+            "withMaterials": sum(
+                1 for summary in workspace_summaries if summary["materialCount"] > 0
+            ),
+            "withNotes": sum(
+                1 for summary in workspace_summaries if summary["noteCount"] > 0
+            ),
+            "withSealedArtifacts": sum(
+                1 for summary in workspace_summaries if summary["hasSealedArtifacts"]
+            ),
+            "withRuntimeContext": sum(
+                1 for summary in workspace_summaries if summary["hasRuntimeContext"]
+            ),
+        },
+        "sessions": sessions,
+    }
+
+
+def _empty_stage_session_diagnostics() -> dict[str, Any]:
+    return {
+        "total": 0,
+        "active": 0,
+        "byStage": {},
+        "events": {"total": 0, "byKind": {}},
+        "workspace": {
+            "withSummaries": 0,
+            "withDraftVersions": 0,
+            "withMaterials": 0,
+            "withNotes": 0,
+            "withSealedArtifacts": 0,
+            "withRuntimeContext": 0,
+        },
+        "sessions": [],
     }
 
 
@@ -65,6 +187,46 @@ def _model_check(settings: Settings) -> dict[str, Any]:
         "runOverride": _run_override_summary(settings),
         "message": "OpenAI-compatible model configuration is present.",
     }
+
+
+def _stage_workspace_summary(workspace: dict) -> dict[str, Any]:
+    return {
+        "hasSummaries": _non_empty_list(workspace.get("summaries")),
+        "draftVersionCount": _list_count(workspace.get("draftVersions")),
+        "materialCount": _list_count(workspace.get("materialIndex")),
+        "noteCount": _list_count(workspace.get("notes")),
+        "hasSealedArtifacts": _has_sealed_stage_artifact(workspace),
+        "hasRuntimeContext": isinstance(workspace.get("_runtimeContext"), dict),
+        "stageWorkspaces": sorted(
+            key
+            for key in ("buildWorkspace", "prepareWorkspace", "runWorkspace")
+            if isinstance(workspace.get(key), dict)
+        ),
+    }
+
+
+def _has_sealed_stage_artifact(workspace: dict) -> bool:
+    for workspace_key in ("buildWorkspace", "prepareWorkspace", "runWorkspace"):
+        stage_workspace = workspace.get(workspace_key)
+        if not isinstance(stage_workspace, dict):
+            continue
+        for key in stage_workspace:
+            if key.startswith("sealed") or key == "activeRun":
+                return True
+    for draft in workspace.get("draftVersions") or []:
+        if not isinstance(draft, dict):
+            continue
+        if any(key.startswith("sealed") for key in draft):
+            return True
+    return False
+
+
+def _non_empty_list(value) -> bool:
+    return isinstance(value, list) and len(value) > 0
+
+
+def _list_count(value) -> int:
+    return len(value) if isinstance(value, list) else 0
 
 
 def _run_override_summary(settings: Settings) -> dict[str, Any]:
