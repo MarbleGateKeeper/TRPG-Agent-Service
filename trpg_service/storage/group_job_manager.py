@@ -1010,11 +1010,9 @@ class DatabaseGroupJobManager:
             ok=True,
             job_id=job.id,
             message=(
-                "build-world 已确认，scenario-bundle 已生成。\n"
-                f"activeJob={job.id}\n"
-                "step=completed\n"
+                "世界已封包完成。\n"
                 f"scenarioBundle={artifact.id}\n"
-                f"接下来可用 /prepare world {artifact.id} 进入 prepare-world。"
+                f"接下来可发送 /prepare world {artifact.id} 进入准备大厅。"
             ),
         )
     def _build_product_type(self, job) -> str:
@@ -1094,9 +1092,7 @@ class DatabaseGroupJobManager:
             ok=True,
             job_id=job.id,
             message=(
-                "build-world 已确认，background-package 已生成。\n"
-                f"activeJob={job.id}\n"
-                "step=completed\n"
+                "背景包已生成。\n"
                 f"backgroundPackage={artifact.id}"
             ),
         )
@@ -1181,9 +1177,7 @@ class DatabaseGroupJobManager:
             ok=True,
             job_id=job.id,
             message=(
-                "build-world 已确认，rule-package 已生成。\n"
-                f"activeJob={job.id}\n"
-                "step=completed\n"
+                "规则包已生成。\n"
                 f"rulePackage={artifact.id}"
             ),
         )

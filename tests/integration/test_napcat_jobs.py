@@ -520,6 +520,22 @@ def assert_player_facing_build_guidance(message: str) -> None:
         assert term not in message
 
 
+def assert_player_facing_build_completion_message(message: str) -> None:
+    forbidden_terms = [
+        "/trpg",
+        "activeJob=",
+        "step=",
+        "build-world",
+        "prepare-world",
+        "scenario-bundle",
+        "background-package",
+        "rule-package",
+        "job_",
+    ]
+    for term in forbidden_terms:
+        assert term not in message
+
+
 def receive_group_action(websocket) -> dict:
     for _ in range(10):
         action = websocket.receive_json()
@@ -2443,6 +2459,7 @@ def test_napcat_build_job_confirm_exports_scenario_bundle_for_prepare(tmp_path):
     artifact = client.get(f"/artifacts/{scenario_bundle_id}").json()
 
     assert confirmed["action"] == "send_group_msg"
+    assert_player_facing_build_completion_message(confirmed["params"]["message"])
     assert job["status"] == "completed"
     assert job["checkpoint"]["step"] == "completed"
     assert len(job["checkpoint"]["confirmedMilestones"]) == 5
@@ -2575,6 +2592,7 @@ def test_napcat_build_job_confirms_bundle_from_clear_natural_language(tmp_path):
     )
 
     assert rejected["params"]["message"]
+    assert_player_facing_build_completion_message(confirmed["params"]["message"])
     assert "scenarioBundle=" in confirmed["params"]["message"]
     assert job["status"] == "completed"
     assert job["checkpoint"]["step"] == "completed"
@@ -3355,6 +3373,7 @@ def test_napcat_build_confirm_exports_background_package_bundle(tmp_path):
     job = client.get(f"/jobs/{job_id}").json()
     artifact = client.get(f"/artifacts/{package_id}").json()
 
+    assert_player_facing_build_completion_message(confirmed["params"]["message"])
     assert job["status"] == "completed"
     assert job["outputArtifactIds"] == [package_id]
     assert artifact["kind"] == "background-package"
@@ -3747,6 +3766,7 @@ def test_napcat_build_confirm_exports_rule_package_bundle(tmp_path):
     job = client.get(f"/jobs/{job_id}").json()
     artifact = client.get(f"/artifacts/{package_id}").json()
 
+    assert_player_facing_build_completion_message(confirmed["params"]["message"])
     assert job["status"] == "completed"
     assert job["outputArtifactIds"] == [package_id]
     assert artifact["kind"] == "rule-package"
