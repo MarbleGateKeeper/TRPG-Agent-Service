@@ -379,6 +379,26 @@ class BuildMilestoneRunner:
                         ],
                         "confirmedMilestones": confirmed_milestones,
                         "publicNotes": public_notes,
+                        "authorInterruptionPolicy": {
+                            "mode": "mixed-initiative-interruption",
+                            "modelResponsibility": "classify-locate-route",
+                            "handleAs": [
+                                "change-existing-decision",
+                                "add-new-idea",
+                                "remove-or-soften-material",
+                                "future-step-thread",
+                                "current-milestone-note",
+                            ],
+                            "doNotDrop": True,
+                            "returnTo": "return-to-current-rhythm",
+                            "confirmationDiscipline": (
+                                "Restate the author's intent in author-facing prose when "
+                                "there is ambiguity, locate the affected milestone or future "
+                                "thread, surface impact costs before revising confirmed "
+                                "load-bearing decisions, and keep coauthor input as proposals "
+                                "for the initiator."
+                            ),
+                        },
                     }
                 ),
             },

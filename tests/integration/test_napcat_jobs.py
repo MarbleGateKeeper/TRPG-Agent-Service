@@ -994,6 +994,10 @@ def test_napcat_build_natural_language_input_refreshes_model_draft(tmp_path):
     assert "A low-combat investigative observatory mystery" in drafted["params"]["message"]
     assert "Should the ghost be an ally or a pressure source?" in drafted["params"]["message"]
     assert "Keep it investigative and low combat." in prompt
+    assert "authorInterruptionPolicy" in prompt
+    assert "mixed-initiative-interruption" in prompt
+    assert "classify-locate-route" in prompt
+    assert "return-to-current-rhythm" in prompt
     assert milestone["source"] == "model"
     assert milestone["proposal"]["combatDensity"] == "low"
 
@@ -1710,7 +1714,7 @@ def test_napcat_build_natural_language_can_add_text_material_after_start(tmp_pat
         websocket.receive_json()
 
     job = client.get(f"/jobs/{job_id}").json()
-    prompt = provider.requests[0].messages[1]["content"]
+    prompt = provider.requests[-1].messages[1]["content"]
 
     assert job["inputArtifactIds"] == [map_artifact_id]
     assert job["input"]["authoringSources"] == [
