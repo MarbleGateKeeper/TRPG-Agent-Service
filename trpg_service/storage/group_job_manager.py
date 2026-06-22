@@ -1002,7 +1002,7 @@ class DatabaseGroupJobManager:
                 f"activeJob={job.id}\n"
                 "step=completed\n"
                 f"scenarioBundle={artifact.id}\n"
-                f"接下来可用 /trpg prepare {artifact.id} 进入 prepare-world。"
+                f"接下来可用 /prepare world {artifact.id} 进入 prepare-world。"
             ),
         )
     def _build_product_type(self, job) -> str:

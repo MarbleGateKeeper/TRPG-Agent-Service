@@ -2492,7 +2492,7 @@ def test_napcat_build_job_confirm_exports_scenario_bundle_for_prepare(tmp_path):
         ],
     }
     assert "scenarioBundle=" in confirmed["params"]["message"]
-    assert f"/trpg prepare {scenario_bundle_id}" in confirmed["params"]["message"]
+    assert f"/prepare world {scenario_bundle_id}" in confirmed["params"]["message"]
     assert_player_facing_prepare_message(prepare_started["params"]["message"])
 
     engine_calls = [
