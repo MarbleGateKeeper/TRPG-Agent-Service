@@ -1,0 +1,231 @@
+import argparse
+import json
+from pathlib import Path
+import re
+import tempfile
+from typing import Any
+import warnings
+
+from trpg_service.config import Settings
+from trpg_service.main import create_app
+from trpg_service.storage.db import session_scope
+from trpg_service.storage.repositories import get_napcat_job_binding_by_group
+
+
+def run_offline_napcat_flow(root: str | Path | None = None) -> dict:
+    from fastapi.testclient import TestClient
+
+    root_path = Path(root) if root is not None else Path(tempfile.mkdtemp(prefix="og-smoke-"))
+    root_path.mkdir(parents=True, exist_ok=True)
+    app = create_app(
+        settings=Settings(
+            trpg_db_url=f"sqlite:///{root_path / 'smoke.db'}",
+            trpg_artifact_root=root_path / "artifacts",
+            trpg_skill_source=_make_fake_skill_source(root_path / "skill-source"),
+            model_provider="fake",
+            fake_run_response="〔公开〕The observatory answers.\n〔私·s1〕Your key warms.",
+            fake_build_response=json.dumps(
+                {
+                    "summary": "A compact observatory mystery ready for table setup.",
+                    "proposal": {
+                        "briefSpoilerFree": "The old observatory waits under locked stars.",
+                        "partySize": {"min": 1, "max": 2, "supportsSolo": True},
+                        "castingOptions": [
+                            {
+                                "id": "keeper",
+                                "name": "The Keeper",
+                                "descriptionSpoilerFree": (
+                                    "A careful witness with keys to the sealed wing."
+                                ),
+                                "hardRequirements": [
+                                    {
+                                        "id": "sealed-wing-key",
+                                        "text": "Must carry the sealed wing key.",
+                                        "mustMention": "sealed wing key",
+                                    }
+                                ],
+                            }
+                        ],
+                        "difficultyPresets": [
+                            {
+                                "id": "standard",
+                                "name": "Standard",
+                                "experienceNote": "Consequences stay visible and playable.",
+                            }
+                        ],
+                        "optionalRules": [],
+                    },
+                    "questions": [],
+                }
+            ),
+        )
+    )
+    client = TestClient(app)
+    with client.websocket_connect("/ws/napcat") as websocket:
+        build = _drive_build(client, websocket)
+        prepare = _drive_prepare(client, websocket, build["scenarioBundleId"])
+        run = _drive_run(client, websocket, prepare["preparedBundleId"])
+    checks = {
+        "buildScenarioBundleCreated": bool(build["scenarioBundleId"]),
+        "preparedBundleCreated": bool(prepare["preparedBundleId"]),
+        "runStarted": bool(run["runId"]),
+        "publicAndPrivateDelivery": run["groupActions"] >= 1 and run["privateActions"] >= 1,
+        "runStatePersisted": bool(run["currentRunArtifactId"]),
+    }
+    return {
+        "ok": all(checks.values()),
+        "root": str(root_path),
+        "build": build,
+        "prepare": prepare,
+        "run": run,
+        "checks": checks,
+    }
+
+
+def _drive_build(client: Any, websocket) -> dict:
+    websocket.send_json(_group_message(100, 200, "/trpg build Haunted observatory"))
+    started = websocket.receive_json()
+    job_id = _extract_job_id(started["params"]["message"])
+    for index in range(5):
+        websocket.send_json(
+            _group_message(101 + index, 200, "Looks good, accept this milestone.")
+        )
+        websocket.receive_json()
+    websocket.send_json(_group_message(106, 200, "Looks good, export the bundle."))
+    confirmed = websocket.receive_json()
+    scenario_bundle_id = _extract_artifact_id(confirmed["params"]["message"], "scenarioBundle")
+    job = client.get(f"/jobs/{job_id}").json()
+    return {
+        "jobId": job_id,
+        "jobStatus": job["status"],
+        "scenarioBundleId": scenario_bundle_id,
+        "confirmedMilestones": len(job["checkpoint"].get("confirmedMilestones") or []),
+    }
+
+
+def _drive_prepare(client: Any, websocket, scenario_bundle_id: str) -> dict:
+    websocket.send_json(_group_message(200, 200, f"/trpg prepare {scenario_bundle_id}"))
+    websocket.receive_json()
+    job_id = _active_job_id(client)
+    websocket.send_json(_group_message(201, 200, "/trpg choose investigator"))
+    websocket.receive_json()
+    websocket.send_json(
+        _group_message(
+            202,
+            200,
+            "/trpg character Lin | An investigator with a personal reason to enter.",
+        )
+    )
+    websocket.receive_json()
+    websocket.send_json(_group_message(203, 200, "/trpg confirm character"))
+    websocket.receive_json()
+    websocket.send_json(_group_message(204, 200, "/trpg difficulty standard"))
+    websocket.receive_json()
+    websocket.send_json(_group_message(205, 200, "/trpg optional low-combat"))
+    websocket.receive_json()
+    websocket.send_json(
+        _group_message(206, 200, "/trpg safety stop=pause; lines=eye injury; veils=romance")
+    )
+    websocket.receive_json()
+    websocket.send_json(_group_message(207, 200, "Everything looks good, let's start."))
+    websocket.receive_json()
+    job = client.get(f"/jobs/{job_id}").json()
+    return {
+        "jobId": job_id,
+        "jobStatus": job["status"],
+        "preparedBundleId": job["outputArtifactIds"][0],
+    }
+
+
+def _drive_run(client: Any, websocket, prepared_bundle_id: str) -> dict:
+    websocket.send_json(_group_message(300, 200, f"/trpg start {prepared_bundle_id}"))
+    websocket.receive_json()
+    binding = client.get("/adapters/napcat/bindings").json()["items"][0]
+    websocket.send_json(_group_message(301, 200, "I listen at the sealed wing."))
+    websocket.receive_json()
+    websocket.send_json(_group_message(302, 200, "/go"))
+    actions = [websocket.receive_json() for _ in range(2)]
+    run = client.get(f"/runs/{binding['runId']}").json()
+    return {
+        "tableId": binding["tableId"],
+        "runId": binding["runId"],
+        "currentRunArtifactId": run["currentRunArtifactId"],
+        "groupActions": sum(1 for action in actions if action["action"] == "send_group_msg"),
+        "privateActions": sum(1 for action in actions if action["action"] == "send_private_msg"),
+    }
+
+
+def _make_fake_skill_source(root: Path) -> Path:
+    (root / "engine").mkdir(parents=True, exist_ok=True)
+    for skill_name in ("build-world", "prepare-world", "run-world"):
+        skill_dir = root / "skills" / skill_name
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        (skill_dir / "SKILL.md").write_text(skill_name, encoding="utf-8")
+    log_file = root / "engine-calls.jsonl"
+    (root / "engine" / "validate.py").write_text(
+        "import json, sys\n"
+        f"open({str(log_file)!r}, 'a', encoding='utf-8').write(json.dumps("
+        "{'tool': 'validate', 'args': sys.argv[1:]}, ensure_ascii=False) + '\\n')\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    (root / "engine" / "bundle.py").write_text(
+        "import json, sys\n"
+        f"open({str(log_file)!r}, 'a', encoding='utf-8').write(json.dumps("
+        "{'tool': 'bundle', 'args': sys.argv[1:]}, ensure_ascii=False) + '\\n')\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    return root
+
+
+def _group_message(message_id: int, user_id: int, raw_message: str) -> dict:
+    return {
+        "post_type": "message",
+        "message_type": "group",
+        "group_id": 100,
+        "user_id": user_id,
+        "message_id": message_id,
+        "raw_message": raw_message,
+    }
+
+
+def _active_job_id(client: Any) -> str:
+    with session_scope(client.app.state.engine) as session:
+        binding = get_napcat_job_binding_by_group(session, "100")
+        if binding is None:
+            raise RuntimeError("no active NapCat job binding found")
+        return binding.job_id
+
+
+def _extract_job_id(message: str) -> str:
+    match = re.search(r"job_[0-9a-f]+", message)
+    if match is None:
+        raise RuntimeError(f"job id not found in message: {message}")
+    return match.group(0)
+
+
+def _extract_artifact_id(message: str, key: str) -> str:
+    match = re.search(rf"{re.escape(key)}=(art_[0-9a-f]+)", message)
+    if match is None:
+        raise RuntimeError(f"{key} artifact id not found in message: {message}")
+    return match.group(1)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Run offline NapCat flow smoke.")
+    parser.add_argument("--root", help="Optional output root for smoke artifacts.")
+    parser.add_argument("--pretty", action="store_true", help="Print indented JSON.")
+    args = parser.parse_args()
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message=r"Using `httpx` with `starlette\.testclient` is deprecated.*",
+        )
+        report = run_offline_napcat_flow(args.root)
+    print(json.dumps(report, ensure_ascii=False, indent=2 if args.pretty else None))
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
