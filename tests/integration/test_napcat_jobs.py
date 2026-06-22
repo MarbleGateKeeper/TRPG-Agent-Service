@@ -283,6 +283,7 @@ def write_library_bundle(
     primary_file: str,
     primary_doc: dict,
     build_provenance: dict,
+    extra_members: dict[str, str | dict | list] | None = None,
 ) -> Path:
     manifest = {
         "bundleType": bundle_type,
@@ -293,6 +294,11 @@ def write_library_bundle(
     with ZipFile(path, "w") as archive:
         archive.writestr("manifest.json", json.dumps(manifest))
         archive.writestr(primary_file, json.dumps(primary_doc))
+        for member, content in (extra_members or {}).items():
+            if isinstance(content, str):
+                archive.writestr(member, content)
+            else:
+                archive.writestr(member, json.dumps(content, ensure_ascii=False))
         archive.writestr(
             "build-provenance.json",
             json.dumps(build_provenance, ensure_ascii=False),
@@ -1876,6 +1882,114 @@ def test_napcat_build_job_confirm_exports_scenario_bundle_for_prepare(tmp_path):
     assert engine_calls[-1]["tool"] == "bundle"
     assert engine_calls[-1]["args"][0] == "verify"
     assert Path(engine_calls[-1]["args"][1]) == Path(artifact["path"])
+
+
+def test_napcat_build_scenario_vendors_referenced_library_artifacts(tmp_path):
+    app = make_app(tmp_path)
+    client = TestClient(app)
+    background_bundle = write_library_bundle(
+        tmp_path / "tide-city.background-package-bundle.zip",
+        bundle_type="background-package",
+        primary_role="background-package",
+        primary_file="tide-city.bgpkg.json",
+        primary_doc={
+            "meta": {"id": "tide-city", "version": "0.1.0", "title": "Tide City"},
+            "canon": {"summaries": [{"id": "core", "text": "The seventh gate floods."}]},
+            "hardConstraints": ["The seventh gate floods at dawn."],
+        },
+        build_provenance={"phase": "build-world", "productType": "background-package"},
+    )
+    rule_bundle = write_library_bundle(
+        tmp_path / "risk-die.rule-package-bundle.zip",
+        bundle_type="rule-package",
+        primary_role="rule-engine",
+        primary_file="risk-die.ruleengine.json",
+        primary_doc={
+            "meta": {"id": "risk-die", "version": "0.2.0", "title": "Risk Die"},
+            "entry": "engine.py",
+            "rulesDoc": "rules.md",
+        },
+        build_provenance={"phase": "build-world", "productType": "rule-package"},
+        extra_members={
+            "engine.py": (
+                "def resolve(request, state):\n"
+                "    return {'ok': True, 'risk': request.get('risk')}\n"
+                "\n"
+                "def run_examples():\n"
+                "    return [{'desc': 'smoke', 'passed': True, 'expected': True, 'got': True}]\n"
+            ),
+            "rules.md": "# Risk Die\n\nRoll with a visible risk die.",
+        },
+    )
+    background_id = add_bundle_artifact_record(app, background_bundle, "background-package")
+    rule_id = add_bundle_artifact_record(app, rule_bundle, "rule-package")
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                820,
+                200,
+                f"/trpg build Make a scenario using {background_id} and {rule_id}.",
+            )
+        )
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+        accept_all_build_milestones(websocket, 821)
+        websocket.send_json(group_message(826, 200, "/trpg build confirm"))
+        confirmed = websocket.receive_json()
+
+    scenario_bundle_id = re.search(
+        r"scenarioBundle=(art_[0-9a-f]+)",
+        confirmed["params"]["message"],
+    ).group(1)
+    artifact = client.get(f"/artifacts/{scenario_bundle_id}").json()
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        scenario = json.loads(archive.read(manifest["primary"]["file"]).decode("utf-8"))
+        member_names = set(archive.namelist())
+        vendored_background = archive.read("deps/tide-city@0.1.0.bgpkg.json").decode("utf-8")
+        vendored_rule_manifest = archive.read(
+            "deps/risk-die@0.2.0.ruleengine/risk-die.ruleengine.json"
+        ).decode("utf-8")
+        vendored_rules = archive.read("deps/risk-die@0.2.0.ruleengine/rules.md").decode(
+            "utf-8"
+        )
+
+    assert job_id
+    assert scenario["meta"]["backgroundPackages"] == [
+        {"package": "tide-city", "version": "0.1.0"}
+    ]
+    assert scenario["meta"]["rulePackages"] == [{"package": "risk-die", "version": "0.2.0"}]
+    assert {
+        "deps/tide-city@0.1.0.bgpkg.json",
+        "deps/risk-die@0.2.0.ruleengine/risk-die.ruleengine.json",
+        "deps/risk-die@0.2.0.ruleengine/engine.py",
+        "deps/risk-die@0.2.0.ruleengine/rules.md",
+    } <= member_names
+    assert {
+        (item["role"], item["package"], item["version"], item["file"])
+        for item in manifest["vendoredDependencies"]
+    } == {
+        (
+            "background-package",
+            "tide-city",
+            "0.1.0",
+            "deps/tide-city@0.1.0.bgpkg.json",
+        ),
+        (
+            "rule-engine",
+            "risk-die",
+            "0.2.0",
+            "deps/risk-die@0.2.0.ruleengine/risk-die.ruleengine.json",
+        ),
+    }
+    rule_dependency = next(
+        item for item in manifest["vendoredDependencies"] if item["role"] == "rule-engine"
+    )
+    assert "deps/risk-die@0.2.0.ruleengine/engine.py" in rule_dependency["members"]
+    assert "The seventh gate floods" in vendored_background
+    assert '"id": "risk-die"' in vendored_rule_manifest
+    assert "visible risk die" in vendored_rules
 
 
 def test_napcat_build_confirm_uses_confirmed_scenario_structure_proposals(tmp_path):

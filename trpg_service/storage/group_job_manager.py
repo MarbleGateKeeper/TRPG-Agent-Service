@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from hashlib import sha256
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -707,9 +708,18 @@ class DatabaseGroupJobManager:
 
         scenario_id = self._safe_bundle_id(job.input.get("brief") or "scenario").lower()
         scenario_file = f"{scenario_id}.scn.json"
-        manifest = self._build_scenario_manifest(scenario_id, scenario_file)
         public_notes = self._build_public_notes(session, job.id)
-        scenario = self._build_minimal_scenario_document(job, scenario_id)
+        scenario_dependencies = self._build_scenario_dependencies(session, job)
+        manifest = self._build_scenario_manifest(
+            scenario_id,
+            scenario_file,
+            vendored_dependencies=scenario_dependencies["manifestEntries"],
+        )
+        scenario = self._build_minimal_scenario_document(
+            job,
+            scenario_id,
+            scenario_dependencies=scenario_dependencies,
+        )
         build_provenance = self._build_provenance_document(job)
         bundle_path = self._write_scenario_bundle(
             job_id=job.id,
@@ -717,6 +727,7 @@ class DatabaseGroupJobManager:
             manifest=manifest,
             scenario_file=scenario_file,
             scenario=scenario,
+            dependency_members=scenario_dependencies["members"],
             public_notes=public_notes,
             build_provenance=build_provenance,
         )
@@ -3171,8 +3182,13 @@ class DatabaseGroupJobManager:
         )
         return "\n".join(lines)
 
-    def _build_scenario_manifest(self, scenario_id: str, scenario_file: str) -> dict:
-        return {
+    def _build_scenario_manifest(
+        self,
+        scenario_id: str,
+        scenario_file: str,
+        vendored_dependencies: list[dict] | None = None,
+    ) -> dict:
+        manifest = {
             "bundleType": "scenario",
             "schemaVersion": "0.1",
             "scenarioId": scenario_id,
@@ -3181,8 +3197,16 @@ class DatabaseGroupJobManager:
             "primary": {"role": "scenario", "file": scenario_file},
             "mustNotContain": ["*.review.md", "*.camp.json"],
         }
+        if vendored_dependencies:
+            manifest["vendoredDependencies"] = vendored_dependencies
+        return manifest
 
-    def _build_minimal_scenario_document(self, job, scenario_id: str) -> dict:
+    def _build_minimal_scenario_document(
+        self,
+        job,
+        scenario_id: str,
+        scenario_dependencies: dict | None = None,
+    ) -> dict:
         brief = str(job.input.get("brief") or "Untitled scenario").strip() or "Untitled scenario"
         confirmed_milestones = (job.checkpoint or {}).get("confirmedMilestones") or []
         player_packaging = self._player_packaging_from_milestones(confirmed_milestones)
@@ -3322,6 +3346,13 @@ class DatabaseGroupJobManager:
             )
             or [{"trigger": "The table resolves the central question of the scenario."}],
         }
+        scenario_dependencies = scenario_dependencies or {}
+        background_refs = scenario_dependencies.get("backgroundPackages") or []
+        rule_refs = scenario_dependencies.get("rulePackages") or []
+        if background_refs:
+            scenario["meta"]["backgroundPackages"] = background_refs
+        if rule_refs:
+            scenario["meta"]["rulePackages"] = rule_refs
         if "accessPoints" in player_packaging:
             scenario["accessPoints"] = self._normalize_access_points(
                 player_packaging["accessPoints"]
@@ -3344,6 +3375,139 @@ class DatabaseGroupJobManager:
                 ],
             }
         return scenario
+
+    def _build_scenario_dependencies(self, session, job) -> dict:
+        dependency_state = {
+            "backgroundPackages": [],
+            "rulePackages": [],
+            "manifestEntries": [],
+            "members": {},
+        }
+        for artifact_id in job.input_artifact_ids or []:
+            artifact = get_artifact(session, artifact_id)
+            if artifact is None or artifact.kind not in {"background-package", "rule-package"}:
+                continue
+            dependency = self._scenario_dependency_from_library_artifact(artifact)
+            if dependency is None:
+                continue
+            if artifact.kind == "background-package":
+                dependency_state["backgroundPackages"].append(dependency["ref"])
+            else:
+                dependency_state["rulePackages"].append(dependency["ref"])
+            dependency_state["manifestEntries"].append(dependency["manifestEntry"])
+            dependency_state["members"].update(dependency["members"])
+        dependency_state["backgroundPackages"] = self._dedupe_dependency_refs(
+            dependency_state["backgroundPackages"],
+        )
+        dependency_state["rulePackages"] = self._dedupe_dependency_refs(
+            dependency_state["rulePackages"],
+        )
+        return dependency_state
+
+    def _scenario_dependency_from_library_artifact(self, artifact: ArtifactRecord) -> dict | None:
+        path = Path(artifact.path)
+        try:
+            with ZipFile(path, "r") as archive:
+                manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+                primary_file = self._safe_zip_member_path((manifest.get("primary") or {}).get("file"))
+                if primary_file is None:
+                    return None
+                primary_doc = json.loads(archive.read(primary_file).decode("utf-8"))
+                package_meta = primary_doc.get("meta") if isinstance(primary_doc, dict) else {}
+                package_id = self._string_field(package_meta or {}, "id")
+                version = self._string_field(package_meta or {}, "version")
+                if not package_id or not version:
+                    return None
+                if artifact.kind == "background-package":
+                    return self._background_dependency_from_archive(
+                        archive,
+                        primary_file,
+                        package_id,
+                        version,
+                    )
+                return self._rule_dependency_from_archive(
+                    archive,
+                    primary_file,
+                    package_id,
+                    version,
+                )
+        except (BadZipFile, OSError, KeyError, UnicodeDecodeError, json.JSONDecodeError):
+            return None
+
+    def _background_dependency_from_archive(
+        self,
+        archive: ZipFile,
+        primary_file: str,
+        package_id: str,
+        version: str,
+    ) -> dict:
+        dest = f"deps/{package_id}@{version}.bgpkg.json"
+        data = archive.read(primary_file)
+        return {
+            "ref": {"package": package_id, "version": version},
+            "manifestEntry": {
+                "role": "background-package",
+                "package": package_id,
+                "version": version,
+                "file": dest,
+                "sha256": self._sha256_bytes(data),
+            },
+            "members": {dest: data},
+        }
+
+    def _rule_dependency_from_archive(
+        self,
+        archive: ZipFile,
+        primary_file: str,
+        package_id: str,
+        version: str,
+    ) -> dict:
+        root = f"deps/{package_id}@{version}.ruleengine"
+        members: dict[str, bytes] = {}
+        member_names: list[str] = []
+        primary_dest = f"{root}/{Path(primary_file).name}"
+        primary_data = archive.read(primary_file)
+        members[primary_dest] = primary_data
+        for info in archive.infolist():
+            source_member = self._safe_zip_member_path(info.filename)
+            if source_member is None or source_member in {
+                "manifest.json",
+                primary_file,
+                "index.md",
+                "build-provenance.json",
+            }:
+                continue
+            if info.is_dir():
+                continue
+            dest = f"{root}/{source_member}"
+            members[dest] = archive.read(source_member)
+            member_names.append(dest)
+        return {
+            "ref": {"package": package_id, "version": version},
+            "manifestEntry": {
+                "role": "rule-engine",
+                "package": package_id,
+                "version": version,
+                "file": primary_dest,
+                "members": member_names,
+                "sha256": self._sha256_bytes(primary_data),
+            },
+            "members": members,
+        }
+
+    def _dedupe_dependency_refs(self, refs: list[dict]) -> list[dict]:
+        deduped = []
+        seen = set()
+        for ref in refs:
+            key = (ref.get("package"), ref.get("version"))
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(ref)
+        return deduped
+
+    def _sha256_bytes(self, data: bytes) -> str:
+        return sha256(data).hexdigest()
 
     def _infer_intended_experience(
         self,
@@ -4325,6 +4489,7 @@ class DatabaseGroupJobManager:
         manifest: dict,
         scenario_file: str,
         scenario: dict,
+        dependency_members: dict[str, bytes],
         public_notes: list[dict],
         build_provenance: dict,
     ) -> Path:
@@ -4344,6 +4509,8 @@ class DatabaseGroupJobManager:
                 "build-provenance.json",
                 json.dumps(build_provenance, ensure_ascii=False, indent=2, sort_keys=True),
             )
+            for member, data in sorted(dependency_members.items()):
+                output.writestr(member, data)
             output.writestr(
                 "index.md",
                 self._scenario_index_markdown(safe_id, scenario_file, public_notes),
