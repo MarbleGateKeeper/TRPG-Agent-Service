@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import re
 
 
 @dataclass(frozen=True)
@@ -22,7 +23,7 @@ def normalize_event(event: dict) -> NormalizedNapCatEvent:
             user_id=str(event["user_id"]) if event.get("user_id") is not None else None,
             group_id=str(event["group_id"]) if event.get("group_id") is not None else None,
             message_id=str(event["message_id"]) if event.get("message_id") is not None else None,
-            text=event.get("raw_message") or "",
+            text=_message_text(event),
             raw=event,
         )
     return NormalizedNapCatEvent(
@@ -34,3 +35,43 @@ def normalize_event(event: dict) -> NormalizedNapCatEvent:
         text="",
         raw=event,
     )
+
+
+def _message_text(event: dict) -> str:
+    raw_message = event.get("raw_message")
+    if isinstance(raw_message, str) and raw_message:
+        return raw_message
+    message = event.get("message")
+    if isinstance(message, str):
+        return message
+    if not isinstance(message, list):
+        return ""
+    text = "".join(piece for segment in message if (piece := _segment_text(segment)))
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _segment_text(segment: dict) -> str:
+    if not isinstance(segment, dict):
+        return ""
+    segment_type = segment.get("type")
+    data = segment.get("data")
+    if not isinstance(segment_type, str) or not isinstance(data, dict):
+        return ""
+    if segment_type == "text":
+        text = data.get("text")
+        return text if isinstance(text, str) else ""
+    if segment_type == "at":
+        qq = data.get("qq")
+        return f" [at:{qq}]" if qq is not None else " [at]"
+    label = _segment_label(segment_type, data)
+    return f" [{segment_type}:{label}]" if label else f" [{segment_type}]"
+
+
+def _segment_label(segment_type: str, data: dict) -> str | None:
+    for key in ("file", "url", "id", "text"):
+        value = data.get(key)
+        if isinstance(value, str) and value:
+            return value
+        if isinstance(value, int | float):
+            return str(value)
+    return None

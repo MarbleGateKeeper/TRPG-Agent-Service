@@ -38,6 +38,26 @@ def test_normalize_private_message_event():
     assert normalized.text == "secret"
 
 
+def test_normalize_message_event_reads_onebot_segments_when_raw_message_missing():
+    event = {
+        "post_type": "message",
+        "message_type": "group",
+        "group_id": 100,
+        "user_id": 200,
+        "message_id": 302,
+        "message": [
+            {"type": "text", "data": {"text": "I inspect "}},
+            {"type": "at", "data": {"qq": "300"}},
+            {"type": "text", "data": {"text": " and share this clue"}},
+            {"type": "image", "data": {"file": "clue.png"}},
+        ],
+    }
+
+    normalized = normalize_event(event)
+
+    assert normalized.text == "I inspect [at:300] and share this clue [image:clue.png]"
+
+
 def test_delivery_to_group_action():
     delivery = Delivery(kind="table-public", table_id="table_1", text="hello")
 

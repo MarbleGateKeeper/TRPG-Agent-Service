@@ -411,6 +411,56 @@ def test_napcat_websocket_deduplicates_replayed_inbound_message_ids(tmp_path):
     assert duplicate_settle == {"ok": True, "kind": "message", "duplicate": True}
 
 
+def test_napcat_websocket_segment_only_message_reaches_run_prompt(tmp_path):
+    app = create_app(settings=make_settings(tmp_path))
+    app.state.floor_runtime.provider = RecordingProvider(response_text="Noted.")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 383,
+                "raw_message": "/join",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 384,
+                "message": [
+                    {"type": "text", "data": {"text": "I inspect "}},
+                    {"type": "at", "data": {"qq": "300"}},
+                    {"type": "text", "data": {"text": " and share this clue"}},
+                    {"type": "image", "data": {"file": "clue.png"}},
+                ],
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 385,
+                "raw_message": "/go",
+            }
+        )
+        public = websocket.receive_json()
+
+    prompt = app.state.floor_runtime.provider.requests[0].messages[1]["content"]
+    assert public["params"]["message"] == "Noted."
+    assert "I inspect [at:300] and share this clue [image:clue.png]" in prompt
+
+
 def test_napcat_websocket_deduplicates_replayed_inbound_message_ids_after_restart(tmp_path):
     db_url = f"sqlite:///{tmp_path / 'service.db'}"
     app = create_app(settings=make_settings(tmp_path, trpg_db_url=db_url))
