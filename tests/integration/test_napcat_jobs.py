@@ -1704,6 +1704,7 @@ def test_napcat_build_rule_package_body_uses_confirmed_proposals(tmp_path):
         manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
         package = json.loads(archive.read(manifest["primary"]["file"]).decode("utf-8"))
         rules_doc = archive.read(package["rulesDoc"]).decode("utf-8")
+        archive_members = set(archive.namelist())
 
     assert package["meta"]["title"] == "潮门 d6 引擎"
     assert package["meta"]["deps"] == [{"pack": "base-d6", "version": ">=1.0.0 <2.0.0"}]
@@ -1715,6 +1716,35 @@ def test_napcat_build_rule_package_body_uses_confirmed_proposals(tmp_path):
     assert package["localOverrides"][0]["overrides"] == "base-d6:assist"
     assert package["conflicts"][0]["with"] == "heroic-d6"
     assert "Resolve rolls 2d6 plus a risk die" in rules_doc
+    assert {"risk.py", "examples.json", "vocab.json", "content-schema.json", "content/moves.json"} <= archive_members
+
+
+def test_rule_package_declared_members_ignore_unsafe_or_reserved_paths(tmp_path):
+    app = make_app(tmp_path)
+    manager = app.state.floor_runtime.group_job_manager
+    package = {
+        "entry": "engine.py",
+        "rulesDoc": "rules.md",
+        "modules": [
+            "risk.py",
+            "../escape.py",
+            "/absolute.py",
+            "nested\\helper.py",
+            "engine.py",
+        ],
+        "data": ["./dot.json", "content/../bad.json", "examples.json"],
+        "vocab": "manifest.json",
+        "contentSchema": "schema.json",
+        "content": ["content/moves.json", "content//bad.json"],
+    }
+
+    assert manager._rule_package_declared_members(package, "demo.ruleengine.json") == [
+        "risk.py",
+        "nested/helper.py",
+        "examples.json",
+        "content/moves.json",
+        "schema.json",
+    ]
 
 
 def test_napcat_build_confirm_uses_player_facing_packaging_proposal(tmp_path, monkeypatch):

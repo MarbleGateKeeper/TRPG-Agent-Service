@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
@@ -3682,6 +3682,8 @@ class DatabaseGroupJobManager:
             )
             output.writestr("engine.py", self._minimal_rule_engine_python())
             output.writestr("rules.md", rules_text)
+            for member in self._rule_package_declared_members(package, package_file):
+                output.writestr(member, self._placeholder_rule_package_member(member))
             output.writestr(
                 "index.md",
                 self._library_index_markdown(
@@ -3736,6 +3738,44 @@ class DatabaseGroupJobManager:
             return rules_doc
         brief = str(job.input.get("brief") or "Rule package").strip() or "Rule package"
         return "\n".join([f"# {brief}", "", rules_doc])
+
+    def _rule_package_declared_members(self, package: dict, package_file: str) -> list[str]:
+        reserved = {"manifest.json", package_file, "engine.py", "rules.md", "index.md"}
+        members = []
+        for key in ("modules", "data", "content"):
+            members.extend(package.get(key) or [])
+        for key in ("vocab", "contentSchema"):
+            value = package.get(key)
+            if isinstance(value, str):
+                members.append(value)
+
+        safe_members = []
+        for member in members:
+            safe_member = self._safe_zip_member_path(member)
+            if safe_member and safe_member not in reserved and safe_member not in safe_members:
+                safe_members.append(safe_member)
+        return safe_members
+
+    def _safe_zip_member_path(self, value) -> str | None:
+        if not isinstance(value, str) or not value.strip():
+            return None
+        normalized = value.strip().replace("\\", "/")
+        raw_parts = normalized.split("/")
+        if any(part in {"", ".", ".."} for part in raw_parts):
+            return None
+        path = PurePosixPath(normalized)
+        if path.is_absolute():
+            return None
+        return path.as_posix()
+
+    def _placeholder_rule_package_member(self, member: str) -> str:
+        if member.endswith(".py"):
+            return "# Placeholder module reserved by the confirmed rule-package proposal.\n"
+        if member.endswith(".md"):
+            return "# Placeholder\n"
+        if member.endswith(".json"):
+            return "{}\n"
+        return ""
 
     def _minimal_rules_markdown(self, job) -> str:
         brief = str(job.input.get("brief") or "Rule package").strip() or "Rule package"
