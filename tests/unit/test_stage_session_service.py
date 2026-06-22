@@ -159,6 +159,46 @@ async def test_stage_session_prompt_lists_available_tools_and_call_format():
 
 
 @pytest.mark.asyncio
+async def test_stage_session_prompt_includes_compact_tool_specs():
+    provider = SequentialProvider(["I can continue naturally."])
+    service = InMemoryStageSessionService(
+        provider=provider,
+        tool_handlers={
+            "save_scenario_draft": lambda request, workspace: {"ok": True},
+            "search_web": lambda request, workspace: {"ok": True},
+        },
+        tool_specs={
+            "save_scenario_draft": (
+                "Persist a build-world scenario JSON draft when the authoring "
+                "discussion has enough model-authored structure. Payload: scenario."
+            ),
+            "search_web": (
+                "Use the service-owned web bridge only when external research is "
+                "needed. Payload: query."
+            ),
+        },
+    )
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="Research and draft a dragon senate world.",
+            group_id="100",
+            user_id="200",
+            message_id="m_tool_specs",
+            raw={},
+        )
+    )
+
+    system_prompt = provider.requests[0].messages[0]["content"]
+    assert "STAGE_TOOL_GUIDE" in system_prompt
+    assert "save_scenario_draft: Persist a build-world scenario JSON draft" in system_prompt
+    assert "search_web: Use the service-owned web bridge" in system_prompt
+    assert "Do not present these as QQ commands" in system_prompt
+
+
+@pytest.mark.asyncio
 async def test_stage_session_prompt_includes_matching_skill_profile(tmp_path):
     source = tmp_path / "skill-source"
     for stage, body in {

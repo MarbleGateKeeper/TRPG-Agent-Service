@@ -1,0 +1,131 @@
+def default_stage_tool_specs() -> dict[str, str]:
+    return {
+        "update_workspace_summary": (
+            "Save a compact long-context summary with source event ids after "
+            "important decisions, research conclusions, or table agreements."
+        ),
+        "save_draft_version": (
+            "Persist a versioned internal draft for long build/prepare work. "
+            "Use this for recoverability, not as a user-visible rollback feature."
+        ),
+        "read_draft_version": (
+            "Read a previously saved draft by draftId when revision or sealing "
+            "needs the full draft body."
+        ),
+        "register_authoring_material": (
+            "Add an author-provided text, URL, artifact, or note to the material "
+            "index without deciding its creative meaning for the user."
+        ),
+        "record_workspace_note": (
+            "Store a short internal note for facts, concerns, pending issues, or "
+            "conversation commitments that should survive prompt compaction."
+        ),
+        "inspect_artifact": (
+            "Inspect artifact metadata and bundle manifest by artifactId before "
+            "deciding whether it can be useful material."
+        ),
+        "register_material_ref": (
+            "Register a known URL or artifact as an unread material handle so it "
+            "can be read later by materialId."
+        ),
+        "search_web": (
+            "Search the configured service-owned web bridge when build, prepare, "
+            "or run needs external research. Payload: query."
+        ),
+        "read_material": (
+            "Read a registered material by materialId or explicit materialRef. "
+            "Use after choosing which source is relevant."
+        ),
+        "save_scenario_draft": (
+            "Save a build-world scenario draft after the AI has created or "
+            "revised scenario JSON content. Payload: scenario."
+        ),
+        "validate_scenario_draft": (
+            "Validate a saved scenario draft through the source Skill schema "
+            "bridge before sealing."
+        ),
+        "save_background_package_draft": (
+            "Save a build-world background-package draft for reusable canon, "
+            "setting facts, or world-model material."
+        ),
+        "validate_background_package_draft": (
+            "Validate a saved background-package draft before sealing a library "
+            "product."
+        ),
+        "save_rule_package_draft": (
+            "Save a build-world rule-package draft for reusable rules, rule "
+            "engine metadata, content schemas, or rule docs."
+        ),
+        "validate_rule_package_draft": (
+            "Validate a saved rule-package draft before sealing a library "
+            "product."
+        ),
+        "seal_scenario_bundle": (
+            "Package a validated build-world scenario draft into a scenario "
+            "bundle artifact for prepare-world handoff."
+        ),
+        "seal_background_package": (
+            "Package a validated build-world background-package draft into a "
+            "standalone reusable library artifact."
+        ),
+        "seal_rule_package": (
+            "Package a validated build-world rule-package draft into a "
+            "standalone reusable library artifact."
+        ),
+        "select_scenario_bundle": (
+            "Select and contract-check a scenario bundle when prepare-world has "
+            "enough conversational context to choose a source scenario."
+        ),
+        "read_scenario_lobby": (
+            "Read spoiler-safe lobby context, creation standards, menus, stat "
+            "schema, and compact world facts from the selected scenario bundle."
+        ),
+        "save_player_character_draft": (
+            "Persist a prepare-world player character draft, import, or revision "
+            "with reviewStatus such as draft or confirmed."
+        ),
+        "assign_prepare_seat": (
+            "Persist prepare-world seat metadata and optional NapCat user-to-seat "
+            "binding for later private delivery routing."
+        ),
+        "save_table_choices": (
+            "Save prepare-world difficulty and optional-rule choices after the "
+            "AI has confirmed them through natural conversation."
+        ),
+        "save_safety_draft": (
+            "Save prepare-world stop signal, lines, and veils. Use private "
+            "delivery when a player gives private safety terms."
+        ),
+        "save_prepare_content_extension": (
+            "Persist prepare-stage custom content such as careers, items, skills, "
+            "backgrounds, or factions that the source scenario/rules allow."
+        ),
+        "assemble_session_draft": (
+            "Assemble confirmed prepare workspace data into a schema-shaped "
+            "session draft only when required inputs are present."
+        ),
+        "save_session_draft": (
+            "Save a prepare-world session draft explicitly supplied by the AI. "
+            "Prefer assemble_session_draft when using workspace data."
+        ),
+        "validate_session_draft": (
+            "Validate a saved session draft through the source Skill schema "
+            "bridge before sealing."
+        ),
+        "seal_prepared_bundle": (
+            "Package a validated prepare-world session draft into a prepared "
+            "bundle artifact for run-world handoff."
+        ),
+        "select_prepared_bundle": (
+            "Select and contract-check a prepared bundle when run-world has "
+            "enough conversational context to choose a table source."
+        ),
+        "read_prepared_bundle_context": (
+            "Read manifest, session, and initial live-save context from the "
+            "selected prepared bundle before starting or explaining the run."
+        ),
+        "start_run_from_prepared_bundle": (
+            "Create durable table/run records and the NapCat group binding from "
+            "the selected prepared bundle when the run AI decides to enter play."
+        ),
+    }

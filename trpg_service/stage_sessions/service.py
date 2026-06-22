@@ -27,6 +27,7 @@ from trpg_service.stage_sessions.profiles import StageProfileProvider
 class InMemoryStageSessionService:
     provider: ModelProvider
     tool_handlers: dict[str, StageToolHandler] = field(default_factory=dict)
+    tool_specs: dict[str, str] = field(default_factory=dict)
     events: list[dict] = field(default_factory=list)
     workspace: dict = field(default_factory=dict)
     engine: Engine | None = None
@@ -260,6 +261,7 @@ class InMemoryStageSessionService:
             "When a tool is needed, reply with JSON containing "
             'toolRequests:[{id,tool,...payload}]. Available tools: '
             f"{', '.join(sorted(self.tool_handlers)) or '(none)'}. "
+            f"{self._tool_guide_prompt()}"
             "For final delivery, plain text is treated as one public group "
             "reply. When any content is private, audit-only, or has multiple "
             "audiences, reply with one JSON object: "
@@ -334,6 +336,22 @@ class InMemoryStageSessionService:
             )
         return messages
 
+    def _tool_guide_prompt(self) -> str:
+        guide = _tool_guide_entries(self.tool_handlers, self.tool_specs)
+        if not guide:
+            return ""
+        return (
+            "\n\nSTAGE_TOOL_GUIDE\n"
+            "These are model-callable service tools, not player QQ commands. "
+            "Do not present these as QQ commands or require users to name them. "
+            "Choose them yourself when the natural-language conversation needs "
+            "persistence, material access, validation, packaging, or routing. "
+            "Keep tool results out of player-facing text unless the result is "
+            "safe and useful to explain.\n"
+            + "\n".join(f"- {name}: {description}" for name, description in guide)
+            + "\n\n"
+        )
+
     def _result_from_model_response(
         self,
         stage_session_id: str | None,
@@ -399,6 +417,19 @@ def parse_stage_tool_requests(text: str) -> list[StageToolRequest]:
             )
         )
     return tool_requests[:3]
+
+
+def _tool_guide_entries(
+    tool_handlers: dict[str, StageToolHandler],
+    tool_specs: dict[str, str],
+) -> list[tuple[str, str]]:
+    entries = []
+    for name in sorted(tool_handlers):
+        description = tool_specs.get(name)
+        if not isinstance(description, str) or not description.strip():
+            continue
+        entries.append((name, " ".join(description.split())))
+    return entries
 
 
 def _parse_delivery_result(text: str, workspace: dict) -> StageSessionResult | None:

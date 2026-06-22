@@ -720,6 +720,31 @@ def test_app_stage_session_service_wires_workspace_tools(tmp_path):
     assert "record_workspace_note" in tool_names
 
 
+def test_app_stage_session_service_wires_compact_tool_specs(tmp_path):
+    app = make_app(tmp_path)
+    provider = SequentialProvider(["Tool guide loaded."])
+    app.state.stage_session_service.provider = provider
+
+    client = TestClient(app)
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                22,
+                "/create world Build a world that needs research and draft saving.",
+            )
+        )
+        websocket.receive_json()
+
+    system_prompt = provider.requests[0].messages[0]["content"]
+    assert "STAGE_TOOL_GUIDE" in system_prompt
+    assert "search_web: Search the configured service-owned web bridge" in system_prompt
+    assert "save_scenario_draft: Save a build-world scenario draft" in system_prompt
+    assert "seal_prepared_bundle: Package a validated prepare-world session draft" in (
+        system_prompt
+    )
+    assert "Do not present these as QQ commands" in system_prompt
+
+
 def test_app_stage_session_service_injects_skill_source_profile(tmp_path):
     app = make_app_with_skill_source(tmp_path)
     provider = SequentialProvider(["The profile is loaded."])
