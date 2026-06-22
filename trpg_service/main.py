@@ -119,7 +119,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     stage_tool_handlers.update(StagePreparePlayerTools().tool_handlers())
     stage_tool_handlers.update(StagePrepareSessionTools().tool_handlers())
     stage_tool_handlers.update(PrepareStageTools(app.state.engine).tool_handlers())
-    stage_tool_handlers.update(RunStageTools(app.state.engine).tool_handlers())
+    stage_tool_handlers.update(
+        RunStageTools(
+            app.state.engine,
+            artifact_root=settings.trpg_artifact_root,
+        ).tool_handlers()
+    )
     app.state.stage_session_service = InMemoryStageSessionService(
         provider=model_provider,
         engine=app.state.engine,

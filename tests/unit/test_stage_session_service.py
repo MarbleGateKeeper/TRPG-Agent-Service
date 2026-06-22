@@ -155,3 +155,51 @@ async def test_stage_session_prompt_lists_available_tools_and_call_format():
     assert "toolRequests" in system_prompt
     assert "save_draft_version" in system_prompt
     assert "update_workspace_summary" in system_prompt
+
+
+@pytest.mark.asyncio
+async def test_stage_session_injects_runtime_context_for_tools():
+    seen_contexts = []
+
+    def inspect_context(request: dict, workspace: dict) -> dict:
+        seen_contexts.append(dict(workspace.get("_runtimeContext") or {}))
+        return {"ok": True}
+
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {"id": "ctx_1", "tool": "inspect_context"},
+                    ]
+                }
+            ),
+            "Context checked.",
+        ]
+    )
+    service = InMemoryStageSessionService(
+        provider=provider,
+        tool_handlers={"inspect_context": inspect_context},
+    )
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="run-world",
+            scope="group",
+            text="Start the prepared table.",
+            group_id="100",
+            user_id="200",
+            message_id="m4",
+            raw={},
+        )
+    )
+
+    assert seen_contexts == [
+        {
+            "stage": "run-world",
+            "scope": "group",
+            "groupId": "100",
+            "userId": "200",
+            "messageId": "m4",
+        }
+    ]

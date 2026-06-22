@@ -1,8 +1,17 @@
+import json
+from pathlib import Path
+from zipfile import ZipFile
+
 from trpg_service.artifacts.contracts import PREPARED_TO_RUN
 from trpg_service.stage_sessions.run_tools import RunStageTools
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
-from trpg_service.storage.repositories import add_artifact
+from trpg_service.storage.repositories import (
+    add_artifact,
+    get_napcat_binding_by_group,
+    get_run,
+    get_table,
+)
 
 
 def test_select_prepared_bundle_validates_contract_and_updates_workspace(tmp_path):
@@ -93,3 +102,138 @@ def test_select_prepared_bundle_rejects_wrong_contract(tmp_path):
         "bundleStatus": "valid",
     }
     assert workspace == {}
+
+
+def write_prepared_bundle(path: Path) -> Path:
+    session_doc = {
+        "meta": {"scenarioId": "dragon-gate", "schemaVersion": "0.1"},
+        "playerCharacters": [{"id": "pc_drake", "name": "Drake", "stats": {}}],
+        "seats": [{"seatId": "s1", "pcId": "pc_drake"}],
+        "selectedDifficulty": "normal",
+        "selectedOptionalRules": [],
+        "safety": {"stopSignal": "pause"},
+    }
+    run_state = {
+        "meta": {"campaignId": "camp_dragon-gate", "schemaVersion": "0.1"},
+        "activeScenario": {"scenarioId": "dragon-gate"},
+        "worldState": {"basePins": [], "overlay": {}},
+        "party": [{"id": "pc_drake", "name": "Drake", "stats": {}}],
+        "sessionLog": [],
+    }
+    with ZipFile(path, "w") as archive:
+        archive.writestr(
+            "manifest.json",
+            json.dumps(
+                {
+                    "bundleType": PREPARED_TO_RUN.bundle_type,
+                    "schemaVersion": "0.1",
+                    "scenarioId": "dragon-gate",
+                    "producedBy": PREPARED_TO_RUN.produced_by,
+                    "handoffTo": PREPARED_TO_RUN.handoff_to,
+                    "primary": {
+                        "role": PREPARED_TO_RUN.primary_role,
+                        "file": "dragon-gate.session.json",
+                    },
+                    "liveSave": {"file": "dragon-gate.run.json"},
+                }
+            ),
+        )
+        archive.writestr("dragon-gate.session.json", json.dumps(session_doc))
+        archive.writestr("dragon-gate.run.json", json.dumps(run_state))
+    return path
+
+
+def add_prepared_artifact(engine, path: Path) -> str:
+    with session_scope(engine) as session:
+        return add_artifact(
+            session,
+            ArtifactRecord(
+                id="art_prepared",
+                kind=PREPARED_TO_RUN.kind,
+                project_id=None,
+                path=str(path),
+                sha256="2" * 64,
+                size_bytes=path.stat().st_size,
+                schema_name=None,
+                validation_status="valid",
+                validation_report=None,
+                bundle_status="valid",
+                bundle_manifest={
+                    "bundleType": PREPARED_TO_RUN.bundle_type,
+                    "producedBy": PREPARED_TO_RUN.produced_by,
+                    "handoffTo": PREPARED_TO_RUN.handoff_to,
+                    "primary": {
+                        "role": PREPARED_TO_RUN.primary_role,
+                        "file": "dragon-gate.session.json",
+                    },
+                    "liveSave": {"file": "dragon-gate.run.json"},
+                },
+                source={"type": "test"},
+            ),
+        ).id
+
+
+def test_start_run_from_prepared_bundle_registers_initial_run_and_binding(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-start.db'}")
+    create_tables(engine)
+    prepared_path = write_prepared_bundle(tmp_path / "dragon-gate.prepared-bundle.zip")
+    prepared_id = add_prepared_artifact(engine, prepared_path)
+    workspace = {
+        "_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"},
+        "runWorkspace": {
+            "sourcePreparedBundle": {
+                "artifactId": prepared_id,
+                "path": str(prepared_path),
+            }
+        },
+    }
+
+    result = RunStageTools(
+        engine,
+        artifact_root=tmp_path / "artifacts",
+    ).start_run_from_prepared_bundle({}, workspace)
+
+    assert result["ok"] is True
+    assert result["preparedBundleArtifactId"] == prepared_id
+    assert workspace["runWorkspace"]["activeRun"]["runId"] == result["runId"]
+    with session_scope(engine) as session:
+        table = get_table(session, result["tableId"])
+        run = get_run(session, result["runId"])
+        binding = get_napcat_binding_by_group(session, "100")
+        current_artifact = session.get(ArtifactRecord, run.current_run_artifact_id)
+        stored = {
+            "preparedBundleArtifactId": table.prepared_bundle_artifact_id,
+            "bindingTableId": binding.table_id,
+            "bindingRunId": binding.run_id,
+            "currentArtifactKind": current_artifact.kind,
+            "currentArtifactPath": current_artifact.path,
+        }
+    assert stored["preparedBundleArtifactId"] == prepared_id
+    assert stored["bindingTableId"] == result["tableId"]
+    assert stored["bindingRunId"] == result["runId"]
+    assert stored["currentArtifactKind"] == "run-json"
+    run_state = json.loads(Path(stored["currentArtifactPath"]).read_text(encoding="utf-8"))
+    assert run_state["party"][0]["seatId"] == "s1"
+
+
+def test_start_run_from_prepared_bundle_rejects_missing_group_context(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-start.db'}")
+    create_tables(engine)
+    tools = RunStageTools(engine, artifact_root=tmp_path / "artifacts")
+    workspace = {"runWorkspace": {"sourcePreparedBundle": {"artifactId": "art_prepared"}}}
+
+    result = tools.start_run_from_prepared_bundle({}, workspace)
+
+    assert result == {"ok": False, "reason": "missing_group_context"}
+
+
+def test_start_run_from_prepared_bundle_rejects_missing_source_without_mutation(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-start.db'}")
+    create_tables(engine)
+    tools = RunStageTools(engine, artifact_root=tmp_path / "artifacts")
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100"}}
+
+    result = tools.start_run_from_prepared_bundle({}, workspace)
+
+    assert result == {"ok": False, "reason": "missing_prepared_bundle"}
+    assert "runWorkspace" not in workspace

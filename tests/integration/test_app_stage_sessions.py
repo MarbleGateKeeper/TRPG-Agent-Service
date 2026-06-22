@@ -185,6 +185,7 @@ def test_app_stage_session_service_wires_workspace_and_run_tools(tmp_path):
         "sourcePreparedBundle"
     ]["artifactId"] == prepared_id
     assert provider.requests[0].purpose == "run-world"
+    assert "start_run_from_prepared_bundle" in app.state.stage_session_service.tool_handlers
 
 
 def test_app_stage_session_service_wires_material_tools(tmp_path):

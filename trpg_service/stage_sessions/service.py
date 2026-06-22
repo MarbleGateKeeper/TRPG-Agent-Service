@@ -35,6 +35,13 @@ class InMemoryStageSessionService:
 
     async def handle_inbound(self, inbound: StageInbound) -> StageSessionResult:
         stage_session_id = self._load_persisted_session(inbound)
+        self.workspace["_runtimeContext"] = {
+            "stage": inbound.stage,
+            "scope": inbound.scope,
+            "groupId": inbound.group_id,
+            "userId": inbound.user_id,
+            "messageId": inbound.message_id,
+        }
         inbound_event = {
             "kind": "inbound",
             "inbound": inbound,
