@@ -4527,7 +4527,7 @@ def test_napcat_prepare_job_choose_casting_option_advances_to_character_creation
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(830, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(830, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
 
@@ -4555,7 +4555,7 @@ def test_napcat_prepare_job_selects_casting_option_from_natural_language(tmp_pat
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(832, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(832, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
 
@@ -4583,7 +4583,7 @@ def test_napcat_prepare_job_selects_casting_option_from_chinese_natural_language
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(834, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(834, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
 
@@ -4608,7 +4608,7 @@ def test_napcat_prepare_job_rejects_casting_option_outside_player_menu(tmp_path)
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(840, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(840, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
 
@@ -4633,7 +4633,7 @@ def test_napcat_prepare_job_records_character_draft_after_casting_selection(tmp_
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(850, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(850, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
 
@@ -4672,7 +4672,7 @@ def test_napcat_prepare_job_records_character_draft_from_natural_language(tmp_pa
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(856, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(856, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
         websocket.send_json(group_message(857, 200, "I want to be the Keeper."))
@@ -4729,7 +4729,7 @@ def test_napcat_prepare_character_natural_language_prefers_model_over_heuristic_
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(8581, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(8581, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
         websocket.send_json(group_message(8582, 200, "I want to be the Keeper."))
@@ -5202,7 +5202,7 @@ def test_napcat_prepare_character_model_requirement_satisfaction_can_support_har
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(8591, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(8591, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
         websocket.send_json(group_message(8592, 200, "I want to be the Keeper."))
@@ -5237,7 +5237,7 @@ def test_napcat_prepare_job_records_character_draft_from_chinese_natural_languag
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(859, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(859, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
         websocket.send_json(group_message(860, 200, "我想选 keeper"))
@@ -5295,7 +5295,7 @@ def test_napcat_prepare_character_creation_can_use_model_for_freeform_reference(
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(853, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(853, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         websocket.send_json(group_message(854, 200, "我想演 The Keeper。"))
         websocket.receive_json()
@@ -5378,7 +5378,7 @@ def test_napcat_prepare_character_creation_model_can_request_url_material(tmp_pa
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(856, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(856, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         websocket.send_json(group_message(857, 200, "我想演 keeper。"))
         websocket.receive_json()
@@ -5484,7 +5484,7 @@ def test_napcat_prepare_character_model_can_chain_search_then_read_material(tmp_
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(862, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(862, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         websocket.send_json(group_message(863, 200, "I want to be the Keeper."))
         websocket.receive_json()
@@ -5541,7 +5541,7 @@ def test_napcat_prepare_character_model_sees_available_material_index(tmp_path):
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(846, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(846, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         websocket.send_json(group_message(847, 200, "I want to play the keeper."))
         websocket.receive_json()
@@ -5572,7 +5572,7 @@ def test_napcat_prepare_job_rejects_character_draft_missing_hard_requirement(tmp
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(852, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(852, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
         websocket.send_json(group_message(853, 200, "/trpg choose keeper"))
@@ -5629,7 +5629,7 @@ def test_napcat_prepare_job_rejects_character_draft_outside_stat_standard(tmp_pa
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(856, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(856, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
         websocket.send_json(group_message(857, 200, "/trpg choose keeper"))
@@ -5688,7 +5688,7 @@ def test_napcat_prepare_job_rejects_character_draft_below_stat_standard_minimum(
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(1040, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(1040, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
         websocket.send_json(group_message(1041, 200, "/trpg choose keeper"))
@@ -5740,7 +5740,7 @@ def test_napcat_prepare_job_rejects_character_draft_before_casting_selection(tmp
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(860, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(860, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
 
@@ -5764,7 +5764,7 @@ def test_napcat_prepare_job_confirms_character_draft_for_session_binding(tmp_pat
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(870, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(870, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
 
@@ -5810,7 +5810,7 @@ def test_napcat_prepare_job_confirms_character_draft_from_natural_language(tmp_p
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(874, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(874, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
 
@@ -5847,7 +5847,7 @@ def test_napcat_prepare_job_confirms_character_draft_from_chinese_natural_langua
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(878, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(878, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
 
@@ -5884,7 +5884,7 @@ def test_napcat_prepare_job_allows_second_player_character_before_difficulty(tmp
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(875, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(875, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
 
@@ -5930,7 +5930,7 @@ def test_napcat_prepare_multiplayer_characters_are_packaged_in_session(tmp_path)
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(883, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(883, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
 
@@ -5986,7 +5986,7 @@ def test_napcat_prepare_packs_secret_objectives_by_seat(tmp_path):
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(1083, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(1083, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
 
@@ -6061,7 +6061,7 @@ def test_napcat_run_start_preserves_prepare_qq_seat_bindings(tmp_path):
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(894, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(894, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
 
@@ -6087,7 +6087,7 @@ def test_napcat_run_start_preserves_prepare_qq_seat_bindings(tmp_path):
         websocket.receive_json()
         prepared_bundle_id = client.get(f"/jobs/{job_id}").json()["outputArtifactIds"][0]
 
-        websocket.send_json(group_message(1005, 200, f"/trpg start {prepared_bundle_id}"))
+        websocket.send_json(group_message(1005, 200, f"/enter world {prepared_bundle_id}"))
         websocket.receive_json()
         websocket.send_json(group_message(1006, 201, "/join"))
         joined_second = websocket.receive_json()
@@ -6111,7 +6111,7 @@ def test_napcat_prepare_allows_second_private_safety_before_table_confirmation(t
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(1008, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(1008, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
         websocket.send_json(group_message(1009, 200, "/trpg choose keeper"))
@@ -6205,7 +6205,7 @@ def test_napcat_prepare_uses_model_for_private_safety_before_table_confirmation(
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(10180, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(10180, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
         websocket.send_json(group_message(10181, 200, "/trpg choose keeper"))
@@ -6261,7 +6261,7 @@ def test_napcat_prepare_job_rejects_character_confirmation_without_draft(tmp_pat
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(880, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(880, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
 

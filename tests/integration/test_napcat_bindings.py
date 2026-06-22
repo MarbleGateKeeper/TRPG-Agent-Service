@@ -696,7 +696,7 @@ def test_napcat_status_reports_bound_runtime_context(tmp_path):
     assert "outbox=SqliteOutbox" in message
 
 
-def test_napcat_start_command_creates_table_run_and_binds_group(tmp_path):
+def test_napcat_enter_world_command_creates_table_run_and_binds_group(tmp_path):
     app = create_app(
         settings=Settings(
             trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}",
@@ -715,7 +715,7 @@ def test_napcat_start_command_creates_table_run_and_binds_group(tmp_path):
                 "group_id": 100,
                 "user_id": 200,
                 "message_id": 700,
-                "raw_message": f"/trpg start {prepared_bundle_id}",
+                "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
         started = websocket.receive_json()
@@ -784,7 +784,7 @@ def test_napcat_go_persists_next_run_artifact(tmp_path):
                 "group_id": 100,
                 "user_id": 200,
                 "message_id": 710,
-                "raw_message": f"/trpg start {prepared_bundle_id}",
+                "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
         websocket.receive_json()
@@ -876,7 +876,7 @@ def test_napcat_go_routes_multi_seat_private_outputs_to_exact_users(tmp_path):
                 "group_id": 100,
                 "user_id": 200,
                 "message_id": 715,
-                "raw_message": f"/trpg start {prepared_bundle_id}",
+                "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
         websocket.receive_json()
@@ -998,7 +998,7 @@ def test_napcat_run_turn_can_resolve_vendored_rule_package(tmp_path):
                 "group_id": 100,
                 "user_id": 200,
                 "message_id": 721,
-                "raw_message": f"/trpg start {prepared_bundle_id}",
+                "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
         websocket.receive_json()
@@ -1090,7 +1090,7 @@ def test_napcat_rule_engine_edits_and_trace_persist_to_run_state(tmp_path):
                 "group_id": 100,
                 "user_id": 200,
                 "message_id": 725,
-                "raw_message": f"/trpg start {prepared_bundle_id}",
+                "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
         websocket.receive_json()
@@ -1221,7 +1221,7 @@ def test_napcat_run_turn_chains_search_then_rule_resolution(tmp_path):
                 "group_id": 100,
                 "user_id": 200,
                 "message_id": 729,
-                "raw_message": f"/trpg start {prepared_bundle_id}",
+                "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
         websocket.receive_json()
@@ -1311,7 +1311,7 @@ def test_napcat_go_applies_run_state_patch_without_sending_patch_text(tmp_path):
                 "group_id": 100,
                 "user_id": 200,
                 "message_id": 720,
-                "raw_message": f"/trpg start {prepared_bundle_id}",
+                "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
         websocket.receive_json()
@@ -1386,7 +1386,7 @@ def test_napcat_go_replaces_output_that_hits_session_safety_line(tmp_path):
                 "group_id": 100,
                 "user_id": 200,
                 "message_id": 725,
-                "raw_message": f"/trpg start {prepared_bundle_id}",
+                "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
         websocket.receive_json()
@@ -1469,7 +1469,7 @@ def test_napcat_go_ignores_run_state_patch_outside_runtime_paths(tmp_path):
                 "group_id": 100,
                 "user_id": 200,
                 "message_id": 730,
-                "raw_message": f"/trpg start {prepared_bundle_id}",
+                "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
         websocket.receive_json()
@@ -1545,7 +1545,7 @@ def test_napcat_go_records_controls_without_sending_control_labels(tmp_path):
                 "group_id": 100,
                 "user_id": 200,
                 "message_id": 740,
-                "raw_message": f"/trpg start {prepared_bundle_id}",
+                "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
         websocket.receive_json()
@@ -1611,7 +1611,7 @@ def test_napcat_private_safety_signal_interrupts_group_run(tmp_path):
                 "group_id": 100,
                 "user_id": 200,
                 "message_id": 750,
-                "raw_message": f"/trpg start {prepared_bundle_id}",
+                "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
         websocket.receive_json()
@@ -1684,7 +1684,7 @@ def test_napcat_custom_session_stop_signal_interrupts_group_run(tmp_path):
                 "group_id": 100,
                 "user_id": 200,
                 "message_id": 860,
-                "raw_message": f"/trpg start {prepared_bundle_id}",
+                "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
         websocket.receive_json()
@@ -1756,7 +1756,7 @@ def test_napcat_go_is_blocked_while_safety_pause_is_active_until_resume(tmp_path
                 "group_id": 100,
                 "user_id": 200,
                 "message_id": 870,
-                "raw_message": f"/trpg start {prepared_bundle_id}",
+                "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
         websocket.receive_json()
@@ -1870,7 +1870,7 @@ def test_napcat_regular_messages_during_safety_pause_are_not_added_to_batch(tmp_
                 "group_id": 100,
                 "user_id": 200,
                 "message_id": 880,
-                "raw_message": f"/trpg start {prepared_bundle_id}",
+                "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
         websocket.receive_json()
@@ -1945,7 +1945,7 @@ def test_napcat_rewrite_during_safety_pause_records_instruction_without_model_ca
                 "group_id": 100,
                 "user_id": 200,
                 "message_id": 900,
-                "raw_message": f"/trpg start {prepared_bundle_id}",
+                "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
         websocket.receive_json()
@@ -2027,7 +2027,7 @@ def test_napcat_unsupported_rewind_and_review_during_safety_pause_do_not_enter_b
                 "group_id": 100,
                 "user_id": 200,
                 "message_id": 905,
-                "raw_message": f"/trpg start {prepared_bundle_id}",
+                "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
         websocket.receive_json()
@@ -2120,7 +2120,7 @@ def test_napcat_skip_during_safety_pause_clears_pause_without_model_call(tmp_pat
                 "group_id": 100,
                 "user_id": 200,
                 "message_id": 890,
-                "raw_message": f"/trpg start {prepared_bundle_id}",
+                "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
         websocket.receive_json()
@@ -2179,7 +2179,7 @@ def test_napcat_skip_during_safety_pause_clears_pause_without_model_call(tmp_pat
     assert app.state.floor_runtime.outbox.pending_actions() == []
 
 
-def test_napcat_start_command_rejects_non_prepared_bundle(tmp_path):
+def test_napcat_enter_world_command_rejects_non_prepared_bundle(tmp_path):
     app = create_app(settings=Settings(trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}"))
     scenario_bundle_id = add_artifact_record(app, "scenario-bundle", bundle_status="valid")
     client = TestClient(app)
@@ -2192,7 +2192,7 @@ def test_napcat_start_command_rejects_non_prepared_bundle(tmp_path):
                 "group_id": 100,
                 "user_id": 200,
                 "message_id": 710,
-                "raw_message": f"/trpg start {scenario_bundle_id}",
+                "raw_message": f"/enter world {scenario_bundle_id}",
             }
         )
         response = websocket.receive_json()
