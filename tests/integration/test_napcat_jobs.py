@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.config import Settings
 from trpg_service.main import create_app
+from trpg_service.runners.build_world import BuildMilestoneRunner
 from trpg_service.runners.run_context import load_prepared_bundle_context
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
@@ -493,6 +494,42 @@ def test_napcat_build_job_command_binds_group_and_records_multi_author_input(tmp
     assert "step=scale-and-budget" in status["params"]["message"]
 
 
+def test_napcat_build_job_drafts_first_milestone_from_starting_brief(tmp_path):
+    app = make_app(tmp_path)
+    app.state.floor_runtime.group_job_manager.build_runner = BuildMilestoneRunner(
+        provider=RecordingProvider(
+            json.dumps(
+                {
+                    "summary": "Start with a two-player observatory mystery about a kind ghost.",
+                    "proposal": {
+                        "partySize": {"min": 1, "max": 2, "supportsSolo": True},
+                        "scope": "one-shot",
+                        "anchor": "the dome clock strikes thirteen",
+                    },
+                    "questions": ["Should the ending feel hopeful or bitter?"],
+                }
+            )
+        )
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(8031, 200, "/trpg build Haunted observatory"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+
+    job = client.get(f"/jobs/{job_id}").json()
+    provider = app.state.floor_runtime.group_job_manager.build_runner.provider
+
+    assert provider.requests[0].purpose == "build"
+    assert "Haunted observatory" in provider.requests[0].messages[1]["content"]
+    assert "Start with a two-player observatory mystery" in started["params"]["message"]
+    assert job["checkpoint"]["currentMilestone"]["source"] == "model"
+    assert job["checkpoint"]["currentMilestone"]["proposal"]["anchor"] == (
+        "the dome clock strikes thirteen"
+    )
+
+
 def test_napcat_build_job_initiator_can_cancel_with_natural_language(tmp_path):
     app = make_app(tmp_path)
     client = TestClient(app)
@@ -783,11 +820,13 @@ def test_napcat_build_job_accepts_milestone_from_clear_natural_language(tmp_path
     assert job["checkpoint"]["confirmedMilestones"][0]["acceptedInput"] == (
         "Looks good, accept this milestone."
     )
-    assert build_events[0]["kind"] == "build-milestone-rejected"
-    assert build_events[0]["payload"]["sourceText"] == "Looks good, accept this milestone."
-    assert build_events[1]["kind"] == "build-milestone-accepted"
+    assert build_events[0]["kind"] == "build-milestone-drafted"
+    assert build_events[1]["kind"] == "build-milestone-rejected"
     assert build_events[1]["payload"]["sourceText"] == "Looks good, accept this milestone."
+    assert build_events[2]["kind"] == "build-milestone-accepted"
+    assert build_events[2]["payload"]["sourceText"] == "Looks good, accept this milestone."
     assert [event["kind"] for event in build_events] == [
+        "build-milestone-drafted",
         "build-milestone-rejected",
         "build-milestone-accepted",
     ]
@@ -887,7 +926,7 @@ def test_napcat_build_natural_language_input_refreshes_model_draft(tmp_path):
 
     job = client.get(f"/jobs/{job_id}").json()
     milestone = job["checkpoint"]["currentMilestone"]
-    prompt = provider.requests[0].messages[1]["content"]
+    prompt = provider.requests[-1].messages[1]["content"]
 
     assert "A low-combat investigative observatory mystery" in drafted["params"]["message"]
     assert "Should the ghost be an ally or a pressure source?" in drafted["params"]["message"]
@@ -921,7 +960,7 @@ def test_napcat_build_prefixed_natural_language_during_active_job_refreshes_draf
         drafted = websocket.receive_json()
 
     job = client.get(f"/jobs/{job_id}").json()
-    prompt = provider.requests[0].messages[1]["content"]
+    prompt = provider.requests[-1].messages[1]["content"]
 
     assert "The active build absorbed the authoring note." in drafted["params"]["message"]
     assert "build-world 已在运行" not in drafted["params"]["message"]

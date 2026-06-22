@@ -160,6 +160,71 @@ class DatabaseGroupJobManager:
                 ),
             )
 
+    async def start_build_job_async(
+        self,
+        group_id: str,
+        user_id: str,
+        brief: str,
+    ) -> GroupJobResult:
+        result = self.start_build_job(group_id, user_id, brief)
+        if not result.ok or result.job_id is None:
+            return result
+        with session_scope(self.engine) as session:
+            job = get_job(session, result.job_id)
+            if job is None:
+                return result
+            checkpoint = job.checkpoint or {}
+            current = self._current_build_milestone(job)
+            confirmed = list(checkpoint.get("confirmedMilestones") or [])
+            public_notes = self._build_public_notes(session, job.id)
+            authoring_sources = list(job.input.get("authoringSources") or [])
+            artifact_summaries = list(job.input.get("artifactSummaries") or [])
+            research_materials = list(job.input.get("researchMaterials") or [])
+            product_type = str(job.input.get("productType") or "scenario-bundle")
+        draft = await self.build_runner.draft_milestone(
+            milestone_id=current["id"],
+            title=current["title"],
+            brief=brief,
+            confirmed_milestones=confirmed,
+            public_notes=public_notes,
+            authoring_sources=authoring_sources,
+            artifact_summaries=artifact_summaries,
+            research_materials=research_materials,
+            product_type=product_type,
+        )
+        with session_scope(self.engine) as session:
+            job = get_job(session, result.job_id)
+            if job is None:
+                return result
+            checkpoint = job.checkpoint or {}
+            update_job_checkpoint(
+                session,
+                job,
+                {
+                    **checkpoint,
+                    "step": draft["id"],
+                    "currentMilestone": draft,
+                },
+            )
+            add_job_event(
+                session,
+                job_id=job.id,
+                kind="build-milestone-drafted",
+                payload={
+                    "source": "napcat-group",
+                    "groupId": group_id,
+                    "userId": user_id,
+                    "role": "initiator",
+                    "text": brief,
+                    "milestone": draft,
+                },
+            )
+            return GroupJobResult(
+                ok=True,
+                job_id=job.id,
+                message=self._render_build_milestone_draft(job.id, draft),
+            )
+
     def _infer_build_product_type(self, text: str) -> str:
         normalized = text.casefold()
         if any(

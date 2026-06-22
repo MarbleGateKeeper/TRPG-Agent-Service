@@ -209,7 +209,7 @@ class FloorRuntime:
         if text.startswith("/trpg build"):
             if (actions := await self._record_job_input_async(event)) is not None:
                 return actions
-            return self._start_build_job(event, text)
+            return await self._start_build_job_async(event, text)
         if text.startswith("/trpg prepare"):
             return self._start_prepare_job(event, text)
         if text == "/trpg job status":
@@ -730,6 +730,36 @@ class FloorRuntime:
             message = "TRPG job commands are not configured."
         else:
             result = self.group_job_manager.start_build_job(event.group_id, event.user_id, brief)
+            message = result.message
+        return self._group_message(event.group_id, message)
+
+    async def _start_build_job_async(
+        self,
+        event: NormalizedNapCatEvent,
+        text: str,
+    ) -> list[dict]:
+        if event.group_id is None:
+            return []
+        if event.user_id is None:
+            return []
+        brief = text.removeprefix("/trpg build").strip()
+        if not brief:
+            message = "鐢ㄦ硶锛?trpg build <鍒涗綔绠€鎶?"
+        elif self.group_job_manager is None:
+            message = "TRPG job commands are not configured."
+        elif hasattr(self.group_job_manager, "start_build_job_async"):
+            result = await self.group_job_manager.start_build_job_async(
+                event.group_id,
+                event.user_id,
+                brief,
+            )
+            message = result.message
+        else:
+            result = self.group_job_manager.start_build_job(
+                event.group_id,
+                event.user_id,
+                brief,
+            )
             message = result.message
         return self._group_message(event.group_id, message)
 
