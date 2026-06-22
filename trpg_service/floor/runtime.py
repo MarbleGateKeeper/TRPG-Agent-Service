@@ -1213,6 +1213,16 @@ class FloorRuntime:
                 }
             ]
         envelopes = run_turn_output.envelopes
+        if run_turn_output.safety_blocked:
+            state = self.run_controls.setdefault(context.run_id, RunControlState())
+            state.safety = SafetyState(
+                active=True,
+                signal=run_turn_output.safety_reason or "session-safety",
+                channel="system",
+                resolution=None,
+                rewrite=None,
+                review_notes=[],
+            )
         if self.run_state_store is not None:
             self.run_state_store.persist_turn(
                 context.run_id,

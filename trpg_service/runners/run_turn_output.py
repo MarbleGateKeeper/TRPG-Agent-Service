@@ -15,6 +15,8 @@ _PATCH_BLOCK_PATTERN = re.compile(
 class RunTurnOutput:
     envelopes: list[AudienceEnvelope]
     run_state_patch: dict | None = None
+    safety_blocked: bool = False
+    safety_reason: str | None = None
 
 
 def split_run_state_patch(text: str) -> tuple[str, dict | None]:

@@ -285,14 +285,16 @@ class RunTurnRunner:
         if not safety_terms.lines and not safety_terms.veils:
             return output
         checked_envelopes: list[AudienceEnvelope] = []
-        blocked = False
+        safety_reason: str | None = None
         for envelope in output.envelopes:
-            checked, was_blocked = _safety_checked_envelope(envelope, safety_terms)
+            checked, blocked_reason = _safety_checked_envelope(envelope, safety_terms)
             checked_envelopes.append(checked)
-            blocked = blocked or was_blocked
+            safety_reason = safety_reason or blocked_reason
         return RunTurnOutput(
             envelopes=checked_envelopes,
-            run_state_patch=None if blocked else output.run_state_patch,
+            run_state_patch=None if safety_reason is not None else output.run_state_patch,
+            safety_blocked=safety_reason is not None,
+            safety_reason=safety_reason,
         )
 
 
@@ -328,9 +330,9 @@ def _stable_json(value) -> str:
 def _safety_checked_envelope(
     envelope: AudienceEnvelope,
     safety_terms: SafetyTerms,
-) -> tuple[AudienceEnvelope, bool]:
+) -> tuple[AudienceEnvelope, str | None]:
     if envelope.kind not in {"public", "private"}:
-        return envelope, False
+        return envelope, None
     text = envelope.text.casefold()
     if any(term in text for term in safety_terms.lines):
         return (
@@ -340,7 +342,7 @@ def _safety_checked_envelope(
                 seat_keys=envelope.seat_keys,
                 control=envelope.control,
             ),
-            True,
+            "session-safety-line",
         )
     if any(term in text for term in safety_terms.veils):
         return (
@@ -350,9 +352,9 @@ def _safety_checked_envelope(
                 seat_keys=envelope.seat_keys,
                 control=envelope.control,
             ),
-            True,
+            "session-safety-veil",
         )
-    return envelope, False
+    return envelope, None
 
 
 def _string_list(value) -> list[str]:

@@ -1424,6 +1424,21 @@ def test_napcat_go_replaces_output_that_hits_session_safety_line(tmp_path):
             }
         )
         public = websocket.receive_json()
+        safety = app.state.floor_runtime.run_controls[binding["runId"]].safety
+        assert safety.active is True
+        assert safety.signal == "session-safety-line"
+        assert safety.channel == "system"
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 1729,
+                "raw_message": "/go",
+            }
+        )
+        blocked = websocket.receive_json()
 
     updated_run = client.get(f"/runs/{binding['runId']}").json()
     next_artifact = client.get(f"/artifacts/{updated_run['currentRunArtifactId']}").json()
@@ -1431,6 +1446,8 @@ def test_napcat_go_replaces_output_that_hits_session_safety_line(tmp_path):
 
     assert "eye injury" not in public["params"]["message"].lower()
     assert "安全" in public["params"]["message"]
+    assert blocked["action"] == "send_group_msg"
+    assert "eye injury" not in blocked["params"]["message"].lower()
     assert "eye injury" not in next_run_state["sessionLog"][0]["recap"].lower()
     assert next_run_state["sessionLog"][0]["outputs"] == [
         {
