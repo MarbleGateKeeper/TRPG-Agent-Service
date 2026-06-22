@@ -835,51 +835,6 @@ class FloorRuntime:
             )
         ]
 
-    def _start_build_job(self, event: NormalizedNapCatEvent, text: str) -> list[dict]:
-        if event.group_id is None:
-            return []
-        if event.user_id is None:
-            return []
-        brief = text.removeprefix("/trpg build").strip()
-        if not brief:
-            message = "用法：/trpg build <创作简报>"
-        elif self.group_job_manager is None:
-            message = "TRPG job commands are not configured."
-        else:
-            result = self.group_job_manager.start_build_job(event.group_id, event.user_id, brief)
-            message = result.message
-        return self._group_message(event.group_id, message)
-
-    async def _start_build_job_async(
-        self,
-        event: NormalizedNapCatEvent,
-        text: str,
-    ) -> list[dict]:
-        if event.group_id is None:
-            return []
-        if event.user_id is None:
-            return []
-        brief = text.removeprefix("/trpg build").strip()
-        if not brief:
-            message = "用法：/trpg build <创作简报>"
-        elif self.group_job_manager is None:
-            message = "TRPG job commands are not configured."
-        elif hasattr(self.group_job_manager, "start_build_job_async"):
-            result = await self.group_job_manager.start_build_job_async(
-                event.group_id,
-                event.user_id,
-                brief,
-            )
-            message = result.message
-        else:
-            result = self.group_job_manager.start_build_job(
-                event.group_id,
-                event.user_id,
-                brief,
-            )
-            message = result.message
-        return self._group_message(event.group_id, message)
-
     async def _start_build_job_from_brief_async(
         self,
         event: NormalizedNapCatEvent,
