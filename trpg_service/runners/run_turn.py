@@ -138,6 +138,38 @@ class RunTurnRunner:
         messages: list[dict],
         material_tool_results: list[dict],
     ) -> list[dict]:
+        prepared_bundle_static_contexts = [
+            {
+                "manifest": context.manifest,
+                "scenario": context.scenario,
+                "session": context.session,
+                "rulePackageContract": (
+                    "Vendored rule-engine package entries expose "
+                    "resolve(request, state) and run_examples(); "
+                    "the model decides when to request resolve_rule, "
+                    "then the service executes the package and persists "
+                    "valid returned edits/trace."
+                ),
+                "rulePackages": context.rule_packages,
+            }
+            for context in prepared_contexts
+        ]
+        dynamic_context = {
+            "runId": run_id,
+            "inputArtifactIds": input_artifact_ids,
+            "currentRunStates": [
+                context.run_state if current_run_state is None else current_run_state
+                for context in prepared_contexts
+            ],
+            "messages": messages,
+            "toolResults": material_tool_results,
+            "materialToolResults": material_tool_results,
+            "ruleToolResults": [
+                result
+                for result in material_tool_results
+                if result.get("tool") == "resolve_rule"
+            ],
+        }
         return [
             {
                 "role": "system",
@@ -177,41 +209,15 @@ class RunTurnRunner:
             },
             {
                 "role": "user",
-                "content": repr(
+                "content": _stable_json(
                     {
-                        "runId": run_id,
-                        "inputArtifactIds": input_artifact_ids,
-                        "preparedBundles": [
-                            {
-                                "manifest": context.manifest,
-                                "scenario": context.scenario,
-                                "session": context.session,
-                                "runState": (
-                                    context.run_state
-                                    if current_run_state is None
-                                    else current_run_state
-                                ),
-                                "rulePackageContract": (
-                                    "Vendored rule-engine package entries expose "
-                                    "resolve(request, state) and run_examples(); "
-                                    "the model decides when to request resolve_rule, "
-                                    "then the service executes the package and persists "
-                                    "valid returned edits/trace."
-                                ),
-                                "rulePackages": context.rule_packages,
-                            }
-                            for context in prepared_contexts
-                        ],
-                        "messages": messages,
-                        "toolResults": material_tool_results,
-                        "materialToolResults": material_tool_results,
-                        "ruleToolResults": [
-                            result
-                            for result in material_tool_results
-                            if result.get("tool") == "resolve_rule"
-                        ],
+                        "preparedBundleStaticContext": prepared_bundle_static_contexts,
                     }
                 ),
+            },
+            {
+                "role": "user",
+                "content": _stable_json(dynamic_context),
             },
         ]
 
@@ -303,6 +309,10 @@ def _safety_terms_from_contexts(prepared_contexts: list) -> SafetyTerms:
                 lines.extend(_string_list(entry.get("lines")))
                 veils.extend(_string_list(entry.get("veils")))
     return SafetyTerms(lines=lines, veils=veils)
+
+
+def _stable_json(value) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 def _safety_checked_envelope(

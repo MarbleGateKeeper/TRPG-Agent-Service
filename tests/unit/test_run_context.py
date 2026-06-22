@@ -331,6 +331,70 @@ async def test_run_turn_runner_includes_prepared_bundle_context_in_prompt(tmp_pa
 
 
 @pytest.mark.asyncio
+async def test_run_turn_runner_keeps_prepared_context_as_stable_prompt_prefix(tmp_path):
+    bundle = write_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    first_run = tmp_path / "first.run.json"
+    first_run.write_text(
+        json.dumps(
+            {
+                "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
+                "activeScenario": {"scenarioId": "demo"},
+                "worldState": {"overlay": {}},
+                "position": {"scene": "first", "location": "first chamber"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    second_run = tmp_path / "second.run.json"
+    second_run.write_text(
+        json.dumps(
+            {
+                "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
+                "activeScenario": {"scenarioId": "demo"},
+                "worldState": {"overlay": {}},
+                "position": {"scene": "second", "location": "second chamber"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    provider = RecordingProvider()
+    runner = RunTurnRunner(provider=provider)
+
+    await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["art_1", "run_art_1"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I listen."}],
+        prepared_bundle_paths=[bundle],
+        current_run_state_path=first_run,
+    )
+    await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["art_1", "run_art_2"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I move."}],
+        prepared_bundle_paths=[bundle],
+        current_run_state_path=second_run,
+    )
+
+    first_messages = provider.requests[0].messages
+    second_messages = provider.requests[1].messages
+    assert len(first_messages) == 3
+    assert first_messages[0] == second_messages[0]
+    assert first_messages[1] == second_messages[1]
+    static_context = json.loads(first_messages[1]["content"])
+    dynamic_context = json.loads(first_messages[2]["content"])
+    assert "preparedBundleStaticContext" in static_context
+    assert dynamic_context["runId"] == "run_1"
+    assert "preparedBundleStaticContext" in first_messages[1]["content"]
+    assert "A locked observatory waits." in first_messages[1]["content"]
+    assert "Lin" in first_messages[1]["content"]
+    assert "first chamber" not in first_messages[1]["content"]
+    assert "second chamber" not in first_messages[1]["content"]
+    assert "first chamber" in first_messages[2]["content"]
+    assert "second chamber" in second_messages[2]["content"]
+    assert first_messages[2] != second_messages[2]
+
+
+@pytest.mark.asyncio
 async def test_run_turn_runner_includes_vendored_rule_package_index_in_prompt(tmp_path):
     bundle = write_rule_package_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
     provider = RecordingProvider()
@@ -448,7 +512,7 @@ async def test_run_turn_runner_lets_model_request_material_before_narrating(tmp_
             "reason": "Need the referenced rule note before resolving the action.",
         }
     ]
-    second_prompt = provider.requests[1].messages[1]["content"]
+    second_prompt = provider.requests[1].messages[2]["content"]
     assert "toolResults" in second_prompt
     assert "materialToolResults" in second_prompt
     assert "shadows answer first" in second_prompt
@@ -518,7 +582,7 @@ async def test_run_turn_runner_lets_model_request_web_search_before_narrating(tm
             "reason": "Need a reference before resolving the improvised action.",
         }
     ]
-    second_prompt = provider.requests[1].messages[1]["content"]
+    second_prompt = provider.requests[1].messages[2]["content"]
     assert "我按某个民俗里的月食钟楼传说去敲钟" in second_prompt
     assert "toolResults" in second_prompt
     assert "Eclipse folklore often frames delayed bells" in second_prompt
@@ -566,7 +630,7 @@ async def test_run_turn_runner_lets_model_request_rule_resolution_before_narrati
     )
 
     assert len(provider.requests) == 2
-    second_prompt = provider.requests[1].messages[1]["content"]
+    second_prompt = provider.requests[1].messages[2]["content"]
     assert "ruleToolResults" in second_prompt
     assert "req_rule" in second_prompt
     assert "clean-success" in second_prompt
@@ -651,7 +715,7 @@ async def test_run_turn_runner_allows_chained_model_tool_requests(tmp_path):
             "query": "rusted observatory lock omen",
         }
     ]
-    third_prompt = provider.requests[2].messages[1]["content"]
+    third_prompt = provider.requests[2].messages[2]["content"]
     assert "Rusted observatory locks are read as delayed warnings" in third_prompt
     assert "ruleToolResults" in third_prompt
     assert "clean-success" in third_prompt
@@ -825,7 +889,7 @@ async def test_run_turn_runner_uses_current_run_state_over_bundle_initial_state(
         current_run_state_path=current_run,
     )
 
-    user_content = provider.requests[0].messages[1]["content"]
+    user_content = provider.requests[0].messages[2]["content"]
     assert "sealed wing" in user_content
     assert "The sealed wing was opened." in user_content
     assert "'location': 'observatory'" not in user_content

@@ -845,7 +845,7 @@ def test_napcat_run_turn_can_resolve_vendored_rule_package(tmp_path):
 
     provider = app.state.floor_runtime.provider
     assert len(provider.requests) == 2
-    second_prompt = provider.requests[1].messages[1]["content"]
+    second_prompt = provider.requests[1].messages[2]["content"]
     assert "ruleToolResults" in second_prompt
     assert "clean-success" in second_prompt
     assert "opening" in second_prompt
@@ -1071,7 +1071,7 @@ def test_napcat_run_turn_chains_search_then_rule_resolution(tmp_path):
     updated_run = client.get(f"/runs/{binding['runId']}").json()
     next_artifact = client.get(f"/artifacts/{updated_run['currentRunArtifactId']}").json()
     next_run_state = json.loads(Path(next_artifact["path"]).read_text(encoding="utf-8"))
-    third_prompt = provider.requests[2].messages[1]["content"]
+    third_prompt = provider.requests[2].messages[2]["content"]
 
     assert len(provider.requests) == 3
     assert search_calls == [

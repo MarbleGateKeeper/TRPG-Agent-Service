@@ -507,7 +507,7 @@ def test_napcat_websocket_deduplicates_replayed_inbound_message_ids(tmp_path):
         duplicate_settle = websocket.receive_json()
 
     outbox_items = client.get("/outbox").json()["items"]
-    prompt = app.state.floor_runtime.provider.requests[0].messages[1]["content"]
+    prompt = app.state.floor_runtime.provider.requests[0].messages[2]["content"]
     assert prompt.count("I listen.") == 1
     assert {item["id"] for item in outbox_items} == {public["echo"], private["echo"]}
     assert duplicate_settle == {"ok": True, "kind": "message", "duplicate": True}
@@ -558,7 +558,7 @@ def test_napcat_websocket_segment_only_message_reaches_run_prompt(tmp_path):
         )
         public = websocket.receive_json()
 
-    prompt = app.state.floor_runtime.provider.requests[0].messages[1]["content"]
+    prompt = app.state.floor_runtime.provider.requests[0].messages[2]["content"]
     assert public["params"]["message"] == "Noted."
     assert "I inspect [at:300] and share this clue [image:clue.png]" in prompt
 
@@ -603,7 +603,7 @@ def test_napcat_websocket_blank_segment_message_is_not_batched(tmp_path):
         )
         public = websocket.receive_json()
 
-    prompt = app.state.floor_runtime.provider.requests[0].messages[1]["content"]
+    prompt = app.state.floor_runtime.provider.requests[0].messages[2]["content"]
     assert blank_ack == {"ok": True, "kind": "message"}
     assert public["params"]["message"] == "Noted."
     assert "387" not in app.state.floor_runtime.messages
@@ -669,7 +669,7 @@ def test_napcat_websocket_deduplicates_replayed_inbound_message_ids_after_restar
         )
         public = websocket.receive_json()
 
-    prompt = restarted_app.state.floor_runtime.provider.requests[0].messages[1]["content"]
+    prompt = restarted_app.state.floor_runtime.provider.requests[0].messages[2]["content"]
     outbox_items = restarted_client.get("/outbox").json()["items"]
     action_names = {
         item["action"]["action"]

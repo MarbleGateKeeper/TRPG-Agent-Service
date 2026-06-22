@@ -6156,13 +6156,13 @@ def test_napcat_prepare_seat_binding_applies_to_run_group_messages_without_rejoi
         websocket.send_json(group_message(992, 200, "/go"))
         public = websocket.receive_json()
 
-    prompt = app.state.floor_runtime.provider.requests[0].messages[1]["content"]
+    prompt = app.state.floor_runtime.provider.requests[0].messages[2]["content"]
 
     assert prepared_bundle_id
     assert started["action"] == "send_group_msg"
     assert recorded == {"ok": True, "kind": "message"}
     assert public["action"] == "send_group_msg"
-    assert "'seat': 's1'" in prompt
+    assert '"seat":"s1"' in prompt
     assert "I listen at the sealed wing." in prompt
 
 

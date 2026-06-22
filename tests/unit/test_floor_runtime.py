@@ -135,9 +135,9 @@ async def test_private_messages_from_joined_user_enter_run_batch_as_private():
     assert runtime.messages["301"].seat_key == "s1"
     assert runtime.messages["301"].table_id == "table_bound"
     assert runtime.messages["301"].run_id == "run_bound"
-    prompt = provider.requests[0].messages[1]["content"]
-    assert "'channel': 'private'" in prompt
-    assert "'seat': 's1'" in prompt
+    prompt = provider.requests[0].messages[2]["content"]
+    assert '"channel":"private"' in prompt
+    assert '"seat":"s1"' in prompt
     assert "I palm the brass key." in prompt
 
 
@@ -201,7 +201,7 @@ async def test_go_passes_material_reader_to_run_turn():
         }
     ]
     assert len(provider.requests) == 2
-    assert "A sealed note says the door is already open." in provider.requests[1].messages[1]["content"]
+    assert "A sealed note says the door is already open." in provider.requests[1].messages[2]["content"]
     assert actions[0]["params"]["message"] == "The note changes the answer."
 
 
@@ -421,7 +421,7 @@ async def test_settle_after_safety_rewrite_only_uses_post_rewrite_messages():
     await runtime.handle_event(group_message("I check the window instead.", user_id=200, message_id=304))
     settled = await runtime.handle_event(group_message("/go", user_id=200, message_id=305))
 
-    prompt = provider.requests[0].messages[1]["content"]
+    prompt = provider.requests[0].messages[2]["content"]
     assert len(settled) == 1
     assert settled[0]["params"]["message"] == "Noted."
     assert "I check the window instead." in prompt
