@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from copy import deepcopy
 import json
 
 from sqlalchemy.engine import Engine
@@ -24,6 +25,12 @@ from trpg_service.stage_sessions.profiles import StageProfileProvider
 
 
 @dataclass
+class _StageSessionCallState:
+    workspace: dict
+    recent_events: list[dict]
+
+
+@dataclass
 class InMemoryStageSessionService:
     provider: ModelProvider
     tool_handlers: dict[str, StageToolHandler] = field(default_factory=dict)
@@ -37,8 +44,8 @@ class InMemoryStageSessionService:
     stage_profiles: StageProfileProvider | None = None
 
     async def handle_inbound(self, inbound: StageInbound) -> StageSessionResult:
-        stage_session_id = self._load_persisted_session(inbound)
-        self.workspace["_runtimeContext"] = {
+        stage_session_id, state = self._load_persisted_session(inbound)
+        state.workspace["_runtimeContext"] = {
             "stage": inbound.stage,
             "scope": inbound.scope,
             "groupId": inbound.group_id,
@@ -50,7 +57,7 @@ class InMemoryStageSessionService:
             "inbound": inbound,
         }
         self.events.append(inbound_event)
-        self.recent_events.append(
+        state.recent_events.append(
             _recent_event_prompt_view(
                 "inbound",
                 {
@@ -60,7 +67,7 @@ class InMemoryStageSessionService:
                 },
             )
         )
-        self.recent_events = self.recent_events[-self.recent_event_limit :]
+        state.recent_events = state.recent_events[-self.recent_event_limit :]
         self._persist_event(
             stage_session_id,
             "inbound",
@@ -74,39 +81,61 @@ class InMemoryStageSessionService:
                 "raw": inbound.raw,
             },
         )
-        messages = self._messages_for_inbound(inbound, [])
+        messages = self._messages_for_inbound(inbound, [], state)
         response = await self.provider.complete(
             ModelRequest(purpose=inbound.stage, messages=messages)
         )
-        self._record_model_response(stage_session_id, inbound.stage, response.text)
-        self._persist_workspace(stage_session_id)
+        self._record_model_response(stage_session_id, inbound.stage, response.text, state)
+        self._persist_workspace(stage_session_id, state)
         tool_results: list[StageToolResult] = []
         for _tool_round in range(self.max_tool_rounds):
             tool_requests = parse_stage_tool_requests(response.text)
             if not tool_requests:
                 break
             for tool_request in tool_requests:
-                tool_result = self._execute_tool_request(tool_request)
+                tool_result = self._execute_tool_request(tool_request, state)
                 tool_results.append(tool_result)
-                self._record_tool_result(stage_session_id, inbound.stage, tool_result)
-            self._persist_workspace(stage_session_id)
+                self._record_tool_result(
+                    stage_session_id,
+                    inbound.stage,
+                    tool_result,
+                    state,
+                )
+            self._persist_workspace(stage_session_id, state)
             response = await self.provider.complete(
                 ModelRequest(
                     purpose=inbound.stage,
-                    messages=self._messages_for_inbound(inbound, tool_results),
+                    messages=self._messages_for_inbound(inbound, tool_results, state),
                 )
             )
-            self._record_model_response(stage_session_id, inbound.stage, response.text)
-            self._persist_workspace(stage_session_id)
-        return self._result_from_model_response(
+            self._record_model_response(
+                stage_session_id,
+                inbound.stage,
+                response.text,
+                state,
+            )
+            self._persist_workspace(stage_session_id, state)
+        result = self._result_from_model_response(
             stage_session_id,
             inbound.stage,
             response.text,
+            state,
         )
+        self._store_debug_snapshot(state)
+        return result
 
-    def _load_persisted_session(self, inbound: StageInbound) -> str | None:
+    def _load_persisted_session(
+        self,
+        inbound: StageInbound,
+    ) -> tuple[str | None, _StageSessionCallState]:
         if self.engine is None:
-            return None
+            return (
+                None,
+                _StageSessionCallState(
+                    workspace=deepcopy(self.workspace),
+                    recent_events=deepcopy(self.recent_events),
+                ),
+            )
         with session_scope(self.engine) as session:
             stage_session = get_or_create_stage_session(
                 session,
@@ -116,16 +145,22 @@ class InMemoryStageSessionService:
                 user_id=None if inbound.scope == "group" else inbound.user_id,
             )
             if stage_session.workspace:
-                self.workspace = dict(stage_session.workspace)
+                workspace = dict(stage_session.workspace)
             else:
-                self.workspace = {}
-            self.recent_events = [
+                workspace = {}
+            recent_events = [
                 _recent_event_prompt_view(event.kind, dict(event.payload))
                 for event in list_stage_session_events(session, stage_session.id)[
                     -self.recent_event_limit :
                 ]
             ]
-            return stage_session.id
+            return (
+                stage_session.id,
+                _StageSessionCallState(
+                    workspace=workspace,
+                    recent_events=recent_events,
+                ),
+            )
 
     def _persist_event(
         self,
@@ -138,19 +173,29 @@ class InMemoryStageSessionService:
         with session_scope(self.engine) as session:
             append_stage_session_event(session, stage_session_id, kind, payload)
 
-    def _persist_workspace(self, stage_session_id: str | None) -> None:
+    def _persist_workspace(
+        self,
+        stage_session_id: str | None,
+        state: _StageSessionCallState,
+    ) -> None:
+        self._store_debug_snapshot(state)
         if self.engine is None or stage_session_id is None:
             return
         with session_scope(self.engine) as session:
             stage_session = session.get(StageSessionRecord, stage_session_id)
             if stage_session is not None:
-                update_stage_session_workspace(session, stage_session, dict(self.workspace))
+                update_stage_session_workspace(
+                    session,
+                    stage_session,
+                    dict(state.workspace),
+                )
 
     def _record_model_response(
         self,
         stage_session_id: str | None,
         stage: str,
         text: str,
+        state: _StageSessionCallState,
     ) -> None:
         event = {
             "kind": "model-response",
@@ -158,7 +203,7 @@ class InMemoryStageSessionService:
             "text": text,
         }
         self.events.append(event)
-        self.recent_events.append(
+        state.recent_events.append(
             _recent_event_prompt_view(
                 "model-response",
                 {
@@ -167,7 +212,7 @@ class InMemoryStageSessionService:
                 },
             )
         )
-        self.recent_events = self.recent_events[-self.recent_event_limit :]
+        state.recent_events = state.recent_events[-self.recent_event_limit :]
         self._persist_event(
             stage_session_id,
             "model-response",
@@ -182,6 +227,7 @@ class InMemoryStageSessionService:
         stage_session_id: str | None,
         stage: str,
         result: StageToolResult,
+        state: _StageSessionCallState,
     ) -> None:
         event = {
             "kind": "tool-result",
@@ -192,7 +238,7 @@ class InMemoryStageSessionService:
             "payload": result.payload,
         }
         self.events.append(event)
-        self.recent_events.append(
+        state.recent_events.append(
             _recent_event_prompt_view(
                 "tool-result",
                 {
@@ -203,7 +249,7 @@ class InMemoryStageSessionService:
                 },
             )
         )
-        self.recent_events = self.recent_events[-self.recent_event_limit :]
+        state.recent_events = state.recent_events[-self.recent_event_limit :]
         self._persist_event(
             stage_session_id,
             "tool-result",
@@ -216,7 +262,11 @@ class InMemoryStageSessionService:
             },
         )
 
-    def _execute_tool_request(self, request: StageToolRequest) -> StageToolResult:
+    def _execute_tool_request(
+        self,
+        request: StageToolRequest,
+        state: _StageSessionCallState,
+    ) -> StageToolResult:
         handler = self.tool_handlers.get(request.tool)
         if handler is None:
             return StageToolResult(
@@ -229,7 +279,7 @@ class InMemoryStageSessionService:
                 },
             )
         try:
-            payload = handler(request.payload, self.workspace)
+            payload = handler(request.payload, state.workspace)
         except Exception as error:
             return StageToolResult(
                 tool=request.tool,
@@ -251,6 +301,7 @@ class InMemoryStageSessionService:
         self,
         inbound: StageInbound,
         tool_results: list[StageToolResult],
+        state: _StageSessionCallState,
     ) -> list[dict]:
         system_content = (
             "You are an Obsidian Gate stage agent. Continue the "
@@ -307,20 +358,20 @@ class InMemoryStageSessionService:
                 ),
             },
         ]
-        if self.workspace:
+        if state.workspace:
             messages.append(
                 {
                     "role": "user",
                     "content": "STAGE_WORKSPACE\n"
-                    + _stable_json(_workspace_prompt_view(self.workspace)),
+                    + _stable_json(_workspace_prompt_view(state.workspace)),
                 }
             )
-        if self.recent_events:
+        if state.recent_events:
             messages.append(
                 {
                     "role": "user",
                     "content": "STAGE_RECENT_EVENTS\n"
-                    + _stable_json(self.recent_events[-self.recent_event_limit :]),
+                    + _stable_json(state.recent_events[-self.recent_event_limit :]),
                 }
             )
         if tool_results:
@@ -364,12 +415,13 @@ class InMemoryStageSessionService:
         stage_session_id: str | None,
         stage: str,
         text: str,
+        state: _StageSessionCallState,
     ) -> StageSessionResult:
-        structured_result = _parse_delivery_result(text, self.workspace)
+        structured_result = _parse_delivery_result(text, state.workspace)
         if structured_result is None:
             final_text = text.strip()
             return StageSessionResult(public_replies=[final_text] if final_text else [])
-        self._record_delivery_plan(stage_session_id, stage, structured_result)
+        self._record_delivery_plan(stage_session_id, stage, structured_result, state)
         return structured_result
 
     def _record_delivery_plan(
@@ -377,6 +429,7 @@ class InMemoryStageSessionService:
         stage_session_id: str | None,
         stage: str,
         result: StageSessionResult,
+        state: _StageSessionCallState,
     ) -> None:
         payload = {
             "stage": stage,
@@ -385,17 +438,21 @@ class InMemoryStageSessionService:
             "auditCount": len(result.audit_events),
         }
         self.events.append({"kind": "delivery-plan", **payload})
-        self.recent_events.append(_recent_event_prompt_view("delivery-plan", payload))
-        self.recent_events = self.recent_events[-self.recent_event_limit :]
+        state.recent_events.append(_recent_event_prompt_view("delivery-plan", payload))
+        state.recent_events = state.recent_events[-self.recent_event_limit :]
         self._persist_event(stage_session_id, "delivery-plan", payload)
         for audit_event in result.audit_events:
             audit_payload = {"stage": stage, **audit_event}
             self.events.append({"kind": "audit-event", "payload": audit_payload})
-            self.recent_events.append(
+            state.recent_events.append(
                 _recent_event_prompt_view("audit-event", audit_payload)
             )
             self._persist_event(stage_session_id, "audit-event", audit_payload)
-        self.recent_events = self.recent_events[-self.recent_event_limit :]
+        state.recent_events = state.recent_events[-self.recent_event_limit :]
+
+    def _store_debug_snapshot(self, state: _StageSessionCallState) -> None:
+        self.workspace = deepcopy(state.workspace)
+        self.recent_events = deepcopy(state.recent_events)
 
 
 def parse_stage_tool_requests(text: str) -> list[StageToolRequest]:

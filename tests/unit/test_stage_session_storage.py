@@ -10,6 +10,17 @@ from trpg_service.stage_sessions.service import InMemoryStageSessionService
 from trpg_service.stage_sessions.types import StageInbound
 
 
+def _request_group_id(request) -> str:
+    for message in request.messages:
+        content = message.get("content")
+        if not isinstance(content, str) or not content.startswith("STAGE_INBOUND\n"):
+            continue
+        import json
+
+        return str(json.loads(content.split("\n", 1)[1])["groupId"])
+    raise AssertionError("request did not contain STAGE_INBOUND")
+
+
 def test_stage_session_storage_persists_workspace_and_events(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-sessions.db'}")
     create_tables(engine)
@@ -272,3 +283,98 @@ def test_stage_session_service_persists_structured_delivery_audit_events(tmp_pat
         "text": "private route checked",
         "reason": "delivery-routing",
     }
+
+
+def test_stage_session_service_isolates_concurrent_group_workspaces(tmp_path):
+    import asyncio
+    import json
+
+    class BarrierProvider:
+        def __init__(self):
+            self.requests = []
+            self.initial_groups: list[str] = []
+            self.initial_ready = asyncio.Event()
+
+        async def complete(self, request):
+            self.requests.append(request)
+            group_id = _request_group_id(request)
+            if not any(
+                isinstance(message.get("content"), str)
+                and message["content"].startswith("STAGE_TOOL_RESULTS\n")
+                for message in request.messages
+            ):
+                self.initial_groups.append(group_id)
+                if len(self.initial_groups) == 2:
+                    self.initial_ready.set()
+                await self.initial_ready.wait()
+                return ModelResponse(
+                    text=json.dumps(
+                        {
+                            "toolRequests": [
+                                {
+                                    "id": f"note_{group_id}",
+                                    "tool": "record_note",
+                                    "note": f"note-{group_id}",
+                                }
+                            ]
+                        }
+                    )
+                )
+            return ModelResponse(text=f"done {group_id}")
+
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-concurrent.db'}")
+    create_tables(engine)
+    service = InMemoryStageSessionService(
+        provider=BarrierProvider(),
+        engine=engine,
+        tool_handlers={"record_note": record_note},
+    )
+
+    async def run_pair() -> None:
+        await asyncio.gather(
+            service.handle_inbound(
+                StageInbound(
+                    stage="prepare-world",
+                    scope="group",
+                    text="first group",
+                    group_id="100",
+                    user_id="200",
+                    message_id="m100",
+                    raw={},
+                )
+            ),
+            service.handle_inbound(
+                StageInbound(
+                    stage="prepare-world",
+                    scope="group",
+                    text="second group",
+                    group_id="101",
+                    user_id="201",
+                    message_id="m101",
+                    raw={},
+                )
+            ),
+        )
+
+    asyncio.run(run_pair())
+
+    with session_scope(engine) as session:
+        first = get_or_create_stage_session(
+            session,
+            stage="prepare-world",
+            scope="group",
+            group_id="100",
+            user_id=None,
+        )
+        second = get_or_create_stage_session(
+            session,
+            stage="prepare-world",
+            scope="group",
+            group_id="101",
+            user_id=None,
+        )
+
+        assert first.workspace["notes"] == ["note-100"]
+        assert first.workspace["_runtimeContext"]["groupId"] == "100"
+        assert second.workspace["notes"] == ["note-101"]
+        assert second.workspace["_runtimeContext"]["groupId"] == "101"
