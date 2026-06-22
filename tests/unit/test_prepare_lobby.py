@@ -74,6 +74,28 @@ def write_scenario_bundle(path: Path, bundle_type: str = "scenario") -> Path:
             ],
         },
         "difficultyPresets": [{"id": "gentle", "experienceNote": "Pressure stays soft."}],
+        "localCanon": {
+            "entities": [
+                {
+                    "id": "name-plate",
+                    "type": "item",
+                    "name": "Brass Name Plate",
+                    "summary": "A plate that loses names in rain.",
+                    "coreFacts": [
+                        {
+                            "key": "effect",
+                            "value": "names wash away in rain",
+                            "status": "confirmed",
+                        },
+                        {
+                            "key": "owner",
+                            "value": "the old host",
+                            "status": "pending-review",
+                        },
+                    ],
+                }
+            ]
+        },
     }
     with ZipFile(path, "w") as archive:
         archive.writestr("manifest.json", json.dumps(manifest))
@@ -135,6 +157,26 @@ def test_load_scenario_bundle_lobby_extracts_player_menu(tmp_path):
     ]
     assert context.lobby["optionalRules"] == [
         {"id": "letters", "impactSpoilerFree": "Adds private letters."}
+    ]
+    assert context.lobby["worldFacts"] == [
+        {
+            "id": "name-plate",
+            "name": "Brass Name Plate",
+            "type": "item",
+            "summary": "A plate that loses names in rain.",
+            "coreFacts": [
+                {
+                    "key": "effect",
+                    "value": "names wash away in rain",
+                    "status": "confirmed",
+                },
+                {
+                    "key": "owner",
+                    "value": "the old host",
+                    "status": "pending-review",
+                },
+            ],
+        }
     ]
 
 

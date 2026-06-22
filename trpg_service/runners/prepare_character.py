@@ -124,7 +124,9 @@ class PrepareCharacterRunner:
                     "You are the prepare-world character creation assistant for a TRPG service. "
                     "Turn the player's natural-language character intent into one character draft "
                     "that fits the selected casting option and scenario lobby. Do not create new "
-                    "world premises, rules, or menu options. Return JSON with keys name, summary, "
+                    "world premises, rules, or menu options. Treat supplied worldFacts as fixed "
+                    "scenario-local canon for character fit; do not rewrite those facts. "
+                    "Return JSON with keys name, summary, "
                     "and optional questions. Also return structured stats when a statSchema exists, "
                     "plus optional leverage, drives, mechanics, and requirementSatisfaction when "
                     "the selected casting option or player intent provides them. Keep summary "
@@ -147,6 +149,7 @@ class PrepareCharacterRunner:
                             "briefSpoilerFree": lobby.get("briefSpoilerFree"),
                             "partySize": lobby.get("partySize"),
                             "statSchema": lobby.get("statSchema"),
+                            "worldFacts": lobby.get("worldFacts"),
                         },
                         "existingCharacters": existing_characters,
                         "availableMaterials": available_materials,

@@ -426,3 +426,51 @@ async def test_prepare_character_runner_includes_available_material_index():
     assert "availableMaterials" in prompt
     assert "art_source" in prompt
     assert "read on demand" in prompt
+
+
+@pytest.mark.asyncio
+async def test_prepare_character_runner_includes_scenario_world_facts():
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "name": "Lin",
+                    "summary": "A careful archivist carrying the garden key.",
+                    "questions": [],
+                }
+            )
+        ]
+    )
+    runner = PrepareCharacterRunner(provider=provider)
+
+    await runner.draft_character(
+        player_text="I want a keeper tied to the brass plate.",
+        lobby={
+            "briefSpoilerFree": "A quiet garden asks for names.",
+            "worldFacts": [
+                {
+                    "id": "name-plate",
+                    "name": "Brass Name Plate",
+                    "type": "item",
+                    "summary": "A plate that loses names in rain.",
+                    "coreFacts": [
+                        {
+                            "key": "effect",
+                            "value": "names wash away in rain",
+                            "status": "confirmed",
+                        }
+                    ],
+                }
+            ],
+        },
+        casting_option={
+            "id": "guest",
+            "name": "Guest",
+            "hardRequirements": [{"mustMention": "garden key"}],
+        },
+    )
+
+    prompt = provider.requests[0].messages[1]["content"]
+    assert "worldFacts" in prompt
+    assert "Brass Name Plate" in prompt
+    assert "names wash away in rain" in prompt

@@ -45,6 +45,37 @@ def _compact_labeled_items(items: list[dict]) -> list[dict]:
     )
 
 
+def _compact_world_facts(local_canon: dict) -> list[dict]:
+    entities = local_canon.get("entities") if isinstance(local_canon, dict) else None
+    if not isinstance(entities, list):
+        return []
+    compacted = []
+    for entity in entities:
+        if not isinstance(entity, dict):
+            continue
+        item = {
+            field: entity[field]
+            for field in ("id", "name", "type", "summary")
+            if isinstance(entity.get(field), str) and entity[field].strip()
+        }
+        facts = []
+        for fact in entity.get("coreFacts") or []:
+            if not isinstance(fact, dict):
+                continue
+            compact_fact = {
+                field: fact[field]
+                for field in ("key", "value", "status")
+                if isinstance(fact.get(field), str) and fact[field].strip()
+            }
+            if "key" in compact_fact and "value" in compact_fact:
+                facts.append(compact_fact)
+        if facts:
+            item["coreFacts"] = facts
+        if item:
+            compacted.append(item)
+    return compacted
+
+
 def load_scenario_bundle_lobby(bundle_path: str | Path) -> ScenarioBundleLobby:
     with ZipFile(bundle_path, "r") as archive:
         manifest = _read_json_member(archive, "manifest.json")
@@ -98,6 +129,9 @@ def load_scenario_bundle_lobby(bundle_path: str | Path) -> ScenarioBundleLobby:
     stat_schema = scenario.get("statSchema")
     if isinstance(stat_schema, dict) and stat_schema:
         lobby["statSchema"] = stat_schema
+    world_facts = _compact_world_facts(scenario.get("localCanon") or {})
+    if world_facts:
+        lobby["worldFacts"] = world_facts
     return ScenarioBundleLobby(manifest=manifest, scenario=scenario, lobby=lobby)
 
 
