@@ -781,7 +781,7 @@ class FloorRuntime:
             return []
         brief = text.removeprefix("/trpg build").strip()
         if not brief:
-            message = "鐢ㄦ硶锛?trpg build <鍒涗綔绠€鎶?"
+            message = "用法：/trpg build <创作简报>"
         elif self.group_job_manager is None:
             message = "TRPG job commands are not configured."
         elif hasattr(self.group_job_manager, "start_build_job_async"):
