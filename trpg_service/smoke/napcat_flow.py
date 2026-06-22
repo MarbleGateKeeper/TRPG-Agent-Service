@@ -247,11 +247,16 @@ def _active_job_id(client: Any) -> str:
         return binding.job_id
 
 
-def _extract_artifact_id(message: str, key: str) -> str:
-    match = re.search(rf"{re.escape(key)}=(art_[0-9a-f]+)", message)
-    if match is None:
-        raise RuntimeError(f"{key} artifact id not found in message: {message}")
-    return match.group(1)
+def _extract_artifact_id(message: str, key: str | None = None) -> str:
+    if key is not None:
+        keyed_match = re.search(rf"{re.escape(key)}=(art_[0-9a-f]+)", message)
+        if keyed_match is not None:
+            return keyed_match.group(1)
+    visible_match = re.search(r"\bart_[0-9a-f]+\b", message)
+    if visible_match is None:
+        label = f"{key} artifact id" if key else "artifact id"
+        raise RuntimeError(f"{label} not found in message: {message}")
+    return visible_match.group(0)
 
 
 def main() -> int:

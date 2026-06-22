@@ -528,6 +528,9 @@ def assert_player_facing_build_completion_message(message: str) -> None:
         "step=",
         "build-world",
         "prepare-world",
+        "scenarioBundle=",
+        "backgroundPackage=",
+        "rulePackage=",
         "scenario-bundle",
         "background-package",
         "rule-package",
@@ -535,6 +538,12 @@ def assert_player_facing_build_completion_message(message: str) -> None:
     ]
     for term in forbidden_terms:
         assert term not in message
+
+
+def extract_visible_artifact_id(message: str) -> str:
+    match = re.search(r"\bart_[0-9a-f]+\b", message)
+    assert match is not None, message
+    return match.group(0)
 
 
 def assert_player_facing_job_status_message(message: str) -> None:
@@ -1616,10 +1625,7 @@ def test_napcat_build_confirm_folds_campaign_json_into_continuation(tmp_path):
         websocket.send_json(group_message(8296, 200, "/trpg build confirm"))
         confirmed = websocket.receive_json()
 
-    scenario_bundle_id = re.search(
-        r"scenarioBundle=(art_[0-9a-f]+)",
-        confirmed["params"]["message"],
-    ).group(1)
+    scenario_bundle_id = extract_visible_artifact_id(confirmed["params"]["message"])
     artifact = client.get(f"/artifacts/{scenario_bundle_id}").json()
     job = client.get(f"/jobs/{job_id}").json()
 
@@ -2500,9 +2506,7 @@ def test_napcat_build_job_confirm_exports_scenario_bundle_for_prepare(tmp_path):
         websocket.send_json(group_message(807, 200, "/trpg build confirm"))
         confirmed = websocket.receive_json()
 
-        prepared_match = re.search(r"scenarioBundle=(art_[0-9a-f]+)", confirmed["params"]["message"])
-        assert prepared_match is not None, confirmed["params"]["message"]
-        scenario_bundle_id = prepared_match.group(1)
+        scenario_bundle_id = extract_visible_artifact_id(confirmed["params"]["message"])
 
         websocket.send_json(group_message(808, 200, f"/prepare world {scenario_bundle_id}"))
         prepare_started = receive_group_action(websocket)
@@ -2603,7 +2607,7 @@ def test_napcat_build_job_confirm_exports_scenario_bundle_for_prepare(tmp_path):
             }
         ],
     }
-    assert "scenarioBundle=" in confirmed["params"]["message"]
+    assert scenario_bundle_id in confirmed["params"]["message"]
     assert f"/prepare world {scenario_bundle_id}" in confirmed["params"]["message"]
     assert_player_facing_prepare_message(prepare_started["params"]["message"])
 
@@ -2645,7 +2649,7 @@ def test_napcat_build_job_confirms_bundle_from_clear_natural_language(tmp_path):
 
     assert rejected["params"]["message"]
     assert_player_facing_build_completion_message(confirmed["params"]["message"])
-    assert "scenarioBundle=" in confirmed["params"]["message"]
+    assert scenario_bundle_id in confirmed["params"]["message"]
     assert job["status"] == "completed"
     assert job["checkpoint"]["step"] == "completed"
     assert scenario_bundle_id.startswith("art_")
@@ -2675,10 +2679,7 @@ def test_napcat_build_revise_preserves_source_scenario_origin(tmp_path):
         websocket.send_json(group_message(8087, 200, "/trpg build confirm"))
         confirmed = websocket.receive_json()
 
-    scenario_bundle_id = re.search(
-        r"scenarioBundle=(art_[0-9a-f]+)",
-        confirmed["params"]["message"],
-    ).group(1)
+    scenario_bundle_id = extract_visible_artifact_id(confirmed["params"]["message"])
     artifact = client.get(f"/artifacts/{scenario_bundle_id}").json()
     job = client.get(f"/jobs/{job_id}").json()
 
@@ -2719,10 +2720,7 @@ def test_napcat_build_revise_preserves_continue_origin_context(tmp_path):
         websocket.send_json(group_message(8094, 200, "/trpg build confirm"))
         confirmed = websocket.receive_json()
 
-    scenario_bundle_id = re.search(
-        r"scenarioBundle=(art_[0-9a-f]+)",
-        confirmed["params"]["message"],
-    ).group(1)
+    scenario_bundle_id = extract_visible_artifact_id(confirmed["params"]["message"])
     artifact = client.get(f"/artifacts/{scenario_bundle_id}").json()
     job = client.get(f"/jobs/{job_id}").json()
 
@@ -2789,10 +2787,7 @@ def test_napcat_build_scenario_vendors_referenced_library_artifacts(tmp_path):
         websocket.send_json(group_message(826, 200, "/trpg build confirm"))
         confirmed = websocket.receive_json()
 
-    scenario_bundle_id = re.search(
-        r"scenarioBundle=(art_[0-9a-f]+)",
-        confirmed["params"]["message"],
-    ).group(1)
+    scenario_bundle_id = extract_visible_artifact_id(confirmed["params"]["message"])
     artifact = client.get(f"/artifacts/{scenario_bundle_id}").json()
     with ZipFile(Path(artifact["path"]), "r") as archive:
         manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
@@ -2895,10 +2890,7 @@ def test_napcat_build_scenario_keeps_colliding_vendored_rule_paths_distinct(tmp_
         websocket.send_json(group_message(833, 200, "/trpg build confirm"))
         confirmed = websocket.receive_json()
 
-    scenario_bundle_id = re.search(
-        r"scenarioBundle=(art_[0-9a-f]+)",
-        confirmed["params"]["message"],
-    ).group(1)
+    scenario_bundle_id = extract_visible_artifact_id(confirmed["params"]["message"])
     artifact = client.get(f"/artifacts/{scenario_bundle_id}").json()
     with ZipFile(Path(artifact["path"]), "r") as archive:
         manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
@@ -3088,10 +3080,7 @@ def test_napcat_build_confirm_uses_confirmed_scenario_structure_proposals(tmp_pa
         websocket.send_json(group_message(810, 200, "/trpg build confirm"))
         confirmed = websocket.receive_json()
 
-    scenario_bundle_id = re.search(
-        r"scenarioBundle=(art_[0-9a-f]+)",
-        confirmed["params"]["message"],
-    ).group(1)
+    scenario_bundle_id = extract_visible_artifact_id(confirmed["params"]["message"])
     artifact = client.get(f"/artifacts/{scenario_bundle_id}").json()
 
     with ZipFile(Path(artifact["path"]), "r") as archive:
@@ -3234,10 +3223,7 @@ def test_napcat_build_confirm_preserves_scenario_local_canon_core_facts(tmp_path
         websocket.send_json(group_message(8102, 200, "/trpg build confirm"))
         confirmed = websocket.receive_json()
 
-    scenario_bundle_id = re.search(
-        r"scenarioBundle=(art_[0-9a-f]+)",
-        confirmed["params"]["message"],
-    ).group(1)
+    scenario_bundle_id = extract_visible_artifact_id(confirmed["params"]["message"])
     artifact = client.get(f"/artifacts/{scenario_bundle_id}").json()
 
     with ZipFile(Path(artifact["path"]), "r") as archive:
@@ -3362,10 +3348,7 @@ def test_napcat_build_confirm_preserves_scenario_local_canon_events_narratives_a
         websocket.send_json(group_message(8104, 200, "/trpg build confirm"))
         confirmed = websocket.receive_json()
 
-    scenario_bundle_id = re.search(
-        r"scenarioBundle=(art_[0-9a-f]+)",
-        confirmed["params"]["message"],
-    ).group(1)
+    scenario_bundle_id = extract_visible_artifact_id(confirmed["params"]["message"])
     artifact = client.get(f"/artifacts/{scenario_bundle_id}").json()
 
     with ZipFile(Path(artifact["path"]), "r") as archive:
@@ -3416,12 +3399,7 @@ def test_napcat_build_confirm_exports_background_package_bundle(tmp_path):
         websocket.send_json(group_message(819, 200, "/trpg build confirm"))
         confirmed = websocket.receive_json()
 
-    package_match = re.search(
-        r"backgroundPackage=(art_[0-9a-f]+)",
-        confirmed["params"]["message"],
-    )
-    assert package_match is not None, confirmed["params"]["message"]
-    package_id = package_match.group(1)
+    package_id = extract_visible_artifact_id(confirmed["params"]["message"])
     job = client.get(f"/jobs/{job_id}").json()
     artifact = client.get(f"/artifacts/{package_id}").json()
 
@@ -3553,7 +3531,7 @@ def test_napcat_build_background_package_body_uses_confirmed_proposals(tmp_path)
         websocket.send_json(group_message(8192, 200, "/trpg build confirm"))
         confirmed = websocket.receive_json()
 
-    package_id = re.search(r"backgroundPackage=(art_[0-9a-f]+)", confirmed["params"]["message"]).group(1)
+    package_id = extract_visible_artifact_id(confirmed["params"]["message"])
     artifact = client.get(f"/artifacts/{package_id}").json()
     with ZipFile(Path(artifact["path"]), "r") as archive:
         manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
@@ -3652,7 +3630,7 @@ def test_napcat_build_background_package_preserves_entity_core_facts(tmp_path):
         websocket.send_json(group_message(81922, 200, "/trpg build confirm"))
         confirmed = websocket.receive_json()
 
-    package_id = re.search(r"backgroundPackage=(art_[0-9a-f]+)", confirmed["params"]["message"]).group(1)
+    package_id = extract_visible_artifact_id(confirmed["params"]["message"])
     artifact = client.get(f"/artifacts/{package_id}").json()
     with ZipFile(Path(artifact["path"]), "r") as archive:
         manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
@@ -3766,10 +3744,7 @@ def test_napcat_build_background_package_preserves_canon_events_and_narratives(
         websocket.send_json(group_message(81924, 200, "/trpg build confirm"))
         confirmed = websocket.receive_json()
 
-    package_id = re.search(
-        r"backgroundPackage=(art_[0-9a-f]+)",
-        confirmed["params"]["message"],
-    ).group(1)
+    package_id = extract_visible_artifact_id(confirmed["params"]["message"])
     artifact = client.get(f"/artifacts/{package_id}").json()
     with ZipFile(Path(artifact["path"]), "r") as archive:
         manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
@@ -3809,12 +3784,7 @@ def test_napcat_build_confirm_exports_rule_package_bundle(tmp_path):
         websocket.send_json(group_message(822, 200, "/trpg build confirm"))
         confirmed = websocket.receive_json()
 
-    package_match = re.search(
-        r"rulePackage=(art_[0-9a-f]+)",
-        confirmed["params"]["message"],
-    )
-    assert package_match is not None, confirmed["params"]["message"]
-    package_id = package_match.group(1)
+    package_id = extract_visible_artifact_id(confirmed["params"]["message"])
     job = client.get(f"/jobs/{job_id}").json()
     artifact = client.get(f"/artifacts/{package_id}").json()
 
@@ -3970,7 +3940,7 @@ def test_napcat_build_rule_package_body_uses_confirmed_proposals(tmp_path):
         websocket.send_json(group_message(8222, 200, "/trpg build confirm"))
         confirmed = websocket.receive_json()
 
-    package_id = re.search(r"rulePackage=(art_[0-9a-f]+)", confirmed["params"]["message"]).group(1)
+    package_id = extract_visible_artifact_id(confirmed["params"]["message"])
     artifact = client.get(f"/artifacts/{package_id}").json()
     with ZipFile(Path(artifact["path"]), "r") as archive:
         manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
@@ -4081,7 +4051,7 @@ def test_napcat_build_rule_package_uses_confirmed_engine_source(tmp_path):
         websocket.send_json(group_message(8224, 200, "/trpg build confirm"))
         confirmed = websocket.receive_json()
 
-    package_id = re.search(r"rulePackage=(art_[0-9a-f]+)", confirmed["params"]["message"]).group(1)
+    package_id = extract_visible_artifact_id(confirmed["params"]["message"])
     artifact = client.get(f"/artifacts/{package_id}").json()
     with ZipFile(Path(artifact["path"]), "r") as archive:
         manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
@@ -4222,10 +4192,7 @@ def test_napcat_build_confirm_uses_player_facing_packaging_proposal(tmp_path, mo
         websocket.send_json(group_message(819, 200, "/trpg build confirm"))
         confirmed = websocket.receive_json()
 
-    scenario_bundle_id = re.search(
-        r"scenarioBundle=(art_[0-9a-f]+)",
-        confirmed["params"]["message"],
-    ).group(1)
+    scenario_bundle_id = extract_visible_artifact_id(confirmed["params"]["message"])
     artifact = client.get(f"/artifacts/{scenario_bundle_id}").json()
     job = client.get(f"/jobs/{job_id}").json()
 
@@ -4434,10 +4401,9 @@ def test_napcat_build_confirm_resolves_player_packaging_string_refs(
         websocket.send_json(group_message(8202, 200, "/trpg build confirm"))
         confirmed_message = receive_group_action(websocket)
 
-    scenario_bundle_id = re.search(
-        r"scenarioBundle=(art_[0-9a-f]+)",
-        confirmed_message["params"]["message"],
-    ).group(1)
+    scenario_bundle_id = extract_visible_artifact_id(
+        confirmed_message["params"]["message"]
+    )
     artifact = client.get(f"/artifacts/{scenario_bundle_id}").json()
 
     with ZipFile(Path(artifact["path"]), "r") as archive:

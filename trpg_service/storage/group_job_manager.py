@@ -953,16 +953,13 @@ class DatabaseGroupJobManager:
             )
         if job.status == "completed" and job.output_artifact_ids:
             product_type = self._build_product_type(job)
-            if product_type == "background-package":
-                message_key = "backgroundPackage"
-            elif product_type == "rule-package":
-                message_key = "rulePackage"
-            else:
-                message_key = "scenarioBundle"
             return GroupJobResult(
                 ok=True,
                 job_id=job.id,
-                message=f"{message_key}={job.output_artifact_ids[0]}",
+                message=self._render_build_completion_message(
+                    product_type,
+                    job.output_artifact_ids[0],
+                ),
             )
 
         product_type = self._build_product_type(job)
@@ -1079,12 +1076,28 @@ class DatabaseGroupJobManager:
         return GroupJobResult(
             ok=True,
             job_id=job.id,
-            message=(
-                "世界已封包完成。\n"
-                f"scenarioBundle={artifact.id}\n"
-                f"接下来可发送 /prepare world {artifact.id} 进入准备大厅。"
-            ),
+            message=self._render_build_completion_message(product_type, artifact.id),
         )
+
+    def _render_build_completion_message(self, product_type: str, artifact_id: str) -> str:
+        if product_type == "background-package":
+            return (
+                "背景资料包已封包完成。\n"
+                f"资料包编号：{artifact_id}\n"
+                "之后可以在新的世界创作里引用这个编号。"
+            )
+        if product_type == "rule-package":
+            return (
+                "规则包已封包完成。\n"
+                f"规则包编号：{artifact_id}\n"
+                "之后可以在新的世界创作里引用这个编号。"
+            )
+        return (
+            "世界已封包完成。\n"
+            f"世界编号：{artifact_id}\n"
+            f"接下来可以发送 /prepare world {artifact_id} 进入准备大厅。"
+        )
+
     def _build_product_type(self, job) -> str:
         checkpoint = job.checkpoint or {}
         value = checkpoint.get("productType") or job.input.get("productType")
@@ -1161,10 +1174,7 @@ class DatabaseGroupJobManager:
         return GroupJobResult(
             ok=True,
             job_id=job.id,
-            message=(
-                "背景包已生成。\n"
-                f"backgroundPackage={artifact.id}"
-            ),
+            message=self._render_build_completion_message("background-package", artifact.id),
         )
 
     def _confirm_build_rule_package(
@@ -1246,10 +1256,7 @@ class DatabaseGroupJobManager:
         return GroupJobResult(
             ok=True,
             job_id=job.id,
-            message=(
-                "规则包已生成。\n"
-                f"rulePackage={artifact.id}"
-            ),
+            message=self._render_build_completion_message("rule-package", artifact.id),
         )
 
     def _record_prepare_casting_choice(self, session, job, payload: dict) -> GroupJobResult:
