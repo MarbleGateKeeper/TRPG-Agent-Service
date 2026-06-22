@@ -465,17 +465,21 @@ def make_app(tmp_path: Path):
     )
 
 
-def extract_job_id(message: str) -> str:
-    match = re.search(r"job_[0-9a-f]+", message)
-    assert match is not None, message
-    return match.group(0)
-
-
 def active_prepare_job_id(app, group_id: str = "100") -> str:
     with session_scope(app.state.engine) as session:
         binding = get_napcat_job_binding_by_group(session, group_id)
         assert binding is not None
         return binding.job_id
+
+
+def active_build_job_id(app, group_id: str = "100") -> str:
+    with session_scope(app.state.engine) as session:
+        binding = get_napcat_job_binding_by_group(session, group_id)
+        assert binding is not None
+        job = get_job(session, binding.job_id)
+        assert job is not None
+        assert job.type == "build-world"
+        return job.id
 
 
 def assert_player_facing_prepare_message(message: str) -> None:
@@ -505,7 +509,15 @@ def assert_player_facing_prepare_completion_message(message: str) -> None:
 
 
 def assert_player_facing_build_guidance(message: str) -> None:
-    assert "/trpg" not in message
+    forbidden_terms = [
+        "/trpg",
+        "activeJob=",
+        "step=",
+        "build-world",
+        "job_",
+    ]
+    for term in forbidden_terms:
+        assert term not in message
 
 
 def receive_group_action(websocket) -> dict:
@@ -612,7 +624,7 @@ def test_napcat_build_job_command_binds_group_and_records_multi_author_input(tmp
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(800, 200, "/create world Haunted observatory"))
         started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        job_id = active_build_job_id(app)
 
         websocket.send_json(group_message(801, 200, "Keep it investigative and low combat."))
         initiator_ack = websocket.receive_json()
@@ -627,6 +639,9 @@ def test_napcat_build_job_command_binds_group_and_records_multi_author_input(tmp
 
     assert started["action"] == "send_group_msg"
     assert started["params"]["group_id"] == 100
+    assert_player_facing_build_guidance(started["params"]["message"])
+    assert_player_facing_build_guidance(initiator_ack["params"]["message"])
+    assert_player_facing_build_guidance(coauthor_ack["params"]["message"])
     assert job["type"] == "build-world"
     assert job["status"] == "waiting-for-user"
     assert job["input"]["brief"] == "Haunted observatory"
@@ -635,10 +650,6 @@ def test_napcat_build_job_command_binds_group_and_records_multi_author_input(tmp
     assert job["checkpoint"]["lastInput"]["text"] == "I want the ghost to be sympathetic."
     assert job["checkpoint"]["currentMilestone"]["source"] == "fallback"
 
-    assert initiator_ack["params"]["message"].count(job_id) == 1
-    assert coauthor_ack["params"]["message"].count(job_id) == 1
-    assert "build-world" in initiator_ack["params"]["message"]
-    assert "build-world" in coauthor_ack["params"]["message"]
     assert [event["payload"]["text"] for event in user_inputs] == [
         "Keep it investigative and low combat.",
         "I want the ghost to be sympathetic.",
@@ -699,7 +710,7 @@ def test_napcat_build_job_drafts_first_milestone_from_starting_brief(tmp_path):
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(8031, 200, "/create world Haunted observatory"))
         started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        job_id = active_build_job_id(app)
 
     job = client.get(f"/jobs/{job_id}").json()
     provider = app.state.floor_runtime.group_job_manager.build_runner.provider
@@ -749,7 +760,7 @@ def test_napcat_build_draft_renders_author_world_map_and_review_context(tmp_path
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(8032, 200, "/create world Haunted observatory"))
         drafted = websocket.receive_json()
-        job_id = extract_job_id(drafted["params"]["message"])
+        job_id = active_build_job_id(app)
 
     job = client.get(f"/jobs/{job_id}").json()
     message = drafted["params"]["message"]
@@ -776,8 +787,8 @@ def test_napcat_build_job_initiator_can_cancel_with_natural_language(tmp_path):
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(804, 200, "/create world Haunted observatory"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
 
         websocket.send_json(group_message(805, 200, "取消这次共创，先不做了。"))
         cancelled = websocket.receive_json()
@@ -813,8 +824,8 @@ def test_napcat_build_job_coauthor_cannot_cancel(tmp_path):
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(8041, 200, "/create world Haunted observatory"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
 
         websocket.send_json(group_message(8042, 201, "取消这个任务。"))
         rejected = websocket.receive_json()
@@ -842,7 +853,7 @@ def test_napcat_build_job_can_start_from_existing_run_artifact_context(tmp_path)
             )
         )
         started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        job_id = active_build_job_id(app)
 
     job = client.get(f"/jobs/{job_id}").json()
 
@@ -868,7 +879,7 @@ def test_napcat_build_job_records_background_package_product_type(tmp_path):
             group_message(826, 200, "/create world 做一个可复用的城市背景包。")
         )
         started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        job_id = active_build_job_id(app)
 
     job = client.get(f"/jobs/{job_id}").json()
 
@@ -889,7 +900,7 @@ def test_napcat_build_job_records_rule_package_product_type(tmp_path):
             group_message(827, 200, "/create world 做一套轻量 d6 规则引擎包。")
         )
         started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        job_id = active_build_job_id(app)
 
     job = client.get(f"/jobs/{job_id}").json()
 
@@ -909,15 +920,16 @@ def test_napcat_build_background_package_accept_advances_product_milestone(tmp_p
         websocket.send_json(
             group_message(8271, 200, "/create world 做一个可复用的城市背景包。")
         )
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
 
         websocket.send_json(group_message(8272, 200, "/trpg build accept"))
         accepted = websocket.receive_json()
 
     job = client.get(f"/jobs/{job_id}").json()
 
-    assert "step=canon-entities" in accepted["params"]["message"]
+    assert_player_facing_build_guidance(accepted["params"]["message"])
+    assert "当前创作环节：正典实体" in accepted["params"]["message"]
     assert job["checkpoint"]["currentMilestone"]["id"] == "canon-entities"
     assert job["checkpoint"]["confirmedMilestones"][0]["id"] == "canon-scope"
 
@@ -930,15 +942,16 @@ def test_napcat_build_rule_package_accept_advances_product_milestone(tmp_path):
         websocket.send_json(
             group_message(8273, 200, "/create world 做一套轻量 d6 规则引擎包。")
         )
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
 
         websocket.send_json(group_message(8274, 200, "/trpg build accept"))
         accepted = websocket.receive_json()
 
     job = client.get(f"/jobs/{job_id}").json()
 
-    assert "step=mechanics-model" in accepted["params"]["message"]
+    assert_player_facing_build_guidance(accepted["params"]["message"])
+    assert "当前创作环节：机制模型" in accepted["params"]["message"]
     assert job["checkpoint"]["currentMilestone"]["id"] == "mechanics-model"
     assert job["checkpoint"]["confirmedMilestones"][0]["id"] == "rules-scope"
 
@@ -1009,8 +1022,8 @@ def test_napcat_build_job_requires_initiator_to_accept_milestone(tmp_path):
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(804, 200, "/create world Haunted observatory"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
 
         websocket.send_json(group_message(805, 201, "/trpg build accept"))
         rejected = websocket.receive_json()
@@ -1021,9 +1034,9 @@ def test_napcat_build_job_requires_initiator_to_accept_milestone(tmp_path):
     job = client.get(f"/jobs/{job_id}").json()
     events = client.get(f"/jobs/{job_id}/events").json()["events"]
 
-    assert rejected["params"]["message"]
-    assert accepted["params"]["message"]
-    assert "step=diversity-skeleton" in accepted["params"]["message"]
+    assert_player_facing_build_guidance(rejected["params"]["message"])
+    assert_player_facing_build_guidance(accepted["params"]["message"])
+    assert "当前创作环节：多样化骨架" in accepted["params"]["message"]
     assert job["status"] == "waiting-for-user"
     assert job["checkpoint"]["step"] == "diversity-skeleton"
     assert job["checkpoint"]["currentMilestone"]["id"] == "diversity-skeleton"
@@ -1046,8 +1059,8 @@ def test_napcat_build_job_accepts_milestone_from_clear_natural_language(tmp_path
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(8061, 200, "/create world Haunted observatory"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
 
         websocket.send_json(group_message(8062, 201, "Looks good, accept this milestone."))
         rejected = websocket.receive_json()
@@ -1059,8 +1072,9 @@ def test_napcat_build_job_accepts_milestone_from_clear_natural_language(tmp_path
     events = client.get(f"/jobs/{job_id}/events").json()["events"]
     build_events = [event for event in events if event["kind"].startswith("build-")]
 
-    assert rejected["params"]["message"]
-    assert "step=diversity-skeleton" in accepted["params"]["message"]
+    assert_player_facing_build_guidance(rejected["params"]["message"])
+    assert_player_facing_build_guidance(accepted["params"]["message"])
+    assert "当前创作环节：多样化骨架" in accepted["params"]["message"]
     assert job["checkpoint"]["step"] == "diversity-skeleton"
     assert job["checkpoint"]["confirmedMilestones"][0]["id"] == "scale-and-budget"
     assert job["checkpoint"]["confirmedMilestones"][0]["acceptedInput"] == (
@@ -1094,8 +1108,8 @@ def test_napcat_build_revise_prefix_is_natural_language_during_active_job(tmp_pa
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(807, 200, "/create world Haunted observatory"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
 
         websocket.send_json(
             group_message(
@@ -1137,8 +1151,8 @@ def test_napcat_build_draft_prefix_is_natural_language_during_active_job(tmp_pat
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(809, 200, "/create world Haunted observatory"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
 
         websocket.send_json(group_message(810, 200, "Keep it investigative."))
         websocket.receive_json()
@@ -1182,7 +1196,7 @@ def test_napcat_create_world_starts_build_with_natural_language_brief(tmp_path):
         )
         started = websocket.receive_json()
 
-    job_id = extract_job_id(started["params"]["message"])
+    job_id = active_build_job_id(app)
     job = client.get(f"/jobs/{job_id}").json()
     prompt = app.state.floor_runtime.group_job_manager.build_runner.provider.requests[0].messages[
         1
@@ -1209,8 +1223,8 @@ def test_napcat_build_natural_language_input_refreshes_model_draft(tmp_path):
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(812, 200, "/create world Haunted observatory"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
 
         websocket.send_json(group_message(813, 200, "Keep it investigative and low combat."))
         drafted = websocket.receive_json()
@@ -1246,8 +1260,8 @@ def test_napcat_build_prefixed_natural_language_during_active_job_refreshes_draf
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(814, 200, "/create world 做一个河神誓约调查本。"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
 
         websocket.send_json(
             group_message(815, 200, "/trpg build 新增一个被河流记住的背誓者。")
@@ -1528,8 +1542,8 @@ def test_napcat_build_confirm_folds_campaign_json_into_continuation(tmp_path):
                 f"/create world Continue from {campaign_artifact_id} and make the next winter scenario.",
             )
         )
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
         accept_all_build_milestones(websocket, 8291)
         websocket.send_json(group_message(8296, 200, "/trpg build confirm"))
         confirmed = websocket.receive_json()
@@ -1933,8 +1947,8 @@ def test_napcat_build_natural_language_can_add_text_material_after_start(tmp_pat
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(831, 200, "/create world 做一个雨夜城市传说调查本。"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
 
         websocket.send_json(
             group_message(832, 201, f"参考这份地图材料 {map_artifact_id}，把空间压缩到一晚。")
@@ -2328,6 +2342,7 @@ def test_agentic_runners_have_configured_web_searcher(tmp_path):
             trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}",
             trpg_artifact_root=tmp_path / "artifacts",
             trpg_skill_source=make_fake_skill_source(tmp_path / "skill-source"),
+            web_search_provider="bridge",
             web_search_endpoint_url="",
         )
     )
@@ -2379,8 +2394,8 @@ def test_napcat_build_active_job_registers_new_url_material_without_prefetching(
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(837, 200, "/create world 做一个夜祭面具调查本。"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
         websocket.send_json(
             group_message(
                 838,
@@ -2407,8 +2422,8 @@ def test_napcat_build_job_confirm_exports_scenario_bundle_for_prepare(tmp_path):
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(804, 200, "/create world Haunted observatory"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
         websocket.send_json(group_message(805, 200, "Keep it investigative and low combat."))
         websocket.receive_json()
         websocket.send_json(group_message(806, 201, "The ghost should be sympathetic."))
@@ -2542,8 +2557,8 @@ def test_napcat_build_job_confirms_bundle_from_clear_natural_language(tmp_path):
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(8071, 200, "/create world Haunted observatory"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
         accept_all_build_milestones(websocket, 8072)
 
         websocket.send_json(group_message(8077, 201, "Looks good, export the bundle."))
@@ -2584,8 +2599,8 @@ def test_napcat_build_revise_preserves_source_scenario_origin(tmp_path):
                 f"/create world Revise {source_bundle_id} into a colder sequel.",
             )
         )
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
         accept_all_build_milestones(websocket, 8082)
         websocket.send_json(group_message(8087, 200, "/trpg build confirm"))
         confirmed = websocket.receive_json()
@@ -2628,8 +2643,8 @@ def test_napcat_build_revise_preserves_continue_origin_context(tmp_path):
                 f"/create world Continue from {source_bundle_id} with a harsher winter.",
             )
         )
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
         accept_all_build_milestones(websocket, 8089)
         websocket.send_json(group_message(8094, 200, "/trpg build confirm"))
         confirmed = websocket.receive_json()
@@ -2698,8 +2713,8 @@ def test_napcat_build_scenario_vendors_referenced_library_artifacts(tmp_path):
                 f"/create world Make a scenario using {background_id} and {rule_id}.",
             )
         )
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
         accept_all_build_milestones(websocket, 821)
         websocket.send_json(group_message(826, 200, "/trpg build confirm"))
         confirmed = websocket.receive_json()
@@ -2804,8 +2819,8 @@ def test_napcat_build_scenario_keeps_colliding_vendored_rule_paths_distinct(tmp_
                 f"/create world Make a scenario using {first_id} and {second_id}.",
             )
         )
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
         accept_all_build_milestones(websocket, 828)
         websocket.send_json(group_message(833, 200, "/trpg build confirm"))
         confirmed = websocket.receive_json()
@@ -2883,8 +2898,8 @@ def test_napcat_build_confirm_uses_confirmed_scenario_structure_proposals(tmp_pa
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(809, 200, "/create world Haunted observatory"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
 
         set_confirmed_build_milestones(
             app,
@@ -3075,8 +3090,8 @@ def test_napcat_build_confirm_preserves_scenario_local_canon_core_facts(tmp_path
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(8101, 200, "/create world Haunted observatory"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
 
         set_confirmed_build_milestones(
             app,
@@ -3194,8 +3209,8 @@ def test_napcat_build_confirm_preserves_scenario_local_canon_events_narratives_a
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(8103, 200, "/create world Haunted observatory"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
 
         set_confirmed_build_milestones(
             app,
@@ -3325,8 +3340,8 @@ def test_napcat_build_confirm_exports_background_package_bundle(tmp_path):
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(818, 200, "/create world 做一个可复用的城市背景包。"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
         accept_all_build_milestones(websocket, 720)
         websocket.send_json(group_message(819, 200, "/trpg build confirm"))
         confirmed = websocket.receive_json()
@@ -3371,8 +3386,8 @@ def test_napcat_build_background_package_body_uses_confirmed_proposals(tmp_path)
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(8191, 200, "/create world 做一个可复用的城市背景包。"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
 
         set_confirmed_build_milestones(
             app,
@@ -3489,8 +3504,8 @@ def test_napcat_build_background_package_preserves_entity_core_facts(tmp_path):
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(81921, 200, "/create world 做一个可复用的城市背景包。"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
 
         set_confirmed_build_milestones(
             app,
@@ -3602,8 +3617,8 @@ def test_napcat_build_background_package_preserves_canon_events_and_narratives(
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(81923, 200, "/create world reusable city background package"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
 
         set_confirmed_build_milestones(
             app,
@@ -3717,8 +3732,8 @@ def test_napcat_build_confirm_exports_rule_package_bundle(tmp_path):
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(821, 200, "/create world 做一套轻量 d6 规则引擎包。"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
         accept_all_build_milestones(websocket, 730)
         websocket.send_json(group_message(822, 200, "/trpg build confirm"))
         confirmed = websocket.receive_json()
@@ -3765,8 +3780,8 @@ def test_napcat_build_rule_package_body_uses_confirmed_proposals(tmp_path):
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(8221, 200, "/create world 做一套轻量 d6 规则引擎包。"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
 
         set_confirmed_build_milestones(
             app,
@@ -3941,8 +3956,8 @@ def test_napcat_build_rule_package_uses_confirmed_engine_source(tmp_path):
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(8223, 200, "/create world Create a reusable rule package."))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
 
         set_confirmed_build_milestones(
             app,
@@ -4123,8 +4138,8 @@ def test_napcat_build_confirm_uses_player_facing_packaging_proposal(tmp_path, mo
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(812, 200, "/create world Haunted observatory"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
         for offset in range(4):
             websocket.send_json(group_message(813 + offset, 200, "/trpg build accept"))
             websocket.receive_json()
@@ -4210,8 +4225,8 @@ def test_napcat_build_confirm_resolves_player_packaging_string_refs(
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(8201, 200, "/create world Haunted observatory"))
-        started = receive_group_action(websocket)
-        job_id = extract_job_id(started["params"]["message"])
+        receive_group_action(websocket)
+        job_id = active_build_job_id(app)
 
     casting_source = [
         {
@@ -4393,8 +4408,8 @@ def test_napcat_build_confirm_rejects_when_scenario_bundle_verification_fails(
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(821, 200, "/create world Haunted observatory"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
         accept_all_build_milestones(websocket, 830)
         websocket.send_json(group_message(822, 200, "/trpg build confirm"))
         rejected = websocket.receive_json()
@@ -4423,8 +4438,8 @@ def test_napcat_build_confirm_rejects_when_scenario_validation_fails(
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(823, 200, "/create world Haunted observatory"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_build_job_id(app)
         accept_all_build_milestones(websocket, 840)
         websocket.send_json(group_message(824, 200, "/trpg build confirm"))
         rejected = websocket.receive_json()

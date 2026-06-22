@@ -171,10 +171,8 @@ class DatabaseGroupJobManager:
                 ok=True,
                 job_id=job.id,
                 message=(
-                    "已开启 build-world 共创任务。\n"
-                    f"activeJob={job.id}\n"
-                    f"step={first_milestone_id}\n"
-                    f"当前里程碑={first_milestone_title}\n"
+                    "已开启世界共创。\n"
+                    f"当前创作环节：{first_milestone_title}\n"
                     f"{self._render_build_milestone_action_hint()}"
                 ),
             )
@@ -802,7 +800,7 @@ class DatabaseGroupJobManager:
             return GroupJobResult(
                 ok=False,
                 job_id=job.id,
-                message="只有 build-world 发起者可以接受里程碑；coauthor 的输入会作为建议保留。",
+                message="只有发起者可以确认当前共创环节；其他人的输入会作为建议保留。",
             )
 
         current = self._current_build_milestone(job)
@@ -829,8 +827,7 @@ class DatabaseGroupJobManager:
             next_checkpoint["currentMilestone"] = None
             product_label = self._build_product_label(product_type)
             message = (
-                f"已接受 build-world 里程碑：{current['title']}。\n"
-                "step=ready-for-final-confirm\n"
+                f"已确认创作环节：{current['title']}。\n"
                 f"这条 {product_label} 产线的硬停点都已拍板。\n"
                 f"{self._render_build_final_action_hint()}"
             )
@@ -843,9 +840,8 @@ class DatabaseGroupJobManager:
                 product_type=product_type,
             )
             message = (
-                f"已接受 build-world 里程碑：{current['title']}。\n"
-                f"step={next_id}\n"
-                f"当前里程碑={next_checkpoint['currentMilestone']['title']}\n"
+                f"已确认创作环节：{current['title']}。\n"
+                f"当前创作环节：{next_checkpoint['currentMilestone']['title']}\n"
                 f"{self._render_build_milestone_action_hint()}"
             )
         add_job_event(
@@ -870,7 +866,7 @@ class DatabaseGroupJobManager:
             return GroupJobResult(
                 ok=False,
                 job_id=job.id,
-                message="只有 build-world 发起者可以确认封包。",
+                message="只有发起者可以生成产物。",
             )
         missing_milestones = self._missing_build_milestones(checkpoint)
         if missing_milestones:
@@ -880,9 +876,9 @@ class DatabaseGroupJobManager:
                 ok=False,
                 job_id=job.id,
                 message=(
-                    "还不能封包：build-world 还有硬停点没有经过发起者确认。\n"
+                    "还不能封包：还有硬停点没有经过发起者确认。\n"
                     f"未确认：{missing}\n"
-                    "请先让发起者确认当前里程碑；可以直接说“确认当前里程碑”或“就这样”。"
+                    "请先让发起者确认当前创作环节；可以直接说“确认当前里程碑”或“就这样”。"
                 ),
             )
         if job.status == "completed" and job.output_artifact_ids:
@@ -4040,10 +4036,8 @@ class DatabaseGroupJobManager:
 
     def _render_build_milestone_draft(self, job_id: str, draft: dict) -> str:
         lines = [
-            "build-world 里程碑草案已生成。",
-            f"activeJob={job_id}",
-            f"step={draft['id']}",
-            f"当前里程碑={draft['title']}",
+            "共创草案已生成。",
+            f"当前创作环节：{draft['title']}",
             "",
             str(draft.get("summary") or ""),
         ]
