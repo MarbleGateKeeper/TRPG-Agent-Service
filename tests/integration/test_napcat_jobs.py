@@ -504,6 +504,10 @@ def assert_player_facing_prepare_completion_message(message: str) -> None:
         assert term not in message
 
 
+def assert_player_facing_build_guidance(message: str) -> None:
+    assert "/trpg" not in message
+
+
 def receive_group_action(websocket) -> dict:
     for _ in range(10):
         action = websocket.receive_json()
@@ -648,6 +652,29 @@ def test_napcat_build_job_command_binds_group_and_records_multi_author_input(tmp
     assert f"activeJob={job_id}" in status["params"]["message"]
     assert "type=build-world" in status["params"]["message"]
     assert "step=scale-and-budget" in status["params"]["message"]
+
+
+def test_napcat_build_guidance_uses_natural_language_not_legacy_commands(tmp_path):
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(8030, 200, "/create world Haunted observatory"))
+        started = websocket.receive_json()
+        assert_player_facing_build_guidance(started["params"]["message"])
+        assert "自然语言" in started["params"]["message"]
+
+        websocket.send_json(group_message(8031, 200, "确认当前里程碑"))
+        next_milestone = websocket.receive_json()
+        assert_player_facing_build_guidance(next_milestone["params"]["message"])
+        assert "自然语言" in next_milestone["params"]["message"]
+
+        for offset in range(4):
+            websocket.send_json(group_message(8032 + offset, 200, "确认当前里程碑"))
+            final_gate = websocket.receive_json()
+
+    assert_player_facing_build_guidance(final_gate["params"]["message"])
+    assert "生成产物" in final_gate["params"]["message"]
 
 
 def test_napcat_build_job_drafts_first_milestone_from_starting_brief(tmp_path):

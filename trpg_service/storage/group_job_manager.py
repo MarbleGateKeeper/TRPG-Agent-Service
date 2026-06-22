@@ -159,7 +159,7 @@ class DatabaseGroupJobManager:
                     f"activeJob={job.id}\n"
                     f"step={first_milestone_id}\n"
                     f"当前里程碑={first_milestone_title}\n"
-                    "可以直接用自然语言继续补充或修订；发起者可以用 /trpg build accept 拍板。"
+                    f"{self._render_build_milestone_action_hint()}"
                 ),
             )
 
@@ -815,8 +815,8 @@ class DatabaseGroupJobManager:
             message = (
                 f"已接受 build-world 里程碑：{current['title']}。\n"
                 "step=ready-for-final-confirm\n"
-                f"这条 {product_label} 产线的硬停点都已拍板。"
-                "请用 /trpg build confirm 生成产物。"
+                f"这条 {product_label} 产线的硬停点都已拍板。\n"
+                f"{self._render_build_final_action_hint()}"
             )
         else:
             next_checkpoint["step"] = next_id
@@ -830,7 +830,7 @@ class DatabaseGroupJobManager:
                 f"已接受 build-world 里程碑：{current['title']}。\n"
                 f"step={next_id}\n"
                 f"当前里程碑={next_checkpoint['currentMilestone']['title']}\n"
-                "可以直接用自然语言继续共创；发起者用 /trpg build accept 拍板。"
+                f"{self._render_build_milestone_action_hint()}"
             )
         add_job_event(
             session,
@@ -866,7 +866,7 @@ class DatabaseGroupJobManager:
                 message=(
                     "还不能封包：build-world 还有硬停点没有经过发起者确认。\n"
                     f"未确认：{missing}\n"
-                    "请先用 /trpg build accept 拍板当前里程碑。"
+                    "请先让发起者确认当前里程碑；可以直接说“确认当前里程碑”或“就这样”。"
                 ),
             )
         if job.status == "completed" and job.output_artifact_ids:
@@ -4042,10 +4042,19 @@ class DatabaseGroupJobManager:
         lines.extend(
             [
                 "",
-                "可以直接用自然语言继续补充或修订；发起者可用 /trpg build accept 拍板。",
+                self._render_build_milestone_action_hint(),
             ]
         )
         return "\n".join(lines)
+
+    def _render_build_milestone_action_hint(self) -> str:
+        return (
+            "可以直接用自然语言继续补充或修订；"
+            "如果这一段可以定稿，发起者直接说“确认当前里程碑”或“就这样”。"
+        )
+
+    def _render_build_final_action_hint(self) -> str:
+        return "如果这些都没问题，发起者直接说“导出产物”或“封包”来生成产物。"
 
     def _extend_build_review_section(
         self,
