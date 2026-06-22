@@ -158,6 +158,13 @@ class RunTurnRunner:
                                     if current_run_state is None
                                     else current_run_state
                                 ),
+                                "rulePackageContract": (
+                                    "Vendored rule-engine package entries expose "
+                                    "resolve(request, state) and run_examples(); "
+                                    "this service prompt only indexes package files "
+                                    "and does not execute engine code."
+                                ),
+                                "rulePackages": context.rule_packages,
                             }
                             for context in prepared_contexts
                         ],

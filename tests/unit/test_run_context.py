@@ -47,6 +47,77 @@ def write_prepared_bundle(path: Path) -> Path:
     return path
 
 
+def write_rule_package_prepared_bundle(path: Path) -> Path:
+    rule_dir = "deps/obsidian-d6@0.1.0.ruleengine"
+    rule_manifest_file = f"{rule_dir}/obsidian-d6.ruleengine.json"
+    rule_doc_file = f"{rule_dir}/rules.md"
+    engine_file = f"{rule_dir}/engine.py"
+    content_file = f"{rule_dir}/content/moves.json"
+    manifest = {
+        "bundleType": "prepared",
+        "schemaVersion": "0.1",
+        "scenarioId": "demo",
+        "producedBy": "prepare",
+        "handoffTo": "run",
+        "primary": {"role": "session", "file": "demo.session.json"},
+        "carriedScenario": {"file": "demo.scn.json"},
+        "liveSave": {"file": "demo.run.json"},
+        "vendoredDependencies": [
+            {
+                "role": "rule-engine",
+                "package": "obsidian-d6",
+                "version": "0.1.0",
+                "file": rule_manifest_file,
+                "members": [engine_file, rule_doc_file, content_file],
+            }
+        ],
+    }
+    scenario = {
+        "meta": {
+            "scenarioId": "demo",
+            "contentMode": "authored-scenario",
+            "rulePackages": [{"package": "obsidian-d6", "version": "0.1.0"}],
+        },
+        "playerSetup": {"briefSpoilerFree": "A locked observatory waits."},
+    }
+    session = {
+        "meta": {"scenarioId": "demo", "schemaVersion": "0.1"},
+        "playerCharacters": [{"id": "pc1", "name": "Lin", "stats": {"nerve": 2}}],
+        "selectedDifficulty": "normal",
+        "safety": {"stopSignal": "X"},
+    }
+    run_state = {
+        "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
+        "activeScenario": {"scenarioId": "demo"},
+        "worldState": {"basePins": [], "overlay": {"clocks": []}},
+        "position": {"scene": "opening", "location": "observatory"},
+    }
+    rule_manifest = {
+        "meta": {"id": "obsidian-d6", "version": "0.1.0", "title": "Obsidian d6"},
+        "entry": "engine.py",
+        "rulesDoc": "rules.md",
+        "modules": ["risk.py"],
+        "content": ["content/moves.json"],
+    }
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr("demo.scn.json", json.dumps(scenario))
+        archive.writestr("demo.session.json", json.dumps(session))
+        archive.writestr("demo.run.json", json.dumps(run_state))
+        archive.writestr(rule_manifest_file, json.dumps(rule_manifest))
+        archive.writestr(
+            rule_doc_file,
+            "Resolve checks by rolling 2d6. 10+ is clean success; 7-9 has a cost.",
+        )
+        archive.writestr(
+            engine_file,
+            "def resolve(request, state):\n"
+            "    return {'ok': True, 'request': request, 'state': state}\n",
+        )
+        archive.writestr(content_file, json.dumps([{"id": "pressure", "kind": "move"}]))
+    return path
+
+
 def write_safety_lines_prepared_bundle(path: Path) -> Path:
     manifest = {
         "bundleType": "prepared",
@@ -154,6 +225,36 @@ def test_load_prepared_bundle_context_reads_manifest_session_scenario_and_run(tm
     assert context.run_state["position"]["location"] == "observatory"
 
 
+def test_load_prepared_bundle_context_indexes_vendored_rule_packages(tmp_path):
+    bundle = write_rule_package_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+
+    context = load_prepared_bundle_context(bundle)
+
+    assert context.rule_packages == [
+        {
+            "role": "rule-engine",
+            "package": "obsidian-d6",
+            "version": "0.1.0",
+            "file": "deps/obsidian-d6@0.1.0.ruleengine/obsidian-d6.ruleengine.json",
+            "members": [
+                "deps/obsidian-d6@0.1.0.ruleengine/engine.py",
+                "deps/obsidian-d6@0.1.0.ruleengine/rules.md",
+                "deps/obsidian-d6@0.1.0.ruleengine/content/moves.json",
+            ],
+            "manifest": {
+                "meta": {"id": "obsidian-d6", "version": "0.1.0", "title": "Obsidian d6"},
+                "entry": "engine.py",
+                "rulesDoc": "rules.md",
+                "modules": ["risk.py"],
+                "content": ["content/moves.json"],
+            },
+            "rulesDocText": (
+                "Resolve checks by rolling 2d6. 10+ is clean success; 7-9 has a cost."
+            ),
+        }
+    ]
+
+
 class RecordingProvider:
     def __init__(self, response_text: str = "〔公开〕The observatory door opens."):
         self.requests: list[ModelRequest] = []
@@ -192,6 +293,27 @@ async def test_run_turn_runner_includes_prepared_bundle_context_in_prompt(tmp_pa
     assert "A locked observatory waits." in user_content
     assert "Lin" in user_content
     assert "observatory" in user_content
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_includes_vendored_rule_package_index_in_prompt(tmp_path):
+    bundle = write_rule_package_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    provider = RecordingProvider()
+    runner = RunTurnRunner(provider=provider)
+
+    await runner.run_turn(
+        run_id="run_1",
+        input_artifact_ids=["art_1"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I test the lock."}],
+        prepared_bundle_paths=[bundle],
+    )
+
+    user_content = provider.requests[0].messages[1]["content"]
+    assert "rulePackages" in user_content
+    assert "obsidian-d6" in user_content
+    assert "Resolve checks by rolling 2d6" in user_content
+    assert "resolve(request, state)" in user_content
+    assert "content/moves.json" in user_content
 
 
 @pytest.mark.asyncio

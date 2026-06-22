@@ -1,7 +1,9 @@
 import json
-from dataclasses import dataclass
-from pathlib import Path
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
+
+_TEXT_MEMBER_LIMIT = 20_000
 
 
 class RunContextError(RuntimeError):
@@ -15,6 +17,7 @@ class PreparedBundleContext:
     scenario: dict
     session: dict
     run_state: dict
+    rule_packages: list[dict] = field(default_factory=list)
 
 
 def _read_json_member(archive: ZipFile, member: str) -> dict:
@@ -22,6 +25,91 @@ def _read_json_member(archive: ZipFile, member: str) -> dict:
         return json.loads(archive.read(member).decode("utf-8"))
     except KeyError as exc:
         raise RunContextError(f"prepared bundle is missing {member}") from exc
+
+
+def _safe_member_path(value) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    normalized = value.strip().replace("\\", "/")
+    parts = normalized.split("/")
+    if any(part in {"", ".", ".."} for part in parts):
+        return None
+    path = PurePosixPath(normalized)
+    if path.is_absolute():
+        return None
+    return path.as_posix()
+
+
+def _read_optional_json_member(archive: ZipFile, member: str) -> dict | None:
+    try:
+        value = json.loads(archive.read(member).decode("utf-8"))
+    except (KeyError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _read_optional_text_member(archive: ZipFile, member: str) -> str | None:
+    try:
+        data = archive.read(member)
+    except KeyError:
+        return None
+    try:
+        return data[:_TEXT_MEMBER_LIMIT].decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def _resolve_sibling_member(base_member: str, sibling_member: str) -> str | None:
+    safe_sibling = _safe_member_path(sibling_member)
+    if safe_sibling is None:
+        return None
+    base_parent = PurePosixPath(base_member).parent
+    if str(base_parent) == ".":
+        return safe_sibling
+    return _safe_member_path((base_parent / safe_sibling).as_posix())
+
+
+def _load_rule_packages(archive: ZipFile, manifest: dict) -> list[dict]:
+    packages = []
+    members = set(archive.namelist())
+    dependencies = manifest.get("vendoredDependencies")
+    if not isinstance(dependencies, list):
+        return packages
+
+    for dependency in dependencies:
+        if not isinstance(dependency, dict) or dependency.get("role") != "rule-engine":
+            continue
+        package_file = _safe_member_path(dependency.get("file"))
+        if package_file is None:
+            continue
+        package_members = [
+            safe_member
+            for value in dependency.get("members") or []
+            if (safe_member := _safe_member_path(value)) is not None
+        ]
+        package_index = {
+            "role": "rule-engine",
+            "package": dependency.get("package"),
+            "version": dependency.get("version"),
+            "file": package_file,
+            "members": package_members,
+        }
+        rule_manifest = (
+            _read_optional_json_member(archive, package_file)
+            if package_file in members
+            else None
+        )
+        if rule_manifest is not None:
+            package_index["manifest"] = rule_manifest
+            rules_doc = rule_manifest.get("rulesDoc")
+            if isinstance(rules_doc, str):
+                rules_doc_member = _resolve_sibling_member(package_file, rules_doc)
+                if rules_doc_member in members:
+                    rules_text = _read_optional_text_member(archive, rules_doc_member)
+                    if rules_text is not None:
+                        package_index["rulesDocText"] = rules_text
+        packages.append(package_index)
+    return packages
 
 
 def load_prepared_bundle_context(bundle_path: str | Path) -> PreparedBundleContext:
@@ -43,6 +131,7 @@ def load_prepared_bundle_context(bundle_path: str | Path) -> PreparedBundleConte
             scenario=_read_json_member(archive, scenario_file),
             session=_read_json_member(archive, session_file),
             run_state=_read_json_member(archive, run_file),
+            rule_packages=_load_rule_packages(archive, manifest),
         )
 
 
