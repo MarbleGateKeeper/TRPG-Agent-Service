@@ -22,8 +22,9 @@ class SequentialProvider:
 async def test_stage_session_executes_tool_request_and_reprompts_with_result():
     tool_calls = []
 
-    def record_workspace_note(request: dict) -> dict:
+    def record_workspace_note(request: dict, workspace: dict) -> dict:
         tool_calls.append(request)
+        workspace.setdefault("notes", []).append(request["note"])
         return {"stored": True, "note": request["note"]}
 
     provider = SequentialProvider(
@@ -78,6 +79,7 @@ async def test_stage_session_executes_tool_request_and_reprompts_with_result():
     assert "STAGE_TOOL_RESULTS" in second_prompt
     assert "record_workspace_note" in second_prompt
     assert "玩家想自建龙族角色" in second_prompt
+    assert service.workspace["notes"] == ["玩家想自建龙族角色"]
     assert [event["kind"] for event in service.events] == [
         "inbound",
         "model-response",

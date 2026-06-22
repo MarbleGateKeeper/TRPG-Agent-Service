@@ -38,4 +38,4 @@ class StageToolResult:
     payload: dict = field(default_factory=dict)
 
 
-StageToolHandler = Callable[[dict], dict]
+StageToolHandler = Callable[[dict, dict], dict]

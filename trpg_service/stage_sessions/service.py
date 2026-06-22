@@ -17,6 +17,7 @@ class InMemoryStageSessionService:
     provider: ModelProvider
     tool_handlers: dict[str, StageToolHandler] = field(default_factory=dict)
     events: list[dict] = field(default_factory=list)
+    workspace: dict = field(default_factory=dict)
     max_tool_rounds: int = 3
 
     async def handle_inbound(self, inbound: StageInbound) -> StageSessionResult:
@@ -79,7 +80,7 @@ class InMemoryStageSessionService:
                 },
             )
         try:
-            payload = handler(request.payload)
+            payload = handler(request.payload, self.workspace)
         except Exception as error:
             return StageToolResult(
                 tool=request.tool,
