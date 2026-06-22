@@ -4164,9 +4164,12 @@ def test_napcat_build_confirm_uses_player_facing_packaging_proposal(tmp_path, mo
     assert "soft" in prepare_started["params"]["message"]
     assert "scar-clock" in prepare_started["params"]["message"]
     assert "sealed wing key" in prepare_started["params"]["message"]
-    assert "locked-stair" in prepare_started["params"]["message"]
-    assert "clock-strikes" in prepare_started["params"]["message"]
-    assert "Nerve" in prepare_started["params"]["message"]
+    assert "locked-stair" not in prepare_started["params"]["message"]
+    assert "clock-strikes" not in prepare_started["params"]["message"]
+    assert "Nerve" not in prepare_started["params"]["message"]
+    assert "接入点" not in prepare_started["params"]["message"]
+    assert "强开场" not in prepare_started["params"]["message"]
+    assert "建卡维度" not in prepare_started["params"]["message"]
     assert "investigator" not in prepare_started["params"]["message"]
 
 
@@ -4494,7 +4497,7 @@ def test_napcat_prepare_job_reads_player_menu_from_scenario_bundle(tmp_path):
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(820, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(820, 200, f"/prepare world {scenario_bundle_id}"))
         started = websocket.receive_json()
 
     job_id = active_prepare_job_id(app)

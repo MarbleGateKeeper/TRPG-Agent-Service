@@ -341,11 +341,14 @@ def test_render_prepare_lobby_message_names_menu_items():
     assert "A quiet garden asks for names." in message
     assert "guest" in message
     assert "garden key" in message
-    assert "gate" in message
-    assert "rain" in message
-    assert "Grace" in message
     assert "gentle" in message
     assert "letters" in message
+    assert "gate" not in message
+    assert "rain" not in message
+    assert "Grace" not in message
+    assert "接入点" not in message
+    assert "强开场" not in message
+    assert "建卡维度" not in message
     assert "statStandard" not in message
     assert "scale" not in message
     assert "grounded" not in message

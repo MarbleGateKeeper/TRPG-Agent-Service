@@ -270,26 +270,6 @@ def render_prepare_lobby_message(job_id: str, lobby: dict) -> str:
             recommended = option.get("recommendedRequirements") or []
             if recommended:
                 lines.append(f"  建议：{'; '.join(map(str, recommended))}")
-            links = []
-            if option.get("entryRefs"):
-                links.append(f"入口={', '.join(map(str, option['entryRefs']))}")
-            if option.get("strongStartRef"):
-                links.append(f"开场={option['strongStartRef']}")
-            if links:
-                lines.append(f"  {'; '.join(links)}")
-    access_points = lobby.get("accessPoints") or []
-    if access_points:
-        lines.append("接入点：")
-        lines.extend(f"- {_item_label(point)}" for point in access_points if isinstance(point, dict))
-    strong_start = lobby.get("strongStart") or []
-    if strong_start:
-        lines.append("强开场：")
-        lines.extend(f"- {_item_label(start)}" for start in strong_start if isinstance(start, dict))
-    stat_schema = lobby.get("statSchema") or {}
-    if isinstance(stat_schema, dict) and stat_schema:
-        stat_labels = _stat_schema_labels(stat_schema)
-        if stat_labels:
-            lines.append(f"建卡维度：{', '.join(stat_labels)}")
     difficulties = lobby.get("difficultyPresets") or []
     if difficulties:
         lines.append("难度：")
