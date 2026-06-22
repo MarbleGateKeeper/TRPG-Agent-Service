@@ -204,6 +204,7 @@ class FloorRuntime:
     inbound_event_store: InboundEventStore | None = None
     private_contexts_by_user: dict[str, RuntimeContext] = field(default_factory=dict)
     active_group_stages: dict[str, str] = field(default_factory=dict)
+    private_stage_contexts_by_user: dict[str, tuple[str, str]] = field(default_factory=dict)
     run_controls: dict[str, RunControlState] = field(default_factory=dict)
     stop_signals_by_artifact_id: dict[str, str | None] = field(default_factory=dict)
     processed_inbound_event_keys: set[tuple[str | None, str | None, str | None, str]] = field(
@@ -285,6 +286,17 @@ class FloorRuntime:
                 active_stage,
                 text,
                 activate_group_stage=True,
+            )
+        if (private_stage := self._private_stage_context(event)) is not None:
+            if self._is_unknown_slash_command(text):
+                return []
+            group_id, stage = private_stage
+            return await self._handle_stage_command_async(
+                event,
+                stage,
+                text,
+                group_id=group_id,
+                private_reply_to_sender=True,
             )
         context = self._context_for(event)
         if context is None:
@@ -395,13 +407,41 @@ class FloorRuntime:
             return None
         return self.active_group_stages.get(event.group_id)
 
+    def _private_stage_context(
+        self,
+        event: NormalizedNapCatEvent,
+    ) -> tuple[str, str] | None:
+        if self.stage_session_service is None:
+            return None
+        if event.scope != "private" or event.user_id is None:
+            return None
+        return self.private_stage_contexts_by_user.get(event.user_id)
+
     def _activate_group_stage(self, group_id: str | None, stage: str) -> None:
         if group_id is not None and stage in {"build-world", "prepare-world"}:
             self.active_group_stages[group_id] = stage
 
+    def _bind_private_stage_context(
+        self,
+        user_id: str | None,
+        group_id: str | None,
+        stage: str,
+    ) -> None:
+        if user_id is not None and group_id is not None and stage in {
+            "build-world",
+            "prepare-world",
+        }:
+            self.private_stage_contexts_by_user[user_id] = (group_id, stage)
+
     def _clear_group_stage(self, group_id: str | None) -> None:
-        if group_id is not None:
-            self.active_group_stages.pop(group_id, None)
+        if group_id is None:
+            return
+        self.active_group_stages.pop(group_id, None)
+        self.private_stage_contexts_by_user = {
+            user_id: context
+            for user_id, context in self.private_stage_contexts_by_user.items()
+            if context[0] != group_id
+        }
 
     def _command_body(self, text: str, prefixes: tuple[str, ...]) -> str | None:
         stripped = text.strip()
@@ -990,8 +1030,11 @@ class FloorRuntime:
         *,
         activate_group_stage: bool = False,
         clear_group_stage: bool = False,
+        group_id: str | None = None,
+        private_reply_to_sender: bool = False,
     ) -> list[dict]:
-        if event.group_id is None:
+        target_group_id = group_id or event.group_id
+        if target_group_id is None:
             return []
         if event.user_id is None:
             return []
@@ -1002,20 +1045,30 @@ class FloorRuntime:
                 stage=stage,
                 scope=event.scope or "group",
                 text=body,
-                group_id=event.group_id,
+                group_id=target_group_id,
                 user_id=event.user_id,
                 message_id=event.message_id,
                 raw=event.raw,
             )
         )
         if clear_group_stage:
-            self._clear_group_stage(event.group_id)
+            self._clear_group_stage(target_group_id)
         if activate_group_stage:
-            self._activate_group_stage(event.group_id, stage)
+            self._activate_group_stage(target_group_id, stage)
+            self._bind_private_stage_context(event.user_id, target_group_id, stage)
         actions: list[dict] = []
         for message in result.public_replies:
-            actions.extend(self._group_message(event.group_id, message))
+            if private_reply_to_sender:
+                actions.append(
+                    onebot_action(
+                        "send_private_msg",
+                        {"user_id": int(event.user_id), "message": message},
+                    )
+                )
+            else:
+                actions.extend(self._group_message(target_group_id, message))
         for user_id, message in result.private_replies:
+            self._bind_private_stage_context(user_id, target_group_id, stage)
             actions.append(
                 onebot_action(
                     "send_private_msg",

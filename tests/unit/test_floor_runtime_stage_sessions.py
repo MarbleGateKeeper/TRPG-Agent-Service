@@ -260,3 +260,96 @@ async def test_legacy_trpg_build_subcommand_is_ignored_during_active_stage_sessi
     assert actions == []
     assert len(service.inbounds) == 1
     assert "m_legacy" not in runtime.messages
+
+
+@pytest.mark.asyncio
+async def test_private_message_continues_active_prepare_stage_for_group_user():
+    service = ScriptedStageSessionService(
+        replies=["prepare started", "private safety noted"],
+    )
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=service,
+    )
+
+    await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/prepare world use art_deadbeef",
+            group_id="100",
+            user_id="200",
+            message_id="m_prepare",
+            raw={},
+        )
+    )
+    actions = await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="private",
+            text="My safety line is eye injury.",
+            group_id=None,
+            user_id="200",
+            message_id="m_private",
+            raw={},
+        )
+    )
+
+    assert [inbound.stage for inbound in service.inbounds] == [
+        "prepare-world",
+        "prepare-world",
+    ]
+    assert service.inbounds[1].scope == "private"
+    assert service.inbounds[1].group_id == "100"
+    assert service.inbounds[1].user_id == "200"
+    assert service.inbounds[1].text == "My safety line is eye injury."
+    assert actions[0]["params"] == {
+        "user_id": 200,
+        "message": "private safety noted",
+    }
+    assert "m_private" not in runtime.messages
+
+
+@pytest.mark.asyncio
+async def test_private_stage_reply_binds_target_user_for_followup_private_message():
+    service = DeliveryStageSessionService(
+        StageSessionResult(private_replies=[("201", "Tell me your secret line.")])
+    )
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=service,
+    )
+
+    await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/prepare world bind s1 to 201 privately",
+            group_id="100",
+            user_id="200",
+            message_id="m_prepare",
+            raw={},
+        )
+    )
+    service.result = StageSessionResult(private_replies=[("201", "Secret noted.")])
+    actions = await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="private",
+            text="My hidden line is memory erasure.",
+            group_id=None,
+            user_id="201",
+            message_id="m_private_reply",
+            raw={},
+        )
+    )
+
+    assert [inbound.scope for inbound in service.inbounds] == ["group", "private"]
+    assert service.inbounds[1].stage == "prepare-world"
+    assert service.inbounds[1].group_id == "100"
+    assert service.inbounds[1].user_id == "201"
+    assert service.inbounds[1].text == "My hidden line is memory erasure."
+    assert actions[0]["params"] == {
+        "user_id": 201,
+        "message": "Secret noted.",
+    }
