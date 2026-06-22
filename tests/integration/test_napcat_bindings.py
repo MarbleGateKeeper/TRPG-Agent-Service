@@ -404,6 +404,129 @@ def test_napcat_private_message_uses_joined_group_run_context(tmp_path):
     assert persisted_public["delivery"]["table_id"] == table_id
 
 
+def test_napcat_swap_transfers_joined_seat_to_mentioned_user(tmp_path):
+    app = create_app(settings=Settings(trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}"))
+    client = TestClient(app)
+    table_id, run_id = create_table_and_run(client)
+    client.post(
+        "/adapters/napcat/bindings",
+        json={"groupId": "100", "tableId": table_id, "runId": run_id},
+    )
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 523,
+                "raw_message": "/join",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 524,
+                "message": [
+                    {"type": "text", "data": {"text": "/swap "}},
+                    {"type": "at", "data": {"qq": "201"}},
+                ],
+            }
+        )
+        swapped = websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "private",
+                "user_id": 201,
+                "message_id": 525,
+                "raw_message": "I take over this seat privately.",
+            }
+        )
+        private_recorded = websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "private",
+                "user_id": 200,
+                "message_id": 526,
+                "raw_message": "The former holder should not stay bound.",
+            }
+        )
+        former_private_ack = websocket.receive_json()
+
+    assert swapped["action"] == "send_group_msg"
+    assert "s1" in swapped["params"]["message"]
+    assert "201" in swapped["params"]["message"]
+    assert private_recorded == {"ok": True, "kind": "message"}
+    assert former_private_ack == {"ok": True, "kind": "message"}
+    assert app.state.floor_runtime.seats.binding_for_user(table_id, "200") is None
+    assert app.state.floor_runtime.seats.binding_for_user(table_id, "201").seat_key == "s1"
+    assert app.state.floor_runtime.messages["525"].table_id == table_id
+    assert app.state.floor_runtime.messages["525"].run_id == run_id
+    assert app.state.floor_runtime.messages["525"].seat_key == "s1"
+    assert app.state.floor_runtime.messages["525"].channel == "private"
+    assert "526" not in app.state.floor_runtime.messages
+
+
+def test_napcat_swap_rejects_target_user_who_already_holds_a_seat(tmp_path):
+    app = create_app(settings=Settings(trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}"))
+    client = TestClient(app)
+    table_id, run_id = create_table_and_run(client)
+    client.post(
+        "/adapters/napcat/bindings",
+        json={"groupId": "100", "tableId": table_id, "runId": run_id},
+    )
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 527,
+                "raw_message": "/join",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 201,
+                "message_id": 528,
+                "raw_message": "/join",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 529,
+                "message": [
+                    {"type": "text", "data": {"text": "/swap "}},
+                    {"type": "at", "data": {"qq": "201"}},
+                ],
+            }
+        )
+        rejected = websocket.receive_json()
+
+    assert rejected["action"] == "send_group_msg"
+    assert "已经持有座位" in rejected["params"]["message"]
+    assert app.state.floor_runtime.seats.binding_for_user(table_id, "200").seat_key == "s1"
+    assert app.state.floor_runtime.seats.binding_for_user(table_id, "201").seat_key == "s2"
+
+
 def test_napcat_private_message_uses_persisted_seat_binding_after_restart(tmp_path):
     db_url = f"sqlite:///{tmp_path / 'api.db'}"
     app = create_app(settings=Settings(trpg_db_url=db_url))
@@ -446,6 +569,76 @@ def test_napcat_private_message_uses_persisted_seat_binding_after_restart(tmp_pa
     assert restarted_app.state.floor_runtime.messages["531"].run_id == run_id
     assert restarted_app.state.floor_runtime.messages["531"].seat_key == "s1"
     assert restarted_app.state.floor_runtime.messages["531"].channel == "private"
+
+
+def test_napcat_swapped_seat_binding_survives_restart(tmp_path):
+    db_url = f"sqlite:///{tmp_path / 'api.db'}"
+    app = create_app(settings=Settings(trpg_db_url=db_url))
+    client = TestClient(app)
+    table_id, run_id = create_table_and_run(client)
+    client.post(
+        "/adapters/napcat/bindings",
+        json={"groupId": "100", "tableId": table_id, "runId": run_id},
+    )
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 532,
+                "raw_message": "/join",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 533,
+                "message": [
+                    {"type": "text", "data": {"text": "/swap "}},
+                    {"type": "at", "data": {"qq": "201"}},
+                ],
+            }
+        )
+        websocket.receive_json()
+
+    restarted_app = create_app(settings=Settings(trpg_db_url=db_url))
+    restarted_client = TestClient(restarted_app)
+
+    with restarted_client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "private",
+                "user_id": 201,
+                "message_id": 534,
+                "raw_message": "I continue after reconnect.",
+            }
+        )
+        new_holder_private = websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "private",
+                "user_id": 200,
+                "message_id": 535,
+                "raw_message": "The old holder should not continue after reconnect.",
+            }
+        )
+        old_holder_private = websocket.receive_json()
+
+    assert new_holder_private == {"ok": True, "kind": "message"}
+    assert old_holder_private == {"ok": True, "kind": "message"}
+    assert restarted_app.state.floor_runtime.messages["534"].table_id == table_id
+    assert restarted_app.state.floor_runtime.messages["534"].run_id == run_id
+    assert restarted_app.state.floor_runtime.messages["534"].seat_key == "s1"
+    assert restarted_app.state.floor_runtime.messages["534"].channel == "private"
+    assert "535" not in restarted_app.state.floor_runtime.messages
 
 
 def test_napcat_status_reports_bound_runtime_context(tmp_path):

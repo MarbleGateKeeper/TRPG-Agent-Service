@@ -88,3 +88,30 @@ class SeatBindingStore:
                 run_id=run_id,
                 user_id=user_id,
             )
+
+    def swap(
+        self,
+        group_id: str,
+        table_id: str,
+        run_id: str,
+        from_user_id: str,
+        to_user_id: str,
+        seat_key: str,
+    ) -> None:
+        with session_scope(self.engine) as session:
+            deactivate_seat_binding_for_run_user(
+                session,
+                platform=self.platform,
+                table_id=table_id,
+                run_id=run_id,
+                user_id=from_user_id,
+            )
+            upsert_seat_binding(
+                session,
+                platform=self.platform,
+                group_id=group_id,
+                table_id=table_id,
+                run_id=run_id,
+                user_id=to_user_id,
+                seat_key=seat_key,
+            )

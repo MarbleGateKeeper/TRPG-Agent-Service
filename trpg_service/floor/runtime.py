@@ -135,6 +135,17 @@ class SeatBindingStore(Protocol):
     def leave(self, table_id: str, run_id: str, user_id: str) -> None:
         raise NotImplementedError
 
+    def swap(
+        self,
+        group_id: str,
+        table_id: str,
+        run_id: str,
+        from_user_id: str,
+        to_user_id: str,
+        seat_key: str,
+    ) -> None:
+        raise NotImplementedError
+
 
 class RunStateStore(Protocol):
     def persist_turn(
@@ -238,6 +249,8 @@ class FloorRuntime:
             return self._join(event, context)
         if text == "/leave":
             return self._leave(event, context)
+        if text.startswith("/swap"):
+            return self._swap(event, context, text)
         if text == "/go":
             if self._safety_pause_active(context.run_id):
                 return self._safety_pause_message(event, context)
@@ -696,6 +709,67 @@ class FloorRuntime:
                 user_id=event.user_id,
             )
         return self._group_message(event.group_id, f"已离开座位 {seat_key}")
+
+    def _swap(
+        self,
+        event: NormalizedNapCatEvent,
+        context: RuntimeContext,
+        text: str,
+    ) -> list[dict]:
+        if event.user_id is None or event.group_id is None:
+            return []
+        to_user_id = self._mentioned_user_id_from_text(text)
+        if to_user_id is None:
+            return self._group_message(event.group_id, "请使用 /swap @要接手座位的人")
+        if to_user_id == event.user_id:
+            return self._group_message(event.group_id, "目标用户已经是当前座位持有人。")
+        target_seat = self.seats.binding_for_user(context.table_id, to_user_id)
+        if target_seat is None and self.seat_binding_store is not None:
+            target_seat_key = self.seat_binding_store.seat_key_for_run_user(
+                context.table_id,
+                context.run_id,
+                to_user_id,
+            )
+            if target_seat_key is not None:
+                target_seat = self.seats.bind(context.table_id, to_user_id, target_seat_key)
+        if target_seat is not None:
+            return self._group_message(
+                event.group_id,
+                f"目标用户已经持有座位 {target_seat.seat_key}。",
+            )
+        seat = self.seats.binding_for_user(context.table_id, event.user_id)
+        if seat is None and self.seat_binding_store is not None:
+            stored_seat_key = self.seat_binding_store.seat_key_for_run_user(
+                context.table_id,
+                context.run_id,
+                event.user_id,
+            )
+            if stored_seat_key is not None:
+                seat = self.seats.bind(context.table_id, event.user_id, stored_seat_key)
+        if seat is None:
+            return self._group_message(event.group_id, "当前没有可转交的座位。")
+        seat = self.seats.swap(context.table_id, event.user_id, to_user_id)
+        self.private_contexts_by_user.pop(event.user_id, None)
+        self.private_contexts_by_user[to_user_id] = context
+        if self.seat_binding_store is not None:
+            self.seat_binding_store.swap(
+                group_id=event.group_id,
+                table_id=context.table_id,
+                run_id=context.run_id,
+                from_user_id=event.user_id,
+                to_user_id=to_user_id,
+                seat_key=seat.seat_key,
+            )
+        return self._group_message(event.group_id, f"已将座位 {seat.seat_key} 转交给 {to_user_id}")
+
+    def _mentioned_user_id_from_text(self, text: str) -> str | None:
+        match = re.search(r"\[at:([0-9]+)\]", text)
+        if match:
+            return match.group(1)
+        match = re.search(r"@([0-9]+)", text)
+        if match:
+            return match.group(1)
+        return None
 
     def _status(self, event: NormalizedNapCatEvent, context: RuntimeContext) -> list[dict]:
         if event.group_id is None:
