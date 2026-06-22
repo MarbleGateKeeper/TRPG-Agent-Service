@@ -3,6 +3,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
+import pytest
 
 from trpg_service.adapters.napcat.onebot_events import normalize_event
 from trpg_service.ai.providers.base import ModelResponse
@@ -63,6 +64,48 @@ class SequencedProvider:
         self.requests.append(request)
         index = min(len(self.requests) - 1, len(self.response_texts) - 1)
         return ModelResponse(text=self.response_texts[index])
+
+
+@pytest.mark.asyncio
+async def test_napcat_unbound_group_messages_do_not_fall_back_to_default_run(tmp_path):
+    app = create_app(
+        settings=Settings(
+            trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}",
+            trpg_artifact_root=tmp_path / "artifacts",
+        )
+    )
+
+    spoken = await app.state.floor_runtime.handle_event(
+        normalize_event(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 510,
+                "raw_message": "I listen.",
+            }
+        )
+    )
+    settled = await app.state.floor_runtime.handle_event(
+        normalize_event(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 511,
+                "raw_message": "/go",
+            }
+        )
+    )
+
+    assert spoken == []
+    assert settled == []
+    assert app.state.model_metrics.snapshot()["requests"] == 0
+    assert "510" not in app.state.floor_runtime.messages
+    assert "511" not in app.state.floor_runtime.messages
+    assert "run_1" not in app.state.floor_runtime.batcher.open_batches
 
 
 def write_prepared_bundle(path: Path, safety: dict | None = None) -> Path:

@@ -242,6 +242,10 @@ class FloorRuntime:
         if text == "/trpg job status":
             return self._job_status(event)
         context = self._context_for(event)
+        if context is None:
+            if (actions := await self._record_job_input_async(event)) is not None:
+                return actions
+            return []
         if event.scope == "private" and not self._has_private_run_context(event.user_id):
             if (actions := await self._record_job_input_async(event)) is not None:
                 return actions
@@ -660,7 +664,7 @@ class FloorRuntime:
         state.safety.resolution = "skip"
         return self._group_message(target_group_id, "已跳过刚才触发安全暂停的内容，可以继续。")
 
-    def _context_for(self, event: NormalizedNapCatEvent) -> RuntimeContext:
+    def _context_for(self, event: NormalizedNapCatEvent) -> RuntimeContext | None:
         if event.scope == "private" and event.user_id is not None:
             private_context = self.private_contexts_by_user.get(event.user_id)
             if private_context is not None:
@@ -680,6 +684,7 @@ class FloorRuntime:
             resolved = self.context_resolver(event)
             if resolved is not None:
                 return resolved
+            return None
         return RuntimeContext(
             table_id=self.table_id,
             run_id=self.run_id,

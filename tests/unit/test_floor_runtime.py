@@ -251,13 +251,29 @@ async def test_natural_start_words_do_not_auto_enter_latest_prepared_bundle():
 
 
 @pytest.mark.asyncio
+async def test_unbound_group_messages_are_ignored_when_context_resolver_is_configured():
+    provider = RecordingProvider()
+    runtime = FloorRuntime(provider=provider, context_resolver=lambda event: None)
+
+    spoken = await runtime.handle_event(group_message("I listen.", user_id=200, message_id=314))
+    settled = await runtime.handle_event(group_message("/go", user_id=200, message_id=315))
+
+    assert spoken == []
+    assert settled == []
+    assert provider.requests == []
+    assert "314" not in runtime.messages
+    assert "315" not in runtime.messages
+    assert "run_1" not in runtime.batcher.open_batches
+
+
+@pytest.mark.asyncio
 async def test_unknown_slash_command_is_ignored_without_entering_run_batch():
     runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
 
-    actions = await runtime.handle_event(group_message("/createworld Haunted", message_id=314))
+    actions = await runtime.handle_event(group_message("/createworld Haunted", message_id=316))
 
     assert actions == []
-    assert "314" not in runtime.messages
+    assert "316" not in runtime.messages
     assert "run_1" not in runtime.batcher.open_batches
 
 
