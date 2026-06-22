@@ -155,8 +155,7 @@ class DatabaseGroupJobManager:
                     f"activeJob={job.id}\n"
                     f"step={first_milestone_id}\n"
                     f"当前里程碑={first_milestone_title}\n"
-                    "发起者可以用 /trpg build accept 接受当前里程碑，或用 "
-                    "/trpg build revise <修订> 修改。"
+                    "可以直接用自然语言继续补充或修订；发起者可以用 /trpg build accept 拍板。"
                 ),
             )
 
@@ -369,8 +368,6 @@ class DatabaseGroupJobManager:
                         "sourceText": text,
                     },
                 )
-            if job.type == "build-world" and text.strip().startswith("/trpg build revise"):
-                return self._revise_build_milestone(session, job, payload)
             if job.type == "build-world" and text.strip() == "/trpg build confirm":
                 return self._confirm_build_world(session, job, binding.group_id, payload)
             if job.type == "build-world" and self._is_build_final_confirmation_text(
@@ -475,8 +472,6 @@ class DatabaseGroupJobManager:
                         "sourceText": text,
                     },
                 )
-            if text.strip().startswith("/trpg build revise"):
-                return self._revise_build_milestone(session, job, payload)
             if text.strip() == "/trpg build confirm":
                 return self._confirm_build_world(session, job, binding.group_id, payload)
             if self._is_build_final_confirmation_text(text, job.checkpoint or {}):
@@ -831,8 +826,7 @@ class DatabaseGroupJobManager:
                 f"已接受 build-world 里程碑：{current['title']}。\n"
                 f"step={next_id}\n"
                 f"当前里程碑={next_checkpoint['currentMilestone']['title']}\n"
-                "可以继续共创；发起者用 /trpg build accept 拍板，"
-                "或 /trpg build revise <修订> 修改当前里程碑。"
+                "可以直接用自然语言继续共创；发起者用 /trpg build accept 拍板。"
             )
         add_job_event(
             session,
@@ -841,61 +835,6 @@ class DatabaseGroupJobManager:
             payload={**payload, "milestone": accepted},
         )
         update_job_checkpoint(session, job, next_checkpoint)
-        return GroupJobResult(ok=True, job_id=job.id, message=message)
-
-    def _revise_build_milestone(self, session, job, payload: dict) -> GroupJobResult:
-        checkpoint = job.checkpoint or {}
-        body = payload["text"].strip().removeprefix("/trpg build revise").strip()
-        if not body:
-            update_job_checkpoint(session, job, {**checkpoint, "lastInput": payload})
-            return GroupJobResult(
-                ok=False,
-                job_id=job.id,
-                message="用法：/trpg build revise <对当前里程碑的修订>",
-            )
-        current = self._current_build_milestone(job)
-        note = {
-            "role": payload["role"],
-            "platformUserId": payload["userId"],
-            "text": body,
-        }
-        revised = {
-            **current,
-            "status": "pending-review",
-            "revisionNotes": [*(current.get("revisionNotes") or []), note],
-        }
-        event_kind = (
-            "build-milestone-revised"
-            if payload["role"] == "initiator"
-            else "build-milestone-suggested"
-        )
-        add_job_event(
-            session,
-            job_id=job.id,
-            kind=event_kind,
-            payload={**payload, "revision": note, "milestoneId": current["id"]},
-        )
-        update_job_checkpoint(
-            session,
-            job,
-            {
-                **checkpoint,
-                "step": current["id"],
-                "currentMilestone": revised,
-                "lastInput": payload,
-            },
-        )
-        if payload["role"] == "initiator":
-            message = (
-                f"已把修订并入当前里程碑：{current['title']}。\n"
-                f"step={current['id']}\n"
-                "请继续共创，或用 /trpg build accept 拍板。"
-            )
-        else:
-            message = (
-                f"已记录 coauthor 对 {current['title']} 的建议，等待发起者拍板。\n"
-                f"step={current['id']}"
-            )
         return GroupJobResult(ok=True, job_id=job.id, message=message)
 
     def _confirm_build_world(
@@ -3838,7 +3777,7 @@ class DatabaseGroupJobManager:
         lines.extend(
             [
                 "",
-                "发起者可用 /trpg build accept 拍板，或 /trpg build revise <修订> 修改。",
+                "可以直接用自然语言继续补充或修订；发起者可用 /trpg build accept 拍板。",
             ]
         )
         return "\n".join(lines)
@@ -4824,10 +4763,7 @@ class DatabaseGroupJobManager:
         if not isinstance(text, str):
             return False
         stripped = text.strip()
-        return (
-            stripped in {"/trpg build accept", "/trpg build confirm", "/trpg build draft"}
-            or stripped.startswith("/trpg build revise")
-        )
+        return stripped in {"/trpg build accept", "/trpg build confirm"}
 
     def _build_library_manifest(
         self,

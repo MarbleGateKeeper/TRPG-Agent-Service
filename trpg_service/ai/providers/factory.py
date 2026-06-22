@@ -47,16 +47,12 @@ def create_model_provider(settings: Settings) -> ModelProvider:
             settings.openai_timeout_sec,
         )
         run_provider = _phase_openai_provider(settings, "run")
-        build_provider = _phase_openai_provider(settings, "build")
-        prepare_provider = _phase_openai_provider(settings, "prepare")
-        if run_provider is None and build_provider is None and prepare_provider is None:
+        if run_provider is None:
             return _maybe_cached(default_provider, settings)
         return _maybe_cached(
             PhaseRoutedModelProvider(
                 default_provider,
                 run_provider=run_provider,
-                build_provider=build_provider,
-                prepare_provider=prepare_provider,
             ),
             settings,
         )

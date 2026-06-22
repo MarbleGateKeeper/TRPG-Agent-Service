@@ -895,8 +895,18 @@ def test_napcat_build_job_accepts_milestone_from_clear_natural_language(tmp_path
     ]
 
 
-def test_napcat_build_job_revise_updates_current_milestone_without_advancing(tmp_path):
+def test_napcat_build_revise_prefix_is_natural_language_during_active_job(tmp_path):
     app = make_app(tmp_path)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "summary": "The milestone was refreshed from the author's natural-language note.",
+                "proposal": {"scope": "one-shot", "tone": "softer"},
+                "questions": [],
+            }
+        )
+    )
+    app.state.floor_runtime.group_job_manager.build_runner.provider = provider
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
@@ -911,24 +921,23 @@ def test_napcat_build_job_revise_updates_current_milestone_without_advancing(tmp
                 "/trpg build revise Make it a one-shot for 2 players with a softer ending.",
             )
         )
-        revised = websocket.receive_json()
+        drafted = websocket.receive_json()
 
     job = client.get(f"/jobs/{job_id}").json()
     milestone = job["checkpoint"]["currentMilestone"]
+    prompt = provider.requests[-1].messages[2]["content"]
 
-    assert revised["params"]["message"]
-    assert "step=scale-and-budget" in revised["params"]["message"]
+    assert "The milestone was refreshed" in drafted["params"]["message"]
     assert job["checkpoint"]["step"] == "scale-and-budget"
     assert milestone["id"] == "scale-and-budget"
-    assert milestone["revisionNotes"][-1]["text"] == (
-        "Make it a one-shot for 2 players with a softer ending."
-    )
-    assert milestone["status"] == "pending-review"
+    assert "revisionNotes" not in milestone
+    assert milestone["source"] == "model"
+    assert "/trpg build revise Make it a one-shot" in prompt
 
 
-def test_napcat_build_job_draft_uses_configured_model_runner(tmp_path, monkeypatch):
-    monkeypatch.setenv(
-        "FAKE_BUILD_RESPONSE",
+def test_napcat_build_draft_prefix_is_natural_language_during_active_job(tmp_path):
+    app = make_app(tmp_path)
+    provider = RecordingProvider(
         json.dumps(
             {
                 "summary": "A two-player observatory mystery with a sympathetic ghost.",
@@ -938,9 +947,9 @@ def test_napcat_build_job_draft_uses_configured_model_runner(tmp_path, monkeypat
                 },
                 "questions": ["Should the ending lean hopeful or bitter?"],
             }
-        ),
+        )
     )
-    app = make_app(tmp_path)
+    app.state.floor_runtime.group_job_manager.build_runner.provider = provider
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
@@ -955,6 +964,7 @@ def test_napcat_build_job_draft_uses_configured_model_runner(tmp_path, monkeypat
 
     job = client.get(f"/jobs/{job_id}").json()
     milestone = job["checkpoint"]["currentMilestone"]
+    prompt = provider.requests[-1].messages[2]["content"]
 
     assert "A two-player observatory mystery" in drafted["params"]["message"]
     assert "Should the ending lean hopeful or bitter?" in drafted["params"]["message"]
@@ -963,6 +973,41 @@ def test_napcat_build_job_draft_uses_configured_model_runner(tmp_path, monkeypat
     assert milestone["proposal"]["partySize"]["max"] == 2
     assert milestone["questions"] == ["Should the ending lean hopeful or bitter?"]
     assert milestone["source"] == "model"
+    assert "/trpg build draft" in prompt
+
+
+def test_napcat_create_world_starts_build_with_natural_language_brief(tmp_path):
+    app = make_app(tmp_path)
+    app.state.floor_runtime.group_job_manager.build_runner.provider = RecordingProvider(
+        json.dumps(
+            {
+                "summary": "A world where dragon clans remember inherited skies.",
+                "proposal": {"partySize": {"min": 1, "max": 4}},
+                "questions": [],
+            }
+        )
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                8111,
+                200,
+                "/create world 我想要一个都是龙族的世界，冲突来自血脉记忆。",
+            )
+        )
+        started = websocket.receive_json()
+
+    job_id = extract_job_id(started["params"]["message"])
+    job = client.get(f"/jobs/{job_id}").json()
+    prompt = app.state.floor_runtime.group_job_manager.build_runner.provider.requests[0].messages[
+        1
+    ]["content"]
+
+    assert "A world where dragon clans remember inherited skies." in started["params"]["message"]
+    assert job["input"]["brief"] == "我想要一个都是龙族的世界，冲突来自血脉记忆。"
+    assert "我想要一个都是龙族的世界" in prompt
 
 
 def test_napcat_build_natural_language_input_refreshes_model_draft(tmp_path):

@@ -212,7 +212,7 @@ class FloorRuntime:
         text = event.text.strip()
         if not text:
             return []
-        if text.startswith("/trpg start"):
+        if self._is_enter_world_command(text) or text.startswith("/trpg start"):
             return self._start_group_run(event, text)
         if self._is_build_control_command(text):
             if (actions := await self._record_job_input_async(event)) is not None:
@@ -220,11 +220,20 @@ class FloorRuntime:
             if event.group_id is not None:
                 return self._group_message(event.group_id, "当前 QQ 群没有 active build-world 任务。")
             return []
+        if (
+            create_world_brief := self._command_body(
+                text,
+                ("/create world", "/start world"),
+            )
+        ) is not None:
+            if (actions := await self._record_job_input_async(event)) is not None:
+                return actions
+            return await self._start_build_job_from_brief_async(event, create_world_brief)
         if text.startswith("/trpg build"):
             if (actions := await self._record_job_input_async(event)) is not None:
                 return actions
             return await self._start_build_job_async(event, text)
-        if text.startswith("/trpg prepare"):
+        if self._is_prepare_world_command(text) or text.startswith("/trpg prepare"):
             return self._start_prepare_job(event, text)
         if text == "/trpg job status":
             return self._job_status(event)
@@ -311,10 +320,27 @@ class FloorRuntime:
 
     def _is_build_control_command(self, text: str) -> bool:
         normalized = text.strip()
-        return (
-            normalized in {"/trpg build accept", "/trpg build confirm", "/trpg build draft"}
-            or normalized.startswith("/trpg build revise")
-        )
+        return normalized in {"/trpg build accept", "/trpg build confirm"}
+
+    def _is_create_world_command(self, text: str) -> bool:
+        return self._command_body(text, ("/create world", "/start world")) is not None
+
+    def _is_prepare_world_command(self, text: str) -> bool:
+        return self._command_body(text, ("/prepare world",)) is not None
+
+    def _is_enter_world_command(self, text: str) -> bool:
+        return self._command_body(text, ("/enter world",)) is not None
+
+    def _command_body(self, text: str, prefixes: tuple[str, ...]) -> str | None:
+        stripped = text.strip()
+        lowered = stripped.casefold()
+        for prefix in prefixes:
+            normalized_prefix = prefix.casefold()
+            if lowered == normalized_prefix:
+                return ""
+            if lowered.startswith(normalized_prefix + " "):
+                return stripped[len(prefix) :].strip()
+        return None
 
     def _is_natural_start_request(self, text: str) -> bool:
         normalized = text.strip().casefold()
@@ -856,6 +882,35 @@ class FloorRuntime:
         brief = text.removeprefix("/trpg build").strip()
         if not brief:
             message = "用法：/trpg build <创作简报>"
+        elif self.group_job_manager is None:
+            message = "TRPG job commands are not configured."
+        elif hasattr(self.group_job_manager, "start_build_job_async"):
+            result = await self.group_job_manager.start_build_job_async(
+                event.group_id,
+                event.user_id,
+                brief,
+            )
+            message = result.message
+        else:
+            result = self.group_job_manager.start_build_job(
+                event.group_id,
+                event.user_id,
+                brief,
+            )
+            message = result.message
+        return self._group_message(event.group_id, message)
+
+    async def _start_build_job_from_brief_async(
+        self,
+        event: NormalizedNapCatEvent,
+        brief: str,
+    ) -> list[dict]:
+        if event.group_id is None:
+            return []
+        if event.user_id is None:
+            return []
+        if not brief:
+            message = "用法：/create world <自然语言创作需求>"
         elif self.group_job_manager is None:
             message = "TRPG job commands are not configured."
         elif hasattr(self.group_job_manager, "start_build_job_async"):

@@ -62,31 +62,25 @@ def _model_check(settings: Settings) -> dict[str, Any]:
         "responseCacheEnabled": settings.model_response_cache_enabled,
         "baseUrl": settings.openai_base_url,
         "model": settings.openai_model,
-        "phaseOverrides": _phase_override_summary(settings),
+        "runOverride": _run_override_summary(settings),
         "message": "OpenAI-compatible model configuration is present.",
     }
 
 
-def _phase_override_summary(settings: Settings) -> dict[str, dict[str, Any]]:
+def _run_override_summary(settings: Settings) -> dict[str, Any]:
+    enabled = any(
+        [
+            settings.run_openai_base_url,
+            settings.run_openai_api_key,
+            settings.run_openai_model,
+            settings.run_openai_timeout_sec is not None,
+        ]
+    )
     return {
-        phase: {
-            "enabled": any(
-                [
-                    getattr(settings, f"{phase}_openai_base_url"),
-                    getattr(settings, f"{phase}_openai_api_key"),
-                    getattr(settings, f"{phase}_openai_model"),
-                    getattr(settings, f"{phase}_openai_timeout_sec") is not None,
-                ]
-            ),
-            "model": getattr(settings, f"{phase}_openai_model") or settings.openai_model,
-            "baseUrl": getattr(settings, f"{phase}_openai_base_url")
-            or settings.openai_base_url,
-            "apiKeyConfigured": bool(
-                getattr(settings, f"{phase}_openai_api_key")
-                or settings.openai_api_key
-            ),
-        }
-        for phase in ("run", "build", "prepare")
+        "enabled": enabled,
+        "model": settings.run_openai_model or settings.openai_model,
+        "baseUrl": settings.run_openai_base_url or settings.openai_base_url,
+        "apiKeyConfigured": bool(settings.run_openai_api_key or settings.openai_api_key),
     }
 
 

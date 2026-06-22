@@ -102,7 +102,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "timeoutSec": settings.openai_timeout_sec,
                 "apiKeyConfigured": bool(settings.openai_api_key),
                 "responseCacheEnabled": settings.model_response_cache_enabled,
-                "phaseOverrides": _model_phase_overrides(settings),
+                "runOverride": _model_run_override(settings),
                 "runtime": app.state.model_metrics.snapshot(),
             },
             "webSearch": {
@@ -126,32 +126,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return app
 
 
-def _model_phase_overrides(settings: Settings) -> dict:
-    return {
-        phase: {
-            "enabled": _phase_model_override_enabled(settings, phase),
-            "baseUrl": getattr(settings, f"{phase}_openai_base_url")
-            or settings.openai_base_url,
-            "model": getattr(settings, f"{phase}_openai_model")
-            or settings.openai_model,
-            "apiKeyConfigured": bool(
-                getattr(settings, f"{phase}_openai_api_key")
-                or settings.openai_api_key
-            ),
-        }
-        for phase in ("run", "build", "prepare")
-    }
-
-
-def _phase_model_override_enabled(settings: Settings, phase: str) -> bool:
-    return any(
+def _model_run_override(settings: Settings) -> dict:
+    enabled = any(
         [
-            getattr(settings, f"{phase}_openai_base_url"),
-            getattr(settings, f"{phase}_openai_api_key"),
-            getattr(settings, f"{phase}_openai_model"),
-            getattr(settings, f"{phase}_openai_timeout_sec") is not None,
+            settings.run_openai_base_url,
+            settings.run_openai_api_key,
+            settings.run_openai_model,
+            settings.run_openai_timeout_sec is not None,
         ]
     )
+    return {
+        "enabled": enabled,
+        "baseUrl": settings.run_openai_base_url or settings.openai_base_url,
+        "model": settings.run_openai_model or settings.openai_model,
+        "apiKeyConfigured": bool(settings.run_openai_api_key or settings.openai_api_key),
+    }
 
 
 def _web_search_enabled(settings: Settings) -> bool:

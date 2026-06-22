@@ -3,7 +3,7 @@ import pytest
 from trpg_service.adapters.napcat.onebot_events import normalize_event
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.ai.providers.fake import FakeModelProvider
-from trpg_service.floor.runtime import FloorRuntime, RuntimeContext
+from trpg_service.floor.runtime import FloorRuntime, GroupRunStartResult, RuntimeContext
 from trpg_service.runners.locks import RunLockRegistry
 
 
@@ -65,6 +65,68 @@ class RecordingRunStateStore:
         self.persisted_turns.append((run_id, messages, envelopes, run_state_patch))
 
 
+class JobResult:
+    def __init__(self, *, ok, message, job_id=None):
+        self.ok = ok
+        self.message = message
+        self.job_id = job_id
+
+
+class RecordingGroupJobManager:
+    def __init__(self):
+        self.started_builds = []
+        self.started_prepares = []
+        self.recorded_inputs = []
+
+    def start_build_job(self, group_id, user_id, brief):
+        self.started_builds.append((group_id, user_id, brief))
+        return JobResult(ok=True, message=f"build:{brief}", job_id="job_build")
+
+    async def start_build_job_async(self, group_id, user_id, brief):
+        self.started_builds.append((group_id, user_id, brief))
+        return JobResult(ok=True, message=f"build:{brief}", job_id="job_build")
+
+    def start_prepare_job(self, group_id, user_id, scenario_bundle_artifact_id):
+        self.started_prepares.append((group_id, user_id, scenario_bundle_artifact_id))
+        return JobResult(
+            ok=True,
+            message=f"prepare:{scenario_bundle_artifact_id}",
+            job_id="job_prepare",
+        )
+
+    def record_group_input(self, group_id, user_id, message_id, text):
+        self.recorded_inputs.append((group_id, user_id, message_id, text))
+        return None
+
+    async def record_group_input_async(self, group_id, user_id, message_id, text):
+        self.recorded_inputs.append((group_id, user_id, message_id, text))
+        return None
+
+    def record_private_input(self, user_id, message_id, text):
+        return None
+
+    def status_for_group(self, group_id):
+        return JobResult(ok=True, message="status")
+
+    def latest_prepared_bundle_for_group(self, group_id):
+        return None
+
+
+class RecordingGroupRunStarter:
+    def __init__(self):
+        self.started_runs = []
+
+    def __call__(self, group_id, prepared_bundle_artifact_id):
+        self.started_runs.append((group_id, prepared_bundle_artifact_id))
+        return GroupRunStartResult(
+            ok=True,
+            message=f"enter:{prepared_bundle_artifact_id}",
+            table_id="table_1",
+            run_id="run_1",
+            prepared_bundle_artifact_id=prepared_bundle_artifact_id,
+        )
+
+
 @pytest.mark.asyncio
 async def test_join_binds_user_to_stable_seat_and_confirms_group():
     runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
@@ -77,6 +139,65 @@ async def test_join_binds_user_to_stable_seat_and_confirms_group():
     assert first[0]["params"]["group_id"] == 100
     assert "s1" in first[0]["params"]["message"]
     assert "s1" in second[0]["params"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_create_world_starts_build_with_natural_language_brief():
+    jobs = RecordingGroupJobManager()
+    runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}), group_job_manager=jobs)
+
+    actions = await runtime.handle_event(
+        group_message(
+            "/create world 我想要一个都是龙族的世界，冲突来自血脉记忆。",
+            user_id=200,
+            message_id=301,
+        )
+    )
+
+    assert jobs.started_builds == [
+        ("100", "200", "我想要一个都是龙族的世界，冲突来自血脉记忆。")
+    ]
+    assert actions[0]["params"]["message"] == "build:我想要一个都是龙族的世界，冲突来自血脉记忆。"
+
+
+@pytest.mark.asyncio
+async def test_create_world_without_brief_returns_new_usage():
+    runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
+
+    actions = await runtime.handle_event(group_message("/create world", user_id=200, message_id=301))
+
+    assert actions[0]["params"]["message"] == "用法：/create world <自然语言创作需求>"
+
+
+@pytest.mark.asyncio
+async def test_prepare_and_enter_world_start_from_single_artifact_id():
+    jobs = RecordingGroupJobManager()
+    run_starter = RecordingGroupRunStarter()
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        group_job_manager=jobs,
+        group_run_starter=run_starter,
+    )
+
+    prepared = await runtime.handle_event(
+        group_message(
+            "/prepare world 我们用这个剧本 art_123abc 开一桌偏调查的准备。",
+            user_id=200,
+            message_id=301,
+        )
+    )
+    entered = await runtime.handle_event(
+        group_message(
+            "/enter world 就用这份准备好的包 art_456def 开场。",
+            user_id=200,
+            message_id=302,
+        )
+    )
+
+    assert jobs.started_prepares == [("100", "200", "art_123abc")]
+    assert run_starter.started_runs == [("100", "art_456def")]
+    assert prepared[0]["params"]["message"] == "prepare:art_123abc"
+    assert entered[0]["params"]["message"] == "enter:art_456def"
 
 
 @pytest.mark.asyncio

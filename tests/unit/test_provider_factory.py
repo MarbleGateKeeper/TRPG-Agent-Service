@@ -82,7 +82,7 @@ def test_openai_compatible_provider_accepts_common_vendor_aliases():
     assert provider.inner.model == "deepseek-v4-pro"
 
 
-def test_openai_compatible_provider_can_route_by_phase_settings():
+def test_openai_compatible_provider_only_routes_run_override():
     settings = make_test_settings(
         model_provider="openai-compatible",
         openai_base_url="https://default.example.test/v1",
@@ -105,13 +105,13 @@ def test_openai_compatible_provider_can_route_by_phase_settings():
     provider = provider.inner
     assert isinstance(provider, PhaseRoutedModelProvider)
     assert provider.provider_for_purpose("run").model == "run-model"
-    assert provider.provider_for_purpose("build").model == "build-model"
-    assert provider.provider_for_purpose("prepare-character").model == "prepare-model"
-    assert provider.provider_for_purpose("prepare-menu-selection").model == "prepare-model"
-    assert provider.provider_for_purpose("prepare-safety").model == "prepare-model"
+    assert provider.provider_for_purpose("build").model == "default-model"
+    assert provider.provider_for_purpose("prepare-character").model == "default-model"
+    assert provider.provider_for_purpose("prepare-menu-selection").model == "default-model"
+    assert provider.provider_for_purpose("prepare-safety").model == "default-model"
     assert provider.provider_for_purpose("other").model == "default-model"
     assert provider.provider_for_purpose("run").base_url == "https://run.example.test/v1"
-    assert provider.provider_for_purpose("build").api_key == "build-key"
+    assert provider.provider_for_purpose("build").api_key == "default-key"
 
 
 def test_model_cache_can_be_disabled_from_settings():
@@ -125,18 +125,20 @@ def test_model_cache_can_be_disabled_from_settings():
 @pytest.mark.asyncio
 async def test_phase_routed_provider_delegates_complete_to_selected_provider():
     run_provider = RecordingProvider("run-output")
-    prepare_provider = RecordingProvider("prepare-output")
     provider = PhaseRoutedModelProvider(
         RecordingProvider("default-output"),
         run_provider=run_provider,
-        prepare_provider=prepare_provider,
     )
 
     response = await provider.complete(ModelRequest(purpose="prepare-character", messages=[]))
 
-    assert response.text == "prepare-output"
-    assert len(prepare_provider.requests) == 1
+    assert response.text == "default-output"
     assert run_provider.requests == []
+
+    response = await provider.complete(ModelRequest(purpose="run", messages=[]))
+
+    assert response.text == "run-output"
+    assert len(run_provider.requests) == 1
 
 
 def test_openai_compatible_provider_requires_api_key_and_model():

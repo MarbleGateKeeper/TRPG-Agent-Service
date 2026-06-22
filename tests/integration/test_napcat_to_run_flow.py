@@ -80,9 +80,7 @@ def test_diagnostics_endpoint_reports_runtime_configuration_without_secrets(tmp_
         },
         "lastRequest": None,
     }
-    assert payload["model"]["phaseOverrides"]["run"]["enabled"] is False
-    assert payload["model"]["phaseOverrides"]["build"]["enabled"] is False
-    assert payload["model"]["phaseOverrides"]["prepare"]["enabled"] is False
+    assert payload["model"]["runOverride"]["enabled"] is False
     assert payload["webSearch"] == {
         "provider": "bridge",
         "enabled": True,
@@ -138,7 +136,7 @@ def test_diagnostics_endpoint_reports_model_runtime_after_service_model_call(tmp
     assert "雨夜列车" not in response.text
 
 
-def test_diagnostics_endpoint_reports_phase_model_overrides_without_secrets(tmp_path):
+def test_diagnostics_endpoint_reports_run_model_override_without_secrets(tmp_path):
     settings = make_settings(
         tmp_path,
         model_provider="openai-compatible",
@@ -157,28 +155,17 @@ def test_diagnostics_endpoint_reports_phase_model_overrides_without_secrets(tmp_
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["model"]["phaseOverrides"] == {
-        "run": {
-            "enabled": True,
-            "baseUrl": "https://run.example.test/v1",
-            "model": "deepseek-roleplay",
-            "apiKeyConfigured": True,
-        },
-        "build": {
-            "enabled": True,
-            "baseUrl": "https://api.example.test/v1",
-            "model": "builder-model",
-            "apiKeyConfigured": True,
-        },
-        "prepare": {
-            "enabled": True,
-            "baseUrl": "https://api.example.test/v1",
-            "model": "prepare-model",
-            "apiKeyConfigured": True,
-        },
+    assert payload["model"]["runOverride"] == {
+        "enabled": True,
+        "baseUrl": "https://run.example.test/v1",
+        "model": "deepseek-roleplay",
+        "apiKeyConfigured": True,
     }
+    assert "phaseOverrides" not in payload["model"]
     assert "default-secret" not in response.text
     assert "run-secret" not in response.text
+    assert "builder-model" not in response.text
+    assert "prepare-model" not in response.text
 
 
 def test_diagnostics_endpoint_reports_openai_responses_web_search(tmp_path):

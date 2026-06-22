@@ -83,7 +83,7 @@ def run_offline_napcat_flow(root: str | Path | None = None) -> dict:
 
 
 def _drive_build(client: Any, websocket) -> dict:
-    websocket.send_json(_group_message(100, 200, "/trpg build Haunted observatory"))
+    websocket.send_json(_group_message(100, 200, "/create world Haunted observatory"))
     started = websocket.receive_json()
     job_id = _extract_job_id(started["params"]["message"])
     for index in range(5):
@@ -104,7 +104,7 @@ def _drive_build(client: Any, websocket) -> dict:
 
 
 def _drive_prepare(client: Any, websocket, scenario_bundle_id: str) -> dict:
-    websocket.send_json(_group_message(200, 200, f"/trpg prepare {scenario_bundle_id}"))
+    websocket.send_json(_group_message(200, 200, f"/prepare world {scenario_bundle_id}"))
     websocket.receive_json()
     job_id = _active_job_id(client)
     websocket.send_json(_group_message(201, 200, "/trpg choose investigator"))
@@ -138,7 +138,7 @@ def _drive_prepare(client: Any, websocket, scenario_bundle_id: str) -> dict:
 
 
 def _drive_run(client: Any, websocket, prepared_bundle_id: str) -> dict:
-    websocket.send_json(_group_message(300, 200, f"/trpg start {prepared_bundle_id}"))
+    websocket.send_json(_group_message(300, 200, f"/enter world {prepared_bundle_id}"))
     websocket.receive_json()
     binding = client.get("/adapters/napcat/bindings").json()["items"][0]
     websocket.send_json(_group_message(301, 200, "I listen at the sealed wing."))
