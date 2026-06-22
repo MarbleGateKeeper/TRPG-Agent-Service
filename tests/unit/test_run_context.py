@@ -862,6 +862,70 @@ async def test_run_turn_runner_extracts_patch_without_delivering_it():
 
 
 @pytest.mark.asyncio
+async def test_run_turn_runner_accepts_structured_delivery_envelope():
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "deliveries": [
+                    {"audience": "public", "text": "The hall answers aloud."},
+                    {
+                        "audience": "private",
+                        "seatKeys": ["s2"],
+                        "text": "Only you hear the second bell.",
+                    },
+                    {"audience": "gm-only", "text": "Audit note for the host."},
+                ],
+                "runStatePatch": {
+                    "edits": [
+                        {
+                            "op": "set",
+                            "path": "position.scene",
+                            "value": "second-bell",
+                        }
+                    ]
+                },
+            }
+        )
+    )
+    runner = RunTurnRunner(provider=provider)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["run_art"],
+        messages=[{"seat": "s2", "channel": "public", "text": "I listen."}],
+    )
+
+    assert output.envelopes[0].kind == "public"
+    assert output.envelopes[0].text == "The hall answers aloud."
+    assert output.envelopes[1].kind == "private"
+    assert output.envelopes[1].seat_keys == ["s2"]
+    assert output.envelopes[1].text == "Only you hear the second bell."
+    assert output.envelopes[2].kind == "gm-only"
+    assert output.run_state_patch == {
+        "edits": [
+            {"op": "set", "path": "position.scene", "value": "second-bell"}
+        ]
+    }
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_prompt_prefers_structured_delivery_envelope():
+    provider = RecordingProvider()
+    runner = RunTurnRunner(provider=provider)
+
+    await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["run_art"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I wait."}],
+    )
+
+    system_content = provider.requests[0].messages[0]["content"]
+    assert "deliveries" in system_content
+    assert "seatKeys" in system_content
+    assert "runStatePatch" in system_content
+
+
+@pytest.mark.asyncio
 async def test_run_turn_runner_ignores_malformed_patch_without_blocking_visible_output():
     provider = RecordingProvider(
         "〔公开〕The bell advances.\n"

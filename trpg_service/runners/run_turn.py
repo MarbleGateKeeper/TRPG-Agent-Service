@@ -1,12 +1,13 @@
-from pathlib import Path
 from collections.abc import Callable
+import json
+from pathlib import Path
 
 from trpg_service.ai.providers.base import ModelProvider, ModelRequest
 from trpg_service.floor.audience import AudienceEnvelope, parse_audience_text
 from trpg_service.runners.run_context import load_prepared_bundle_context, load_run_state
 from trpg_service.runners.rule_tools import resolve_rule_request
 from trpg_service.runners.run_turn_output import RunTurnOutput, split_run_state_patch
-from trpg_service.runners.tool_loop import has_tool_requests, run_tool_requests
+from trpg_service.runners.tool_loop import has_tool_requests, run_tool_requests, strip_json_fence
 
 
 _RUN_STATE_PATCH_FENCE = "```trpg-run-state-patch"
@@ -144,8 +145,15 @@ class RunTurnRunner:
                     "You are running a TRPG turn from a prepared bundle. "
                     "Use the scenario as immutable world context, the session as this table's "
                     "character/difficulty/safety context, and the run state as the mutable live save. "
-                    "Return audience-labelled output only. Use public, private, or GM-only labels "
-                    "when needed. When the turn changes durable run state, append one internal "
+                    "Prefer returning one structured JSON object with deliveries and optional "
+                    "runStatePatch. deliveries is an ordered list of objects: use "
+                    "audience=public with text for group-visible narration, audience=private "
+                    "with seatKeys and text for seat-bound private delivery, audience=gm-only "
+                    "with text for audit-only host notes, or control values wait, "
+                    "turn-finished, and phase-finished. Legacy audience-labelled text remains "
+                    "accepted for compatibility, but structured deliveries are less fragile. "
+                    "When the turn changes durable run state, include runStatePatch in the "
+                    "structured JSON object or append one internal "
                     "Secret objectives are private per seat: session.seats[].secretObjective "
                     "and worldState.overlay entries with audience must only be revealed to the "
                     "matching seat with 〔私·sN〕 labels. Do not reveal secretObjective content "
@@ -208,6 +216,13 @@ class RunTurnRunner:
         ]
 
     def _parse_output(self, text: str, tool_results: list[dict] | None = None) -> RunTurnOutput:
+        structured = _parse_structured_output(text)
+        if structured is not None:
+            patch = _merge_rule_tool_patch(structured.run_state_patch, tool_results or [])
+            return RunTurnOutput(
+                envelopes=structured.envelopes,
+                run_state_patch=patch,
+            )
         visible_text, patch = split_run_state_patch(text)
         patch = _merge_rule_tool_patch(patch, tool_results or [])
         return RunTurnOutput(
@@ -334,6 +349,96 @@ def _normalized_terms(values: list[str]) -> list[str]:
             if isinstance(value, str) and value.strip()
         )
     )
+
+
+def _parse_structured_output(text: str) -> RunTurnOutput | None:
+    try:
+        parsed = json.loads(strip_json_fence(text))
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    deliveries = parsed.get("deliveries")
+    if not isinstance(deliveries, list):
+        return None
+    patch = parsed.get("runStatePatch")
+    if patch is not None and not isinstance(patch, dict):
+        patch = None
+    return RunTurnOutput(
+        envelopes=_structured_deliveries_to_envelopes(deliveries),
+        run_state_patch=patch,
+    )
+
+
+def _structured_deliveries_to_envelopes(deliveries: list) -> list[AudienceEnvelope]:
+    envelopes: list[AudienceEnvelope] = []
+    for delivery in deliveries:
+        if not isinstance(delivery, dict):
+            continue
+        audience = _normalized_audience(delivery.get("audience") or delivery.get("kind"))
+        text = str(delivery.get("text") or "").strip()
+        seat_keys = _structured_seat_keys(delivery)
+        if audience == "public":
+            if text:
+                envelopes.append(AudienceEnvelope(kind="public", text=text))
+        elif audience == "private":
+            if text and seat_keys:
+                envelopes.append(
+                    AudienceEnvelope(kind="private", text=text, seat_keys=seat_keys)
+                )
+            elif text:
+                envelopes.append(
+                    AudienceEnvelope(
+                        kind="gm-only",
+                        text="Unroutable structured private delivery withheld.",
+                    )
+                )
+        elif audience == "gm-only":
+            if text:
+                envelopes.append(AudienceEnvelope(kind="gm-only", text=text))
+        elif audience == "wait":
+            envelopes.append(AudienceEnvelope(control="wait", seat_keys=seat_keys))
+        elif audience == "turn-finished":
+            envelopes.append(AudienceEnvelope(control="turn-finished"))
+        elif audience == "phase-finished":
+            envelopes.append(AudienceEnvelope(control="phase-finished"))
+    return envelopes
+
+
+def _normalized_audience(value) -> str:
+    if not isinstance(value, str):
+        return ""
+    normalized = value.strip().casefold().replace("_", "-")
+    aliases = {
+        "table-public": "public",
+        "group": "public",
+        "seat-private": "private",
+        "private-seat": "private",
+        "audit-only": "gm-only",
+        "gm": "gm-only",
+        "host": "gm-only",
+        "finish-turn": "turn-finished",
+        "turn-finish": "turn-finished",
+        "finish-phase": "phase-finished",
+        "phase-finish": "phase-finished",
+    }
+    return aliases.get(normalized, normalized)
+
+
+def _structured_seat_keys(delivery: dict) -> list[str]:
+    value = (
+        delivery.get("seatKeys")
+        or delivery.get("seat_keys")
+        or delivery.get("seats")
+        or delivery.get("seat")
+        or delivery.get("seatKey")
+        or delivery.get("seat_key")
+    )
+    if isinstance(value, str):
+        return [part.strip() for part in value.split(",") if part.strip()]
+    if not isinstance(value, list):
+        return []
+    return [str(item).strip() for item in value if str(item).strip()]
 
 
 def _merge_rule_tool_patch(
