@@ -58,6 +58,71 @@ def write_scenario_bundle(path: Path) -> tuple[Path, dict]:
     return path, manifest
 
 
+def write_scenario_bundle_with_rule_package(path: Path) -> tuple[Path, dict]:
+    rule_dir = "deps/obsidian-gate-core@0.1.0.ruleengine"
+    rule_manifest_file = f"{rule_dir}/obsidian-gate-core.ruleengine.json"
+    manifest = {
+        "bundleType": "scenario",
+        "schemaVersion": "0.1",
+        "scenarioId": "dragon-gate",
+        "producedBy": "build",
+        "handoffTo": "prepare",
+        "primary": {"role": "scenario", "file": "dragon-gate.scn.json"},
+        "vendoredDependencies": [
+            {
+                "role": "rule-engine",
+                "package": "obsidian-gate-core",
+                "version": "0.1.0",
+                "file": rule_manifest_file,
+                "members": [
+                    f"{rule_dir}/engine.py",
+                    f"{rule_dir}/content-schema.json",
+                ],
+            }
+        ],
+    }
+    scenario = {
+        "meta": {"scenarioId": "dragon-gate", "contentMode": "authored-scenario"},
+        "playerSetup": {"briefSpoilerFree": "A dragon gate waits."},
+    }
+    rule_manifest = {
+        "meta": {"id": "obsidian-gate-core", "version": "0.1.0"},
+        "entry": "engine.py",
+        "contentSchema": "content-schema.json",
+    }
+    content_schema = {
+        "types": {
+            "background": {
+                "shape": {
+                    "required": ["name", "features"],
+                    "fields": {
+                        "name": {"type": "string"},
+                        "features": {"type": "array", "minItems": 1},
+                    },
+                },
+                "runtimeExtensible": {"stage": "prepare", "createGate": "can_create"},
+            }
+        }
+    }
+    engine = (
+        "def validate_content(content_type, item):\n"
+        "    if item.get('forbidden'):\n"
+        "        return ['forbidden extension']\n"
+        "    return []\n\n"
+        "def can_create(item, state):\n"
+        "    if item.get('name') == 'Banned':\n"
+        "        return ['creation gate blocked']\n"
+        "    return []\n"
+    )
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr("dragon-gate.scn.json", json.dumps(scenario))
+        archive.writestr(rule_manifest_file, json.dumps(rule_manifest))
+        archive.writestr(f"{rule_dir}/engine.py", engine)
+        archive.writestr(f"{rule_dir}/content-schema.json", json.dumps(content_schema))
+    return path, manifest
+
+
 def add_scenario_artifact(engine, path: Path, manifest: dict) -> str:
     with session_scope(engine) as session:
         return add_artifact(
@@ -104,6 +169,12 @@ def session_draft() -> dict:
         "selectedOptionalRules": [],
         "safety": {"stopSignal": "pause"},
     }
+
+
+def session_draft_with_extension(extension: dict) -> dict:
+    draft = session_draft()
+    draft["contentExtensions"] = [extension]
+    return draft
 
 
 def session_draft_with_seat() -> dict:
@@ -182,6 +253,110 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
     assert carried_scenario["playerSetup"]["briefSpoilerFree"] == "A dragon gate waits."
     assert validator.calls[0]["path"].name == "dragon-gate.session.json"
     assert bundle_bridge.calls == [bundle_path]
+
+
+def test_seal_prepared_bundle_validates_prepare_content_extensions(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal.db'}")
+    create_tables(engine)
+    scenario_path, scenario_manifest = write_scenario_bundle_with_rule_package(
+        tmp_path / "dragon-gate.scenario-bundle.zip"
+    )
+    scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
+    tools = StagePrepareBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    extension = {
+        "id": "custom.background.clockmaker",
+        "type": "background",
+        "rulePackage": "obsidian-gate-core",
+        "stage": "prepare",
+        "def": {"name": "Clockmaker", "features": ["Repair old gates"]},
+    }
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {"artifactId": scenario_artifact_id},
+        },
+        "draftVersions": [
+            {
+                "id": "draft_session_1",
+                "draftType": "session",
+                "version": 1,
+                "title": "Dragon Gate table",
+                "content": session_draft_with_extension(extension),
+            }
+        ],
+    }
+
+    result = tools.seal_prepared_bundle(
+        {"draftId": "draft_session_1", "bundleId": "dragon-gate"},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["contentExtensionValidation"] == {"ok": True, "errors": []}
+    [artifact] = prepared_artifacts(engine)
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        sealed_session = json.loads(
+            archive.read("dragon-gate.session.json").decode("utf-8")
+        )
+        run_state = json.loads(archive.read("dragon-gate.run.json").decode("utf-8"))
+    assert sealed_session["contentExtensions"] == [extension]
+    assert run_state["contentExtensions"] == [extension]
+
+
+def test_seal_prepared_bundle_rejects_invalid_prepare_content_extensions(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal.db'}")
+    create_tables(engine)
+    scenario_path, scenario_manifest = write_scenario_bundle_with_rule_package(
+        tmp_path / "dragon-gate.scenario-bundle.zip"
+    )
+    scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
+    tools = StagePrepareBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    extension = {
+        "id": "custom.background.banned",
+        "type": "background",
+        "rulePackage": "obsidian-gate-core",
+        "stage": "prepare",
+        "def": {"name": "Banned", "features": ["Break gates"], "forbidden": True},
+    }
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {"artifactId": scenario_artifact_id},
+        },
+        "draftVersions": [
+            {
+                "id": "draft_session_1",
+                "draftType": "session",
+                "version": 1,
+                "title": "Dragon Gate table",
+                "content": session_draft_with_extension(extension),
+            }
+        ],
+    }
+
+    result = tools.seal_prepared_bundle(
+        {"draftId": "draft_session_1", "bundleId": "dragon-gate"},
+        workspace,
+    )
+
+    assert result["ok"] is False
+    assert result["reason"] == "content_extension_validation_failed"
+    messages = [
+        error["message"]
+        for error in result["contentExtensionValidation"]["errors"]
+    ]
+    assert any("forbidden extension" in message for message in messages)
+    assert any("creation gate blocked" in message for message in messages)
+    assert prepared_artifacts(engine) == []
+    assert "sealedPreparedBundle" not in workspace["prepareWorkspace"]
 
 
 def test_seal_prepared_bundle_records_prepare_seat_bindings_as_source_metadata(tmp_path):

@@ -12,6 +12,7 @@ from trpg_service.artifacts.contracts import (
     artifact_satisfies_bundle_contract,
 )
 from trpg_service.artifacts.hashing import sha256_file
+from trpg_service.runners.content_extensions import validate_content_extensions
 from trpg_service.runners.prepare_lobby import PrepareLobbyError, load_scenario_bundle_lobby
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
@@ -91,6 +92,16 @@ class StagePrepareBundleTools:
                     "expected": scenario_id,
                     "actual": session_scenario_id,
                 }
+            content_extension_validation = self._validate_content_extensions(
+                source_path,
+                session_doc,
+            )
+            if not content_extension_validation["ok"]:
+                return {
+                    "ok": False,
+                    "reason": "content_extension_validation_failed",
+                    "contentExtensionValidation": content_extension_validation,
+                }
             safe_id = self._safe_bundle_id(_request_string(request, "bundleId") or scenario_id)
             session_file = f"{safe_id}.session.json"
             run_file = f"{safe_id}.run.json"
@@ -155,6 +166,7 @@ class StagePrepareBundleTools:
             "ok": True,
             "preparedBundle": prepared_bundle,
             "validationReport": validation_report,
+            "contentExtensionValidation": content_extension_validation,
         }
 
     def _source_scenario_artifact_id(self, workspace: dict) -> str | None:
@@ -166,6 +178,29 @@ class StagePrepareBundleTools:
             return None
         artifact_id = source_scenario.get("artifactId")
         return artifact_id.strip() if isinstance(artifact_id, str) and artifact_id.strip() else None
+
+    def _validate_content_extensions(self, source_path: Path, session_doc: dict) -> dict:
+        extensions = session_doc.get("contentExtensions")
+        if not extensions:
+            return {"ok": True, "errors": []}
+        if not isinstance(extensions, list):
+            return {
+                "ok": False,
+                "errors": [
+                    {
+                        "id": None,
+                        "type": None,
+                        "message": "contentExtensions must be a list",
+                    }
+                ],
+            }
+        result = validate_content_extensions(
+            source_path,
+            extensions,
+            stage="prepare",
+            state={"session": session_doc},
+        )
+        return {"ok": result.ok, "errors": result.errors}
 
     def _session_draft(self, request: dict, workspace: dict) -> dict | None:
         draft_id = _request_string(request, "draftId")

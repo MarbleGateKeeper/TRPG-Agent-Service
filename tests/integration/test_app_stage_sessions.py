@@ -647,5 +647,6 @@ def test_app_stage_session_service_wires_prepare_session_tools(tmp_path):
     tool_names = set(app.state.stage_session_service.tool_handlers)
 
     assert "assemble_session_draft" in tool_names
+    assert "save_prepare_content_extension" in tool_names
     assert "save_table_choices" in tool_names
     assert "save_safety_draft" in tool_names

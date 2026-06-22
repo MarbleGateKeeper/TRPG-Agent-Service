@@ -8,6 +8,7 @@ class StagePrepareSessionTools:
     def tool_handlers(self) -> dict:
         return {
             "assemble_session_draft": self.assemble_session_draft,
+            "save_prepare_content_extension": self.save_prepare_content_extension,
             "save_safety_draft": self.save_safety_draft,
             "save_table_choices": self.save_table_choices,
         }
@@ -55,6 +56,46 @@ class StagePrepareSessionTools:
             _string_list(request.get("sourceEventIds")),
         )
         return {"ok": True, "safetyDraft": dict(safety)}
+
+    def save_prepare_content_extension(self, request: dict, workspace: dict) -> dict:
+        content_extension = request.get("contentExtension")
+        if not isinstance(content_extension, dict):
+            return {"ok": False, "reason": "missing_content_extension"}
+        extension_id = _request_string(request, "extensionId") or _request_string(
+            content_extension,
+            "id",
+        )
+        if extension_id is None:
+            return {"ok": False, "reason": "missing_content_extension_id"}
+        content_extension_id = _request_string(content_extension, "id")
+        if content_extension_id is not None and content_extension_id != extension_id:
+            return {
+                "ok": False,
+                "reason": "content_extension_id_mismatch",
+                "extensionId": extension_id,
+                "contentExtensionId": content_extension_id,
+            }
+        extension_type = _request_string(content_extension, "type")
+        if extension_type is None:
+            return {"ok": False, "reason": "missing_content_extension_type"}
+        if not isinstance(content_extension.get("def"), dict):
+            return {"ok": False, "reason": "missing_content_extension_def"}
+        content_extension = dict(content_extension)
+        content_extension["id"] = extension_id
+        content_extension.setdefault("stage", "prepare")
+        entry = {
+            "extensionId": extension_id,
+            "contentExtension": content_extension,
+            "reviewStatus": _request_string(request, "reviewStatus") or "draft",
+            "sourceEventIds": _string_list(request.get("sourceEventIds")),
+        }
+        prepare_workspace = workspace.setdefault("prepareWorkspace", {})
+        drafts = prepare_workspace.setdefault("contentExtensionDrafts", [])
+        _upsert_by_key(drafts, "extensionId", entry)
+        if entry["reviewStatus"] == "confirmed":
+            confirmed = prepare_workspace.setdefault("contentExtensions", [])
+            _upsert_by_key(confirmed, "id", content_extension)
+        return {"ok": True, "contentExtensionDraft": entry}
 
     def assemble_session_draft(self, request: dict, workspace: dict) -> dict:
         prepare_workspace = workspace.get("prepareWorkspace")
@@ -223,3 +264,13 @@ def _string_list(value) -> list[str]:
 
 def _merged_unique(existing: list[str], incoming: list[str]) -> list[str]:
     return list(dict.fromkeys([*existing, *incoming]))
+
+
+def _upsert_by_key(items: list, key: str, entry: dict) -> None:
+    value = entry.get(key)
+    stored = {field: data for field, data in entry.items() if data is not None}
+    for index, item in enumerate(items):
+        if isinstance(item, dict) and item.get(key) == value:
+            items[index] = stored
+            return
+    items.append(stored)

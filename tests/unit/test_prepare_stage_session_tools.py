@@ -61,8 +61,86 @@ def test_save_safety_draft_merges_stop_signal_lines_and_veils():
     }
 
 
+def test_save_prepare_content_extension_upserts_draft_and_confirmed_session_extension():
+    tools = StagePrepareSessionTools()
+    workspace = {}
+    first_extension = {
+        "id": "custom.background.clockmaker",
+        "type": "background",
+        "rulePackage": "obsidian-gate-core",
+        "stage": "prepare",
+        "def": {"name": "Clockmaker", "features": ["Repair old gates"]},
+    }
+    confirmed_extension = {
+        **first_extension,
+        "def": {"name": "Clockmaker", "features": ["Repair old gates", "Read clocks"]},
+    }
+
+    first = tools.save_prepare_content_extension(
+        {
+            "contentExtension": first_extension,
+            "reviewStatus": "draft",
+            "sourceEventIds": ["sev_1"],
+        },
+        workspace,
+    )
+    second = tools.save_prepare_content_extension(
+        {
+            "extensionId": "custom.background.clockmaker",
+            "contentExtension": confirmed_extension,
+            "reviewStatus": "confirmed",
+            "sourceEventIds": ["sev_2"],
+        },
+        workspace,
+    )
+
+    assert first["ok"] is True
+    assert second["ok"] is True
+    assert workspace["prepareWorkspace"]["contentExtensionDrafts"] == [
+        {
+            "extensionId": "custom.background.clockmaker",
+            "contentExtension": confirmed_extension,
+            "reviewStatus": "confirmed",
+            "sourceEventIds": ["sev_2"],
+        }
+    ]
+    assert workspace["prepareWorkspace"]["contentExtensions"] == [confirmed_extension]
+
+
+def test_save_prepare_content_extension_rejects_mismatched_ids_without_mutation():
+    tools = StagePrepareSessionTools()
+    workspace = {}
+
+    result = tools.save_prepare_content_extension(
+        {
+            "extensionId": "custom.background.clockmaker",
+            "contentExtension": {
+                "id": "custom.background.other",
+                "type": "background",
+                "def": {},
+            },
+        },
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "content_extension_id_mismatch",
+        "extensionId": "custom.background.clockmaker",
+        "contentExtensionId": "custom.background.other",
+    }
+    assert workspace == {}
+
+
 def test_assemble_session_draft_builds_schema_shaped_session_from_workspace():
     tools = StagePrepareSessionTools()
+    extension = {
+        "id": "custom.background.clockmaker",
+        "type": "background",
+        "rulePackage": "obsidian-gate-core",
+        "stage": "prepare",
+        "def": {"name": "Clockmaker", "features": ["Repair old gates"]},
+    }
     workspace = {
         "prepareWorkspace": {
             "sourceScenario": {
@@ -103,6 +181,7 @@ def test_assemble_session_draft_builds_schema_shaped_session_from_workspace():
                 "lines": ["eye injury"],
                 "veils": ["romance"],
             },
+            "contentExtensions": [extension],
         }
     }
 
@@ -134,6 +213,7 @@ def test_assemble_session_draft_builds_schema_shaped_session_from_workspace():
             "lines": ["eye injury"],
             "veils": ["romance"],
         },
+        "contentExtensions": [extension],
         "briefSpoilerFreeShown": "A dragon gate waits.",
     }
     assert result["draft"]["draftType"] == "session"
