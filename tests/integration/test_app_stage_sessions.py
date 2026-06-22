@@ -204,3 +204,12 @@ def test_app_stage_session_service_wires_build_tools(tmp_path):
 
     assert "save_scenario_draft" in tool_names
     assert "validate_scenario_draft" in tool_names
+
+
+def test_app_stage_session_service_wires_prepare_draft_tools(tmp_path):
+    app = make_app(tmp_path)
+
+    tool_names = set(app.state.stage_session_service.tool_handlers)
+
+    assert "save_session_draft" in tool_names
+    assert "validate_session_draft" in tool_names
