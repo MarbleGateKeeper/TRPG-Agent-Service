@@ -48,14 +48,14 @@ class InMemoryStageSessionService:
         }
         self.events.append(inbound_event)
         self.recent_events.append(
-            {
-                "kind": "inbound",
-                "payload": {
+            _recent_event_prompt_view(
+                "inbound",
+                {
                     "messageId": inbound.message_id,
                     "text": inbound.text,
                     "userId": inbound.user_id,
                 },
-            }
+            )
         )
         self.recent_events = self.recent_events[-self.recent_event_limit :]
         self._persist_event(
@@ -114,10 +114,7 @@ class InMemoryStageSessionService:
             else:
                 self.workspace = {}
             self.recent_events = [
-                {
-                    "kind": event.kind,
-                    "payload": dict(event.payload),
-                }
+                _recent_event_prompt_view(event.kind, dict(event.payload))
                 for event in list_stage_session_events(session, stage_session.id)[
                     -self.recent_event_limit :
                 ]
@@ -155,7 +152,15 @@ class InMemoryStageSessionService:
             "text": text,
         }
         self.events.append(event)
-        self.recent_events.append({"kind": "model-response", "payload": {"text": text}})
+        self.recent_events.append(
+            _recent_event_prompt_view(
+                "model-response",
+                {
+                    "stage": stage,
+                    "text": text,
+                },
+            )
+        )
         self.recent_events = self.recent_events[-self.recent_event_limit :]
         self._persist_event(
             stage_session_id,
@@ -182,15 +187,15 @@ class InMemoryStageSessionService:
         }
         self.events.append(event)
         self.recent_events.append(
-            {
-                "kind": "tool-result",
-                "payload": {
+            _recent_event_prompt_view(
+                "tool-result",
+                {
                     "tool": result.tool,
                     "requestId": result.request_id,
                     "status": result.status,
                     "payload": result.payload,
                 },
-            }
+            )
         )
         self.recent_events = self.recent_events[-self.recent_event_limit :]
         self._persist_event(
@@ -364,6 +369,59 @@ def _workspace_prompt_view(workspace: dict) -> dict:
         if isinstance(stage_workspace, dict):
             view[key] = _stage_workspace_prompt_entry(stage_workspace)
     return view
+
+
+def _recent_event_prompt_view(kind: str, payload: dict) -> dict:
+    if kind == "inbound":
+        return {
+            "kind": kind,
+            "payload": {
+                key: payload.get(key)
+                for key in ("messageId", "userId", "text")
+                if key in payload
+            },
+        }
+    if kind == "model-response":
+        text = payload.get("text")
+        return {
+            "kind": kind,
+            "payload": {
+                "stage": payload.get("stage"),
+                "hasText": isinstance(text, str) and bool(text),
+                "textLength": len(text) if isinstance(text, str) else 0,
+            },
+        }
+    if kind == "tool-result":
+        result_payload = payload.get("payload")
+        return {
+            "kind": kind,
+            "payload": {
+                "tool": payload.get("tool"),
+                "requestId": payload.get("requestId"),
+                "status": payload.get("status"),
+                "payloadShape": _payload_shape(result_payload),
+            },
+        }
+    return {
+        "kind": kind,
+        "payload": {
+            key: payload.get(key)
+            for key in ("stage", "tool", "requestId", "status", "messageId")
+            if key in payload
+        },
+    }
+
+
+def _payload_shape(value) -> dict:
+    if not isinstance(value, dict):
+        return {"type": type(value).__name__}
+    return _without_none(
+        {
+            "keys": sorted(str(key) for key in value.keys()),
+            "ok": value.get("ok") if isinstance(value.get("ok"), bool) else None,
+            "reason": value.get("reason") if isinstance(value.get("reason"), str) else None,
+        }
+    )
 
 
 def _draft_prompt_entry(draft: dict) -> dict:

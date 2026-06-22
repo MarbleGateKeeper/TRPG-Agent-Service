@@ -10,6 +10,7 @@ from trpg_service.storage.db import create_sqlite_engine, create_tables, session
 from trpg_service.storage.repositories import (
     append_stage_session_event,
     get_or_create_stage_session,
+    list_stage_session_events,
 )
 
 
@@ -396,3 +397,76 @@ async def test_recent_event_prompt_uses_bounded_window(tmp_path):
     assert "historical note 3" in first_prompt
     assert "historical note 4" in first_prompt
     assert "latest note" in first_prompt
+
+
+@pytest.mark.asyncio
+async def test_recent_event_prompt_uses_sanitized_event_views(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-event-sanitize.db'}")
+    create_tables(engine)
+    with session_scope(engine) as session:
+        stage_session = get_or_create_stage_session(
+            session,
+            stage="build-world",
+            scope="group",
+            group_id="100",
+            user_id=None,
+        )
+        append_stage_session_event(
+            session,
+            stage_session.id,
+            "model-response",
+            {
+                "stage": "build-world",
+                "text": "NEVER_PROMPT_MODEL_TEXT",
+            },
+        )
+        append_stage_session_event(
+            session,
+            stage_session.id,
+            "tool-result",
+            {
+                "stage": "build-world",
+                "tool": "read_draft_version",
+                "requestId": "read_1",
+                "status": "ok",
+                "payload": {"draft": {"content": "NEVER_PROMPT_TOOL_PAYLOAD"}},
+            },
+        )
+    provider = QueueProvider(["Continuing with sanitized recent events."])
+    service = InMemoryStageSessionService(
+        provider=provider,
+        engine=engine,
+        tool_handlers=StageWorkspaceTools().tool_handlers(),
+    )
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="latest note",
+            group_id="100",
+            user_id="200",
+            message_id="latest",
+            raw={},
+        )
+    )
+
+    first_prompt = "\n".join(message["content"] for message in provider.requests[0].messages)
+    assert "STAGE_RECENT_EVENTS" in first_prompt
+    assert "model-response" in first_prompt
+    assert "read_draft_version" in first_prompt
+    assert "NEVER_PROMPT_MODEL_TEXT" not in first_prompt
+    assert "NEVER_PROMPT_TOOL_PAYLOAD" not in first_prompt
+    with session_scope(engine) as session:
+        stage_session = get_or_create_stage_session(
+            session,
+            stage="build-world",
+            scope="group",
+            group_id="100",
+            user_id=None,
+        )
+        events = [
+            event.payload
+            for event in list_stage_session_events(session, stage_session.id)
+        ]
+    assert any(event.get("text") == "NEVER_PROMPT_MODEL_TEXT" for event in events)
