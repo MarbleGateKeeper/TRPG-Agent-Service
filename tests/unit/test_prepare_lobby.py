@@ -246,3 +246,6 @@ def test_render_prepare_lobby_message_names_menu_items():
     assert "Grace" in message
     assert "gentle" in message
     assert "letters" in message
+    assert "statStandard" not in message
+    assert "scale" not in message
+    assert "grounded" not in message

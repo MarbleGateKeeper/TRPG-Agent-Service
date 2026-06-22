@@ -217,9 +217,6 @@ def render_prepare_lobby_message(job_id: str, lobby: dict) -> str:
             recommended = option.get("recommendedRequirements") or []
             if recommended:
                 lines.append(f"  建议：{'; '.join(map(str, recommended))}")
-            if option.get("statStandard"):
-                standard = json.dumps(option["statStandard"], ensure_ascii=False)
-                lines.append(f"  强度基准：{standard}")
             links = []
             if option.get("entryRefs"):
                 links.append(f"入口={', '.join(map(str, option['entryRefs']))}")

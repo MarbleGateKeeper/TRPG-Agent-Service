@@ -1459,7 +1459,63 @@ class DatabaseGroupJobManager:
                 casting_option,
                 structured_details.get("mechanics"),
             ),
+            "contentExtensions": self._normalize_prepare_content_extensions(
+                structured_details.get("contentExtensions")
+            ),
         }
+
+    def _normalize_prepare_content_extensions(self, value) -> list[dict]:
+        if not isinstance(value, list):
+            return []
+        normalized: list[dict] = []
+        for item in value:
+            if not isinstance(item, dict):
+                continue
+            extension_type = item.get("type")
+            extension_id = item.get("id")
+            extension_def = item.get("def")
+            if (
+                not isinstance(extension_type, str)
+                or not extension_type.strip()
+                or not isinstance(extension_id, str)
+                or not extension_id.strip()
+                or not isinstance(extension_def, dict)
+            ):
+                continue
+            extension = {
+                "type": extension_type.strip(),
+                "id": extension_id.strip(),
+                "def": extension_def,
+                "stage": "prepare",
+            }
+            for key in ("rulePackage", "origin"):
+                field_value = item.get(key)
+                if isinstance(field_value, str) and field_value.strip():
+                    extension[key] = field_value.strip()
+            normalized.append(extension)
+        return self._merge_content_extensions([], normalized)
+
+    def _merge_content_extensions(
+        self,
+        existing_extensions,
+        new_extensions,
+    ) -> list[dict]:
+        merged: list[dict] = []
+        positions: dict[tuple[str, str], int] = {}
+        for extension in [*(existing_extensions or []), *(new_extensions or [])]:
+            if not isinstance(extension, dict):
+                continue
+            extension_type = extension.get("type")
+            extension_id = extension.get("id")
+            if not isinstance(extension_type, str) or not isinstance(extension_id, str):
+                continue
+            key = (extension_type.casefold(), extension_id.casefold())
+            if key in positions:
+                merged[positions[key]] = extension
+                continue
+            positions[key] = len(merged)
+            merged.append(extension)
+        return merged
 
     def _character_stat_standard_issues(
         self,
@@ -1887,6 +1943,9 @@ class DatabaseGroupJobManager:
             value = draft.get(optional_field)
             if value:
                 character[optional_field] = value
+        draft_content_extensions = self._normalize_prepare_content_extensions(
+            draft.get("contentExtensions")
+        )
         confirmed_characters = [
             character
             for character in checkpoint.get("confirmedCharacters", [])
@@ -1925,6 +1984,11 @@ class DatabaseGroupJobManager:
             next_checkpoint["pendingCastingSelections"] = pending_casting_selections
         else:
             next_checkpoint.pop("pendingCastingSelections", None)
+        if draft_content_extensions:
+            next_checkpoint["contentExtensions"] = self._merge_content_extensions(
+                checkpoint.get("contentExtensions") or [],
+                draft_content_extensions,
+            )
         prepare_seat_bindings = dict(checkpoint.get("prepareSeatBindings") or {})
         if payload["userId"] not in prepare_seat_bindings:
             prepare_seat_bindings[payload["userId"]] = f"s{len(prepare_seat_bindings) + 1}"
@@ -2232,6 +2296,7 @@ class DatabaseGroupJobManager:
                         "leverage",
                         "drives",
                         "mechanics",
+                        "contentExtensions",
                         "requirementSatisfaction",
                     )
                     if key in draft

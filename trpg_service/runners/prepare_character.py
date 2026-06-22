@@ -101,6 +101,7 @@ class PrepareCharacterRunner:
             "leverage",
             "drives",
             "mechanics",
+            "contentExtensions",
             "requirementSatisfaction",
         ):
             value = parsed.get(field)
@@ -128,8 +129,11 @@ class PrepareCharacterRunner:
                     "scenario-local canon for character fit; do not rewrite those facts. "
                     "Return JSON with keys name, summary, "
                     "and optional questions. Also return structured stats when a statSchema exists, "
-                    "plus optional leverage, drives, mechanics, and requirementSatisfaction when "
-                    "the selected casting option or player intent provides them. Keep summary "
+                    "plus optional leverage, drives, mechanics, contentExtensions, and "
+                    "requirementSatisfaction when the selected casting option or player intent "
+                    "provides them. Use contentExtensions only for prepare-stage runtime extra "
+                    "rule data that fits a supplied build-declared standard; the character's "
+                    "mechanics[].contentRef may point at those extension ids. Keep summary "
                     "player-facing ordinary prose; do not expose schema internals just to explain "
                     "your mapping. The summary must include any hard requirements in ordinary "
                     "prose if they are required by the selected casting option. If you need to "
@@ -179,7 +183,7 @@ class PrepareCharacterRunner:
     def _is_supported_structured_field(self, field: str, value) -> bool:
         if field in {"stats", "drives", "requirementSatisfaction"}:
             return isinstance(value, dict)
-        if field in {"leverage", "mechanics"}:
+        if field in {"leverage", "mechanics", "contentExtensions"}:
             return isinstance(value, list)
         return False
 

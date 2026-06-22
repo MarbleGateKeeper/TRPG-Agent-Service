@@ -4458,7 +4458,7 @@ def test_napcat_prepare_character_model_structured_fields_are_preserved(tmp_path
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(8584, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(8584, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
         websocket.send_json(group_message(8585, 200, "I want to be the Keeper."))
@@ -4508,6 +4508,157 @@ def test_napcat_prepare_character_model_structured_fields_are_preserved(tmp_path
     ]
 
 
+def test_napcat_prepare_character_content_extensions_reach_prepared_bundle(tmp_path):
+    app = make_app(tmp_path)
+    extension = {
+        "type": "background",
+        "id": "custom.background.clockmaker",
+        "def": {
+            "name": "Clockmaker",
+            "features": ["Repair old observatory machinery"],
+        },
+        "rulePackage": "obsidian-gate-core",
+        "origin": "player-custom-background",
+        "stage": "prepare",
+    }
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "name": "Lin",
+                "summary": "A clockmaker archivist carrying the sealed wing key.",
+                "requirementSatisfaction": {
+                    "sealed-wing-tie": "Lin carries the sealed wing key."
+                },
+                "mechanics": [
+                    {"contentRef": "custom.background.clockmaker", "params": {}}
+                ],
+                "contentExtensions": [extension],
+                "questions": [],
+            }
+        )
+    )
+    app.state.floor_runtime.group_job_manager.prepare_character_runner.provider = provider
+    scenario_bundle_id = add_bundle_artifact_record(
+        app,
+        write_scenario_bundle(
+            tmp_path / "observatory.scenario-bundle.zip",
+            include_hard_requirements=True,
+            include_player_entry_context=True,
+            include_character_mapping_context=True,
+        ),
+        "scenario-bundle",
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(8594, 200, f"/prepare world {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+        websocket.send_json(group_message(8595, 200, "I want to be the Keeper."))
+        websocket.receive_json()
+        websocket.send_json(
+            group_message(
+                8596,
+                200,
+                "Make Lin a clockmaker who can repair old observatory machinery.",
+            )
+        )
+        websocket.receive_json()
+        websocket.send_json(group_message(8597, 200, "Yes, that is right."))
+        websocket.receive_json()
+        websocket.send_json(group_message(8598, 200, "/trpg difficulty hard"))
+        websocket.receive_json()
+        websocket.send_json(group_message(8599, 200, "/trpg optional none"))
+        websocket.receive_json()
+        websocket.send_json(group_message(8600, 200, "/trpg safety stop=pause"))
+        websocket.receive_json()
+        websocket.send_json(group_message(8601, 200, "/trpg confirm table"))
+        websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    draft_event = [
+        event
+        for event in client.get(f"/jobs/{job_id}/events").json()["events"]
+        if event["kind"] == "prepare-character-draft-submitted"
+    ][0]
+    artifact = client.get(f"/artifacts/{job['outputArtifactIds'][0]}").json()
+    context = load_prepared_bundle_context(Path(artifact["path"]))
+    character = context.session["playerCharacters"][0]
+
+    assert draft_event["payload"]["characterDraft"]["contentExtensions"] == [extension]
+    assert context.session["contentExtensions"] == [extension]
+    assert context.run_state["contentExtensions"] == [extension]
+    assert character["mechanics"] == [
+        {"contentRef": "custom.background.clockmaker", "params": {}},
+        {"contentRef": "starter:archivist", "params": {}},
+    ]
+
+
+def test_napcat_prepare_character_content_extensions_are_deduplicated(tmp_path):
+    app = make_app(tmp_path)
+    first_extension = {
+        "type": "background",
+        "id": "custom.background.clockmaker",
+        "def": {"name": "Clockmaker", "features": ["Repair brass gears"]},
+        "stage": "prepare",
+    }
+    updated_extension = {
+        "type": "background",
+        "id": "custom.background.clockmaker",
+        "def": {"name": "Clockmaker", "features": ["Repair dome machinery"]},
+        "stage": "prepare",
+    }
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "name": "Lin",
+                "summary": "A clockmaker archivist carrying the sealed wing key.",
+                "requirementSatisfaction": {
+                    "sealed-wing-tie": "Lin carries the sealed wing key."
+                },
+                "mechanics": [
+                    {"contentRef": "custom.background.clockmaker", "params": {}}
+                ],
+                "contentExtensions": [updated_extension],
+                "questions": [],
+            }
+        )
+    )
+    manager = app.state.floor_runtime.group_job_manager
+    manager.prepare_character_runner.provider = provider
+    scenario_bundle_id = add_bundle_artifact_record(
+        app,
+        write_scenario_bundle(
+            tmp_path / "observatory.scenario-bundle.zip",
+            include_hard_requirements=True,
+        ),
+        "scenario-bundle",
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(8602, 200, f"/prepare world {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+        with session_scope(app.state.engine) as session:
+            job_record = get_job(session, job_id)
+            update_job_checkpoint(
+                session,
+                job_record,
+                {**job_record.checkpoint, "contentExtensions": [first_extension]},
+            )
+        websocket.send_json(group_message(8603, 200, "I want to be the Keeper."))
+        websocket.receive_json()
+        websocket.send_json(group_message(8604, 200, "Make Lin a clockmaker."))
+        websocket.receive_json()
+        websocket.send_json(group_message(8605, 200, "Yes, that is right."))
+        websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+
+    assert job["checkpoint"]["contentExtensions"] == [updated_extension]
+
+
 def test_napcat_prepare_character_model_structured_stats_are_validated(tmp_path):
     app = make_app(tmp_path)
     provider = RecordingProvider(
@@ -4534,7 +4685,7 @@ def test_napcat_prepare_character_model_structured_stats_are_validated(tmp_path)
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(8588, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(8588, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
         websocket.send_json(group_message(8589, 200, "I want to be the Keeper."))
@@ -6464,7 +6615,7 @@ def test_napcat_prepare_maps_character_details_into_session_and_run_party(tmp_pa
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(982, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(982, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
         websocket.send_json(group_message(983, 200, "/trpg choose keeper"))

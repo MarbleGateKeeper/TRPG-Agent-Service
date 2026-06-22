@@ -455,6 +455,67 @@ async def test_prepare_character_runner_preserves_structured_character_fields():
 
 
 @pytest.mark.asyncio
+async def test_prepare_character_runner_preserves_content_extensions():
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "name": "Lin",
+                    "summary": "A careful archivist carrying the sealed wing key.",
+                    "mechanics": [{"contentRef": "custom.background.clockmaker", "params": {}}],
+                    "contentExtensions": [
+                        {
+                            "type": "background",
+                            "id": "custom.background.clockmaker",
+                            "def": {
+                                "name": "Clockmaker",
+                                "features": ["Repair old observatory machinery"],
+                            },
+                            "rulePackage": "obsidian-gate-core",
+                            "origin": "player-custom-background",
+                            "stage": "prepare",
+                        }
+                    ],
+                    "questions": [],
+                }
+            )
+        ]
+    )
+    runner = PrepareCharacterRunner(provider=provider)
+
+    draft = await runner.draft_character(
+        player_text="I want a custom clockmaker background.",
+        lobby={"briefSpoilerFree": "The old observatory waits."},
+        casting_option={
+            "id": "keeper",
+            "name": "The Keeper",
+            "characterCreation": {
+                "hardRequirements": ["Must carry the sealed wing key."],
+                "runtimeExtensible": [{"type": "background", "stage": "prepare"}],
+            },
+            "hardRequirements": [{"mustMention": "sealed wing key"}],
+        },
+    )
+
+    assert draft is not None
+    assert draft["contentExtensions"] == [
+        {
+            "type": "background",
+            "id": "custom.background.clockmaker",
+            "def": {
+                "name": "Clockmaker",
+                "features": ["Repair old observatory machinery"],
+            },
+            "rulePackage": "obsidian-gate-core",
+            "origin": "player-custom-background",
+            "stage": "prepare",
+        }
+    ]
+    prompt = provider.requests[0].messages[0]["content"]
+    assert "contentExtensions" in prompt
+
+
+@pytest.mark.asyncio
 async def test_prepare_character_runner_includes_available_material_index():
     provider = SequentialProvider(
         [
