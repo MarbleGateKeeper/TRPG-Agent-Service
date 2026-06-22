@@ -2259,19 +2259,13 @@ class DatabaseGroupJobManager:
                 )
                 if not casting_result.ok:
                     return casting_result
-                refreshed_job = get_job(session, job.id)
-                if refreshed_job is None:
-                    return casting_result
-                job = refreshed_job
-                checkpoint = job.checkpoint or {}
-                step = checkpoint.get("step")
-                if step == "character-creation":
-                    return await self._record_prepare_natural_language_async(
-                        session,
-                        job,
-                        payload,
-                    )
-                return casting_result
+                return await self._continue_prepare_character_creation_after_casting(
+                    session,
+                    job,
+                    payload,
+                    casting_result,
+                    require_character_intent=False,
+                )
             casting_result = await self.prepare_menu_selection_runner.select_result(
                 player_text=payload["text"],
                 lobby=checkpoint.get("lobby") or {},
@@ -2292,7 +2286,7 @@ class DatabaseGroupJobManager:
                     },
                 )
             if casting_result is not None:
-                return self._record_prepare_casting_choice(
+                casting_choice_result = self._record_prepare_casting_choice(
                     session,
                     job,
                     {
@@ -2300,6 +2294,14 @@ class DatabaseGroupJobManager:
                         "text": f"/trpg choose {casting_result.selected_ids[0]}",
                         "sourceText": payload["text"],
                     },
+                )
+                if not casting_choice_result.ok:
+                    return casting_choice_result
+                return await self._continue_prepare_character_creation_after_casting(
+                    session,
+                    job,
+                    payload,
+                    casting_choice_result,
                 )
         if step == "difficulty-selection":
             difficulty_result = await self.prepare_menu_selection_runner.select_result(
@@ -2388,6 +2390,13 @@ class DatabaseGroupJobManager:
                 )
         if checkpoint.get("step") != "character-creation":
             if result := self._record_prepare_natural_language(session, job, payload):
+                if result.ok and step == "lobby":
+                    return await self._continue_prepare_character_creation_after_casting(
+                        session,
+                        job,
+                        payload,
+                        result,
+                    )
                 return result
             return None
         if self.prepare_character_runner.provider is None:
@@ -2433,6 +2442,77 @@ class DatabaseGroupJobManager:
                 },
             },
         )
+
+    async def _continue_prepare_character_creation_after_casting(
+        self,
+        session,
+        job,
+        payload: dict,
+        casting_result: GroupJobResult,
+        *,
+        require_character_intent: bool = True,
+    ) -> GroupJobResult:
+        refreshed_job = get_job(session, job.id)
+        if refreshed_job is None:
+            return casting_result
+        refreshed_checkpoint = refreshed_job.checkpoint or {}
+        if refreshed_checkpoint.get("step") != "character-creation":
+            return casting_result
+        if require_character_intent and not self._has_character_draft_intent(
+            payload["text"]
+        ):
+            return casting_result
+        character_result = await self._record_prepare_natural_language_async(
+            session,
+            refreshed_job,
+            payload,
+        )
+        return character_result or casting_result
+
+    def _has_character_draft_intent(self, text: str) -> bool:
+        if self._parse_natural_character_draft(text) is not None:
+            return True
+        normalized = text.casefold()
+        english_markers = (
+            "my character",
+            "character is",
+            "character named",
+            "character called",
+            "character concept",
+            "name is",
+            "named ",
+            "called ",
+            "call me",
+            "backstory",
+            "background",
+            "occupation",
+            "profession",
+            "faction",
+            "skill",
+            "item",
+            "equipment",
+        )
+        if any(marker in normalized for marker in english_markers):
+            return True
+        if re.search(r"\bi am\s+[^,.;!?，。！？；：]+[,.;:，。；：]", normalized):
+            return True
+        chinese_markers = (
+            "我的角色",
+            "角色叫",
+            "角色名",
+            "名字",
+            "我叫",
+            "我扮演",
+            "我想要一个",
+            "背景",
+            "设定",
+            "职业",
+            "派系",
+            "技能",
+            "道具",
+            "装备",
+        )
+        return any(marker in text for marker in chinese_markers)
 
     def _prepare_available_materials(self, session, job, text: str) -> list[dict]:
         materials: list[dict] = []

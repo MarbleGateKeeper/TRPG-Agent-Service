@@ -4640,6 +4640,64 @@ def test_napcat_prepare_start_uses_trailing_natural_language_as_lobby_input(tmp_
     assert events[-1]["payload"]["sourceText"] == "用这个剧本 开一桌，我想成为 keeper。"
 
 
+def test_napcat_prepare_start_can_select_casting_and_draft_character_from_trailing_natural_language(
+    tmp_path,
+):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(
+        tmp_path / "observatory.scenario-bundle.zip",
+        include_hard_requirements=True,
+    )
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "name": "Lin",
+                "summary": "A careful archivist carrying the sealed wing key.",
+            }
+        )
+    )
+    app.state.floor_runtime.group_job_manager.prepare_character_runner.provider = provider
+    client = TestClient(app)
+    player_text = (
+        "I want to be the Keeper. "
+        "My character is Lin, a careful archivist carrying the sealed wing key."
+    )
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                8112,
+                200,
+                f"/prepare world use this scenario {scenario_bundle_id}. {player_text}",
+            )
+        )
+        drafted = websocket.receive_json()
+
+    job_id = active_prepare_job_id(app)
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+    draft = job["checkpoint"]["pendingCharacterDrafts"]["200"]
+
+    assert job["type"] == "prepare-world"
+    assert job["inputArtifactIds"] == [scenario_bundle_id]
+    assert job["checkpoint"]["step"] == "character-confirmation"
+    assert job["checkpoint"]["selectedCasting"]["castingOptionRef"] == "keeper"
+    assert draft["name"] == "Lin"
+    assert draft["summary"] == "A careful archivist carrying the sealed wing key."
+    assert draft["castingOptionRef"] == "keeper"
+    assert draft["status"] == "pending-confirmation"
+    assert "confirmedCharacters" not in job["checkpoint"]
+    assert provider.requests[0].purpose == "prepare-character"
+    assert f"use this scenario. {player_text}" in provider.requests[0].messages[2]["content"]
+    assert_player_facing_prepare_message(drafted["params"]["message"])
+    assert "Lin" in drafted["params"]["message"]
+    assert events[-2]["kind"] == "prepare-casting-selected"
+    assert events[-2]["payload"]["sourceText"] == f"use this scenario. {player_text}"
+    assert events[-1]["kind"] == "prepare-character-draft-submitted"
+    assert events[-1]["payload"]["sourceText"] == f"use this scenario. {player_text}"
+
+
 def test_napcat_prepare_job_reads_player_menu_from_scenario_bundle(tmp_path):
     app = make_app(tmp_path)
     bundle = write_scenario_bundle(

@@ -1000,7 +1000,8 @@ class FloorRuntime:
             body,
             count=1,
         )
-        return re.sub(r"\s+", " ", without_artifact).strip()
+        compacted = re.sub(r"\s+", " ", without_artifact).strip()
+        return re.sub(r"\s+([,.;:!?，。！？；：、])", r"\1", compacted)
 
     def _job_status(self, event: NormalizedNapCatEvent) -> list[dict]:
         if event.group_id is None:
