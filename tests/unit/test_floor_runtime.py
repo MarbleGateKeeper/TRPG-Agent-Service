@@ -233,6 +233,27 @@ async def test_legacy_trpg_start_commands_are_ignored_without_active_job():
 
 
 @pytest.mark.asyncio
+async def test_legacy_build_control_commands_are_ignored_without_active_job():
+    jobs = RecordingGroupJobManager()
+    provider = RecordingProvider()
+    runtime = FloorRuntime(provider=provider, group_job_manager=jobs)
+
+    accepted = await runtime.handle_event(
+        group_message("/trpg build accept", user_id=200, message_id=313)
+    )
+    confirmed = await runtime.handle_event(
+        group_message("/trpg build confirm", user_id=200, message_id=314)
+    )
+
+    assert accepted == []
+    assert confirmed == []
+    assert provider.requests == []
+    assert "313" not in runtime.messages
+    assert "314" not in runtime.messages
+    assert "run_1" not in runtime.batcher.open_batches
+
+
+@pytest.mark.asyncio
 async def test_natural_start_words_do_not_auto_enter_latest_prepared_bundle():
     jobs = RecordingGroupJobManager()
     jobs.latest_prepared_bundle_id = "art_456def"

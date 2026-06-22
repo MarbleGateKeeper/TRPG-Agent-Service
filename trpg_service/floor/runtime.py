@@ -217,8 +217,6 @@ class FloorRuntime:
         if self._is_build_control_command(text):
             if (actions := await self._record_job_input_async(event)) is not None:
                 return actions
-            if event.group_id is not None:
-                return self._group_message(event.group_id, "当前 QQ 群没有正在进行的世界共创。")
             return []
         if (
             create_world_brief := self._command_body(
