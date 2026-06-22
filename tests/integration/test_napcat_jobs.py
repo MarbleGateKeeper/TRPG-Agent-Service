@@ -5,12 +5,46 @@ from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
 
+from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.config import Settings
 from trpg_service.main import create_app
 from trpg_service.runners.run_context import load_prepared_bundle_context
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
-from trpg_service.storage.repositories import add_artifact
+from trpg_service.storage.repositories import add_artifact, get_napcat_job_binding_by_group
+
+
+def make_fake_skill_source(root: Path) -> Path:
+    (root / "engine").mkdir(parents=True)
+    (root / "skills" / "build-world").mkdir(parents=True)
+    (root / "skills" / "prepare-world").mkdir(parents=True)
+    (root / "skills" / "run-world").mkdir(parents=True)
+    (root / "schemas").mkdir(parents=True)
+    (root / "skills" / "build-world" / "SKILL.md").write_text("build", encoding="utf-8")
+    (root / "skills" / "prepare-world" / "SKILL.md").write_text("prepare", encoding="utf-8")
+    (root / "skills" / "run-world" / "SKILL.md").write_text("run", encoding="utf-8")
+    log_file = root / "engine-calls.jsonl"
+    (root / "engine" / "validate.py").write_text(
+        "import json, os, sys\n"
+        f"open({str(log_file)!r}, 'a', encoding='utf-8').write(json.dumps("
+        "{'tool': 'validate', 'args': sys.argv[1:]}, ensure_ascii=False) + '\\n')\n"
+        "if os.environ.get('FAKE_ENGINE_VALIDATE_FAIL') == '1':\n"
+        "    print('fake validation failed')\n"
+        "    sys.exit(2)\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    (root / "engine" / "bundle.py").write_text(
+        "import json, os, sys\n"
+        f"open({str(log_file)!r}, 'a', encoding='utf-8').write(json.dumps("
+        "{'tool': 'bundle', 'args': sys.argv[1:]}, ensure_ascii=False) + '\\n')\n"
+        "if os.environ.get('FAKE_ENGINE_BUNDLE_FAIL') == '1':\n"
+        "    print('fake bundle verification failed')\n"
+        "    sys.exit(2)\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    return root
 
 
 def add_artifact_record(app, kind: str, bundle_status: str = "not-bundle") -> str:
@@ -26,6 +60,44 @@ def add_artifact_record(app, kind: str, bundle_status: str = "not-bundle") -> st
         bundle_status=bundle_status,
         bundle_manifest=None,
         source={"type": "imported-local", "sourcePath": f"memory://{kind}"},
+    )
+    with session_scope(app.state.engine) as session:
+        return add_artifact(session, artifact).id
+
+
+def add_json_artifact_record(app, path: Path, kind: str, document: dict) -> str:
+    path.write_text(json.dumps(document), encoding="utf-8")
+    artifact = ArtifactRecord(
+        kind=kind,
+        project_id=None,
+        path=str(path),
+        sha256="6" * 64,
+        size_bytes=path.stat().st_size,
+        schema_name=None,
+        validation_status="valid",
+        validation_report=None,
+        bundle_status="not-bundle",
+        bundle_manifest=None,
+        source={"type": "imported-local", "sourcePath": str(path)},
+    )
+    with session_scope(app.state.engine) as session:
+        return add_artifact(session, artifact).id
+
+
+def add_text_artifact_record(app, path: Path, kind: str, text: str) -> str:
+    path.write_text(text, encoding="utf-8")
+    artifact = ArtifactRecord(
+        kind=kind,
+        project_id=None,
+        path=str(path),
+        sha256="7" * 64,
+        size_bytes=path.stat().st_size,
+        schema_name=None,
+        validation_status="skipped",
+        validation_report=None,
+        bundle_status="not-bundle",
+        bundle_manifest=None,
+        source={"type": "imported-local", "sourcePath": str(path)},
     )
     with session_scope(app.state.engine) as session:
         return add_artifact(session, artifact).id
@@ -49,7 +121,46 @@ def add_bundle_artifact_record(app, bundle_path: Path, kind: str) -> str:
         return add_artifact(session, artifact).id
 
 
-def write_scenario_bundle(path: Path) -> Path:
+class RecordingProvider:
+    def __init__(self, response_text: str = "〔公开〕Noted."):
+        self.requests = []
+        self.response_text = response_text
+
+    async def complete(self, request):
+        self.requests.append(request)
+        return ModelResponse(text=self.response_text)
+
+
+class SequentialProvider:
+    def __init__(self, response_texts: list[str]):
+        self.requests = []
+        self.response_texts = response_texts
+
+    async def complete(self, request):
+        self.requests.append(request)
+        index = min(len(self.requests) - 1, len(self.response_texts) - 1)
+        return ModelResponse(text=self.response_texts[index])
+
+
+class FakeUrlMaterialFetcher:
+    def __init__(self, materials: dict[str, dict]):
+        self.materials = materials
+        self.calls: list[str] = []
+
+    def fetch(self, url: str) -> dict:
+        self.calls.append(url)
+        return dict(self.materials[url])
+
+
+def write_scenario_bundle(
+    path: Path,
+    include_secret_objectives: bool = False,
+    include_hard_requirements: bool = False,
+    include_player_entry_context: bool = False,
+    include_character_mapping_context: bool = False,
+    include_stat_minimum: bool = False,
+    party_size: dict | None = None,
+) -> Path:
     manifest = {
         "bundleType": "scenario",
         "schemaVersion": "0.1",
@@ -58,23 +169,47 @@ def write_scenario_bundle(path: Path) -> Path:
         "handoffTo": "prepare",
         "primary": {"role": "scenario", "file": "observatory.scn.json"},
     }
+    keeper_option = {
+        "id": "keeper",
+        "name": "The Keeper",
+        "descriptionSpoilerFree": "A careful witness with keys to the sealed wing.",
+    }
+    heir_option = {
+        "id": "heir",
+        "name": "The Heir",
+        "descriptionSpoilerFree": "Someone whose family name opens doors and wounds.",
+    }
+    if include_secret_objectives:
+        keeper_option["secretObjective"] = {
+            "goal": "Keep the sealed wing closed until dawn.",
+            "hiddenRole": "last keyholder",
+            "winsIf": "No one opens the sealed wing before dawn.",
+        }
+        heir_option["secretObjective"] = {
+            "goal": "Open the sealed wing and recover the family ledger.",
+            "hiddenRole": "dispossessed heir",
+            "winsIf": "The family ledger leaves the observatory with you.",
+        }
+    if include_hard_requirements:
+        keeper_option["hardRequirements"] = [
+            {
+                "id": "sealed-wing-tie",
+                "text": "Must explain why the sealed wing matters.",
+                "mustMention": "sealed wing key",
+            }
+        ]
+    if include_character_mapping_context:
+        keeper_option["statStandard"] = {"scale": "grounded", "maxRank": 2}
+        if include_stat_minimum:
+            keeper_option["statStandard"]["minRank"] = 0
+        keeper_option["leverage"] = ["old etiquette"]
+        keeper_option["contentRefs"] = ["starter:archivist"]
     scenario = {
         "meta": {"scenarioId": "observatory", "contentMode": "authored-scenario"},
         "playerSetup": {
             "briefSpoilerFree": "The old observatory waits under locked stars.",
-            "partySize": {"min": 1, "max": 3, "supportsSolo": True},
-            "castingOptions": [
-                {
-                    "id": "keeper",
-                    "name": "The Keeper",
-                    "descriptionSpoilerFree": "A careful witness with keys to the sealed wing.",
-                },
-                {
-                    "id": "heir",
-                    "name": "The Heir",
-                    "descriptionSpoilerFree": "Someone whose family name opens doors and wounds.",
-                },
-            ],
+            "partySize": party_size or {"min": 1, "max": 3, "supportsSolo": True},
+            "castingOptions": [keeper_option, heir_option],
             "optionalRules": [
                 {
                     "id": "scar-clock",
@@ -96,6 +231,33 @@ def write_scenario_bundle(path: Path) -> Path:
             },
         ],
     }
+    if include_player_entry_context:
+        scenario["accessPoints"] = [
+            {
+                "id": "locked-stair",
+                "title": "Locked Stair",
+                "descriptionSpoilerFree": "A stairwell lock recognizes an old brass key.",
+                "appliesToCasting": ["keeper"],
+            }
+        ]
+        scenario["strongStart"] = [
+            {
+                "id": "clock-strikes",
+                "title": "Clock Strikes",
+                "descriptionSpoilerFree": "The table opens as the dome clock strikes thirteen.",
+                "appliesToCasting": ["keeper"],
+            }
+        ]
+        scenario["statSchema"] = {
+            "mode": "freeform",
+            "dimensions": [
+                {
+                    "id": "nerve",
+                    "name": "Nerve",
+                    "meaning": "Holding steady under impossible astronomy.",
+                }
+            ],
+        }
     with ZipFile(path, "w") as archive:
         archive.writestr("manifest.json", json.dumps(manifest))
         archive.writestr("observatory.scn.json", json.dumps(scenario))
@@ -107,6 +269,7 @@ def make_app(tmp_path: Path):
         settings=Settings(
             trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}",
             trpg_artifact_root=tmp_path / "artifacts",
+            trpg_skill_source=make_fake_skill_source(tmp_path / "skill-source"),
         )
     )
 
@@ -115,6 +278,39 @@ def extract_job_id(message: str) -> str:
     match = re.search(r"job_[0-9a-f]+", message)
     assert match is not None, message
     return match.group(0)
+
+
+def active_prepare_job_id(app, group_id: str = "100") -> str:
+    with session_scope(app.state.engine) as session:
+        binding = get_napcat_job_binding_by_group(session, group_id)
+        assert binding is not None
+        return binding.job_id
+
+
+def assert_player_facing_prepare_message(message: str) -> None:
+    forbidden_terms = [
+        "step=",
+        "activeJob=",
+        "prepare-world",
+        "build-world",
+        "scenario-bundle",
+        "/trpg",
+    ]
+    for term in forbidden_terms:
+        assert term not in message
+
+
+def assert_player_facing_prepare_completion_message(message: str) -> None:
+    assert_player_facing_prepare_message(message)
+    forbidden_terms = [
+        "preparedBundle=",
+        "activeJob=",
+        "step=",
+        "prepared-bundle",
+        "run-world",
+    ]
+    for term in forbidden_terms:
+        assert term not in message
 
 
 def group_message(message_id: int, user_id: int, raw_message: str) -> dict:
@@ -128,10 +324,20 @@ def group_message(message_id: int, user_id: int, raw_message: str) -> dict:
     }
 
 
-def advance_prepare_job_to_difficulty_selection(websocket, scenario_bundle_id: str) -> str:
+def private_message(message_id: int, user_id: int, raw_message: str) -> dict:
+    return {
+        "post_type": "message",
+        "message_type": "private",
+        "user_id": user_id,
+        "message_id": message_id,
+        "raw_message": raw_message,
+    }
+
+
+def advance_prepare_job_to_difficulty_selection(app, websocket, scenario_bundle_id: str) -> str:
     websocket.send_json(group_message(900, 200, f"/trpg prepare {scenario_bundle_id}"))
-    started = websocket.receive_json()
-    job_id = extract_job_id(started["params"]["message"])
+    websocket.receive_json()
+    job_id = active_prepare_job_id(app)
     websocket.send_json(group_message(901, 200, "/trpg choose keeper"))
     websocket.receive_json()
     websocket.send_json(
@@ -147,22 +353,22 @@ def advance_prepare_job_to_difficulty_selection(websocket, scenario_bundle_id: s
     return job_id
 
 
-def advance_prepare_job_to_optional_rules_selection(websocket, scenario_bundle_id: str) -> str:
-    job_id = advance_prepare_job_to_difficulty_selection(websocket, scenario_bundle_id)
+def advance_prepare_job_to_optional_rules_selection(app, websocket, scenario_bundle_id: str) -> str:
+    job_id = advance_prepare_job_to_difficulty_selection(app, websocket, scenario_bundle_id)
     websocket.send_json(group_message(904, 200, "/trpg difficulty hard"))
     websocket.receive_json()
     return job_id
 
 
-def advance_prepare_job_to_safety_setup(websocket, scenario_bundle_id: str) -> str:
-    job_id = advance_prepare_job_to_optional_rules_selection(websocket, scenario_bundle_id)
+def advance_prepare_job_to_safety_setup(app, websocket, scenario_bundle_id: str) -> str:
+    job_id = advance_prepare_job_to_optional_rules_selection(app, websocket, scenario_bundle_id)
     websocket.send_json(group_message(905, 200, "/trpg optional scar-clock"))
     websocket.receive_json()
     return job_id
 
 
-def advance_prepare_job_to_table_confirmation(websocket, scenario_bundle_id: str) -> str:
-    job_id = advance_prepare_job_to_safety_setup(websocket, scenario_bundle_id)
+def advance_prepare_job_to_table_confirmation(app, websocket, scenario_bundle_id: str) -> str:
+    job_id = advance_prepare_job_to_safety_setup(app, websocket, scenario_bundle_id)
     websocket.send_json(
         group_message(
             906,
@@ -172,6 +378,12 @@ def advance_prepare_job_to_table_confirmation(websocket, scenario_bundle_id: str
     )
     websocket.receive_json()
     return job_id
+
+
+def accept_all_build_milestones(websocket, first_message_id: int = 700) -> None:
+    for offset in range(5):
+        websocket.send_json(group_message(first_message_id + offset, 200, "/trpg build accept"))
+        websocket.receive_json()
 
 
 def test_napcat_build_job_command_binds_group_and_records_multi_author_input(tmp_path):
@@ -199,12 +411,15 @@ def test_napcat_build_job_command_binds_group_and_records_multi_author_input(tmp
     assert job["type"] == "build-world"
     assert job["status"] == "waiting-for-user"
     assert job["input"]["brief"] == "Haunted observatory"
-    assert job["checkpoint"]["step"] == "onboarding"
+    assert job["checkpoint"]["step"] == "scale-and-budget"
     assert job["checkpoint"]["initiator"]["platformUserId"] == "200"
     assert job["checkpoint"]["lastInput"]["text"] == "I want the ghost to be sympathetic."
+    assert job["checkpoint"]["currentMilestone"]["source"] == "fallback"
 
     assert initiator_ack["params"]["message"].count(job_id) == 1
     assert coauthor_ack["params"]["message"].count(job_id) == 1
+    assert "build-world" in initiator_ack["params"]["message"]
+    assert "build-world" in coauthor_ack["params"]["message"]
     assert [event["payload"]["text"] for event in user_inputs] == [
         "Keep it investigative and low combat.",
         "I want the ghost to be sympathetic.",
@@ -217,7 +432,1219 @@ def test_napcat_build_job_command_binds_group_and_records_multi_author_input(tmp
     assert user_inputs[0]["payload"]["messageId"] == "801"
     assert f"activeJob={job_id}" in status["params"]["message"]
     assert "type=build-world" in status["params"]["message"]
-    assert "step=onboarding" in status["params"]["message"]
+    assert "step=scale-and-budget" in status["params"]["message"]
+
+
+def test_napcat_build_job_can_start_from_existing_run_artifact_context(tmp_path):
+    app = make_app(tmp_path)
+    run_artifact_id = add_artifact_record(app, "run-json")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                825,
+                200,
+                f"/trpg build Continue from {run_artifact_id} and make the next scenario.",
+            )
+        )
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+
+    job = client.get(f"/jobs/{job_id}").json()
+
+    assert started["action"] == "send_group_msg"
+    assert job["type"] == "build-world"
+    assert job["status"] == "waiting-for-user"
+    assert job["inputArtifactIds"] == [run_artifact_id]
+    assert job["input"]["brief"] == f"Continue from {run_artifact_id} and make the next scenario."
+    assert job["input"]["authoringSources"] == [
+        {"artifactId": run_artifact_id, "kind": "run-json"}
+    ]
+    assert job["checkpoint"]["sourceArtifacts"] == [
+        {"artifactId": run_artifact_id, "kind": "run-json"}
+    ]
+
+
+def test_napcat_build_job_records_background_package_product_type(tmp_path):
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(826, 200, "/trpg build 做一个可复用的城市背景包。")
+        )
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+
+    job = client.get(f"/jobs/{job_id}").json()
+
+    assert started["action"] == "send_group_msg"
+    assert job["input"]["brief"] == "做一个可复用的城市背景包。"
+    assert job["input"]["productType"] == "background-package"
+    assert job["checkpoint"]["productType"] == "background-package"
+
+
+def test_napcat_build_job_records_rule_package_product_type(tmp_path):
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(827, 200, "/trpg build 做一套轻量 d6 规则引擎包。")
+        )
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+
+    job = client.get(f"/jobs/{job_id}").json()
+
+    assert started["action"] == "send_group_msg"
+    assert job["input"]["brief"] == "做一套轻量 d6 规则引擎包。"
+    assert job["input"]["productType"] == "rule-package"
+    assert job["checkpoint"]["productType"] == "rule-package"
+
+
+def test_napcat_build_background_package_prompt_carries_product_type(tmp_path):
+    app = make_app(tmp_path)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "summary": "Shape the reusable city canon.",
+                "proposal": {"canonSlices": ["city factions"]},
+                "questions": [],
+            }
+        )
+    )
+    app.state.floor_runtime.group_job_manager.build_runner.provider = provider
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(828, 200, "/trpg build 做一个可复用的城市背景包。")
+        )
+        websocket.receive_json()
+        websocket.send_json(group_message(829, 200, "先确认这座城的正典边界。"))
+        websocket.receive_json()
+
+    system_prompt = provider.requests[0].messages[0]["content"]
+    user_prompt = provider.requests[0].messages[1]["content"]
+    assert "background-package" in system_prompt
+    assert "hardConstraints" in system_prompt
+    assert "productType" in user_prompt
+    assert "background-package" in user_prompt
+
+
+def test_napcat_build_rule_package_prompt_carries_product_type(tmp_path):
+    app = make_app(tmp_path)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "summary": "Shape the reusable d6 engine.",
+                "proposal": {"engine": "d6 pool"},
+                "questions": [],
+            }
+        )
+    )
+    app.state.floor_runtime.group_job_manager.build_runner.provider = provider
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(830, 200, "/trpg build 做一套轻量 d6 规则引擎包。")
+        )
+        websocket.receive_json()
+        websocket.send_json(group_message(831, 200, "先确认判定机制和例题。"))
+        websocket.receive_json()
+
+    system_prompt = provider.requests[0].messages[0]["content"]
+    user_prompt = provider.requests[0].messages[1]["content"]
+    assert "rule-package" in system_prompt
+    assert "run_examples" in system_prompt
+    assert "productType" in user_prompt
+    assert "rule-package" in user_prompt
+
+
+def test_napcat_build_job_requires_initiator_to_accept_milestone(tmp_path):
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(804, 200, "/trpg build Haunted observatory"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+
+        websocket.send_json(group_message(805, 201, "/trpg build accept"))
+        rejected = websocket.receive_json()
+
+        websocket.send_json(group_message(806, 200, "/trpg build accept"))
+        accepted = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert rejected["params"]["message"]
+    assert accepted["params"]["message"]
+    assert "step=diversity-skeleton" in accepted["params"]["message"]
+    assert job["status"] == "waiting-for-user"
+    assert job["checkpoint"]["step"] == "diversity-skeleton"
+    assert job["checkpoint"]["currentMilestone"]["id"] == "diversity-skeleton"
+    assert job["checkpoint"]["confirmedMilestones"][0]["id"] == "scale-and-budget"
+    assert job["checkpoint"]["confirmedMilestones"][0]["acceptedBy"]["platformUserId"] == "200"
+    assert [event["kind"] for event in events if event["kind"].startswith("build-")] == [
+        "build-milestone-rejected",
+        "build-milestone-accepted",
+    ]
+
+
+def test_napcat_build_job_revise_updates_current_milestone_without_advancing(tmp_path):
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(807, 200, "/trpg build Haunted observatory"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+
+        websocket.send_json(
+            group_message(
+                808,
+                200,
+                "/trpg build revise Make it a one-shot for 2 players with a softer ending.",
+            )
+        )
+        revised = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    milestone = job["checkpoint"]["currentMilestone"]
+
+    assert revised["params"]["message"]
+    assert "step=scale-and-budget" in revised["params"]["message"]
+    assert job["checkpoint"]["step"] == "scale-and-budget"
+    assert milestone["id"] == "scale-and-budget"
+    assert milestone["revisionNotes"][-1]["text"] == (
+        "Make it a one-shot for 2 players with a softer ending."
+    )
+    assert milestone["status"] == "pending-review"
+
+
+def test_napcat_build_job_draft_uses_configured_model_runner(tmp_path, monkeypatch):
+    monkeypatch.setenv(
+        "FAKE_BUILD_RESPONSE",
+        json.dumps(
+            {
+                "summary": "A two-player observatory mystery with a sympathetic ghost.",
+                "proposal": {
+                    "partySize": {"min": 1, "max": 2, "supportsSolo": True},
+                    "scope": "one-shot",
+                },
+                "questions": ["Should the ending lean hopeful or bitter?"],
+            }
+        ),
+    )
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(809, 200, "/trpg build Haunted observatory"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+
+        websocket.send_json(group_message(810, 200, "Keep it investigative."))
+        websocket.receive_json()
+        websocket.send_json(group_message(811, 200, "/trpg build draft"))
+        drafted = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    milestone = job["checkpoint"]["currentMilestone"]
+
+    assert "A two-player observatory mystery" in drafted["params"]["message"]
+    assert "Should the ending lean hopeful or bitter?" in drafted["params"]["message"]
+    assert milestone["id"] == "scale-and-budget"
+    assert milestone["summary"] == "A two-player observatory mystery with a sympathetic ghost."
+    assert milestone["proposal"]["partySize"]["max"] == 2
+    assert milestone["questions"] == ["Should the ending lean hopeful or bitter?"]
+    assert milestone["source"] == "model"
+
+
+def test_napcat_build_natural_language_input_refreshes_model_draft(tmp_path):
+    app = make_app(tmp_path)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "summary": "A low-combat investigative observatory mystery.",
+                "proposal": {"tone": "quiet dread", "combatDensity": "low"},
+                "questions": ["Should the ghost be an ally or a pressure source?"],
+            }
+        )
+    )
+    app.state.floor_runtime.group_job_manager.build_runner.provider = provider
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(812, 200, "/trpg build Haunted observatory"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+
+        websocket.send_json(group_message(813, 200, "Keep it investigative and low combat."))
+        drafted = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    milestone = job["checkpoint"]["currentMilestone"]
+    prompt = provider.requests[0].messages[1]["content"]
+
+    assert "A low-combat investigative observatory mystery" in drafted["params"]["message"]
+    assert "Should the ghost be an ally or a pressure source?" in drafted["params"]["message"]
+    assert "Keep it investigative and low combat." in prompt
+    assert milestone["source"] == "model"
+    assert milestone["proposal"]["combatDensity"] == "low"
+
+
+def test_napcat_build_prefixed_natural_language_during_active_job_refreshes_draft(tmp_path):
+    app = make_app(tmp_path)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "summary": "The active build absorbed the authoring note.",
+                "proposal": {"focus": "river oath consequences"},
+                "questions": [],
+            }
+        )
+    )
+    app.state.floor_runtime.group_job_manager.build_runner.provider = provider
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(814, 200, "/trpg build 做一个河神誓约调查本。"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+
+        websocket.send_json(
+            group_message(815, 200, "/trpg build 新增一个被河流记住的背誓者。")
+        )
+        drafted = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    prompt = provider.requests[0].messages[1]["content"]
+
+    assert "The active build absorbed the authoring note." in drafted["params"]["message"]
+    assert "build-world 已在运行" not in drafted["params"]["message"]
+    assert "/trpg build 新增一个被河流记住的背誓者。" in prompt
+    assert job["checkpoint"]["currentMilestone"]["source"] == "model"
+
+
+def test_napcat_build_draft_includes_existing_artifact_sources_in_model_context(tmp_path):
+    app = make_app(tmp_path)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "summary": "Continue the table fallout into a new scenario.",
+                "proposal": {"scope": "one-shot"},
+                "questions": [],
+            }
+        )
+    )
+    app.state.floor_runtime.group_job_manager.build_runner.provider = provider
+    run_artifact_id = add_json_artifact_record(
+        app,
+        tmp_path / "sealed-wing.run.json",
+        "run-json",
+        {
+            "meta": {"campaignId": "camp_observatory", "schemaVersion": "0.1"},
+            "activeScenario": {
+                "scenarioId": "sealed-wing-aftermath",
+                "scenarioRef": "observatory.scn.json",
+            },
+            "worldState": {
+                "basePins": ["meteor-ledger"],
+                "overlay": {"threat": "the clock has started answering back"},
+            },
+            "party": [
+                {
+                    "seatId": "s1",
+                    "name": "Lin",
+                    "summary": "Archivist who opened the sealed wing.",
+                }
+            ],
+            "sessionLog": [
+                {"turn": 1, "public": "The observatory dome refused to open."},
+                {
+                    "turn": 2,
+                    "public": "Lin opened the sealed wing and freed the clock.",
+                },
+            ],
+            "pending": ["Decide what the clock wants next."],
+        },
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                825,
+                200,
+                f"/trpg build Continue from {run_artifact_id} and make the next scenario.",
+            )
+        )
+        websocket.receive_json()
+        websocket.send_json(group_message(826, 200, "/trpg build draft"))
+        websocket.receive_json()
+
+    prompt = provider.requests[0].messages[1]["content"]
+
+    assert run_artifact_id in prompt
+    assert "authoringSources" in prompt
+    assert "artifactSummaries" in prompt
+    assert "run-json" in prompt
+    assert "sealed-wing-aftermath" in prompt
+    assert "Lin" in prompt
+    assert "opened the sealed wing" in prompt
+    assert "Decide what the clock wants next" in prompt
+
+
+def test_napcat_build_draft_includes_existing_build_artifact_summary_in_model_context(tmp_path):
+    app = make_app(tmp_path)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "summary": "Revise the observatory into a sharper scenario.",
+                "proposal": {"scope": "one-shot"},
+                "questions": [],
+            }
+        )
+    )
+    app.state.floor_runtime.group_job_manager.build_runner.provider = provider
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                827,
+                200,
+                f"/trpg build Revise {scenario_bundle_id} into a colder sequel.",
+            )
+        )
+        websocket.receive_json()
+        websocket.send_json(group_message(828, 200, "/trpg build draft"))
+        websocket.receive_json()
+
+    prompt = provider.requests[0].messages[1]["content"]
+
+    assert scenario_bundle_id in prompt
+    assert "artifactSummaries" in prompt
+    assert "scenario-bundle" in prompt
+    assert "observatory" in prompt
+    assert "The old observatory waits under locked stars" in prompt
+    assert "The Keeper" in prompt
+    assert "Scar Clock" in prompt
+
+
+def test_napcat_build_draft_includes_imported_text_material_in_model_context(tmp_path):
+    app = make_app(tmp_path)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "summary": "Turn the folklore notes into a playable investigation.",
+                "proposal": {"anchor": "bell tower rain omen"},
+                "questions": [],
+            }
+        )
+    )
+    app.state.floor_runtime.group_job_manager.build_runner.provider = provider
+    notes_artifact_id = add_text_artifact_record(
+        app,
+        tmp_path / "rain-bell-notes.review.md",
+        "review-md",
+        (
+            "# Rain Bell Notes\n\n"
+            "The village only hears the bell when no one is pulling the rope.\n"
+            "Witnesses say the third ring means someone has lied to the river.\n"
+        ),
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                829,
+                200,
+                f"/trpg build 把这份民俗材料 {notes_artifact_id} 做成调查本。",
+            )
+        )
+        websocket.receive_json()
+        websocket.send_json(group_message(830, 200, "重点放在第三声钟响的后果。"))
+        websocket.receive_json()
+
+    prompt = provider.requests[0].messages[1]["content"]
+
+    assert notes_artifact_id in prompt
+    assert "artifactSummaries" in prompt
+    assert "review-md" in prompt
+    assert "Rain Bell Notes" in prompt
+    assert "third ring means someone has lied to the river" in prompt
+
+
+def test_napcat_build_natural_language_can_add_text_material_after_start(tmp_path):
+    app = make_app(tmp_path)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "summary": "Fold the newly supplied map notes into the current scale choice.",
+                "proposal": {"map": "three flooded streets and one dry shrine"},
+                "questions": [],
+            }
+        )
+    )
+    app.state.floor_runtime.group_job_manager.build_runner.provider = provider
+    map_artifact_id = add_text_artifact_record(
+        app,
+        tmp_path / "flood-map.txt",
+        "other",
+        "Map note: three flooded streets converge on one dry shrine under the rail bridge.",
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(831, 200, "/trpg build 做一个雨夜城市传说调查本。"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+
+        websocket.send_json(
+            group_message(832, 201, f"参考这份地图材料 {map_artifact_id}，把空间压缩到一晚。")
+        )
+        websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    prompt = provider.requests[0].messages[1]["content"]
+
+    assert job["inputArtifactIds"] == [map_artifact_id]
+    assert job["input"]["authoringSources"] == [
+        {"artifactId": map_artifact_id, "kind": "other"}
+    ]
+    assert map_artifact_id in prompt
+    assert "flood-map.txt" in prompt
+    assert "three flooded streets converge on one dry shrine" in prompt
+
+
+def test_napcat_build_text_material_summary_is_clipped(tmp_path):
+    app = make_app(tmp_path)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "summary": "Use the clipped source material safely.",
+                "proposal": {"scope": "one-shot"},
+                "questions": [],
+            }
+        )
+    )
+    app.state.floor_runtime.group_job_manager.build_runner.provider = provider
+    long_tail = "TAIL_SHOULD_NOT_REACH_MODEL"
+    long_artifact_id = add_text_artifact_record(
+        app,
+        tmp_path / "long-source.md",
+        "other",
+        "A" * 5000 + long_tail,
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(833, 200, f"/trpg build 读取这份长材料 {long_artifact_id} 作为素材。")
+        )
+        websocket.receive_json()
+        websocket.send_json(group_message(834, 200, "先估算这份材料适合的体量。"))
+        websocket.receive_json()
+
+    prompt = provider.requests[0].messages[1]["content"]
+
+    assert long_artifact_id in prompt
+    assert long_tail not in prompt
+    assert "truncated" in prompt
+
+
+def test_napcat_build_start_registers_url_material_without_prefetching(tmp_path):
+    app = make_app(tmp_path)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "summary": "The linked source is available as authoring material.",
+                "proposal": {"sourceMotif": "pending model-directed reading"},
+                "questions": [],
+            }
+        )
+    )
+    fetcher = FakeUrlMaterialFetcher(
+        {
+            "https://example.test/tide-gauge": {
+                "url": "https://example.test/tide-gauge",
+                "status": "readable",
+                "title": "Abandoned Tide Gauge",
+                "text": "A coastal station logged impossible low tides before every disappearance.",
+                "truncated": False,
+            }
+        }
+    )
+    app.state.floor_runtime.group_job_manager.build_runner.provider = provider
+    app.state.floor_runtime.group_job_manager.url_material_fetcher = fetcher
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                835,
+                200,
+                "/trpg build 用 https://example.test/tide-gauge 这篇资料做一个海岸调查本。",
+            )
+        )
+        websocket.receive_json()
+        websocket.send_json(group_message(836, 200, "把资料里的潮位异常作为核心线索。"))
+        websocket.receive_json()
+
+    prompt = provider.requests[0].messages[1]["content"]
+
+    assert fetcher.calls == []
+    assert "researchMaterials" in prompt
+    assert "https://example.test/tide-gauge" in prompt
+    assert "unread" in prompt
+    assert "impossible low tides before every disappearance" not in prompt
+
+
+def test_napcat_build_model_can_request_url_material_before_drafting(tmp_path):
+    app = make_app(tmp_path)
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "req_1",
+                            "tool": "read_material",
+                            "materialRef": {
+                                "kind": "url",
+                                "url": "https://example.test/full-tide-notes",
+                            },
+                            "reason": "Need the full tide notes before drafting.",
+                        }
+                    ]
+                }
+            ),
+            json.dumps(
+                {
+                    "summary": "The full notes define the investigation scale.",
+                    "proposal": {"anchor": "full tide notes"},
+                    "questions": [],
+                }
+            ),
+        ]
+    )
+
+    fetcher = FakeUrlMaterialFetcher(
+        {
+            "https://example.test/full-tide-notes": {
+                "url": "https://example.test/full-tide-notes",
+                "status": "readable",
+                "title": "Full Tide Notes",
+                "text": "The seventh tide exposes a stairwell under the station floor.",
+                "truncated": False,
+            }
+        }
+    )
+    app.state.floor_runtime.group_job_manager.build_runner.provider = provider
+    app.state.floor_runtime.group_job_manager.url_material_fetcher = fetcher
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                839,
+                200,
+                "/trpg build 先研究 https://example.test/full-tide-notes 再确定规模。",
+            )
+        )
+        websocket.receive_json()
+        websocket.send_json(group_message(840, 200, "开始看这份材料的可玩承载力。"))
+        drafted = websocket.receive_json()
+
+    second_prompt = provider.requests[1].messages[1]["content"]
+
+    assert fetcher.calls == [
+        "https://example.test/full-tide-notes",
+    ]
+    assert "The full notes define the investigation scale." in drafted["params"]["message"]
+    assert "materialToolResults" in second_prompt
+    assert "seventh tide exposes a stairwell" in second_prompt
+
+
+def test_napcat_build_model_can_request_text_artifact_material_before_drafting(tmp_path):
+    app = make_app(tmp_path)
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "req_text",
+                            "tool": "read_material",
+                            "materialRef": {
+                                "kind": "artifact",
+                                "artifactId": "ARTIFACT_ID_PLACEHOLDER",
+                            },
+                            "reason": "Need the complete local notes before drafting.",
+                        }
+                    ]
+                }
+            ),
+            json.dumps(
+                {
+                    "summary": "The complete local notes define the premise.",
+                    "proposal": {"anchor": "masked archive"},
+                    "questions": [],
+                }
+            ),
+        ]
+    )
+    notes_id = add_text_artifact_record(
+        app,
+        tmp_path / "masked-archive.txt",
+        "other",
+        "A" * 5000
+        + " COMPLETE_TAIL: the masked archive opens only when every visitor tells a different true name.",
+    )
+    provider.response_texts[0] = provider.response_texts[0].replace(
+        "ARTIFACT_ID_PLACEHOLDER",
+        notes_id,
+    )
+    app.state.floor_runtime.group_job_manager.build_runner.provider = provider
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(841, 200, f"/trpg build 参考这份材料 {notes_id}。"))
+        websocket.receive_json()
+        websocket.send_json(group_message(842, 200, "先完整读取材料再定规模。"))
+        drafted = websocket.receive_json()
+
+    second_prompt = provider.requests[1].messages[1]["content"]
+
+    assert "The complete local notes define the premise." in drafted["params"]["message"]
+    assert "materialToolResults" in second_prompt
+    assert "COMPLETE_TAIL" in second_prompt
+
+
+def test_group_job_manager_exposes_phase_neutral_material_reader(tmp_path):
+    app = make_app(tmp_path)
+    manager = app.state.floor_runtime.group_job_manager
+
+    request = {"id": "req_1", "materialRef": {"kind": "url", "url": "https://example.test"}}
+    assert manager.read_build_material(request) == manager.read_material(request)
+    assert (
+        app.state.floor_runtime.material_reader.__func__
+        is manager.read_material.__func__
+    )
+
+
+def test_agentic_runners_have_configured_web_searcher(tmp_path):
+    app = create_app(
+        settings=Settings(
+            trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}",
+            trpg_artifact_root=tmp_path / "artifacts",
+            trpg_skill_source=make_fake_skill_source(tmp_path / "skill-source"),
+            web_search_endpoint_url="",
+        )
+    )
+    build_searcher = app.state.floor_runtime.group_job_manager.build_runner.web_searcher
+    prepare_searcher = (
+        app.state.floor_runtime.group_job_manager.prepare_character_runner.web_searcher
+    )
+    run_searcher = app.state.floor_runtime.web_searcher
+
+    assert build_searcher is not None
+    assert prepare_searcher is not None
+    assert run_searcher is not None
+    assert build_searcher({"id": "req_build", "query": "coastal folklore"})[
+        "status"
+    ] == "disabled"
+    assert prepare_searcher({"id": "req_prepare", "query": "clockmaker archetype"})[
+        "status"
+    ] == "disabled"
+    assert run_searcher({"id": "req_run", "query": "eclipse omen"})[
+        "status"
+    ] == "disabled"
+
+
+def test_napcat_build_active_job_registers_new_url_material_without_prefetching(tmp_path):
+    app = make_app(tmp_path)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "summary": "The late URL becomes additional authoring material.",
+                "proposal": {"lateSource": "festival procession route"},
+                "questions": [],
+            }
+        )
+    )
+    fetcher = FakeUrlMaterialFetcher(
+        {
+            "https://example.test/festival-route": {
+                "url": "https://example.test/festival-route",
+                "status": "readable",
+                "title": "Night Festival Route",
+                "text": "The route skips one alley because masks there answer questions aloud.",
+                "truncated": False,
+            }
+        }
+    )
+    app.state.floor_runtime.group_job_manager.build_runner.provider = provider
+    app.state.floor_runtime.group_job_manager.url_material_fetcher = fetcher
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(837, 200, "/trpg build 做一个夜祭面具调查本。"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+        websocket.send_json(
+            group_message(
+                838,
+                201,
+                "我找到一篇路线资料：https://example.test/festival-route，可以用来扩展地点。",
+            )
+        )
+        websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    prompt = provider.requests[0].messages[1]["content"]
+
+    assert fetcher.calls == []
+    assert job["input"]["researchMaterials"][0]["url"] == "https://example.test/festival-route"
+    assert "researchMaterials" in prompt
+    assert "https://example.test/festival-route" in prompt
+    assert "unread" in prompt
+    assert "masks there answer questions aloud" not in prompt
+
+
+def test_napcat_build_job_confirm_exports_scenario_bundle_for_prepare(tmp_path):
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(804, 200, "/trpg build Haunted observatory"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+        websocket.send_json(group_message(805, 200, "Keep it investigative and low combat."))
+        websocket.receive_json()
+        websocket.send_json(group_message(806, 201, "The ghost should be sympathetic."))
+        websocket.receive_json()
+        accept_all_build_milestones(websocket, 700)
+        websocket.send_json(group_message(807, 200, "/trpg build confirm"))
+        confirmed = websocket.receive_json()
+
+        prepared_match = re.search(r"scenarioBundle=(art_[0-9a-f]+)", confirmed["params"]["message"])
+        assert prepared_match is not None, confirmed["params"]["message"]
+        scenario_bundle_id = prepared_match.group(1)
+
+        websocket.send_json(group_message(808, 200, f"/trpg prepare {scenario_bundle_id}"))
+        prepare_started = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    artifact = client.get(f"/artifacts/{scenario_bundle_id}").json()
+
+    assert confirmed["action"] == "send_group_msg"
+    assert job["status"] == "completed"
+    assert job["checkpoint"]["step"] == "completed"
+    assert len(job["checkpoint"]["confirmedMilestones"]) == 5
+    assert job["outputArtifactIds"] == [scenario_bundle_id]
+    assert artifact["kind"] == "scenario-bundle"
+    assert artifact["bundleStatus"] == "valid"
+
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        scenario = json.loads(archive.read(manifest["primary"]["file"]).decode("utf-8"))
+
+    assert manifest["bundleType"] == "scenario"
+    assert manifest["producedBy"] == "build"
+    assert manifest["handoffTo"] == "prepare"
+    assert scenario["meta"]["scenarioId"] == "haunted-observatory"
+    assert scenario["meta"]["schemaVersion"] == "0.1"
+    assert scenario["meta"]["source"] == "request"
+    assert scenario["meta"]["intendedExperience"] == "mystery"
+    assert scenario["meta"]["experienceProfile"]["anchor"] == "Haunted observatory"
+    assert scenario["meta"]["experienceProfile"]["axes"][0]["axis"] == "mystery"
+    assert scenario["meta"]["scope"] == {
+        "targetScale": "one-shot",
+        "primaryCurrency": "beats",
+        "contentBudget": {"beats": 3},
+    }
+    assert scenario["hardConstraints"] == [
+        {
+            "constraint": "Respect the established premise and player-facing menu.",
+            "tier": "locked",
+        }
+    ]
+    assert scenario["arc"]["throughline"] == "Haunted observatory"
+    assert scenario["defaultTimeline"] == [
+        {
+            "seq": 1,
+            "description": (
+                "If the players do not intervene, the premise reaches its natural "
+                "pressure point."
+            ),
+        }
+    ]
+    assert scenario["endingConditions"] == [
+        {"trigger": "The table resolves the central question of the scenario."}
+    ]
+    assert len(scenario["meta"]["buildMilestones"]) == 5
+    assert scenario["playerSetup"]["briefSpoilerFree"] == "Haunted observatory"
+    assert scenario["playerSetup"]["partySize"] == {
+        "min": 1,
+        "max": 4,
+        "supportsSolo": True,
+        "supportsMulti": True,
+    }
+    assert scenario["playerSetup"]["castingOptions"]
+    assert scenario["playerSetup"]["castingOptions"][0]["kind"] == "self-build"
+    assert scenario["playerSetup"]["castingOptions"][0]["hardRequirements"] == [
+        {
+            "id": "premise-tie",
+            "text": "Must have a personal reason to enter the premise.",
+            "mustMention": "personal reason",
+        }
+    ]
+    assert scenario["playerSetup"]["castingOptions"][0]["characterCreation"] == {
+        "hardRequirements": ["Must have a personal reason to enter the premise."]
+    }
+    assert [option["id"] for option in scenario["playerSetup"]["castingOptions"]] == [
+        "investigator",
+        "witness",
+    ]
+    assert scenario["difficultyPresets"]
+    assert scenario["statSchema"] == {
+        "mode": "freeform",
+        "dimensions": [
+            {
+                "id": "resolve",
+                "name": "Resolve",
+                "meaning": "Acting under pressure when the world answers back.",
+            }
+        ],
+    }
+    assert "scenarioBundle=" in confirmed["params"]["message"]
+    assert f"/trpg prepare {scenario_bundle_id}" in confirmed["params"]["message"]
+    assert_player_facing_prepare_message(prepare_started["params"]["message"])
+
+    engine_calls = [
+        json.loads(line)
+        for line in (tmp_path / "skill-source" / "engine-calls.jsonl").read_text(
+            encoding="utf-8"
+        ).splitlines()
+    ]
+    assert engine_calls[-2]["tool"] == "validate"
+    assert Path(engine_calls[-2]["args"][0]).name == "haunted-observatory.scn.json"
+    assert engine_calls[-1]["tool"] == "bundle"
+    assert engine_calls[-1]["args"][0] == "verify"
+    assert Path(engine_calls[-1]["args"][1]) == Path(artifact["path"])
+
+
+def test_napcat_build_confirm_exports_background_package_bundle(tmp_path):
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(818, 200, "/trpg build 做一个可复用的城市背景包。"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+        accept_all_build_milestones(websocket, 720)
+        websocket.send_json(group_message(819, 200, "/trpg build confirm"))
+        confirmed = websocket.receive_json()
+
+    package_match = re.search(
+        r"backgroundPackage=(art_[0-9a-f]+)",
+        confirmed["params"]["message"],
+    )
+    assert package_match is not None, confirmed["params"]["message"]
+    package_id = package_match.group(1)
+    job = client.get(f"/jobs/{job_id}").json()
+    artifact = client.get(f"/artifacts/{package_id}").json()
+
+    assert job["status"] == "completed"
+    assert job["outputArtifactIds"] == [package_id]
+    assert artifact["kind"] == "background-package"
+    assert artifact["bundleStatus"] == "valid"
+
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        package = json.loads(archive.read(manifest["primary"]["file"]).decode("utf-8"))
+
+    assert manifest["bundleType"] == "background-package"
+    assert manifest["producedBy"] == "build"
+    assert "handoffTo" not in manifest
+    assert manifest["primary"]["role"] == "background-package"
+    assert manifest["primary"]["file"].endswith(".bgpkg.json")
+    assert package["meta"]["id"] == "做一个可复用的城市背景包"
+    assert package["meta"]["version"] == "0.1.0"
+    assert package["hardConstraints"]
+    assert package["canon"]["summaries"]
+
+
+def test_napcat_build_confirm_exports_rule_package_bundle(tmp_path):
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(821, 200, "/trpg build 做一套轻量 d6 规则引擎包。"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+        accept_all_build_milestones(websocket, 730)
+        websocket.send_json(group_message(822, 200, "/trpg build confirm"))
+        confirmed = websocket.receive_json()
+
+    package_match = re.search(
+        r"rulePackage=(art_[0-9a-f]+)",
+        confirmed["params"]["message"],
+    )
+    assert package_match is not None, confirmed["params"]["message"]
+    package_id = package_match.group(1)
+    job = client.get(f"/jobs/{job_id}").json()
+    artifact = client.get(f"/artifacts/{package_id}").json()
+
+    assert job["status"] == "completed"
+    assert job["outputArtifactIds"] == [package_id]
+    assert artifact["kind"] == "rule-package"
+    assert artifact["bundleStatus"] == "valid"
+
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        package = json.loads(archive.read(manifest["primary"]["file"]).decode("utf-8"))
+        rules_doc = archive.read(package["rulesDoc"]).decode("utf-8")
+
+    assert manifest["bundleType"] == "rule-package"
+    assert manifest["producedBy"] == "build"
+    assert "handoffTo" not in manifest
+    assert manifest["primary"]["role"] == "rule-engine"
+    assert manifest["primary"]["file"].endswith(".ruleengine.json")
+    assert package["meta"]["id"] == "做一套轻量-d6-规则引擎包"
+    assert package["meta"]["version"] == "0.1.0"
+    assert package["entry"] == "engine.py"
+    assert package["rulesDoc"] == "rules.md"
+    assert "轻量 d6" in rules_doc
+
+
+def test_napcat_build_confirm_uses_player_facing_packaging_proposal(tmp_path, monkeypatch):
+    monkeypatch.setenv(
+        "FAKE_BUILD_RESPONSE",
+        json.dumps(
+            {
+                "summary": "Player menu for the observatory table.",
+                "proposal": {
+                    "briefSpoilerFree": "A sealed observatory asks who gets to open the sky.",
+                    "partySize": {"min": 2, "max": 3, "supportsSolo": False},
+                    "castingOptions": [
+                        {
+                            "id": "keeper",
+                            "name": "The Keeper",
+                            "kind": "self-build",
+                            "descriptionSpoilerFree": "A keyholder with reasons to delay sunrise.",
+                            "hardRequirements": [
+                                {
+                                    "id": "sealed-wing-tie",
+                                    "text": "Must explain why the sealed wing matters.",
+                                    "mustMention": "sealed wing key",
+                                }
+                            ],
+                            "recommendedRequirements": ["Has a reason to fear dawn."],
+                            "statStandard": {"scale": "grounded", "maxRank": 2},
+                            "entryRefs": ["locked-stair"],
+                            "strongStartRef": "clock-strikes",
+                        },
+                        {
+                            "id": "heir",
+                            "name": "The Heir",
+                            "descriptionSpoilerFree": "A claimant looking for the family ledger.",
+                        },
+                    ],
+                    "difficultyPresets": [
+                        {
+                            "id": "soft",
+                            "name": "Soft landing",
+                            "experienceNote": "Mistakes bend the road instead of ending it.",
+                        }
+                    ],
+                    "optionalRules": [
+                        {
+                            "id": "scar-clock",
+                            "name": "Scar Clock",
+                            "impactSpoilerFree": "Adds visible pressure when old mistakes return.",
+                        }
+                    ],
+                    "accessPoints": [
+                        {
+                            "id": "locked-stair",
+                            "title": "Locked Stair",
+                            "descriptionSpoilerFree": "A stairwell lock recognizes an old brass key.",
+                            "appliesToCasting": ["keeper"],
+                        }
+                    ],
+                    "strongStart": [
+                        {
+                            "id": "clock-strikes",
+                            "title": "Clock Strikes",
+                            "descriptionSpoilerFree": "The table opens as the dome clock strikes thirteen.",
+                            "appliesToCasting": ["keeper"],
+                        }
+                    ],
+                    "statSchema": {
+                        "mode": "freeform",
+                        "dimensions": [
+                            {
+                                "id": "nerve",
+                                "name": "Nerve",
+                                "meaning": "Holding steady under impossible astronomy.",
+                            }
+                        ],
+                    },
+                },
+                "questions": [],
+            }
+        ),
+    )
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(812, 200, "/trpg build Haunted observatory"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+        for offset in range(4):
+            websocket.send_json(group_message(813 + offset, 200, "/trpg build accept"))
+            websocket.receive_json()
+        websocket.send_json(group_message(817, 200, "/trpg build draft"))
+        websocket.receive_json()
+        websocket.send_json(group_message(818, 200, "/trpg build accept"))
+        websocket.receive_json()
+        websocket.send_json(group_message(819, 200, "/trpg build confirm"))
+        confirmed = websocket.receive_json()
+
+    scenario_bundle_id = re.search(
+        r"scenarioBundle=(art_[0-9a-f]+)",
+        confirmed["params"]["message"],
+    ).group(1)
+    artifact = client.get(f"/artifacts/{scenario_bundle_id}").json()
+    job = client.get(f"/jobs/{job_id}").json()
+
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        scenario = json.loads(archive.read(manifest["primary"]["file"]).decode("utf-8"))
+
+    assert job["checkpoint"]["confirmedMilestones"][-1]["id"] == "player-facing-packaging"
+    assert scenario["playerSetup"]["briefSpoilerFree"] == (
+        "A sealed observatory asks who gets to open the sky."
+    )
+    assert scenario["playerSetup"]["partySize"] == {
+        "min": 2,
+        "max": 3,
+        "supportsSolo": False,
+        "supportsMulti": True,
+    }
+    assert [option["id"] for option in scenario["playerSetup"]["castingOptions"]] == [
+        "keeper",
+        "heir",
+    ]
+    keeper = scenario["playerSetup"]["castingOptions"][0]
+    heir = scenario["playerSetup"]["castingOptions"][1]
+    assert keeper["kind"] == "self-build"
+    assert heir["kind"] == "self-build"
+    assert keeper["hardRequirements"][0]["mustMention"] == "sealed wing key"
+    assert keeper["characterCreation"]["hardRequirements"] == [
+        "Must explain why the sealed wing matters."
+    ]
+    assert keeper["recommendedRequirements"] == ["Has a reason to fear dawn."]
+    assert keeper["characterCreation"]["recommendedRequirements"] == [
+        "Has a reason to fear dawn."
+    ]
+    assert keeper["statStandard"] == {"scale": "grounded", "maxRank": 2}
+    assert keeper["entryRefs"] == ["locked-stair"]
+    assert keeper["strongStartRef"] == "clock-strikes"
+    assert [preset["id"] for preset in scenario["difficultyPresets"]] == ["soft"]
+    assert [rule["id"] for rule in scenario["playerSetup"]["optionalRules"]] == ["scar-clock"]
+    assert [point["id"] for point in scenario["accessPoints"]] == ["locked-stair"]
+    assert [start["id"] for start in scenario["strongStart"]] == ["clock-strikes"]
+    assert scenario["statSchema"]["dimensions"][0]["id"] == "nerve"
+
+    websocket_lobby = TestClient(app)
+    with websocket_lobby.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(820, 200, f"/trpg prepare {scenario_bundle_id}"))
+        prepare_started = websocket.receive_json()
+
+    assert_player_facing_prepare_message(prepare_started["params"]["message"])
+    assert "keeper" in prepare_started["params"]["message"]
+    assert "heir" in prepare_started["params"]["message"]
+    assert "soft" in prepare_started["params"]["message"]
+    assert "scar-clock" in prepare_started["params"]["message"]
+    assert "sealed wing key" in prepare_started["params"]["message"]
+    assert "locked-stair" in prepare_started["params"]["message"]
+    assert "clock-strikes" in prepare_started["params"]["message"]
+    assert "Nerve" in prepare_started["params"]["message"]
+    assert "investigator" not in prepare_started["params"]["message"]
+
+
+def test_napcat_build_confirm_rejects_when_scenario_bundle_verification_fails(
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setenv("FAKE_ENGINE_BUNDLE_FAIL", "1")
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(821, 200, "/trpg build Haunted observatory"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+        accept_all_build_milestones(websocket, 830)
+        websocket.send_json(group_message(822, 200, "/trpg build confirm"))
+        rejected = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+
+    assert rejected["action"] == "send_group_msg"
+    assert "scenarioBundle=" not in rejected["params"]["message"]
+    assert job["status"] == "waiting-for-user"
+    assert job["checkpoint"]["step"] == "ready-for-final-confirm"
+    assert job["outputArtifactIds"] == []
+
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+    rejection = [event for event in events if event["kind"] == "build-scenario-confirm-rejected"]
+    assert rejection
+    assert rejection[-1]["payload"]["reason"] == "scenario-bundle-verification-failed"
+
+
+def test_napcat_build_confirm_rejects_when_scenario_validation_fails(
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setenv("FAKE_ENGINE_VALIDATE_FAIL", "1")
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(823, 200, "/trpg build Haunted observatory"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+        accept_all_build_milestones(websocket, 840)
+        websocket.send_json(group_message(824, 200, "/trpg build confirm"))
+        rejected = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+
+    assert rejected["action"] == "send_group_msg"
+    assert "scenarioBundle=" not in rejected["params"]["message"]
+    assert job["status"] == "waiting-for-user"
+    assert job["checkpoint"]["step"] == "ready-for-final-confirm"
+    assert job["outputArtifactIds"] == []
+
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+    rejection = [event for event in events if event["kind"] == "build-scenario-confirm-rejected"]
+    assert rejection
+    assert rejection[-1]["payload"]["reason"] == "scenario-output-validation-failed"
 
 
 def test_napcat_prepare_job_command_starts_from_valid_scenario_bundle(tmp_path):
@@ -229,20 +1656,49 @@ def test_napcat_prepare_job_command_starts_from_valid_scenario_bundle(tmp_path):
         websocket.send_json(group_message(810, 200, f"/trpg prepare {scenario_bundle_id}"))
         started = websocket.receive_json()
 
-    job_id = extract_job_id(started["params"]["message"])
+    job_id = active_prepare_job_id(app)
     job = client.get(f"/jobs/{job_id}").json()
 
     assert started["action"] == "send_group_msg"
     assert started["params"]["group_id"] == 100
+    assert_player_facing_prepare_message(started["params"]["message"])
     assert job["type"] == "prepare-world"
     assert job["status"] == "waiting-for-user"
     assert job["inputArtifactIds"] == [scenario_bundle_id]
     assert job["checkpoint"]["step"] == "lobby"
 
 
-def test_napcat_prepare_job_reads_player_menu_from_scenario_bundle(tmp_path):
+def test_napcat_prepare_start_accepts_artifact_id_inside_natural_language(tmp_path):
     app = make_app(tmp_path)
     bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                811,
+                200,
+                f"/trpg prepare 我们用这个剧本 {scenario_bundle_id} 开一桌偏调查的准备。",
+            )
+        )
+        started = websocket.receive_json()
+
+    job_id = active_prepare_job_id(app)
+    job = client.get(f"/jobs/{job_id}").json()
+
+    assert started["action"] == "send_group_msg"
+    assert job["type"] == "prepare-world"
+    assert job["inputArtifactIds"] == [scenario_bundle_id]
+    assert job["checkpoint"]["step"] == "lobby"
+
+
+def test_napcat_prepare_job_reads_player_menu_from_scenario_bundle(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(
+        tmp_path / "observatory.scenario-bundle.zip",
+        include_secret_objectives=True,
+    )
     scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
     client = TestClient(app)
 
@@ -250,7 +1706,7 @@ def test_napcat_prepare_job_reads_player_menu_from_scenario_bundle(tmp_path):
         websocket.send_json(group_message(820, 200, f"/trpg prepare {scenario_bundle_id}"))
         started = websocket.receive_json()
 
-    job_id = extract_job_id(started["params"]["message"])
+    job_id = active_prepare_job_id(app)
     job = client.get(f"/jobs/{job_id}").json()
     lobby = job["checkpoint"]["lobby"]
 
@@ -260,11 +1716,14 @@ def test_napcat_prepare_job_reads_player_menu_from_scenario_bundle(tmp_path):
     assert [option["id"] for option in lobby["castingOptions"]] == ["keeper", "heir"]
     assert [preset["id"] for preset in lobby["difficultyPresets"]] == ["soft", "hard"]
     assert [rule["id"] for rule in lobby["optionalRules"]] == ["scar-clock"]
+    assert_player_facing_prepare_message(started["params"]["message"])
     assert "The old observatory waits under locked stars." in started["params"]["message"]
     assert "keeper" in started["params"]["message"]
     assert "heir" in started["params"]["message"]
     assert "soft" in started["params"]["message"]
     assert "hard" in started["params"]["message"]
+    assert "Keep the sealed wing closed" not in started["params"]["message"]
+    assert "family ledger" not in started["params"]["message"]
 
 
 def test_napcat_prepare_job_choose_casting_option_advances_to_character_creation(tmp_path):
@@ -275,8 +1734,8 @@ def test_napcat_prepare_job_choose_casting_option_advances_to_character_creation
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(830, 200, f"/trpg prepare {scenario_bundle_id}"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
 
         websocket.send_json(group_message(831, 200, "/trpg choose keeper"))
         selected = websocket.receive_json()
@@ -289,10 +1748,63 @@ def test_napcat_prepare_job_choose_casting_option_advances_to_character_creation
         "castingOptionRef": "keeper",
         "selectedBy": {"platform": "napcat", "platformUserId": "200"},
     }
+    assert_player_facing_prepare_message(selected["params"]["message"])
     assert "keeper" in selected["params"]["message"]
-    assert "character-creation" in selected["params"]["message"]
     assert events[-1]["kind"] == "prepare-casting-selected"
     assert events[-1]["payload"]["castingOptionRef"] == "keeper"
+
+
+def test_napcat_prepare_job_selects_casting_option_from_natural_language(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(832, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+
+        websocket.send_json(group_message(833, 200, "I want to be the Keeper."))
+        selected = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert job["checkpoint"]["step"] == "character-creation"
+    assert job["checkpoint"]["selectedCasting"] == {
+        "castingOptionRef": "keeper",
+        "selectedBy": {"platform": "napcat", "platformUserId": "200"},
+    }
+    assert_player_facing_prepare_message(selected["params"]["message"])
+    assert "keeper" in selected["params"]["message"]
+    assert events[-1]["kind"] == "prepare-casting-selected"
+    assert events[-1]["payload"]["sourceText"] == "I want to be the Keeper."
+
+
+def test_napcat_prepare_job_selects_casting_option_from_chinese_natural_language(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(834, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+
+        websocket.send_json(group_message(835, 200, "我想选 keeper"))
+        selected = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert job["checkpoint"]["step"] == "character-creation"
+    assert job["checkpoint"]["selectedCasting"]["castingOptionRef"] == "keeper"
+    assert_player_facing_prepare_message(selected["params"]["message"])
+    assert "keeper" in selected["params"]["message"]
+    assert events[-1]["kind"] == "prepare-casting-selected"
+    assert events[-1]["payload"]["sourceText"] == "我想选 keeper"
 
 
 def test_napcat_prepare_job_rejects_casting_option_outside_player_menu(tmp_path):
@@ -303,8 +1815,8 @@ def test_napcat_prepare_job_rejects_casting_option_outside_player_menu(tmp_path)
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(840, 200, f"/trpg prepare {scenario_bundle_id}"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
 
         websocket.send_json(group_message(841, 200, "/trpg choose ghost"))
         rejected = websocket.receive_json()
@@ -315,7 +1827,7 @@ def test_napcat_prepare_job_rejects_casting_option_outside_player_menu(tmp_path)
     assert job["checkpoint"]["step"] == "lobby"
     assert "selectedCasting" not in job["checkpoint"]
     assert "ghost" in rejected["params"]["message"]
-    assert "build-world" in rejected["params"]["message"]
+    assert_player_facing_prepare_message(rejected["params"]["message"])
     assert events[-1]["kind"] == "prepare-casting-rejected"
     assert events[-1]["payload"]["castingOptionRef"] == "ghost"
 
@@ -328,8 +1840,8 @@ def test_napcat_prepare_job_records_character_draft_after_casting_selection(tmp_
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(850, 200, f"/trpg prepare {scenario_bundle_id}"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
 
         websocket.send_json(group_message(851, 200, "/trpg choose keeper"))
         websocket.receive_json()
@@ -343,7 +1855,6 @@ def test_napcat_prepare_job_records_character_draft_after_casting_selection(tmp_
         drafted = websocket.receive_json()
 
     job = client.get(f"/jobs/{job_id}").json()
-    events = client.get(f"/jobs/{job_id}/events").json()["events"]
     draft = job["checkpoint"]["pendingCharacterDrafts"]["200"]
 
     assert job["checkpoint"]["step"] == "character-confirmation"
@@ -353,10 +1864,495 @@ def test_napcat_prepare_job_records_character_draft_after_casting_selection(tmp_
     assert draft["castingOptionRef"] == "keeper"
     assert draft["status"] == "pending-confirmation"
     assert draft["submittedBy"] == {"platform": "napcat", "platformUserId": "200"}
+    assert_player_facing_prepare_message(drafted["params"]["message"])
     assert "Lin" in drafted["params"]["message"]
-    assert "confirm" in drafted["params"]["message"]
-    assert events[-1]["kind"] == "prepare-character-draft-submitted"
-    assert events[-1]["payload"]["characterDraft"]["name"] == "Lin"
+
+
+def test_napcat_prepare_job_records_character_draft_from_natural_language(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(
+        tmp_path / "observatory.scenario-bundle.zip",
+        include_hard_requirements=True,
+    )
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(856, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+        websocket.send_json(group_message(857, 200, "I want to be the Keeper."))
+        websocket.receive_json()
+        websocket.send_json(
+            group_message(
+                858,
+                200,
+                "My character is Lin, a careful archivist carrying the sealed wing key.",
+            )
+        )
+        drafted = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+    draft = job["checkpoint"]["pendingCharacterDrafts"]["200"]
+
+    assert job["checkpoint"]["step"] == "character-confirmation"
+    assert draft["name"] == "Lin"
+    assert draft["summary"] == "a careful archivist carrying the sealed wing key."
+    assert draft["castingOptionRef"] == "keeper"
+    assert_player_facing_prepare_message(drafted["params"]["message"])
+    assert "Lin" in drafted["params"]["message"]
+    submitted = [
+        event for event in events if event["kind"] == "prepare-character-draft-submitted"
+    ][0]
+    assert submitted["payload"]["sourceText"] == (
+        "My character is Lin, a careful archivist carrying the sealed wing key."
+    )
+
+
+def test_napcat_prepare_character_natural_language_prefers_model_over_heuristic_parse(
+    tmp_path,
+):
+    app = make_app(tmp_path)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "name": "Lin",
+                "summary": (
+                    "A careful archivist adapted from the full player request, "
+                    "carrying the sealed wing key."
+                ),
+                "questions": [],
+            }
+        )
+    )
+    app.state.floor_runtime.group_job_manager.prepare_character_runner.provider = provider
+    bundle = write_scenario_bundle(
+        tmp_path / "observatory.scenario-bundle.zip",
+        include_hard_requirements=True,
+    )
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(8581, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+        websocket.send_json(group_message(8582, 200, "I want to be the Keeper."))
+        websocket.receive_json()
+        websocket.send_json(
+            group_message(
+                8583,
+                200,
+                (
+                    "My character is Lin, a careful archivist carrying the sealed wing key, "
+                    "inspired by a doomed scholar from another work."
+                ),
+            )
+        )
+        websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    prompt = provider.requests[0].messages[1]["content"]
+    draft = job["checkpoint"]["pendingCharacterDrafts"]["200"]
+
+    assert "inspired by a doomed scholar from another work" in prompt
+    assert draft["summary"] == (
+        "A careful archivist adapted from the full player request, "
+        "carrying the sealed wing key."
+    )
+
+
+def test_napcat_prepare_job_records_character_draft_from_chinese_natural_language(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(
+        tmp_path / "observatory.scenario-bundle.zip",
+        include_hard_requirements=True,
+    )
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(859, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+        websocket.send_json(group_message(860, 200, "我想选 keeper"))
+        websocket.receive_json()
+        websocket.send_json(
+            group_message(
+                861,
+                200,
+                "我的角色叫林，是一个带着sealed wing key的谨慎档案员。",
+            )
+        )
+        drafted = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+    draft = job["checkpoint"]["pendingCharacterDrafts"]["200"]
+
+    assert job["checkpoint"]["step"] == "character-confirmation"
+    assert draft["name"] == "林"
+    assert draft["summary"] == "一个带着sealed wing key的谨慎档案员。"
+    assert draft["castingOptionRef"] == "keeper"
+    assert_player_facing_prepare_message(drafted["params"]["message"])
+    assert "林" in drafted["params"]["message"]
+    submitted = [
+        event for event in events if event["kind"] == "prepare-character-draft-submitted"
+    ][0]
+    assert submitted["payload"]["sourceText"] == (
+        "我的角色叫林，是一个带着sealed wing key的谨慎档案员。"
+    )
+
+
+def test_napcat_prepare_character_creation_can_use_model_for_freeform_reference(tmp_path):
+    app = make_app(tmp_path)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "name": "Lin",
+                "summary": (
+                    "A careful archivist inspired by a doomed scholar archetype, "
+                    "carrying the sealed wing key."
+                ),
+                "questions": [],
+            }
+        )
+    )
+    app.state.floor_runtime.group_job_manager.prepare_character_runner.provider = provider
+    scenario_bundle_id = add_bundle_artifact_record(
+        app,
+        write_scenario_bundle(
+            tmp_path / "observatory.scenario-bundle.zip",
+            include_hard_requirements=True,
+        ),
+        "scenario-bundle",
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(853, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.receive_json()
+        websocket.send_json(group_message(854, 200, "我想演 The Keeper。"))
+        websocket.receive_json()
+        websocket.send_json(
+            group_message(
+                855,
+                200,
+                "我想要一个像某部作品里的悲剧学者那样的人，但要适合这个本。",
+            )
+        )
+        drafted = websocket.receive_json()
+
+    job_id = active_prepare_job_id(app)
+    job = client.get(f"/jobs/{job_id}").json()
+    prompt = provider.requests[0].messages[1]["content"]
+    draft = job["checkpoint"]["pendingCharacterDrafts"]["200"]
+
+    assert "Lin" in drafted["params"]["message"]
+    assert "像某部作品里的悲剧学者" in prompt
+    assert "hardRequirements" in prompt
+    assert draft["name"] == "Lin"
+    assert draft["summary"].endswith("carrying the sealed wing key.")
+    assert draft["status"] == "pending-confirmation"
+
+
+def test_napcat_prepare_character_creation_model_can_request_url_material(tmp_path):
+    app = make_app(tmp_path)
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "req_character",
+                            "tool": "read_material",
+                            "materialRef": {
+                                "kind": "url",
+                                "url": "https://example.test/tragic-scholar",
+                            },
+                            "reason": "Need the referenced character material before adaptation.",
+                        }
+                    ]
+                }
+            ),
+            json.dumps(
+                {
+                    "name": "Lin",
+                    "summary": (
+                        "A careful archivist adapted from the tragic scholar notes, "
+                        "carrying the sealed wing key."
+                    ),
+                    "questions": [],
+                }
+            ),
+        ]
+    )
+    fetcher = FakeUrlMaterialFetcher(
+        {
+            "https://example.test/tragic-scholar": {
+                "url": "https://example.test/tragic-scholar",
+                "status": "readable",
+                "title": "Tragic Scholar",
+                "text": "The source character keeps forbidden notes and fears locked rooms.",
+                "truncated": False,
+            }
+        }
+    )
+    manager = app.state.floor_runtime.group_job_manager
+    manager.prepare_character_runner.provider = provider
+    manager.url_material_fetcher = fetcher
+    scenario_bundle_id = add_bundle_artifact_record(
+        app,
+        write_scenario_bundle(
+            tmp_path / "observatory.scenario-bundle.zip",
+            include_hard_requirements=True,
+        ),
+        "scenario-bundle",
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(856, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.receive_json()
+        websocket.send_json(group_message(857, 200, "我想演 keeper。"))
+        websocket.receive_json()
+        websocket.send_json(
+            group_message(
+                858,
+                200,
+                "我想参考 https://example.test/tragic-scholar 里的角色来建卡。",
+            )
+        )
+        drafted = websocket.receive_json()
+
+    job_id = active_prepare_job_id(app)
+    job = client.get(f"/jobs/{job_id}").json()
+    second_prompt = provider.requests[1].messages[1]["content"]
+
+    assert fetcher.calls == ["https://example.test/tragic-scholar"]
+    assert "forbidden notes and fears locked rooms" in second_prompt
+    assert "Lin" in drafted["params"]["message"]
+    assert job["checkpoint"]["pendingCharacterDrafts"]["200"]["name"] == "Lin"
+
+
+def test_napcat_prepare_character_model_sees_available_material_index(tmp_path):
+    app = make_app(tmp_path)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "name": "Lin",
+                "summary": "A careful archivist carrying the sealed wing key.",
+                "questions": [],
+            }
+        )
+    )
+    manager = app.state.floor_runtime.group_job_manager
+    manager.prepare_character_runner.provider = provider
+    notes_id = add_text_artifact_record(
+        app,
+        tmp_path / "character-notes.txt",
+        "other",
+        "Character reference notes for a scholar with a forbidden key.",
+    )
+    scenario_bundle_id = add_bundle_artifact_record(
+        app,
+        write_scenario_bundle(
+            tmp_path / "observatory.scenario-bundle.zip",
+            include_hard_requirements=True,
+        ),
+        "scenario-bundle",
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(846, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.receive_json()
+        websocket.send_json(group_message(847, 200, "I want to play the keeper."))
+        websocket.receive_json()
+        websocket.send_json(
+            group_message(
+                848,
+                200,
+                f"I want to build a character from {notes_id} and https://example.test/reference.",
+            )
+        )
+        websocket.receive_json()
+
+    prompt = provider.requests[0].messages[1]["content"]
+
+    assert "availableMaterials" in prompt
+    assert notes_id in prompt
+    assert scenario_bundle_id in prompt
+    assert "https://example.test/reference" in prompt
+
+
+def test_napcat_prepare_job_rejects_character_draft_missing_hard_requirement(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(
+        tmp_path / "observatory.scenario-bundle.zip",
+        include_hard_requirements=True,
+    )
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(852, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+        websocket.send_json(group_message(853, 200, "/trpg choose keeper"))
+        websocket.receive_json()
+        websocket.send_json(
+            group_message(
+                854,
+                200,
+                "/trpg character Lin | A careful archivist who keeps old catalogues.",
+            )
+        )
+        rejected = websocket.receive_json()
+        websocket.send_json(
+            group_message(
+                855,
+                200,
+                "/trpg character Lin | A careful archivist carrying the sealed wing key.",
+            )
+        )
+        accepted = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert rejected["params"]["message"]
+    assert "sealed wing key" in rejected["params"]["message"]
+    assert_player_facing_prepare_message(rejected["params"]["message"])
+    assert accepted["params"]["message"]
+    assert_player_facing_prepare_message(accepted["params"]["message"])
+    assert "Lin" in accepted["params"]["message"]
+    assert job["checkpoint"]["step"] == "character-confirmation"
+    rejection = [
+        event
+        for event in events
+        if event["kind"] == "prepare-character-draft-rejected"
+        and event["payload"].get("reason") == "hard-requirements-not-met"
+    ][0]
+    assert rejection["payload"]["missingRequirements"][0]["mustMention"] == "sealed wing key"
+    assert "Lin" in accepted["params"]["message"]
+    submitted = [
+        event for event in events if event["kind"] == "prepare-character-draft-submitted"
+    ][0]
+    assert submitted["payload"]["characterDraft"]["name"] == "Lin"
+
+
+def test_napcat_prepare_job_rejects_character_draft_outside_stat_standard(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(
+        tmp_path / "observatory.scenario-bundle.zip",
+        include_player_entry_context=True,
+        include_character_mapping_context=True,
+    )
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(856, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+        websocket.send_json(group_message(857, 200, "/trpg choose keeper"))
+        websocket.receive_json()
+        websocket.send_json(
+            group_message(
+                858,
+                200,
+                "/trpg character Lin | A careful archivist. Nerve 5.",
+            )
+        )
+        rejected = websocket.receive_json()
+        websocket.send_json(
+            group_message(
+                859,
+                200,
+                "/trpg character Lin | A careful archivist. Nerve 2.",
+            )
+        )
+        accepted = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+    rejection = [
+        event
+        for event in events
+        if event["kind"] == "prepare-character-draft-rejected"
+        and event["payload"].get("reason") == "stat-standard-not-met"
+    ][0]
+
+    assert rejected["params"]["message"]
+    assert "Nerve" in rejected["params"]["message"]
+    assert "2" in rejected["params"]["message"]
+    assert_player_facing_prepare_message(rejected["params"]["message"])
+    assert accepted["params"]["message"]
+    assert_player_facing_prepare_message(accepted["params"]["message"])
+    assert job["checkpoint"]["step"] == "character-confirmation"
+    assert job["checkpoint"]["pendingCharacterDrafts"]["200"]["stats"] == {"nerve": 2}
+    assert rejection["payload"]["statIssues"] == [
+        {"statId": "nerve", "label": "Nerve", "value": 5, "maxRank": 2}
+    ]
+
+
+def test_napcat_prepare_job_rejects_character_draft_below_stat_standard_minimum(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(
+        tmp_path / "observatory.scenario-bundle.zip",
+        include_player_entry_context=True,
+        include_character_mapping_context=True,
+        include_stat_minimum=True,
+    )
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(1040, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+        websocket.send_json(group_message(1041, 200, "/trpg choose keeper"))
+        websocket.receive_json()
+        websocket.send_json(
+            group_message(
+                1042,
+                200,
+                "/trpg character Lin | A careful archivist. Nerve -1.",
+            )
+        )
+        rejected = websocket.receive_json()
+        websocket.send_json(
+            group_message(
+                1043,
+                200,
+                "/trpg character Lin | A careful archivist. Nerve 0.",
+            )
+        )
+        accepted = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+    rejection = [
+        event
+        for event in events
+        if event["kind"] == "prepare-character-draft-rejected"
+        and event["payload"].get("reason") == "stat-standard-not-met"
+    ][0]
+
+    assert rejected["params"]["message"]
+    assert "Nerve" in rejected["params"]["message"]
+    assert "-1" in rejected["params"]["message"]
+    assert "0" in rejected["params"]["message"]
+    assert_player_facing_prepare_message(rejected["params"]["message"])
+    assert accepted["params"]["message"]
+    assert_player_facing_prepare_message(accepted["params"]["message"])
+    assert job["checkpoint"]["step"] == "character-confirmation"
+    assert job["checkpoint"]["pendingCharacterDrafts"]["200"]["stats"] == {"nerve": 0}
+    assert rejection["payload"]["statIssues"] == [
+        {"statId": "nerve", "label": "Nerve", "value": -1, "minRank": 0}
+    ]
 
 
 def test_napcat_prepare_job_rejects_character_draft_before_casting_selection(tmp_path):
@@ -367,8 +2363,8 @@ def test_napcat_prepare_job_rejects_character_draft_before_casting_selection(tmp
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(860, 200, f"/trpg prepare {scenario_bundle_id}"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
 
         websocket.send_json(group_message(861, 200, "/trpg character Lin | Too early."))
         rejected = websocket.receive_json()
@@ -391,8 +2387,8 @@ def test_napcat_prepare_job_confirms_character_draft_for_session_binding(tmp_pat
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(870, 200, f"/trpg prepare {scenario_bundle_id}"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
 
         websocket.send_json(group_message(871, 200, "/trpg choose keeper"))
         websocket.receive_json()
@@ -424,9 +2420,379 @@ def test_napcat_prepare_job_confirms_character_draft_for_session_binding(tmp_pat
         "pcId": character["id"],
     }
     assert "Lin" in confirmed["params"]["message"]
-    assert "difficulty-selection" in confirmed["params"]["message"]
+    assert_player_facing_prepare_message(confirmed["params"]["message"])
     assert events[-1]["kind"] == "prepare-character-confirmed"
     assert events[-1]["payload"]["character"]["id"] == character["id"]
+
+
+def test_napcat_prepare_job_confirms_character_draft_from_natural_language(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(874, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+
+        websocket.send_json(group_message(875, 200, "I want to be the Keeper."))
+        websocket.receive_json()
+        websocket.send_json(
+            group_message(
+                876,
+                200,
+                "My character is Lin, a careful archivist who keeps the sealed-wing keys.",
+            )
+        )
+        websocket.receive_json()
+        websocket.send_json(group_message(877, 200, "Yes, that is right."))
+        confirmed = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+    character = job["checkpoint"]["confirmedCharacters"][0]
+
+    assert job["checkpoint"]["step"] == "difficulty-selection"
+    assert "pendingCharacterDrafts" not in job["checkpoint"]
+    assert character["name"] == "Lin"
+    assert character["castingOptionRef"] == "keeper"
+    assert "Lin" in confirmed["params"]["message"]
+    assert events[-1]["kind"] == "prepare-character-confirmed"
+    assert events[-1]["payload"]["sourceText"] == "Yes, that is right."
+
+
+def test_napcat_prepare_job_confirms_character_draft_from_chinese_natural_language(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(878, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+
+        websocket.send_json(group_message(879, 200, "我想选 keeper"))
+        websocket.receive_json()
+        websocket.send_json(
+            group_message(
+                880,
+                200,
+                "我的角色叫林，是一个保管旧钥匙的谨慎档案员。",
+            )
+        )
+        websocket.receive_json()
+        websocket.send_json(group_message(881, 200, "对，就这样。"))
+        confirmed = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+    character = job["checkpoint"]["confirmedCharacters"][0]
+
+    assert job["checkpoint"]["step"] == "difficulty-selection"
+    assert "pendingCharacterDrafts" not in job["checkpoint"]
+    assert character["name"] == "林"
+    assert character["castingOptionRef"] == "keeper"
+    assert "林" in confirmed["params"]["message"]
+    assert events[-1]["kind"] == "prepare-character-confirmed"
+    assert events[-1]["payload"]["sourceText"] == "对，就这样。"
+
+
+def test_napcat_prepare_job_allows_second_player_character_before_difficulty(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(875, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+
+        websocket.send_json(group_message(876, 200, "/trpg choose keeper"))
+        websocket.receive_json()
+        websocket.send_json(group_message(877, 200, "/trpg character Lin | Keeper of old keys."))
+        websocket.receive_json()
+        websocket.send_json(group_message(878, 200, "/trpg confirm character"))
+        websocket.receive_json()
+
+        websocket.send_json(group_message(879, 201, "/trpg choose heir"))
+        second_selected = websocket.receive_json()
+        websocket.send_json(group_message(880, 201, "/trpg character Mara | Heir to the sealed wing."))
+        websocket.receive_json()
+        websocket.send_json(group_message(881, 201, "/trpg confirm character"))
+        second_confirmed = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    checkpoint = job["checkpoint"]
+    characters = checkpoint["confirmedCharacters"]
+    selected_casting = checkpoint["selectedCasting"]
+
+    assert checkpoint["step"] == "difficulty-selection"
+    assert checkpoint["prepareSeatBindings"] == {"200": "s1", "201": "s2"}
+    assert checkpoint["seats"] == [
+        {"seatId": "s1", "pcId": characters[0]["id"]},
+        {"seatId": "s2", "pcId": characters[1]["id"]},
+    ]
+    assert [character["name"] for character in characters] == ["Lin", "Mara"]
+    assert selected_casting == [
+        {"castingOptionRef": "keeper", "pcId": characters[0]["id"]},
+        {"castingOptionRef": "heir", "pcId": characters[1]["id"]},
+    ]
+    assert_player_facing_prepare_message(second_selected["params"]["message"])
+    assert "heir" in second_selected["params"]["message"]
+    assert_player_facing_prepare_message(second_confirmed["params"]["message"])
+
+
+def test_napcat_prepare_multiplayer_characters_are_packaged_in_session(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(883, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+
+        websocket.send_json(group_message(884, 200, "/trpg choose keeper"))
+        websocket.receive_json()
+        websocket.send_json(group_message(885, 200, "/trpg character Lin | Keeper of old keys."))
+        websocket.receive_json()
+        websocket.send_json(group_message(886, 200, "/trpg confirm character"))
+        websocket.receive_json()
+        websocket.send_json(group_message(887, 201, "/trpg choose heir"))
+        websocket.receive_json()
+        websocket.send_json(group_message(888, 201, "/trpg character Mara | Heir to the sealed wing."))
+        websocket.receive_json()
+        websocket.send_json(group_message(889, 201, "/trpg confirm character"))
+        websocket.receive_json()
+        websocket.send_json(group_message(890, 200, "/trpg difficulty hard"))
+        websocket.receive_json()
+        websocket.send_json(group_message(891, 200, "/trpg optional scar-clock"))
+        websocket.receive_json()
+        websocket.send_json(group_message(892, 200, "/trpg safety stop=pause; lines=eye injury; veils=romance"))
+        websocket.receive_json()
+        websocket.send_json(group_message(893, 200, "/trpg confirm table"))
+        websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    prepared_bundle_id = job["outputArtifactIds"][0]
+    artifact = client.get(f"/artifacts/{prepared_bundle_id}").json()
+    context = load_prepared_bundle_context(Path(artifact["path"]))
+    characters = context.session["playerCharacters"]
+
+    assert [character["name"] for character in characters] == ["Lin", "Mara"]
+    assert context.session["selectedCasting"] == [
+        {"castingOptionRef": "keeper", "pcId": characters[0]["id"]},
+        {"castingOptionRef": "heir", "pcId": characters[1]["id"]},
+    ]
+    assert context.session["seats"] == [
+        {"seatId": "s1", "pcId": characters[0]["id"]},
+        {"seatId": "s2", "pcId": characters[1]["id"]},
+    ]
+    assert context.run_state["party"] == [
+        {**characters[0], "seatId": "s1"},
+        {**characters[1], "seatId": "s2"},
+    ]
+
+
+def test_napcat_prepare_packs_secret_objectives_by_seat(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(
+        tmp_path / "observatory.scenario-bundle.zip",
+        include_secret_objectives=True,
+    )
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(1083, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+
+        websocket.send_json(group_message(1084, 200, "/trpg choose keeper"))
+        websocket.receive_json()
+        websocket.send_json(group_message(1085, 200, "/trpg character Lin | Keeper of old keys."))
+        websocket.receive_json()
+        websocket.send_json(group_message(1086, 200, "/trpg confirm character"))
+        websocket.receive_json()
+        websocket.send_json(group_message(1087, 201, "/trpg choose heir"))
+        websocket.receive_json()
+        websocket.send_json(group_message(1088, 201, "/trpg character Mara | Heir to the sealed wing."))
+        websocket.receive_json()
+        websocket.send_json(group_message(1089, 201, "/trpg confirm character"))
+        websocket.receive_json()
+        websocket.send_json(group_message(1090, 200, "/trpg difficulty hard"))
+        websocket.receive_json()
+        websocket.send_json(group_message(1091, 200, "/trpg optional scar-clock"))
+        websocket.receive_json()
+        websocket.send_json(group_message(1092, 200, "/trpg safety stop=pause; lines=eye injury; veils=romance"))
+        websocket.receive_json()
+        websocket.send_json(group_message(1093, 200, "/trpg confirm table"))
+        websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    prepared_bundle_id = job["outputArtifactIds"][0]
+    artifact = client.get(f"/artifacts/{prepared_bundle_id}").json()
+    context = load_prepared_bundle_context(Path(artifact["path"]))
+    characters = context.session["playerCharacters"]
+
+    assert context.session["seats"] == [
+        {
+            "seatId": "s1",
+            "pcId": characters[0]["id"],
+            "secretObjective": {
+                "goal": "Keep the sealed wing closed until dawn.",
+                "hiddenRole": "last keyholder",
+                "winsIf": "No one opens the sealed wing before dawn.",
+            },
+        },
+        {
+            "seatId": "s2",
+            "pcId": characters[1]["id"],
+            "secretObjective": {
+                "goal": "Open the sealed wing and recover the family ledger.",
+                "hiddenRole": "dispossessed heir",
+                "winsIf": "The family ledger leaves the observatory with you.",
+            },
+        },
+    ]
+    secret_entities = context.run_state["worldState"]["overlay"]["secretObjectives"]
+    assert secret_entities == [
+        {
+            "seatId": "s1",
+            "pcId": characters[0]["id"],
+            "audience": [characters[0]["id"]],
+            "secretObjective": context.session["seats"][0]["secretObjective"],
+        },
+        {
+            "seatId": "s2",
+            "pcId": characters[1]["id"],
+            "audience": [characters[1]["id"]],
+            "secretObjective": context.session["seats"][1]["secretObjective"],
+        },
+    ]
+
+
+def test_napcat_run_start_preserves_prepare_qq_seat_bindings(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(894, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+
+        websocket.send_json(group_message(895, 200, "/trpg choose keeper"))
+        websocket.receive_json()
+        websocket.send_json(group_message(896, 200, "/trpg character Lin | Keeper of old keys."))
+        websocket.receive_json()
+        websocket.send_json(group_message(897, 200, "/trpg confirm character"))
+        websocket.receive_json()
+        websocket.send_json(group_message(898, 201, "/trpg choose heir"))
+        websocket.receive_json()
+        websocket.send_json(group_message(899, 201, "/trpg character Mara | Heir to the sealed wing."))
+        websocket.receive_json()
+        websocket.send_json(group_message(1000, 201, "/trpg confirm character"))
+        websocket.receive_json()
+        websocket.send_json(group_message(1001, 200, "/trpg difficulty hard"))
+        websocket.receive_json()
+        websocket.send_json(group_message(1002, 200, "/trpg optional scar-clock"))
+        websocket.receive_json()
+        websocket.send_json(group_message(1003, 200, "/trpg safety stop=pause; lines=eye injury; veils=romance"))
+        websocket.receive_json()
+        websocket.send_json(group_message(1004, 200, "/trpg confirm table"))
+        websocket.receive_json()
+        prepared_bundle_id = client.get(f"/jobs/{job_id}").json()["outputArtifactIds"][0]
+
+        websocket.send_json(group_message(1005, 200, f"/trpg start {prepared_bundle_id}"))
+        websocket.receive_json()
+        websocket.send_json(group_message(1006, 201, "/join"))
+        joined_second = websocket.receive_json()
+        websocket.send_json(private_message(1007, 201, "I hide the family signet."))
+        private_recorded = websocket.receive_json()
+
+    binding = client.get("/adapters/napcat/bindings").json()["items"][0]
+    runtime_seat = app.state.floor_runtime.seats.binding_for_user(binding["tableId"], "201")
+
+    assert "s2" in joined_second["params"]["message"]
+    assert private_recorded == {"ok": True, "kind": "message"}
+    assert runtime_seat is not None
+    assert runtime_seat.seat_key == "s2"
+    assert app.state.floor_runtime.messages["1007"].seat_key == "s2"
+
+
+def test_napcat_prepare_allows_second_private_safety_before_table_confirmation(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(1008, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+        websocket.send_json(group_message(1009, 200, "/trpg choose keeper"))
+        websocket.receive_json()
+        websocket.send_json(group_message(1010, 200, "/trpg character Lin | Keeper of old keys."))
+        websocket.receive_json()
+        websocket.send_json(group_message(1011, 200, "/trpg confirm character"))
+        websocket.receive_json()
+        websocket.send_json(group_message(1012, 201, "/trpg choose heir"))
+        websocket.receive_json()
+        websocket.send_json(group_message(1013, 201, "/trpg character Mara | Heir to the sealed wing."))
+        websocket.receive_json()
+        websocket.send_json(group_message(1014, 201, "/trpg confirm character"))
+        websocket.receive_json()
+        websocket.send_json(group_message(1015, 200, "/trpg difficulty hard"))
+        websocket.receive_json()
+        websocket.send_json(group_message(1016, 200, "/trpg optional scar-clock"))
+        websocket.receive_json()
+
+        websocket.send_json(
+            private_message(
+                1017,
+                200,
+                "Stop signal is pause; lines are eye injury; veils are romance.",
+            )
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            private_message(
+                1018,
+                201,
+                "Stop signal is pause; lines are family harm; veils are betrayal.",
+            )
+        )
+        second_recorded = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+
+    assert second_recorded["action"] == "send_private_msg"
+    assert second_recorded["params"]["user_id"] == 201
+    assert "family harm" not in second_recorded["params"]["message"]
+    assert job["checkpoint"]["step"] == "table-confirmation"
+    assert job["checkpoint"]["safety"] == {
+        "stopSignal": "pause",
+        "lines": ["eye injury", "family harm"],
+        "veils": ["romance", "betrayal"],
+        "perPlayer": [
+            {
+                "seat": "s1",
+                "lines": ["eye injury"],
+                "veils": ["romance"],
+            },
+            {
+                "seat": "s2",
+                "lines": ["family harm"],
+                "veils": ["betrayal"],
+            },
+        ],
+    }
 
 
 def test_napcat_prepare_job_rejects_character_confirmation_without_draft(tmp_path):
@@ -437,8 +2803,8 @@ def test_napcat_prepare_job_rejects_character_confirmation_without_draft(tmp_pat
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(880, 200, f"/trpg prepare {scenario_bundle_id}"))
-        started = websocket.receive_json()
-        job_id = extract_job_id(started["params"]["message"])
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
 
         websocket.send_json(group_message(881, 200, "/trpg choose keeper"))
         websocket.receive_json()
@@ -450,7 +2816,7 @@ def test_napcat_prepare_job_rejects_character_confirmation_without_draft(tmp_pat
 
     assert job["checkpoint"]["step"] == "character-creation"
     assert "confirmedCharacters" not in job["checkpoint"]
-    assert "等待你确认" in rejected["params"]["message"]
+    assert "等待" in rejected["params"]["message"]
     assert events[-1]["kind"] == "prepare-character-confirm-rejected"
     assert events[-1]["payload"]["reason"] == "no-pending-character-draft"
 
@@ -462,7 +2828,7 @@ def test_napcat_prepare_job_selects_difficulty_from_scenario_menu(tmp_path):
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        job_id = advance_prepare_job_to_difficulty_selection(websocket, scenario_bundle_id)
+        job_id = advance_prepare_job_to_difficulty_selection(app, websocket, scenario_bundle_id)
         websocket.send_json(group_message(910, 200, "/trpg difficulty hard"))
         selected = websocket.receive_json()
 
@@ -472,7 +2838,7 @@ def test_napcat_prepare_job_selects_difficulty_from_scenario_menu(tmp_path):
     assert job["checkpoint"]["step"] == "optional-rules-selection"
     assert job["checkpoint"]["selectedDifficulty"] == "hard"
     assert "hard" in selected["params"]["message"]
-    assert "optional-rules-selection" in selected["params"]["message"]
+    assert_player_facing_prepare_message(selected["params"]["message"])
     assert events[-1]["kind"] == "prepare-difficulty-selected"
     assert events[-1]["payload"]["difficultyPresetRef"] == "hard"
 
@@ -484,7 +2850,7 @@ def test_napcat_prepare_job_selects_difficulty_from_natural_language(tmp_path):
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        job_id = advance_prepare_job_to_difficulty_selection(websocket, scenario_bundle_id)
+        job_id = advance_prepare_job_to_difficulty_selection(app, websocket, scenario_bundle_id)
         websocket.send_json(group_message(915, 200, "I vote for hard."))
         selected = websocket.receive_json()
 
@@ -506,7 +2872,7 @@ def test_napcat_prepare_job_rejects_difficulty_outside_scenario_menu(tmp_path):
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        job_id = advance_prepare_job_to_difficulty_selection(websocket, scenario_bundle_id)
+        job_id = advance_prepare_job_to_difficulty_selection(app, websocket, scenario_bundle_id)
         websocket.send_json(group_message(920, 200, "/trpg difficulty nightmare"))
         rejected = websocket.receive_json()
 
@@ -516,7 +2882,7 @@ def test_napcat_prepare_job_rejects_difficulty_outside_scenario_menu(tmp_path):
     assert job["checkpoint"]["step"] == "difficulty-selection"
     assert "selectedDifficulty" not in job["checkpoint"]
     assert "nightmare" in rejected["params"]["message"]
-    assert "build-world" in rejected["params"]["message"]
+    assert_player_facing_prepare_message(rejected["params"]["message"])
     assert events[-1]["kind"] == "prepare-difficulty-rejected"
     assert events[-1]["payload"]["difficultyPresetRef"] == "nightmare"
 
@@ -528,7 +2894,7 @@ def test_napcat_prepare_job_selects_optional_rule_from_scenario_menu(tmp_path):
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        job_id = advance_prepare_job_to_optional_rules_selection(websocket, scenario_bundle_id)
+        job_id = advance_prepare_job_to_optional_rules_selection(app, websocket, scenario_bundle_id)
         websocket.send_json(group_message(930, 200, "/trpg optional scar-clock"))
         selected = websocket.receive_json()
 
@@ -538,7 +2904,7 @@ def test_napcat_prepare_job_selects_optional_rule_from_scenario_menu(tmp_path):
     assert job["checkpoint"]["step"] == "safety-setup"
     assert job["checkpoint"]["selectedOptionalRules"] == ["scar-clock"]
     assert "scar-clock" in selected["params"]["message"]
-    assert "safety-setup" in selected["params"]["message"]
+    assert_player_facing_prepare_message(selected["params"]["message"])
     assert events[-1]["kind"] == "prepare-optional-rules-selected"
     assert events[-1]["payload"]["optionalRuleRefs"] == ["scar-clock"]
 
@@ -550,7 +2916,7 @@ def test_napcat_prepare_job_selects_optional_rule_from_natural_language(tmp_path
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        job_id = advance_prepare_job_to_optional_rules_selection(websocket, scenario_bundle_id)
+        job_id = advance_prepare_job_to_optional_rules_selection(app, websocket, scenario_bundle_id)
         websocket.send_json(group_message(940, 200, "Let's use Scar Clock for pressure."))
         selected = websocket.receive_json()
 
@@ -565,6 +2931,28 @@ def test_napcat_prepare_job_selects_optional_rule_from_natural_language(tmp_path
     assert "scar-clock" in selected["params"]["message"]
 
 
+def test_napcat_prepare_job_selects_no_optional_rules_from_natural_language(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_optional_rules_selection(app, websocket, scenario_bundle_id)
+        websocket.send_json(group_message(941, 200, "先不加可选规则，保持干净一点。"))
+        selected = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert job["checkpoint"]["step"] == "safety-setup"
+    assert job["checkpoint"]["selectedOptionalRules"] == []
+    assert events[-1]["kind"] == "prepare-optional-rules-selected"
+    assert events[-1]["payload"]["optionalRuleRefs"] == []
+    assert events[-1]["payload"]["sourceText"] == "先不加可选规则，保持干净一点。"
+    assert_player_facing_prepare_message(selected["params"]["message"])
+
+
 def test_napcat_prepare_job_rejects_optional_rule_outside_scenario_menu(tmp_path):
     app = make_app(tmp_path)
     bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
@@ -572,7 +2960,7 @@ def test_napcat_prepare_job_rejects_optional_rule_outside_scenario_menu(tmp_path
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        job_id = advance_prepare_job_to_optional_rules_selection(websocket, scenario_bundle_id)
+        job_id = advance_prepare_job_to_optional_rules_selection(app, websocket, scenario_bundle_id)
         websocket.send_json(group_message(950, 200, "/trpg optional doom-clock"))
         rejected = websocket.receive_json()
 
@@ -582,7 +2970,7 @@ def test_napcat_prepare_job_rejects_optional_rule_outside_scenario_menu(tmp_path
     assert job["checkpoint"]["step"] == "optional-rules-selection"
     assert "selectedOptionalRules" not in job["checkpoint"]
     assert "doom-clock" in rejected["params"]["message"]
-    assert "build-world" in rejected["params"]["message"]
+    assert_player_facing_prepare_message(rejected["params"]["message"])
     assert events[-1]["kind"] == "prepare-optional-rules-rejected"
     assert events[-1]["payload"]["optionalRuleRefs"] == ["doom-clock"]
 
@@ -594,7 +2982,7 @@ def test_napcat_prepare_job_records_public_safety_from_command(tmp_path):
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        job_id = advance_prepare_job_to_safety_setup(websocket, scenario_bundle_id)
+        job_id = advance_prepare_job_to_safety_setup(app, websocket, scenario_bundle_id)
         websocket.send_json(
             group_message(
                 960,
@@ -613,7 +3001,7 @@ def test_napcat_prepare_job_records_public_safety_from_command(tmp_path):
         "lines": ["eye injury", "animal harm"],
         "veils": ["romance"],
     }
-    assert "table-confirmation" in recorded["params"]["message"]
+    assert_player_facing_prepare_message(recorded["params"]["message"])
     assert events[-1]["kind"] == "prepare-safety-recorded"
     assert events[-1]["payload"]["safety"]["stopSignal"] == "pause"
 
@@ -625,7 +3013,7 @@ def test_napcat_prepare_job_records_public_safety_from_natural_language(tmp_path
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        job_id = advance_prepare_job_to_safety_setup(websocket, scenario_bundle_id)
+        job_id = advance_prepare_job_to_safety_setup(app, websocket, scenario_bundle_id)
         websocket.send_json(
             group_message(
                 970,
@@ -648,7 +3036,86 @@ def test_napcat_prepare_job_records_public_safety_from_natural_language(tmp_path
     assert events[-1]["payload"]["sourceText"] == (
         "Stop signal is pause; lines are eye injury; veils are romance."
     )
-    assert "table-confirmation" in recorded["params"]["message"]
+    assert_player_facing_prepare_message(recorded["params"]["message"])
+
+
+def test_napcat_prepare_job_records_public_safety_from_chinese_natural_language(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_safety_setup(app, websocket, scenario_bundle_id)
+        websocket.send_json(
+            group_message(
+                971,
+                200,
+                "安全信号用 pause，底线是 eye injury，淡出 romance。",
+            )
+        )
+        recorded = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert job["checkpoint"]["step"] == "table-confirmation"
+    assert job["checkpoint"]["safety"] == {
+        "stopSignal": "pause",
+        "lines": ["eye injury"],
+        "veils": ["romance"],
+    }
+    assert events[-1]["kind"] == "prepare-safety-recorded"
+    assert events[-1]["payload"]["sourceText"] == "安全信号用 pause，底线是 eye injury，淡出 romance。"
+    assert_player_facing_prepare_message(recorded["params"]["message"])
+
+
+def test_napcat_prepare_job_records_private_safety_without_group_leak(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_safety_setup(app, websocket, scenario_bundle_id)
+        websocket.send_json(
+            private_message(
+                971,
+                200,
+                "Stop signal is pause; lines are eye injury; veils are romance.",
+            )
+        )
+        recorded = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert recorded["action"] == "send_private_msg"
+    assert recorded["params"]["user_id"] == 200
+    assert_player_facing_prepare_message(recorded["params"]["message"])
+    assert "eye injury" not in recorded["params"]["message"]
+    assert "romance" not in recorded["params"]["message"]
+
+    assert job["checkpoint"]["step"] == "table-confirmation"
+    assert job["checkpoint"]["prepareSeatBindings"] == {"200": "s1"}
+    assert job["checkpoint"]["safety"] == {
+        "stopSignal": "pause",
+        "lines": ["eye injury"],
+        "veils": ["romance"],
+        "perPlayer": [
+            {
+                "seat": "s1",
+                "lines": ["eye injury"],
+                "veils": ["romance"],
+            }
+        ],
+    }
+    assert events[-1]["kind"] == "prepare-safety-recorded"
+    assert events[-1]["payload"]["source"] == "napcat-private"
+    assert events[-1]["payload"]["seatKey"] == "s1"
+    assert events[-1]["payload"]["sourceText"] == (
+        "Stop signal is pause; lines are eye injury; veils are romance."
+    )
 
 
 def test_napcat_prepare_job_confirms_table_and_registers_prepared_bundle(tmp_path):
@@ -658,7 +3125,7 @@ def test_napcat_prepare_job_confirms_table_and_registers_prepared_bundle(tmp_pat
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        job_id = advance_prepare_job_to_table_confirmation(websocket, scenario_bundle_id)
+        job_id = advance_prepare_job_to_table_confirmation(app, websocket, scenario_bundle_id)
         websocket.send_json(group_message(980, 200, "/trpg confirm table"))
         confirmed = websocket.receive_json()
 
@@ -675,8 +3142,8 @@ def test_napcat_prepare_job_confirms_table_and_registers_prepared_bundle(tmp_pat
     assert artifact["bundleStatus"] == "valid"
     assert prepared_bundle_path.exists()
     assert prepared_bundle_path.name == "observatory.prepared-bundle.zip"
-    assert f"preparedBundle={prepared_bundle_id}" in confirmed["params"]["message"]
-    assert "run-world" in confirmed["params"]["message"]
+    assert_player_facing_prepare_completion_message(confirmed["params"]["message"])
+    assert "开始" in confirmed["params"]["message"]
 
     context = load_prepared_bundle_context(prepared_bundle_path)
     assert context.manifest["bundleType"] == "prepared"
@@ -705,10 +3172,238 @@ def test_napcat_prepare_job_confirms_table_and_registers_prepared_bundle(tmp_pat
         "scenarioRef": "observatory.scn.json",
         "sessionRef": "observatory.session.json",
     }
-    assert context.run_state["party"] == context.session["playerCharacters"]
+    assert context.run_state["party"] == [
+        {**context.session["playerCharacters"][0], "seatId": "s1"}
+    ]
     assert context.run_state["worldState"] == {"basePins": [], "overlay": {}}
     assert events[-1]["kind"] == "prepare-table-confirmed"
     assert events[-1]["payload"]["preparedBundleArtifactId"] == prepared_bundle_id
+
+
+def test_napcat_prepare_job_confirms_table_from_chinese_natural_language(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+    confirmation_text = "\u53ef\u4ee5\u5f00\u59cb\u4e86"
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_table_confirmation(app, websocket, scenario_bundle_id)
+        websocket.send_json(group_message(1794, 200, confirmation_text))
+        confirmed = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert job["status"] == "completed"
+    assert job["checkpoint"]["step"] == "completed"
+    assert job["outputArtifactIds"]
+    assert_player_facing_prepare_completion_message(confirmed["params"]["message"])
+    assert events[-1]["kind"] == "prepare-table-confirmed"
+    assert events[-1]["payload"]["sourceText"] == confirmation_text
+
+
+def test_napcat_prepare_table_runs_engine_validation_before_registering_bundle(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_table_confirmation(app, websocket, scenario_bundle_id)
+        websocket.send_json(group_message(1795, 200, "/trpg confirm table"))
+        websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    prepared_bundle_id = job["outputArtifactIds"][0]
+    artifact = client.get(f"/artifacts/{prepared_bundle_id}").json()
+    log_file = Path(app.state.settings.trpg_skill_source) / "engine-calls.jsonl"
+    calls = [
+        json.loads(line)
+        for line in log_file.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+
+    assert calls[0]["tool"] == "validate"
+    assert calls[0]["args"][0].endswith("observatory.session.json")
+    assert calls[1]["tool"] == "bundle"
+    assert calls[1]["args"] == ["verify", artifact["path"]]
+    assert artifact["validationStatus"] == "valid"
+    assert artifact["bundleStatus"] == "valid"
+
+
+def test_napcat_prepare_table_rejects_when_engine_validation_fails(tmp_path):
+    app = make_app(tmp_path)
+    source_root = Path(app.state.settings.trpg_skill_source)
+    log_file = source_root / "engine-calls.jsonl"
+    (source_root / "engine" / "validate.py").write_text(
+        "import json, sys\n"
+        f"open({str(log_file)!r}, 'a', encoding='utf-8').write(json.dumps("
+        "{'tool': 'validate', 'args': sys.argv[1:]}, ensure_ascii=False) + '\\n')\n"
+        "print('session invalid')\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_table_confirmation(app, websocket, scenario_bundle_id)
+        websocket.send_json(group_message(1796, 200, "/trpg confirm table"))
+        rejected = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+    rejection = [
+        event
+        for event in events
+        if event["kind"] == "prepare-table-confirm-rejected"
+        and event["payload"].get("reason") == "prepared-output-validation-failed"
+    ][0]
+
+    assert job["status"] == "waiting-for-user"
+    assert job["checkpoint"]["step"] == "table-confirmation"
+    assert job["outputArtifactIds"] == []
+    assert "还不能开场" in rejected["params"]["message"]
+    assert_player_facing_prepare_message(rejected["params"]["message"])
+    assert rejection["payload"]["validationReport"]["status"] == "invalid"
+    assert rejection["payload"]["validationReport"]["checks"][0]["check"] == "validate-session"
+
+
+def test_napcat_prepare_job_rejects_table_confirmation_below_party_size_min(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(
+        tmp_path / "observatory.scenario-bundle.zip",
+        party_size={"min": 2, "max": 3, "supportsSolo": False},
+    )
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_table_confirmation(app, websocket, scenario_bundle_id)
+        websocket.send_json(group_message(981, 200, "/trpg confirm table"))
+        rejected = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert job["status"] == "waiting-for-user"
+    assert job["checkpoint"]["step"] == "table-confirmation"
+    assert job["outputArtifactIds"] == []
+    assert "2" in rejected["params"]["message"]
+    assert "1" in rejected["params"]["message"]
+    assert_player_facing_prepare_message(rejected["params"]["message"])
+    rejection = [
+        event
+        for event in events
+        if event["kind"] == "prepare-table-confirm-rejected"
+        and event["payload"].get("reason") == "party-size-not-met"
+    ][0]
+    assert rejection["payload"]["partySize"] == {
+        "min": 2,
+        "max": 3,
+        "actual": 1,
+    }
+
+
+def test_napcat_prepare_table_packages_player_entry_context_for_run(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(
+        tmp_path / "observatory.scenario-bundle.zip",
+        include_player_entry_context=True,
+    )
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_table_confirmation(app, websocket, scenario_bundle_id)
+        websocket.send_json(group_message(981, 200, "/trpg confirm table"))
+        websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    prepared_bundle_id = job["outputArtifactIds"][0]
+    artifact = client.get(f"/artifacts/{prepared_bundle_id}").json()
+    context = load_prepared_bundle_context(Path(artifact["path"]))
+
+    assert context.session["accessPointsShown"] == [
+        {
+            "id": "locked-stair",
+            "title": "Locked Stair",
+            "descriptionSpoilerFree": "A stairwell lock recognizes an old brass key.",
+            "appliesToCasting": ["keeper"],
+        }
+    ]
+    assert context.session["strongStartShown"] == [
+        {
+            "id": "clock-strikes",
+            "title": "Clock Strikes",
+            "descriptionSpoilerFree": "The table opens as the dome clock strikes thirteen.",
+            "appliesToCasting": ["keeper"],
+        }
+    ]
+    assert "statSchema" not in context.session
+    assert context.scenario["statSchema"]["dimensions"][0]["id"] == "nerve"
+
+
+def test_napcat_prepare_maps_character_details_into_session_and_run_party(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(
+        tmp_path / "observatory.scenario-bundle.zip",
+        include_player_entry_context=True,
+        include_character_mapping_context=True,
+    )
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(982, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+        websocket.send_json(group_message(983, 200, "/trpg choose keeper"))
+        websocket.receive_json()
+        websocket.send_json(
+            group_message(
+                984,
+                200,
+                (
+                    "/trpg character Lin | A careful archivist who keeps the sealed-wing keys. "
+                    "Nerve 2. Drive: protect the sealed wing. "
+                    "Leverage: old etiquette. Mechanic: starter:archivist."
+                ),
+            )
+        )
+        websocket.receive_json()
+        websocket.send_json(group_message(985, 200, "/trpg confirm character"))
+        websocket.receive_json()
+        websocket.send_json(group_message(986, 200, "/trpg difficulty hard"))
+        websocket.receive_json()
+        websocket.send_json(group_message(987, 200, "/trpg optional scar-clock"))
+        websocket.receive_json()
+        websocket.send_json(group_message(988, 200, "/trpg safety stop=pause"))
+        websocket.receive_json()
+        websocket.send_json(group_message(989, 200, "/trpg confirm table"))
+        websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    prepared_bundle_id = job["outputArtifactIds"][0]
+    artifact = client.get(f"/artifacts/{prepared_bundle_id}").json()
+    context = load_prepared_bundle_context(Path(artifact["path"]))
+    character = job["checkpoint"]["confirmedCharacters"][0]
+    expected_details = {
+        "stats": {"nerve": 2},
+        "leverage": ["old etiquette"],
+        "drives": {"primary": "protect the sealed wing"},
+        "mechanics": [{"contentRef": "starter:archivist", "params": {}}],
+    }
+
+    assert character["name"] == "Lin"
+    assert character["castingOptionRef"] == "keeper"
+    assert character["preferences"].startswith("A careful archivist")
+    for field, expected in expected_details.items():
+        assert character[field] == expected
+    assert context.session["playerCharacters"][0] == character
+    assert context.run_state["party"][0] == {**character, "seatId": "s1"}
 
 
 def test_napcat_prepare_job_confirms_table_from_natural_language(tmp_path):
@@ -718,7 +3413,7 @@ def test_napcat_prepare_job_confirms_table_from_natural_language(tmp_path):
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        job_id = advance_prepare_job_to_table_confirmation(websocket, scenario_bundle_id)
+        job_id = advance_prepare_job_to_table_confirmation(app, websocket, scenario_bundle_id)
         websocket.send_json(group_message(981, 200, "Everything looks good, let's start."))
         confirmed = websocket.receive_json()
 
@@ -728,9 +3423,51 @@ def test_napcat_prepare_job_confirms_table_from_natural_language(tmp_path):
 
     assert job["status"] == "completed"
     assert job["result"]["preparedBundleArtifactId"] == prepared_bundle_id
-    assert f"preparedBundle={prepared_bundle_id}" in confirmed["params"]["message"]
+    assert_player_facing_prepare_completion_message(confirmed["params"]["message"])
     assert events[-1]["kind"] == "prepare-table-confirmed"
     assert events[-1]["payload"]["sourceText"] == "Everything looks good, let's start."
+
+
+def test_napcat_prepare_private_safety_is_packaged_in_session(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_safety_setup(app, websocket, scenario_bundle_id)
+        websocket.send_json(
+            private_message(
+                972,
+                200,
+                "Stop signal is pause; lines are eye injury; veils are romance.",
+            )
+        )
+        websocket.receive_json()
+        websocket.send_json(group_message(973, 200, "/trpg confirm table"))
+        confirmed = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    prepared_bundle_id = job["outputArtifactIds"][0]
+    artifact = client.get(f"/artifacts/{prepared_bundle_id}").json()
+    context = load_prepared_bundle_context(Path(artifact["path"]))
+
+    assert_player_facing_prepare_completion_message(confirmed["params"]["message"])
+    assert context.session["seats"] == [
+        {"seatId": "s1", "pcId": job["checkpoint"]["confirmedCharacters"][0]["id"]}
+    ]
+    assert context.session["safety"] == {
+        "stopSignal": "pause",
+        "lines": ["eye injury"],
+        "veils": ["romance"],
+        "perPlayer": [
+            {
+                "seat": "s1",
+                "lines": ["eye injury"],
+                "veils": ["romance"],
+            }
+        ],
+    }
 
 
 def test_napcat_prepare_completion_releases_group_for_run_commands(tmp_path):
@@ -740,7 +3477,7 @@ def test_napcat_prepare_completion_releases_group_for_run_commands(tmp_path):
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        job_id = advance_prepare_job_to_table_confirmation(websocket, scenario_bundle_id)
+        job_id = advance_prepare_job_to_table_confirmation(app, websocket, scenario_bundle_id)
         websocket.send_json(group_message(982, 200, "/trpg confirm table"))
         websocket.receive_json()
         prepared_bundle_id = client.get(f"/jobs/{job_id}").json()["outputArtifactIds"][0]
@@ -755,8 +3492,94 @@ def test_napcat_prepare_completion_releases_group_for_run_commands(tmp_path):
     job = client.get(f"/jobs/{job_id}").json()
 
     assert job["status"] == "completed"
-    assert f"preparedBundle={prepared_bundle_id}" in started["params"]["message"]
+    assert "preparedBundle=" not in started["params"]["message"]
+    assert "/trpg" not in started["params"]["message"]
     assert joined["action"] == "send_group_msg"
     assert "s1" in joined["params"]["message"]
     assert recorded == {"ok": True, "kind": "message"}
     assert app.state.floor_runtime.messages["985"].text == "I listen at the sealed wing."
+
+
+def test_napcat_run_start_accepts_artifact_id_inside_natural_language(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_table_confirmation(app, websocket, scenario_bundle_id)
+        websocket.send_json(group_message(986, 200, "/trpg confirm table"))
+        websocket.receive_json()
+        prepared_bundle_id = client.get(f"/jobs/{job_id}").json()["outputArtifactIds"][0]
+
+        websocket.send_json(
+            group_message(
+                987,
+                200,
+                f"/trpg start 就用这份准备好的包 {prepared_bundle_id} 开场。",
+            )
+        )
+        started = websocket.receive_json()
+
+    assert "preparedBundle=" not in started["params"]["message"]
+    assert "/trpg" not in started["params"]["message"]
+    assert prepared_bundle_id
+
+
+def test_napcat_prepare_seat_binding_applies_to_run_group_messages_without_rejoin(tmp_path):
+    app = make_app(tmp_path)
+    app.state.floor_runtime.provider = RecordingProvider()
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_table_confirmation(app, websocket, scenario_bundle_id)
+        websocket.send_json(group_message(989, 200, "/trpg confirm table"))
+        websocket.receive_json()
+        prepared_bundle_id = client.get(f"/jobs/{job_id}").json()["outputArtifactIds"][0]
+
+        websocket.send_json(group_message(990, 200, f"/trpg start {prepared_bundle_id}"))
+        started = websocket.receive_json()
+        websocket.send_json(group_message(991, 200, "I listen at the sealed wing."))
+        recorded = websocket.receive_json()
+        websocket.send_json(group_message(992, 200, "/go"))
+        public = websocket.receive_json()
+
+    prompt = app.state.floor_runtime.provider.requests[0].messages[1]["content"]
+
+    assert prepared_bundle_id
+    assert started["action"] == "send_group_msg"
+    assert recorded == {"ok": True, "kind": "message"}
+    assert public["action"] == "send_group_msg"
+    assert "'seat': 's1'" in prompt
+    assert "I listen at the sealed wing." in prompt
+
+
+def test_napcat_prepare_completion_can_start_run_from_natural_language(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_table_confirmation(app, websocket, scenario_bundle_id)
+        websocket.send_json(group_message(986, 200, "/trpg confirm table"))
+        confirmed = websocket.receive_json()
+        prepared_bundle_id = client.get(f"/jobs/{job_id}").json()["outputArtifactIds"][0]
+
+        websocket.send_json(group_message(987, 200, "开始"))
+        started = websocket.receive_json()
+        websocket.send_json(group_message(988, 200, "/join"))
+        joined = websocket.receive_json()
+
+    binding = client.get("/adapters/napcat/bindings").json()["items"][0]
+    table = client.get(f"/tables/{binding['tableId']}").json()
+
+    assert_player_facing_prepare_completion_message(confirmed["params"]["message"])
+    assert table["preparedBundleArtifactId"] == prepared_bundle_id
+    assert started["action"] == "send_group_msg"
+    assert "preparedBundle=" not in started["params"]["message"]
+    assert "/trpg" not in started["params"]["message"]
+    assert joined["action"] == "send_group_msg"
+    assert "s1" in joined["params"]["message"]

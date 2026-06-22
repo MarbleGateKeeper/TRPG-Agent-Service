@@ -1,5 +1,7 @@
 from enum import StrEnum
+import json
 from pathlib import Path
+from zipfile import BadZipFile, ZipFile
 
 
 class ArtifactKind(StrEnum):
@@ -27,6 +29,13 @@ _SUFFIX_MAP = (
     (".review.md", ArtifactKind.REVIEW_MD),
 )
 
+_BUNDLE_TYPE_MAP = {
+    "scenario": ArtifactKind.SCENARIO_BUNDLE,
+    "prepared": ArtifactKind.PREPARED_BUNDLE,
+    "background-package": ArtifactKind.BACKGROUND_PACKAGE,
+    "rule-package": ArtifactKind.RULE_PACKAGE,
+}
+
 
 def detect_artifact_kind(path_or_name: str | Path) -> ArtifactKind:
     name = Path(path_or_name).name
@@ -34,3 +43,20 @@ def detect_artifact_kind(path_or_name: str | Path) -> ArtifactKind:
         if name.endswith(suffix):
             return kind
     return ArtifactKind.OTHER
+
+
+def read_bundle_manifest(path: str | Path) -> dict | None:
+    try:
+        with ZipFile(path, "r") as archive:
+            return json.loads(archive.read("manifest.json").decode("utf-8"))
+    except (BadZipFile, KeyError, OSError, json.JSONDecodeError):
+        return None
+
+
+def detect_artifact_kind_from_manifest(manifest: dict | None) -> ArtifactKind | None:
+    if not isinstance(manifest, dict):
+        return None
+    bundle_type = manifest.get("bundleType")
+    if not isinstance(bundle_type, str):
+        return None
+    return _BUNDLE_TYPE_MAP.get(bundle_type)

@@ -3,30 +3,61 @@ from fastapi import FastAPI
 from trpg_service.api import artifacts, jobs, napcat, napcat_bindings, outbox, runs, tables
 from trpg_service.ai.providers.factory import create_model_provider
 from trpg_service.config import Settings
+from trpg_service.engine_bridge.bundle import BundleBridge
+from trpg_service.engine_bridge.validate import ValidationBridge
 from trpg_service.floor.runtime import FloorRuntime
+from trpg_service.materials import ConfigurableWebSearcher
+from trpg_service.runners.build_world import BuildMilestoneRunner
+from trpg_service.runners.prepare_character import PrepareCharacterRunner
 from trpg_service.storage.artifact_paths import DatabaseArtifactPathResolver
 from trpg_service.storage.db import create_sqlite_engine, create_tables
 from trpg_service.storage.group_job_manager import DatabaseGroupJobManager
 from trpg_service.storage.group_run_starter import DatabaseGroupRunStarter
+from trpg_service.storage.inbound_events import SqliteInboundEventStore
 from trpg_service.storage.outbox import SqliteOutbox
 from trpg_service.storage.runtime_context import NapCatBindingRuntimeContextResolver
+from trpg_service.storage.run_state_store import DatabaseRunStateStore
 from trpg_service.storage.seat_bindings import SeatBindingStore
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
-    app = FastAPI(title="TRPG Service", version="0.1.0")
+    app = FastAPI(title="Obsidian Gate", version="0.1.0")
     app.state.settings = settings
     app.state.engine = create_sqlite_engine(settings.trpg_db_url)
     create_tables(app.state.engine)
+    model_provider = create_model_provider(settings)
+    web_searcher = ConfigurableWebSearcher(
+        endpoint_url=settings.web_search_endpoint_url,
+        api_key=settings.web_search_api_key,
+    )
+    group_job_manager = DatabaseGroupJobManager(
+        app.state.engine,
+        settings.trpg_artifact_root,
+        build_runner=BuildMilestoneRunner(model_provider, web_searcher=web_searcher.search),
+        prepare_character_runner=PrepareCharacterRunner(
+            model_provider,
+            web_searcher=web_searcher.search,
+        ),
+        validation_bridge=ValidationBridge(settings.trpg_skill_source),
+        bundle_bridge=BundleBridge(settings.trpg_skill_source),
+    )
+    group_job_manager.build_runner.material_reader = group_job_manager.read_material
+    group_job_manager.prepare_character_runner.material_reader = (
+        group_job_manager.read_material
+    )
     app.state.floor_runtime = FloorRuntime(
-        provider=create_model_provider(settings),
+        provider=model_provider,
         outbox=SqliteOutbox(app.state.engine),
         context_resolver=NapCatBindingRuntimeContextResolver(app.state.engine),
         artifact_path_resolver=DatabaseArtifactPathResolver(app.state.engine),
-        group_run_starter=DatabaseGroupRunStarter(app.state.engine),
-        group_job_manager=DatabaseGroupJobManager(app.state.engine, settings.trpg_artifact_root),
+        material_reader=group_job_manager.read_material,
+        web_searcher=web_searcher.search,
+        run_state_store=DatabaseRunStateStore(app.state.engine, settings.trpg_artifact_root),
+        group_run_starter=DatabaseGroupRunStarter(app.state.engine, settings.trpg_artifact_root),
+        group_job_manager=group_job_manager,
         seat_binding_store=SeatBindingStore(app.state.engine),
+        inbound_event_store=SqliteInboundEventStore(app.state.engine),
     )
     app.include_router(artifacts.router)
     app.include_router(jobs.router)

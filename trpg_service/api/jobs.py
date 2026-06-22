@@ -1,6 +1,12 @@
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from trpg_service.artifacts.contracts import (
+    PREPARED_TO_RUN,
+    SCENARIO_TO_PREPARE,
+    BundleContract,
+    artifact_satisfies_bundle_contract,
+)
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.repositories import (
     add_job_event,
@@ -67,22 +73,26 @@ def starting_checkpoint(job_type: str) -> dict:
     return {"phase": job_type, "step": steps[job_type]}
 
 
-def validate_required_artifact(session, artifact_ids: list[str], expected_kind: str) -> None:
+def validate_required_artifact(
+    session,
+    artifact_ids: list[str],
+    contract: BundleContract,
+) -> None:
     for artifact_id in artifact_ids:
         artifact = get_artifact(session, artifact_id)
         if artifact is None:
             raise HTTPException(status_code=404, detail=f"artifact not found: {artifact_id}")
-        if artifact.kind == expected_kind and artifact.bundle_status == "valid":
+        if artifact_satisfies_bundle_contract(artifact, contract):
             return
-    raise HTTPException(status_code=400, detail=f"valid {expected_kind} artifact required")
+    raise HTTPException(status_code=400, detail=f"valid {contract.kind} artifact required")
 
 
 def create_interactive_job(job_type: str, payload: CreateJobRequest, request: Request) -> dict:
     with session_scope(request.app.state.engine) as session:
         if job_type == "prepare-world":
-            validate_required_artifact(session, payload.input_artifact_ids, "scenario-bundle")
+            validate_required_artifact(session, payload.input_artifact_ids, SCENARIO_TO_PREPARE)
         if job_type == "run-world":
-            validate_required_artifact(session, payload.input_artifact_ids, "prepared-bundle")
+            validate_required_artifact(session, payload.input_artifact_ids, PREPARED_TO_RUN)
         job = create_job(
             session,
             job_type=job_type,

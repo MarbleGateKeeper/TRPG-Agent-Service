@@ -1,0 +1,205 @@
+import json
+
+import pytest
+
+from trpg_service.ai.providers.base import ModelRequest, ModelResponse
+from trpg_service.runners.prepare_character import PrepareCharacterRunner
+
+
+class SequentialProvider:
+    def __init__(self, response_texts: list[str]):
+        self.response_texts = response_texts
+        self.requests: list[ModelRequest] = []
+
+    async def complete(self, request: ModelRequest) -> ModelResponse:
+        self.requests.append(request)
+        index = min(len(self.requests) - 1, len(self.response_texts) - 1)
+        return ModelResponse(text=self.response_texts[index])
+
+
+@pytest.mark.asyncio
+async def test_prepare_character_runner_lets_model_request_material_before_drafting():
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "req_1",
+                            "tool": "read_material",
+                            "materialRef": {
+                                "kind": "url",
+                                "url": "https://example.test/character-notes",
+                            },
+                            "reason": "Need the referenced character notes before adaptation.",
+                        }
+                    ]
+                }
+            ),
+            json.dumps(
+                {
+                    "name": "Lin",
+                    "summary": "A careful archivist carrying the sealed wing key.",
+                    "questions": [],
+                }
+            ),
+        ]
+    )
+    tool_calls = []
+
+    def read_material(request: dict) -> dict:
+        tool_calls.append(request)
+        return {
+            "requestId": request["id"],
+            "status": "readable",
+            "url": request["materialRef"]["url"],
+            "text": "The source character is a doomed scholar with careful habits.",
+        }
+
+    runner = PrepareCharacterRunner(provider=provider, material_reader=read_material)
+
+    draft = await runner.draft_character(
+        player_text="I want someone like the character in https://example.test/character-notes.",
+        lobby={"briefSpoilerFree": "The old observatory waits."},
+        casting_option={
+            "id": "keeper",
+            "name": "The Keeper",
+            "hardRequirements": [{"mustMention": "sealed wing key"}],
+        },
+    )
+
+    assert len(provider.requests) == 2
+    assert tool_calls == [
+        {
+            "id": "req_1",
+            "tool": "read_material",
+            "materialRef": {
+                "kind": "url",
+                "url": "https://example.test/character-notes",
+            },
+            "reason": "Need the referenced character notes before adaptation.",
+        }
+    ]
+    second_prompt = provider.requests[1].messages[1]["content"]
+    assert "materialToolResults" in second_prompt
+    assert "doomed scholar with careful habits" in second_prompt
+    assert draft == {
+        "name": "Lin",
+        "summary": "A careful archivist carrying the sealed wing key.",
+        "questions": [],
+        "source": "model",
+    }
+
+
+@pytest.mark.asyncio
+async def test_prepare_character_runner_lets_model_request_web_search_before_drafting():
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "req_search",
+                            "tool": "search_web",
+                            "query": "fictional clockmaker archetype character traits",
+                            "reason": "Need genre reference before adapting the player intent.",
+                        }
+                    ]
+                }
+            ),
+            json.dumps(
+                {
+                    "name": "Mara",
+                    "summary": "A clockmaker whose careful habits fit the sealed wing key.",
+                    "questions": [],
+                }
+            ),
+        ]
+    )
+    search_calls = []
+
+    def search_web(request: dict) -> dict:
+        search_calls.append(request)
+        return {
+            "requestId": request["id"],
+            "tool": "search_web",
+            "status": "ok",
+            "query": request["query"],
+            "results": [
+                {
+                    "title": "Clockmaker Archetypes",
+                    "url": "https://example.test/clockmaker",
+                    "snippet": "Clockmaker figures often combine precision, secrecy, and delayed consequences.",
+                }
+            ],
+        }
+
+    runner = PrepareCharacterRunner(provider=provider, web_searcher=search_web)
+
+    draft = await runner.draft_character(
+        player_text="我想要一个某部作品里钟表匠角色那种感觉，但适合这个团。",
+        lobby={"briefSpoilerFree": "The old observatory waits."},
+        casting_option={
+            "id": "keeper",
+            "name": "The Keeper",
+            "hardRequirements": [{"mustMention": "sealed wing key"}],
+        },
+    )
+
+    assert len(provider.requests) == 2
+    assert search_calls == [
+        {
+            "id": "req_search",
+            "tool": "search_web",
+            "query": "fictional clockmaker archetype character traits",
+            "reason": "Need genre reference before adapting the player intent.",
+        }
+    ]
+    second_prompt = provider.requests[1].messages[1]["content"]
+    assert "我想要一个某部作品里钟表匠角色那种感觉" in second_prompt
+    assert "toolResults" in second_prompt
+    assert "Clockmaker figures often combine precision" in second_prompt
+    assert draft == {
+        "name": "Mara",
+        "summary": "A clockmaker whose careful habits fit the sealed wing key.",
+        "questions": [],
+        "source": "model",
+    }
+
+
+@pytest.mark.asyncio
+async def test_prepare_character_runner_includes_available_material_index():
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "name": "Lin",
+                    "summary": "A careful archivist carrying the sealed wing key.",
+                    "questions": [],
+                }
+            )
+        ]
+    )
+    runner = PrepareCharacterRunner(provider=provider)
+
+    await runner.draft_character(
+        player_text="I want to adapt the notes in art_source.",
+        lobby={"briefSpoilerFree": "The old observatory waits."},
+        casting_option={
+            "id": "keeper",
+            "name": "The Keeper",
+            "hardRequirements": [{"mustMention": "sealed wing key"}],
+        },
+        available_materials=[
+            {
+                "kind": "artifact",
+                "artifactId": "art_source",
+                "summary": "A long character reference that can be read on demand.",
+            }
+        ],
+    )
+
+    prompt = provider.requests[0].messages[1]["content"]
+    assert "availableMaterials" in prompt
+    assert "art_source" in prompt
+    assert "read on demand" in prompt

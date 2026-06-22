@@ -11,6 +11,7 @@ class AudienceEnvelope:
 
 
 _LABEL_PATTERN = re.compile(r"(〔公开〕|〔私·[^〕]+〕|〔仅GM〕|〔待·[^〕]+〕|〔毕〕|〔阶段毕〕)")
+_SENSITIVE_LABEL_HINT = re.compile(r"〔(?:私|仅GM|待|毕|阶段毕)(?:·|〕|$)")
 
 
 def _seat_keys(raw: str) -> list[str]:
@@ -22,6 +23,13 @@ def parse_audience_text(text: str) -> list[AudienceEnvelope]:
         return []
     parts = _LABEL_PATTERN.split(text)
     if len(parts) == 1:
+        if _SENSITIVE_LABEL_HINT.search(text):
+            return [
+                AudienceEnvelope(
+                    kind="gm-only",
+                    text="Unroutable audience-labelled output withheld.",
+                )
+            ]
         return [AudienceEnvelope(kind="public", text=text.strip())]
 
     envelopes: list[AudienceEnvelope] = []

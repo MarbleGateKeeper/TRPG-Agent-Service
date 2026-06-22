@@ -30,3 +30,27 @@ def test_unlabeled_text_defaults_to_public():
     assert len(envelopes) == 1
     assert envelopes[0].kind == "public"
     assert envelopes[0].text == "Plain narration."
+
+
+def test_parse_canonical_unicode_labels():
+    envelopes = parse_audience_text(
+        "〔公开〕Door opens.\n"
+        "〔私·s1,s2〕You both notice the hidden mark.\n"
+        "〔仅GM〕Trace stays hidden."
+    )
+
+    assert envelopes[0].kind == "public"
+    assert envelopes[0].text == "Door opens."
+    assert envelopes[1].kind == "private"
+    assert envelopes[1].seat_keys == ["s1", "s2"]
+    assert envelopes[1].text == "You both notice the hidden mark."
+    assert envelopes[2].kind == "gm-only"
+    assert envelopes[2].text == "Trace stays hidden."
+
+
+def test_malformed_sensitive_label_does_not_default_to_public():
+    envelopes = parse_audience_text("〔私·s1 Secret that must not leak.")
+
+    assert len(envelopes) == 1
+    assert envelopes[0].kind == "gm-only"
+    assert envelopes[0].text == "Unroutable audience-labelled output withheld."

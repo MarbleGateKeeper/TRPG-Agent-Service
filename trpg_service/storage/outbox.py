@@ -6,6 +6,7 @@ from trpg_service.storage.db import session_scope
 from trpg_service.storage.repositories import (
     create_outbox_item,
     get_outbox_item,
+    list_pending_outbox_items,
     mark_outbox_receipt,
 )
 
@@ -67,3 +68,22 @@ class SqliteOutbox(Outbox):
             )
         self.items[item_id] = mirror
         return True
+
+    def pending_actions(self) -> list[dict]:
+        actions: list[dict] = []
+        with session_scope(self.engine) as session:
+            records = list_pending_outbox_items(session)
+            for record in records:
+                if record.action is None:
+                    continue
+                mirror = OutboxItem(
+                    id=record.id,
+                    delivery=Delivery(**record.delivery),
+                    action=record.action,
+                    status=record.status,
+                    response=record.response,
+                    error=record.error,
+                )
+                self.items[record.id] = mirror
+                actions.append(dict(record.action))
+        return actions

@@ -3,7 +3,7 @@ from sqlalchemy.engine import Engine
 from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
 from trpg_service.floor.runtime import RuntimeContext
 from trpg_service.storage.db import session_scope
-from trpg_service.storage.repositories import get_napcat_binding_by_group, get_run
+from trpg_service.storage.repositories import get_napcat_binding_by_group, get_run, get_table
 
 
 class NapCatBindingRuntimeContextResolver:
@@ -18,9 +18,15 @@ class NapCatBindingRuntimeContextResolver:
             if binding is None:
                 return None
             run = get_run(session, binding.run_id)
-            input_artifact_ids = [run.current_run_artifact_id] if run is not None else []
+            table = get_table(session, binding.table_id)
+            input_artifact_ids = []
+            if table is not None and table.prepared_bundle_artifact_id:
+                input_artifact_ids.append(table.prepared_bundle_artifact_id)
+            if run is not None:
+                input_artifact_ids.append(run.current_run_artifact_id)
             return RuntimeContext(
                 table_id=binding.table_id,
                 run_id=binding.run_id,
                 input_artifact_ids=input_artifact_ids,
+                platform_group_id=binding.group_id,
             )

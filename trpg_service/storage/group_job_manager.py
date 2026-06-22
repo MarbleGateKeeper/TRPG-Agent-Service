@@ -3,11 +3,21 @@ import json
 from pathlib import Path
 import re
 from uuid import uuid4
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 from sqlalchemy.engine import Engine
 
+from trpg_service.artifacts.contracts import (
+    SCENARIO_TO_PREPARE,
+    artifact_satisfies_bundle_contract,
+)
 from trpg_service.artifacts.hashing import sha256_file
+from trpg_service.materials import UrlMaterialFetcher, extract_urls
+from trpg_service.runners.build_world import (
+    BUILD_MILESTONES,
+    BuildMilestoneRunner,
+)
+from trpg_service.runners.prepare_character import PrepareCharacterRunner
 from trpg_service.runners.prepare_lobby import (
     PrepareLobbyError,
     load_scenario_bundle_lobby,
@@ -21,13 +31,28 @@ from trpg_service.storage.repositories import (
     complete_napcat_job_binding,
     create_job,
     get_artifact,
+    get_completed_napcat_job_binding_by_group,
     get_job,
     get_napcat_job_binding_by_group,
+    list_active_napcat_job_bindings,
     list_job_events,
     update_job_checkpoint,
     upsert_napcat_job_binding,
 )
 
+
+_TEXT_MATERIAL_SUFFIXES = {
+    ".txt",
+    ".md",
+    ".markdown",
+    ".json",
+    ".jsonl",
+    ".csv",
+    ".tsv",
+    ".yaml",
+    ".yml",
+    ".log",
+}
 
 @dataclass(frozen=True)
 class GroupJobResult:
@@ -37,23 +62,72 @@ class GroupJobResult:
 
 
 class DatabaseGroupJobManager:
-    def __init__(self, engine: Engine, artifact_root: str | Path):
+    def __init__(
+        self,
+        engine: Engine,
+        artifact_root: str | Path,
+        build_runner: BuildMilestoneRunner | None = None,
+        prepare_character_runner: PrepareCharacterRunner | None = None,
+        validation_bridge=None,
+        bundle_bridge=None,
+        url_material_fetcher=None,
+    ):
         self.engine = engine
         self.artifact_root = Path(artifact_root)
+        self.build_runner = build_runner or BuildMilestoneRunner()
+        self.prepare_character_runner = prepare_character_runner or PrepareCharacterRunner()
+        self.validation_bridge = validation_bridge
+        self.bundle_bridge = bundle_bridge
+        self.url_material_fetcher = url_material_fetcher or UrlMaterialFetcher()
 
     def start_build_job(self, group_id: str, user_id: str, brief: str) -> GroupJobResult:
         with session_scope(self.engine) as session:
+            source_artifacts = self._build_source_artifacts_from_text(session, brief)
+            research_materials = self._research_materials_from_text(brief)
+            product_type = self._infer_build_product_type(brief)
+            source_refs = [
+                {"artifactId": source["artifactId"], "kind": source["kind"]}
+                for source in source_artifacts
+            ]
+            artifact_summaries = [
+                {
+                    "artifactId": source["artifactId"],
+                    "kind": source["kind"],
+                    "summary": source["summary"],
+                }
+                for source in source_artifacts
+                if "summary" in source
+            ]
             checkpoint = {
                 "phase": "build-world",
                 "step": "onboarding",
                 "initiator": {"platform": "napcat", "platformUserId": user_id},
+                "currentMilestone": self._fallback_build_milestone_draft(
+                    "scale-and-budget",
+                    brief,
+                    [],
+                ),
+                "confirmedMilestones": [],
+                "sourceArtifacts": source_refs,
+                "artifactSummaries": artifact_summaries,
+                "researchMaterials": research_materials,
+                "productType": product_type,
             }
             job = create_job(
                 session,
                 job_type="build-world",
                 status="waiting-for-user",
                 checkpoint=checkpoint,
-                input_payload={"brief": brief},
+                input_artifact_ids=[
+                    artifact["artifactId"] for artifact in source_refs
+                ],
+                input_payload={
+                    "brief": brief,
+                    "authoringSources": source_refs,
+                    "artifactSummaries": artifact_summaries,
+                    "researchMaterials": research_materials,
+                    "productType": product_type,
+                },
             )
             upsert_napcat_job_binding(
                 session,
@@ -67,9 +141,51 @@ class DatabaseGroupJobManager:
                 message=(
                     "已开启 build-world 共创任务。\n"
                     f"activeJob={job.id}\n"
-                    "step=onboarding"
+                    "step=onboarding\n"
+                    "当前里程碑=规模与预算\n"
+                    "发起者可以用 /trpg build accept 接受当前里程碑，或用 "
+                    "/trpg build revise <修订> 修改。"
                 ),
             )
+
+    def _infer_build_product_type(self, text: str) -> str:
+        normalized = text.casefold()
+        if any(
+            token in normalized
+            for token in (
+                "rule package",
+                "rule-package",
+                "rule engine",
+                "rule-engine",
+                "ruleset",
+                "规则包",
+                "規則包",
+                "规则引擎",
+                "規則引擎",
+                "规则系统",
+                "規則系統",
+            )
+        ):
+            return "rule-package"
+        if any(
+            token in normalized
+            for token in (
+                "background package",
+                "background-package",
+                "setting package",
+                "world package",
+                "world bible",
+                "背景包",
+                "世界包",
+                "设定包",
+                "設定包",
+                "世界设定库",
+                "世界設定庫",
+                "正典包",
+            )
+        ):
+            return "background-package"
+        return "scenario-bundle"
 
     def start_prepare_job(
         self,
@@ -84,7 +200,7 @@ class DatabaseGroupJobManager:
                     ok=False,
                     message=f"找不到 artifact：{scenario_bundle_artifact_id}",
                 )
-            if artifact.kind != "scenario-bundle" or artifact.bundle_status != "valid":
+            if not artifact_satisfies_bundle_contract(artifact, SCENARIO_TO_PREPARE):
                 return GroupJobResult(
                     ok=False,
                     message="只能用有效的 scenario-bundle 启动 prepare-world。",
@@ -116,9 +232,8 @@ class DatabaseGroupJobManager:
                 message=render_prepare_lobby_message(job.id, lobby)
                 if lobby is not None
                 else (
-                    "已开启 prepare-world 入场准备任务。\n"
-                    f"activeJob={job.id}\n"
-                    "step=lobby"
+                    "这扇门已经推开，但这份剧本没有可展示的玩家菜单。\n"
+                    "请先让主持人确认入场身份和准备内容。"
                 ),
             )
 
@@ -154,6 +269,12 @@ class DatabaseGroupJobManager:
                 "text": text,
             }
             add_job_event(session, job_id=job.id, kind="user-input", payload=payload)
+            if job.type == "build-world" and text.strip() == "/trpg build accept":
+                return self._accept_build_milestone(session, job, payload)
+            if job.type == "build-world" and text.strip().startswith("/trpg build revise"):
+                return self._revise_build_milestone(session, job, payload)
+            if job.type == "build-world" and text.strip() == "/trpg build confirm":
+                return self._confirm_build_world(session, job, binding.group_id, payload)
             if job.type == "prepare-world" and text.strip().startswith("/trpg choose"):
                 return self._record_prepare_casting_choice(session, job, payload)
             if job.type == "prepare-world" and text.strip().startswith("/trpg character"):
@@ -185,6 +306,603 @@ class DatabaseGroupJobManager:
                 message=f"已记录到 activeJob={job.id}",
             )
 
+    async def record_group_input_async(
+        self,
+        group_id: str,
+        user_id: str,
+        message_id: str | None,
+        text: str,
+    ) -> GroupJobResult | None:
+        payload: dict | None = None
+        with session_scope(self.engine) as session:
+            binding = get_napcat_job_binding_by_group(session, group_id)
+            if binding is None:
+                return None
+            job = get_job(session, binding.job_id)
+            if job is None:
+                return None
+            role = "initiator" if user_id == binding.initiator_user_id else "coauthor"
+            payload = {
+                "source": "napcat-group",
+                "groupId": group_id,
+                "userId": user_id,
+                "messageId": message_id,
+                "role": role,
+                "text": text,
+            }
+            add_job_event(session, job_id=job.id, kind="user-input", payload=payload)
+            if job.type != "build-world":
+                if job.type == "prepare-world":
+                    if result := await self._record_prepare_natural_language_async(
+                        session,
+                        job,
+                        payload,
+                    ):
+                        return result
+                return self._record_non_build_group_input(session, job, payload)
+            if text.strip() == "/trpg build accept":
+                return self._accept_build_milestone(session, job, payload)
+            if text.strip().startswith("/trpg build revise"):
+                return self._revise_build_milestone(session, job, payload)
+            if text.strip() == "/trpg build confirm":
+                return self._confirm_build_world(session, job, binding.group_id, payload)
+            self._merge_build_authoring_sources_from_text(session, job, text)
+            self._merge_build_research_materials_from_text(session, job, text)
+            checkpoint = job.checkpoint or {}
+            current = self._current_build_milestone(job)
+            confirmed = list(checkpoint.get("confirmedMilestones") or [])
+            public_notes = self._build_public_notes(session, job.id)
+            job_id = job.id
+            brief = job.input.get("brief") or "scenario"
+            authoring_sources = list(job.input.get("authoringSources") or [])
+            artifact_summaries = list(job.input.get("artifactSummaries") or [])
+            research_materials = list(job.input.get("researchMaterials") or [])
+            product_type = str(job.input.get("productType") or "scenario-bundle")
+
+        draft = await self.build_runner.draft_milestone(
+            milestone_id=current["id"],
+            title=current["title"],
+            brief=brief,
+            confirmed_milestones=confirmed,
+            public_notes=public_notes,
+            authoring_sources=authoring_sources,
+            artifact_summaries=artifact_summaries,
+            research_materials=research_materials,
+            product_type=product_type,
+        )
+        with session_scope(self.engine) as session:
+            job = get_job(session, job_id)
+            if job is None:
+                return None
+            checkpoint = job.checkpoint or {}
+            update_job_checkpoint(
+                session,
+                job,
+                {
+                    **checkpoint,
+                    "step": draft["id"],
+                    "currentMilestone": draft,
+                    "lastInput": payload,
+                },
+            )
+            add_job_event(
+                session,
+                job_id=job.id,
+                kind="build-milestone-drafted",
+                payload={**payload, "milestone": draft},
+            )
+            return GroupJobResult(
+                ok=True,
+                job_id=job.id,
+                message=self._render_build_milestone_draft(job.id, draft),
+            )
+
+    def _record_non_build_group_input(self, session, job, payload: dict) -> GroupJobResult:
+        text = payload["text"].strip()
+        if job.type == "prepare-world" and text.startswith("/trpg choose"):
+            return self._record_prepare_casting_choice(session, job, payload)
+        if job.type == "prepare-world" and text.startswith("/trpg character"):
+            return self._record_prepare_character_draft(session, job, payload)
+        if job.type == "prepare-world" and text == "/trpg confirm character":
+            return self._confirm_prepare_character(session, job, payload)
+        if job.type == "prepare-world" and text.startswith("/trpg difficulty"):
+            return self._record_prepare_difficulty(session, job, payload)
+        if job.type == "prepare-world" and text.startswith("/trpg optional"):
+            return self._record_prepare_optional_rules(session, job, payload)
+        if job.type == "prepare-world" and text.startswith("/trpg safety"):
+            return self._record_prepare_safety(session, job, payload)
+        if job.type == "prepare-world" and text == "/trpg confirm table":
+            return self._confirm_prepare_table(session, job, payload)
+        if job.type == "prepare-world":
+            if result := self._record_prepare_natural_language(session, job, payload):
+                return result
+        update_job_checkpoint(
+            session,
+            job,
+            {
+                **job.checkpoint,
+                "lastInput": payload,
+            },
+        )
+        return GroupJobResult(
+            ok=True,
+            job_id=job.id,
+            message=f"已记录到 activeJob={job.id}",
+        )
+
+    def record_private_input(
+        self,
+        user_id: str,
+        message_id: str | None,
+        text: str,
+    ) -> GroupJobResult | None:
+        with session_scope(self.engine) as session:
+            for binding in list_active_napcat_job_bindings(session):
+                job = get_job(session, binding.job_id)
+                if job is None or job.type != "prepare-world":
+                    continue
+                checkpoint = job.checkpoint or {}
+                seat_key = self._prepare_seat_key_for_user(checkpoint, user_id)
+                if seat_key is None and binding.initiator_user_id != user_id:
+                    continue
+                payload = {
+                    "source": "napcat-private",
+                    "groupId": binding.group_id,
+                    "userId": user_id,
+                    "messageId": message_id,
+                    "role": "initiator" if user_id == binding.initiator_user_id else "participant",
+                    "seatKey": seat_key,
+                    "text": text,
+                }
+                add_job_event(session, job_id=job.id, kind="user-input", payload=payload)
+                if text.strip().startswith("/trpg safety"):
+                    return self._record_prepare_safety(session, job, payload)
+                if result := self._record_prepare_natural_language(session, job, payload):
+                    return result
+                update_job_checkpoint(
+                    session,
+                    job,
+                    {
+                        **checkpoint,
+                        "lastInput": payload,
+                    },
+                )
+                return GroupJobResult(
+                    ok=True,
+                    job_id=job.id,
+                    message=f"宸茶褰曞埌 activeJob={job.id}",
+                )
+            return None
+
+    def _accept_build_milestone(self, session, job, payload: dict) -> GroupJobResult:
+        checkpoint = job.checkpoint or {}
+        initiator = (checkpoint.get("initiator") or {}).get("platformUserId")
+        if payload["userId"] != initiator:
+            add_job_event(
+                session,
+                job_id=job.id,
+                kind="build-milestone-rejected",
+                payload={**payload, "reason": "coauthor-cannot-accept"},
+            )
+            update_job_checkpoint(session, job, {**checkpoint, "lastInput": payload})
+            return GroupJobResult(
+                ok=False,
+                job_id=job.id,
+                message="只有 build-world 发起者可以接受里程碑；coauthor 的输入会作为建议保留。",
+            )
+
+        current = self._current_build_milestone(job)
+        confirmed = list(checkpoint.get("confirmedMilestones") or [])
+        confirmed = [
+            milestone for milestone in confirmed if milestone.get("id") != current["id"]
+        ]
+        accepted = {
+            **current,
+            "status": "confirmed",
+            "acceptedBy": {"platform": "napcat", "platformUserId": payload["userId"]},
+            "acceptedInput": payload["text"],
+        }
+        confirmed.append(accepted)
+        next_id = self._next_build_milestone_id(current["id"])
+        next_checkpoint = {
+            **checkpoint,
+            "confirmedMilestones": confirmed,
+            "lastInput": payload,
+        }
+        if next_id is None:
+            next_checkpoint["step"] = "ready-for-final-confirm"
+            next_checkpoint["currentMilestone"] = None
+            message = (
+                f"已接受 build-world 里程碑：{current['title']}。\n"
+                "step=ready-for-final-confirm\n"
+                "五个硬停点都已拍板。请用 /trpg build confirm 生成 scenario-bundle。"
+            )
+        else:
+            next_checkpoint["step"] = next_id
+            next_checkpoint["currentMilestone"] = self._fallback_build_milestone_draft(
+                next_id,
+                job.input.get("brief") or "scenario",
+                confirmed,
+            )
+            message = (
+                f"已接受 build-world 里程碑：{current['title']}。\n"
+                f"step={next_id}\n"
+                f"当前里程碑={next_checkpoint['currentMilestone']['title']}\n"
+                "可以继续共创；发起者用 /trpg build accept 拍板，"
+                "或 /trpg build revise <修订> 修改当前里程碑。"
+            )
+        add_job_event(
+            session,
+            job_id=job.id,
+            kind="build-milestone-accepted",
+            payload={**payload, "milestone": accepted},
+        )
+        update_job_checkpoint(session, job, next_checkpoint)
+        return GroupJobResult(ok=True, job_id=job.id, message=message)
+
+    def _revise_build_milestone(self, session, job, payload: dict) -> GroupJobResult:
+        checkpoint = job.checkpoint or {}
+        body = payload["text"].strip().removeprefix("/trpg build revise").strip()
+        if not body:
+            update_job_checkpoint(session, job, {**checkpoint, "lastInput": payload})
+            return GroupJobResult(
+                ok=False,
+                job_id=job.id,
+                message="用法：/trpg build revise <对当前里程碑的修订>",
+            )
+        current = self._current_build_milestone(job)
+        note = {
+            "role": payload["role"],
+            "platformUserId": payload["userId"],
+            "text": body,
+        }
+        revised = {
+            **current,
+            "status": "pending-review",
+            "revisionNotes": [*(current.get("revisionNotes") or []), note],
+        }
+        event_kind = (
+            "build-milestone-revised"
+            if payload["role"] == "initiator"
+            else "build-milestone-suggested"
+        )
+        add_job_event(
+            session,
+            job_id=job.id,
+            kind=event_kind,
+            payload={**payload, "revision": note, "milestoneId": current["id"]},
+        )
+        update_job_checkpoint(
+            session,
+            job,
+            {
+                **checkpoint,
+                "step": current["id"],
+                "currentMilestone": revised,
+                "lastInput": payload,
+            },
+        )
+        if payload["role"] == "initiator":
+            message = (
+                f"已把修订并入当前里程碑：{current['title']}。\n"
+                f"step={current['id']}\n"
+                "请继续共创，或用 /trpg build accept 拍板。"
+            )
+        else:
+            message = (
+                f"已记录 coauthor 对 {current['title']} 的建议，等待发起者拍板。\n"
+                f"step={current['id']}"
+            )
+        return GroupJobResult(ok=True, job_id=job.id, message=message)
+
+    def _confirm_build_world(
+        self,
+        session,
+        job,
+        group_id: str,
+        payload: dict,
+    ) -> GroupJobResult:
+        checkpoint = job.checkpoint or {}
+        initiator = (checkpoint.get("initiator") or {}).get("platformUserId")
+        if payload["userId"] != initiator:
+            return GroupJobResult(
+                ok=False,
+                job_id=job.id,
+                message="只有 build-world 发起者可以确认封包。",
+            )
+        missing_milestones = self._missing_build_milestones(checkpoint)
+        if missing_milestones:
+            missing = "、".join(missing_milestones)
+            update_job_checkpoint(session, job, {**checkpoint, "lastInput": payload})
+            return GroupJobResult(
+                ok=False,
+                job_id=job.id,
+                message=(
+                    "还不能封包：build-world 还有硬停点没有经过发起者确认。\n"
+                    f"未确认：{missing}\n"
+                    "请先用 /trpg build accept 拍板当前里程碑。"
+                ),
+            )
+        if job.status == "completed" and job.output_artifact_ids:
+            product_type = self._build_product_type(job)
+            if product_type == "background-package":
+                message_key = "backgroundPackage"
+            elif product_type == "rule-package":
+                message_key = "rulePackage"
+            else:
+                message_key = "scenarioBundle"
+            return GroupJobResult(
+                ok=True,
+                job_id=job.id,
+                message=f"{message_key}={job.output_artifact_ids[0]}",
+            )
+
+        product_type = self._build_product_type(job)
+        if product_type == "background-package":
+            return self._confirm_build_background_package(session, job, group_id, payload)
+        if product_type == "rule-package":
+            return self._confirm_build_rule_package(session, job, group_id, payload)
+
+        scenario_id = self._safe_bundle_id(job.input.get("brief") or "scenario").lower()
+        scenario_file = f"{scenario_id}.scn.json"
+        manifest = self._build_scenario_manifest(scenario_id, scenario_file)
+        public_notes = self._build_public_notes(session, job.id)
+        scenario = self._build_minimal_scenario_document(job, scenario_id)
+        bundle_path = self._write_scenario_bundle(
+            job_id=job.id,
+            safe_id=scenario_id,
+            manifest=manifest,
+            scenario_file=scenario_file,
+            scenario=scenario,
+            public_notes=public_notes,
+        )
+        verification_report = self._validate_scenario_outputs(
+            job_id=job.id,
+            scenario_file=scenario_file,
+            scenario=scenario,
+            scenario_bundle_path=bundle_path,
+        )
+        if verification_report["status"] != "valid":
+            failed_check = next(
+                (check for check in verification_report["checks"] if not check["ok"]),
+                {},
+            )
+            reason = (
+                "scenario-output-validation-failed"
+                if failed_check.get("check") == "validate-scenario"
+                else "scenario-bundle-verification-failed"
+            )
+            next_checkpoint = {
+                **checkpoint,
+                "step": "ready-for-final-confirm",
+                "scenarioDraft": scenario,
+                "scenarioBundlePath": str(bundle_path),
+                "scenarioBundleVerificationReport": verification_report,
+                "lastInput": payload,
+            }
+            update_job_checkpoint(session, job, next_checkpoint)
+            add_job_event(
+                session,
+                job_id=job.id,
+                kind="build-scenario-confirm-rejected",
+                payload={
+                    **payload,
+                    "reason": reason,
+                    "scenarioBundlePath": str(bundle_path),
+                    "verificationReport": verification_report,
+                },
+            )
+            return GroupJobResult(
+                ok=False,
+                job_id=job.id,
+                message=(
+                    "还不能封包：这份 scenario-bundle 没有通过出厂校验。"
+                    "我会保留当前确认状态，等待修正后重新封包。"
+                ),
+            )
+        artifact = self._register_scenario_bundle(
+            session=session,
+            path=bundle_path,
+            manifest=manifest,
+            job_id=job.id,
+            verification_report=verification_report,
+        )
+        next_checkpoint = {
+            **checkpoint,
+            "step": "completed",
+            "scenarioDraft": scenario,
+            "scenarioBundleArtifactId": artifact.id,
+            "lastInput": payload,
+        }
+        job.status = "completed"
+        job.output_artifact_ids = [artifact.id]
+        job.result = {
+            "scenarioBundleArtifactId": artifact.id,
+            "scenarioBundlePath": str(bundle_path),
+        }
+        job.checkpoint = next_checkpoint
+        complete_napcat_job_binding(session, group_id, job.id)
+        session.flush()
+        session.refresh(job)
+        add_job_event(
+            session,
+            job_id=job.id,
+            kind="build-scenario-bundle-created",
+            payload={
+                **payload,
+                "scenarioBundleArtifactId": artifact.id,
+                "scenarioBundlePath": str(bundle_path),
+            },
+        )
+        return GroupJobResult(
+            ok=True,
+            job_id=job.id,
+            message=(
+                "build-world 已确认，scenario-bundle 已生成。\n"
+                f"activeJob={job.id}\n"
+                "step=completed\n"
+                f"scenarioBundle={artifact.id}\n"
+                f"接下来可用 /trpg prepare {artifact.id} 进入 prepare-world。"
+            ),
+        )
+    def _build_product_type(self, job) -> str:
+        checkpoint = job.checkpoint or {}
+        value = checkpoint.get("productType") or job.input.get("productType")
+        if value in {"background-package", "rule-package", "scenario-bundle"}:
+            return value
+        return "scenario-bundle"
+
+    def _confirm_build_background_package(
+        self,
+        session,
+        job,
+        group_id: str,
+        payload: dict,
+    ) -> GroupJobResult:
+        checkpoint = job.checkpoint or {}
+        package_id = self._safe_bundle_id(job.input.get("brief") or "background-package")
+        package_file = f"{package_id}.bgpkg.json"
+        public_notes = self._build_public_notes(session, job.id)
+        package = self._build_minimal_background_package_document(job, package_id)
+        manifest = self._build_library_manifest(
+            bundle_type="background-package",
+            package_id=package_id,
+            primary_role="background-package",
+            primary_file=package_file,
+        )
+        bundle_path = self._write_background_package_bundle(
+            job_id=job.id,
+            safe_id=package_id,
+            manifest=manifest,
+            package_file=package_file,
+            package=package,
+            public_notes=public_notes,
+        )
+        verification_report = self._validate_library_bundle(
+            bundle_path,
+            "verify-background-package-bundle",
+        )
+        artifact = self._register_library_bundle(
+            session=session,
+            path=bundle_path,
+            manifest=manifest,
+            job_id=job.id,
+            kind="background-package",
+            verification_report=verification_report,
+        )
+        job.status = "completed"
+        job.output_artifact_ids = [artifact.id]
+        job.result = {
+            "backgroundPackageArtifactId": artifact.id,
+            "backgroundPackagePath": str(bundle_path),
+        }
+        job.checkpoint = {
+            **checkpoint,
+            "step": "completed",
+            "backgroundPackageDraft": package,
+            "backgroundPackageArtifactId": artifact.id,
+            "lastInput": payload,
+        }
+        complete_napcat_job_binding(session, group_id, job.id)
+        session.flush()
+        session.refresh(job)
+        add_job_event(
+            session,
+            job_id=job.id,
+            kind="build-background-package-created",
+            payload={
+                **payload,
+                "backgroundPackageArtifactId": artifact.id,
+                "backgroundPackagePath": str(bundle_path),
+            },
+        )
+        return GroupJobResult(
+            ok=True,
+            job_id=job.id,
+            message=(
+                "build-world 已确认，background-package 已生成。\n"
+                f"activeJob={job.id}\n"
+                "step=completed\n"
+                f"backgroundPackage={artifact.id}"
+            ),
+        )
+
+    def _confirm_build_rule_package(
+        self,
+        session,
+        job,
+        group_id: str,
+        payload: dict,
+    ) -> GroupJobResult:
+        checkpoint = job.checkpoint or {}
+        package_id = self._safe_bundle_id(job.input.get("brief") or "rule-package")
+        package_file = f"{package_id}.ruleengine.json"
+        public_notes = self._build_public_notes(session, job.id)
+        package = self._build_minimal_rule_package_document(job, package_id)
+        manifest = self._build_library_manifest(
+            bundle_type="rule-package",
+            package_id=package_id,
+            primary_role="rule-engine",
+            primary_file=package_file,
+        )
+        bundle_path = self._write_rule_package_bundle(
+            job_id=job.id,
+            safe_id=package_id,
+            manifest=manifest,
+            package_file=package_file,
+            package=package,
+            rules_text=self._minimal_rules_markdown(job),
+            public_notes=public_notes,
+        )
+        verification_report = self._validate_library_bundle(
+            bundle_path,
+            "verify-rule-package-bundle",
+        )
+        artifact = self._register_library_bundle(
+            session=session,
+            path=bundle_path,
+            manifest=manifest,
+            job_id=job.id,
+            kind="rule-package",
+            verification_report=verification_report,
+        )
+        job.status = "completed"
+        job.output_artifact_ids = [artifact.id]
+        job.result = {
+            "rulePackageArtifactId": artifact.id,
+            "rulePackagePath": str(bundle_path),
+        }
+        job.checkpoint = {
+            **checkpoint,
+            "step": "completed",
+            "rulePackageDraft": package,
+            "rulePackageArtifactId": artifact.id,
+            "lastInput": payload,
+        }
+        complete_napcat_job_binding(session, group_id, job.id)
+        session.flush()
+        session.refresh(job)
+        add_job_event(
+            session,
+            job_id=job.id,
+            kind="build-rule-package-created",
+            payload={
+                **payload,
+                "rulePackageArtifactId": artifact.id,
+                "rulePackagePath": str(bundle_path),
+            },
+        )
+        return GroupJobResult(
+            ok=True,
+            job_id=job.id,
+            message=(
+                "build-world 已确认，rule-package 已生成。\n"
+                f"activeJob={job.id}\n"
+                "step=completed\n"
+                f"rulePackage={artifact.id}"
+            ),
+        )
+
     def _record_prepare_casting_choice(self, session, job, payload: dict) -> GroupJobResult:
         parts = payload["text"].strip().split()
         checkpoint = job.checkpoint or {}
@@ -208,7 +926,9 @@ class DatabaseGroupJobManager:
             **payload,
             "castingOptionRef": casting_option_ref,
         }
-        if checkpoint.get("step") != "lobby" or casting_option_ref not in option_ids:
+        if "sourceText" in payload:
+            event_payload["sourceText"] = payload["sourceText"]
+        if checkpoint.get("step") not in {"lobby", "difficulty-selection"} or casting_option_ref not in option_ids:
             add_job_event(
                 session,
                 job_id=job.id,
@@ -219,10 +939,7 @@ class DatabaseGroupJobManager:
             return GroupJobResult(
                 ok=False,
                 job_id=job.id,
-                message=(
-                    f"无法选择 {casting_option_ref}：它不在当前 scenario-bundle 的玩家菜单内。\n"
-                    "prepare-world 不会临时发明新演绎；如需新增，请回到 build-world 修订剧本包。"
-                ),
+                message=self._render_prepare_outside_menu_message("入场身份", casting_option_ref),
             )
 
         selected_casting = {
@@ -238,24 +955,23 @@ class DatabaseGroupJobManager:
             kind="prepare-casting-selected",
             payload={**event_payload, "selectedCasting": selected_casting},
         )
-        update_job_checkpoint(
-            session,
-            job,
-            {
-                **checkpoint,
-                "step": "character-creation",
-                "selectedCasting": selected_casting,
-                "lastInput": payload,
-            },
-        )
+        next_checkpoint = {
+            **checkpoint,
+            "step": "character-creation",
+            "lastInput": payload,
+        }
+        if checkpoint.get("step") == "lobby":
+            next_checkpoint["selectedCasting"] = selected_casting
+        else:
+            next_checkpoint["pendingCastingSelections"] = {
+                **(checkpoint.get("pendingCastingSelections") or {}),
+                payload["userId"]: selected_casting,
+            }
+        update_job_checkpoint(session, job, next_checkpoint)
         return GroupJobResult(
             ok=True,
             job_id=job.id,
-            message=(
-                f"已选择演绎选项：{casting_option_ref}\n"
-                "step=character-creation\n"
-                "请开始提交或创建角色。"
-            ),
+            message=self._render_prepare_casting_selected_message(casting_option_ref),
         )
 
     def _record_prepare_character_draft(self, session, job, payload: dict) -> GroupJobResult:
@@ -304,13 +1020,82 @@ class DatabaseGroupJobManager:
                 message="角色名和角色草案都不能为空。",
             )
 
-        selected_casting = checkpoint.get("selectedCasting") or {}
+        selected_casting = (checkpoint.get("pendingCastingSelections") or {}).get(
+            payload["userId"]
+        ) or checkpoint.get("selectedCasting") or {}
         casting_option_ref = selected_casting.get("castingOptionRef")
+        casting_option = self._lobby_casting_option(
+            checkpoint.get("lobby") or {},
+            casting_option_ref,
+        )
+        missing_requirements = self._missing_hard_requirements(
+            casting_option,
+            f"{name}\n{summary}",
+        )
+        if missing_requirements:
+            add_job_event(
+                session,
+                job_id=job.id,
+                kind="prepare-character-draft-rejected",
+                payload={
+                    **payload,
+                    "reason": "hard-requirements-not-met",
+                    "castingOptionRef": casting_option_ref,
+                    "missingRequirements": missing_requirements,
+                },
+            )
+            update_job_checkpoint(session, job, {**checkpoint, "lastInput": payload})
+            missing_text = "; ".join(
+                requirement.get("mustMention")
+                or requirement.get("text")
+                or requirement.get("id")
+                or "unnamed requirement"
+                for requirement in missing_requirements
+            )
+            return GroupJobResult(
+                ok=False,
+                job_id=job.id,
+                message=self._render_prepare_missing_requirements_message(missing_text),
+            )
+        stat_issues = self._character_stat_standard_issues(
+            summary,
+            checkpoint.get("lobby") or {},
+            casting_option,
+        )
+        if stat_issues:
+            add_job_event(
+                session,
+                job_id=job.id,
+                kind="prepare-character-draft-rejected",
+                payload={
+                    **payload,
+                    "reason": "stat-standard-not-met",
+                    "castingOptionRef": casting_option_ref,
+                    "statIssues": stat_issues,
+                },
+            )
+            update_job_checkpoint(session, job, {**checkpoint, "lastInput": payload})
+            return GroupJobResult(
+                ok=False,
+                job_id=job.id,
+                message=self._render_prepare_stat_standard_message(stat_issues),
+            )
+        character_details = self._build_character_draft_details(
+            summary,
+            checkpoint.get("lobby") or {},
+            casting_option,
+        )
         character_draft = {
             "id": f"pc_{uuid4().hex}",
             "name": name,
             "summary": summary,
             "castingOptionRef": casting_option_ref,
+            **character_details,
+            "requirementsChecked": {
+                "hardRequirements": casting_option.get("hardRequirements", [])
+                if casting_option
+                else [],
+            },
             "status": "pending-confirmation",
             "submittedBy": {
                 "platform": "napcat",
@@ -325,7 +1110,10 @@ class DatabaseGroupJobManager:
             session,
             job_id=job.id,
             kind="prepare-character-draft-submitted",
-            payload={**payload, "characterDraft": character_draft},
+            payload=self._event_payload_with_source_text(
+                payload,
+                {"characterDraft": character_draft},
+            ),
         )
         update_job_checkpoint(
             session,
@@ -340,11 +1128,297 @@ class DatabaseGroupJobManager:
         return GroupJobResult(
             ok=True,
             job_id=job.id,
-            message=(
-                f"我把 {name} 的角色草案整理好了：{summary}\n"
-                "如果这就是你要带进门的人，请回复 /trpg confirm character。"
-            ),
+            message=self._render_prepare_character_draft_message(name, summary),
         )
+
+    def _build_character_draft_details(
+        self,
+        summary: str,
+        lobby: dict,
+        casting_option: dict,
+    ) -> dict:
+        return {
+            "stats": self._parse_character_stats(
+                summary,
+                lobby.get("statSchema") or {},
+                casting_option.get("statStandard") or {},
+            ),
+            "leverage": self._parse_character_leverage(summary, casting_option),
+            "drives": self._parse_character_drives(summary),
+            "mechanics": self._parse_character_mechanics(summary, casting_option),
+        }
+
+    def _character_stat_standard_issues(
+        self,
+        summary: str,
+        lobby: dict,
+        casting_option: dict,
+    ) -> list[dict]:
+        stat_standard = casting_option.get("statStandard") or {}
+        max_rank = stat_standard.get("maxRank")
+        min_rank = stat_standard.get("minRank")
+        if not isinstance(max_rank, int) and not isinstance(min_rank, int):
+            return []
+        dimensions = (lobby.get("statSchema") or {}).get("dimensions")
+        if not isinstance(dimensions, list):
+            return []
+        issues: list[dict] = []
+        for dimension in dimensions:
+            if not isinstance(dimension, dict):
+                continue
+            stat_id = dimension.get("id")
+            if not isinstance(stat_id, str) or not stat_id.strip():
+                continue
+            for label in (dimension.get("name"), stat_id):
+                if not isinstance(label, str) or not label.strip():
+                    continue
+                value = self._parse_labeled_integer(summary, label)
+                if value is None:
+                    continue
+                if isinstance(max_rank, int) and value > max_rank:
+                    issues.append(
+                        {
+                            "statId": stat_id,
+                            "label": label,
+                            "value": value,
+                            "maxRank": max_rank,
+                        }
+                    )
+                if isinstance(min_rank, int) and value < min_rank:
+                    issues.append(
+                        {
+                            "statId": stat_id,
+                            "label": label,
+                            "value": value,
+                            "minRank": min_rank,
+                        }
+                    )
+                break
+        return issues
+
+    def _parse_character_stats(
+        self,
+        summary: str,
+        stat_schema: dict,
+        stat_standard: dict,
+    ) -> dict[str, int]:
+        dimensions = stat_schema.get("dimensions")
+        if not isinstance(dimensions, list):
+            return {}
+        stats: dict[str, int] = {}
+        for dimension in dimensions:
+            if not isinstance(dimension, dict):
+                continue
+            stat_id = dimension.get("id")
+            if not isinstance(stat_id, str) or not stat_id.strip():
+                continue
+            for label in (dimension.get("name"), stat_id):
+                if not isinstance(label, str) or not label.strip():
+                    continue
+                value = self._parse_labeled_integer(summary, label)
+                if value is None:
+                    continue
+                stats[stat_id] = value
+                break
+        return stats
+
+    def _parse_labeled_integer(self, text: str, label: str) -> int | None:
+        pattern = rf"(?<![\w-]){re.escape(label)}(?![\w-])\s*(?::|=)?\s*(-?\d+)"
+        match = re.search(pattern, text, flags=re.IGNORECASE)
+        if match is None:
+            return None
+        return int(match.group(1))
+
+    def _parse_character_leverage(
+        self,
+        summary: str,
+        casting_option: dict,
+    ) -> list[str]:
+        leverage: list[str] = []
+        for item in casting_option.get("leverage") or []:
+            if isinstance(item, str) and item.strip():
+                leverage.append(item.strip())
+        leverage.extend(self._parse_labeled_list(summary, ("Leverage", "Leverages")))
+        return self._dedupe_strings(leverage)
+
+    def _parse_character_drives(self, summary: str) -> dict:
+        drives = self._parse_labeled_list(summary, ("Drive", "Drives"))
+        if not drives:
+            return {}
+        if len(drives) == 1:
+            return {"primary": drives[0]}
+        return {f"drive{i + 1}": drive for i, drive in enumerate(drives)}
+
+    def _parse_character_mechanics(
+        self,
+        summary: str,
+        casting_option: dict,
+    ) -> list[dict]:
+        mechanics: list[dict] = []
+        for content_ref in casting_option.get("contentRefs") or []:
+            if isinstance(content_ref, str) and content_ref.strip():
+                mechanics.append({"contentRef": content_ref.strip(), "params": {}})
+        for content_ref in self._parse_labeled_list(summary, ("Mechanic", "Mechanics", "Content")):
+            mechanics.append({"contentRef": content_ref, "params": {}})
+        for rule_ref in self._parse_labeled_list(summary, ("RuleRef", "Rule")):
+            mechanics.append({"ruleRef": rule_ref, "params": {}})
+        return self._dedupe_mechanics(mechanics)
+
+    def _parse_labeled_list(self, text: str, labels: tuple[str, ...]) -> list[str]:
+        values: list[str] = []
+        label_pattern = "|".join(re.escape(label) for label in labels)
+        pattern = rf"(?i)(?:{label_pattern})\s*:\s*([^.;\n]+)"
+        for match in re.finditer(pattern, text):
+            raw_value = match.group(1).strip()
+            values.extend(
+                part.strip()
+                for part in re.split(r"\s*,\s*|\s*/\s*", raw_value)
+                if part.strip()
+            )
+        return values
+
+    def _dedupe_strings(self, values: list[str]) -> list[str]:
+        seen: set[str] = set()
+        deduped: list[str] = []
+        for value in values:
+            key = value.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(value)
+        return deduped
+
+    def _dedupe_mechanics(self, mechanics: list[dict]) -> list[dict]:
+        seen: set[tuple[str, str]] = set()
+        deduped: list[dict] = []
+        for mechanic in mechanics:
+            ref_key = "ruleRef" if "ruleRef" in mechanic else "contentRef"
+            ref_value = mechanic.get(ref_key)
+            if not isinstance(ref_value, str) or not ref_value.strip():
+                continue
+            key = (ref_key, ref_value.casefold())
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append({ref_key: ref_value.strip(), "params": mechanic.get("params") or {}})
+        return deduped
+
+    def _lobby_casting_option(
+        self,
+        lobby: dict,
+        casting_option_ref: str | None,
+    ) -> dict:
+        if casting_option_ref is None:
+            return {}
+        for option in lobby.get("castingOptions") or []:
+            if isinstance(option, dict) and option.get("id") == casting_option_ref:
+                return option
+        return {}
+
+    def _missing_hard_requirements(
+        self,
+        casting_option: dict,
+        character_text: str,
+    ) -> list[dict]:
+        normalized_character = character_text.casefold()
+        missing: list[dict] = []
+        for requirement in casting_option.get("hardRequirements") or []:
+            normalized_requirement = self._normalize_hard_requirement(requirement)
+            if not normalized_requirement:
+                continue
+            must_mention = normalized_requirement.get("mustMention")
+            if must_mention and must_mention.casefold() not in normalized_character:
+                missing.append(normalized_requirement)
+        return missing
+
+    def _normalize_hard_requirement(self, requirement) -> dict:
+        if isinstance(requirement, str):
+            return {"id": requirement, "text": requirement, "mustMention": requirement}
+        if not isinstance(requirement, dict):
+            return {}
+        normalized = dict(requirement)
+        must_mention = normalized.get("mustMention")
+        if not isinstance(must_mention, str) or not must_mention.strip():
+            text = normalized.get("text")
+            if isinstance(text, str) and text.strip():
+                normalized["mustMention"] = text.strip()
+        return normalized
+
+    def _render_prepare_casting_selected_message(self, casting_option_ref: str) -> str:
+        return (
+            f"你已经认下 {casting_option_ref} 这条入场身份。\n"
+            "接下来把这个人说清楚：他叫什么，是什么样的人，凭什么踏进这段故事。"
+        )
+
+    def _render_prepare_missing_requirements_message(self, missing_text: str) -> str:
+        return (
+            "这个人还差一条剧本已经写定的入场前提。\n"
+            f"需要补上：{missing_text}\n"
+            "请把这部分织进角色来历里，再重新说一次这个人。"
+        )
+
+    def _render_prepare_stat_standard_message(self, stat_issues: list[dict]) -> str:
+        issue_text = "; ".join(self._render_stat_standard_issue(issue) for issue in stat_issues)
+        return (
+            "杩欎釜浜虹殑寤哄崱寮哄害瓒呭嚭浜嗚繖涓叆鍦鸿韩浠界殑鍩哄噯銆俓n"
+            f"闇€瑕佽皟鍥炲彲鎵挎帴鐨勮寖鍥达細{issue_text}\n"
+            "璇锋妸杩欎釜浜虹殑鎿呴暱閲嶆柊璇翠竴娆★紝涓嶈瓒呭嚭杩欐潯璺粰浣犵殑寮哄害銆?"
+        )
+
+    def _render_stat_standard_issue(self, issue: dict) -> str:
+        if "maxRank" in issue:
+            return f"{issue['label']} {issue['value']} > {issue['maxRank']}"
+        if "minRank" in issue:
+            return f"{issue['label']} {issue['value']} < {issue['minRank']}"
+        return f"{issue['label']} {issue['value']}"
+
+    def _render_prepare_character_draft_message(self, name: str, summary: str) -> str:
+        return (
+            f"我把 {name} 这个人先织成这样：{summary}\n"
+            "如果这就是你要带进门的人，直接说“对”或“就这样”；哪里不对，也可以继续改。"
+        )
+
+    def _render_prepare_character_confirmed_message(self, name: str) -> str:
+        return (
+            f"{name} 已经有了自己的座位和入场身份。\n"
+            "接下来整桌一起定这趟路要有多险：选一个难度，让命运知道该下多重的手。"
+        )
+
+    def _render_prepare_difficulty_selected_message(self, difficulty_ref: str) -> str:
+        return (
+            f"这一桌已经认下 {difficulty_ref} 这条路况。\n"
+            "接下来看看要不要加上额外规矩；想保持干净，也可以说不加。"
+        )
+
+    def _render_prepare_optional_rules_selected_message(self, selected_text: str) -> str:
+        return (
+            f"可选规矩已经定下：{selected_text}。\n"
+            "接下来把安全边界说清楚：停机词、红线和帷幕都会先摆到桌面上。"
+        )
+
+    def _render_prepare_safety_recorded_message(self, stop_signal: str) -> str:
+        return (
+            f"安全边界已经立好，停机词是 {stop_signal}。\n"
+            "最后请整桌确认：人物、难度、可选规矩和安全约定都没问题，就可以开场。"
+        )
+
+    def _render_prepare_outside_menu_message(self, label: str, requested_ref: str) -> str:
+        return (
+            f"{requested_ref} 不在这次已经摆到桌面的{label}里。\n"
+            "这需要改剧本本身；我先把这笔记下，等作者回头加进可选内容。"
+        )
+
+    def _render_prepare_table_confirmed_message(self) -> str:
+        return (
+            "整桌准备已经确认，人物、难度、规矩和安全边界都已收束成可以开场的一桌。\n"
+            "在群里说“开始”，我就把门推开。"
+        )
+
+    def _event_payload_with_source_text(self, payload: dict, extra: dict) -> dict:
+        event_payload = {**payload, **extra}
+        if "sourceText" in payload:
+            event_payload["sourceText"] = payload["sourceText"]
+        return event_payload
 
     def _confirm_prepare_character(self, session, job, payload: dict) -> GroupJobResult:
         checkpoint = job.checkpoint or {}
@@ -371,6 +1445,10 @@ class DatabaseGroupJobManager:
             "preferences": draft["summary"],
             "castingOptionRef": draft["castingOptionRef"],
         }
+        for optional_field in ("leverage", "drives", "mechanics"):
+            value = draft.get(optional_field)
+            if value:
+                character[optional_field] = value
         confirmed_characters = [
             character
             for character in checkpoint.get("confirmedCharacters", [])
@@ -403,25 +1481,105 @@ class DatabaseGroupJobManager:
             next_checkpoint["pendingCharacterDrafts"] = pending_drafts
         else:
             next_checkpoint.pop("pendingCharacterDrafts", None)
+        pending_casting_selections = dict(checkpoint.get("pendingCastingSelections") or {})
+        pending_casting_selections.pop(payload["userId"], None)
+        if pending_casting_selections:
+            next_checkpoint["pendingCastingSelections"] = pending_casting_selections
+        else:
+            next_checkpoint.pop("pendingCastingSelections", None)
+        prepare_seat_bindings = dict(checkpoint.get("prepareSeatBindings") or {})
+        if payload["userId"] not in prepare_seat_bindings:
+            prepare_seat_bindings[payload["userId"]] = f"s{len(prepare_seat_bindings) + 1}"
+        seat_key = prepare_seat_bindings[payload["userId"]]
+        seats = [
+            seat
+            for seat in checkpoint.get("seats", [])
+            if isinstance(seat, dict) and seat.get("seatId") != seat_key
+        ]
+        seat = {"seatId": seat_key, "pcId": character["id"]}
+        secret_objective = self._secret_objective_for_casting(
+            checkpoint.get("lobby") or {},
+            character["castingOptionRef"],
+        )
+        if secret_objective is not None:
+            seat["secretObjective"] = secret_objective
+        seats.append(seat)
+        next_checkpoint["prepareSeatBindings"] = prepare_seat_bindings
+        next_checkpoint["seats"] = seats
         add_job_event(
             session,
             job_id=job.id,
             kind="prepare-character-confirmed",
-            payload={**payload, "character": character},
+            payload=self._event_payload_with_source_text(
+                payload,
+                {"character": character},
+            ),
         )
         update_job_checkpoint(session, job, next_checkpoint)
         return GroupJobResult(
             ok=True,
             job_id=job.id,
-            message=(
-                f"{character['name']} 已经准备好踏进这个世界。\n"
-                "step=difficulty-selection\n"
-                "接下来请选择这一桌要承受的路况。"
-            ),
+            message=self._render_prepare_character_confirmed_message(character["name"]),
         )
+
+    def _prepare_seat_key_for_user(self, checkpoint: dict, user_id: str) -> str | None:
+        seat_key = (checkpoint.get("prepareSeatBindings") or {}).get(user_id)
+        if seat_key is not None:
+            return seat_key
+        confirmed_characters = checkpoint.get("confirmedCharacters") or []
+        if len(confirmed_characters) == 1:
+            return "s1"
+        return None
+
+    def _secret_objective_for_casting(
+        self,
+        lobby: dict,
+        casting_option_ref: str | None,
+    ) -> dict | None:
+        if casting_option_ref is None:
+            return None
+        for option in lobby.get("castingOptions") or []:
+            if not isinstance(option, dict):
+                continue
+            if option.get("id") == casting_option_ref and option.get("secretObjective"):
+                return dict(option["secretObjective"])
+        return None
 
     def _record_prepare_natural_language(self, session, job, payload: dict) -> GroupJobResult | None:
         checkpoint = job.checkpoint or {}
+        if checkpoint.get("step") == "lobby":
+            casting_ref = self._match_lobby_option(
+                payload["text"],
+                checkpoint.get("lobby") or {},
+                "castingOptions",
+            )
+            if casting_ref is not None:
+                return self._record_prepare_casting_choice(
+                    session,
+                    job,
+                    {**payload, "text": f"/trpg choose {casting_ref}", "sourceText": payload["text"]},
+                )
+        if checkpoint.get("step") == "character-creation":
+            character_parts = self._parse_natural_character_draft(payload["text"])
+            if character_parts is not None:
+                name, summary = character_parts
+                return self._record_prepare_character_draft(
+                    session,
+                    job,
+                    {
+                        **payload,
+                        "text": f"/trpg character {name} | {summary}",
+                        "sourceText": payload["text"],
+                    },
+                )
+        if checkpoint.get("step") == "character-confirmation" and self._is_character_confirmation_text(
+            payload["text"]
+        ):
+            return self._confirm_prepare_character(
+                session,
+                job,
+                {**payload, "text": "/trpg confirm character", "sourceText": payload["text"]},
+            )
         if checkpoint.get("step") == "difficulty-selection":
             difficulty_ref = self._match_lobby_option(
                 payload["text"],
@@ -435,6 +1593,12 @@ class DatabaseGroupJobManager:
                     {**payload, "text": f"/trpg difficulty {difficulty_ref}", "sourceText": payload["text"]},
                 )
         if checkpoint.get("step") == "optional-rules-selection":
+            if self._is_no_optional_rules_text(payload["text"]):
+                return self._record_prepare_optional_rules(
+                    session,
+                    job,
+                    {**payload, "text": "/trpg optional none", "sourceText": payload["text"]},
+                )
             optional_rule_ref = self._match_lobby_option(
                 payload["text"],
                 checkpoint.get("lobby") or {},
@@ -446,7 +1610,10 @@ class DatabaseGroupJobManager:
                     job,
                     {**payload, "text": f"/trpg optional {optional_rule_ref}", "sourceText": payload["text"]},
                 )
-        if checkpoint.get("step") == "safety-setup":
+        if checkpoint.get("step") == "safety-setup" or (
+            checkpoint.get("step") == "table-confirmation"
+            and payload.get("source") == "napcat-private"
+        ):
             safety = self._parse_natural_safety(payload["text"])
             if safety is not None:
                 return self._record_prepare_safety(
@@ -464,6 +1631,96 @@ class DatabaseGroupJobManager:
             )
         return None
 
+    async def _record_prepare_natural_language_async(
+        self,
+        session,
+        job,
+        payload: dict,
+    ) -> GroupJobResult | None:
+        checkpoint = job.checkpoint or {}
+        if checkpoint.get("step") != "character-creation":
+            if result := self._record_prepare_natural_language(session, job, payload):
+                return result
+            return None
+        if self.prepare_character_runner.provider is None:
+            return self._record_prepare_natural_language(session, job, payload)
+        selected_casting = (checkpoint.get("pendingCastingSelections") or {}).get(
+            payload["userId"]
+        ) or checkpoint.get("selectedCasting") or {}
+        casting_option_ref = selected_casting.get("castingOptionRef")
+        casting_option = self._lobby_casting_option(
+            checkpoint.get("lobby") or {},
+            casting_option_ref,
+        )
+        if not casting_option:
+            return None
+        draft = await self.prepare_character_runner.draft_character(
+            player_text=payload["text"],
+            lobby=checkpoint.get("lobby") or {},
+            casting_option=casting_option,
+            existing_characters=checkpoint.get("confirmedCharacters") or [],
+            available_materials=self._prepare_available_materials(session, job, payload["text"]),
+        )
+        if draft is None:
+            return self._record_prepare_natural_language(session, job, payload)
+        return self._record_prepare_character_draft(
+            session,
+            job,
+            {
+                **payload,
+                "text": f"/trpg character {draft['name']} | {draft['summary']}",
+                "sourceText": payload["text"],
+                "modelQuestions": draft.get("questions") or [],
+            },
+        )
+
+    def _prepare_available_materials(self, session, job, text: str) -> list[dict]:
+        materials: list[dict] = []
+        seen: set[tuple[str, str]] = set()
+        for artifact_id in job.input_artifact_ids or []:
+            artifact = get_artifact(session, artifact_id)
+            if artifact is not None:
+                self._append_available_material(
+                    materials,
+                    seen,
+                    self._build_authoring_source(artifact),
+                )
+        for source in self._build_source_artifacts_from_text(session, text):
+            self._append_available_material(materials, seen, source)
+        for material in self._research_materials_from_text(text):
+            url = material.get("url")
+            if isinstance(url, str):
+                self._append_available_material(
+                    materials,
+                    seen,
+                    {
+                        "kind": "url",
+                        "url": url,
+                        "status": "unread",
+                        "note": material.get("note"),
+                    },
+                )
+        return materials
+
+    def _append_available_material(
+        self,
+        materials: list[dict],
+        seen: set[tuple[str, str]],
+        material: dict,
+    ) -> None:
+        artifact_id = material.get("artifactId")
+        if isinstance(artifact_id, str):
+            key = ("artifact", artifact_id)
+        else:
+            url = material.get("url")
+            if not isinstance(url, str):
+                return
+            key = ("url", url)
+        if key in seen:
+            return
+        seen.add(key)
+        materials.append(dict(material))
+
     def _match_lobby_option(self, text: str, lobby: dict, option_key: str) -> str | None:
         normalized_text = text.casefold()
         matches: list[str] = []
@@ -474,14 +1731,109 @@ class DatabaseGroupJobManager:
             for candidate in candidates:
                 if not candidate:
                     continue
-                pattern = rf"(?<![\w-]){re.escape(str(candidate).casefold())}(?![\w-])"
-                if re.search(pattern, normalized_text):
+                if self._text_contains_candidate(normalized_text, str(candidate).casefold()):
                     matches.append(option["id"])
                     break
         unique_matches = sorted(set(matches))
         if len(unique_matches) == 1:
             return unique_matches[0]
         return None
+
+    def _text_contains_candidate(self, normalized_text: str, candidate: str) -> bool:
+        if not candidate:
+            return False
+        if any("\u4e00" <= char <= "\u9fff" for char in candidate):
+            return candidate in normalized_text
+        pattern = rf"(?<![\w-]){re.escape(candidate)}(?![\w-])"
+        return re.search(pattern, normalized_text) is not None
+
+    def _is_no_optional_rules_text(self, text: str) -> bool:
+        normalized = text.strip().casefold()
+        if not normalized:
+            return False
+        english_markers = (
+            "no optional rule",
+            "no optional rules",
+            "without optional rule",
+            "without optional rules",
+            "skip optional rules",
+            "skip optional rule",
+            "none",
+        )
+        if any(marker in normalized for marker in english_markers):
+            return True
+        chinese_markers = (
+            "不加可选规则",
+            "不用可选规则",
+            "不要可选规则",
+            "不使用可选规则",
+            "不启用可选规则",
+            "先不加",
+            "暂不加",
+            "不用额外规则",
+            "不要额外规则",
+            "不加额外规则",
+            "保持干净",
+        )
+        return any(marker in normalized for marker in chinese_markers)
+
+    def _parse_natural_character_draft(self, text: str) -> tuple[str, str] | None:
+        stripped = text.strip()
+        patterns = (
+            r"(?is)^\s*my character is\s+([^,，|]+)[,，]\s*(.+)$",
+            r"(?is)^\s*i am\s+([^,，|]+)[,，]\s*(.+)$",
+            r"(?is)^\s*i will be\s+([^,，|]+)[,，]\s*(.+)$",
+            r"(?is)^\s*call me\s+([^,，|]+)[,，]\s*(.+)$",
+        )
+        for pattern in patterns:
+            match = re.match(pattern, stripped)
+            if not match:
+                continue
+            name = match.group(1).strip()
+            summary = match.group(2).strip()
+            if name and summary:
+                return name, summary
+        return self._parse_chinese_character_draft(stripped)
+
+    def _parse_chinese_character_draft(self, text: str) -> tuple[str, str] | None:
+        starters = ("我的角色叫", "我叫", "我扮演")
+        for starter in starters:
+            if not text.startswith(starter):
+                continue
+            body = text.removeprefix(starter).strip()
+            for separator in ("，", ","):
+                if separator not in body:
+                    continue
+                name, summary = [part.strip() for part in body.split(separator, 1)]
+                summary = self._strip_chinese_copula(summary)
+                if name and summary:
+                    return name, summary
+        return None
+
+    def _strip_chinese_copula(self, text: str) -> str:
+        if text.startswith("是"):
+            return text.removeprefix("是").strip()
+        return text
+
+    def _is_character_confirmation_text(self, text: str) -> bool:
+        normalized_text = text.casefold()
+        patterns = (
+            r"\byes\b",
+            r"\bthat'?s right\b",
+            r"\bthat is right\b",
+            r"\blooks good\b",
+            r"\bconfirm\b",
+            r"\bapproved\b",
+            r"\bkeep it\b",
+            r"\bthis is correct\b",
+            r"对",
+            r"确认",
+            r"就这样",
+            r"没问题",
+            r"可以",
+            r"没错",
+        )
+        return any(re.search(pattern, normalized_text) for pattern in patterns)
 
     def _is_table_confirmation_text(self, text: str) -> bool:
         normalized_text = text.casefold()
@@ -494,6 +1846,12 @@ class DatabaseGroupJobManager:
             r"\bwe can start\b",
             r"\bconfirm\b",
             r"\bapproved\b",
+            r"可以开始",
+            r"准备好了",
+            r"都对",
+            r"没问题",
+            r"确认",
+            r"就这样",
         )
         return any(re.search(pattern, normalized_text) for pattern in patterns)
 
@@ -533,10 +1891,7 @@ class DatabaseGroupJobManager:
             return GroupJobResult(
                 ok=False,
                 job_id=job.id,
-                message=(
-                    f"无法选择难度 {difficulty_ref}：它不在当前 scenario-bundle 的难度菜单内。\n"
-                    "prepare-world 只记录已写好的难度档；如需新增或改写，请回到 build-world 修订剧本包。"
-                ),
+                message=self._render_prepare_outside_menu_message("难度", difficulty_ref),
             )
 
         add_job_event(
@@ -558,11 +1913,7 @@ class DatabaseGroupJobManager:
         return GroupJobResult(
             ok=True,
             job_id=job.id,
-            message=(
-                f"已选择难度：{difficulty_ref}\n"
-                "step=optional-rules-selection\n"
-                "接下来请选择是否启用可选规则。"
-            ),
+            message=self._render_prepare_difficulty_selected_message(difficulty_ref),
         )
 
     def _record_prepare_optional_rules(self, session, job, payload: dict) -> GroupJobResult:
@@ -606,10 +1957,9 @@ class DatabaseGroupJobManager:
             return GroupJobResult(
                 ok=False,
                 job_id=job.id,
-                message=(
-                    f"无法选择可选规则 {', '.join(outside_menu or optional_rule_refs)}："
-                    "它不在当前 scenario-bundle 的可选规则菜单内。\n"
-                    "prepare-world 不会临时发明新规则；如需新增，请回到 build-world 修订剧本包。"
+                message=self._render_prepare_outside_menu_message(
+                    "可选规则",
+                    ", ".join(outside_menu or optional_rule_refs),
                 ),
             )
 
@@ -633,11 +1983,7 @@ class DatabaseGroupJobManager:
         return GroupJobResult(
             ok=True,
             job_id=job.id,
-            message=(
-                f"已记录可选规则：{selected_text}\n"
-                "step=safety-setup\n"
-                "接下来请约定安全工具。"
-            ),
+            message=self._render_prepare_optional_rules_selected_message(selected_text),
         )
 
     def _record_prepare_safety(self, session, job, payload: dict) -> GroupJobResult:
@@ -648,7 +1994,12 @@ class DatabaseGroupJobManager:
             event_payload["safety"] = safety
         if "sourceText" in payload:
             event_payload["sourceText"] = payload["sourceText"]
-        if checkpoint.get("step") != "safety-setup" or safety is None:
+        valid_private_safety_append = (
+            payload.get("source") == "napcat-private"
+            and checkpoint.get("step") == "table-confirmation"
+            and safety is not None
+        )
+        if (checkpoint.get("step") != "safety-setup" and not valid_private_safety_append) or safety is None:
             add_job_event(
                 session,
                 job_id=job.id,
@@ -661,6 +2012,16 @@ class DatabaseGroupJobManager:
                 job_id=job.id,
                 message="用法：/trpg safety stop=<停机词>; lines=<红线...>; veils=<帷幕...>",
             )
+
+        if payload.get("source") == "napcat-private":
+            seat_key = payload.get("seatKey") or self._prepare_seat_key_for_user(
+                checkpoint,
+                payload["userId"],
+            )
+            if seat_key is not None:
+                event_payload["seatKey"] = seat_key
+                safety = self._merge_private_safety(checkpoint.get("safety"), safety, seat_key)
+                event_payload["safety"] = safety
 
         add_job_event(
             session,
@@ -681,12 +2042,44 @@ class DatabaseGroupJobManager:
         return GroupJobResult(
             ok=True,
             job_id=job.id,
-            message=(
-                f"已记录安全工具：停机词 {safety['stopSignal']}\n"
-                "step=table-confirmation\n"
-                "接下来会请整桌确认最终准备内容。"
-            ),
+            message=self._render_prepare_safety_recorded_message(safety["stopSignal"]),
         )
+
+    def _merge_private_safety(
+        self,
+        existing_safety: dict | None,
+        private_safety: dict,
+        seat_key: str,
+    ) -> dict:
+        merged = {
+            "stopSignal": private_safety["stopSignal"],
+            "lines": self._ordered_union(
+                (existing_safety or {}).get("lines") or [],
+                private_safety.get("lines") or [],
+            ),
+            "veils": self._ordered_union(
+                (existing_safety or {}).get("veils") or [],
+                private_safety.get("veils") or [],
+            ),
+        }
+        per_player = [
+            player
+            for player in (existing_safety or {}).get("perPlayer", [])
+            if isinstance(player, dict) and player.get("seat") != seat_key
+        ]
+        per_player.append(
+            {
+                "seat": seat_key,
+                "lines": list(private_safety.get("lines") or []),
+                "veils": list(private_safety.get("veils") or []),
+            }
+        )
+        if per_player:
+            merged["perPlayer"] = per_player
+        return merged
+
+    def _ordered_union(self, first: list[str], second: list[str]) -> list[str]:
+        return list(dict.fromkeys([*first, *second]))
 
     def _confirm_prepare_table(self, session, job, payload: dict) -> GroupJobResult:
         checkpoint = job.checkpoint or {}
@@ -731,6 +2124,24 @@ class DatabaseGroupJobManager:
             )
 
         scenario_bundle = load_scenario_bundle_lobby(source_artifact.path)
+        party_size_issue = self._prepare_party_size_issue(checkpoint, scenario_bundle.lobby)
+        if party_size_issue is not None:
+            add_job_event(
+                session,
+                job_id=job.id,
+                kind="prepare-table-confirm-rejected",
+                payload={
+                    **payload,
+                    "reason": "party-size-not-met",
+                    "partySize": party_size_issue,
+                },
+            )
+            update_job_checkpoint(session, job, {**checkpoint, "lastInput": payload})
+            return GroupJobResult(
+                ok=False,
+                job_id=job.id,
+                message=self._render_prepare_party_size_message(party_size_issue),
+            )
         scenario_file = scenario_bundle.manifest["primary"]["file"]
         scenario_id = self._scenario_id(scenario_bundle.manifest, scenario_bundle.scenario)
         safe_id = self._safe_bundle_id(scenario_id)
@@ -764,12 +2175,37 @@ class DatabaseGroupJobManager:
             run_file=run_file,
             run_state=run_state,
         )
+        validation_report = self._validate_prepared_outputs(
+            job_id=job.id,
+            safe_id=safe_id,
+            session_file=session_file,
+            session_doc=session_doc,
+            prepared_bundle_path=prepared_bundle_path,
+        )
+        if validation_report["status"] != "valid":
+            add_job_event(
+                session,
+                job_id=job.id,
+                kind="prepare-table-confirm-rejected",
+                payload={
+                    **payload,
+                    "reason": "prepared-output-validation-failed",
+                    "validationReport": validation_report,
+                },
+            )
+            update_job_checkpoint(session, job, {**checkpoint, "lastInput": payload})
+            return GroupJobResult(
+                ok=False,
+                job_id=job.id,
+                message="还不能开场：这份准备产物没有通过准入校验，我会保留当前整桌确认状态等待修正。",
+            )
         artifact = self._register_prepared_bundle(
             session=session,
             path=prepared_bundle_path,
             manifest=prepared_manifest,
             job_id=job.id,
             source_artifact_id=source_artifact.id,
+            validation_report=validation_report,
         )
         next_checkpoint = {
             **checkpoint,
@@ -802,13 +2238,7 @@ class DatabaseGroupJobManager:
         return GroupJobResult(
             ok=True,
             job_id=job.id,
-            message=(
-                "整桌准备已确认，prepared-bundle 已生成。\n"
-                f"activeJob={job.id}\n"
-                "step=completed\n"
-                f"preparedBundle={artifact.id}\n"
-                f"接下来可以用 /trpg start {artifact.id} 交给 run-world。"
-            ),
+            message=self._render_prepare_table_confirmed_message(),
         )
 
     def _missing_prepare_table_fields(self, checkpoint: dict) -> list[str]:
@@ -821,6 +2251,40 @@ class DatabaseGroupJobManager:
         ]
         return [field for field in required if field not in checkpoint]
 
+    def _prepare_party_size_issue(self, checkpoint: dict, lobby: dict) -> dict | None:
+        party_size = lobby.get("partySize") or {}
+        if not isinstance(party_size, dict):
+            return None
+        confirmed_characters = [
+            character
+            for character in checkpoint.get("confirmedCharacters") or []
+            if isinstance(character, dict)
+        ]
+        actual = len(confirmed_characters)
+        minimum = party_size.get("min")
+        maximum = party_size.get("max")
+        if isinstance(minimum, int) and actual < minimum:
+            return {"min": minimum, "max": maximum, "actual": actual}
+        if isinstance(maximum, int) and actual > maximum:
+            return {"min": minimum, "max": maximum, "actual": actual}
+        return None
+
+    def _render_prepare_party_size_message(self, party_size_issue: dict) -> str:
+        minimum = party_size_issue.get("min")
+        maximum = party_size_issue.get("max")
+        actual = party_size_issue.get("actual")
+        if isinstance(minimum, int) and actual < minimum:
+            return (
+                "\u8fd9\u4e00\u684c\u7684\u4eba\u6570\u8fd8\u6ca1\u6709\u8fbe\u5230\u5267\u672c\u8981\u6c42\u3002\n"
+                f"\u73b0\u5728\u5df2\u786e\u8ba4 {actual} \u4f4d\u89d2\u8272\uff0c\u8fd9\u6761\u8def\u7ebf\u81f3\u5c11\u9700\u8981 {minimum} \u4f4d\u3002\n"
+                "\u8bf7\u5148\u8ba9\u4e0b\u4e00\u4f4d\u73a9\u5bb6\u5b8c\u6210\u9009\u89d2\u548c\u89d2\u8272\u786e\u8ba4\uff0c\u518d\u4e00\u8d77\u786e\u8ba4\u5f00\u573a\u3002"
+            )
+        return (
+            "\u8fd9\u4e00\u684c\u7684\u4eba\u6570\u5df2\u7ecf\u8d85\u51fa\u5267\u672c\u627f\u8f7d\u4e0a\u9650\u3002\n"
+            f"\u73b0\u5728\u5df2\u786e\u8ba4 {actual} \u4f4d\u89d2\u8272\uff0c\u8fd9\u6761\u8def\u7ebf\u6700\u591a\u652f\u6301 {maximum} \u4f4d\u3002\n"
+            "\u8bf7\u5148\u8c03\u6574\u8fd9\u4e00\u684c\u7684\u5165\u573a\u4eba\u6570\uff0c\u518d\u786e\u8ba4\u5f00\u573a\u3002"
+        )
+
     def _scenario_id(self, manifest: dict, scenario: dict) -> str:
         return (
             ((scenario.get("meta") or {}).get("scenarioId"))
@@ -829,7 +2293,7 @@ class DatabaseGroupJobManager:
         )
 
     def _safe_bundle_id(self, scenario_id: str) -> str:
-        safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "-", scenario_id).strip(".-")
+        safe_id = re.sub(r"[^\w.-]+", "-", scenario_id, flags=re.UNICODE).strip(".-")
         return safe_id or "scenario"
 
     def _build_session_document(
@@ -856,6 +2320,10 @@ class DatabaseGroupJobManager:
         lobby = checkpoint.get("lobby") or {}
         if lobby.get("briefSpoilerFree"):
             session_doc["briefSpoilerFreeShown"] = lobby["briefSpoilerFree"]
+        if lobby.get("accessPoints"):
+            session_doc["accessPointsShown"] = lobby["accessPoints"]
+        if lobby.get("strongStart"):
+            session_doc["strongStartShown"] = lobby["strongStart"]
         if checkpoint.get("contentExtensions"):
             session_doc["contentExtensions"] = checkpoint["contentExtensions"]
         if checkpoint.get("seats"):
@@ -885,14 +2353,57 @@ class DatabaseGroupJobManager:
                 "basePins": scenario_meta.get("backgroundPackages") or [],
                 "overlay": {},
             },
-            "party": session_doc["playerCharacters"],
+            "party": self._run_party(session_doc),
             "sessionLog": [],
             "pending": [],
             "focusMemory": [],
         }
+        secret_objectives = self._run_secret_objective_overlay(session_doc)
+        if secret_objectives:
+            run_state["worldState"]["overlay"]["secretObjectives"] = secret_objectives
         if session_doc.get("contentExtensions"):
             run_state["contentExtensions"] = session_doc["contentExtensions"]
         return run_state
+
+    def _run_party(self, session_doc: dict) -> list[dict]:
+        seat_by_pc = {
+            seat["pcId"]: seat["seatId"]
+            for seat in session_doc.get("seats") or []
+            if isinstance(seat, dict)
+            and isinstance(seat.get("pcId"), str)
+            and isinstance(seat.get("seatId"), str)
+        }
+        party: list[dict] = []
+        for character in session_doc["playerCharacters"]:
+            if not isinstance(character, dict):
+                party.append(character)
+                continue
+            party_member = dict(character)
+            seat_id = seat_by_pc.get(character.get("id"))
+            if seat_id:
+                party_member["seatId"] = seat_id
+            party.append(party_member)
+        return party
+
+    def _run_secret_objective_overlay(self, session_doc: dict) -> list[dict]:
+        objectives: list[dict] = []
+        for seat in session_doc.get("seats") or []:
+            if not isinstance(seat, dict):
+                continue
+            secret_objective = seat.get("secretObjective")
+            pc_id = seat.get("pcId")
+            seat_id = seat.get("seatId")
+            if not secret_objective or not pc_id or not seat_id:
+                continue
+            objectives.append(
+                {
+                    "seatId": seat_id,
+                    "pcId": pc_id,
+                    "audience": [pc_id],
+                    "secretObjective": secret_objective,
+                }
+            )
+        return objectives
 
     def _build_prepared_manifest(
         self,
@@ -916,6 +2427,1171 @@ class DatabaseGroupJobManager:
             if key in scenario_manifest:
                 manifest[key] = scenario_manifest[key]
         return manifest
+
+    def _current_build_milestone(self, job) -> dict:
+        checkpoint = job.checkpoint or {}
+        current = checkpoint.get("currentMilestone")
+        if isinstance(current, dict) and current.get("id"):
+            return current
+        first_id = BUILD_MILESTONES[0][0]
+        return self._fallback_build_milestone_draft(
+            first_id,
+            job.input.get("brief") or "scenario",
+            [],
+        )
+
+    def _build_source_artifacts_from_text(self, session, text: str) -> list[dict]:
+        seen: set[str] = set()
+        sources: list[dict] = []
+        for artifact_id in re.findall(r"\bart_[0-9a-fA-F]+\b", text):
+            if artifact_id in seen:
+                continue
+            seen.add(artifact_id)
+            artifact = get_artifact(session, artifact_id)
+            if artifact is None:
+                continue
+            sources.append(self._build_authoring_source(artifact))
+        return sources
+
+    def _build_authoring_source(self, artifact: ArtifactRecord) -> dict:
+        source = {"artifactId": artifact.id, "kind": artifact.kind}
+        summary = self._summarize_authoring_artifact(artifact)
+        if summary is not None:
+            source["summary"] = summary
+        return source
+
+    def _merge_build_authoring_sources_from_text(self, session, job, text: str) -> None:
+        new_sources = self._build_source_artifacts_from_text(session, text)
+        if not new_sources:
+            return
+        job_input = dict(job.input or {})
+        checkpoint = dict(job.checkpoint or {})
+        source_refs = list(job_input.get("authoringSources") or checkpoint.get("sourceArtifacts") or [])
+        artifact_summaries = list(
+            job_input.get("artifactSummaries") or checkpoint.get("artifactSummaries") or []
+        )
+        input_artifact_ids = list(job.input_artifact_ids or [])
+        seen_source_ids = {
+            source.get("artifactId")
+            for source in source_refs
+            if isinstance(source, dict) and source.get("artifactId")
+        }
+        seen_summary_ids = {
+            summary.get("artifactId")
+            for summary in artifact_summaries
+            if isinstance(summary, dict) and summary.get("artifactId")
+        }
+        for source in new_sources:
+            artifact_id = source["artifactId"]
+            if artifact_id not in seen_source_ids:
+                source_refs.append({"artifactId": artifact_id, "kind": source["kind"]})
+                seen_source_ids.add(artifact_id)
+            if artifact_id not in input_artifact_ids:
+                input_artifact_ids.append(artifact_id)
+            if "summary" in source and artifact_id not in seen_summary_ids:
+                artifact_summaries.append(
+                    {
+                        "artifactId": artifact_id,
+                        "kind": source["kind"],
+                        "summary": source["summary"],
+                    }
+                )
+                seen_summary_ids.add(artifact_id)
+        job_input["authoringSources"] = source_refs
+        job_input["artifactSummaries"] = artifact_summaries
+        checkpoint["sourceArtifacts"] = source_refs
+        checkpoint["artifactSummaries"] = artifact_summaries
+        job.input = job_input
+        job.input_artifact_ids = input_artifact_ids
+        job.checkpoint = checkpoint
+        session.flush()
+
+    def _research_materials_from_text(self, text: str) -> list[dict]:
+        materials = []
+        for url in extract_urls(text):
+            materials.append(
+                {
+                    "kind": "url",
+                    "url": url,
+                    "status": "unread",
+                    "note": "Registered from user text; model may request read_material.",
+                }
+            )
+        return materials
+
+    def read_material(self, request: dict) -> dict:
+        material_ref = request.get("materialRef") if isinstance(request, dict) else None
+        if not isinstance(material_ref, dict):
+            return {
+                "requestId": request.get("id") if isinstance(request, dict) else None,
+                "status": "unreadable",
+                "error": "missing materialRef",
+            }
+        if material_ref.get("kind") == "url" and isinstance(material_ref.get("url"), str):
+            material = self.url_material_fetcher.fetch(material_ref["url"])
+            return {"requestId": request.get("id"), **material}
+        if material_ref.get("kind") == "artifact" and isinstance(
+            material_ref.get("artifactId"),
+            str,
+        ):
+            return self._read_artifact_material(request.get("id"), material_ref)
+        return {
+            "requestId": request.get("id"),
+            "status": "unsupported",
+            "materialRef": material_ref,
+        }
+
+    def read_build_material(self, request: dict) -> dict:
+        return self.read_material(request)
+
+    def _read_artifact_material(self, request_id: str | None, material_ref: dict) -> dict:
+        artifact_id = material_ref["artifactId"]
+        with session_scope(self.engine) as session:
+            artifact = get_artifact(session, artifact_id)
+            if artifact is None:
+                return {
+                    "requestId": request_id,
+                    "status": "missing",
+                    "materialRef": material_ref,
+                }
+            path = Path(artifact.path)
+            if artifact.path.startswith("memory://"):
+                return {
+                    "requestId": request_id,
+                    "status": "unreadable",
+                    "artifactId": artifact.id,
+                    "kind": artifact.kind,
+                    "error": "memory artifact has no readable file body",
+                }
+            try:
+                if artifact.kind == "review-md" or (
+                    artifact.kind == "other" and path.suffix.lower() in _TEXT_MATERIAL_SUFFIXES
+                ):
+                    text = path.read_text(encoding="utf-8")
+                    offset = self._non_negative_int(material_ref.get("offset"), default=0)
+                    limit = self._positive_int(material_ref.get("limit"), default=12000)
+                    fragment = text[offset : offset + limit]
+                    return {
+                        "requestId": request_id,
+                        "status": "readable",
+                        "artifactId": artifact.id,
+                        "kind": artifact.kind,
+                        "fileName": path.name,
+                        "offset": offset,
+                        "limit": limit,
+                        "truncated": offset + limit < len(text),
+                        "text": fragment,
+                    }
+                summary = self._summarize_authoring_artifact(artifact)
+                if summary is not None:
+                    return {
+                        "requestId": request_id,
+                        "status": "summary-only",
+                        "artifactId": artifact.id,
+                        "kind": artifact.kind,
+                        "summary": summary,
+                    }
+            except (BadZipFile, OSError, KeyError, ValueError, json.JSONDecodeError) as exc:
+                return {
+                    "requestId": request_id,
+                    "status": "unreadable",
+                    "artifactId": artifact.id,
+                    "kind": artifact.kind,
+                    "error": str(exc),
+                }
+        return {
+            "requestId": request_id,
+            "status": "unsupported",
+            "artifactId": artifact_id,
+            "materialRef": material_ref,
+        }
+
+    def _non_negative_int(self, value, default: int) -> int:
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError):
+            return default
+        return max(0, parsed)
+
+    def _positive_int(self, value, default: int) -> int:
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError):
+            return default
+        return max(1, parsed)
+
+    def _merge_build_research_materials_from_text(self, session, job, text: str) -> None:
+        new_materials = self._research_materials_from_text(text)
+        if not new_materials:
+            return
+        job_input = dict(job.input or {})
+        checkpoint = dict(job.checkpoint or {})
+        materials = list(job_input.get("researchMaterials") or checkpoint.get("researchMaterials") or [])
+        seen_urls = {
+            material.get("url")
+            for material in materials
+            if isinstance(material, dict) and material.get("url")
+        }
+        for material in new_materials:
+            if material.get("url") in seen_urls:
+                continue
+            materials.append(material)
+            seen_urls.add(material.get("url"))
+        job_input["researchMaterials"] = materials
+        checkpoint["researchMaterials"] = materials
+        job.input = job_input
+        job.checkpoint = checkpoint
+        session.flush()
+
+    def _summarize_authoring_artifact(self, artifact: ArtifactRecord) -> dict | None:
+        path = Path(artifact.path)
+        if artifact.path.startswith("memory://"):
+            return None
+        try:
+            if artifact.kind == "run-json":
+                return self._summarize_run_document(
+                    json.loads(path.read_text(encoding="utf-8"))
+                )
+            if artifact.kind == "scenario-json":
+                return self._summarize_scenario_document(
+                    json.loads(path.read_text(encoding="utf-8"))
+                )
+            if artifact.kind == "scenario-bundle":
+                return self._summarize_scenario_bundle(path)
+            if artifact.kind == "prepared-bundle":
+                return self._summarize_prepared_bundle(path)
+            if artifact.kind == "review-md":
+                return self._summarize_text_material(artifact, path)
+            if artifact.kind == "other" and path.suffix.lower() in _TEXT_MATERIAL_SUFFIXES:
+                return self._summarize_text_material(artifact, path)
+        except (BadZipFile, OSError, KeyError, ValueError, json.JSONDecodeError):
+            return {"status": "unreadable"}
+        return None
+
+    def _summarize_text_material(self, artifact: ArtifactRecord, path: Path) -> dict:
+        text = path.read_text(encoding="utf-8")
+        clipped = self._clip_text(text, max_length=1600) or ""
+        return {
+            "status": "readable",
+            "fileName": path.name,
+            "sourcePath": (artifact.source or {}).get("sourcePath"),
+            "sizeBytes": artifact.size_bytes,
+            "truncated": len(text.strip()) > len(clipped.removesuffix("...")),
+            "text": clipped,
+        }
+
+    def _summarize_scenario_bundle(self, path: Path) -> dict:
+        with ZipFile(path, "r") as archive:
+            manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+            scenario_file = (manifest.get("primary") or {}).get("file")
+            scenario = (
+                json.loads(archive.read(scenario_file).decode("utf-8"))
+                if scenario_file
+                else {}
+            )
+        return {
+            "bundleType": manifest.get("bundleType"),
+            "scenarioId": manifest.get("scenarioId") or self._scenario_document_id(scenario),
+            **self._summarize_scenario_document(scenario),
+        }
+
+    def _summarize_prepared_bundle(self, path: Path) -> dict:
+        with ZipFile(path, "r") as archive:
+            manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+            scenario_file = (manifest.get("carriedScenario") or {}).get("file")
+            session_file = (manifest.get("primary") or {}).get("file")
+            run_file = (manifest.get("liveSave") or {}).get("file")
+            scenario = (
+                json.loads(archive.read(scenario_file).decode("utf-8"))
+                if scenario_file
+                else {}
+            )
+            session_doc = (
+                json.loads(archive.read(session_file).decode("utf-8"))
+                if session_file
+                else {}
+            )
+            run_state = (
+                json.loads(archive.read(run_file).decode("utf-8")) if run_file else {}
+            )
+        summary = {
+            "bundleType": manifest.get("bundleType"),
+            "scenarioId": manifest.get("scenarioId") or self._scenario_document_id(scenario),
+            "scenario": self._summarize_scenario_document(scenario),
+            "session": self._summarize_session_document(session_doc),
+        }
+        if run_state:
+            summary["run"] = self._summarize_run_document(run_state)
+        return summary
+
+    def _summarize_scenario_document(self, scenario: dict) -> dict:
+        player_setup = scenario.get("playerSetup") or {}
+        return {
+            "scenarioId": self._scenario_document_id(scenario),
+            "brief": self._clip_text(player_setup.get("briefSpoilerFree")),
+            "partySize": player_setup.get("partySize"),
+            "castingOptions": [
+                self._compact_named_item(option)
+                for option in (player_setup.get("castingOptions") or [])[:4]
+                if isinstance(option, dict)
+            ],
+            "difficultyPresets": [
+                self._compact_named_item(option)
+                for option in (scenario.get("difficultyPresets") or [])[:4]
+                if isinstance(option, dict)
+            ],
+            "optionalRules": [
+                self._compact_named_item(rule)
+                for rule in (player_setup.get("optionalRules") or [])[:4]
+                if isinstance(rule, dict)
+            ],
+        }
+
+    def _summarize_session_document(self, session_doc: dict) -> dict:
+        return {
+            "sessionId": session_doc.get("sessionId"),
+            "difficulty": session_doc.get("difficulty"),
+            "optionalRuleRefs": session_doc.get("optionalRuleRefs") or [],
+            "playerCharacters": [
+                self._compact_character(character)
+                for character in (session_doc.get("playerCharacters") or [])[:6]
+                if isinstance(character, dict)
+            ],
+        }
+
+    def _summarize_run_document(self, run_state: dict) -> dict:
+        return {
+            "campaignId": (run_state.get("meta") or {}).get("campaignId"),
+            "activeScenario": run_state.get("activeScenario") or {},
+            "party": [
+                self._compact_character(member)
+                for member in (run_state.get("party") or [])[:6]
+                if isinstance(member, dict)
+            ],
+            "recentSessionLog": self._compact_recent_session_log(
+                run_state.get("sessionLog") or []
+            ),
+            "pending": self._clip_sequence(run_state.get("pending") or [], limit=5),
+            "worldState": self._compact_json(run_state.get("worldState") or {}),
+        }
+
+    def _scenario_document_id(self, scenario: dict) -> str | None:
+        meta = scenario.get("meta") or {}
+        value = meta.get("scenarioId") or scenario.get("scenarioId")
+        return str(value) if value is not None else None
+
+    def _compact_named_item(self, item: dict) -> dict:
+        compact = {
+            "id": item.get("id"),
+            "name": item.get("name") or item.get("title"),
+        }
+        for key in (
+            "descriptionSpoilerFree",
+            "impactSpoilerFree",
+            "experienceNote",
+            "summary",
+        ):
+            if item.get(key):
+                compact[key] = self._clip_text(item.get(key))
+                break
+        return {key: value for key, value in compact.items() if value is not None}
+
+    def _compact_character(self, character: dict) -> dict:
+        compact = {
+            "seatId": character.get("seatId"),
+            "id": character.get("id"),
+            "name": character.get("name"),
+            "castingOptionRef": character.get("castingOptionRef"),
+            "summary": self._clip_text(character.get("summary")),
+        }
+        return {key: value for key, value in compact.items() if value is not None}
+
+    def _compact_recent_session_log(self, session_log: list) -> list:
+        entries: list[dict | str] = []
+        for entry in session_log[-3:]:
+            if isinstance(entry, dict):
+                compact = {"turn": entry.get("turn")}
+                for key in ("public", "summary", "text"):
+                    if entry.get(key):
+                        compact[key] = self._clip_text(entry.get(key), max_length=240)
+                        break
+                entries.append({key: value for key, value in compact.items() if value is not None})
+            else:
+                entries.append(self._clip_text(entry, max_length=240))
+        return entries
+
+    def _compact_json(self, value) -> str:
+        text = json.dumps(value, ensure_ascii=False, sort_keys=True)
+        return self._clip_text(text, max_length=500)
+
+    def _clip_sequence(self, values: list, limit: int) -> list:
+        clipped = []
+        for value in values[:limit]:
+            clipped.append(self._clip_text(value, max_length=200))
+        return clipped
+
+    def _clip_text(self, value, max_length: int = 300) -> str | None:
+        if value is None:
+            return None
+        text = str(value).strip()
+        if len(text) <= max_length:
+            return text
+        return f"{text[: max_length - 3]}..."
+
+    def _next_build_milestone_id(self, current_id: str) -> str | None:
+        ids = [milestone_id for milestone_id, _title in BUILD_MILESTONES]
+        try:
+            index = ids.index(current_id)
+        except ValueError:
+            return ids[0]
+        next_index = index + 1
+        if next_index >= len(ids):
+            return None
+        return ids[next_index]
+
+    def _missing_build_milestones(self, checkpoint: dict) -> list[str]:
+        confirmed_ids = {
+            milestone.get("id")
+            for milestone in checkpoint.get("confirmedMilestones") or []
+            if isinstance(milestone, dict)
+        }
+        return [title for milestone_id, title in BUILD_MILESTONES if milestone_id not in confirmed_ids]
+
+    def _fallback_build_milestone_draft(
+        self,
+        milestone_id: str,
+        brief: str,
+        confirmed_milestones: list[dict],
+    ) -> dict:
+        title = dict(BUILD_MILESTONES).get(milestone_id, milestone_id)
+        return self.build_runner.fallback_milestone_draft(
+            milestone_id,
+            title,
+            brief,
+            confirmed_milestones,
+        )
+
+    def _render_build_milestone_draft(self, job_id: str, draft: dict) -> str:
+        lines = [
+            "build-world 里程碑草案已生成。",
+            f"activeJob={job_id}",
+            f"step={draft['id']}",
+            f"当前里程碑={draft['title']}",
+            "",
+            str(draft.get("summary") or ""),
+        ]
+        questions = draft.get("questions") or []
+        if questions:
+            lines.extend(["", "需要作者确认的问题："])
+            lines.extend(f"- {question}" for question in questions)
+        lines.extend(
+            [
+                "",
+                "发起者可用 /trpg build accept 拍板，或 /trpg build revise <修订> 修改。",
+            ]
+        )
+        return "\n".join(lines)
+
+    def _build_scenario_manifest(self, scenario_id: str, scenario_file: str) -> dict:
+        return {
+            "bundleType": "scenario",
+            "schemaVersion": "0.1",
+            "scenarioId": scenario_id,
+            "producedBy": "build",
+            "handoffTo": "prepare",
+            "primary": {"role": "scenario", "file": scenario_file},
+            "mustNotContain": ["*.review.md", "*.camp.json"],
+        }
+
+    def _build_minimal_scenario_document(self, job, scenario_id: str) -> dict:
+        brief = str(job.input.get("brief") or "Untitled scenario").strip() or "Untitled scenario"
+        confirmed_milestones = (job.checkpoint or {}).get("confirmedMilestones") or []
+        player_packaging = self._player_packaging_from_milestones(confirmed_milestones)
+        intended_experience = self._infer_intended_experience(brief, confirmed_milestones)
+        player_setup = {
+            "briefSpoilerFree": player_packaging.get("briefSpoilerFree", brief),
+            "partySize": self._normalize_party_size(
+                player_packaging.get(
+                    "partySize",
+                    {"min": 1, "max": 4, "supportsSolo": True},
+                )
+            ),
+            "castingOptions": self._normalize_casting_options(
+                player_packaging.get(
+                    "castingOptions",
+                    [
+                        {
+                            "id": "investigator",
+                            "name": "Investigator",
+                            "descriptionSpoilerFree": (
+                                "A player-created lead with a personal reason to enter the premise."
+                            ),
+                            "hardRequirements": [
+                                {
+                                    "id": "premise-tie",
+                                    "text": "Must have a personal reason to enter the premise.",
+                                    "mustMention": "personal reason",
+                                }
+                            ],
+                            "characterCreation": {
+                                "hardRequirements": [
+                                    "Must have a personal reason to enter the premise."
+                                ]
+                            },
+                        },
+                        {
+                            "id": "witness",
+                            "name": "Witness",
+                            "descriptionSpoilerFree": (
+                                "A player-created witness who notices what others miss."
+                            ),
+                            "hardRequirements": [
+                                {
+                                    "id": "scene-tie",
+                                    "text": "Must explain why they are present when events begin.",
+                                    "mustMention": "present",
+                                }
+                            ],
+                            "characterCreation": {
+                                "hardRequirements": [
+                                    "Must explain why they are present when events begin."
+                                ]
+                            },
+                        }
+                    ],
+                )
+            ),
+            "optionalRules": player_packaging.get(
+                "optionalRules",
+                [
+                    {
+                        "id": "low-combat",
+                        "name": "Low combat focus",
+                        "impactSpoilerFree": "Keeps pressure on investigation and choices.",
+                    }
+                ],
+            ),
+        }
+        scenario = {
+            "meta": {
+                "scenarioId": scenario_id,
+                "schemaVersion": "0.1",
+                "contentMode": "authored-scenario",
+                "source": "request",
+                "intendedExperience": intended_experience,
+                "experienceProfile": {
+                    "anchor": brief,
+                    "axes": [
+                        {
+                            "axis": intended_experience,
+                            "role": "dominant",
+                            "value": "Player-facing discovery and consequential choices.",
+                            "successConditions": (
+                                "Players can understand what matters and change the outcome."
+                            ),
+                            "antiGoals": "Do not reduce the table to a fixed railroad.",
+                            "provenance": "derived",
+                        }
+                    ],
+                },
+                "scope": self._scenario_scope_from_milestones(confirmed_milestones),
+                "buildMilestones": [
+                    {
+                        "id": milestone.get("id"),
+                        "title": milestone.get("title"),
+                        "status": milestone.get("status"),
+                    }
+                    for milestone in confirmed_milestones
+                    if isinstance(milestone, dict)
+                ],
+            },
+            "playerSetup": player_setup,
+            "difficultyPresets": player_packaging.get(
+                "difficultyPresets",
+                [
+                    {
+                        "id": "standard",
+                        "name": "Standard",
+                        "experienceNote": "Keeps consequences visible without ending play abruptly.",
+                    }
+                ],
+            ),
+            "hardConstraints": [
+                {
+                    "constraint": "Respect the established premise and player-facing menu.",
+                    "tier": "locked",
+                }
+            ],
+            "arc": {"throughline": brief},
+            "defaultTimeline": [
+                {
+                    "seq": 1,
+                    "description": (
+                        "If the players do not intervene, the premise reaches its natural "
+                        "pressure point."
+                    ),
+                }
+            ],
+            "endingConditions": [
+                {"trigger": "The table resolves the central question of the scenario."}
+            ],
+        }
+        if "accessPoints" in player_packaging:
+            scenario["accessPoints"] = self._normalize_access_points(
+                player_packaging["accessPoints"]
+            )
+        if "strongStart" in player_packaging:
+            scenario["strongStart"] = self._normalize_strong_start(
+                player_packaging["strongStart"]
+            )
+        if "statSchema" in player_packaging:
+            scenario["statSchema"] = player_packaging["statSchema"]
+        else:
+            scenario["statSchema"] = {
+                "mode": "freeform",
+                "dimensions": [
+                    {
+                        "id": "resolve",
+                        "name": "Resolve",
+                        "meaning": "Acting under pressure when the world answers back.",
+                    }
+                ],
+            }
+        return scenario
+
+    def _infer_intended_experience(
+        self,
+        brief: str,
+        confirmed_milestones: list[dict],
+    ) -> str:
+        haystack = " ".join(
+            [
+                brief,
+                *[
+                    str(milestone.get("summary") or "")
+                    for milestone in confirmed_milestones
+                    if isinstance(milestone, dict)
+                ],
+            ]
+        ).lower()
+        if any(token in haystack for token in ("mystery", "investigat", "haunted", "ghost")):
+            return "mystery"
+        if any(token in haystack for token in ("explor", "journey", "travel")):
+            return "exploration"
+        if any(token in haystack for token in ("combat", "war", "battle", "conflict")):
+            return "conflict"
+        return "mixed"
+
+    def _scenario_scope_from_milestones(self, confirmed_milestones: list[dict]) -> dict:
+        scope = self._proposal_value(confirmed_milestones, "scope")
+        target_scale = scope if isinstance(scope, str) and scope else "one-shot"
+        if target_scale not in {"one-shot", "mini-campaign", "long-campaign"}:
+            target_scale = "one-shot"
+        return {
+            "targetScale": target_scale,
+            "primaryCurrency": "beats",
+            "contentBudget": {"beats": 3},
+        }
+
+    def _proposal_value(self, confirmed_milestones: list[dict], key: str):
+        for milestone in confirmed_milestones:
+            if not isinstance(milestone, dict):
+                continue
+            proposal = milestone.get("proposal")
+            if isinstance(proposal, dict) and key in proposal:
+                return proposal[key]
+        return None
+
+    def _normalize_party_size(self, party_size: dict) -> dict:
+        normalized = dict(party_size)
+        min_size = normalized.get("min")
+        max_size = normalized.get("max")
+        if not isinstance(min_size, int) or min_size < 1:
+            min_size = 1
+        if not isinstance(max_size, int) or max_size < min_size:
+            max_size = max(min_size, 1)
+        normalized["min"] = min_size
+        normalized["max"] = max_size
+        if not isinstance(normalized.get("supportsSolo"), bool):
+            normalized["supportsSolo"] = min_size <= 1
+        if not isinstance(normalized.get("supportsMulti"), bool):
+            normalized["supportsMulti"] = max_size > 1
+        return normalized
+
+    def _normalize_casting_options(self, casting_options: list[dict]) -> list[dict]:
+        normalized = []
+        for option in casting_options:
+            item = dict(option)
+            if item.get("kind") not in {"pregen", "self-build", "archetype"}:
+                item["kind"] = "self-build"
+            if item["kind"] in {"self-build", "archetype"} and not item.get("hardRequirements"):
+                item["hardRequirements"] = [
+                    {
+                        "id": f"{item['id']}-premise-tie",
+                        "text": "Must have a concrete tie to the scenario premise.",
+                        "mustMention": "scenario premise",
+                    }
+                ]
+            if item["kind"] in {"self-build", "archetype"}:
+                character_creation = dict(item.get("characterCreation") or {})
+                if not character_creation.get("hardRequirements"):
+                    character_creation["hardRequirements"] = self._requirement_texts(
+                        item.get("hardRequirements") or []
+                    )
+                if item.get("recommendedRequirements") and not character_creation.get(
+                    "recommendedRequirements"
+                ):
+                    character_creation["recommendedRequirements"] = [
+                        str(requirement)
+                        for requirement in item.get("recommendedRequirements") or []
+                        if str(requirement).strip()
+                    ]
+                if item.get("statStandard") and not character_creation.get("statStandard"):
+                    character_creation["statStandard"] = json.dumps(
+                        item["statStandard"],
+                        ensure_ascii=False,
+                        sort_keys=True,
+                    )
+                item["characterCreation"] = character_creation
+            normalized.append(item)
+        return normalized
+
+    def _requirement_texts(self, requirements: list) -> list[str]:
+        texts = []
+        for requirement in requirements:
+            if isinstance(requirement, str) and requirement.strip():
+                texts.append(requirement.strip())
+                continue
+            if isinstance(requirement, dict):
+                for key in ("text", "mustMention", "id"):
+                    value = requirement.get(key)
+                    if isinstance(value, str) and value.strip():
+                        texts.append(value.strip())
+                        break
+        return texts
+
+    def _normalize_access_points(self, access_points: list[dict]) -> list[dict]:
+        normalized = []
+        for point in access_points:
+            item = dict(point)
+            label = (
+                item.get("descriptionSpoilerFree")
+                or item.get("title")
+                or item.get("name")
+                or item.get("id")
+                or "entry point"
+            )
+            item.setdefault("where", str(label))
+            item.setdefault("bendsToward", "A concrete way for the chosen characters to intervene.")
+            normalized.append(item)
+        return normalized
+
+    def _normalize_strong_start(self, strong_start: list[dict]) -> list[dict]:
+        normalized = []
+        for start in strong_start:
+            item = dict(start)
+            label = (
+                item.get("descriptionSpoilerFree")
+                or item.get("title")
+                or item.get("name")
+                or item.get("id")
+                or "opening scene"
+            )
+            item.setdefault("scene", str(label))
+            normalized.append(item)
+        return normalized
+
+    def _player_packaging_from_milestones(self, confirmed_milestones: list[dict]) -> dict:
+        packaging = next(
+            (
+                milestone
+                for milestone in reversed(confirmed_milestones)
+                if isinstance(milestone, dict)
+                and milestone.get("id") == "player-facing-packaging"
+            ),
+            None,
+        )
+        if not packaging:
+            return {}
+        proposal = packaging.get("proposal")
+        if not isinstance(proposal, dict):
+            return {}
+        result: dict = {}
+        brief = proposal.get("briefSpoilerFree")
+        if isinstance(brief, str) and brief.strip():
+            result["briefSpoilerFree"] = brief.strip()
+        party_size = proposal.get("partySize")
+        if isinstance(party_size, dict):
+            result["partySize"] = dict(party_size)
+        casting_options = self._valid_options(
+            proposal.get("castingOptions"),
+            required_fields=("id", "descriptionSpoilerFree"),
+        )
+        if casting_options:
+            result["castingOptions"] = casting_options
+        difficulty_presets = self._valid_options(
+            proposal.get("difficultyPresets"),
+            required_fields=("id", "experienceNote"),
+        )
+        if difficulty_presets:
+            result["difficultyPresets"] = difficulty_presets
+        optional_rules = self._valid_options(
+            proposal.get("optionalRules"),
+            required_fields=("id", "impactSpoilerFree"),
+        )
+        if optional_rules:
+            result["optionalRules"] = optional_rules
+        access_points = self._valid_options(
+            proposal.get("accessPoints"),
+            required_fields=("id",),
+        )
+        if access_points:
+            result["accessPoints"] = access_points
+        strong_start = self._valid_options(
+            proposal.get("strongStart"),
+            required_fields=("id",),
+        )
+        if strong_start:
+            result["strongStart"] = strong_start
+        stat_schema = proposal.get("statSchema")
+        if isinstance(stat_schema, dict) and stat_schema:
+            result["statSchema"] = dict(stat_schema)
+        return result
+
+    def _valid_options(self, value, required_fields: tuple[str, ...]) -> list[dict]:
+        if not isinstance(value, list):
+            return []
+        options = []
+        for option in value:
+            if not isinstance(option, dict):
+                continue
+            if not all(isinstance(option.get(field), str) and option[field] for field in required_fields):
+                continue
+            options.append(dict(option))
+        return options
+
+    def _build_public_notes(self, session, job_id: str) -> list[dict]:
+        events = list_job_events(session, job_id)
+        return [
+            {
+                "role": event.payload.get("role"),
+                "text": event.payload.get("text"),
+            }
+            for event in events
+            if event.kind == "user-input"
+            and event.payload.get("source") == "napcat-group"
+            and not self._is_build_control_note(event.payload.get("text"))
+        ]
+
+    def _is_build_control_note(self, text) -> bool:
+        if not isinstance(text, str):
+            return False
+        stripped = text.strip()
+        return (
+            stripped in {"/trpg build accept", "/trpg build confirm", "/trpg build draft"}
+            or stripped.startswith("/trpg build revise")
+        )
+
+    def _build_library_manifest(
+        self,
+        bundle_type: str,
+        package_id: str,
+        primary_role: str,
+        primary_file: str,
+    ) -> dict:
+        return {
+            "bundleType": bundle_type,
+            "schemaVersion": "0.1",
+            "okfVersion": "0.1",
+            "scenarioId": package_id,
+            "producedBy": "build",
+            "primary": {"role": primary_role, "file": primary_file},
+            "vendoredDependencies": [],
+            "mustNotContain": ["*.review.md", "*.camp.json"],
+        }
+
+    def _build_minimal_background_package_document(self, job, package_id: str) -> dict:
+        brief = str(job.input.get("brief") or package_id).strip() or package_id
+        return {
+            "meta": {
+                "id": package_id,
+                "version": "0.1.0",
+                "title": brief,
+                "scope": "Reusable background package created through build-world.",
+            },
+            "canon": {
+                "summaries": [
+                    {
+                        "id": f"{package_id}-summary",
+                        "altitude": 0,
+                        "covers": [],
+                        "summary": brief,
+                    }
+                ]
+            },
+            "hardConstraints": [
+                "Preserve the reusable canon established during build-world confirmation."
+            ],
+        }
+
+    def _build_minimal_rule_package_document(self, job, package_id: str) -> dict:
+        brief = str(job.input.get("brief") or package_id).strip() or package_id
+        return {
+            "meta": {
+                "id": package_id,
+                "version": "0.1.0",
+                "title": brief,
+                "deps": [],
+            },
+            "entry": "engine.py",
+            "rulesDoc": "rules.md",
+        }
+
+    def _write_background_package_bundle(
+        self,
+        job_id: str,
+        safe_id: str,
+        manifest: dict,
+        package_file: str,
+        package: dict,
+        public_notes: list[dict],
+    ) -> Path:
+        target_dir = self.artifact_root / "background-package" / job_id
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / f"{safe_id}.background-package-bundle.zip"
+        with ZipFile(target, "w") as output:
+            output.writestr(
+                "manifest.json",
+                json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True),
+            )
+            output.writestr(
+                package_file,
+                json.dumps(package, ensure_ascii=False, indent=2, sort_keys=True),
+            )
+            output.writestr(
+                "index.md",
+                self._library_index_markdown(
+                    safe_id,
+                    "background-package",
+                    package_file,
+                    public_notes,
+                ),
+            )
+        return target
+
+    def _write_rule_package_bundle(
+        self,
+        job_id: str,
+        safe_id: str,
+        manifest: dict,
+        package_file: str,
+        package: dict,
+        rules_text: str,
+        public_notes: list[dict],
+    ) -> Path:
+        target_dir = self.artifact_root / "rule-package" / job_id
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / f"{safe_id}.rule-package-bundle.zip"
+        with ZipFile(target, "w") as output:
+            output.writestr(
+                "manifest.json",
+                json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True),
+            )
+            output.writestr(
+                package_file,
+                json.dumps(package, ensure_ascii=False, indent=2, sort_keys=True),
+            )
+            output.writestr("engine.py", self._minimal_rule_engine_python())
+            output.writestr("rules.md", rules_text)
+            output.writestr(
+                "index.md",
+                self._library_index_markdown(
+                    safe_id,
+                    "rule-package",
+                    package_file,
+                    public_notes,
+                ),
+            )
+        return target
+
+    def _library_index_markdown(
+        self,
+        safe_id: str,
+        bundle_type: str,
+        primary_file: str,
+        public_notes: list[dict],
+    ) -> str:
+        lines = [
+            f"# {safe_id} {bundle_type}",
+            "",
+            f"- Primary: `{primary_file}`",
+            "- Handoff: standalone build-world library product",
+        ]
+        if public_notes:
+            lines.extend(["", "## Coauthor Notes"])
+            for note in public_notes:
+                lines.append(f"- {note.get('role') or 'author'}: {note.get('text') or ''}")
+        return "\n".join(lines)
+
+    def _minimal_rule_engine_python(self) -> str:
+        return "\n".join(
+            [
+                "def resolve(request, state):",
+                "    return {'ok': True, 'request': request, 'state': state}",
+                "",
+                "",
+                "def run_examples():",
+                "    return [{'desc': 'smoke', 'passed': True, 'expected': True, 'got': True}]",
+                "",
+            ]
+        )
+
+    def _minimal_rules_markdown(self, job) -> str:
+        brief = str(job.input.get("brief") or "Rule package").strip() or "Rule package"
+        return "\n".join(
+            [
+                f"# {brief}",
+                "",
+                "This rule package was created through build-world.",
+                "The current service artifact is a minimal executable package contract.",
+            ]
+        )
+
+    def _write_scenario_bundle(
+        self,
+        job_id: str,
+        safe_id: str,
+        manifest: dict,
+        scenario_file: str,
+        scenario: dict,
+        public_notes: list[dict],
+    ) -> Path:
+        target_dir = self.artifact_root / "scenario" / job_id
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / f"{safe_id}.scenario-bundle.zip"
+        with ZipFile(target, "w") as output:
+            output.writestr(
+                "manifest.json",
+                json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True),
+            )
+            output.writestr(
+                scenario_file,
+                json.dumps(scenario, ensure_ascii=False, indent=2, sort_keys=True),
+            )
+            output.writestr(
+                "index.md",
+                self._scenario_index_markdown(safe_id, scenario_file, public_notes),
+            )
+        return target
+
+    def _scenario_index_markdown(
+        self,
+        safe_id: str,
+        scenario_file: str,
+        public_notes: list[dict],
+    ) -> str:
+        lines = [
+            f"# {safe_id} scenario bundle",
+            "",
+            f"- Scenario: `{scenario_file}`",
+            "- Handoff: build-world -> prepare-world",
+        ]
+        if public_notes:
+            lines.extend(["", "## Coauthor Notes"])
+            for note in public_notes:
+                lines.append(f"- {note.get('role') or 'author'}: {note.get('text') or ''}")
+        return "\n".join(lines)
+
+    def _register_scenario_bundle(
+        self,
+        session,
+        path: Path,
+        manifest: dict,
+        job_id: str,
+        verification_report: dict | None = None,
+    ) -> ArtifactRecord:
+        artifact = ArtifactRecord(
+            kind="scenario-bundle",
+            project_id=None,
+            path=str(path),
+            sha256=sha256_file(path),
+            size_bytes=path.stat().st_size,
+            schema_name=None,
+            validation_status=(verification_report or {}).get("status") or "skipped",
+            validation_report=verification_report,
+            bundle_status="valid",
+            bundle_manifest=manifest,
+            source={
+                "type": "build-world",
+                "jobId": job_id,
+            },
+        )
+        return add_artifact(session, artifact)
+
+    def _register_library_bundle(
+        self,
+        session,
+        path: Path,
+        manifest: dict,
+        job_id: str,
+        kind: str,
+        verification_report: dict | None = None,
+    ) -> ArtifactRecord:
+        artifact = ArtifactRecord(
+            kind=kind,
+            project_id=None,
+            path=str(path),
+            sha256=sha256_file(path),
+            size_bytes=path.stat().st_size,
+            schema_name=None,
+            validation_status=(verification_report or {}).get("status") or "skipped",
+            validation_report=verification_report,
+            bundle_status="valid",
+            bundle_manifest=manifest,
+            source={
+                "type": "build-world",
+                "jobId": job_id,
+            },
+        )
+        return add_artifact(session, artifact)
+
+    def _validate_library_bundle(self, bundle_path: Path, check_name: str) -> dict:
+        report: dict = {"status": "valid", "checks": []}
+        if self.bundle_bridge is not None:
+            result = self.bundle_bridge.verify(bundle_path)
+            report["checks"].append(self._bridge_result_payload(check_name, result))
+            if not result.ok:
+                report["status"] = "invalid"
+        return report
+
+    def _validate_scenario_outputs(
+        self,
+        job_id: str,
+        scenario_file: str,
+        scenario: dict,
+        scenario_bundle_path: Path,
+    ) -> dict:
+        report: dict = {"status": "valid", "checks": []}
+        validation_dir = self.artifact_root / "scenario" / job_id / ".validation"
+        validation_dir.mkdir(parents=True, exist_ok=True)
+        scenario_path = validation_dir / scenario_file
+        scenario_path.write_text(
+            json.dumps(scenario, ensure_ascii=False, indent=2, sort_keys=True),
+            encoding="utf-8",
+        )
+
+        if self.validation_bridge is not None:
+            result = self.validation_bridge.validate(scenario_path)
+            report["checks"].append(self._bridge_result_payload("validate-scenario", result))
+            if not result.ok:
+                report["status"] = "invalid"
+
+        if self.bundle_bridge is not None:
+            result = self.bundle_bridge.verify(scenario_bundle_path)
+            report["checks"].append(self._bridge_result_payload("verify-scenario-bundle", result))
+            if not result.ok:
+                report["status"] = "invalid"
+        return report
 
     def _write_prepared_bundle(
         self,
@@ -952,6 +3628,47 @@ class DatabaseGroupJobManager:
             )
         return target
 
+    def _validate_prepared_outputs(
+        self,
+        job_id: str,
+        safe_id: str,
+        session_file: str,
+        session_doc: dict,
+        prepared_bundle_path: Path,
+    ) -> dict:
+        report: dict = {"status": "valid", "checks": []}
+        validation_dir = self.artifact_root / "prepared" / job_id / ".validation"
+        validation_dir.mkdir(parents=True, exist_ok=True)
+        session_path = validation_dir / session_file
+        session_path.write_text(
+            json.dumps(session_doc, ensure_ascii=False, indent=2, sort_keys=True),
+            encoding="utf-8",
+        )
+
+        if self.validation_bridge is not None:
+            result = self.validation_bridge.validate(session_path)
+            report["checks"].append(self._bridge_result_payload("validate-session", result))
+            if not result.ok:
+                report["status"] = "invalid"
+
+        if self.bundle_bridge is not None:
+            result = self.bundle_bridge.verify(prepared_bundle_path)
+            report["checks"].append(self._bridge_result_payload("verify-prepared-bundle", result))
+            if not result.ok:
+                report["status"] = "invalid"
+
+        return report
+
+    def _bridge_result_payload(self, check: str, result) -> dict:
+        return {
+            "check": check,
+            "ok": bool(result.ok),
+            "returncode": result.returncode,
+            "stdout": result.stdout,
+            "stderr": result.stderr,
+            "command": list(result.command),
+        }
+
     def _register_prepared_bundle(
         self,
         session,
@@ -959,6 +3676,7 @@ class DatabaseGroupJobManager:
         manifest: dict,
         job_id: str,
         source_artifact_id: str,
+        validation_report: dict | None = None,
     ) -> ArtifactRecord:
         artifact = ArtifactRecord(
             kind="prepared-bundle",
@@ -967,8 +3685,8 @@ class DatabaseGroupJobManager:
             sha256=sha256_file(path),
             size_bytes=path.stat().st_size,
             schema_name=None,
-            validation_status="skipped",
-            validation_report=None,
+            validation_status=(validation_report or {}).get("status") or "skipped",
+            validation_report=validation_report,
             bundle_status="valid",
             bundle_manifest=manifest,
             source={
@@ -1001,6 +3719,17 @@ class DatabaseGroupJobManager:
             "veils": r"veils are (?P<value>[^;.!?]+)",
         }
         for key, pattern in patterns.items():
+            match = re.search(pattern, text, flags=re.IGNORECASE)
+            if match:
+                fields[key] = match.group("value").strip()
+        chinese_patterns = {
+            "stop": r"(?:安全信号|停机词|停止信号)(?:用|是|设为|设置为)\s*(?P<value>[^，。；;,.!?]+)",
+            "lines": r"(?:底线|红线)(?:是|为|包括|有)\s*(?P<value>[^，。；;.!?]+)",
+            "veils": r"(?:淡出|帷幕)(?:是|为|包括|有)?\s*(?P<value>[^，。；;.!?]+)",
+        }
+        for key, pattern in chinese_patterns.items():
+            if key in fields:
+                continue
             match = re.search(pattern, text, flags=re.IGNORECASE)
             if match:
                 fields[key] = match.group("value").strip()
@@ -1051,3 +3780,17 @@ class DatabaseGroupJobManager:
                     f"events={event_count}"
                 ),
             )
+
+    def latest_prepared_bundle_for_group(self, group_id: str) -> str | None:
+        with session_scope(self.engine) as session:
+            binding = get_completed_napcat_job_binding_by_group(session, group_id)
+            if binding is None:
+                return None
+            job = get_job(session, binding.job_id)
+            if job is None or job.type != "prepare-world":
+                return None
+            if job.output_artifact_ids:
+                return job.output_artifact_ids[0]
+            result = job.result or {}
+            artifact_id = result.get("preparedBundleArtifactId")
+            return str(artifact_id) if artifact_id else None

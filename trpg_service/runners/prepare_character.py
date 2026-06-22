@@ -1,0 +1,141 @@
+import json
+from collections.abc import Callable
+
+from trpg_service.ai.providers.base import ModelProvider, ModelRequest
+from trpg_service.runners.tool_loop import run_tool_requests, strip_json_fence
+
+
+class PrepareCharacterRunner:
+    def __init__(
+        self,
+        provider: ModelProvider | None = None,
+        material_reader: Callable[[dict], dict] | None = None,
+        web_searcher: Callable[[dict], dict] | None = None,
+    ):
+        self.provider = provider
+        self.material_reader = material_reader
+        self.web_searcher = web_searcher
+
+    async def draft_character(
+        self,
+        player_text: str,
+        lobby: dict,
+        casting_option: dict,
+        existing_characters: list[dict] | None = None,
+        available_materials: list[dict] | None = None,
+    ) -> dict | None:
+        if self.provider is None:
+            return None
+        request = ModelRequest(
+            purpose="prepare-character",
+            temperature=0.4,
+            metadata={"castingOptionRef": casting_option.get("id")},
+            messages=self._prompt_messages(
+                player_text=player_text,
+                lobby=lobby,
+                casting_option=casting_option,
+                existing_characters=existing_characters or [],
+                available_materials=available_materials or [],
+                tool_results=[],
+            ),
+        )
+        response = await self.provider.complete(request)
+        tool_results = run_tool_requests(
+            response.text,
+            material_reader=self.material_reader,
+            web_searcher=self.web_searcher,
+        )
+        if tool_results:
+            request = ModelRequest(
+                purpose="prepare-character",
+                temperature=0.4,
+                metadata={
+                    "castingOptionRef": casting_option.get("id"),
+                    "toolRound": 1,
+                },
+                messages=self._prompt_messages(
+                    player_text=player_text,
+                    lobby=lobby,
+                    casting_option=casting_option,
+                    existing_characters=existing_characters or [],
+                    available_materials=available_materials or [],
+                    tool_results=tool_results,
+                ),
+            )
+            response = await self.provider.complete(request)
+        try:
+            parsed = json.loads(self._strip_json_fence(response.text))
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return None
+        if not isinstance(parsed, dict):
+            return None
+        name = parsed.get("name")
+        summary = parsed.get("summary")
+        if not isinstance(name, str) or not name.strip():
+            return None
+        if not isinstance(summary, str) or not summary.strip():
+            return None
+        questions = parsed.get("questions") or []
+        if not isinstance(questions, list):
+            questions = []
+        return {
+            "name": name.strip(),
+            "summary": summary.strip(),
+            "questions": [str(question) for question in questions],
+            "source": "model",
+        }
+
+    def _prompt_messages(
+        self,
+        player_text: str,
+        lobby: dict,
+        casting_option: dict,
+        existing_characters: list[dict],
+        available_materials: list[dict],
+        tool_results: list[dict],
+    ) -> list[dict]:
+        return [
+            {
+                "role": "system",
+                "content": (
+                    "You are the prepare-world character creation assistant for a TRPG service. "
+                    "Turn the player's natural-language character intent into one character draft "
+                    "that fits the selected casting option and scenario lobby. Do not create new "
+                    "world premises, rules, or menu options. Return JSON with keys name, summary, "
+                    "and optional questions. The summary must include any hard requirements in "
+                    "ordinary prose if they are required by the selected casting option. If you need "
+                    "to inspect a referenced URL or artifact before drafting, first return JSON with "
+                    "a toolRequests list using tool=read_material. If you need broader subject "
+                    "research before drafting, first return JSON with toolRequests using "
+                    "tool=search_web and query."
+                ),
+            },
+            {
+                "role": "user",
+                "content": repr(
+                    {
+                        "playerText": player_text,
+                        "selectedCastingOption": casting_option,
+                        "lobby": {
+                            "briefSpoilerFree": lobby.get("briefSpoilerFree"),
+                            "partySize": lobby.get("partySize"),
+                            "statSchema": lobby.get("statSchema"),
+                        },
+                        "existingCharacters": existing_characters,
+                        "availableMaterials": available_materials,
+                        "toolResults": tool_results,
+                        "materialToolResults": [
+                            result
+                            for result in tool_results
+                            if result.get("tool") == "read_material"
+                            or "materialRef" in result
+                            or "artifactId" in result
+                            or "url" in result
+                        ],
+                    }
+                ),
+            },
+        ]
+
+    def _strip_json_fence(self, text: str) -> str:
+        return strip_json_fence(text)

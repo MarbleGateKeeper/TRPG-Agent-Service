@@ -8,4 +8,4 @@ def test_package_imports_and_app_factory_exists():
     assert trpg_service.__version__ == "0.1.0"
     app = create_app()
     assert isinstance(app, FastAPI)
-    assert app.title == "TRPG Service"
+    assert app.title == "Obsidian Gate"

@@ -1,6 +1,7 @@
 import pytest
 
 from trpg_service.adapters.napcat.onebot_events import normalize_event
+from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.floor.runtime import FloorRuntime, RuntimeContext
 from trpg_service.runners.locks import RunLockRegistry
@@ -40,6 +41,25 @@ class RecordingProvider:
         return type("Response", (), {"text": "〔公开〕Noted."})()
 
 
+class SequentialProvider:
+    def __init__(self, response_texts):
+        self.requests = []
+        self.response_texts = response_texts
+
+    async def complete(self, request):
+        self.requests.append(request)
+        index = min(len(self.requests) - 1, len(self.response_texts) - 1)
+        return ModelResponse(text=self.response_texts[index])
+
+
+class RecordingRunStateStore:
+    def __init__(self):
+        self.persisted_turns = []
+
+    def persist_turn(self, run_id, messages, envelopes, run_state_patch=None):
+        self.persisted_turns.append((run_id, messages, envelopes, run_state_patch))
+
+
 @pytest.mark.asyncio
 async def test_join_binds_user_to_stable_seat_and_confirms_group():
     runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
@@ -65,6 +85,20 @@ async def test_group_messages_enter_one_open_batch_for_joined_user():
     batch = runtime.batcher.open_batches["run_1"]
     assert batch.status == "open"
     assert batch.message_ids == ["301", "302"]
+
+
+@pytest.mark.asyncio
+async def test_replayed_group_message_id_is_not_added_to_batch_twice():
+    runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+
+    first = await runtime.handle_event(group_message("I listen.", user_id=200, message_id=301))
+    replay = await runtime.handle_event(group_message("I listen.", user_id=200, message_id=301))
+
+    batch = runtime.batcher.open_batches["run_1"]
+    assert first == []
+    assert replay == [{"ok": True, "kind": "message", "duplicate": True}]
+    assert batch.message_ids == ["301"]
 
 
 @pytest.mark.asyncio
@@ -112,6 +146,65 @@ async def test_go_settles_batch_and_returns_public_and_private_actions():
 
 
 @pytest.mark.asyncio
+async def test_go_passes_material_reader_to_run_turn():
+    provider = SequentialProvider(
+        [
+            (
+                '{"toolRequests":[{"id":"req_1","tool":"read_material",'
+                '"materialRef":{"kind":"artifact","artifactId":"art_note"}}]}'
+            ),
+            "The note changes the answer.",
+        ]
+    )
+    tool_calls = []
+
+    def read_material(request: dict) -> dict:
+        tool_calls.append(request)
+        return {
+            "requestId": request["id"],
+            "status": "readable",
+            "text": "A sealed note says the door is already open.",
+        }
+
+    runtime = FloorRuntime(
+        provider=provider,
+        input_artifact_ids=["art_note"],
+        material_reader=read_material,
+    )
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=700))
+    await runtime.handle_event(group_message("I inspect the note.", user_id=200, message_id=701))
+
+    actions = await runtime.handle_event(group_message("/go", user_id=200, message_id=702))
+
+    assert tool_calls == [
+        {
+            "id": "req_1",
+            "tool": "read_material",
+            "materialRef": {"kind": "artifact", "artifactId": "art_note"},
+        }
+    ]
+    assert len(provider.requests) == 2
+    assert "A sealed note says the door is already open." in provider.requests[1].messages[1]["content"]
+    assert actions[0]["params"]["message"] == "The note changes the answer."
+
+
+@pytest.mark.asyncio
+async def test_replayed_go_message_id_does_not_settle_batch_twice():
+    provider = RecordingProvider()
+    runtime = FloorRuntime(provider=provider)
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I listen.", user_id=200, message_id=301))
+
+    first = await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
+    replay = await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
+
+    assert len(first) == 1
+    assert replay == [{"ok": True, "kind": "message", "duplicate": True}]
+    assert len(provider.requests) == 1
+    assert len(runtime.outbox.items) == 1
+
+
+@pytest.mark.asyncio
 async def test_unbound_private_delivery_does_not_fall_back_to_group():
     runtime = FloorRuntime(provider=FakeModelProvider({"run": "〔私·s2〕Hidden text."}))
     await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
@@ -124,6 +217,238 @@ async def test_unbound_private_delivery_does_not_fall_back_to_group():
     assert item.status == "failed"
     assert item.action is None
     assert item.error == "missing delivery target"
+
+
+@pytest.mark.asyncio
+async def test_malformed_sensitive_audience_label_is_not_sent_to_group():
+    runtime = FloorRuntime(provider=FakeModelProvider({"run": "〔私·s1 Hidden text."}))
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I listen.", user_id=200, message_id=301))
+
+    actions = await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
+
+    assert actions == []
+    [item] = list(runtime.outbox.items.values())
+    assert item.delivery.kind == "audit-only"
+    assert item.action is None
+
+
+@pytest.mark.asyncio
+async def test_run_controls_are_recorded_without_being_sent_to_group():
+    runtime = FloorRuntime(
+        provider=FakeModelProvider(
+            {
+                "run": (
+                    "〔公开〕The door waits for Lin.\n"
+                    "〔待·s1〕\n"
+                    "〔毕〕\n"
+                    "〔阶段毕〕"
+                )
+            }
+        )
+    )
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I listen.", user_id=200, message_id=301))
+
+    actions = await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
+
+    assert len(actions) == 1
+    assert actions[0]["action"] == "send_group_msg"
+    assert actions[0]["params"]["message"] == "The door waits for Lin."
+    assert "待" not in actions[0]["params"]["message"]
+    control_state = runtime.run_controls["run_1"]
+    assert control_state.waiting_for == ["s1"]
+    assert control_state.turn_finished is True
+    assert control_state.phase_finished is True
+
+
+@pytest.mark.asyncio
+async def test_safety_signal_interrupts_open_batch_without_model_call():
+    provider = RecordingProvider()
+    runtime = FloorRuntime(provider=provider)
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I open the red door.", user_id=200, message_id=301))
+
+    actions = await runtime.handle_event(group_message("X-card", user_id=200, message_id=302))
+
+    assert len(actions) == 1
+    assert actions[0]["action"] == "send_group_msg"
+    assert actions[0]["params"]["group_id"] == 100
+    assert "暂停" in actions[0]["params"]["message"]
+    assert "X-card" not in runtime.messages
+    assert "302" not in runtime.messages
+    assert "run_1" not in runtime.batcher.open_batches
+    assert provider.requests == []
+    safety_state = runtime.run_controls["run_1"].safety
+    assert safety_state.active is True
+    assert safety_state.signal == "X-card"
+    assert safety_state.seat_key == "s1"
+    assert safety_state.channel == "public"
+
+
+@pytest.mark.asyncio
+async def test_go_is_blocked_while_safety_pause_is_active_until_resume():
+    provider = RecordingProvider()
+    runtime = FloorRuntime(provider=provider)
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I open the red door.", user_id=200, message_id=301))
+    await runtime.handle_event(group_message("X-card", user_id=200, message_id=302))
+
+    blocked = await runtime.handle_event(group_message("/go", user_id=200, message_id=303))
+
+    assert len(blocked) == 1
+    assert blocked[0]["action"] == "send_group_msg"
+    assert "安全" in blocked[0]["params"]["message"]
+    assert provider.requests == []
+
+    resumed = await runtime.handle_event(group_message("继续", user_id=200, message_id=304))
+    await runtime.handle_event(group_message("I check the window instead.", user_id=200, message_id=305))
+    settled = await runtime.handle_event(group_message("/go", user_id=200, message_id=306))
+
+    assert len(resumed) == 1
+    assert "恢复" in resumed[0]["params"]["message"]
+    assert runtime.run_controls["run_1"].safety.active is False
+    assert len(provider.requests) == 1
+    assert settled[0]["params"]["message"] == "Noted."
+
+
+@pytest.mark.asyncio
+async def test_regular_messages_during_safety_pause_are_not_added_to_batch():
+    runtime = FloorRuntime(provider=RecordingProvider())
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I open the red door.", user_id=200, message_id=301))
+    await runtime.handle_event(group_message("X-card", user_id=200, message_id=302))
+
+    blocked = await runtime.handle_event(
+        group_message("Let's rewrite that without the red door.", user_id=200, message_id=303)
+    )
+
+    assert len(blocked) == 1
+    assert "安全" in blocked[0]["params"]["message"]
+    assert "303" not in runtime.messages
+    assert "run_1" not in runtime.batcher.open_batches
+
+
+@pytest.mark.asyncio
+async def test_rewrite_during_safety_pause_records_instruction_without_entering_batch():
+    provider = RecordingProvider()
+    runtime = FloorRuntime(provider=provider)
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I open the red door.", user_id=200, message_id=301))
+    await runtime.handle_event(group_message("X-card", user_id=200, message_id=302))
+
+    rewritten = await runtime.handle_event(
+        group_message("改写：不要出现红门，换成窗边的冷风。", user_id=200, message_id=303)
+    )
+
+    safety = runtime.run_controls["run_1"].safety
+    assert len(rewritten) == 1
+    assert "改写" in rewritten[0]["params"]["message"]
+    assert safety.active is False
+    assert safety.resolution == "rewrite"
+    assert safety.rewrite == "不要出现红门，换成窗边的冷风。"
+    assert "303" not in runtime.messages
+    assert "run_1" not in runtime.batcher.open_batches
+    assert provider.requests == []
+
+
+@pytest.mark.asyncio
+async def test_settle_after_safety_rewrite_only_uses_post_rewrite_messages():
+    provider = RecordingProvider()
+    runtime = FloorRuntime(provider=provider)
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I open the red door.", user_id=200, message_id=301))
+    await runtime.handle_event(group_message("X-card", user_id=200, message_id=302))
+    await runtime.handle_event(
+        group_message("改写：不要出现红门，换成窗边的冷风。", user_id=200, message_id=303)
+    )
+
+    await runtime.handle_event(group_message("I check the window instead.", user_id=200, message_id=304))
+    settled = await runtime.handle_event(group_message("/go", user_id=200, message_id=305))
+
+    prompt = provider.requests[0].messages[1]["content"]
+    assert len(settled) == 1
+    assert settled[0]["params"]["message"] == "Noted."
+    assert "I check the window instead." in prompt
+    assert "I open the red door." not in prompt
+    assert "改写" not in prompt
+
+
+@pytest.mark.asyncio
+async def test_rewind_during_safety_pause_is_not_supported_or_added_to_batch():
+    provider = RecordingProvider()
+    run_state_store = RecordingRunStateStore()
+    runtime = FloorRuntime(provider=provider, run_state_store=run_state_store)
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I open the red door.", user_id=200, message_id=301))
+    await runtime.handle_event(group_message("X-card", user_id=200, message_id=302))
+
+    response = await runtime.handle_event(group_message("倒回到开门前。", user_id=200, message_id=303))
+
+    safety = runtime.run_controls["run_1"].safety
+    assert len(response) == 1
+    assert "不支持倒回" in response[0]["params"]["message"]
+    assert safety.active is True
+    assert safety.resolution is None
+    assert "303" not in runtime.messages
+    assert "run_1" not in runtime.batcher.open_batches
+    assert provider.requests == []
+
+
+@pytest.mark.asyncio
+async def test_rewind_step_count_during_safety_pause_is_not_supported():
+    run_state_store = RecordingRunStateStore()
+    runtime = FloorRuntime(provider=RecordingProvider(), run_state_store=run_state_store)
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I open the red door.", user_id=200, message_id=301))
+    await runtime.handle_event(group_message("X-card", user_id=200, message_id=302))
+
+    response = await runtime.handle_event(group_message("倒回2轮", user_id=200, message_id=303))
+
+    assert "不支持倒回" in response[0]["params"]["message"]
+    assert runtime.run_controls["run_1"].safety.active is True
+
+
+@pytest.mark.asyncio
+async def test_review_during_safety_pause_stays_paused_and_does_not_enter_batch():
+    provider = RecordingProvider()
+    runtime = FloorRuntime(provider=provider)
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I open the red door.", user_id=200, message_id=301))
+    await runtime.handle_event(group_message("X-card", user_id=200, message_id=302))
+
+    reviewed = await runtime.handle_event(
+        group_message("复盘：红门可以有，但不要描写眼睛。", user_id=200, message_id=303)
+    )
+
+    safety = runtime.run_controls["run_1"].safety
+    assert len(reviewed) == 1
+    assert "复盘" in reviewed[0]["params"]["message"]
+    assert safety.active is True
+    assert safety.resolution == "review"
+    assert safety.review_notes == ["红门可以有，但不要描写眼睛。"]
+    assert "303" not in runtime.messages
+    assert "run_1" not in runtime.batcher.open_batches
+    assert provider.requests == []
+
+
+@pytest.mark.asyncio
+async def test_skip_during_safety_pause_clears_pause_without_entering_batch():
+    provider = RecordingProvider()
+    runtime = FloorRuntime(provider=provider)
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I open the red door.", user_id=200, message_id=301))
+    await runtime.handle_event(group_message("X-card", user_id=200, message_id=302))
+
+    skipped = await runtime.handle_event(group_message("跳过", user_id=200, message_id=303))
+
+    assert len(skipped) == 1
+    assert "跳过" in skipped[0]["params"]["message"]
+    assert runtime.run_controls["run_1"].safety.active is False
+    assert runtime.run_controls["run_1"].safety.resolution == "skip"
+    assert "303" not in runtime.messages
+    assert "run_1" not in runtime.batcher.open_batches
+    assert provider.requests == []
 
 
 @pytest.mark.asyncio

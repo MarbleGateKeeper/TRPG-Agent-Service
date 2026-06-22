@@ -1,5 +1,6 @@
 import pytest
 
+from trpg_service.ai.providers.base import ModelRequest
 from trpg_service.ai.providers.factory import ProviderConfigurationError, create_model_provider
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.ai.providers.openai_compatible import OpenAICompatibleProvider
@@ -12,6 +13,18 @@ def test_default_provider_is_fake_for_local_smoke():
     provider = create_model_provider(settings)
 
     assert isinstance(provider, FakeModelProvider)
+
+
+@pytest.mark.asyncio
+async def test_fake_provider_separates_build_and_run_responses():
+    settings = Settings(fake_run_response="run-output", fake_build_response="build-output")
+
+    provider = create_model_provider(settings)
+
+    assert (await provider.complete(ModelRequest(purpose="run", messages=[]))).text == "run-output"
+    assert (
+        await provider.complete(ModelRequest(purpose="build", messages=[]))
+    ).text == "build-output"
 
 
 def test_openai_compatible_provider_uses_settings():
@@ -28,6 +41,17 @@ def test_openai_compatible_provider_uses_settings():
     assert provider.base_url == "https://api.example.test/v1"
     assert provider.api_key == "key"
     assert provider.model == "model-a"
+
+
+def test_openai_compatible_provider_requires_api_key_and_model():
+    settings = Settings(
+        model_provider="openai-compatible",
+        openai_api_key="",
+        openai_model="",
+    )
+
+    with pytest.raises(ProviderConfigurationError, match="OPENAI_API_KEY"):
+        create_model_provider(settings)
 
 
 def test_unknown_provider_is_rejected():

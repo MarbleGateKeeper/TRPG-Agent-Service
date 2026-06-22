@@ -30,6 +30,21 @@ def _compact_options(options: list[dict], fields: tuple[str, ...]) -> list[dict]
     ]
 
 
+def _compact_labeled_items(items: list[dict]) -> list[dict]:
+    return _compact_options(
+        items,
+        (
+            "id",
+            "title",
+            "name",
+            "descriptionSpoilerFree",
+            "appliesToCasting",
+            "where",
+            "contact",
+        ),
+    )
+
+
 def load_scenario_bundle_lobby(bundle_path: str | Path) -> ScenarioBundleLobby:
     with ZipFile(bundle_path, "r") as archive:
         manifest = _read_json_member(archive, "manifest.json")
@@ -49,7 +64,21 @@ def load_scenario_bundle_lobby(bundle_path: str | Path) -> ScenarioBundleLobby:
         "partySize": player_setup.get("partySize", {}),
         "castingOptions": _compact_options(
             player_setup.get("castingOptions") or [],
-            ("id", "name", "descriptionSpoilerFree"),
+            (
+                "id",
+                "name",
+                "kind",
+                "descriptionSpoilerFree",
+                "hardRequirements",
+                "recommendedRequirements",
+                "statStandard",
+                "entryRefs",
+                "strongStartRef",
+                "leverage",
+                "contentRefs",
+                "pregenRef",
+                "secretObjective",
+            ),
         ),
         "difficultyPresets": _compact_options(
             scenario.get("difficultyPresets") or [],
@@ -60,14 +89,65 @@ def load_scenario_bundle_lobby(bundle_path: str | Path) -> ScenarioBundleLobby:
             ("id", "name", "impactSpoilerFree"),
         ),
     }
+    access_points = _compact_labeled_items(scenario.get("accessPoints") or [])
+    if access_points:
+        lobby["accessPoints"] = access_points
+    strong_start = _compact_labeled_items(scenario.get("strongStart") or [])
+    if strong_start:
+        lobby["strongStart"] = strong_start
+    stat_schema = scenario.get("statSchema")
+    if isinstance(stat_schema, dict) and stat_schema:
+        lobby["statSchema"] = stat_schema
     return ScenarioBundleLobby(manifest=manifest, scenario=scenario, lobby=lobby)
+
+
+def _requirement_label(requirement) -> str | None:
+    if isinstance(requirement, str):
+        return requirement
+    if not isinstance(requirement, dict):
+        return None
+    for field in ("mustMention", "text", "id"):
+        value = requirement.get(field)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _item_label(item: dict) -> str:
+    item_id = str(item.get("id") or "").strip()
+    detail = (
+        item.get("descriptionSpoilerFree")
+        or item.get("title")
+        or item.get("name")
+        or ""
+    )
+    if item_id and detail:
+        return f"{item_id}: {detail}"
+    return item_id or str(detail)
+
+
+def _stat_schema_labels(stat_schema: dict) -> list[str]:
+    dimensions = stat_schema.get("dimensions") or []
+    labels: list[str] = []
+    if isinstance(dimensions, list):
+        for dimension in dimensions:
+            if not isinstance(dimension, dict):
+                continue
+            label = dimension.get("name") or dimension.get("id")
+            if isinstance(label, str) and label.strip():
+                labels.append(label.strip())
+    if labels:
+        return labels
+    for key, value in stat_schema.items():
+        if isinstance(key, str) and key != "mode" and value:
+            labels.append(key)
+    return labels
 
 
 def render_prepare_lobby_message(job_id: str, lobby: dict) -> str:
     lines = [
-        "已开启 prepare-world 入场准备任务。",
-        f"activeJob={job_id}",
-        "step=lobby",
+        "这扇门已经推开，桌前可以开始认领入场身份。",
+        "先看这次世界给出的路、身份和路况；想选谁，直接说想成为哪一位。",
     ]
     if lobby.get("briefSpoilerFree"):
         lines.extend(["", lobby["briefSpoilerFree"]])
@@ -83,6 +163,42 @@ def render_prepare_lobby_message(job_id: str, lobby: dict) -> str:
         for option in casting:
             detail = option.get("descriptionSpoilerFree") or option.get("name") or ""
             lines.append(f"- {option.get('id')}: {detail}")
+            requirements = [
+                label
+                for label in (
+                    _requirement_label(requirement)
+                    for requirement in option.get("hardRequirements") or []
+                )
+                if label
+            ]
+            if requirements:
+                lines.append(f"  硬性建卡要求：{'; '.join(requirements)}")
+            recommended = option.get("recommendedRequirements") or []
+            if recommended:
+                lines.append(f"  建议：{'; '.join(map(str, recommended))}")
+            if option.get("statStandard"):
+                standard = json.dumps(option["statStandard"], ensure_ascii=False)
+                lines.append(f"  强度基准：{standard}")
+            links = []
+            if option.get("entryRefs"):
+                links.append(f"入口={', '.join(map(str, option['entryRefs']))}")
+            if option.get("strongStartRef"):
+                links.append(f"开场={option['strongStartRef']}")
+            if links:
+                lines.append(f"  {'; '.join(links)}")
+    access_points = lobby.get("accessPoints") or []
+    if access_points:
+        lines.append("接入点：")
+        lines.extend(f"- {_item_label(point)}" for point in access_points if isinstance(point, dict))
+    strong_start = lobby.get("strongStart") or []
+    if strong_start:
+        lines.append("强开场：")
+        lines.extend(f"- {_item_label(start)}" for start in strong_start if isinstance(start, dict))
+    stat_schema = lobby.get("statSchema") or {}
+    if isinstance(stat_schema, dict) and stat_schema:
+        stat_labels = _stat_schema_labels(stat_schema)
+        if stat_labels:
+            lines.append(f"建卡维度：{', '.join(stat_labels)}")
     difficulties = lobby.get("difficultyPresets") or []
     if difficulties:
         lines.append("难度：")

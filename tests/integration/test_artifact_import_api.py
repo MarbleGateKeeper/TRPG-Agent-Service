@@ -1,4 +1,6 @@
 from pathlib import Path
+import json
+from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
 
@@ -52,6 +54,31 @@ def test_import_local_prepared_bundle_api_registers_artifact(tmp_path):
     loaded = client.get(f"/artifacts/{payload['id']}")
     assert loaded.status_code == 200
     assert loaded.json() == payload
+
+
+def test_import_api_exposes_bundle_manifest_contract(tmp_path):
+    client = make_client(tmp_path)
+    source = tmp_path / "incoming" / "uploaded-from-qq.zip"
+    source.parent.mkdir()
+    manifest = {
+        "bundleType": "prepared",
+        "schemaVersion": "0.1",
+        "scenarioId": "observatory",
+        "producedBy": "prepare",
+        "handoffTo": "run",
+        "primary": {"role": "session", "file": "observatory.session.json"},
+        "carriedScenario": {"file": "observatory.scn.json"},
+        "liveSave": {"file": "observatory.run.json"},
+    }
+    with ZipFile(source, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+
+    response = client.post("/artifacts/import", json={"sourcePath": str(source)})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["kind"] == "prepared-bundle"
+    assert payload["bundleManifest"] == manifest
 
 
 def test_import_local_file_rejects_source_skill_paths(tmp_path):

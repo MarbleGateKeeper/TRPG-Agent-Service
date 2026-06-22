@@ -3,7 +3,12 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from trpg_service.artifacts.store import ArtifactStore
-from trpg_service.artifacts.types import ArtifactKind, detect_artifact_kind
+from trpg_service.artifacts.types import (
+    ArtifactKind,
+    detect_artifact_kind,
+    detect_artifact_kind_from_manifest,
+    read_bundle_manifest,
+)
 from trpg_service.domain.enums import BundleStatus, ValidationStatus
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
@@ -21,6 +26,8 @@ _JSON_KINDS = {
 _BUNDLE_KINDS = {
     ArtifactKind.SCENARIO_BUNDLE,
     ArtifactKind.PREPARED_BUNDLE,
+    ArtifactKind.BACKGROUND_PACKAGE,
+    ArtifactKind.RULE_PACKAGE,
 }
 
 
@@ -37,7 +44,10 @@ class ArtifactRegistry:
         source_type: str,
     ) -> ArtifactRecord:
         stored = self.store.import_file(source_path)
-        kind = detect_artifact_kind(stored.path)
+        bundle_manifest = read_bundle_manifest(stored.path)
+        kind = detect_artifact_kind_from_manifest(bundle_manifest) or detect_artifact_kind(
+            stored.path
+        )
 
         validation_status = ValidationStatus.SKIPPED.value
         validation_report = None
@@ -74,7 +84,7 @@ class ArtifactRegistry:
             validation_status=validation_status,
             validation_report=validation_report,
             bundle_status=bundle_status,
-            bundle_manifest=None,
+            bundle_manifest=bundle_manifest,
             source={"type": source_type, "sourcePath": str(source_path)},
         )
         return add_artifact(session, artifact)

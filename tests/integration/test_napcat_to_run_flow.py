@@ -3,10 +3,33 @@ from starlette.websockets import WebSocketDisconnect
 
 from trpg_service.config import Settings
 from trpg_service.main import create_app
+from trpg_service.ai.providers.base import ModelResponse
 
 
-def test_health_endpoint_still_works():
-    client = TestClient(create_app())
+def make_settings(tmp_path, **overrides) -> Settings:
+    values = {
+        "trpg_db_url": f"sqlite:///{tmp_path / 'service.db'}",
+        "trpg_artifact_root": tmp_path / "artifacts",
+    }
+    values.update(overrides)
+    return Settings(**values)
+
+
+class RecordingProvider:
+    def __init__(
+        self,
+        response_text: str = "〔公开〕The room answers.\n〔私·s1〕You feel watched.",
+    ):
+        self.requests = []
+        self.response_text = response_text
+
+    async def complete(self, request):
+        self.requests.append(request)
+        return ModelResponse(text=self.response_text)
+
+
+def test_health_endpoint_still_works(tmp_path):
+    client = TestClient(create_app(settings=make_settings(tmp_path)))
 
     response = client.get("/health")
 
@@ -14,8 +37,8 @@ def test_health_endpoint_still_works():
     assert response.json() == {"status": "ok"}
 
 
-def test_napcat_websocket_accepts_lifecycle_event():
-    client = TestClient(create_app())
+def test_napcat_websocket_accepts_lifecycle_event(tmp_path):
+    client = TestClient(create_app(settings=make_settings(tmp_path)))
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json({"post_type": "meta_event", "meta_event_type": "lifecycle"})
@@ -25,8 +48,10 @@ def test_napcat_websocket_accepts_lifecycle_event():
     assert response["kind"] == "meta_event"
 
 
-def test_napcat_websocket_rejects_missing_configured_access_token():
-    client = TestClient(create_app(settings=Settings(napcat_access_token="secret")))
+def test_napcat_websocket_rejects_missing_configured_access_token(tmp_path):
+    client = TestClient(
+        create_app(settings=make_settings(tmp_path, napcat_access_token="secret"))
+    )
 
     try:
         with client.websocket_connect("/ws/napcat"):
@@ -35,8 +60,10 @@ def test_napcat_websocket_rejects_missing_configured_access_token():
         assert exc.code == 1008
 
 
-def test_napcat_websocket_accepts_query_access_token():
-    client = TestClient(create_app(settings=Settings(napcat_access_token="secret")))
+def test_napcat_websocket_accepts_query_access_token(tmp_path):
+    client = TestClient(
+        create_app(settings=make_settings(tmp_path, napcat_access_token="secret"))
+    )
 
     with client.websocket_connect("/ws/napcat?access_token=secret") as websocket:
         websocket.send_json({"post_type": "meta_event", "meta_event_type": "lifecycle"})
@@ -46,8 +73,10 @@ def test_napcat_websocket_accepts_query_access_token():
     assert response["kind"] == "meta_event"
 
 
-def test_napcat_websocket_accepts_bearer_access_token():
-    client = TestClient(create_app(settings=Settings(napcat_access_token="secret")))
+def test_napcat_websocket_accepts_bearer_access_token(tmp_path):
+    client = TestClient(
+        create_app(settings=make_settings(tmp_path, napcat_access_token="secret"))
+    )
 
     with client.websocket_connect(
         "/ws/napcat",
@@ -60,8 +89,8 @@ def test_napcat_websocket_accepts_bearer_access_token():
     assert response["kind"] == "meta_event"
 
 
-def test_napcat_websocket_join_returns_group_action():
-    client = TestClient(create_app())
+def test_napcat_websocket_join_returns_group_action(tmp_path):
+    client = TestClient(create_app(settings=make_settings(tmp_path)))
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(
@@ -81,8 +110,8 @@ def test_napcat_websocket_join_returns_group_action():
     assert "s1" in response["params"]["message"]
 
 
-def test_napcat_websocket_go_returns_public_and_private_actions():
-    client = TestClient(create_app())
+def test_napcat_websocket_go_returns_public_and_private_actions(tmp_path):
+    client = TestClient(create_app(settings=make_settings(tmp_path)))
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(
@@ -95,6 +124,8 @@ def test_napcat_websocket_go_returns_public_and_private_actions():
                 "raw_message": "/join",
             }
         )
+        joined = websocket.receive_json()
+        websocket.send_json({"status": "ok", "echo": joined["echo"]})
         websocket.receive_json()
         websocket.send_json(
             {
@@ -128,8 +159,8 @@ def test_napcat_websocket_go_returns_public_and_private_actions():
     assert private["params"]["user_id"] == 200
 
 
-def test_napcat_websocket_receipt_marks_outbox_sent():
-    app = create_app()
+def test_napcat_websocket_receipt_marks_outbox_sent(tmp_path):
+    app = create_app(settings=make_settings(tmp_path))
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
@@ -175,7 +206,7 @@ def test_napcat_websocket_receipt_marks_outbox_sent():
 
 
 def test_napcat_websocket_persists_outbox_actions_and_receipts(tmp_path):
-    settings = Settings(trpg_db_url=f"sqlite:///{tmp_path / 'service.db'}")
+    settings = make_settings(tmp_path)
     client = TestClient(create_app(settings=settings))
 
     with client.websocket_connect("/ws/napcat") as websocket:
@@ -233,8 +264,191 @@ def test_napcat_websocket_persists_outbox_actions_and_receipts(tmp_path):
     assert persisted_public["response"] == {"status": "ok", "echo": public["echo"]}
 
 
-def test_napcat_websocket_uses_configured_fake_provider_response():
-    settings = Settings(fake_run_response="〔公开〕Configured public.\n〔私·s1〕Configured private.")
+def test_napcat_websocket_replays_only_pending_outbox_after_restart(tmp_path):
+    db_url = f"sqlite:///{tmp_path / 'service.db'}"
+    settings = make_settings(tmp_path, trpg_db_url=db_url)
+    client = TestClient(create_app(settings=settings))
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 370,
+                "raw_message": "/join",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 371,
+                "raw_message": "I listen.",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 372,
+                "raw_message": "/go",
+            }
+        )
+        public = websocket.receive_json()
+        private = websocket.receive_json()
+        websocket.send_json({"status": "ok", "echo": public["echo"]})
+        websocket.receive_json()
+
+    restarted_client = TestClient(create_app(settings=make_settings(tmp_path, trpg_db_url=db_url)))
+
+    with restarted_client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json({"post_type": "meta_event", "meta_event_type": "lifecycle"})
+        replayed = websocket.receive_json()
+
+    assert replayed == private
+    assert replayed["echo"] == private["echo"]
+    assert replayed["action"] == "send_private_msg"
+    outbox_items = restarted_client.get("/outbox").json()["items"]
+    statuses = {item["id"]: item["status"] for item in outbox_items}
+    assert statuses[public["echo"]] == "sent"
+    assert statuses[private["echo"]] == "pending"
+
+
+def test_napcat_websocket_deduplicates_replayed_inbound_message_ids(tmp_path):
+    app = create_app(settings=make_settings(tmp_path))
+    app.state.floor_runtime.provider = RecordingProvider()
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 380,
+                "raw_message": "/join",
+            }
+        )
+        websocket.receive_json()
+        inbound = {
+            "post_type": "message",
+            "message_type": "group",
+            "group_id": 100,
+            "user_id": 200,
+            "message_id": 381,
+            "raw_message": "I listen.",
+        }
+        websocket.send_json(inbound)
+        websocket.receive_json()
+        websocket.send_json(inbound)
+        websocket.receive_json()
+        settle = {
+            "post_type": "message",
+            "message_type": "group",
+            "group_id": 100,
+            "user_id": 200,
+            "message_id": 382,
+            "raw_message": "/go",
+        }
+        websocket.send_json(settle)
+        public = websocket.receive_json()
+        private = websocket.receive_json()
+        websocket.send_json(settle)
+        duplicate_settle = websocket.receive_json()
+
+    outbox_items = client.get("/outbox").json()["items"]
+    prompt = app.state.floor_runtime.provider.requests[0].messages[1]["content"]
+    assert prompt.count("I listen.") == 1
+    assert {item["id"] for item in outbox_items} == {public["echo"], private["echo"]}
+    assert duplicate_settle == {"ok": True, "kind": "message", "duplicate": True}
+
+
+def test_napcat_websocket_deduplicates_replayed_inbound_message_ids_after_restart(tmp_path):
+    db_url = f"sqlite:///{tmp_path / 'service.db'}"
+    app = create_app(settings=make_settings(tmp_path, trpg_db_url=db_url))
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 390,
+                "raw_message": "/join",
+            }
+        )
+        joined = websocket.receive_json()
+        websocket.send_json({"status": "ok", "echo": joined["echo"]})
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 391,
+                "raw_message": "I listen.",
+            }
+        )
+        websocket.receive_json()
+
+    restarted_app = create_app(settings=make_settings(tmp_path, trpg_db_url=db_url))
+    restarted_app.state.floor_runtime.provider = RecordingProvider()
+    restarted_client = TestClient(restarted_app)
+
+    with restarted_client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 391,
+                "raw_message": "I listen.",
+            }
+        )
+        replayed = websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 392,
+                "raw_message": "/go",
+            }
+        )
+        public = websocket.receive_json()
+
+    prompt = restarted_app.state.floor_runtime.provider.requests[0].messages[1]["content"]
+    outbox_items = restarted_client.get("/outbox").json()["items"]
+    action_names = {
+        item["action"]["action"]
+        for item in outbox_items
+        if item["action"] is not None
+    }
+    assert replayed == {"ok": True, "kind": "message", "duplicate": True}
+    assert prompt.count("I listen.") == 1
+    assert public["action"] == "send_group_msg"
+    assert "send_private_msg" in action_names
+
+
+def test_napcat_websocket_uses_configured_fake_provider_response(tmp_path):
+    settings = make_settings(
+        tmp_path,
+        fake_run_response="〔公开〕Configured public.\n〔私·s1〕Configured private.",
+    )
     client = TestClient(create_app(settings=settings))
 
     with client.websocket_connect("/ws/napcat") as websocket:

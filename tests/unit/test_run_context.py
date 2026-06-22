@@ -9,6 +9,7 @@ from trpg_service.adapters.napcat.onebot_events import normalize_event
 from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.runners.run_turn import RunTurnRunner
 from trpg_service.runners.run_context import load_prepared_bundle_context
+from trpg_service.runners.run_turn_output import split_run_state_patch
 
 
 def write_prepared_bundle(path: Path) -> Path:
@@ -46,6 +47,102 @@ def write_prepared_bundle(path: Path) -> Path:
     return path
 
 
+def write_safety_lines_prepared_bundle(path: Path) -> Path:
+    manifest = {
+        "bundleType": "prepared",
+        "schemaVersion": "0.1",
+        "scenarioId": "demo",
+        "producedBy": "prepare",
+        "handoffTo": "run",
+        "primary": {"role": "session", "file": "demo.session.json"},
+        "carriedScenario": {"file": "demo.scn.json"},
+        "liveSave": {"file": "demo.run.json"},
+    }
+    scenario = {
+        "meta": {"scenarioId": "demo", "contentMode": "authored-scenario"},
+        "playerSetup": {"briefSpoilerFree": "A locked observatory waits."},
+    }
+    session = {
+        "meta": {"scenarioId": "demo", "schemaVersion": "0.1"},
+        "playerCharacters": [{"id": "pc1", "name": "Lin", "stats": {"nerve": 2}}],
+        "selectedDifficulty": "normal",
+        "safety": {
+            "stopSignal": "X",
+            "lines": ["eye injury"],
+            "veils": ["romance"],
+        },
+    }
+    run_state = {
+        "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
+        "activeScenario": {"scenarioId": "demo"},
+        "worldState": {"basePins": [], "overlay": {}},
+        "position": {"scene": "opening", "location": "observatory"},
+    }
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr("demo.scn.json", json.dumps(scenario))
+        archive.writestr("demo.session.json", json.dumps(session))
+        archive.writestr("demo.run.json", json.dumps(run_state))
+    return path
+
+
+def write_secret_objective_prepared_bundle(path: Path) -> Path:
+    manifest = {
+        "bundleType": "prepared",
+        "schemaVersion": "0.1",
+        "scenarioId": "demo",
+        "producedBy": "prepare",
+        "handoffTo": "run",
+        "primary": {"role": "session", "file": "demo.session.json"},
+        "carriedScenario": {"file": "demo.scn.json"},
+        "liveSave": {"file": "demo.run.json"},
+    }
+    scenario = {
+        "meta": {"scenarioId": "demo", "contentMode": "authored-scenario"},
+        "playerSetup": {"briefSpoilerFree": "A locked observatory waits."},
+    }
+    session = {
+        "meta": {"scenarioId": "demo", "schemaVersion": "0.1"},
+        "playerCharacters": [{"id": "pc1", "name": "Lin", "stats": {"nerve": 2}}],
+        "seats": [
+            {
+                "seatId": "s1",
+                "pcId": "pc1",
+                "secretObjective": {
+                    "goal": "Keep the sealed wing closed.",
+                    "hiddenRole": "last keyholder",
+                    "winsIf": "The wing stays shut.",
+                },
+            }
+        ],
+        "selectedDifficulty": "normal",
+        "safety": {"stopSignal": "X"},
+    }
+    run_state = {
+        "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
+        "activeScenario": {"scenarioId": "demo"},
+        "worldState": {
+            "basePins": [],
+            "overlay": {
+                "secretObjectives": [
+                    {
+                        "seatId": "s1",
+                        "pcId": "pc1",
+                        "audience": ["pc1"],
+                        "secretObjective": session["seats"][0]["secretObjective"],
+                    }
+                ]
+            },
+        },
+    }
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr("demo.scn.json", json.dumps(scenario))
+        archive.writestr("demo.session.json", json.dumps(session))
+        archive.writestr("demo.run.json", json.dumps(run_state))
+    return path
+
+
 def test_load_prepared_bundle_context_reads_manifest_session_scenario_and_run(tmp_path):
     bundle = write_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
 
@@ -58,12 +155,24 @@ def test_load_prepared_bundle_context_reads_manifest_session_scenario_and_run(tm
 
 
 class RecordingProvider:
-    def __init__(self):
+    def __init__(self, response_text: str = "〔公开〕The observatory door opens."):
         self.requests: list[ModelRequest] = []
+        self.response_text = response_text
 
     async def complete(self, request: ModelRequest) -> ModelResponse:
         self.requests.append(request)
-        return ModelResponse(text="〔公开〕The observatory door opens.")
+        return ModelResponse(text=self.response_text)
+
+
+class SequencedProvider:
+    def __init__(self, response_texts: list[str]):
+        self.requests: list[ModelRequest] = []
+        self.response_texts = response_texts
+
+    async def complete(self, request: ModelRequest) -> ModelResponse:
+        self.requests.append(request)
+        response_index = min(len(self.requests) - 1, len(self.response_texts) - 1)
+        return ModelResponse(text=self.response_texts[response_index])
 
 
 @pytest.mark.asyncio
@@ -83,6 +192,353 @@ async def test_run_turn_runner_includes_prepared_bundle_context_in_prompt(tmp_pa
     assert "A locked observatory waits." in user_content
     assert "Lin" in user_content
     assert "observatory" in user_content
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_prompt_treats_secret_objectives_as_private_by_seat(tmp_path):
+    bundle = write_secret_objective_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    provider = RecordingProvider()
+    runner = RunTurnRunner(provider=provider)
+
+    await runner.run_turn(
+        run_id="run_1",
+        input_artifact_ids=["art_1"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I listen."}],
+        prepared_bundle_paths=[bundle],
+    )
+
+    system_content = provider.requests[0].messages[0]["content"]
+    user_content = provider.requests[0].messages[1]["content"]
+    assert "secretObjective" in user_content
+    assert "Secret objectives are private per seat" in system_content
+    assert "〔私·sN〕" in system_content
+    assert "Do not reveal secretObjective content in public output" in system_content
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_prompt_describes_internal_patch_contract(tmp_path):
+    bundle = write_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    provider = RecordingProvider()
+    runner = RunTurnRunner(provider=provider)
+
+    await runner.run_turn(
+        run_id="run_1",
+        input_artifact_ids=["art_1"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I listen."}],
+        prepared_bundle_paths=[bundle],
+    )
+
+    system_content = provider.requests[0].messages[0]["content"]
+    assert "trpg-run-state-patch" in system_content
+    assert "worldState.overlay" in system_content
+    assert "ruleTrace" in system_content
+    assert "Do not include the patch text in player-facing narration" in system_content
+    assert "Do not patch activeScenario, meta, manifest, scenario, or session" in system_content
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_lets_model_request_material_before_narrating(tmp_path):
+    bundle = write_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    provider = SequencedProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "req_1",
+                            "tool": "read_material",
+                            "materialRef": {
+                                "kind": "artifact",
+                                "artifactId": "art_source",
+                            },
+                            "reason": "Need the referenced rule note before resolving the action.",
+                        }
+                    ]
+                }
+            ),
+            "The lens follows the eclipse rule from the note.",
+        ]
+    )
+    tool_calls = []
+
+    def read_material(request: dict) -> dict:
+        tool_calls.append(request)
+        return {
+            "requestId": request["id"],
+            "status": "readable",
+            "artifactId": request["materialRef"]["artifactId"],
+            "text": "When the lens is raised during an eclipse, shadows answer first.",
+        }
+
+    runner = RunTurnRunner(provider=provider, material_reader=read_material)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["art_1", "art_source"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I raise the lens."}],
+        prepared_bundle_paths=[bundle],
+    )
+
+    assert len(provider.requests) == 2
+    assert tool_calls == [
+        {
+            "id": "req_1",
+            "tool": "read_material",
+            "materialRef": {
+                "kind": "artifact",
+                "artifactId": "art_source",
+            },
+            "reason": "Need the referenced rule note before resolving the action.",
+        }
+    ]
+    second_prompt = provider.requests[1].messages[1]["content"]
+    assert "toolResults" in second_prompt
+    assert "materialToolResults" in second_prompt
+    assert "shadows answer first" in second_prompt
+    assert output.envelopes[0].kind == "public"
+    assert output.envelopes[0].text == "The lens follows the eclipse rule from the note."
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_lets_model_request_web_search_before_narrating(tmp_path):
+    bundle = write_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    provider = SequencedProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "req_search",
+                            "tool": "search_web",
+                            "query": "lunar eclipse omen folklore clocktower",
+                            "reason": "Need a reference before resolving the improvised action.",
+                        }
+                    ]
+                }
+            ),
+            "The clocktower omen resolves into three delayed chimes.",
+        ]
+    )
+    search_calls = []
+
+    def search_web(request: dict) -> dict:
+        search_calls.append(request)
+        return {
+            "requestId": request["id"],
+            "tool": "search_web",
+            "status": "ok",
+            "query": request["query"],
+            "results": [
+                {
+                    "title": "Eclipse Omens",
+                    "url": "https://example.test/eclipse-omens",
+                    "snippet": "Eclipse folklore often frames delayed bells as warnings.",
+                }
+            ],
+        }
+
+    runner = RunTurnRunner(provider=provider, web_searcher=search_web)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["art_1"],
+        messages=[
+            {
+                "seat": "s1",
+                "channel": "public",
+                "text": "我按某个民俗里的月食钟楼传说去敲钟。",
+            }
+        ],
+        prepared_bundle_paths=[bundle],
+    )
+
+    assert len(provider.requests) == 2
+    assert search_calls == [
+        {
+            "id": "req_search",
+            "tool": "search_web",
+            "query": "lunar eclipse omen folklore clocktower",
+            "reason": "Need a reference before resolving the improvised action.",
+        }
+    ]
+    second_prompt = provider.requests[1].messages[1]["content"]
+    assert "我按某个民俗里的月食钟楼传说去敲钟" in second_prompt
+    assert "toolResults" in second_prompt
+    assert "Eclipse folklore often frames delayed bells" in second_prompt
+    assert output.envelopes[0].kind == "public"
+    assert output.envelopes[0].text == "The clocktower omen resolves into three delayed chimes."
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_uses_current_run_state_over_bundle_initial_state(tmp_path):
+    bundle = write_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    current_run = tmp_path / "current.run.json"
+    current_run.write_text(
+        json.dumps(
+            {
+                "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
+                "activeScenario": {"scenarioId": "demo"},
+                "worldState": {"overlay": {"clocks": [{"name": "Door", "ticks": 2}]}},
+                "position": {"scene": "later", "location": "sealed wing"},
+                "sessionLog": [{"turn": 1, "summary": "The sealed wing was opened."}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    provider = RecordingProvider()
+    runner = RunTurnRunner(provider=provider)
+
+    await runner.run_turn(
+        run_id="run_1",
+        input_artifact_ids=["prepared_art", "run_art"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I inspect the lens."}],
+        prepared_bundle_paths=[bundle],
+        current_run_state_path=current_run,
+    )
+
+    user_content = provider.requests[0].messages[1]["content"]
+    assert "sealed wing" in user_content
+    assert "The sealed wing was opened." in user_content
+    assert "'location': 'observatory'" not in user_content
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_extracts_patch_without_delivering_it():
+    provider = RecordingProvider(
+        "〔公开〕The bell advances.\n"
+        "```trpg-run-state-patch\n"
+        '{"edits":[{"op":"add","path":"worldState.overlay.clocks",'
+        '"value":{"id":"bell","ticks":1}}]}\n'
+        "```"
+    )
+    runner = RunTurnRunner(provider=provider)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["run_art"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I wait."}],
+    )
+
+    assert output.envelopes[0].kind == "public"
+    assert output.envelopes[0].text == "The bell advances."
+    assert output.run_state_patch == {
+        "edits": [
+            {
+                "op": "add",
+                "path": "worldState.overlay.clocks",
+                "value": {"id": "bell", "ticks": 1},
+            }
+        ]
+    }
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_ignores_malformed_patch_without_blocking_visible_output():
+    provider = RecordingProvider(
+        "〔公开〕The bell advances.\n"
+        "```trpg-run-state-patch\n"
+        '{"edits":['
+        "```"
+    )
+    runner = RunTurnRunner(provider=provider)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["run_art"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I wait."}],
+    )
+
+    assert output.envelopes[0].kind == "public"
+    assert output.envelopes[0].text == "The bell advances."
+    assert output.run_state_patch is None
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_replaces_output_that_hits_session_safety_line(tmp_path):
+    bundle = write_safety_lines_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    provider = RecordingProvider("〔公开〕The lens shows an eye injury in detail.")
+    runner = RunTurnRunner(provider=provider)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["art_1"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I inspect the lens."}],
+        prepared_bundle_paths=[bundle],
+    )
+
+    assert output.envelopes[0].kind == "public"
+    assert "eye injury" not in output.envelopes[0].text.lower()
+    assert "安全" in output.envelopes[0].text
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_repairs_malformed_sensitive_audience_label_before_delivery():
+    provider = SequencedProvider(
+        [
+            "〔私·s1 Secret that must not leak.",
+            "〔私·s1〕Secret that must not leak.",
+        ]
+    )
+    runner = RunTurnRunner(provider=provider)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["run_art"],
+        messages=[{"seat": "s1", "channel": "private", "text": "What do I see?"}],
+    )
+
+    assert len(provider.requests) == 2
+    assert output.envelopes[0].kind == "private"
+    assert output.envelopes[0].seat_keys == ["s1"]
+    assert output.envelopes[0].text == "Secret that must not leak."
+    repair_prompt = provider.requests[1].messages[1]["content"]
+    assert "Previous output" in repair_prompt
+    assert "〔私·s1 Secret that must not leak." in repair_prompt
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_repairs_malformed_run_state_patch_before_persisting():
+    provider = SequencedProvider(
+        [
+            "〔公开〕The bell advances.\n"
+            "```trpg-run-state-patch\n"
+            '{"edits":['
+            "```",
+            "〔公开〕The bell advances.\n"
+            "```trpg-run-state-patch\n"
+            '{"edits":[{"op":"set","path":"position.scene","value":"bell"}]}\n'
+            "```",
+        ]
+    )
+    runner = RunTurnRunner(provider=provider)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["run_art"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I wait."}],
+    )
+
+    assert len(provider.requests) == 2
+    assert output.envelopes[0].kind == "public"
+    assert output.envelopes[0].text == "The bell advances."
+    assert output.run_state_patch == {
+        "edits": [{"op": "set", "path": "position.scene", "value": "bell"}]
+    }
+    repair_system = provider.requests[1].messages[0]["content"]
+    assert "repair" in repair_system.lower()
+    assert "trpg-run-state-patch" in repair_system
+
+
+def test_split_run_state_patch_ignores_non_object_json_patch():
+    visible_text, patch = split_run_state_patch(
+        "〔公开〕The bell advances.\n"
+        "```trpg-run-state-patch\n"
+        '[{"op":"set","path":"position.location","value":"tower"}]\n'
+        "```"
+    )
+
+    assert visible_text == "〔公开〕The bell advances."
+    assert patch is None
 
 
 def group_message(text: str, user_id: int = 200, message_id: int = 300):

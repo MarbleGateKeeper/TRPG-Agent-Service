@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from trpg_service.floor.delivery_plan import Delivery
 from trpg_service.storage.models import (
     ArtifactRecord,
+    InboundEventRecord,
     JobEventRecord,
     JobRecord,
     NapCatBindingRecord,
@@ -74,6 +75,18 @@ def create_run(
 
 def get_run(session: Session, run_id: str) -> RunRecord | None:
     return session.get(RunRecord, run_id)
+
+
+def update_run_current_artifact(
+    session: Session,
+    run: RunRecord,
+    artifact_id: str,
+) -> RunRecord:
+    run.current_run_artifact_id = artifact_id
+    run.turn_index += 1
+    session.flush()
+    session.refresh(run)
+    return run
 
 
 def create_job(
@@ -169,6 +182,19 @@ def list_outbox_items(session: Session) -> list[OutboxRecord]:
     return list(session.scalars(select(OutboxRecord).order_by(OutboxRecord.created_at)))
 
 
+def list_pending_outbox_items(session: Session) -> list[OutboxRecord]:
+    return list(
+        session.scalars(
+            select(OutboxRecord)
+            .where(
+                OutboxRecord.status == "pending",
+                OutboxRecord.action.is_not(None),
+            )
+            .order_by(OutboxRecord.created_at)
+        )
+    )
+
+
 def mark_outbox_receipt(session: Session, item_id: str, response: dict) -> OutboxRecord | None:
     item = get_outbox_item(session, item_id)
     if item is None:
@@ -183,6 +209,85 @@ def mark_outbox_receipt(session: Session, item_id: str, response: dict) -> Outbo
     session.flush()
     session.refresh(item)
     return item
+
+
+def inbound_event_key(
+    platform: str,
+    scope: str | None,
+    group_id: str | None,
+    user_id: str | None,
+    message_id: str,
+) -> str:
+    return ":".join([platform, scope or "", group_id or "", user_id or "", message_id])
+
+
+def record_inbound_event_once(
+    session: Session,
+    platform: str,
+    kind: str,
+    scope: str | None,
+    group_id: str | None,
+    user_id: str | None,
+    message_id: str,
+    raw: dict,
+) -> InboundEventRecord | None:
+    key = inbound_event_key(platform, scope, group_id, user_id, message_id)
+    if session.get(InboundEventRecord, key) is not None:
+        return None
+    record = InboundEventRecord(
+        id=key,
+        platform=platform,
+        kind=kind,
+        scope=scope,
+        group_id=group_id,
+        user_id=user_id,
+        message_id=message_id,
+        raw=raw,
+        runtime_message=None,
+    )
+    session.add(record)
+    session.flush()
+    session.refresh(record)
+    return record
+
+
+def get_inbound_event(
+    session: Session,
+    platform: str,
+    scope: str | None,
+    group_id: str | None,
+    user_id: str | None,
+    message_id: str,
+) -> InboundEventRecord | None:
+    return session.get(
+        InboundEventRecord,
+        inbound_event_key(platform, scope, group_id, user_id, message_id),
+    )
+
+
+def set_inbound_event_runtime_message(
+    session: Session,
+    platform: str,
+    scope: str | None,
+    group_id: str | None,
+    user_id: str | None,
+    message_id: str,
+    runtime_message: dict,
+) -> InboundEventRecord | None:
+    record = get_inbound_event(
+        session,
+        platform=platform,
+        scope=scope,
+        group_id=group_id,
+        user_id=user_id,
+        message_id=message_id,
+    )
+    if record is None:
+        return None
+    record.runtime_message = runtime_message
+    session.flush()
+    session.refresh(record)
+    return record
 
 
 def upsert_napcat_binding(
@@ -228,7 +333,9 @@ def upsert_napcat_job_binding(
     job_id: str,
     initiator_user_id: str,
 ) -> NapCatJobBindingRecord:
-    binding = get_napcat_job_binding_by_group(session, group_id)
+    binding = session.scalar(
+        select(NapCatJobBindingRecord).where(NapCatJobBindingRecord.group_id == group_id)
+    )
     if binding is None:
         binding = NapCatJobBindingRecord(
             group_id=group_id,
@@ -254,6 +361,28 @@ def get_napcat_job_binding_by_group(
         select(NapCatJobBindingRecord).where(
             NapCatJobBindingRecord.group_id == group_id,
             NapCatJobBindingRecord.status == "active",
+        )
+    )
+
+
+def get_completed_napcat_job_binding_by_group(
+    session: Session,
+    group_id: str,
+) -> NapCatJobBindingRecord | None:
+    return session.scalar(
+        select(NapCatJobBindingRecord)
+        .where(
+            NapCatJobBindingRecord.group_id == group_id,
+            NapCatJobBindingRecord.status == "completed",
+        )
+        .order_by(NapCatJobBindingRecord.updated_at.desc())
+    )
+
+
+def list_active_napcat_job_bindings(session: Session) -> list[NapCatJobBindingRecord]:
+    return list(
+        session.scalars(
+            select(NapCatJobBindingRecord).where(NapCatJobBindingRecord.status == "active")
         )
     )
 
@@ -322,4 +451,22 @@ def get_seat_binding_by_user(
             SeatBindingRecord.status == "active",
         )
         .order_by(SeatBindingRecord.updated_at.desc(), SeatBindingRecord.created_at.desc())
+    )
+
+
+def get_seat_binding_for_run_user(
+    session: Session,
+    platform: str,
+    table_id: str,
+    run_id: str,
+    user_id: str,
+) -> SeatBindingRecord | None:
+    return session.scalar(
+        select(SeatBindingRecord).where(
+            SeatBindingRecord.platform == platform,
+            SeatBindingRecord.table_id == table_id,
+            SeatBindingRecord.run_id == run_id,
+            SeatBindingRecord.user_id == user_id,
+            SeatBindingRecord.status == "active",
+        )
     )

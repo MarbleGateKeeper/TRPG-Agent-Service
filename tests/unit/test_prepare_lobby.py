@@ -11,6 +11,11 @@ from trpg_service.runners.prepare_lobby import (
 )
 
 
+def assert_player_facing_lobby_message(message: str) -> None:
+    for term in ("activeJob=", "step=", "prepare-world", "/trpg"):
+        assert term not in message
+
+
 def write_scenario_bundle(path: Path, bundle_type: str = "scenario") -> Path:
     manifest = {
         "bundleType": bundle_type,
@@ -25,8 +30,48 @@ def write_scenario_bundle(path: Path, bundle_type: str = "scenario") -> Path:
         "playerSetup": {
             "briefSpoilerFree": "A quiet garden asks for names.",
             "partySize": {"min": 2, "max": 4},
-            "castingOptions": [{"id": "guest", "descriptionSpoilerFree": "An invited guest."}],
+            "castingOptions": [
+                {
+                    "id": "guest",
+                    "kind": "self-build",
+                    "descriptionSpoilerFree": "An invited guest.",
+                    "hardRequirements": [
+                        {
+                            "id": "local-tie",
+                            "text": "Must have a reason to enter the garden.",
+                            "mustMention": "garden key",
+                        }
+                    ],
+                    "recommendedRequirements": ["Knows at least one missing name."],
+                    "statStandard": {"scale": "grounded", "maxRank": 2},
+                    "entryRefs": ["gate"],
+                    "strongStartRef": "rain",
+                    "leverage": ["old etiquette"],
+                }
+            ],
             "optionalRules": [{"id": "letters", "impactSpoilerFree": "Adds private letters."}],
+        },
+        "accessPoints": [
+            {
+                "id": "gate",
+                "title": "Rust Gate",
+                "descriptionSpoilerFree": "A locked gate recognizes old invitations.",
+                "appliesToCasting": ["guest"],
+            }
+        ],
+        "strongStart": [
+            {
+                "id": "rain",
+                "title": "Rain At The Gate",
+                "descriptionSpoilerFree": "The first scene begins with names washing off a brass plate.",
+                "appliesToCasting": ["guest"],
+            }
+        ],
+        "statSchema": {
+            "mode": "freeform",
+            "dimensions": [
+                {"id": "grace", "name": "Grace", "meaning": "Social poise under pressure."}
+            ],
         },
         "difficultyPresets": [{"id": "gentle", "experienceNote": "Pressure stays soft."}],
     }
@@ -45,8 +90,46 @@ def test_load_scenario_bundle_lobby_extracts_player_menu(tmp_path):
     assert context.lobby["briefSpoilerFree"] == "A quiet garden asks for names."
     assert context.lobby["partySize"] == {"min": 2, "max": 4}
     assert context.lobby["castingOptions"] == [
-        {"id": "guest", "descriptionSpoilerFree": "An invited guest."}
+        {
+            "id": "guest",
+            "kind": "self-build",
+            "descriptionSpoilerFree": "An invited guest.",
+            "hardRequirements": [
+                {
+                    "id": "local-tie",
+                    "text": "Must have a reason to enter the garden.",
+                    "mustMention": "garden key",
+                }
+            ],
+            "recommendedRequirements": ["Knows at least one missing name."],
+            "statStandard": {"scale": "grounded", "maxRank": 2},
+            "entryRefs": ["gate"],
+            "strongStartRef": "rain",
+            "leverage": ["old etiquette"],
+        }
     ]
+    assert context.lobby["accessPoints"] == [
+        {
+            "id": "gate",
+            "title": "Rust Gate",
+            "descriptionSpoilerFree": "A locked gate recognizes old invitations.",
+            "appliesToCasting": ["guest"],
+        }
+    ]
+    assert context.lobby["strongStart"] == [
+        {
+            "id": "rain",
+            "title": "Rain At The Gate",
+            "descriptionSpoilerFree": "The first scene begins with names washing off a brass plate.",
+            "appliesToCasting": ["guest"],
+        }
+    ]
+    assert context.lobby["statSchema"] == {
+        "mode": "freeform",
+        "dimensions": [
+            {"id": "grace", "name": "Grace", "meaning": "Social poise under pressure."}
+        ],
+    }
     assert context.lobby["difficultyPresets"] == [
         {"id": "gentle", "experienceNote": "Pressure stays soft."}
     ]
@@ -68,14 +151,48 @@ def test_render_prepare_lobby_message_names_menu_items():
         {
             "briefSpoilerFree": "A quiet garden asks for names.",
             "partySize": {"min": 2, "max": 4},
-            "castingOptions": [{"id": "guest", "descriptionSpoilerFree": "An invited guest."}],
+            "castingOptions": [
+                {
+                    "id": "guest",
+                    "descriptionSpoilerFree": "An invited guest.",
+                    "hardRequirements": [
+                        {
+                            "id": "local-tie",
+                            "text": "Must mention the garden key.",
+                            "mustMention": "garden key",
+                        }
+                    ],
+                    "statStandard": {"scale": "grounded"},
+                    "entryRefs": ["gate"],
+                    "strongStartRef": "rain",
+                }
+            ],
+            "accessPoints": [
+                {
+                    "id": "gate",
+                    "descriptionSpoilerFree": "A locked gate recognizes old invitations.",
+                }
+            ],
+            "strongStart": [
+                {
+                    "id": "rain",
+                    "descriptionSpoilerFree": "The first scene starts in cold rain.",
+                }
+            ],
+            "statSchema": {
+                "dimensions": [{"id": "grace", "name": "Grace"}],
+            },
             "difficultyPresets": [{"id": "gentle", "experienceNote": "Pressure stays soft."}],
             "optionalRules": [{"id": "letters", "impactSpoilerFree": "Adds private letters."}],
         },
     )
 
-    assert "activeJob=job_abc" in message
+    assert_player_facing_lobby_message(message)
     assert "A quiet garden asks for names." in message
     assert "guest" in message
+    assert "garden key" in message
+    assert "gate" in message
+    assert "rain" in message
+    assert "Grace" in message
     assert "gentle" in message
     assert "letters" in message

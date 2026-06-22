@@ -22,6 +22,10 @@ async def napcat_websocket(websocket: WebSocket) -> None:
         await websocket.close(code=1008)
         return
     await websocket.accept()
+    pending_actions = getattr(websocket.app.state.floor_runtime.outbox, "pending_actions", None)
+    if pending_actions is not None:
+        for action in pending_actions():
+            await websocket.send_json(action)
     while True:
         try:
             event = await websocket.receive_json()

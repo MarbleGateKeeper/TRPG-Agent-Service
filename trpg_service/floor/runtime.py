@@ -1,14 +1,18 @@
 from collections.abc import Callable
 from dataclasses import dataclass, field
+import json
 from pathlib import Path
+import re
 from typing import Protocol
+from zipfile import ZipFile
 
 from trpg_service.adapters.napcat.deliveries import action_for_delivery
 from trpg_service.adapters.napcat.onebot_api import onebot_action
 from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
 from trpg_service.ai.providers.base import ModelProvider
+from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.floor.batching import TurnBatcher
-from trpg_service.floor.delivery_plan import create_delivery_plan
+from trpg_service.floor.delivery_plan import Control, create_delivery_plan
 from trpg_service.floor.outbox import Outbox
 from trpg_service.floor.seats import SeatManager
 from trpg_service.runners.locks import RunAlreadyLockedError, RunLockRegistry
@@ -26,11 +30,32 @@ class RuntimeMessage:
     platform_user_id: str | None
 
 
+@dataclass
+class RunControlState:
+    waiting_for: list[str] = field(default_factory=list)
+    turn_finished: bool = False
+    phase_finished: bool = False
+    safety: "SafetyState" = field(default_factory=lambda: SafetyState())
+
+
+@dataclass
+class SafetyState:
+    active: bool = False
+    signal: str | None = None
+    seat_key: str | None = None
+    channel: str | None = None
+    user_id: str | None = None
+    resolution: str | None = None
+    rewrite: str | None = None
+    review_notes: list[str] = field(default_factory=list)
+
+
 @dataclass(frozen=True)
 class RuntimeContext:
     table_id: str
     run_id: str
     input_artifact_ids: list[str] = field(default_factory=list)
+    platform_group_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -67,7 +92,22 @@ class GroupJobManager(Protocol):
     def record_group_input(self, group_id: str, user_id: str, message_id: str | None, text: str):
         raise NotImplementedError
 
+    async def record_group_input_async(
+        self,
+        group_id: str,
+        user_id: str,
+        message_id: str | None,
+        text: str,
+    ):
+        raise NotImplementedError
+
+    def record_private_input(self, user_id: str, message_id: str | None, text: str):
+        raise NotImplementedError
+
     def status_for_group(self, group_id: str):
+        raise NotImplementedError
+
+    def latest_prepared_bundle_for_group(self, group_id: str) -> str | None:
         raise NotImplementedError
 
 
@@ -85,6 +125,37 @@ class SeatBindingStore(Protocol):
     def context_for_user(self, user_id: str) -> PrivateRuntimeContext | None:
         raise NotImplementedError
 
+    def seat_key_for_run_user(self, table_id: str, run_id: str, user_id: str) -> str | None:
+        raise NotImplementedError
+
+
+class RunStateStore(Protocol):
+    def persist_turn(
+        self,
+        run_id: str,
+        messages: list[dict],
+        envelopes: list[AudienceEnvelope],
+        run_state_patch: dict | None = None,
+    ) -> None:
+        raise NotImplementedError
+
+
+class InboundEventLookup(Protocol):
+    is_new: bool
+    runtime_message: dict | None
+
+
+class InboundEventStore(Protocol):
+    def record_once(self, event: NormalizedNapCatEvent) -> InboundEventLookup:
+        raise NotImplementedError
+
+    def remember_runtime_message(
+        self,
+        event: NormalizedNapCatEvent,
+        runtime_message: dict,
+    ) -> None:
+        raise NotImplementedError
+
 
 @dataclass
 class FloorRuntime:
@@ -99,36 +170,426 @@ class FloorRuntime:
     messages: dict[str, RuntimeMessage] = field(default_factory=dict)
     context_resolver: RuntimeContextResolver | None = None
     artifact_path_resolver: Callable[[str], Path | None] | None = None
+    material_reader: Callable[[dict], dict] | None = None
+    web_searcher: Callable[[dict], dict] | None = None
+    run_state_store: RunStateStore | None = None
     group_run_starter: GroupRunStarter | None = None
     group_job_manager: GroupJobManager | None = None
     seat_binding_store: SeatBindingStore | None = None
+    inbound_event_store: InboundEventStore | None = None
     private_contexts_by_user: dict[str, RuntimeContext] = field(default_factory=dict)
+    run_controls: dict[str, RunControlState] = field(default_factory=dict)
+    stop_signals_by_artifact_id: dict[str, str | None] = field(default_factory=dict)
+    processed_inbound_event_keys: set[tuple[str | None, str | None, str | None, str]] = field(
+        default_factory=set
+    )
 
     async def handle_event(self, event: NormalizedNapCatEvent) -> list[dict]:
         if event.kind != "message":
             return []
         if event.scope not in {"group", "private"}:
             return []
+        if self._is_duplicate_inbound_event(event):
+            return [{"ok": True, "kind": "message", "duplicate": True}]
         text = event.text.strip()
         if text.startswith("/trpg start"):
             return self._start_group_run(event, text)
+        if self._is_build_control_command(text):
+            if (actions := await self._record_job_input_async(event)) is not None:
+                return actions
+            if event.group_id is not None:
+                return self._group_message(event.group_id, "当前 QQ 群没有 active build-world 任务。")
+            return []
         if text.startswith("/trpg build"):
+            if (actions := await self._record_job_input_async(event)) is not None:
+                return actions
             return self._start_build_job(event, text)
         if text.startswith("/trpg prepare"):
             return self._start_prepare_job(event, text)
         if text == "/trpg job status":
             return self._job_status(event)
         context = self._context_for(event)
+        if (rewrite_instruction := self._safety_rewrite_instruction(text)) is not None:
+            return self._handle_safety_rewrite(event, context, rewrite_instruction)
+        if self._is_safety_rewind_request(text):
+            return self._handle_unsupported_safety_rewind(event, context)
+        if (review_note := self._safety_review_note(text)) is not None:
+            return self._handle_safety_review(event, context, review_note)
+        if self._is_safety_skip_request(text):
+            return self._handle_safety_skip(event, context)
+        if self._is_safety_resume_request(text):
+            return self._handle_safety_resume(event, context)
+        if self._is_safety_signal(text, context):
+            return self._handle_safety_signal(event, context, text)
         if text == "/join":
             return self._join(event, context)
         if text == "/go":
+            if self._safety_pause_active(context.run_id):
+                return self._safety_pause_message(event, context)
             return await self._settle(event, context)
         if text == "/status":
             return self._status(event, context)
-        if (actions := self._record_job_input(event)) is not None:
+        if self._safety_pause_active(context.run_id):
+            return self._safety_pause_message(event, context)
+        if (actions := await self._record_job_input_async(event)) is not None:
             return actions
+        if self._is_natural_start_request(text):
+            return self._start_latest_prepared_group_run(event)
         self._record_message(event, context)
         return []
+
+    def _is_duplicate_inbound_event(self, event: NormalizedNapCatEvent) -> bool:
+        if event.message_id is None:
+            return False
+        if self.inbound_event_store is not None:
+            lookup = self.inbound_event_store.record_once(event)
+            if lookup.is_new:
+                return False
+            self._restore_runtime_message(lookup.runtime_message)
+            return True
+        key = (event.scope, event.group_id, event.user_id, event.message_id)
+        if key in self.processed_inbound_event_keys:
+            return True
+        self.processed_inbound_event_keys.add(key)
+        return False
+
+    def _restore_runtime_message(self, payload: dict | None) -> None:
+        if not payload:
+            return
+        message_id = str(payload["id"])
+        if message_id in self.messages:
+            return
+        runtime_message = RuntimeMessage(
+            id=message_id,
+            table_id=str(payload["table_id"]),
+            run_id=str(payload["run_id"]),
+            seat_key=payload.get("seat_key"),
+            channel=str(payload["channel"]),
+            text=str(payload["text"]),
+            platform_user_id=(
+                str(payload["platform_user_id"])
+                if payload.get("platform_user_id") is not None
+                else None
+            ),
+        )
+        self.messages[message_id] = runtime_message
+        self.batcher.add_message(runtime_message.run_id, message_id)
+        if runtime_message.platform_user_id is not None and runtime_message.seat_key is not None:
+            self.seats.bind(
+                table_id=runtime_message.table_id,
+                platform_user_id=runtime_message.platform_user_id,
+                seat_key=runtime_message.seat_key,
+            )
+
+    def _is_build_control_command(self, text: str) -> bool:
+        normalized = text.strip()
+        return (
+            normalized in {"/trpg build accept", "/trpg build confirm", "/trpg build draft"}
+            or normalized.startswith("/trpg build revise")
+        )
+
+    def _is_natural_start_request(self, text: str) -> bool:
+        normalized = text.strip().casefold()
+        return normalized in {
+            "start",
+            "begin",
+            "let's start",
+            "lets start",
+            "ready to start",
+            "we can start",
+            "开始",
+            "开场",
+            "开始吧",
+            "可以开始",
+            "我们开始",
+        }
+
+    def _is_safety_resume_request(self, text: str) -> bool:
+        normalized = text.strip().casefold()
+        return normalized in {
+            "/resume",
+            "/continue",
+            "resume",
+            "continue",
+            "继续",
+            "继续吧",
+            "恢复",
+            "恢复继续",
+            "可以继续",
+            "安全确认",
+        }
+
+    def _is_safety_skip_request(self, text: str) -> bool:
+        normalized = text.strip().casefold()
+        return normalized in {
+            "/skip",
+            "skip",
+            "skip it",
+            "跳过",
+            "跳过吧",
+            "略过",
+            "略过这段",
+        }
+
+    def _safety_rewrite_instruction(self, text: str) -> str | None:
+        stripped = text.strip()
+        if not stripped:
+            return None
+        normalized = stripped.casefold()
+        for prefix in (
+            "/rewrite",
+            "/改写",
+            "/改寫",
+            "rewrite",
+            "改写",
+            "改寫",
+            "重写",
+            "重寫",
+            "调整",
+            "調整",
+        ):
+            if normalized == prefix.casefold():
+                return None
+            if not normalized.startswith(prefix.casefold()):
+                continue
+            body = stripped[len(prefix) :].lstrip()
+            if body.startswith((":", "：")):
+                body = body[1:].lstrip()
+            return body or None
+        return None
+
+    def _is_safety_rewind_request(self, text: str) -> bool:
+        stripped = text.strip()
+        if not stripped:
+            return False
+        normalized = stripped.casefold()
+        for prefix in (
+            "/rewind",
+            "/rollback",
+            "/倒回",
+            "/回退",
+            "rewind",
+            "rollback",
+            "倒回",
+            "回退",
+            "倒带",
+            "退回",
+        ):
+            if normalized == prefix.casefold():
+                return True
+            if normalized.startswith(prefix.casefold()):
+                return True
+        return False
+
+    def _safety_review_note(self, text: str) -> str | None:
+        stripped = text.strip()
+        if not stripped:
+            return None
+        normalized = stripped.casefold()
+        for prefix in (
+            "/review",
+            "/复盘",
+            "/复核",
+            "/安全复盘",
+            "review",
+            "复盘",
+            "复核",
+            "安全复盘",
+        ):
+            if normalized == prefix.casefold():
+                return None
+            if not normalized.startswith(prefix.casefold()):
+                continue
+            body = stripped[len(prefix) :].lstrip()
+            if body.startswith((":", "：")):
+                body = body[1:].lstrip()
+            return body or None
+        return None
+
+    def _is_safety_signal(self, text: str, context: RuntimeContext) -> bool:
+        normalized = text.strip().lower()
+        if normalized in {
+            "/x-card",
+            "/xcard",
+            "x-card",
+            "xcard",
+            "x",
+            "叫停",
+            "暂停",
+            "暫停",
+        }:
+            return True
+        return normalized in self._session_stop_signals(context)
+
+    def _session_stop_signals(self, context: RuntimeContext) -> set[str]:
+        return {
+            stop_signal.strip().lower()
+            for artifact_id in context.input_artifact_ids
+            if (stop_signal := self._prepared_bundle_stop_signal(artifact_id))
+            and stop_signal.strip()
+        }
+
+    def _prepared_bundle_stop_signal(self, artifact_id: str) -> str | None:
+        if artifact_id in self.stop_signals_by_artifact_id:
+            return self.stop_signals_by_artifact_id[artifact_id]
+        stop_signal = self._load_prepared_bundle_stop_signal(artifact_id)
+        self.stop_signals_by_artifact_id[artifact_id] = stop_signal
+        return stop_signal
+
+    def _load_prepared_bundle_stop_signal(self, artifact_id: str) -> str | None:
+        if self.artifact_path_resolver is None:
+            return None
+        resolved = None
+        if hasattr(self.artifact_path_resolver, "resolve"):
+            resolved = self.artifact_path_resolver.resolve(artifact_id)
+            if resolved is None or resolved.kind != "prepared-bundle":
+                return None
+            path = resolved.path
+        else:
+            path = self.artifact_path_resolver(artifact_id)
+        if path is None:
+            return None
+        try:
+            with ZipFile(path, "r") as archive:
+                manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+                session_file = (manifest.get("primary") or {}).get("file")
+                if not session_file:
+                    return None
+                session = json.loads(archive.read(session_file).decode("utf-8"))
+        except (OSError, KeyError, json.JSONDecodeError):
+            return None
+        safety = session.get("safety") if isinstance(session, dict) else None
+        if not isinstance(safety, dict):
+            return None
+        stop_signal = safety.get("stopSignal")
+        return stop_signal if isinstance(stop_signal, str) else None
+
+    def _safety_pause_active(self, run_id: str) -> bool:
+        state = self.run_controls.get(run_id)
+        return state is not None and state.safety.active
+
+    def _safety_pause_message(
+        self,
+        event: NormalizedNapCatEvent,
+        context: RuntimeContext,
+    ) -> list[dict]:
+        target_group_id = event.group_id or context.platform_group_id
+        if target_group_id is None:
+            return []
+        return self._group_message(
+            target_group_id,
+            "安全暂停仍在生效。本轮不会结算；请先确认是否继续、跳过或改写。",
+        )
+
+    def _handle_safety_signal(
+        self,
+        event: NormalizedNapCatEvent,
+        context: RuntimeContext,
+        signal: str,
+    ) -> list[dict]:
+        seat = (
+            self.seats.binding_for_user(context.table_id, event.user_id)
+            if event.user_id is not None
+            else None
+        )
+        channel = "private" if event.scope == "private" else "public"
+        state = self.run_controls.setdefault(context.run_id, RunControlState())
+        state.safety = SafetyState(
+            active=True,
+            signal=signal,
+            seat_key=seat.seat_key if seat else None,
+            channel=channel,
+            user_id=event.user_id,
+            resolution=None,
+            rewrite=None,
+            review_notes=[],
+        )
+        self.batcher.open_batches.pop(context.run_id, None)
+        target_group_id = event.group_id or context.platform_group_id
+        if target_group_id is None:
+            return []
+        return self._group_message(target_group_id, "已暂停。本轮待处理输入已清空，等待安全确认。")
+
+    def _handle_safety_rewrite(
+        self,
+        event: NormalizedNapCatEvent,
+        context: RuntimeContext,
+        instruction: str,
+    ) -> list[dict]:
+        target_group_id = event.group_id or context.platform_group_id
+        if target_group_id is None:
+            return []
+        if not self._safety_pause_active(context.run_id):
+            return self._group_message(target_group_id, "当前没有安全暂停。")
+        state = self.run_controls.setdefault(context.run_id, RunControlState())
+        state.safety.active = False
+        state.safety.resolution = "rewrite"
+        state.safety.rewrite = instruction
+        return self._group_message(target_group_id, "已记录改写方向，可以继续。")
+
+    def _handle_unsupported_safety_rewind(
+        self,
+        event: NormalizedNapCatEvent,
+        context: RuntimeContext,
+    ) -> list[dict]:
+        target_group_id = event.group_id or context.platform_group_id
+        if target_group_id is None:
+            return []
+        if not self._safety_pause_active(context.run_id):
+            return self._group_message(target_group_id, "当前没有安全暂停。")
+        return self._group_message(
+            target_group_id,
+            "不支持倒回。安全暂停仍在生效，请选择继续、跳过、改写或复盘。",
+        )
+
+    def _handle_safety_review(
+        self,
+        event: NormalizedNapCatEvent,
+        context: RuntimeContext,
+        note: str,
+    ) -> list[dict]:
+        target_group_id = event.group_id or context.platform_group_id
+        if target_group_id is None:
+            return []
+        if not self._safety_pause_active(context.run_id):
+            return self._group_message(target_group_id, "当前没有安全暂停。")
+        state = self.run_controls.setdefault(context.run_id, RunControlState())
+        state.safety.resolution = "review"
+        state.safety.review_notes.append(note)
+        return self._group_message(
+            target_group_id,
+            "已记录安全复盘。安全暂停仍在生效，请继续确认是继续、跳过或改写。",
+        )
+
+    def _handle_safety_resume(
+        self,
+        event: NormalizedNapCatEvent,
+        context: RuntimeContext,
+    ) -> list[dict]:
+        target_group_id = event.group_id or context.platform_group_id
+        if target_group_id is None:
+            return []
+        if not self._safety_pause_active(context.run_id):
+            return self._group_message(target_group_id, "当前没有安全暂停。")
+        state = self.run_controls.setdefault(context.run_id, RunControlState())
+        state.safety.active = False
+        state.safety.resolution = "resume"
+        return self._group_message(target_group_id, "安全暂停已解除，可以恢复继续。")
+
+    def _handle_safety_skip(
+        self,
+        event: NormalizedNapCatEvent,
+        context: RuntimeContext,
+    ) -> list[dict]:
+        target_group_id = event.group_id or context.platform_group_id
+        if target_group_id is None:
+            return []
+        if not self._safety_pause_active(context.run_id):
+            return self._group_message(target_group_id, "当前没有安全暂停。")
+        state = self.run_controls.setdefault(context.run_id, RunControlState())
+        state.safety.active = False
+        state.safety.resolution = "skip"
+        return self._group_message(target_group_id, "已跳过刚才触发安全暂停的内容，可以继续。")
 
     def _context_for(self, event: NormalizedNapCatEvent) -> RuntimeContext:
         if event.scope == "private" and event.user_id is not None:
@@ -154,12 +615,26 @@ class FloorRuntime:
             table_id=self.table_id,
             run_id=self.run_id,
             input_artifact_ids=list(self.input_artifact_ids),
+            platform_group_id=event.group_id,
         )
 
     def _join(self, event: NormalizedNapCatEvent, context: RuntimeContext) -> list[dict]:
         if event.user_id is None or event.group_id is None:
             return []
-        seat = self.seats.join(context.table_id, event.user_id)
+        seat_key = (
+            self.seat_binding_store.seat_key_for_run_user(
+                context.table_id,
+                context.run_id,
+                event.user_id,
+            )
+            if self.seat_binding_store is not None
+            else None
+        )
+        seat = (
+            self.seats.bind(context.table_id, event.user_id, seat_key)
+            if seat_key is not None
+            else self.seats.join(context.table_id, event.user_id)
+        )
         self.private_contexts_by_user[event.user_id] = context
         if self.seat_binding_store is not None:
             self.seat_binding_store.bind(
@@ -208,13 +683,13 @@ class FloorRuntime:
     def _start_group_run(self, event: NormalizedNapCatEvent, text: str) -> list[dict]:
         if event.group_id is None:
             return []
-        parts = text.split()
-        if len(parts) != 3 or parts[:2] != ["/trpg", "start"]:
-            message = "用法：/trpg start <prepared-bundle-artifact-id>"
+        artifact_id = self._single_artifact_id_from_text(text)
+        if artifact_id is None:
+            message = "请在开场说明里带上一个 prepared-bundle 的 art_... 编号。"
         elif self.group_run_starter is None:
             message = "TRPG start command is not configured."
         else:
-            result = self.group_run_starter(event.group_id, parts[2])
+            result = self.group_run_starter(event.group_id, artifact_id)
             message = result.message
         return [
             onebot_action(
@@ -225,6 +700,17 @@ class FloorRuntime:
                 },
             )
         ]
+
+    def _start_latest_prepared_group_run(self, event: NormalizedNapCatEvent) -> list[dict]:
+        if event.group_id is None:
+            return []
+        if self.group_job_manager is None or self.group_run_starter is None:
+            return []
+        prepared_bundle_id = self.group_job_manager.latest_prepared_bundle_for_group(event.group_id)
+        if prepared_bundle_id is None:
+            return []
+        result = self.group_run_starter(event.group_id, prepared_bundle_id)
+        return self._group_message(event.group_id, result.message)
 
     def _start_build_job(self, event: NormalizedNapCatEvent, text: str) -> list[dict]:
         if event.group_id is None:
@@ -246,19 +732,25 @@ class FloorRuntime:
             return []
         if event.user_id is None:
             return []
-        parts = text.split()
-        if len(parts) != 3 or parts[:2] != ["/trpg", "prepare"]:
-            message = "用法：/trpg prepare <scenario-bundle-artifact-id>"
+        artifact_id = self._single_artifact_id_from_text(text)
+        if artifact_id is None:
+            message = "请在准备说明里带上一个 scenario-bundle 的 art_... 编号。"
         elif self.group_job_manager is None:
             message = "TRPG job commands are not configured."
         else:
             result = self.group_job_manager.start_prepare_job(
                 event.group_id,
                 event.user_id,
-                parts[2],
+                artifact_id,
             )
             message = result.message
         return self._group_message(event.group_id, message)
+
+    def _single_artifact_id_from_text(self, text: str) -> str | None:
+        artifact_ids = list(dict.fromkeys(re.findall(r"\bart_[0-9a-fA-F]+\b", text)))
+        if len(artifact_ids) != 1:
+            return None
+        return artifact_ids[0]
 
     def _job_status(self, event: NormalizedNapCatEvent) -> list[dict]:
         if event.group_id is None:
@@ -272,7 +764,26 @@ class FloorRuntime:
     def _record_job_input(self, event: NormalizedNapCatEvent) -> list[dict] | None:
         if self.group_job_manager is None:
             return None
-        if event.group_id is None or event.user_id is None:
+        if event.user_id is None:
+            return None
+        if event.scope == "private":
+            result = self.group_job_manager.record_private_input(
+                user_id=event.user_id,
+                message_id=event.message_id,
+                text=event.text,
+            )
+            if result is None:
+                return None
+            return [
+                onebot_action(
+                    "send_private_msg",
+                    {
+                        "user_id": int(event.user_id),
+                        "message": result.message,
+                    },
+                )
+            ]
+        if event.group_id is None:
             return None
         result = self.group_job_manager.record_group_input(
             group_id=event.group_id,
@@ -280,6 +791,31 @@ class FloorRuntime:
             message_id=event.message_id,
             text=event.text,
         )
+        if result is None:
+            return None
+        return self._group_message(event.group_id, result.message)
+
+    async def _record_job_input_async(self, event: NormalizedNapCatEvent) -> list[dict] | None:
+        if self.group_job_manager is None:
+            return None
+        if event.user_id is None:
+            return None
+        if event.scope != "group" or event.group_id is None:
+            return self._record_job_input(event)
+        if hasattr(self.group_job_manager, "record_group_input_async"):
+            result = await self.group_job_manager.record_group_input_async(
+                group_id=event.group_id,
+                user_id=event.user_id,
+                message_id=event.message_id,
+                text=event.text,
+            )
+        else:
+            result = self.group_job_manager.record_group_input(
+                group_id=event.group_id,
+                user_id=event.user_id,
+                message_id=event.message_id,
+                text=event.text,
+            )
         if result is None:
             return None
         return self._group_message(event.group_id, result.message)
@@ -303,6 +839,22 @@ class FloorRuntime:
             if event.user_id is not None
             else None
         )
+        if (
+            seat is None
+            and event.user_id is not None
+            and self.seat_binding_store is not None
+        ):
+            stored_seat_key = self.seat_binding_store.seat_key_for_run_user(
+                context.table_id,
+                context.run_id,
+                event.user_id,
+            )
+            if stored_seat_key is not None:
+                seat = self.seats.bind(
+                    table_id=context.table_id,
+                    platform_user_id=event.user_id,
+                    seat_key=stored_seat_key,
+                )
         channel = "private" if event.scope == "private" else "public"
         self.messages[event.message_id] = RuntimeMessage(
             id=event.message_id,
@@ -314,6 +866,19 @@ class FloorRuntime:
             platform_user_id=event.user_id,
         )
         self.batcher.add_message(context.run_id, event.message_id)
+        if self.inbound_event_store is not None:
+            self.inbound_event_store.remember_runtime_message(
+                event,
+                {
+                    "id": event.message_id,
+                    "table_id": context.table_id,
+                    "run_id": context.run_id,
+                    "seat_key": seat.seat_key if seat else None,
+                    "channel": channel,
+                    "text": event.text,
+                    "platform_user_id": event.user_id,
+                },
+            )
 
     async def _settle(self, event: NormalizedNapCatEvent, context: RuntimeContext) -> list[dict]:
         if event.group_id is None:
@@ -339,13 +904,27 @@ class FloorRuntime:
             for message_id in batch.message_ids
             if message_id in self.messages
         ]
-        envelopes = await RunTurnRunner(provider=self.provider).run_turn(
+        run_turn_output = await RunTurnRunner(
+            provider=self.provider,
+            material_reader=self.material_reader,
+            web_searcher=self.web_searcher,
+        ).run_turn_output(
             run_id=context.run_id,
             input_artifact_ids=context.input_artifact_ids,
             messages=messages,
             prepared_bundle_paths=self._prepared_bundle_paths(context.input_artifact_ids),
+            current_run_state_path=self._current_run_state_path(context.input_artifact_ids),
         )
+        envelopes = run_turn_output.envelopes
+        if self.run_state_store is not None:
+            self.run_state_store.persist_turn(
+                context.run_id,
+                messages,
+                envelopes,
+                run_turn_output.run_state_patch,
+            )
         plan = create_delivery_plan(context.table_id, envelopes)
+        self._record_controls(context.run_id, plan.controls)
         user_id_by_seat = {
             seat.seat_key: seat.platform_user_id
             for seat in self.seats.seats.get(context.table_id, [])
@@ -366,11 +945,41 @@ class FloorRuntime:
                 self.outbox.mark_failed(item.id, "missing delivery target")
         return actions
 
+    def _record_controls(self, run_id: str, controls: list[Control]) -> None:
+        if not controls:
+            return
+        state = self.run_controls.setdefault(run_id, RunControlState())
+        for control in controls:
+            if control.kind == "wait":
+                state.waiting_for = list(control.seat_keys)
+            elif control.kind == "turn-finished":
+                state.turn_finished = True
+            elif control.kind == "phase-finished":
+                state.phase_finished = True
+
     def _prepared_bundle_paths(self, artifact_ids: list[str]) -> list[Path]:
         if self.artifact_path_resolver is None:
             return []
+        if hasattr(self.artifact_path_resolver, "resolve"):
+            return [
+                resolved.path
+                for artifact_id in artifact_ids
+                if (resolved := self.artifact_path_resolver.resolve(artifact_id)) is not None
+                and resolved.kind == "prepared-bundle"
+            ]
         return [
             path
             for artifact_id in artifact_ids
             if (path := self.artifact_path_resolver(artifact_id)) is not None
         ]
+
+    def _current_run_state_path(self, artifact_ids: list[str]) -> Path | None:
+        if self.artifact_path_resolver is None:
+            return None
+        if not hasattr(self.artifact_path_resolver, "resolve"):
+            return None
+        for artifact_id in artifact_ids:
+            resolved = self.artifact_path_resolver.resolve(artifact_id)
+            if resolved is not None and resolved.kind == "run-json":
+                return resolved.path
+        return None

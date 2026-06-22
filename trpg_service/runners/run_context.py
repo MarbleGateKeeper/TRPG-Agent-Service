@@ -44,3 +44,13 @@ def load_prepared_bundle_context(bundle_path: str | Path) -> PreparedBundleConte
             session=_read_json_member(archive, session_file),
             run_state=_read_json_member(archive, run_file),
         )
+
+
+def load_run_state(run_state_path: str | Path) -> dict:
+    path = Path(run_state_path)
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise RunContextError(f"could not read run state: {path}") from exc
+    except json.JSONDecodeError as exc:
+        raise RunContextError(f"run state is not valid JSON: {path}") from exc

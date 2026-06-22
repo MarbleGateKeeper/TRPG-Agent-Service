@@ -1,11 +1,31 @@
+from pathlib import Path
+from collections.abc import Callable
+
 from trpg_service.ai.providers.base import ModelProvider, ModelRequest
 from trpg_service.floor.audience import AudienceEnvelope, parse_audience_text
-from trpg_service.runners.run_context import load_prepared_bundle_context
+from trpg_service.runners.run_context import load_prepared_bundle_context, load_run_state
+from trpg_service.runners.run_turn_output import RunTurnOutput, split_run_state_patch
+from trpg_service.runners.tool_loop import run_tool_requests
+
+
+_RUN_STATE_PATCH_FENCE = "```trpg-run-state-patch"
+_WITHHELD_AUDIENCE_TEXT = "Unroutable audience-labelled output withheld."
+_LINE_SAFETY_MESSAGE = (
+    "安全约定挡住了这段呈现。我先停在这里，请大家确认要跳过、淡出，还是改写这一段。"
+)
+_VEIL_SAFETY_MESSAGE = "这部分按安全约定淡出处理。我们把镜头移开，只保留必要后果。"
 
 
 class RunTurnRunner:
-    def __init__(self, provider: ModelProvider):
+    def __init__(
+        self,
+        provider: ModelProvider,
+        material_reader: Callable[[dict], dict] | None = None,
+        web_searcher: Callable[[dict], dict] | None = None,
+    ):
         self.provider = provider
+        self.material_reader = material_reader
+        self.web_searcher = web_searcher
 
     async def run_turn(
         self,
@@ -13,11 +33,89 @@ class RunTurnRunner:
         input_artifact_ids: list[str],
         messages: list[dict],
         prepared_bundle_paths: list | None = None,
+        current_run_state_path: str | Path | None = None,
     ) -> list[AudienceEnvelope]:
+        output = await self.run_turn_output(
+            run_id=run_id,
+            input_artifact_ids=input_artifact_ids,
+            messages=messages,
+            prepared_bundle_paths=prepared_bundle_paths,
+            current_run_state_path=current_run_state_path,
+        )
+        return output.envelopes
+
+    async def run_turn_output(
+        self,
+        run_id: str,
+        input_artifact_ids: list[str],
+        messages: list[dict],
+        prepared_bundle_paths: list | None = None,
+        current_run_state_path: str | Path | None = None,
+    ) -> RunTurnOutput:
         prepared_contexts = [
             load_prepared_bundle_context(path) for path in (prepared_bundle_paths or [])
         ]
-        prompt_messages = [
+        current_run_state = (
+            load_run_state(current_run_state_path) if current_run_state_path is not None else None
+        )
+        prompt_messages = self._prompt_messages(
+            run_id=run_id,
+            input_artifact_ids=input_artifact_ids,
+            prepared_contexts=prepared_contexts,
+            current_run_state=current_run_state,
+            messages=messages,
+            material_tool_results=[],
+        )
+        response = await self.provider.complete(
+            ModelRequest(purpose="run", messages=prompt_messages, temperature=0.4)
+        )
+        tool_results = run_tool_requests(
+            response.text,
+            material_reader=self.material_reader,
+            web_searcher=self.web_searcher,
+        )
+        if tool_results:
+            prompt_messages = self._prompt_messages(
+                run_id=run_id,
+                input_artifact_ids=input_artifact_ids,
+                prepared_contexts=prepared_contexts,
+                current_run_state=current_run_state,
+                messages=messages,
+                material_tool_results=tool_results,
+            )
+            response = await self.provider.complete(
+                ModelRequest(
+                    purpose="run",
+                    messages=prompt_messages,
+                    temperature=0.4,
+                    metadata={"materialToolRound": 1, "runId": run_id},
+                )
+            )
+        safety_terms = _safety_terms_from_contexts(prepared_contexts)
+        output = self._apply_safety_gate(self._parse_output(response.text), safety_terms)
+        if not self._needs_repair(response.text, output):
+            return output
+
+        repair_response = await self.provider.complete(
+            ModelRequest(
+                purpose="run",
+                messages=self._repair_messages(prompt_messages, response.text),
+                temperature=0.2,
+                metadata={"repairOf": run_id},
+            )
+        )
+        return self._apply_safety_gate(self._parse_output(repair_response.text), safety_terms)
+
+    def _prompt_messages(
+        self,
+        run_id: str,
+        input_artifact_ids: list[str],
+        prepared_contexts: list,
+        current_run_state: dict | None,
+        messages: list[dict],
+        material_tool_results: list[dict],
+    ) -> list[dict]:
+        return [
             {
                 "role": "system",
                 "content": (
@@ -25,7 +123,23 @@ class RunTurnRunner:
                     "Use the scenario as immutable world context, the session as this table's "
                     "character/difficulty/safety context, and the run state as the mutable live save. "
                     "Return audience-labelled output only. Use public, private, or GM-only labels "
-                    "when needed."
+                    "when needed. When the turn changes durable run state, append one internal "
+                    "Secret objectives are private per seat: session.seats[].secretObjective "
+                    "and worldState.overlay entries with audience must only be revealed to the "
+                    "matching seat with 〔私·sN〕 labels. Do not reveal secretObjective content "
+                    "in public output. "
+                    "```trpg-run-state-patch fenced JSON object after the player-facing text. "
+                    "Do not include the patch text in player-facing narration. The patch may contain "
+                    "edits with op add or set for runtime paths such as worldState.overlay.*, "
+                    "position.*, pending, focusMemory, foreshadowState, campaignProgress.*, party.*, "
+                    "and contentExtensions, plus ruleTrace entries for ruleTraceLog. "
+                    "Do not patch activeScenario, meta, manifest, scenario, or session. "
+                    "If a player references a material, rule note, artifact, URL, or prior output "
+                    "that you need before resolving the turn, first return one JSON object with "
+                    "toolRequests using tool=read_material and materialRef. If resolving the turn "
+                    "requires broader subject or genre research, first return one JSON object with "
+                    "toolRequests using tool=search_web and query. Do not narrate until the needed "
+                    "toolResults are supplied."
                 ),
             },
             {
@@ -39,16 +153,136 @@ class RunTurnRunner:
                                 "manifest": context.manifest,
                                 "scenario": context.scenario,
                                 "session": context.session,
-                                "runState": context.run_state,
+                                "runState": (
+                                    context.run_state
+                                    if current_run_state is None
+                                    else current_run_state
+                                ),
                             }
                             for context in prepared_contexts
                         ],
                         "messages": messages,
+                        "toolResults": material_tool_results,
+                        "materialToolResults": material_tool_results,
                     }
                 ),
             },
         ]
-        response = await self.provider.complete(
-            ModelRequest(purpose="run", messages=prompt_messages, temperature=0.4)
+
+    def _parse_output(self, text: str) -> RunTurnOutput:
+        visible_text, patch = split_run_state_patch(text)
+        return RunTurnOutput(
+            envelopes=parse_audience_text(visible_text),
+            run_state_patch=patch,
         )
-        return parse_audience_text(response.text)
+
+    def _needs_repair(self, raw_text: str, output: RunTurnOutput) -> bool:
+        if _RUN_STATE_PATCH_FENCE in raw_text and output.run_state_patch is None:
+            return True
+        return any(
+            envelope.kind == "gm-only" and envelope.text == _WITHHELD_AUDIENCE_TEXT
+            for envelope in output.envelopes
+        )
+
+    def _repair_messages(self, original_messages: list[dict], previous_output: str) -> list[dict]:
+        return [
+            {
+                "role": "system",
+                "content": (
+                    "Repair the previous TRPG run-turn output so it strictly follows the service "
+                    "contract. Preserve the same fictional facts and audience routing intent. "
+                    "Use only valid labels: 〔公开〕, 〔私·sN〕, 〔私·s1,s2〕, 〔仅GM〕, "
+                    "〔待·sN〕, 〔毕〕, or 〔阶段毕〕. If a trpg-run-state-patch block is present, "
+                    "it must be one valid fenced JSON object. Return only the repaired output."
+                ),
+            },
+            {
+                "role": "user",
+                "content": repr(
+                    {
+                        "Original request": original_messages,
+                        "Previous output": previous_output,
+                    }
+                ),
+            },
+        ]
+
+    def _apply_safety_gate(
+        self,
+        output: RunTurnOutput,
+        safety_terms: "SafetyTerms",
+    ) -> RunTurnOutput:
+        if not safety_terms.lines and not safety_terms.veils:
+            return output
+        return RunTurnOutput(
+            envelopes=[
+                _safety_checked_envelope(envelope, safety_terms)
+                for envelope in output.envelopes
+            ],
+            run_state_patch=output.run_state_patch,
+        )
+
+
+class SafetyTerms:
+    def __init__(self, lines: list[str] | None = None, veils: list[str] | None = None):
+        self.lines = _normalized_terms(lines or [])
+        self.veils = _normalized_terms(veils or [])
+
+
+def _safety_terms_from_contexts(prepared_contexts: list) -> SafetyTerms:
+    lines: list[str] = []
+    veils: list[str] = []
+    for context in prepared_contexts:
+        safety = context.session.get("safety") if isinstance(context.session, dict) else None
+        if not isinstance(safety, dict):
+            continue
+        lines.extend(_string_list(safety.get("lines")))
+        veils.extend(_string_list(safety.get("veils")))
+        per_player = safety.get("perPlayer")
+        if isinstance(per_player, list):
+            for entry in per_player:
+                if not isinstance(entry, dict):
+                    continue
+                lines.extend(_string_list(entry.get("lines")))
+                veils.extend(_string_list(entry.get("veils")))
+    return SafetyTerms(lines=lines, veils=veils)
+
+
+def _safety_checked_envelope(
+    envelope: AudienceEnvelope,
+    safety_terms: SafetyTerms,
+) -> AudienceEnvelope:
+    if envelope.kind not in {"public", "private"}:
+        return envelope
+    text = envelope.text.casefold()
+    if any(term in text for term in safety_terms.lines):
+        return AudienceEnvelope(
+            kind=envelope.kind,
+            text=_LINE_SAFETY_MESSAGE,
+            seat_keys=envelope.seat_keys,
+            control=envelope.control,
+        )
+    if any(term in text for term in safety_terms.veils):
+        return AudienceEnvelope(
+            kind=envelope.kind,
+            text=_VEIL_SAFETY_MESSAGE,
+            seat_keys=envelope.seat_keys,
+            control=envelope.control,
+        )
+    return envelope
+
+
+def _string_list(value) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str)]
+
+
+def _normalized_terms(values: list[str]) -> list[str]:
+    return list(
+        dict.fromkeys(
+            value.strip().casefold()
+            for value in values
+            if isinstance(value, str) and value.strip()
+        )
+    )

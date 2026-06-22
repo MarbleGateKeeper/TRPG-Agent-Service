@@ -15,9 +15,13 @@ class Settings(BaseSettings):
 
     model_provider: str = "fake"
     fake_run_response: str = "〔公开〕The room answers.\n〔私·s1〕You feel watched."
+    fake_build_response: str = ""
 
     openai_base_url: str = "https://api.openai.com/v1"
     openai_api_key: str = ""
     openai_model: str = ""
+
+    web_search_endpoint_url: str = ""
+    web_search_api_key: str = ""
 
     napcat_access_token: str = ""

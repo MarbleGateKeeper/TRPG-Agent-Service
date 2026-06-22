@@ -20,6 +20,16 @@ def test_settings_accept_explicit_paths(tmp_path):
     assert settings.openai_model == "model"
 
 
+def test_settings_accept_web_search_configuration():
+    settings = Settings(
+        web_search_endpoint_url="https://search.example.test/query",
+        web_search_api_key="secret",
+    )
+
+    assert settings.web_search_endpoint_url == "https://search.example.test/query"
+    assert settings.web_search_api_key == "secret"
+
+
 def test_settings_normalize_windows_strings():
     settings = Settings(
         trpg_skill_source=r"D:\Workspace\TRPG Discussion",
