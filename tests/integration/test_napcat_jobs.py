@@ -6904,7 +6904,7 @@ def test_napcat_prepare_job_confirms_table_and_registers_prepared_bundle(tmp_pat
     assert prepared_bundle_path.exists()
     assert prepared_bundle_path.name == "observatory.prepared-bundle.zip"
     assert_player_facing_prepare_completion_message(confirmed["params"]["message"])
-    assert "开始" in confirmed["params"]["message"]
+    assert f"/enter world {prepared_bundle_id}" in confirmed["params"]["message"]
 
     context = load_prepared_bundle_context(prepared_bundle_path)
     assert context.manifest["bundleType"] == "prepared"
@@ -7243,8 +7243,8 @@ def test_napcat_prepare_completion_releases_group_for_run_commands(tmp_path):
         websocket.receive_json()
         prepared_bundle_id = client.get(f"/jobs/{job_id}").json()["outputArtifactIds"][0]
 
-        websocket.send_json(group_message(983, 200, f"/trpg start {prepared_bundle_id}"))
-        started = websocket.receive_json()
+        websocket.send_json(group_message(983, 200, f"/enter world {prepared_bundle_id}"))
+        started = receive_group_action(websocket)
         websocket.send_json(group_message(984, 200, "/join"))
         joined = websocket.receive_json()
         websocket.send_json(group_message(985, 200, "I listen at the sealed wing."))
@@ -7277,10 +7277,10 @@ def test_napcat_run_start_accepts_artifact_id_inside_natural_language(tmp_path):
             group_message(
                 987,
                 200,
-                f"/trpg start 就用这份准备好的包 {prepared_bundle_id} 开场。",
+                f"/enter world 就用这份准备好的包 {prepared_bundle_id} 开场。",
             )
         )
-        started = websocket.receive_json()
+        started = receive_group_action(websocket)
 
     assert "preparedBundle=" not in started["params"]["message"]
     assert "/trpg" not in started["params"]["message"]
@@ -7300,8 +7300,8 @@ def test_napcat_prepare_seat_binding_applies_to_run_group_messages_without_rejoi
         websocket.receive_json()
         prepared_bundle_id = client.get(f"/jobs/{job_id}").json()["outputArtifactIds"][0]
 
-        websocket.send_json(group_message(990, 200, f"/trpg start {prepared_bundle_id}"))
-        started = websocket.receive_json()
+        websocket.send_json(group_message(990, 200, f"/enter world {prepared_bundle_id}"))
+        started = receive_group_action(websocket)
         websocket.send_json(group_message(991, 200, "I listen at the sealed wing."))
         recorded = websocket.receive_json()
         websocket.send_json(group_message(992, 200, "/go"))
@@ -7317,7 +7317,7 @@ def test_napcat_prepare_seat_binding_applies_to_run_group_messages_without_rejoi
     assert "I listen at the sealed wing." in prompt
 
 
-def test_napcat_prepare_completion_can_start_run_from_natural_language(tmp_path):
+def test_napcat_prepare_completion_does_not_auto_start_run_from_natural_language(tmp_path):
     app = make_app(tmp_path)
     bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
     scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
@@ -7331,16 +7331,10 @@ def test_napcat_prepare_completion_can_start_run_from_natural_language(tmp_path)
 
         websocket.send_json(group_message(987, 200, "开始"))
         started = websocket.receive_json()
-        websocket.send_json(group_message(988, 200, "/join"))
-        joined = websocket.receive_json()
 
-    binding = client.get("/adapters/napcat/bindings").json()["items"][0]
-    table = client.get(f"/tables/{binding['tableId']}").json()
+    bindings = client.get("/adapters/napcat/bindings").json()["items"]
 
     assert_player_facing_prepare_completion_message(confirmed["params"]["message"])
-    assert table["preparedBundleArtifactId"] == prepared_bundle_id
-    assert started["action"] == "send_group_msg"
-    assert "preparedBundle=" not in started["params"]["message"]
-    assert "/trpg" not in started["params"]["message"]
-    assert joined["action"] == "send_group_msg"
-    assert "s1" in joined["params"]["message"]
+    assert f"/enter world {prepared_bundle_id}" in confirmed["params"]["message"]
+    assert bindings == []
+    assert started == {"ok": True, "kind": "message"}

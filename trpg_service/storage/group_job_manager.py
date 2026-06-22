@@ -1956,10 +1956,10 @@ class DatabaseGroupJobManager:
             message=self._render_prepare_outside_menu_message(label, requested_ref),
         )
 
-    def _render_prepare_table_confirmed_message(self) -> str:
+    def _render_prepare_table_confirmed_message(self, artifact_id: str) -> str:
         return (
             "整桌准备已经确认，人物、难度、规矩和安全边界都已收束成可以开场的一桌。\n"
-            "在群里说“开始”，我就把门推开。"
+            f"要进入世界，请发送 /enter world {artifact_id}。"
         )
 
     def _event_payload_with_source_text(self, payload: dict, extra: dict) -> dict:
@@ -3030,7 +3030,7 @@ class DatabaseGroupJobManager:
         return GroupJobResult(
             ok=True,
             job_id=job.id,
-            message=self._render_prepare_table_confirmed_message(),
+            message=self._render_prepare_table_confirmed_message(artifact.id),
         )
 
     def _missing_prepare_table_fields(self, checkpoint: dict) -> list[str]:
