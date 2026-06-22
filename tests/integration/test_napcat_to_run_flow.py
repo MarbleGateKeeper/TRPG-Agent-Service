@@ -111,7 +111,7 @@ def test_diagnostics_endpoint_reports_model_runtime_after_service_model_call(tmp
         "group_id": 10001,
         "user_id": 90001,
         "message_id": 1,
-        "raw_message": "/trpg build 创作一个雨夜列车上的悬疑短团",
+        "raw_message": "/create world 创作一个雨夜列车上的悬疑短团",
     }
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(request)
@@ -269,7 +269,7 @@ def test_napcat_websocket_accepts_bearer_access_token(tmp_path):
     assert response["kind"] == "meta_event"
 
 
-def test_napcat_build_start_without_brief_returns_readable_usage(tmp_path):
+def test_napcat_legacy_build_start_command_is_ignored(tmp_path):
     client = TestClient(create_app(settings=make_settings(tmp_path)))
 
     with client.websocket_connect("/ws/napcat") as websocket:
@@ -285,8 +285,27 @@ def test_napcat_build_start_without_brief_returns_readable_usage(tmp_path):
         )
         response = websocket.receive_json()
 
-    assert response["params"]["message"] == "用法：/trpg build <创作简报>"
-    assert "鐢" not in response["params"]["message"]
+    assert response == {"ok": True, "kind": "message"}
+
+
+def test_napcat_create_world_without_brief_returns_readable_usage(tmp_path):
+    client = TestClient(create_app(settings=make_settings(tmp_path)))
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 261,
+                "raw_message": "/create world",
+            }
+        )
+        response = websocket.receive_json()
+
+    assert response["params"]["message"] == "用法：/create world <自然语言创作需求>"
+    assert "trpg build" not in response["params"]["message"]
 
 
 def test_napcat_websocket_join_returns_group_action(tmp_path):

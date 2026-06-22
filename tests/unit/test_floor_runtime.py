@@ -77,6 +77,7 @@ class RecordingGroupJobManager:
         self.started_builds = []
         self.started_prepares = []
         self.recorded_inputs = []
+        self.latest_prepared_bundle_id = None
 
     def start_build_job(self, group_id, user_id, brief):
         self.started_builds.append((group_id, user_id, brief))
@@ -109,7 +110,7 @@ class RecordingGroupJobManager:
         return JobResult(ok=True, message="status")
 
     def latest_prepared_bundle_for_group(self, group_id):
-        return None
+        return self.latest_prepared_bundle_id
 
 
 class RecordingGroupRunStarter:
@@ -198,6 +199,66 @@ async def test_prepare_and_enter_world_start_from_single_artifact_id():
     assert run_starter.started_runs == [("100", "art_456def")]
     assert prepared[0]["params"]["message"] == "prepare:art_123abc"
     assert entered[0]["params"]["message"] == "enter:art_456def"
+
+
+@pytest.mark.asyncio
+async def test_legacy_trpg_start_commands_are_ignored_without_active_job():
+    jobs = RecordingGroupJobManager()
+    run_starter = RecordingGroupRunStarter()
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        group_job_manager=jobs,
+        group_run_starter=run_starter,
+    )
+
+    build = await runtime.handle_event(
+        group_message("/trpg build Haunted observatory", user_id=200, message_id=310)
+    )
+    prepare = await runtime.handle_event(
+        group_message("/trpg prepare art_123abc", user_id=200, message_id=311)
+    )
+    start = await runtime.handle_event(
+        group_message("/trpg start art_456def", user_id=200, message_id=312)
+    )
+
+    assert build == []
+    assert prepare == []
+    assert start == []
+    assert jobs.started_builds == []
+    assert jobs.started_prepares == []
+    assert run_starter.started_runs == []
+    assert "310" not in runtime.messages
+    assert "311" not in runtime.messages
+    assert "312" not in runtime.messages
+
+
+@pytest.mark.asyncio
+async def test_natural_start_words_do_not_auto_enter_latest_prepared_bundle():
+    jobs = RecordingGroupJobManager()
+    jobs.latest_prepared_bundle_id = "art_456def"
+    run_starter = RecordingGroupRunStarter()
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        group_job_manager=jobs,
+        group_run_starter=run_starter,
+    )
+
+    actions = await runtime.handle_event(group_message("start", user_id=200, message_id=313))
+
+    assert actions == []
+    assert run_starter.started_runs == []
+    assert "313" in runtime.messages
+
+
+@pytest.mark.asyncio
+async def test_unknown_slash_command_is_ignored_without_entering_run_batch():
+    runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
+
+    actions = await runtime.handle_event(group_message("/createworld Haunted", message_id=314))
+
+    assert actions == []
+    assert "314" not in runtime.messages
+    assert "run_1" not in runtime.batcher.open_batches
 
 
 @pytest.mark.asyncio

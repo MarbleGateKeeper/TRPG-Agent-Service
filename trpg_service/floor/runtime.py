@@ -212,7 +212,7 @@ class FloorRuntime:
         text = event.text.strip()
         if not text:
             return []
-        if self._is_enter_world_command(text) or text.startswith("/trpg start"):
+        if self._is_enter_world_command(text):
             return self._start_group_run(event, text)
         if self._is_build_control_command(text):
             if (actions := await self._record_job_input_async(event)) is not None:
@@ -232,9 +232,13 @@ class FloorRuntime:
         if text.startswith("/trpg build"):
             if (actions := await self._record_job_input_async(event)) is not None:
                 return actions
-            return await self._start_build_job_async(event, text)
-        if self._is_prepare_world_command(text) or text.startswith("/trpg prepare"):
+            return []
+        if self._is_prepare_world_command(text):
             return self._start_prepare_job(event, text)
+        if text.startswith("/trpg prepare") or text.startswith("/trpg start"):
+            if (actions := await self._record_job_input_async(event)) is not None:
+                return actions
+            return []
         if text == "/trpg job status":
             return self._job_status(event)
         context = self._context_for(event)
@@ -270,8 +274,8 @@ class FloorRuntime:
             return self._safety_pause_message(event, context)
         if (actions := await self._record_job_input_async(event)) is not None:
             return actions
-        if self._is_natural_start_request(text):
-            return self._start_latest_prepared_group_run(event)
+        if self._is_unknown_slash_command(text):
+            return []
         self._record_message(event, context)
         return []
 
@@ -342,21 +346,8 @@ class FloorRuntime:
                 return stripped[len(prefix) :].strip()
         return None
 
-    def _is_natural_start_request(self, text: str) -> bool:
-        normalized = text.strip().casefold()
-        return normalized in {
-            "start",
-            "begin",
-            "let's start",
-            "lets start",
-            "ready to start",
-            "we can start",
-            "开始",
-            "开场",
-            "开始吧",
-            "可以开始",
-            "我们开始",
-        }
+    def _is_unknown_slash_command(self, text: str) -> bool:
+        return text.strip().startswith("/")
 
     def _is_safety_resume_request(self, text: str) -> bool:
         normalized = text.strip().casefold()
@@ -843,17 +834,6 @@ class FloorRuntime:
                 },
             )
         ]
-
-    def _start_latest_prepared_group_run(self, event: NormalizedNapCatEvent) -> list[dict]:
-        if event.group_id is None:
-            return []
-        if self.group_job_manager is None or self.group_run_starter is None:
-            return []
-        prepared_bundle_id = self.group_job_manager.latest_prepared_bundle_for_group(event.group_id)
-        if prepared_bundle_id is None:
-            return []
-        result = self.group_run_starter(event.group_id, prepared_bundle_id)
-        return self._group_message(event.group_id, result.message)
 
     def _start_build_job(self, event: NormalizedNapCatEvent, text: str) -> list[dict]:
         if event.group_id is None:
