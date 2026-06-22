@@ -57,6 +57,31 @@ def add_scenario_artifact(app) -> str:
         return add_artifact(session, artifact).id
 
 
+def add_prepared_artifact(app) -> str:
+    artifact = ArtifactRecord(
+        kind="prepared-bundle",
+        project_id=None,
+        path="memory://prepared-bundle",
+        sha256="7" * 64,
+        size_bytes=1,
+        schema_name=None,
+        validation_status="skipped",
+        validation_report=None,
+        bundle_status="valid",
+        bundle_manifest={
+            "bundleType": "prepared",
+            "schemaVersion": "0.1",
+            "sessionId": "dragon-table",
+            "producedBy": "prepare",
+            "handoffTo": "run",
+            "primary": {"role": "session", "file": "dragon-table.session.json"},
+        },
+        source={"type": "test"},
+    )
+    with session_scope(app.state.engine) as session:
+        return add_artifact(session, artifact).id
+
+
 def group_message(message_id: int, text: str) -> dict:
     return {
         "post_type": "message",
@@ -85,7 +110,7 @@ def test_app_prepare_world_uses_stage_session_service_not_legacy_job(tmp_path):
                 },
                 ensure_ascii=False,
             ),
-            "门已经开了。先说说你们想以什么身份踏进这个龙族世界。",
+            "The lobby door opens. Tell me who you want to be in this world.",
         ]
     )
     app.state.stage_session_service.provider = provider
@@ -95,7 +120,7 @@ def test_app_prepare_world_uses_stage_session_service_not_legacy_job(tmp_path):
         websocket.send_json(
             group_message(
                 1,
-                f"/prepare world 我们进入刚才那个龙族世界，编号是 {scenario_id}",
+                f"/prepare world Use the dragon world with id {scenario_id}.",
             )
         )
         response = websocket.receive_json()
@@ -106,9 +131,57 @@ def test_app_prepare_world_uses_stage_session_service_not_legacy_job(tmp_path):
     assert legacy_binding is None
     assert response["action"] == "send_group_msg"
     assert response["params"]["message"] == (
-        "门已经开了。先说说你们想以什么身份踏进这个龙族世界。"
+        "The lobby door opens. Tell me who you want to be in this world."
     )
     assert app.state.stage_session_service.workspace["prepareWorkspace"]["sourceScenario"][
         "artifactId"
     ] == scenario_id
     assert provider.requests[0].purpose == "prepare-world"
+
+
+def test_app_stage_session_service_wires_workspace_and_run_tools(tmp_path):
+    app = make_app(tmp_path)
+    prepared_id = add_prepared_artifact(app)
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "summary_1",
+                            "tool": "update_workspace_summary",
+                            "summary": "The run should start at the storm gate.",
+                        },
+                        {
+                            "id": "prepared_1",
+                            "tool": "select_prepared_bundle",
+                            "artifactId": prepared_id,
+                        },
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            "The storm gate opens.",
+        ]
+    )
+    app.state.stage_session_service.provider = provider
+
+    client = TestClient(app)
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                1,
+                f"/enter world Use {prepared_id} and start at the storm gate.",
+            )
+        )
+        response = websocket.receive_json()
+
+    assert response["action"] == "send_group_msg"
+    assert response["params"]["message"] == "The storm gate opens."
+    assert app.state.stage_session_service.workspace["summaries"][0]["summary"] == (
+        "The run should start at the storm gate."
+    )
+    assert app.state.stage_session_service.workspace["runWorkspace"][
+        "sourcePreparedBundle"
+    ]["artifactId"] == prepared_id
+    assert provider.requests[0].purpose == "run-world"

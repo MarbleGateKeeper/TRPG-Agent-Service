@@ -223,6 +223,13 @@ class InMemoryStageSessionService:
                 ),
             },
         ]
+        if self.workspace:
+            messages.append(
+                {
+                    "role": "user",
+                    "content": "STAGE_WORKSPACE\n" + _stable_json(self.workspace),
+                }
+            )
         if tool_results:
             messages.append(
                 {

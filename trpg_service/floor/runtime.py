@@ -219,7 +219,13 @@ class FloorRuntime:
         text = event.text.strip()
         if not text:
             return []
-        if self._is_enter_world_command(text):
+        if (enter_world_body := self._command_body(text, ("/enter world",))) is not None:
+            if self.stage_session_service is not None:
+                return await self._handle_stage_command_async(
+                    event,
+                    "run-world",
+                    enter_world_body,
+                )
             return self._start_group_run(event, text)
         if self._is_build_control_command(text):
             if (actions := await self._record_job_input_async(event)) is not None:
