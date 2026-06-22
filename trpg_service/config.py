@@ -38,14 +38,6 @@ class Settings(BaseSettings):
     run_openai_api_key: str = ""
     run_openai_model: str = ""
     run_openai_timeout_sec: float | None = None
-    build_openai_base_url: str = ""
-    build_openai_api_key: str = ""
-    build_openai_model: str = ""
-    build_openai_timeout_sec: float | None = None
-    prepare_openai_base_url: str = ""
-    prepare_openai_api_key: str = ""
-    prepare_openai_model: str = ""
-    prepare_openai_timeout_sec: float | None = None
     model_response_cache_enabled: bool = True
 
     web_search_provider: str = "bridge"

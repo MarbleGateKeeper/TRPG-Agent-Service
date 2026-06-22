@@ -146,8 +146,6 @@ def test_diagnostics_endpoint_reports_run_model_override_without_secrets(tmp_pat
         run_openai_base_url="https://run.example.test/v1",
         run_openai_api_key="run-secret",
         run_openai_model="deepseek-roleplay",
-        build_openai_model="builder-model",
-        prepare_openai_model="prepare-model",
     )
     client = TestClient(create_app(settings=settings))
 
@@ -164,8 +162,6 @@ def test_diagnostics_endpoint_reports_run_model_override_without_secrets(tmp_pat
     assert "phaseOverrides" not in payload["model"]
     assert "default-secret" not in response.text
     assert "run-secret" not in response.text
-    assert "builder-model" not in response.text
-    assert "prepare-model" not in response.text
 
 
 def test_diagnostics_endpoint_reports_openai_responses_web_search(tmp_path):

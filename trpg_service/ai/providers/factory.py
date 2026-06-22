@@ -46,7 +46,7 @@ def create_model_provider(settings: Settings) -> ModelProvider:
             settings.openai_model,
             settings.openai_timeout_sec,
         )
-        run_provider = _phase_openai_provider(settings, "run")
+        run_provider = _run_openai_provider(settings)
         if run_provider is None:
             return _maybe_cached(default_provider, settings)
         return _maybe_cached(
@@ -61,11 +61,11 @@ def create_model_provider(settings: Settings) -> ModelProvider:
     )
 
 
-def _phase_openai_provider(settings: Settings, phase: str) -> OpenAICompatibleProvider | None:
-    model = getattr(settings, f"{phase}_openai_model")
-    base_url = getattr(settings, f"{phase}_openai_base_url")
-    api_key = getattr(settings, f"{phase}_openai_api_key")
-    timeout_sec = getattr(settings, f"{phase}_openai_timeout_sec")
+def _run_openai_provider(settings: Settings) -> OpenAICompatibleProvider | None:
+    model = settings.run_openai_model
+    base_url = settings.run_openai_base_url
+    api_key = settings.run_openai_api_key
+    timeout_sec = settings.run_openai_timeout_sec
     if not any([model, base_url, api_key, timeout_sec is not None]):
         return None
     return _openai_provider(

@@ -91,12 +91,6 @@ def test_openai_compatible_provider_only_routes_run_override():
         run_openai_base_url="https://run.example.test/v1",
         run_openai_api_key="run-key",
         run_openai_model="run-model",
-        build_openai_base_url="https://build.example.test/v1",
-        build_openai_api_key="build-key",
-        build_openai_model="build-model",
-        prepare_openai_base_url="https://prepare.example.test/v1",
-        prepare_openai_api_key="prepare-key",
-        prepare_openai_model="prepare-model",
     )
 
     provider = create_model_provider(settings)

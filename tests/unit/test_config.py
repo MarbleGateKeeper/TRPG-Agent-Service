@@ -22,6 +22,19 @@ def test_settings_accept_explicit_paths(tmp_path):
     assert settings.openai_timeout_sec == 42.5
 
 
+def test_settings_do_not_expose_build_or_prepare_model_overrides():
+    settings = Settings(_env_file=None)
+
+    assert not hasattr(settings, "build_openai_base_url")
+    assert not hasattr(settings, "build_openai_api_key")
+    assert not hasattr(settings, "build_openai_model")
+    assert not hasattr(settings, "build_openai_timeout_sec")
+    assert not hasattr(settings, "prepare_openai_base_url")
+    assert not hasattr(settings, "prepare_openai_api_key")
+    assert not hasattr(settings, "prepare_openai_model")
+    assert not hasattr(settings, "prepare_openai_timeout_sec")
+
+
 def test_settings_accept_web_search_configuration():
     settings = Settings(
         web_search_provider="openai-responses",
