@@ -1,0 +1,116 @@
+from dataclasses import dataclass
+
+
+@dataclass
+class StagePreparePlayerTools:
+    def tool_handlers(self) -> dict:
+        return {
+            "assign_prepare_seat": self.assign_prepare_seat,
+            "save_player_character_draft": self.save_player_character_draft,
+        }
+
+    def save_player_character_draft(self, request: dict, workspace: dict) -> dict:
+        character = request.get("character")
+        if not isinstance(character, dict):
+            return {"ok": False, "reason": "missing_character"}
+        pc_id = _request_string(request, "pcId") or _request_string(character, "id")
+        if pc_id is None:
+            return {"ok": False, "reason": "missing_pc_id"}
+        character_id = _request_string(character, "id")
+        if character_id is not None and character_id != pc_id:
+            return {
+                "ok": False,
+                "reason": "pc_id_mismatch",
+                "pcId": pc_id,
+                "characterId": character_id,
+            }
+        character = dict(character)
+        character["id"] = pc_id
+        entry = {
+            "pcId": pc_id,
+            "character": character,
+            "castingOptionRef": _request_string(request, "castingOptionRef"),
+            "seatId": _request_string(request, "seatId"),
+            "reviewStatus": _request_string(request, "reviewStatus") or "draft",
+            "sourceEventIds": _string_list(request.get("sourceEventIds")),
+        }
+        prepare_workspace = workspace.setdefault("prepareWorkspace", {})
+        drafts = prepare_workspace.setdefault("playerCharacterDrafts", [])
+        existing = _find_by_key(drafts, "pcId", pc_id)
+        if existing is not None:
+            if entry["castingOptionRef"] is None:
+                entry["castingOptionRef"] = existing.get("castingOptionRef")
+            if entry["seatId"] is None:
+                entry["seatId"] = existing.get("seatId")
+        _upsert_by_key(drafts, "pcId", entry)
+        self._upsert_selected_casting(
+            prepare_workspace,
+            pc_id=pc_id,
+            casting_option_ref=entry["castingOptionRef"],
+        )
+        return {"ok": True, "playerCharacterDraft": entry}
+
+    def assign_prepare_seat(self, request: dict, workspace: dict) -> dict:
+        seat_id = _request_string(request, "seatId")
+        if seat_id is None:
+            return {"ok": False, "reason": "missing_seat_id"}
+        entry = {
+            "seatId": seat_id,
+            "pcId": _request_string(request, "pcId"),
+            "displayName": _request_string(request, "displayName"),
+            "secretObjective": (
+                request.get("secretObjective")
+                if isinstance(request.get("secretObjective"), dict)
+                else None
+            ),
+            "sourceEventIds": _string_list(request.get("sourceEventIds")),
+        }
+        prepare_workspace = workspace.setdefault("prepareWorkspace", {})
+        seats = prepare_workspace.setdefault("seatDrafts", [])
+        existing = _find_by_key(seats, "seatId", seat_id)
+        if existing is not None and entry["secretObjective"] is None:
+            entry["secretObjective"] = existing.get("secretObjective")
+        _upsert_by_key(seats, "seatId", entry)
+        return {"ok": True, "seatDraft": entry}
+
+    def _upsert_selected_casting(
+        self,
+        prepare_workspace: dict,
+        pc_id: str,
+        casting_option_ref: str | None,
+    ) -> None:
+        if casting_option_ref is None:
+            return
+        selected = prepare_workspace.setdefault("selectedCastingDrafts", [])
+        entry = {"castingOptionRef": casting_option_ref, "pcId": pc_id}
+        _upsert_by_key(selected, "pcId", entry)
+
+
+def _find_by_key(items: list, key: str, value: str) -> dict | None:
+    for item in items:
+        if isinstance(item, dict) and item.get(key) == value:
+            return item
+    return None
+
+
+def _upsert_by_key(items: list, key: str, entry: dict) -> None:
+    value = entry.get(key)
+    for index, item in enumerate(items):
+        if isinstance(item, dict) and item.get(key) == value:
+            items[index] = {field: data for field, data in entry.items() if data is not None}
+            return
+    items.append({field: data for field, data in entry.items() if data is not None})
+
+
+def _request_string(request: dict, key: str) -> str | None:
+    value = request.get(key)
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value or None
+
+
+def _string_list(value) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str) and item.strip()]

@@ -221,3 +221,12 @@ def test_app_stage_session_service_wires_prepare_bundle_tools(tmp_path):
     tool_names = set(app.state.stage_session_service.tool_handlers)
 
     assert "seal_prepared_bundle" in tool_names
+
+
+def test_app_stage_session_service_wires_prepare_player_tools(tmp_path):
+    app = make_app(tmp_path)
+
+    tool_names = set(app.state.stage_session_service.tool_handlers)
+
+    assert "assign_prepare_seat" in tool_names
+    assert "save_player_character_draft" in tool_names
