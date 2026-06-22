@@ -266,6 +266,36 @@ async def test_build_milestone_runner_preserves_author_review_context_fields():
 
 
 @pytest.mark.asyncio
+async def test_build_milestone_runner_prompts_for_atomic_canon_facts():
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "summary": "The observatory needs local canon facts.",
+                "proposal": {"anchor": "the star lens"},
+                "questions": [],
+            }
+        )
+    )
+    runner = BuildMilestoneRunner(provider=provider)
+
+    await runner.draft_milestone(
+        milestone_id="beats-and-details",
+        title="Beats and details",
+        brief="Haunted observatory",
+        confirmed_milestones=[],
+        public_notes=[],
+    )
+
+    system_prompt = provider.requests[0].messages[0]["content"]
+    assert "localCanon" in system_prompt
+    assert "entities" in system_prompt
+    assert "coreFacts" in system_prompt
+    assert "pending-review" in system_prompt
+    assert "Player character" in system_prompt
+    assert "prepare-world" in system_prompt
+
+
+@pytest.mark.asyncio
 async def test_build_milestone_runner_accepts_string_review_context_fields():
     provider = RecordingProvider(
         json.dumps(
