@@ -110,7 +110,7 @@ class RunTurnRunner:
             )
         safety_terms = _safety_terms_from_contexts(prepared_contexts)
         output = self._apply_safety_gate(
-            self._parse_output(response.text, tool_results),
+            self._parse_output(response.text, tool_results, prepared_contexts),
             safety_terms,
         )
         if not self._needs_repair(response.text, output):
@@ -125,7 +125,7 @@ class RunTurnRunner:
             )
         )
         return self._apply_safety_gate(
-            self._parse_output(repair_response.text, tool_results),
+            self._parse_output(repair_response.text, tool_results, prepared_contexts),
             safety_terms,
         )
 
@@ -180,8 +180,10 @@ class RunTurnRunner:
                     "Prefer returning one structured JSON object with deliveries and optional "
                     "runStatePatch. deliveries is an ordered list of objects: use "
                     "audience=public with text for group-visible narration, audience=private "
-                    "with seatKeys and text for seat-bound private delivery, audience=gm-only "
-                    "with text for audit-only host notes, or control values wait, "
+                    "with seatKeys and text for seat-bound private delivery, or pcId/pcIds "
+                    "or audience=[pcId] when the prepared session.seats mapping identifies "
+                    "the private seat; audience=gm-only with text for audit-only host notes, "
+                    "or control values wait, "
                     "turn-finished, and phase-finished. Legacy audience-labelled text remains "
                     "accepted for compatibility, but structured deliveries are less fragile. "
                     "When the turn changes durable run state, include runStatePatch in the "
@@ -221,8 +223,16 @@ class RunTurnRunner:
             },
         ]
 
-    def _parse_output(self, text: str, tool_results: list[dict] | None = None) -> RunTurnOutput:
-        structured = _parse_structured_output(text)
+    def _parse_output(
+        self,
+        text: str,
+        tool_results: list[dict] | None = None,
+        prepared_contexts: list | None = None,
+    ) -> RunTurnOutput:
+        structured = _parse_structured_output(
+            text,
+            pc_id_to_seat_key=_pc_id_to_seat_key(prepared_contexts or []),
+        )
         if structured is not None:
             patch = _merge_rule_tool_patch(structured.run_state_patch, tool_results or [])
             return RunTurnOutput(
@@ -361,7 +371,10 @@ def _normalized_terms(values: list[str]) -> list[str]:
     )
 
 
-def _parse_structured_output(text: str) -> RunTurnOutput | None:
+def _parse_structured_output(
+    text: str,
+    pc_id_to_seat_key: dict[str, str] | None = None,
+) -> RunTurnOutput | None:
     try:
         parsed = json.loads(strip_json_fence(text))
     except (TypeError, ValueError, json.JSONDecodeError):
@@ -375,19 +388,28 @@ def _parse_structured_output(text: str) -> RunTurnOutput | None:
     if patch is not None and not isinstance(patch, dict):
         patch = None
     return RunTurnOutput(
-        envelopes=_structured_deliveries_to_envelopes(deliveries),
+        envelopes=_structured_deliveries_to_envelopes(
+            deliveries,
+            pc_id_to_seat_key=pc_id_to_seat_key or {},
+        ),
         run_state_patch=patch,
     )
 
 
-def _structured_deliveries_to_envelopes(deliveries: list) -> list[AudienceEnvelope]:
+def _structured_deliveries_to_envelopes(
+    deliveries: list,
+    pc_id_to_seat_key: dict[str, str] | None = None,
+) -> list[AudienceEnvelope]:
+    pc_id_to_seat_key = pc_id_to_seat_key or {}
     envelopes: list[AudienceEnvelope] = []
     for delivery in deliveries:
         if not isinstance(delivery, dict):
             continue
         audience = _normalized_audience(delivery.get("audience") or delivery.get("kind"))
         text = str(delivery.get("text") or "").strip()
-        seat_keys = _structured_seat_keys(delivery)
+        seat_keys = _structured_seat_keys(delivery, pc_id_to_seat_key)
+        if not audience and seat_keys:
+            audience = "private"
         if audience == "public":
             if text:
                 envelopes.append(AudienceEnvelope(kind="public", text=text))
@@ -435,7 +457,11 @@ def _normalized_audience(value) -> str:
     return aliases.get(normalized, normalized)
 
 
-def _structured_seat_keys(delivery: dict) -> list[str]:
+def _structured_seat_keys(
+    delivery: dict,
+    pc_id_to_seat_key: dict[str, str] | None = None,
+) -> list[str]:
+    pc_id_to_seat_key = pc_id_to_seat_key or {}
     value = (
         delivery.get("seatKeys")
         or delivery.get("seat_keys")
@@ -449,11 +475,60 @@ def _structured_seat_keys(delivery: dict) -> list[str]:
         or delivery.get("recipients")
         or delivery.get("to")
     )
+    seat_keys = _target_values_to_seat_keys(value)
+    pc_targets = _target_values_to_pc_ids(
+        delivery.get("pcId")
+        or delivery.get("pcIds")
+        or delivery.get("pc_id")
+        or delivery.get("pc_ids")
+        or (
+            delivery.get("audience")
+            if isinstance(delivery.get("audience"), list)
+            else None
+        )
+    )
+    for pc_id in pc_targets:
+        seat_key = pc_id_to_seat_key.get(pc_id)
+        if seat_key is not None:
+            seat_keys.append(seat_key)
+    return list(dict.fromkeys(seat_keys))
+
+
+def _target_values_to_seat_keys(value) -> list[str]:
+    values = _target_values(value)
+    return [target for target in values if target.startswith("s")]
+
+
+def _target_values_to_pc_ids(value) -> list[str]:
+    values = _target_values(value)
+    return [target for target in values if target.startswith("pc")]
+
+
+def _target_values(value) -> list[str]:
     if isinstance(value, str):
         return [part.strip() for part in value.split(",") if part.strip()]
     if not isinstance(value, list):
         return []
     return [str(item).strip() for item in value if str(item).strip()]
+
+
+def _pc_id_to_seat_key(prepared_contexts: list) -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    for context in prepared_contexts:
+        session = getattr(context, "session", None)
+        if not isinstance(session, dict):
+            continue
+        seats = session.get("seats")
+        if not isinstance(seats, list):
+            continue
+        for seat in seats:
+            if not isinstance(seat, dict):
+                continue
+            pc_id = seat.get("pcId")
+            seat_id = seat.get("seatId")
+            if isinstance(pc_id, str) and isinstance(seat_id, str):
+                mapping[pc_id] = seat_id
+    return mapping
 
 
 def _merge_rule_tool_patch(

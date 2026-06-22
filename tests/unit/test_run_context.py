@@ -1001,6 +1001,65 @@ async def test_run_turn_runner_accepts_common_structured_private_target_aliases(
 
 
 @pytest.mark.asyncio
+async def test_run_turn_runner_maps_structured_private_pc_targets_to_seats(tmp_path):
+    bundle = write_secret_objective_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "deliveries": [
+                    {
+                        "audience": "private",
+                        "pcId": "pc1",
+                        "text": "Only Lin sees the keyhole answer.",
+                    }
+                ]
+            }
+        )
+    )
+    runner = RunTurnRunner(provider=provider)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["run_art"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I inspect the keyhole."}],
+        prepared_bundle_paths=[bundle],
+    )
+
+    assert output.envelopes[0].kind == "private"
+    assert output.envelopes[0].seat_keys == ["s1"]
+    assert output.envelopes[0].text == "Only Lin sees the keyhole answer."
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_maps_structured_audience_pc_list_to_private_seats(tmp_path):
+    bundle = write_secret_objective_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "deliveries": [
+                    {
+                        "audience": ["pc1"],
+                        "text": "Only Lin sees the keyhole answer.",
+                    }
+                ]
+            }
+        )
+    )
+    runner = RunTurnRunner(provider=provider)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["run_art"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I inspect the keyhole."}],
+        prepared_bundle_paths=[bundle],
+    )
+
+    assert output.envelopes[0].kind == "private"
+    assert output.envelopes[0].seat_keys == ["s1"]
+    assert output.envelopes[0].text == "Only Lin sees the keyhole answer."
+
+
+@pytest.mark.asyncio
 async def test_run_turn_runner_prompt_prefers_structured_delivery_envelope():
     provider = RecordingProvider()
     runner = RunTurnRunner(provider=provider)
