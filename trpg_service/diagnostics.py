@@ -132,6 +132,11 @@ def _web_search_check(settings: Settings) -> dict[str, Any]:
                 "WEB_SEARCH_PROVIDER=bridge but WEB_SEARCH_ENDPOINT_URL is unset; "
                 "model-directed search_web calls will return a disabled result."
             ),
+            "nextAction": (
+                "Set WEB_SEARCH_PROVIDER=openai-responses to use OpenAI Responses hosted "
+                "web search with OPENAI_API_KEY/OPENAI_MODEL, or set WEB_SEARCH_ENDPOINT_URL "
+                "for a custom bridge."
+            ),
         }
     return {
         "status": "error",
