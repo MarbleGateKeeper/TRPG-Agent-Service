@@ -296,6 +296,20 @@ class DatabaseGroupJobManager:
                 return self._revise_build_milestone(session, job, payload)
             if job.type == "build-world" and text.strip() == "/trpg build confirm":
                 return self._confirm_build_world(session, job, binding.group_id, payload)
+            if job.type == "build-world" and self._is_build_final_confirmation_text(
+                text,
+                job.checkpoint or {},
+            ):
+                return self._confirm_build_world(
+                    session,
+                    job,
+                    binding.group_id,
+                    {
+                        **payload,
+                        "text": "/trpg build confirm",
+                        "sourceText": text,
+                    },
+                )
             if job.type == "prepare-world" and text.strip().startswith("/trpg choose"):
                 return self._record_prepare_casting_choice(session, job, payload)
             if job.type == "prepare-world" and text.strip().startswith("/trpg character"):
@@ -377,6 +391,17 @@ class DatabaseGroupJobManager:
                 return self._revise_build_milestone(session, job, payload)
             if text.strip() == "/trpg build confirm":
                 return self._confirm_build_world(session, job, binding.group_id, payload)
+            if self._is_build_final_confirmation_text(text, job.checkpoint or {}):
+                return self._confirm_build_world(
+                    session,
+                    job,
+                    binding.group_id,
+                    {
+                        **payload,
+                        "text": "/trpg build confirm",
+                        "sourceText": text,
+                    },
+                )
             self._merge_build_authoring_sources_from_text(session, job, text)
             self._merge_build_research_materials_from_text(session, job, text)
             checkpoint = job.checkpoint or {}
@@ -2053,6 +2078,26 @@ class DatabaseGroupJobManager:
             r"当前里程碑(可以|没问题|通过)",
             r"这一段(可以|没问题|通过)",
             r"就这样(吧)?[。！!]*$",
+        )
+        return any(re.search(pattern, normalized_text) for pattern in patterns)
+
+    def _is_build_final_confirmation_text(self, text: str, checkpoint: dict) -> bool:
+        if checkpoint.get("step") != "ready-for-final-confirm":
+            return False
+        normalized_text = text.strip().casefold()
+        if not normalized_text:
+            return False
+        patterns = (
+            r"\bexport (the )?(bundle|scenario|package|artifact)\b",
+            r"\bgenerate (the )?(bundle|scenario|package|artifact)\b",
+            r"\bpackage (the )?(bundle|scenario|package|artifact|it)\b",
+            r"\bmake (the )?(bundle|scenario|package|artifact)\b",
+            r"\bconfirm (and )?(export|generate|package)\b",
+            r"\bfinal (confirm|confirmation)\b",
+            r"生成(产物|包|剧本包|规则包|背景包)",
+            r"导出(产物|包|剧本包|规则包|背景包)",
+            r"封包",
+            r"最终确认",
         )
         return any(re.search(pattern, normalized_text) for pattern in patterns)
 

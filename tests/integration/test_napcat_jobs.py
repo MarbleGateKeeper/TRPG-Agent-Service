@@ -1920,6 +1920,37 @@ def test_napcat_build_job_confirm_exports_scenario_bundle_for_prepare(tmp_path):
     assert Path(engine_calls[-1]["args"][1]) == Path(artifact["path"])
 
 
+def test_napcat_build_job_confirms_bundle_from_clear_natural_language(tmp_path):
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(8071, 200, "/trpg build Haunted observatory"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+        accept_all_build_milestones(websocket, 8072)
+
+        websocket.send_json(group_message(8077, 201, "Looks good, export the bundle."))
+        rejected = websocket.receive_json()
+
+        websocket.send_json(group_message(8078, 200, "Looks good, export the bundle."))
+        confirmed = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    scenario_bundle_id = job["outputArtifactIds"][0]
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+    bundle_event = next(
+        event for event in events if event["kind"] == "build-scenario-bundle-created"
+    )
+
+    assert rejected["params"]["message"]
+    assert "scenarioBundle=" in confirmed["params"]["message"]
+    assert job["status"] == "completed"
+    assert job["checkpoint"]["step"] == "completed"
+    assert scenario_bundle_id.startswith("art_")
+    assert bundle_event["payload"]["sourceText"] == "Looks good, export the bundle."
+
+
 def test_napcat_build_scenario_vendors_referenced_library_artifacts(tmp_path):
     app = make_app(tmp_path)
     client = TestClient(app)
