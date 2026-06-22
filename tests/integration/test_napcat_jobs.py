@@ -483,6 +483,8 @@ def test_napcat_build_job_records_background_package_product_type(tmp_path):
     assert job["input"]["brief"] == "做一个可复用的城市背景包。"
     assert job["input"]["productType"] == "background-package"
     assert job["checkpoint"]["productType"] == "background-package"
+    assert job["checkpoint"]["currentMilestone"]["id"] == "canon-scope"
+    assert job["checkpoint"]["currentMilestone"]["title"] == "正典范围"
 
 
 def test_napcat_build_job_records_rule_package_product_type(tmp_path):
@@ -502,6 +504,50 @@ def test_napcat_build_job_records_rule_package_product_type(tmp_path):
     assert job["input"]["brief"] == "做一套轻量 d6 规则引擎包。"
     assert job["input"]["productType"] == "rule-package"
     assert job["checkpoint"]["productType"] == "rule-package"
+    assert job["checkpoint"]["currentMilestone"]["id"] == "rules-scope"
+    assert job["checkpoint"]["currentMilestone"]["title"] == "规则范围"
+
+
+def test_napcat_build_background_package_accept_advances_product_milestone(tmp_path):
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(8271, 200, "/trpg build 做一个可复用的城市背景包。")
+        )
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+
+        websocket.send_json(group_message(8272, 200, "/trpg build accept"))
+        accepted = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+
+    assert "step=canon-entities" in accepted["params"]["message"]
+    assert job["checkpoint"]["currentMilestone"]["id"] == "canon-entities"
+    assert job["checkpoint"]["confirmedMilestones"][0]["id"] == "canon-scope"
+
+
+def test_napcat_build_rule_package_accept_advances_product_milestone(tmp_path):
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(8273, 200, "/trpg build 做一套轻量 d6 规则引擎包。")
+        )
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+
+        websocket.send_json(group_message(8274, 200, "/trpg build accept"))
+        accepted = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+
+    assert "step=mechanics-model" in accepted["params"]["message"]
+    assert job["checkpoint"]["currentMilestone"]["id"] == "mechanics-model"
+    assert job["checkpoint"]["confirmedMilestones"][0]["id"] == "rules-scope"
 
 
 def test_napcat_build_background_package_prompt_carries_product_type(tmp_path):

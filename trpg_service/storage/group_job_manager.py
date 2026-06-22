@@ -14,8 +14,8 @@ from trpg_service.artifacts.contracts import (
 from trpg_service.artifacts.hashing import sha256_file
 from trpg_service.materials import UrlMaterialFetcher, extract_urls
 from trpg_service.runners.build_world import (
-    BUILD_MILESTONES,
     BuildMilestoneRunner,
+    build_milestones_for_product,
 )
 from trpg_service.runners.prepare_character import PrepareCharacterRunner
 from trpg_service.runners.prepare_lobby import (
@@ -85,6 +85,7 @@ class DatabaseGroupJobManager:
             source_artifacts = self._build_source_artifacts_from_text(session, brief)
             research_materials = self._research_materials_from_text(brief)
             product_type = self._infer_build_product_type(brief)
+            first_milestone_id, first_milestone_title = self._first_build_milestone(product_type)
             source_refs = [
                 {"artifactId": source["artifactId"], "kind": source["kind"]}
                 for source in source_artifacts
@@ -100,12 +101,13 @@ class DatabaseGroupJobManager:
             ]
             checkpoint = {
                 "phase": "build-world",
-                "step": "onboarding",
+                "step": first_milestone_id,
                 "initiator": {"platform": "napcat", "platformUserId": user_id},
                 "currentMilestone": self._fallback_build_milestone_draft(
-                    "scale-and-budget",
+                    first_milestone_id,
                     brief,
                     [],
+                    product_type=product_type,
                 ),
                 "confirmedMilestones": [],
                 "sourceArtifacts": source_refs,
@@ -141,8 +143,8 @@ class DatabaseGroupJobManager:
                 message=(
                     "已开启 build-world 共创任务。\n"
                     f"activeJob={job.id}\n"
-                    "step=onboarding\n"
-                    "当前里程碑=规模与预算\n"
+                    f"step={first_milestone_id}\n"
+                    f"当前里程碑={first_milestone_title}\n"
                     "发起者可以用 /trpg build accept 接受当前里程碑，或用 "
                     "/trpg build revise <修订> 修改。"
                 ),
@@ -503,7 +505,8 @@ class DatabaseGroupJobManager:
             "acceptedInput": payload["text"],
         }
         confirmed.append(accepted)
-        next_id = self._next_build_milestone_id(current["id"])
+        product_type = self._build_product_type(job)
+        next_id = self._next_build_milestone_id(current["id"], product_type)
         next_checkpoint = {
             **checkpoint,
             "confirmedMilestones": confirmed,
@@ -512,10 +515,12 @@ class DatabaseGroupJobManager:
         if next_id is None:
             next_checkpoint["step"] = "ready-for-final-confirm"
             next_checkpoint["currentMilestone"] = None
+            product_label = self._build_product_label(product_type)
             message = (
                 f"已接受 build-world 里程碑：{current['title']}。\n"
                 "step=ready-for-final-confirm\n"
-                "五个硬停点都已拍板。请用 /trpg build confirm 生成 scenario-bundle。"
+                f"这条 {product_label} 产线的硬停点都已拍板。"
+                "请用 /trpg build confirm 生成产物。"
             )
         else:
             next_checkpoint["step"] = next_id
@@ -523,6 +528,7 @@ class DatabaseGroupJobManager:
                 next_id,
                 job.input.get("brief") or "scenario",
                 confirmed,
+                product_type=product_type,
             )
             message = (
                 f"已接受 build-world 里程碑：{current['title']}。\n"
@@ -2433,11 +2439,13 @@ class DatabaseGroupJobManager:
         current = checkpoint.get("currentMilestone")
         if isinstance(current, dict) and current.get("id"):
             return current
-        first_id = BUILD_MILESTONES[0][0]
+        product_type = self._build_product_type(job)
+        first_id, _title = self._first_build_milestone(product_type)
         return self._fallback_build_milestone_draft(
             first_id,
             job.input.get("brief") or "scenario",
             [],
+            product_type=product_type,
         )
 
     def _build_source_artifacts_from_text(self, session, text: str) -> list[dict]:
@@ -2838,8 +2846,22 @@ class DatabaseGroupJobManager:
             return text
         return f"{text[: max_length - 3]}..."
 
-    def _next_build_milestone_id(self, current_id: str) -> str | None:
-        ids = [milestone_id for milestone_id, _title in BUILD_MILESTONES]
+    def _first_build_milestone(self, product_type: str) -> tuple[str, str]:
+        milestones = build_milestones_for_product(product_type)
+        return milestones[0]
+
+    def _build_product_label(self, product_type: str) -> str:
+        if product_type == "background-package":
+            return "background-package"
+        if product_type == "rule-package":
+            return "rule-package"
+        return "scenario-bundle"
+
+    def _next_build_milestone_id(self, current_id: str, product_type: str) -> str | None:
+        ids = [
+            milestone_id
+            for milestone_id, _title in build_milestones_for_product(product_type)
+        ]
         try:
             index = ids.index(current_id)
         except ValueError:
@@ -2855,15 +2877,24 @@ class DatabaseGroupJobManager:
             for milestone in checkpoint.get("confirmedMilestones") or []
             if isinstance(milestone, dict)
         }
-        return [title for milestone_id, title in BUILD_MILESTONES if milestone_id not in confirmed_ids]
+        product_type = str(checkpoint.get("productType") or "scenario-bundle")
+        return [
+            title
+            for milestone_id, title in build_milestones_for_product(product_type)
+            if milestone_id not in confirmed_ids
+        ]
 
     def _fallback_build_milestone_draft(
         self,
         milestone_id: str,
         brief: str,
         confirmed_milestones: list[dict],
+        product_type: str = "scenario-bundle",
     ) -> dict:
-        title = dict(BUILD_MILESTONES).get(milestone_id, milestone_id)
+        title = dict(build_milestones_for_product(product_type)).get(
+            milestone_id,
+            milestone_id,
+        )
         return self.build_runner.fallback_milestone_draft(
             milestone_id,
             title,

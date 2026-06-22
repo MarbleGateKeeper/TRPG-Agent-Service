@@ -13,6 +13,32 @@ BUILD_MILESTONES = [
     ("player-facing-packaging", "玩家面封装"),
 ]
 
+BACKGROUND_PACKAGE_MILESTONES = [
+    ("canon-scope", "正典范围"),
+    ("canon-entities", "正典实体"),
+    ("constraints-and-dependencies", "约束与依赖"),
+    ("summaries-and-export", "摘要与导出"),
+    ("background-verification", "背景包校验"),
+]
+
+RULE_PACKAGE_MILESTONES = [
+    ("rules-scope", "规则范围"),
+    ("mechanics-model", "机制模型"),
+    ("content-catalog", "内容目录"),
+    ("examples-and-verification", "例题与验证"),
+    ("rule-package-export", "规则包导出"),
+]
+
+BUILD_MILESTONES_BY_PRODUCT = {
+    "scenario-bundle": BUILD_MILESTONES,
+    "background-package": BACKGROUND_PACKAGE_MILESTONES,
+    "rule-package": RULE_PACKAGE_MILESTONES,
+}
+
+
+def build_milestones_for_product(product_type: str) -> list[tuple[str, str]]:
+    return BUILD_MILESTONES_BY_PRODUCT.get(product_type, BUILD_MILESTONES)
+
 
 class BuildMilestoneRunner:
     def __init__(
@@ -153,6 +179,76 @@ class BuildMilestoneRunner:
                     "castingOptions": ["investigator"],
                     "difficultyPresets": ["standard"],
                     "optionalRules": ["low-combat"],
+                },
+            },
+            "canon-scope": {
+                "summary": f"先界定《{brief_text}》要作为可复用背景包承载的正典范围、粒度和边界。",
+                "proposal": {
+                    "scopeQuestion": "what world, region, faction, lineage, or canon slice this package owns",
+                    "reuseBoundary": "standalone background canon, not a table plot",
+                },
+            },
+            "canon-entities": {
+                "summary": "把可复用正典拆成实体、事件、关系和承重事实，等待作者确认哪些真正落库。",
+                "proposal": {
+                    "entityKinds": ["places", "groups", "events", "relationships"],
+                    "factPolicy": "load-bearing facts remain pending until author review",
+                },
+            },
+            "constraints-and-dependencies": {
+                "summary": "抽出真正不可违背的硬约束，并记录依赖、局部覆盖和冲突裁定入口。",
+                "proposal": {
+                    "hardConstraintPolicy": "only non-negotiable canon locks",
+                    "dependencyPolicy": "explicit deps, localOverrides, conflicts",
+                },
+            },
+            "summaries-and-export": {
+                "summary": "准备背景包的可读摘要和导出切片，让未来剧本能锁版本引用。",
+                "proposal": {
+                    "summaryLayers": ["core facts", "texture facts", "canon summaries"],
+                    "exportTarget": "background-package bundle",
+                },
+            },
+            "background-verification": {
+                "summary": "封包前核对正典、硬约束和 manifest 形状，准备交付 standalone 背景包。",
+                "proposal": {
+                    "verification": ["background package schema", "bundle manifest"],
+                    "handoff": "build reusable library product",
+                },
+            },
+            "rules-scope": {
+                "summary": f"先界定《{brief_text}》这套规则包的来源、规模、规则边界和信任来源。",
+                "proposal": {
+                    "sourceMode": "import, author-spec, generate, or random",
+                    "scopeBoundary": "standalone reusable rule engine package",
+                },
+            },
+            "mechanics-model": {
+                "summary": "把判定范式、骰式、状态、资源和结算入口用人话摆给作者确认。",
+                "proposal": {
+                    "engineShape": ["resolve(request, state)", "run_examples()"],
+                    "mechanicsNeedReview": ["dice", "states", "resources", "edits"],
+                },
+            },
+            "content-catalog": {
+                "summary": "确认规则包要携带哪些成批内容、vocab、content-schema 和运行时可扩展边界。",
+                "proposal": {
+                    "contentLayers": ["vocab", "content-schema", "content batches"],
+                    "runtimeExtensible": "explicitly declared only where allowed",
+                },
+            },
+            "examples-and-verification": {
+                "summary": "准备规则书例题、内容自检和 bundle 验证，确保机制不是只写了说明。",
+                "proposal": {
+                    "examples": ["worked examples", "content_examples"],
+                    "verification": "run_examples and package verification",
+                },
+            },
+            "rule-package-export": {
+                "summary": "封包前核对入口、rules.md、内容文件和可执行代码提醒，准备交付规则包。",
+                "proposal": {
+                    "exportMembers": ["manifest", "engine entry", "rules.md", "content files"],
+                    "handoff": "build reusable rule-package product",
                 },
             },
         }
