@@ -268,6 +268,10 @@ class FloorRuntime:
             if self._safety_pause_active(context.run_id):
                 return self._safety_pause_message(event, context)
             return await self._settle(event, context)
+        if self._is_run_settle_request(text):
+            if self._safety_pause_active(context.run_id):
+                return self._safety_pause_message(event, context)
+            return await self._settle(event, context)
         if text == "/status":
             return self._status(event, context)
         if self._safety_pause_active(context.run_id):
@@ -348,6 +352,26 @@ class FloorRuntime:
 
     def _is_unknown_slash_command(self, text: str) -> bool:
         return text.strip().startswith("/")
+
+    def _is_run_settle_request(self, text: str) -> bool:
+        normalized = text.strip().casefold().rstrip("。.!！")
+        return normalized in {
+            "结算",
+            "结算本轮",
+            "结算这一轮",
+            "开始结算",
+            "可以结算",
+            "推进",
+            "推进本轮",
+            "推进这一轮",
+            "开始推进",
+            "可以推进",
+            "行动结束",
+            "本轮结束",
+            "settle",
+            "settle turn",
+            "resolve turn",
+        }
 
     def _is_safety_resume_request(self, text: str) -> bool:
         normalized = text.strip().casefold()

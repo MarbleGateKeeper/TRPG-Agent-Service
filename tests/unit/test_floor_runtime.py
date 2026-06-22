@@ -345,6 +345,23 @@ async def test_go_settles_batch_and_returns_public_and_private_actions():
 
 
 @pytest.mark.asyncio
+async def test_clear_natural_language_settle_request_settles_batch():
+    runtime = FloorRuntime(
+        provider=FakeModelProvider(
+            {"run": "〔公开〕The room answers.\n〔私·s1〕You feel watched."}
+        )
+    )
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I listen.", user_id=200, message_id=301))
+
+    actions = await runtime.handle_event(group_message("结算这一轮", user_id=200, message_id=302))
+
+    assert [action["action"] for action in actions] == ["send_group_msg", "send_private_msg"]
+    assert actions[0]["params"]["message"] == "The room answers."
+    assert actions[1]["params"]["message"] == "You feel watched."
+
+
+@pytest.mark.asyncio
 async def test_go_passes_material_reader_to_run_turn():
     provider = SequentialProvider(
         [
