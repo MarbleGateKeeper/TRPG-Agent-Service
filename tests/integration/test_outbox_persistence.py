@@ -43,3 +43,36 @@ def test_mark_outbox_receipt_updates_status(db_session):
     assert get_outbox_item(db_session, sent.id).response == {"status": "ok", "echo": sent.id}
     assert get_outbox_item(db_session, failed.id).status == "failed"
     assert get_outbox_item(db_session, failed.id).error == "missing user"
+
+
+def test_mark_outbox_receipt_accepts_onebot_retcode_success(db_session):
+    sent = create_outbox_item(
+        db_session,
+        delivery=Delivery(kind="table-public", table_id="table_1", text="hello"),
+        action={"action": "send_group_msg"},
+    )
+
+    mark_outbox_receipt(db_session, sent.id, {"retcode": 0, "echo": sent.id})
+
+    assert get_outbox_item(db_session, sent.id).status == "sent"
+    assert get_outbox_item(db_session, sent.id).response == {
+        "retcode": 0,
+        "echo": sent.id,
+    }
+
+
+def test_mark_outbox_receipt_preserves_onebot_failure_details(db_session):
+    failed = create_outbox_item(
+        db_session,
+        delivery=Delivery(kind="seat-private", table_id="table_1", seat_key="s2", text="secret"),
+        action={"action": "send_private_msg"},
+    )
+
+    mark_outbox_receipt(
+        db_session,
+        failed.id,
+        {"status": "failed", "retcode": 100, "message": "user not found"},
+    )
+
+    assert get_outbox_item(db_session, failed.id).status == "failed"
+    assert get_outbox_item(db_session, failed.id).error == "user not found"

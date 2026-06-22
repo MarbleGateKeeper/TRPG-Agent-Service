@@ -398,6 +398,54 @@ def test_napcat_websocket_receipt_marks_outbox_sent(tmp_path):
     assert app.state.floor_runtime.outbox.items[public["echo"]].status == "sent"
 
 
+def test_napcat_websocket_receipt_accepts_onebot_retcode_success(tmp_path):
+    app = create_app(settings=make_settings(tmp_path))
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 353,
+                "raw_message": "/join",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 354,
+                "raw_message": "I listen.",
+            }
+        )
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 355,
+                "raw_message": "/go",
+            }
+        )
+        public = websocket.receive_json()
+        websocket.receive_json()
+        websocket.send_json({"retcode": 0, "echo": public["echo"]})
+        receipt = websocket.receive_json()
+
+    assert receipt == {"ok": True, "kind": "receipt", "echo": public["echo"]}
+    persisted_public = client.get(f"/outbox/{public['echo']}").json()
+    assert persisted_public["status"] == "sent"
+    assert persisted_public["response"] == {"retcode": 0, "echo": public["echo"]}
+
+
 def test_napcat_websocket_persists_outbox_actions_and_receipts(tmp_path):
     settings = make_settings(tmp_path)
     client = TestClient(create_app(settings=settings))

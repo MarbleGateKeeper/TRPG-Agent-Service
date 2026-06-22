@@ -4,6 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from trpg_service.floor.delivery_plan import Delivery
+from trpg_service.floor.outbox import receipt_error, receipt_is_success
 from trpg_service.storage.models import (
     ArtifactRecord,
     InboundEventRecord,
@@ -200,12 +201,12 @@ def mark_outbox_receipt(session: Session, item_id: str, response: dict) -> Outbo
     if item is None:
         return None
     item.response = response
-    if response.get("status") == "ok":
+    if receipt_is_success(response):
         item.status = "sent"
         item.error = None
     else:
         item.status = "failed"
-        item.error = str(response.get("wording") or response.get("message") or "delivery failed")
+        item.error = receipt_error(response)
     session.flush()
     session.refresh(item)
     return item
