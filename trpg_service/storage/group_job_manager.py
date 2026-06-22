@@ -2303,6 +2303,28 @@ class DatabaseGroupJobManager:
                     payload,
                     casting_choice_result,
                 )
+        if step == "character-confirmation" and self._is_character_confirmation_text(
+            payload["text"]
+        ):
+            character_confirm_result = self._confirm_prepare_character(
+                session,
+                job,
+                {**payload, "text": "/trpg confirm character", "sourceText": payload["text"]},
+            )
+            if not character_confirm_result.ok:
+                return character_confirm_result
+            refreshed_job = get_job(session, job.id)
+            if refreshed_job is None:
+                return character_confirm_result
+            refreshed_checkpoint = refreshed_job.checkpoint or {}
+            if refreshed_checkpoint.get("step") != "difficulty-selection":
+                return character_confirm_result
+            difficulty_result = await self._record_prepare_natural_language_async(
+                session,
+                refreshed_job,
+                payload,
+            )
+            return difficulty_result or character_confirm_result
         if step == "difficulty-selection":
             difficulty_result = await self.prepare_menu_selection_runner.select_result(
                 player_text=payload["text"],
@@ -2324,7 +2346,7 @@ class DatabaseGroupJobManager:
                     },
                 )
             if difficulty_result is not None:
-                return self._record_prepare_difficulty(
+                selected_difficulty_result = self._record_prepare_difficulty(
                     session,
                     job,
                     {
@@ -2333,6 +2355,22 @@ class DatabaseGroupJobManager:
                         "sourceText": payload["text"],
                     },
                 )
+                if not selected_difficulty_result.ok:
+                    return selected_difficulty_result
+                refreshed_job = get_job(session, job.id)
+                if refreshed_job is None:
+                    return selected_difficulty_result
+                refreshed_checkpoint = refreshed_job.checkpoint or {}
+                if refreshed_checkpoint.get("step") != "optional-rules-selection":
+                    return selected_difficulty_result
+                if not self._has_optional_rules_intent(payload["text"]):
+                    return selected_difficulty_result
+                optional_rule_result = await self._record_prepare_natural_language_async(
+                    session,
+                    refreshed_job,
+                    payload,
+                )
+                return optional_rule_result or selected_difficulty_result
         if step == "optional-rules-selection":
             optional_rule_result = await self.prepare_menu_selection_runner.select_result(
                 player_text=payload["text"],
@@ -2397,6 +2435,21 @@ class DatabaseGroupJobManager:
                         payload,
                         result,
                     )
+                if result.ok and step == "difficulty-selection":
+                    refreshed_job = get_job(session, job.id)
+                    if refreshed_job is not None:
+                        refreshed_checkpoint = refreshed_job.checkpoint or {}
+                        if (
+                            refreshed_checkpoint.get("step") == "optional-rules-selection"
+                            and self._has_optional_rules_intent(payload["text"])
+                        ):
+                            optional_rule_result = await self._record_prepare_natural_language_async(
+                                session,
+                                refreshed_job,
+                                payload,
+                            )
+                            if optional_rule_result is not None:
+                                return optional_rule_result
                 return result
             return None
         if self.prepare_character_runner.provider is None:
@@ -2511,6 +2564,35 @@ class DatabaseGroupJobManager:
             "技能",
             "道具",
             "装备",
+        )
+        return any(marker in text for marker in chinese_markers)
+
+    def _has_optional_rules_intent(self, text: str) -> bool:
+        normalized = text.casefold()
+        english_markers = (
+            "optional rule",
+            "optional rules",
+            "extra rule",
+            "extra rules",
+            "scar-clock",
+            "scar clock",
+            "pressure tool",
+            "pressure tools",
+            "keep the rules plain",
+            "avoid extra pressure",
+            "no optional",
+            "skip optional",
+        )
+        if any(marker in normalized for marker in english_markers):
+            return True
+        chinese_markers = (
+            "可选规则",
+            "额外规则",
+            "不加规则",
+            "不用规则",
+            "不要规则",
+            "不启用",
+            "疤痕钟",
         )
         return any(marker in text for marker in chinese_markers)
 
