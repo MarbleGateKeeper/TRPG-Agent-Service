@@ -31,6 +31,7 @@ from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import (
     add_artifact,
     add_job_event,
+    cancel_napcat_job_binding,
     complete_napcat_job_binding,
     create_job,
     get_artifact,
@@ -271,6 +272,17 @@ class DatabaseGroupJobManager:
             if job is None:
                 return None
             role = "initiator" if user_id == binding.initiator_user_id else "coauthor"
+            if self._is_job_cancel_request(text):
+                return self._cancel_active_job(
+                    session,
+                    job,
+                    binding,
+                    user_id=user_id,
+                    message_id=message_id,
+                    text=text,
+                    source="napcat-group",
+                    role=role,
+                )
             payload = {
                 "source": "napcat-group",
                 "groupId": group_id,
@@ -357,6 +369,17 @@ class DatabaseGroupJobManager:
             if job is None:
                 return None
             role = "initiator" if user_id == binding.initiator_user_id else "coauthor"
+            if self._is_job_cancel_request(text):
+                return self._cancel_active_job(
+                    session,
+                    job,
+                    binding,
+                    user_id=user_id,
+                    message_id=message_id,
+                    text=text,
+                    source="napcat-group",
+                    role=role,
+                )
             payload = {
                 "source": "napcat-group",
                 "groupId": group_id,
@@ -485,6 +508,113 @@ class DatabaseGroupJobManager:
             job_id=job.id,
             message=f"已记录到 activeJob={job.id}",
         )
+
+    def _cancel_active_job(
+        self,
+        session,
+        job,
+        binding,
+        *,
+        user_id: str,
+        message_id: str | None,
+        text: str,
+        source: str,
+        role: str,
+    ) -> GroupJobResult:
+        payload = {
+            "source": source,
+            "groupId": binding.group_id,
+            "userId": user_id,
+            "messageId": message_id,
+            "role": role,
+            "text": text,
+        }
+        if user_id != binding.initiator_user_id:
+            add_job_event(
+                session,
+                job_id=job.id,
+                kind="job-cancel-rejected",
+                payload=payload,
+            )
+            return GroupJobResult(
+                ok=False,
+                job_id=job.id,
+                message=f"只有发起者可以取消当前 {job.type} 任务。",
+            )
+        cancel_record = {
+            "platform": "napcat",
+            "platformUserId": user_id,
+            "messageId": message_id,
+            "sourceText": text,
+            "scope": source,
+        }
+        job.status = "cancelled"
+        job.checkpoint = {
+            **(job.checkpoint or {}),
+            "cancelledBy": cancel_record,
+        }
+        job.error = None
+        cancel_napcat_job_binding(session, binding.group_id, job.id)
+        add_job_event(
+            session,
+            job_id=job.id,
+            kind="job-cancelled",
+            payload={**payload, "cancelledBy": cancel_record},
+        )
+        session.flush()
+        session.refresh(job)
+        return GroupJobResult(
+            ok=True,
+            job_id=job.id,
+            message=f"已取消当前 {job.type} 任务。activeJob={job.id}",
+        )
+
+    def _is_job_cancel_request(self, text: str) -> bool:
+        normalized = re.sub(r"\s+", " ", text.strip().casefold())
+        if not normalized:
+            return False
+        exact = {
+            "/trpg cancel",
+            "/trpg job cancel",
+            "/trpg build cancel",
+            "/trpg prepare cancel",
+            "cancel",
+            "cancel this",
+            "cancel this job",
+            "abort",
+            "abort this job",
+            "stop this job",
+            "drop this job",
+            "取消",
+            "取消任务",
+            "取消这个任务",
+            "取消当前任务",
+            "取消这次任务",
+            "取消这次共创",
+            "取消这次准备",
+            "这次准备先取消",
+            "先取消",
+            "先不做了",
+            "不做了",
+            "停止这个任务",
+            "结束这个任务",
+            "先取消准备",
+            "准备先取消",
+        }
+        if normalized in exact:
+            return True
+        cancel_prefixes = (
+            "cancel ",
+            "abort ",
+            "stop this ",
+            "drop this ",
+            "取消这次",
+            "取消这个",
+            "取消当前",
+            "这次准备先取消",
+            "先取消",
+        )
+        return any(normalized.startswith(prefix) for prefix in cancel_prefixes)
 
     def record_private_input(
         self,

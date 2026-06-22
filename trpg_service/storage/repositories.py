@@ -401,6 +401,20 @@ def complete_napcat_job_binding(
     return binding
 
 
+def cancel_napcat_job_binding(
+    session: Session,
+    group_id: str,
+    job_id: str,
+) -> NapCatJobBindingRecord | None:
+    binding = get_napcat_job_binding_by_group(session, group_id)
+    if binding is None or binding.job_id != job_id:
+        return None
+    binding.status = "cancelled"
+    session.flush()
+    session.refresh(binding)
+    return binding
+
+
 def upsert_seat_binding(
     session: Session,
     platform: str,

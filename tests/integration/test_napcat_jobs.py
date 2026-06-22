@@ -493,6 +493,63 @@ def test_napcat_build_job_command_binds_group_and_records_multi_author_input(tmp
     assert "step=scale-and-budget" in status["params"]["message"]
 
 
+def test_napcat_build_job_initiator_can_cancel_with_natural_language(tmp_path):
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(804, 200, "/trpg build Haunted observatory"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+
+        websocket.send_json(group_message(805, 200, "取消这次共创，先不做了。"))
+        cancelled = websocket.receive_json()
+        websocket.send_json(group_message(806, 200, "/trpg job status"))
+        status = websocket.receive_json()
+        websocket.send_json(group_message(807, 200, "This should not enter the old job."))
+        after_cancel = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert cancelled["action"] == "send_group_msg"
+    assert "已取消" in cancelled["params"]["message"]
+    assert job_id in cancelled["params"]["message"]
+    assert status["params"]["message"] == "当前 QQ 群没有 active job。"
+    assert after_cancel["ok"] is True
+    assert after_cancel["kind"] == "message"
+    assert job["status"] == "cancelled"
+    assert job["error"] is None
+    assert job["checkpoint"]["cancelledBy"]["platformUserId"] == "200"
+    assert job["checkpoint"]["cancelledBy"]["sourceText"] == "取消这次共创，先不做了。"
+    assert job["checkpoint"]["cancelledBy"]["scope"] == "napcat-group"
+    assert [event["kind"] for event in events if event["kind"] == "job-cancelled"] == [
+        "job-cancelled"
+    ]
+    assert "This should not enter the old job." not in str(events)
+
+
+def test_napcat_build_job_coauthor_cannot_cancel(tmp_path):
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(8041, 200, "/trpg build Haunted observatory"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+
+        websocket.send_json(group_message(8042, 201, "取消这个任务。"))
+        rejected = websocket.receive_json()
+        websocket.send_json(group_message(8043, 200, "/trpg job status"))
+        status = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+
+    assert "只有发起者" in rejected["params"]["message"]
+    assert f"activeJob={job_id}" in status["params"]["message"]
+    assert job["status"] == "waiting-for-user"
+
+
 def test_napcat_build_job_can_start_from_existing_run_artifact_context(tmp_path):
     app = make_app(tmp_path)
     run_artifact_id = add_artifact_record(app, "run-json")
@@ -3100,6 +3157,32 @@ def test_napcat_prepare_job_command_starts_from_valid_scenario_bundle(tmp_path):
     assert job["status"] == "waiting-for-user"
     assert job["inputArtifactIds"] == [scenario_bundle_id]
     assert job["checkpoint"]["step"] == "lobby"
+
+
+def test_napcat_prepare_job_initiator_can_cancel_with_natural_language(tmp_path):
+    app = make_app(tmp_path)
+    scenario_bundle_id = add_artifact_record(app, "scenario-bundle", bundle_status="valid")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(8101, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+
+        websocket.send_json(group_message(8102, 200, "这次准备先取消。"))
+        cancelled = websocket.receive_json()
+        websocket.send_json(group_message(8103, 200, "/trpg job status"))
+        status = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+
+    assert cancelled["action"] == "send_group_msg"
+    assert "已取消" in cancelled["params"]["message"]
+    assert job_id in cancelled["params"]["message"]
+    assert status["params"]["message"] == "当前 QQ 群没有 active job。"
+    assert job["status"] == "cancelled"
+    assert job["checkpoint"]["cancelledBy"]["platformUserId"] == "200"
+    assert job["checkpoint"]["cancelledBy"]["sourceText"] == "这次准备先取消。"
 
 
 def test_napcat_prepare_start_accepts_artifact_id_inside_natural_language(tmp_path):
