@@ -4372,6 +4372,32 @@ class DatabaseGroupJobManager:
         )
         if relations:
             local_canon["relations"] = relations
+        events = self._world_model_events_from_items(
+            [
+                *self._proposal_objects(local_canon_proposals, "events"),
+                *self._proposal_objects(proposals, "events"),
+            ],
+            default_provenance="generated",
+        )
+        if events:
+            local_canon["events"] = events
+        narratives = self._world_model_narratives_from_items(
+            [
+                *self._proposal_objects(local_canon_proposals, "narratives"),
+                *self._proposal_objects(proposals, "narratives"),
+            ],
+            default_provenance="generated",
+        )
+        if narratives:
+            local_canon["narratives"] = narratives
+        clocks = self._world_model_clocks_from_items(
+            [
+                *self._proposal_objects(local_canon_proposals, "clocks"),
+                *self._proposal_objects(proposals, "clocks"),
+            ],
+        )
+        if clocks:
+            local_canon["clocks"] = clocks
         return local_canon
 
     def _normalize_party_size(self, party_size: dict) -> dict:
@@ -4604,6 +4630,12 @@ class DatabaseGroupJobManager:
             canon["entities"] = entities
         if relations:
             canon["relations"] = relations
+        events = self._background_events_from_proposals(proposals)
+        narratives = self._background_narratives_from_proposals(proposals)
+        if events:
+            canon["events"] = events
+        if narratives:
+            canon["narratives"] = narratives
         hard_constraints = self._first_proposal_string_list(
             proposals,
             "hardConstraints",
@@ -4839,6 +4871,18 @@ class DatabaseGroupJobManager:
             include_canon_provenance=False,
         )
 
+    def _background_events_from_proposals(self, proposals: list[dict]) -> list[dict]:
+        return self._world_model_events_from_items(
+            self._proposal_objects(proposals, "events"),
+            default_provenance="canon",
+        )
+
+    def _background_narratives_from_proposals(self, proposals: list[dict]) -> list[dict]:
+        return self._world_model_narratives_from_items(
+            self._proposal_objects(proposals, "narratives"),
+            default_provenance="canon",
+        )
+
     def _world_model_relations_from_items(
         self,
         items: list[dict],
@@ -4869,6 +4913,138 @@ class DatabaseGroupJobManager:
                 relation["attributes"] = attributes
             relations.append(relation)
         return relations
+
+    def _world_model_events_from_items(
+        self,
+        items: list[dict],
+        default_provenance: str,
+    ) -> list[dict]:
+        events = []
+        for item in items:
+            event_id = self._string_field(item, "id")
+            seq = item.get("seq")
+            when = self._string_field(item, "when")
+            description = self._string_field(item, "description")
+            if (
+                not event_id
+                or isinstance(seq, bool)
+                or not isinstance(seq, int)
+                or when not in {"past", "projected"}
+                or not description
+            ):
+                continue
+            event = {
+                "id": event_id,
+                "seq": seq,
+                "when": when,
+                "description": description,
+                "provenance": self._valid_provenance(
+                    item.get("provenance"),
+                    default=default_provenance,
+                ),
+            }
+            event_type = self._string_field(item, "type")
+            if event_type:
+                event["type"] = event_type
+            for key in ("participants", "causes", "effects", "audience"):
+                values = self._string_values(item.get(key))
+                if values:
+                    event[key] = values
+            events.append(event)
+        return events
+
+    def _world_model_narratives_from_items(
+        self,
+        items: list[dict],
+        default_provenance: str,
+    ) -> list[dict]:
+        narratives = []
+        for item in items:
+            narrative_id = self._string_field(item, "id")
+            kind = self._string_field(item, "kind")
+            title = self._string_field(item, "title")
+            if (
+                not narrative_id
+                or kind
+                not in {
+                    "arc",
+                    "beat",
+                    "pressure",
+                    "intervention_point",
+                    "ending_condition",
+                }
+                or not title
+            ):
+                continue
+            narrative = {
+                "id": narrative_id,
+                "kind": kind,
+                "title": title,
+            }
+            for key in (
+                "summary",
+                "clockRef",
+                "bendsToward",
+                "conditions",
+                "ipoclNote",
+            ):
+                text = self._string_field(item, key)
+                if text:
+                    narrative[key] = text
+            tension_position = item.get("tensionPosition")
+            if (
+                not isinstance(tension_position, bool)
+                and isinstance(tension_position, int | float)
+                and 0 <= tension_position <= 1
+            ):
+                narrative["tensionPosition"] = tension_position
+            for key in ("embodiedBy", "beats", "playstyleHooks", "audience"):
+                values = self._string_values(item.get(key))
+                if values:
+                    narrative[key] = values
+            narrative["provenance"] = self._valid_provenance(
+                item.get("provenance"),
+                default=default_provenance,
+            )
+            narratives.append(narrative)
+        return narratives
+
+    def _world_model_clocks_from_items(self, items: list[dict]) -> list[dict]:
+        clocks = []
+        for item in items:
+            clock_id = self._string_field(item, "id")
+            name = self._string_field(item, "name")
+            segments = item.get("segments")
+            filled = item.get("filled")
+            if (
+                not clock_id
+                or not name
+                or isinstance(segments, bool)
+                or isinstance(filled, bool)
+                or not isinstance(segments, int)
+                or not isinstance(filled, int)
+                or segments < 1
+                or filled < 0
+            ):
+                continue
+            clock = {
+                "id": clock_id,
+                "name": name,
+                "segments": segments,
+                "filled": filled,
+            }
+            clock_type = self._string_field(item, "type")
+            if clock_type in {"danger", "racing", "linked", "countdown", "tug-of-war"}:
+                clock["type"] = clock_type
+            for key in ("advanceCondition", "onFill", "linkedPressure"):
+                text = self._string_field(item, key)
+                if text:
+                    clock[key] = text
+            linked_to = self._string_values(item.get("linkedTo"))
+            if linked_to:
+                clock["linkedTo"] = linked_to
+            clocks.append(clock)
+        return clocks
 
     def _background_summaries_from_proposals(
         self,

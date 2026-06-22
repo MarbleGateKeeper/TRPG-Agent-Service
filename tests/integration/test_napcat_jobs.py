@@ -2640,6 +2640,139 @@ def test_napcat_build_confirm_preserves_scenario_local_canon_core_facts(tmp_path
     ]
 
 
+def test_napcat_build_confirm_preserves_scenario_local_canon_events_narratives_and_clocks(
+    tmp_path,
+):
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(8103, 200, "/trpg build Haunted observatory"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+
+        set_confirmed_build_milestones(
+            app,
+            job_id,
+            [
+                {
+                    "id": "scale-and-budget",
+                    "title": "Scale and budget",
+                    "status": "confirmed",
+                    "summary": "Confirmed a one-shot scale.",
+                    "proposal": {"scope": "one-shot"},
+                },
+                {
+                    "id": "diversity-skeleton",
+                    "title": "Diversity skeleton",
+                    "status": "confirmed",
+                    "summary": "Confirmed viewpoint diversity.",
+                    "proposal": {},
+                },
+                {
+                    "id": "default-timeline",
+                    "title": "Default timeline",
+                    "status": "confirmed",
+                    "summary": "Confirmed the default pressure.",
+                    "proposal": {},
+                },
+                {
+                    "id": "beats-and-details",
+                    "title": "Beats and details",
+                    "status": "confirmed",
+                    "summary": "Confirmed local canon structures.",
+                    "proposal": {
+                        "localCanon": {
+                            "events": [
+                                {
+                                    "id": "first-bell",
+                                    "seq": 1,
+                                    "when": "past",
+                                    "description": (
+                                        "The first bell rang under a starless dome."
+                                    ),
+                                    "participants": ["keeper-line"],
+                                    "provenance": "generated",
+                                }
+                            ],
+                            "narratives": [
+                                {
+                                    "id": "sealed-wing-legend",
+                                    "kind": "arc",
+                                    "title": "Sealed Wing Legend",
+                                    "summary": "Every keeper retells why the west wing stayed shut.",
+                                    "beats": ["first-bell"],
+                                    "provenance": "generated",
+                                }
+                            ],
+                            "clocks": [
+                                {
+                                    "id": "dome-pressure",
+                                    "name": "Dome Pressure",
+                                    "type": "countdown",
+                                    "segments": 6,
+                                    "filled": 2,
+                                    "advanceCondition": "The dome strains toward the second bell.",
+                                }
+                            ],
+                        }
+                    },
+                },
+                {
+                    "id": "player-facing-packaging",
+                    "title": "Player-facing packaging",
+                    "status": "confirmed",
+                    "summary": "Confirmed player setup.",
+                    "proposal": {},
+                },
+            ],
+        )
+
+        websocket.send_json(group_message(8104, 200, "/trpg build confirm"))
+        confirmed = websocket.receive_json()
+
+    scenario_bundle_id = re.search(
+        r"scenarioBundle=(art_[0-9a-f]+)",
+        confirmed["params"]["message"],
+    ).group(1)
+    artifact = client.get(f"/artifacts/{scenario_bundle_id}").json()
+
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        scenario = json.loads(archive.read(manifest["primary"]["file"]).decode("utf-8"))
+
+    assert scenario["localCanon"]["events"] == [
+        {
+            "id": "first-bell",
+            "seq": 1,
+            "when": "past",
+            "description": "The first bell rang under a starless dome.",
+            "participants": ["keeper-line"],
+            "provenance": "generated",
+        }
+    ]
+    assert scenario["localCanon"]["narratives"] == [
+        {
+            "id": "sealed-wing-legend",
+            "kind": "arc",
+            "title": "Sealed Wing Legend",
+            "summary": "Every keeper retells why the west wing stayed shut.",
+            "beats": ["first-bell"],
+            "provenance": "generated",
+        }
+    ]
+    assert scenario["localCanon"]["clocks"] == [
+        {
+            "id": "dome-pressure",
+            "name": "Dome Pressure",
+            "type": "countdown",
+            "segments": 6,
+            "filled": 2,
+            "advanceCondition": "The dome strains toward the second bell.",
+        }
+    ]
+
+
 def test_napcat_build_confirm_exports_background_package_bundle(tmp_path):
     app = make_app(tmp_path)
     client = TestClient(app)
@@ -2912,6 +3045,123 @@ def test_napcat_build_background_package_preserves_entity_core_facts(tmp_path):
             "status": "confirmed",
             "evidence": "作者明确拍板第一任潮王建造第七潮门。",
         },
+    ]
+
+
+def test_napcat_build_background_package_preserves_canon_events_and_narratives(
+    tmp_path,
+):
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(81923, 200, "/trpg build reusable city background package"))
+        started = websocket.receive_json()
+        job_id = extract_job_id(started["params"]["message"])
+
+        set_confirmed_build_milestones(
+            app,
+            job_id,
+            [
+                {
+                    "id": "canon-scope",
+                    "title": "Canon scope",
+                    "status": "confirmed",
+                    "summary": "Confirmed city scope.",
+                    "proposal": {
+                        "scope": "Tide city and its keeper history.",
+                        "summary": "A city whose gates remember old tides.",
+                    },
+                },
+                {
+                    "id": "canon-entities",
+                    "title": "Canon entities",
+                    "status": "confirmed",
+                    "summary": "Confirmed the historical spine.",
+                    "proposal": {
+                        "events": [
+                            {
+                                "id": "gate-drowning",
+                                "seq": 1,
+                                "when": "past",
+                                "description": (
+                                    "Gate Seven drowned the lower canal in the first "
+                                    "king's reign."
+                                ),
+                                "participants": ["gate-seven", "first-king"],
+                                "provenance": "canon",
+                            }
+                        ],
+                        "narratives": [
+                            {
+                                "id": "keeper-oath",
+                                "kind": "arc",
+                                "title": "Keeper Oath",
+                                "summary": (
+                                    "The keeper families define themselves by preventing "
+                                    "another drowning."
+                                ),
+                                "beats": ["gate-drowning"],
+                                "provenance": "canon",
+                            }
+                        ],
+                    },
+                },
+                {
+                    "id": "constraints-and-dependencies",
+                    "title": "Constraints",
+                    "status": "confirmed",
+                    "summary": "Confirmed constraints.",
+                    "proposal": {"hardConstraints": ["Gate Seven remembers every opening."]},
+                },
+                {
+                    "id": "summaries-and-export",
+                    "title": "Summaries and export",
+                    "status": "confirmed",
+                    "summary": "Confirmed summaries.",
+                    "proposal": {},
+                },
+                {
+                    "id": "background-verification",
+                    "title": "Background verification",
+                    "status": "confirmed",
+                    "summary": "Confirmed export.",
+                    "proposal": {},
+                },
+            ],
+        )
+
+        websocket.send_json(group_message(81924, 200, "/trpg build confirm"))
+        confirmed = websocket.receive_json()
+
+    package_id = re.search(
+        r"backgroundPackage=(art_[0-9a-f]+)",
+        confirmed["params"]["message"],
+    ).group(1)
+    artifact = client.get(f"/artifacts/{package_id}").json()
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        package = json.loads(archive.read(manifest["primary"]["file"]).decode("utf-8"))
+
+    assert package["canon"]["events"] == [
+        {
+            "id": "gate-drowning",
+            "seq": 1,
+            "when": "past",
+            "description": "Gate Seven drowned the lower canal in the first king's reign.",
+            "participants": ["gate-seven", "first-king"],
+            "provenance": "canon",
+        }
+    ]
+    assert package["canon"]["narratives"] == [
+        {
+            "id": "keeper-oath",
+            "kind": "arc",
+            "title": "Keeper Oath",
+            "summary": "The keeper families define themselves by preventing another drowning.",
+            "beats": ["gate-drowning"],
+            "provenance": "canon",
+        }
     ]
 
 
