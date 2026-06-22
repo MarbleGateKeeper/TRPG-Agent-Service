@@ -100,9 +100,12 @@ class RunTurnRunner:
                     temperature=0.4,
                     metadata={"materialToolRound": 1, "runId": run_id},
                 )
-            )
+        )
         safety_terms = _safety_terms_from_contexts(prepared_contexts)
-        output = self._apply_safety_gate(self._parse_output(response.text), safety_terms)
+        output = self._apply_safety_gate(
+            self._parse_output(response.text, tool_results),
+            safety_terms,
+        )
         if not self._needs_repair(response.text, output):
             return output
 
@@ -114,7 +117,10 @@ class RunTurnRunner:
                 metadata={"repairOf": run_id},
             )
         )
-        return self._apply_safety_gate(self._parse_output(repair_response.text), safety_terms)
+        return self._apply_safety_gate(
+            self._parse_output(repair_response.text, tool_results),
+            safety_terms,
+        )
 
     def _prompt_messages(
         self,
@@ -143,6 +149,9 @@ class RunTurnRunner:
                     "edits with op add or set for runtime paths such as worldState.overlay.*, "
                     "position.*, pending, focusMemory, foreshadowState, campaignProgress.*, party.*, "
                     "and contentExtensions, plus ruleTrace entries for ruleTraceLog. "
+                    "When a resolve_rule tool call returns valid result.edits or result.trace, "
+                    "the service persists those machine outputs into the run-state patch; narrate "
+                    "their visible consequences, but do not duplicate the same rule edits. "
                     "Do not patch activeScenario, meta, manifest, scenario, or session. "
                     "If a player references a material, rule note, artifact, URL, or prior output "
                     "that you need before resolving the turn, first return one JSON object with "
@@ -171,8 +180,9 @@ class RunTurnRunner:
                                 "rulePackageContract": (
                                     "Vendored rule-engine package entries expose "
                                     "resolve(request, state) and run_examples(); "
-                                    "this service prompt only indexes package files "
-                                    "and does not execute engine code."
+                                    "the model decides when to request resolve_rule, "
+                                    "then the service executes the package and persists "
+                                    "valid returned edits/trace."
                                 ),
                                 "rulePackages": context.rule_packages,
                             }
@@ -191,15 +201,16 @@ class RunTurnRunner:
             },
         ]
 
-    def _parse_output(self, text: str) -> RunTurnOutput:
+    def _parse_output(self, text: str, tool_results: list[dict] | None = None) -> RunTurnOutput:
         visible_text, patch = split_run_state_patch(text)
+        patch = _merge_rule_tool_patch(patch, tool_results or [])
         return RunTurnOutput(
             envelopes=parse_audience_text(visible_text),
             run_state_patch=patch,
         )
 
     def _needs_repair(self, raw_text: str, output: RunTurnOutput) -> bool:
-        if _RUN_STATE_PATCH_FENCE in raw_text and output.run_state_patch is None:
+        if _RUN_STATE_PATCH_FENCE in raw_text and split_run_state_patch(raw_text)[1] is None:
             return True
         return any(
             envelope.kind == "gm-only" and envelope.text == _WITHHELD_AUDIENCE_TEXT
@@ -308,3 +319,107 @@ def _normalized_terms(values: list[str]) -> list[str]:
             if isinstance(value, str) and value.strip()
         )
     )
+
+
+def _merge_rule_tool_patch(
+    model_patch: dict | None,
+    tool_results: list[dict],
+) -> dict | None:
+    rule_patch = _patch_from_rule_tool_results(tool_results)
+    if model_patch is None:
+        return rule_patch
+    if rule_patch is None:
+        return model_patch
+    merged: dict = dict(model_patch)
+    merged_edits = []
+    model_edits = model_patch.get("edits")
+    if isinstance(model_edits, list):
+        merged_edits.extend(model_edits)
+    merged_edits.extend(rule_patch.get("edits", []))
+    if merged_edits:
+        merged["edits"] = merged_edits
+    merged_rule_trace = []
+    model_rule_trace = model_patch.get("ruleTrace")
+    if isinstance(model_rule_trace, list):
+        merged_rule_trace.extend(model_rule_trace)
+    merged_rule_trace.extend(rule_patch.get("ruleTrace", []))
+    if merged_rule_trace:
+        merged["ruleTrace"] = merged_rule_trace
+    return merged
+
+
+def _patch_from_rule_tool_results(tool_results: list[dict]) -> dict | None:
+    edits = []
+    rule_trace = []
+    for tool_result in tool_results:
+        if not _is_successful_rule_tool_result(tool_result):
+            continue
+        result = tool_result.get("result")
+        if not isinstance(result, dict):
+            continue
+        edits.extend(_safe_rule_edits(result.get("edits")))
+        trace_entry = _safe_rule_trace_entry(tool_result, result.get("trace"))
+        if trace_entry is not None:
+            rule_trace.append(trace_entry)
+    if not edits and not rule_trace:
+        return None
+    patch: dict = {}
+    if edits:
+        patch["edits"] = edits
+    if rule_trace:
+        patch["ruleTrace"] = rule_trace
+    return patch
+
+
+def _is_successful_rule_tool_result(tool_result: dict) -> bool:
+    return (
+        isinstance(tool_result, dict)
+        and tool_result.get("tool") == "resolve_rule"
+        and tool_result.get("status") == "ok"
+    )
+
+
+def _safe_rule_edits(value) -> list[dict]:
+    if not isinstance(value, list):
+        return []
+    edits = []
+    for edit in value:
+        if not isinstance(edit, dict):
+            continue
+        op = edit.get("op")
+        path = edit.get("path")
+        if op not in {"add", "set"} or not isinstance(path, str) or not path.strip():
+            continue
+        edits.append(
+            {
+                "op": op,
+                "path": path,
+                "value": edit.get("value"),
+            }
+        )
+    return edits
+
+
+def _safe_rule_trace_entry(tool_result: dict, value) -> dict | None:
+    if not isinstance(value, (dict, list)):
+        return None
+    entry: dict = {
+        "requestId": tool_result.get("requestId"),
+        "rulePackId": tool_result.get("package"),
+    }
+    if isinstance(value, dict):
+        rule_ref = value.get("ruleRef")
+        if isinstance(rule_ref, str) and rule_ref.strip():
+            entry["ruleRef"] = rule_ref
+        trace = value.get("trace", value)
+        if isinstance(trace, (dict, list)):
+            entry["trace"] = trace
+    else:
+        entry["trace"] = value
+    if "ruleRef" not in entry:
+        entry["ruleRef"] = str(tool_result.get("requestId") or "resolve_rule")
+    return {
+        key: item
+        for key, item in entry.items()
+        if isinstance(item, (dict, list)) or isinstance(item, str) and item
+    }
