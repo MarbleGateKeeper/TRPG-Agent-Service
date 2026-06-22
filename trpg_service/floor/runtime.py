@@ -231,6 +231,12 @@ class FloorRuntime:
                 ("/create world", "/start world"),
             )
         ) is not None:
+            if self.stage_session_service is not None:
+                return await self._handle_stage_command_async(
+                    event,
+                    "build-world",
+                    create_world_brief,
+                )
             if (actions := await self._record_job_input_async(event)) is not None:
                 return actions
             return await self._start_build_job_from_brief_async(event, create_world_brief)
