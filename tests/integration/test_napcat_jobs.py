@@ -4418,7 +4418,7 @@ def test_napcat_prepare_job_command_starts_from_valid_scenario_bundle(tmp_path):
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(810, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(810, 200, f"/prepare world {scenario_bundle_id}"))
         started = websocket.receive_json()
 
     job_id = active_prepare_job_id(app)
@@ -4439,7 +4439,7 @@ def test_napcat_prepare_job_initiator_can_cancel_with_natural_language(tmp_path)
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(8101, 200, f"/trpg prepare {scenario_bundle_id}"))
+        websocket.send_json(group_message(8101, 200, f"/prepare world {scenario_bundle_id}"))
         websocket.receive_json()
         job_id = active_prepare_job_id(app)
 
@@ -4470,7 +4470,7 @@ def test_napcat_prepare_start_accepts_artifact_id_inside_natural_language(tmp_pa
             group_message(
                 811,
                 200,
-                f"/trpg prepare 我们用这个剧本 {scenario_bundle_id} 开一桌偏调查的准备。",
+                f"/prepare world 我们用这个剧本 {scenario_bundle_id} 开一桌偏调查的准备。",
             )
         )
         started = websocket.receive_json()
