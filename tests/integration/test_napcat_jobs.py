@@ -6160,6 +6160,106 @@ def test_napcat_prepare_job_confirms_character_selects_difficulty_and_optional_r
     assert events[-1]["payload"]["sourceText"] == player_text
 
 
+def test_napcat_prepare_job_selects_optional_rules_and_records_safety_from_one_message(
+    tmp_path,
+):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_optional_rules_selection(
+            app,
+            websocket,
+            scenario_bundle_id,
+        )
+        player_text = (
+            "Let's use Scar Clock for pressure. "
+            "Stop signal is pause; lines are eye injury; veils are romance."
+        )
+        websocket.send_json(group_message(8779, 200, player_text))
+        recorded = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert job["checkpoint"]["step"] == "table-confirmation"
+    assert job["checkpoint"]["selectedOptionalRules"] == ["scar-clock"]
+    assert job["checkpoint"]["safety"] == {
+        "stopSignal": "pause",
+        "lines": ["eye injury"],
+        "veils": ["romance"],
+    }
+    assert_player_facing_prepare_message(recorded["params"]["message"])
+    assert "pause" in recorded["params"]["message"]
+    assert events[-2]["kind"] == "prepare-optional-rules-selected"
+    assert events[-2]["payload"]["optionalRuleRefs"] == ["scar-clock"]
+    assert events[-2]["payload"]["sourceText"] == player_text
+    assert events[-1]["kind"] == "prepare-safety-recorded"
+    assert events[-1]["payload"]["safety"] == {
+        "stopSignal": "pause",
+        "lines": ["eye injury"],
+        "veils": ["romance"],
+    }
+    assert events[-1]["payload"]["sourceText"] == player_text
+
+
+def test_napcat_prepare_job_chains_confirmation_choices_and_safety_from_one_message(
+    tmp_path,
+):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(8781, 200, f"/prepare world {scenario_bundle_id}"))
+        websocket.receive_json()
+        job_id = active_prepare_job_id(app)
+
+        websocket.send_json(group_message(8782, 200, "I want to be the Keeper."))
+        websocket.receive_json()
+        websocket.send_json(
+            group_message(
+                8783,
+                200,
+                "My character is Lin, a careful archivist who keeps the sealed-wing keys.",
+            )
+        )
+        websocket.receive_json()
+        player_text = (
+            "Yes, that is right. I vote for hard and want the scar-clock rule. "
+            "Stop signal is pause; lines are eye injury; veils are romance."
+        )
+        websocket.send_json(group_message(8784, 200, player_text))
+        recorded = websocket.receive_json()
+
+    job = client.get(f"/jobs/{job_id}").json()
+    events = client.get(f"/jobs/{job_id}/events").json()["events"]
+
+    assert job["checkpoint"]["step"] == "table-confirmation"
+    assert "pendingCharacterDrafts" not in job["checkpoint"]
+    assert job["checkpoint"]["confirmedCharacters"][0]["name"] == "Lin"
+    assert job["checkpoint"]["selectedDifficulty"] == "hard"
+    assert job["checkpoint"]["selectedOptionalRules"] == ["scar-clock"]
+    assert job["checkpoint"]["safety"] == {
+        "stopSignal": "pause",
+        "lines": ["eye injury"],
+        "veils": ["romance"],
+    }
+    assert_player_facing_prepare_message(recorded["params"]["message"])
+    assert "pause" in recorded["params"]["message"]
+    assert [event["kind"] for event in events[-4:]] == [
+        "prepare-character-confirmed",
+        "prepare-difficulty-selected",
+        "prepare-optional-rules-selected",
+        "prepare-safety-recorded",
+    ]
+    for event in events[-4:]:
+        assert event["payload"]["sourceText"] == player_text
+
+
 def test_napcat_prepare_job_confirms_character_draft_from_chinese_natural_language(tmp_path):
     app = make_app(tmp_path)
     bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")

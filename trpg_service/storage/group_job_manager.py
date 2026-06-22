@@ -2398,7 +2398,7 @@ class DatabaseGroupJobManager:
                     if optional_rule_result.selected_ids
                     else "none"
                 )
-                return self._record_prepare_optional_rules(
+                selected_optional_rules_result = self._record_prepare_optional_rules(
                     session,
                     job,
                     {
@@ -2406,6 +2406,14 @@ class DatabaseGroupJobManager:
                         "text": f"/trpg optional {command_refs}",
                         "sourceText": payload["text"],
                     },
+                )
+                if not selected_optional_rules_result.ok:
+                    return selected_optional_rules_result
+                return await self._continue_prepare_safety_after_optional_rules(
+                    session,
+                    job,
+                    payload,
+                    selected_optional_rules_result,
                 )
         if step == "safety-setup" or (
             step == "table-confirmation" and payload.get("source") == "napcat-private"
@@ -2450,6 +2458,13 @@ class DatabaseGroupJobManager:
                             )
                             if optional_rule_result is not None:
                                 return optional_rule_result
+                if result.ok and step == "optional-rules-selection":
+                    return await self._continue_prepare_safety_after_optional_rules(
+                        session,
+                        job,
+                        payload,
+                        result,
+                    )
                 return result
             return None
         if self.prepare_character_runner.provider is None:
@@ -2595,6 +2610,28 @@ class DatabaseGroupJobManager:
             "疤痕钟",
         )
         return any(marker in text for marker in chinese_markers)
+
+    async def _continue_prepare_safety_after_optional_rules(
+        self,
+        session,
+        job,
+        payload: dict,
+        optional_rules_result: GroupJobResult,
+    ) -> GroupJobResult:
+        if self._parse_natural_safety(payload["text"]) is None:
+            return optional_rules_result
+        refreshed_job = get_job(session, job.id)
+        if refreshed_job is None:
+            return optional_rules_result
+        refreshed_checkpoint = refreshed_job.checkpoint or {}
+        if refreshed_checkpoint.get("step") != "safety-setup":
+            return optional_rules_result
+        safety_result = await self._record_prepare_natural_language_async(
+            session,
+            refreshed_job,
+            payload,
+        )
+        return safety_result or optional_rules_result
 
     def _prepare_available_materials(self, session, job, text: str) -> list[dict]:
         materials: list[dict] = []
