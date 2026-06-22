@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from trpg_service.config import Settings
+from trpg_service.config import Settings, resolve_web_search_openai_config
 
 
 def test_settings_accept_explicit_paths(tmp_path):
@@ -32,6 +32,39 @@ def test_settings_accept_web_search_configuration():
     assert settings.web_search_provider == "openai-responses"
     assert settings.web_search_endpoint_url == "https://search.example.test/query"
     assert settings.web_search_api_key == "secret"
+
+
+def test_settings_resolve_dedicated_openai_search_configuration():
+    settings = Settings(
+        openai_base_url="https://packy.example.test/v1",
+        openai_api_key="main-key",
+        openai_model="roleplay-model",
+        web_search_openai_base_url="https://api.openai.test/v1",
+        web_search_openai_api_key="search-key",
+        web_search_openai_model="gpt-search",
+    )
+
+    search_config = resolve_web_search_openai_config(settings)
+
+    assert search_config.base_url == "https://api.openai.test/v1"
+    assert search_config.api_key == "search-key"
+    assert search_config.model == "gpt-search"
+    assert search_config.uses_dedicated_config is True
+
+
+def test_settings_fall_back_to_default_openai_config_for_search():
+    settings = Settings(
+        openai_base_url="https://packy.example.test/v1",
+        openai_api_key="main-key",
+        openai_model="roleplay-model",
+    )
+
+    search_config = resolve_web_search_openai_config(settings)
+
+    assert search_config.base_url == "https://packy.example.test/v1"
+    assert search_config.api_key == "main-key"
+    assert search_config.model == "roleplay-model"
+    assert search_config.uses_dedicated_config is False
 
 
 def test_settings_normalize_windows_strings():

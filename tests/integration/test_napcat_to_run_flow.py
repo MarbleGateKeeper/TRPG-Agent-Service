@@ -75,6 +75,7 @@ def test_diagnostics_endpoint_reports_runtime_configuration_without_secrets(tmp_
         "enabled": True,
         "apiKeyConfigured": True,
         "openaiApiKeyConfigured": True,
+        "usesDedicatedOpenAIConfig": False,
     }
     assert payload["napcat"] == {"accessTokenConfigured": True}
     assert payload["storage"]["dbUrl"].startswith("sqlite:///")
@@ -145,8 +146,35 @@ def test_diagnostics_endpoint_reports_openai_responses_web_search(tmp_path):
         "enabled": True,
         "apiKeyConfigured": False,
         "openaiApiKeyConfigured": True,
+        "usesDedicatedOpenAIConfig": False,
     }
     assert "default-secret" not in response.text
+
+
+def test_diagnostics_endpoint_reports_dedicated_openai_responses_search(tmp_path):
+    settings = make_settings(
+        tmp_path,
+        model_provider="openai-compatible",
+        openai_api_key="default-secret",
+        openai_model="default-model",
+        web_search_provider="openai-responses",
+        web_search_openai_api_key="search-secret",
+        web_search_openai_model="gpt-search",
+    )
+    client = TestClient(create_app(settings=settings))
+
+    response = client.get("/diagnostics")
+
+    assert response.status_code == 200
+    assert response.json()["webSearch"] == {
+        "provider": "openai-responses",
+        "enabled": True,
+        "apiKeyConfigured": False,
+        "openaiApiKeyConfigured": True,
+        "usesDedicatedOpenAIConfig": True,
+    }
+    assert "default-secret" not in response.text
+    assert "search-secret" not in response.text
 
 
 def test_napcat_websocket_accepts_lifecycle_event(tmp_path):

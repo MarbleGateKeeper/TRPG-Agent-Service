@@ -1,7 +1,20 @@
+from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
+
+
+@dataclass(frozen=True)
+class OpenAIWebSearchConfig:
+    base_url: str
+    api_key: str
+    model: str
+    timeout_sec: float
+    uses_dedicated_config: bool
 
 
 class Settings(BaseSettings):
@@ -37,5 +50,37 @@ class Settings(BaseSettings):
     web_search_provider: str = "bridge"
     web_search_endpoint_url: str = ""
     web_search_api_key: str = ""
+    web_search_openai_base_url: str = ""
+    web_search_openai_api_key: str = ""
+    web_search_openai_model: str = ""
+    web_search_openai_timeout_sec: float | None = None
 
     napcat_access_token: str = ""
+
+
+def resolve_web_search_openai_config(settings: Settings) -> OpenAIWebSearchConfig:
+    uses_dedicated = any(
+        [
+            settings.web_search_openai_base_url,
+            settings.web_search_openai_api_key,
+            settings.web_search_openai_model,
+            settings.web_search_openai_timeout_sec is not None,
+        ]
+    )
+    if uses_dedicated:
+        return OpenAIWebSearchConfig(
+            base_url=settings.web_search_openai_base_url or DEFAULT_OPENAI_BASE_URL,
+            api_key=settings.web_search_openai_api_key,
+            model=settings.web_search_openai_model,
+            timeout_sec=settings.web_search_openai_timeout_sec
+            if settings.web_search_openai_timeout_sec is not None
+            else settings.openai_timeout_sec,
+            uses_dedicated_config=True,
+        )
+    return OpenAIWebSearchConfig(
+        base_url=settings.openai_base_url or DEFAULT_OPENAI_BASE_URL,
+        api_key=settings.openai_api_key,
+        model=settings.openai_model,
+        timeout_sec=settings.openai_timeout_sec,
+        uses_dedicated_config=False,
+    )

@@ -2,7 +2,7 @@ import argparse
 import json
 from typing import Any
 
-from trpg_service.config import Settings
+from trpg_service.config import Settings, resolve_web_search_openai_config
 
 
 OPENAI_COMPATIBLE_PROVIDERS = {
@@ -89,29 +89,47 @@ def _phase_override_summary(settings: Settings) -> dict[str, dict[str, Any]]:
 def _web_search_check(settings: Settings) -> dict[str, Any]:
     provider = settings.web_search_provider.strip().casefold()
     if provider == "openai-responses":
+        search_config = resolve_web_search_openai_config(settings)
         missing = []
-        if not settings.openai_api_key:
-            missing.append("OPENAI_API_KEY")
-        if not settings.openai_model:
-            missing.append("OPENAI_MODEL")
+        key_name = (
+            "WEB_SEARCH_OPENAI_API_KEY"
+            if search_config.uses_dedicated_config
+            else "OPENAI_API_KEY"
+        )
+        model_name = (
+            "WEB_SEARCH_OPENAI_MODEL"
+            if search_config.uses_dedicated_config
+            else "OPENAI_MODEL"
+        )
+        if not search_config.api_key:
+            missing.append(key_name)
+        if not search_config.model:
+            missing.append(model_name)
         if missing:
             return {
                 "status": "error",
                 "provider": settings.web_search_provider,
                 "enabled": False,
                 "missing": missing,
+                "usesDedicatedOpenAIConfig": search_config.uses_dedicated_config,
                 "message": (
-                    "WEB_SEARCH_PROVIDER=openai-responses requires the default "
-                    "OpenAI-compatible credentials."
+                    "WEB_SEARCH_PROVIDER=openai-responses requires configured "
+                    "OpenAI Responses web-search credentials."
                 ),
             }
+        credential_message = (
+            "WEB_SEARCH_OPENAI_API_KEY and WEB_SEARCH_OPENAI_MODEL"
+            if search_config.uses_dedicated_config
+            else "OPENAI_API_KEY and OPENAI_MODEL"
+        )
         return {
             "status": "ok",
             "provider": settings.web_search_provider,
             "enabled": True,
+            "usesDedicatedOpenAIConfig": search_config.uses_dedicated_config,
             "message": (
                 "OpenAI Responses hosted web search can use the configured "
-                "OPENAI_API_KEY and OPENAI_MODEL."
+                f"{credential_message}."
             ),
         }
     if provider == "bridge":
@@ -134,8 +152,9 @@ def _web_search_check(settings: Settings) -> dict[str, Any]:
             ),
             "nextAction": (
                 "Set WEB_SEARCH_PROVIDER=openai-responses to use OpenAI Responses hosted "
-                "web search with OPENAI_API_KEY/OPENAI_MODEL, or set WEB_SEARCH_ENDPOINT_URL "
-                "for a custom bridge."
+                "web search with OPENAI_API_KEY/OPENAI_MODEL, set WEB_SEARCH_OPENAI_API_KEY "
+                "and WEB_SEARCH_OPENAI_MODEL for an independent search backend, or set "
+                "WEB_SEARCH_ENDPOINT_URL for a custom bridge."
             ),
         }
     return {

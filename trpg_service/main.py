@@ -2,7 +2,7 @@ from fastapi import FastAPI
 
 from trpg_service.api import artifacts, jobs, napcat, napcat_bindings, outbox, runs, tables
 from trpg_service.ai.providers.factory import create_model_provider
-from trpg_service.config import Settings
+from trpg_service.config import Settings, resolve_web_search_openai_config
 from trpg_service.engine_bridge.bundle import BundleBridge
 from trpg_service.engine_bridge.validate import ValidationBridge
 from trpg_service.floor.runtime import FloorRuntime
@@ -29,13 +29,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.engine = create_sqlite_engine(settings.trpg_db_url)
     create_tables(app.state.engine)
     model_provider = create_model_provider(settings)
+    web_search_openai_config = resolve_web_search_openai_config(settings)
     web_searcher = ConfigurableWebSearcher(
         provider=settings.web_search_provider,
         endpoint_url=settings.web_search_endpoint_url,
         api_key=settings.web_search_api_key,
-        openai_base_url=settings.openai_base_url,
-        openai_api_key=settings.openai_api_key,
-        openai_model=settings.openai_model,
+        openai_base_url=web_search_openai_config.base_url,
+        openai_api_key=web_search_openai_config.api_key,
+        openai_model=web_search_openai_config.model,
+        timeout_sec=web_search_openai_config.timeout_sec,
     )
     group_job_manager = DatabaseGroupJobManager(
         app.state.engine,
@@ -96,7 +98,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "provider": settings.web_search_provider,
                 "enabled": _web_search_enabled(settings),
                 "apiKeyConfigured": bool(settings.web_search_api_key),
-                "openaiApiKeyConfigured": bool(settings.openai_api_key),
+                "openaiApiKeyConfigured": bool(web_search_openai_config.api_key),
+                "usesDedicatedOpenAIConfig": (
+                    web_search_openai_config.uses_dedicated_config
+                ),
             },
             "napcat": {
                 "accessTokenConfigured": bool(settings.napcat_access_token),
@@ -141,7 +146,8 @@ def _phase_model_override_enabled(settings: Settings, phase: str) -> bool:
 def _web_search_enabled(settings: Settings) -> bool:
     provider = settings.web_search_provider.strip().casefold()
     if provider == "openai-responses":
-        return bool(settings.openai_api_key and settings.openai_model)
+        config = resolve_web_search_openai_config(settings)
+        return bool(config.api_key and config.model)
     return bool(settings.web_search_endpoint_url)
 
 
