@@ -1,0 +1,173 @@
+from dataclasses import dataclass
+
+from trpg_service.stage_sessions.prepare_draft_tools import StagePrepareDraftTools
+
+
+@dataclass
+class StagePrepareSessionTools:
+    def tool_handlers(self) -> dict:
+        return {"assemble_session_draft": self.assemble_session_draft}
+
+    def assemble_session_draft(self, request: dict, workspace: dict) -> dict:
+        prepare_workspace = workspace.get("prepareWorkspace")
+        if not isinstance(prepare_workspace, dict):
+            return {"ok": False, "reason": "missing_source_scenario"}
+        scenario_id = self._scenario_id(prepare_workspace)
+        if scenario_id is None:
+            return {"ok": False, "reason": "missing_source_scenario"}
+        player_characters = self._confirmed_player_characters(prepare_workspace)
+        if not player_characters:
+            return {
+                "ok": False,
+                "reason": "missing_confirmed_player_characters",
+            }
+        selected_difficulty = (
+            _request_string(request, "selectedDifficulty")
+            or _request_string(prepare_workspace.get("tableChoices") or {}, "selectedDifficulty")
+        )
+        if selected_difficulty is None:
+            return {"ok": False, "reason": "missing_selected_difficulty"}
+        safety = request.get("safety")
+        if not isinstance(safety, dict):
+            safety = prepare_workspace.get("safetyDraft")
+        if not isinstance(safety, dict) or not _request_string(safety, "stopSignal"):
+            return {"ok": False, "reason": "missing_safety"}
+        session = {
+            "meta": {"scenarioId": scenario_id, "schemaVersion": "0.1"},
+            "selectedCasting": self._selected_casting(prepare_workspace),
+            "playerCharacters": player_characters,
+            "selectedDifficulty": selected_difficulty,
+            "selectedOptionalRules": self._selected_optional_rules(
+                request,
+                prepare_workspace,
+            ),
+            "safety": safety,
+        }
+        seats = self._seats_for_confirmed_characters(prepare_workspace, player_characters)
+        if seats:
+            session["seats"] = seats
+        brief = self._brief_spoiler_free_shown(prepare_workspace)
+        if brief:
+            session["briefSpoilerFreeShown"] = brief
+        content_extensions = prepare_workspace.get("contentExtensions")
+        if isinstance(content_extensions, list) and content_extensions:
+            session["contentExtensions"] = content_extensions
+        result = StagePrepareDraftTools().save_session_draft(
+            {
+                "draftId": request.get("draftId"),
+                "title": request.get("title"),
+                "session": session,
+                "sourceEventIds": request.get("sourceEventIds"),
+            },
+            workspace,
+        )
+        if not result.get("ok"):
+            return result
+        return {"ok": True, "session": session, "draft": result["draft"]}
+
+    def _scenario_id(self, prepare_workspace: dict) -> str | None:
+        source_scenario = prepare_workspace.get("sourceScenario")
+        if not isinstance(source_scenario, dict):
+            return None
+        return _request_string(source_scenario, "scenarioId")
+
+    def _confirmed_player_characters(self, prepare_workspace: dict) -> list[dict]:
+        characters: list[dict] = []
+        for draft in prepare_workspace.get("playerCharacterDrafts") or []:
+            if not isinstance(draft, dict):
+                continue
+            if draft.get("reviewStatus") != "confirmed":
+                continue
+            character = draft.get("character")
+            if isinstance(character, dict):
+                characters.append(dict(character))
+        return characters
+
+    def _selected_casting(self, prepare_workspace: dict) -> list[dict]:
+        selected: list[dict] = []
+        for draft in prepare_workspace.get("playerCharacterDrafts") or []:
+            if not isinstance(draft, dict) or draft.get("reviewStatus") != "confirmed":
+                continue
+            pc_id = _request_string(draft, "pcId")
+            casting_option_ref = _request_string(draft, "castingOptionRef")
+            if pc_id and casting_option_ref:
+                selected.append(
+                    {
+                        "castingOptionRef": casting_option_ref,
+                        "pcId": pc_id,
+                    }
+                )
+        return selected
+
+    def _selected_optional_rules(
+        self,
+        request: dict,
+        prepare_workspace: dict,
+    ) -> list[str]:
+        if isinstance(request.get("selectedOptionalRules"), list):
+            return _string_list(request["selectedOptionalRules"])
+        table_choices = prepare_workspace.get("tableChoices")
+        if isinstance(table_choices, dict):
+            return _string_list(table_choices.get("selectedOptionalRules"))
+        return []
+
+    def _seats_for_confirmed_characters(
+        self,
+        prepare_workspace: dict,
+        player_characters: list[dict],
+    ) -> list[dict]:
+        confirmed_pc_ids = {
+            character["id"]
+            for character in player_characters
+            if isinstance(character.get("id"), str)
+        }
+        seats: list[dict] = []
+        for seat in prepare_workspace.get("seatDrafts") or []:
+            if not isinstance(seat, dict):
+                continue
+            pc_id = _request_string(seat, "pcId")
+            if pc_id is not None and pc_id not in confirmed_pc_ids:
+                continue
+            seat_id = _request_string(seat, "seatId")
+            if seat_id is None:
+                continue
+            seats.append(
+                {
+                    field: value
+                    for field, value in {
+                        "seatId": seat_id,
+                        "pcId": pc_id,
+                        "displayName": _request_string(seat, "displayName"),
+                        "secretObjective": (
+                            seat.get("secretObjective")
+                            if isinstance(seat.get("secretObjective"), dict)
+                            else None
+                        ),
+                    }.items()
+                    if value is not None
+                }
+            )
+        return seats
+
+    def _brief_spoiler_free_shown(self, prepare_workspace: dict) -> str | None:
+        source_scenario = prepare_workspace.get("sourceScenario")
+        if not isinstance(source_scenario, dict):
+            return None
+        lobby = source_scenario.get("lobby")
+        if not isinstance(lobby, dict):
+            return None
+        return _request_string(lobby, "briefSpoilerFree")
+
+
+def _request_string(request: dict, key: str) -> str | None:
+    value = request.get(key)
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value or None
+
+
+def _string_list(value) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [item.strip() for item in value if isinstance(item, str) and item.strip()]

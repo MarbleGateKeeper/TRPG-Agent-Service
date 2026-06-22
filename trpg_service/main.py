@@ -20,6 +20,7 @@ from trpg_service.stage_sessions.material_tools import StageMaterialTools
 from trpg_service.stage_sessions.prepare_bundle_tools import StagePrepareBundleTools
 from trpg_service.stage_sessions.prepare_draft_tools import StagePrepareDraftTools
 from trpg_service.stage_sessions.prepare_player_tools import StagePreparePlayerTools
+from trpg_service.stage_sessions.prepare_session_tools import StagePrepareSessionTools
 from trpg_service.stage_sessions.prepare_tools import PrepareStageTools
 from trpg_service.stage_sessions.run_tools import RunStageTools
 from trpg_service.stage_sessions.service import InMemoryStageSessionService
@@ -107,6 +108,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ).tool_handlers()
     )
     stage_tool_handlers.update(StagePreparePlayerTools().tool_handlers())
+    stage_tool_handlers.update(StagePrepareSessionTools().tool_handlers())
     stage_tool_handlers.update(PrepareStageTools(app.state.engine).tool_handlers())
     stage_tool_handlers.update(RunStageTools(app.state.engine).tool_handlers())
     app.state.stage_session_service = InMemoryStageSessionService(
