@@ -883,6 +883,7 @@ def test_napcat_rule_engine_edits_and_trace_persist_to_run_state(tmp_path):
     ]
     assert next_run_state["ruleTraceLog"] == [
         {
+            "seq": 1,
             "requestId": "req_rule",
             "rulePackId": "obsidian-d6",
             "ruleRef": "obsidian-d6.check",

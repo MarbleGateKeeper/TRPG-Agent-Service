@@ -79,9 +79,9 @@ def register_next_run_after_turn(
 
     current_path = Path(current_artifact.path)
     run_state = json.loads(current_path.read_text(encoding="utf-8"))
-    if run_state_patch:
-        _apply_run_state_patch(run_state, run_state_patch)
     turn_seq = run.turn_index + 1
+    if run_state_patch:
+        _apply_run_state_patch(run_state, run_state_patch, turn_seq=turn_seq)
     _append_private_logs(run_state, turn_seq, envelopes)
     session_log = list(run_state.get("sessionLog") or [])
     session_log.append(
@@ -278,7 +278,7 @@ _ALLOWED_EDIT_PREFIXES = (
 )
 
 
-def _apply_run_state_patch(run_state: dict, patch: dict) -> None:
+def _apply_run_state_patch(run_state: dict, patch: dict, turn_seq: int | None = None) -> None:
     if not isinstance(patch, dict):
         return
     edits = patch.get("edits")
@@ -288,7 +288,26 @@ def _apply_run_state_patch(run_state: dict, patch: dict) -> None:
         _apply_edit(run_state, edit)
     rule_trace = patch.get("ruleTrace")
     if isinstance(rule_trace, list):
-        run_state.setdefault("ruleTraceLog", []).extend(rule_trace)
+        run_state.setdefault("ruleTraceLog", []).extend(
+            _rule_trace_with_seq(rule_trace, turn_seq)
+        )
+
+
+def _rule_trace_with_seq(rule_trace: list, turn_seq: int | None) -> list:
+    if turn_seq is None:
+        return rule_trace
+    entries = []
+    for entry in rule_trace:
+        if not isinstance(entry, dict):
+            entries.append(entry)
+            continue
+        if isinstance(entry.get("seq"), int):
+            entries.append(entry)
+            continue
+        with_seq = dict(entry)
+        with_seq["seq"] = turn_seq
+        entries.append(with_seq)
+    return entries
 
 
 def _apply_edit(run_state: dict, edit: dict) -> None:
