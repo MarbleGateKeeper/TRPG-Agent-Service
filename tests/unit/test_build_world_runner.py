@@ -302,6 +302,94 @@ async def test_build_milestone_runner_lets_model_request_material_before_draftin
 
 
 @pytest.mark.asyncio
+async def test_build_milestone_runner_allows_chained_model_tool_requests():
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "req_search",
+                            "tool": "search_web",
+                            "query": "folklore about false lighthouse lights",
+                        }
+                    ]
+                }
+            ),
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "req_read",
+                            "tool": "read_material",
+                            "materialRef": {
+                                "kind": "url",
+                                "url": "https://example.test/false-lights",
+                            },
+                        }
+                    ]
+                }
+            ),
+            json.dumps(
+                {
+                    "summary": "The searched and read material supports false lights.",
+                    "proposal": {"anchor": "wreckers' lights"},
+                    "questions": [],
+                }
+            ),
+        ]
+    )
+    calls = []
+
+    def search_web(request: dict) -> dict:
+        calls.append(("search", request))
+        return {
+            "requestId": request["id"],
+            "tool": "search_web",
+            "status": "ok",
+            "results": [
+                {
+                    "title": "False Lights",
+                    "url": "https://example.test/false-lights",
+                    "snippet": "Wreckers lure ships with false lights.",
+                }
+            ],
+        }
+
+    def read_material(request: dict) -> dict:
+        calls.append(("read", request))
+        return {
+            "requestId": request["id"],
+            "status": "readable",
+            "url": request["materialRef"]["url"],
+            "text": "A full note links false lights to coastal disappearances.",
+        }
+
+    runner = BuildMilestoneRunner(
+        provider=provider,
+        material_reader=read_material,
+        web_searcher=search_web,
+    )
+
+    draft = await runner.draft_milestone(
+        milestone_id="beats-and-details",
+        title="Beats and details",
+        brief="Research false lighthouse lights before drafting.",
+        confirmed_milestones=[],
+        public_notes=[],
+    )
+
+    assert len(provider.requests) == 3
+    assert calls[0][0] == "search"
+    assert calls[1][0] == "read"
+    third_prompt = provider.requests[2].messages[1]["content"]
+    assert "Wreckers lure ships with false lights" in third_prompt
+    assert "full note links false lights" in third_prompt
+    assert draft["source"] == "model"
+    assert draft["proposal"]["anchor"] == "wreckers' lights"
+
+
+@pytest.mark.asyncio
 async def test_build_milestone_runner_lets_model_request_web_search_before_drafting():
     provider = SequentialProvider(
         [

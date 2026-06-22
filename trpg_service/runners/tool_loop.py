@@ -44,6 +44,10 @@ def parse_material_tool_requests(text: str) -> list[dict]:
     ]
 
 
+def has_tool_requests(text: str) -> bool:
+    return bool(parse_tool_requests(text))
+
+
 def run_tool_requests(
     text: str,
     material_reader: Callable[[dict], dict] | None = None,

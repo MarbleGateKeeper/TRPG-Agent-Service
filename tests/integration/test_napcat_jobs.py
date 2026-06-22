@@ -1203,6 +1203,99 @@ def test_napcat_build_model_can_request_url_material_before_drafting(tmp_path):
     assert "seventh tide exposes a stairwell" in second_prompt
 
 
+def test_napcat_build_model_can_chain_search_then_read_material(tmp_path):
+    app = make_app(tmp_path)
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "req_search",
+                            "tool": "search_web",
+                            "query": "coastal false lights folklore",
+                        }
+                    ]
+                }
+            ),
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "req_read",
+                            "tool": "read_material",
+                            "materialRef": {
+                                "kind": "url",
+                                "url": "https://example.test/false-lights",
+                            },
+                        }
+                    ]
+                }
+            ),
+            json.dumps(
+                {
+                    "summary": "Search and reading both support a false-lights premise.",
+                    "proposal": {"anchor": "false lights on the reef"},
+                    "questions": [],
+                }
+            ),
+        ]
+    )
+    search_calls = []
+
+    def search_web(request: dict) -> dict:
+        search_calls.append(request)
+        return {
+            "requestId": request["id"],
+            "tool": "search_web",
+            "status": "ok",
+            "results": [
+                {
+                    "title": "False Lights",
+                    "url": "https://example.test/false-lights",
+                    "snippet": "Wreckers use false lights near reefs.",
+                }
+            ],
+        }
+
+    fetcher = FakeUrlMaterialFetcher(
+        {
+            "https://example.test/false-lights": {
+                "url": "https://example.test/false-lights",
+                "status": "readable",
+                "title": "False Lights",
+                "text": "The full source links false lights to wreckers and disappearances.",
+                "truncated": False,
+            }
+        }
+    )
+    manager = app.state.floor_runtime.group_job_manager
+    manager.build_runner.provider = provider
+    manager.build_runner.web_searcher = search_web
+    manager.url_material_fetcher = fetcher
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(841, 200, "/trpg build Research false lights."))
+        websocket.receive_json()
+        websocket.send_json(group_message(842, 200, "Use the strongest playable source."))
+        drafted = websocket.receive_json()
+
+    third_prompt = provider.requests[2].messages[1]["content"]
+
+    assert search_calls == [
+        {
+            "id": "req_search",
+            "tool": "search_web",
+            "query": "coastal false lights folklore",
+        }
+    ]
+    assert fetcher.calls == ["https://example.test/false-lights"]
+    assert "Search and reading both support" in drafted["params"]["message"]
+    assert "Wreckers use false lights near reefs" in third_prompt
+    assert "links false lights to wreckers" in third_prompt
+
+
 def test_napcat_build_model_can_request_text_artifact_material_before_drafting(tmp_path):
     app = make_app(tmp_path)
     provider = SequentialProvider(
