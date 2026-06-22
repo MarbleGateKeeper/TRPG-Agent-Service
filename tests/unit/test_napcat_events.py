@@ -82,6 +82,58 @@ def test_normalize_attachment_segment_prefers_url_for_material_indexing():
     assert normalized.text == "Use this handout [image:https://example.test/handout.png]"
 
 
+def test_normalize_attachment_segment_reads_nested_file_url_for_material_indexing():
+    event = {
+        "post_type": "message",
+        "message_type": "group",
+        "group_id": 100,
+        "user_id": 200,
+        "message_id": 305,
+        "message": [
+            {"type": "text", "data": {"text": "Use this file "}},
+            {
+                "type": "file",
+                "data": {
+                    "file_name": "clue-notes.pdf",
+                    "file_id": "napcat-file-1",
+                    "file": {
+                        "url": "https://example.test/clue-notes.pdf",
+                        "name": "clue-notes.pdf",
+                    },
+                },
+            },
+        ],
+    }
+
+    normalized = normalize_event(event)
+
+    assert normalized.text == "Use this file [file:https://example.test/clue-notes.pdf]"
+
+
+def test_normalize_attachment_segment_preserves_filename_when_no_url_available():
+    event = {
+        "post_type": "message",
+        "message_type": "group",
+        "group_id": 100,
+        "user_id": 200,
+        "message_id": 306,
+        "message": [
+            {"type": "text", "data": {"text": "The handout is "}},
+            {
+                "type": "file",
+                "data": {
+                    "file_name": "sealed-wing-map.pdf",
+                    "file_id": "napcat-file-2",
+                },
+            },
+        ],
+    }
+
+    normalized = normalize_event(event)
+
+    assert normalized.text == "The handout is [file:sealed-wing-map.pdf]"
+
+
 def test_normalize_message_event_prefers_segments_when_raw_message_has_cq_attachment():
     event = {
         "post_type": "message",

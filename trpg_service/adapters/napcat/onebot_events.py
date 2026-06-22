@@ -76,10 +76,32 @@ def _segment_text(segment: dict) -> str:
 
 
 def _segment_label(segment_type: str, data: dict) -> str | None:
-    for key in ("url", "file", "id", "text"):
-        value = data.get(key)
+    for key_path in (
+        ("url",),
+        ("file", "url"),
+        ("data", "url"),
+        ("file_url",),
+        ("file",),
+        ("file_name",),
+        ("filename",),
+        ("name",),
+        ("id",),
+        ("file_id",),
+        ("text",),
+        ("summary",),
+    ):
+        value = _segment_data_value(data, key_path)
         if isinstance(value, str) and value:
             return value
         if isinstance(value, int | float):
             return str(value)
     return None
+
+
+def _segment_data_value(data: dict, key_path: tuple[str, ...]) -> object:
+    value: object = data
+    for key in key_path:
+        if not isinstance(value, dict):
+            return None
+        value = value.get(key)
+    return value
