@@ -18,6 +18,7 @@ from trpg_service.floor.outbox import Outbox
 from trpg_service.floor.seats import SeatManager
 from trpg_service.runners.locks import RunAlreadyLockedError, RunLockRegistry
 from trpg_service.runners.run_turn import RunTurnRunner
+from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
 
 
 logger = logging.getLogger(__name__)
@@ -175,6 +176,11 @@ class InboundEventStore(Protocol):
         raise NotImplementedError
 
 
+class StageSessionService(Protocol):
+    async def handle_inbound(self, inbound: StageInbound) -> StageSessionResult:
+        raise NotImplementedError
+
+
 @dataclass
 class FloorRuntime:
     provider: ModelProvider
@@ -193,6 +199,7 @@ class FloorRuntime:
     run_state_store: RunStateStore | None = None
     group_run_starter: GroupRunStarter | None = None
     group_job_manager: GroupJobManager | None = None
+    stage_session_service: StageSessionService | None = None
     seat_binding_store: SeatBindingStore | None = None
     inbound_event_store: InboundEventStore | None = None
     private_contexts_by_user: dict[str, RuntimeContext] = field(default_factory=dict)
@@ -231,7 +238,15 @@ class FloorRuntime:
             if (actions := await self._record_job_input_async(event)) is not None:
                 return actions
             return []
-        if self._is_prepare_world_command(text):
+        if (
+            prepare_world_body := self._command_body(text, ("/prepare world",))
+        ) is not None:
+            if self.stage_session_service is not None:
+                return await self._handle_stage_command_async(
+                    event,
+                    "prepare-world",
+                    prepare_world_body,
+                )
             return await self._start_prepare_job_async(event, text)
         if text.startswith("/trpg prepare") or text.startswith("/trpg start"):
             if (actions := await self._record_job_input_async(event)) is not None:
@@ -918,6 +933,41 @@ class FloorRuntime:
             )
             message = result.message
         return self._group_message(event.group_id, message)
+
+    async def _handle_stage_command_async(
+        self,
+        event: NormalizedNapCatEvent,
+        stage: str,
+        body: str,
+    ) -> list[dict]:
+        if event.group_id is None:
+            return []
+        if event.user_id is None:
+            return []
+        if self.stage_session_service is None:
+            return []
+        result = await self.stage_session_service.handle_inbound(
+            StageInbound(
+                stage=stage,
+                scope=event.scope or "group",
+                text=body,
+                group_id=event.group_id,
+                user_id=event.user_id,
+                message_id=event.message_id,
+                raw=event.raw,
+            )
+        )
+        actions: list[dict] = []
+        for message in result.public_replies:
+            actions.extend(self._group_message(event.group_id, message))
+        for user_id, message in result.private_replies:
+            actions.append(
+                onebot_action(
+                    "send_private_msg",
+                    {"user_id": int(user_id), "message": message},
+                )
+            )
+        return actions
 
     def _start_prepare_job(self, event: NormalizedNapCatEvent, text: str) -> list[dict]:
         if event.group_id is None:

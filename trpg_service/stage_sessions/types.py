@@ -1,0 +1,22 @@
+from dataclasses import dataclass, field
+
+
+StageKind = str
+
+
+@dataclass(frozen=True)
+class StageInbound:
+    stage: StageKind
+    scope: str
+    text: str
+    group_id: str | None
+    user_id: str | None
+    message_id: str | None
+    raw: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class StageSessionResult:
+    public_replies: list[str] = field(default_factory=list)
+    private_replies: list[tuple[str, str]] = field(default_factory=list)
+    audit_events: list[dict] = field(default_factory=list)
