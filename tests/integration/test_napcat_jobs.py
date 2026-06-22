@@ -2867,6 +2867,9 @@ def test_napcat_prepare_job_rejects_character_draft_outside_stat_standard(tmp_pa
     ][0]
 
     assert rejected["params"]["message"]
+    assert "建卡强度超出了" in rejected["params"]["message"]
+    assert "请把这个人的擅长重新说一次" in rejected["params"]["message"]
+    assert "杩" not in rejected["params"]["message"]
     assert "Nerve" in rejected["params"]["message"]
     assert "2" in rejected["params"]["message"]
     assert_player_facing_prepare_message(rejected["params"]["message"])
@@ -3374,6 +3377,22 @@ def test_napcat_prepare_allows_second_private_safety_before_table_confirmation(t
             },
         ],
     }
+
+
+def test_napcat_prepare_private_note_acknowledgement_is_readable_chinese(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        job_id = advance_prepare_job_to_safety_setup(app, websocket, scenario_bundle_id)
+        websocket.send_json(private_message(1019, 200, "I am not ready to lock safety yet."))
+        private_recorded = websocket.receive_json()
+
+    assert private_recorded["action"] == "send_private_msg"
+    assert private_recorded["params"]["user_id"] == 200
+    assert private_recorded["params"]["message"] == f"已记录到 activeJob={job_id}"
 
 
 def test_napcat_prepare_uses_model_for_private_safety_before_table_confirmation(tmp_path):

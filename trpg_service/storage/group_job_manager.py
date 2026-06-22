@@ -480,7 +480,7 @@ class DatabaseGroupJobManager:
                 return GroupJobResult(
                     ok=True,
                     job_id=job.id,
-                    message=f"宸茶褰曞埌 activeJob={job.id}",
+                    message=f"已记录到 activeJob={job.id}",
                 )
             return None
 
@@ -528,7 +528,7 @@ class DatabaseGroupJobManager:
                 return GroupJobResult(
                     ok=True,
                     job_id=job.id,
-                    message=f"瀹歌尪顔囪ぐ鏇炲煂 activeJob={job.id}",
+                    message=f"已记录到 activeJob={job.id}",
                 )
             return None
 
@@ -1422,9 +1422,9 @@ class DatabaseGroupJobManager:
     def _render_prepare_stat_standard_message(self, stat_issues: list[dict]) -> str:
         issue_text = "; ".join(self._render_stat_standard_issue(issue) for issue in stat_issues)
         return (
-            "杩欎釜浜虹殑寤哄崱寮哄害瓒呭嚭浜嗚繖涓叆鍦鸿韩浠界殑鍩哄噯銆俓n"
-            f"闇€瑕佽皟鍥炲彲鎵挎帴鐨勮寖鍥达細{issue_text}\n"
-            "璇锋妸杩欎釜浜虹殑鎿呴暱閲嶆柊璇翠竴娆★紝涓嶈瓒呭嚭杩欐潯璺粰浣犵殑寮哄害銆?"
+            "这个人的建卡强度超出了这个入场身份的基准。\n"
+            f"需要调回可承接的范围：{issue_text}\n"
+            "请把这个人的擅长重新说一次，不要超出这条路给你的强度。"
         )
 
     def _render_stat_standard_issue(self, issue: dict) -> str:
