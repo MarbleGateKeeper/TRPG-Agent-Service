@@ -605,7 +605,11 @@ def test_app_stage_session_service_wires_build_tools(tmp_path):
     tool_names = set(app.state.stage_session_service.tool_handlers)
 
     assert "save_scenario_draft" in tool_names
+    assert "save_background_package_draft" in tool_names
+    assert "save_rule_package_draft" in tool_names
     assert "validate_scenario_draft" in tool_names
+    assert "validate_background_package_draft" in tool_names
+    assert "validate_rule_package_draft" in tool_names
     assert "seal_scenario_bundle" in tool_names
     assert "seal_background_package" in tool_names
     assert "seal_rule_package" in tool_names
