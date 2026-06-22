@@ -49,6 +49,7 @@ def test_diagnostics_endpoint_reports_runtime_configuration_without_secrets(tmp_
         openai_base_url="https://api.example.test/v1/",
         openai_api_key="secret-key",
         openai_model="model-a",
+        openai_timeout_sec=45,
         web_search_endpoint_url="https://search.example.test/query",
         web_search_api_key="search-secret",
         napcat_access_token="napcat-secret",
@@ -65,6 +66,7 @@ def test_diagnostics_endpoint_reports_runtime_configuration_without_secrets(tmp_
         "provider": "openai-compatible",
         "baseUrl": "https://api.example.test/v1/",
         "model": "model-a",
+        "timeoutSec": 45.0,
         "apiKeyConfigured": True,
     }
     assert payload["webSearch"] == {"enabled": True, "apiKeyConfigured": True}

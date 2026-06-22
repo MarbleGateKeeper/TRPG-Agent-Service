@@ -84,6 +84,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "provider": settings.model_provider,
                 "baseUrl": settings.openai_base_url,
                 "model": settings.openai_model,
+                "timeoutSec": settings.openai_timeout_sec,
                 "apiKeyConfigured": bool(settings.openai_api_key),
             },
             "webSearch": {

@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     openai_base_url: str = "https://api.openai.com/v1"
     openai_api_key: str = ""
     openai_model: str = ""
+    openai_timeout_sec: float = 180.0
 
     web_search_endpoint_url: str = ""
     web_search_api_key: str = ""

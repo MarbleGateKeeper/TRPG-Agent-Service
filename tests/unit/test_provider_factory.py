@@ -33,6 +33,7 @@ def test_openai_compatible_provider_uses_settings():
         openai_base_url="https://api.example.test/v1/",
         openai_api_key="key",
         openai_model="model-a",
+        openai_timeout_sec=45,
     )
 
     provider = create_model_provider(settings)
@@ -41,6 +42,7 @@ def test_openai_compatible_provider_uses_settings():
     assert provider.base_url == "https://api.example.test/v1"
     assert provider.api_key == "key"
     assert provider.model == "model-a"
+    assert provider.timeout_sec == 45
 
 
 def test_openai_compatible_provider_requires_api_key_and_model():

@@ -30,6 +30,7 @@ def create_model_provider(settings: Settings) -> ModelProvider:
             base_url=settings.openai_base_url,
             api_key=settings.openai_api_key,
             model=settings.openai_model,
+            timeout_sec=settings.openai_timeout_sec,
         )
     raise ProviderConfigurationError(
         f"unsupported model provider: {settings.model_provider}"

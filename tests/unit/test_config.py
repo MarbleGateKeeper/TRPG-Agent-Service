@@ -13,11 +13,13 @@ def test_settings_accept_explicit_paths(tmp_path):
         openai_base_url="https://example.test/v1",
         openai_api_key="key",
         openai_model="model",
+        openai_timeout_sec=42.5,
     )
 
     assert settings.trpg_skill_source == source
     assert settings.trpg_artifact_root == artifacts
     assert settings.openai_model == "model"
+    assert settings.openai_timeout_sec == 42.5
 
 
 def test_settings_accept_web_search_configuration():
