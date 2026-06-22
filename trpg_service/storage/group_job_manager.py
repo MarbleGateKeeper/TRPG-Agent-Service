@@ -1184,7 +1184,7 @@ class DatabaseGroupJobManager:
             return GroupJobResult(
                 ok=False,
                 job_id=job.id,
-                message="用法：/trpg choose <casting-option-id>",
+                message=self._render_prepare_natural_language_hint("入场身份"),
             )
 
         casting_option_ref = parts[2]
@@ -1275,7 +1275,7 @@ class DatabaseGroupJobManager:
             return GroupJobResult(
                 ok=False,
                 job_id=job.id,
-                message="用法：/trpg character <角色名> | <角色草案>",
+                message=self._render_prepare_natural_language_hint("角色"),
             )
 
         name, summary = [part.strip() for part in body.split("|", 1)]
@@ -1880,6 +1880,9 @@ class DatabaseGroupJobManager:
             f"安全边界已经立好，停机词是 {stop_signal}。\n"
             "最后请整桌确认：人物、难度、可选规矩和安全约定都没问题，就可以开场。"
         )
+
+    def _render_prepare_natural_language_hint(self, label: str) -> str:
+        return f"我没看懂这次要怎样处理{label}。请直接用一句自然语言说明你的选择或内容。"
 
     def _render_prepare_outside_menu_message(self, label: str, requested_ref: str) -> str:
         return (
@@ -2655,7 +2658,7 @@ class DatabaseGroupJobManager:
             return GroupJobResult(
                 ok=False,
                 job_id=job.id,
-                message="用法：/trpg difficulty <difficulty-preset-id>",
+                message=self._render_prepare_natural_language_hint("难度"),
             )
 
         difficulty_ref = parts[2]
@@ -2716,7 +2719,7 @@ class DatabaseGroupJobManager:
             return GroupJobResult(
                 ok=False,
                 job_id=job.id,
-                message="用法：/trpg optional <optional-rule-id...|none>",
+                message=self._render_prepare_natural_language_hint("可选规则"),
             )
 
         requested_refs = parts[2:]
@@ -2802,7 +2805,7 @@ class DatabaseGroupJobManager:
             return GroupJobResult(
                 ok=False,
                 job_id=job.id,
-                message="用法：/trpg safety stop=<停机词>; lines=<红线...>; veils=<帷幕...>",
+                message=self._render_prepare_natural_language_hint("安全边界"),
             )
 
         if payload.get("source") == "napcat-private":

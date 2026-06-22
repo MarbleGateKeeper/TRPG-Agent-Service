@@ -4548,6 +4548,23 @@ def test_napcat_prepare_job_choose_casting_option_advances_to_character_creation
     assert events[-1]["payload"]["castingOptionRef"] == "keeper"
 
 
+def test_napcat_prepare_malformed_legacy_choose_prompt_stays_player_facing(tmp_path):
+    app = make_app(tmp_path)
+    bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
+    scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(8310, 200, f"/prepare world {scenario_bundle_id}"))
+        websocket.receive_json()
+
+        websocket.send_json(group_message(8311, 200, "/trpg choose"))
+        rejected = websocket.receive_json()
+
+    assert_player_facing_prepare_message(rejected["params"]["message"])
+    assert "入场身份" in rejected["params"]["message"]
+
+
 def test_napcat_prepare_job_selects_casting_option_from_natural_language(tmp_path):
     app = make_app(tmp_path)
     bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
