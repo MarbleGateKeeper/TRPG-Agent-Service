@@ -710,6 +710,7 @@ class DatabaseGroupJobManager:
         manifest = self._build_scenario_manifest(scenario_id, scenario_file)
         public_notes = self._build_public_notes(session, job.id)
         scenario = self._build_minimal_scenario_document(job, scenario_id)
+        build_provenance = self._build_provenance_document(job)
         bundle_path = self._write_scenario_bundle(
             job_id=job.id,
             safe_id=scenario_id,
@@ -717,6 +718,7 @@ class DatabaseGroupJobManager:
             scenario_file=scenario_file,
             scenario=scenario,
             public_notes=public_notes,
+            build_provenance=build_provenance,
         )
         verification_report = self._validate_scenario_outputs(
             job_id=job.id,
@@ -826,6 +828,7 @@ class DatabaseGroupJobManager:
         package_file = f"{package_id}.bgpkg.json"
         public_notes = self._build_public_notes(session, job.id)
         package = self._build_minimal_background_package_document(job, package_id)
+        build_provenance = self._build_provenance_document(job)
         manifest = self._build_library_manifest(
             bundle_type="background-package",
             package_id=package_id,
@@ -839,6 +842,7 @@ class DatabaseGroupJobManager:
             package_file=package_file,
             package=package,
             public_notes=public_notes,
+            build_provenance=build_provenance,
         )
         verification_report = self._validate_library_bundle(
             bundle_path,
@@ -901,6 +905,7 @@ class DatabaseGroupJobManager:
         package_file = f"{package_id}.ruleengine.json"
         public_notes = self._build_public_notes(session, job.id)
         package = self._build_minimal_rule_package_document(job, package_id)
+        build_provenance = self._build_provenance_document(job)
         manifest = self._build_library_manifest(
             bundle_type="rule-package",
             package_id=package_id,
@@ -915,6 +920,7 @@ class DatabaseGroupJobManager:
             package=package,
             rules_text=self._rules_markdown_from_confirmed_proposals(job),
             public_notes=public_notes,
+            build_provenance=build_provenance,
         )
         verification_report = self._validate_library_bundle(
             bundle_path,
@@ -3548,6 +3554,19 @@ class DatabaseGroupJobManager:
             package["conflicts"] = conflicts
         return package
 
+    def _build_provenance_document(self, job) -> dict:
+        checkpoint = job.checkpoint or {}
+        job_input = job.input or {}
+        return {
+            "phase": "build-world",
+            "jobId": job.id,
+            "productType": self._build_product_type(job),
+            "brief": job_input.get("brief") or "",
+            "sourceArtifacts": list(checkpoint.get("sourceArtifacts") or []),
+            "researchMaterials": list(checkpoint.get("researchMaterials") or []),
+            "confirmedMilestones": list(checkpoint.get("confirmedMilestones") or []),
+        }
+
     def _confirmed_build_proposals(self, job) -> list[dict]:
         proposals = []
         for milestone in (job.checkpoint or {}).get("confirmedMilestones") or []:
@@ -3762,6 +3781,7 @@ class DatabaseGroupJobManager:
         package_file: str,
         package: dict,
         public_notes: list[dict],
+        build_provenance: dict,
     ) -> Path:
         target_dir = self.artifact_root / "background-package" / job_id
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -3774,6 +3794,10 @@ class DatabaseGroupJobManager:
             output.writestr(
                 package_file,
                 json.dumps(package, ensure_ascii=False, indent=2, sort_keys=True),
+            )
+            output.writestr(
+                "build-provenance.json",
+                json.dumps(build_provenance, ensure_ascii=False, indent=2, sort_keys=True),
             )
             output.writestr(
                 "index.md",
@@ -3795,6 +3819,7 @@ class DatabaseGroupJobManager:
         package: dict,
         rules_text: str,
         public_notes: list[dict],
+        build_provenance: dict,
     ) -> Path:
         target_dir = self.artifact_root / "rule-package" / job_id
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -3807,6 +3832,10 @@ class DatabaseGroupJobManager:
             output.writestr(
                 package_file,
                 json.dumps(package, ensure_ascii=False, indent=2, sort_keys=True),
+            )
+            output.writestr(
+                "build-provenance.json",
+                json.dumps(build_provenance, ensure_ascii=False, indent=2, sort_keys=True),
             )
             output.writestr("engine.py", self._minimal_rule_engine_python())
             output.writestr("rules.md", rules_text)
@@ -3924,6 +3953,7 @@ class DatabaseGroupJobManager:
         scenario_file: str,
         scenario: dict,
         public_notes: list[dict],
+        build_provenance: dict,
     ) -> Path:
         target_dir = self.artifact_root / "scenario" / job_id
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -3936,6 +3966,10 @@ class DatabaseGroupJobManager:
             output.writestr(
                 scenario_file,
                 json.dumps(scenario, ensure_ascii=False, indent=2, sort_keys=True),
+            )
+            output.writestr(
+                "build-provenance.json",
+                json.dumps(build_provenance, ensure_ascii=False, indent=2, sort_keys=True),
             )
             output.writestr(
                 "index.md",

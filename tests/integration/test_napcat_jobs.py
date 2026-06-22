@@ -1479,10 +1479,22 @@ def test_napcat_build_job_confirm_exports_scenario_bundle_for_prepare(tmp_path):
     with ZipFile(Path(artifact["path"]), "r") as archive:
         manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
         scenario = json.loads(archive.read(manifest["primary"]["file"]).decode("utf-8"))
+        provenance = json.loads(archive.read("build-provenance.json").decode("utf-8"))
 
     assert manifest["bundleType"] == "scenario"
     assert manifest["producedBy"] == "build"
     assert manifest["handoffTo"] == "prepare"
+    assert provenance["phase"] == "build-world"
+    assert provenance["jobId"] == job_id
+    assert provenance["productType"] == "scenario-bundle"
+    assert provenance["brief"] == "Haunted observatory"
+    assert [item["id"] for item in provenance["confirmedMilestones"]] == [
+        "scale-and-budget",
+        "diversity-skeleton",
+        "default-timeline",
+        "beats-and-details",
+        "player-facing-packaging",
+    ]
     assert scenario["meta"]["scenarioId"] == "haunted-observatory"
     assert scenario["meta"]["schemaVersion"] == "0.1"
     assert scenario["meta"]["source"] == "request"
@@ -1594,12 +1606,17 @@ def test_napcat_build_confirm_exports_background_package_bundle(tmp_path):
     with ZipFile(Path(artifact["path"]), "r") as archive:
         manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
         package = json.loads(archive.read(manifest["primary"]["file"]).decode("utf-8"))
+        provenance = json.loads(archive.read("build-provenance.json").decode("utf-8"))
 
     assert manifest["bundleType"] == "background-package"
     assert manifest["producedBy"] == "build"
     assert "handoffTo" not in manifest
     assert manifest["primary"]["role"] == "background-package"
     assert manifest["primary"]["file"].endswith(".bgpkg.json")
+    assert provenance["phase"] == "build-world"
+    assert provenance["jobId"] == job_id
+    assert provenance["productType"] == "background-package"
+    assert provenance["brief"] == "做一个可复用的城市背景包。"
     assert package["meta"]["id"] == "做一个可复用的城市背景包"
     assert package["meta"]["version"] == "0.1.0"
     assert package["hardConstraints"]
@@ -1754,12 +1771,17 @@ def test_napcat_build_confirm_exports_rule_package_bundle(tmp_path):
         manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
         package = json.loads(archive.read(manifest["primary"]["file"]).decode("utf-8"))
         rules_doc = archive.read(package["rulesDoc"]).decode("utf-8")
+        provenance = json.loads(archive.read("build-provenance.json").decode("utf-8"))
 
     assert manifest["bundleType"] == "rule-package"
     assert manifest["producedBy"] == "build"
     assert "handoffTo" not in manifest
     assert manifest["primary"]["role"] == "rule-engine"
     assert manifest["primary"]["file"].endswith(".ruleengine.json")
+    assert provenance["phase"] == "build-world"
+    assert provenance["jobId"] == job_id
+    assert provenance["productType"] == "rule-package"
+    assert provenance["brief"] == "做一套轻量 d6 规则引擎包。"
     assert package["meta"]["id"] == "做一套轻量-d6-规则引擎包"
     assert package["meta"]["version"] == "0.1.0"
     assert package["entry"] == "engine.py"
