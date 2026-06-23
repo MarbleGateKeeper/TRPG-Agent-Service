@@ -181,6 +181,23 @@ class StageSessionService(Protocol):
         raise NotImplementedError
 
 
+class StageRouteStore(Protocol):
+    def activate_group_stage(self, group_id: str, stage: str) -> None:
+        raise NotImplementedError
+
+    def bind_private_stage(self, user_id: str, group_id: str, stage: str) -> None:
+        raise NotImplementedError
+
+    def active_group_stage(self, group_id: str) -> str | None:
+        raise NotImplementedError
+
+    def private_stage_context(self, user_id: str) -> tuple[str, str] | None:
+        raise NotImplementedError
+
+    def clear_group_stage(self, group_id: str) -> None:
+        raise NotImplementedError
+
+
 @dataclass
 class FloorRuntime:
     provider: ModelProvider
@@ -200,6 +217,7 @@ class FloorRuntime:
     group_run_starter: GroupRunStarter | None = None
     group_job_manager: GroupJobManager | None = None
     stage_session_service: StageSessionService | None = None
+    stage_route_store: StageRouteStore | None = None
     seat_binding_store: SeatBindingStore | None = None
     inbound_event_store: InboundEventStore | None = None
     private_contexts_by_user: dict[str, RuntimeContext] = field(default_factory=dict)
@@ -405,7 +423,15 @@ class FloorRuntime:
             return None
         if event.scope != "group" or event.group_id is None:
             return None
-        return self.active_group_stages.get(event.group_id)
+        stage = self.active_group_stages.get(event.group_id)
+        if stage is not None:
+            return stage
+        if self.stage_route_store is None:
+            return None
+        stage = self.stage_route_store.active_group_stage(event.group_id)
+        if stage is not None:
+            self.active_group_stages[event.group_id] = stage
+        return stage
 
     def _private_stage_context(
         self,
@@ -415,11 +441,21 @@ class FloorRuntime:
             return None
         if event.scope != "private" or event.user_id is None:
             return None
-        return self.private_stage_contexts_by_user.get(event.user_id)
+        context = self.private_stage_contexts_by_user.get(event.user_id)
+        if context is not None:
+            return context
+        if self.stage_route_store is None:
+            return None
+        context = self.stage_route_store.private_stage_context(event.user_id)
+        if context is not None:
+            self.private_stage_contexts_by_user[event.user_id] = context
+        return context
 
     def _activate_group_stage(self, group_id: str | None, stage: str) -> None:
         if group_id is not None and stage in {"build-world", "prepare-world"}:
             self.active_group_stages[group_id] = stage
+            if self.stage_route_store is not None:
+                self.stage_route_store.activate_group_stage(group_id, stage)
 
     def _bind_private_stage_context(
         self,
@@ -432,6 +468,8 @@ class FloorRuntime:
             "prepare-world",
         }:
             self.private_stage_contexts_by_user[user_id] = (group_id, stage)
+            if self.stage_route_store is not None:
+                self.stage_route_store.bind_private_stage(user_id, group_id, stage)
 
     def _clear_group_stage(self, group_id: str | None) -> None:
         if group_id is None:
@@ -442,6 +480,8 @@ class FloorRuntime:
             for user_id, context in self.private_stage_contexts_by_user.items()
             if context[0] != group_id
         }
+        if self.stage_route_store is not None:
+            self.stage_route_store.clear_group_stage(group_id)
 
     def _command_body(self, text: str, prefixes: tuple[str, ...]) -> str | None:
         stripped = text.strip()

@@ -5,6 +5,8 @@ from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.stage_sessions.scripted import ScriptedStageSessionService
 from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
+from trpg_service.storage.db import create_sqlite_engine, create_tables
+from trpg_service.storage.stage_routes import StageRouteBindingStore
 
 
 class DeliveryStageSessionService:
@@ -353,3 +355,168 @@ async def test_private_stage_reply_binds_target_user_for_followup_private_messag
         "user_id": 201,
         "message": "Secret noted.",
     }
+
+
+@pytest.mark.asyncio
+async def test_persisted_active_stage_routes_group_followup_after_restart(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-routes.db'}")
+    create_tables(engine)
+    first_service = ScriptedStageSessionService(replies=["prepare started"])
+    first_runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=first_service,
+        stage_route_store=StageRouteBindingStore(engine),
+    )
+
+    await first_runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/prepare world use art_deadbeef",
+            group_id="100",
+            user_id="200",
+            message_id="m_prepare",
+            raw={},
+        )
+    )
+
+    second_service = ScriptedStageSessionService(replies=["prepare continued"])
+    second_runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=second_service,
+        stage_route_store=StageRouteBindingStore(engine),
+    )
+    actions = await second_runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="I want to build a dragon archivist.",
+            group_id="100",
+            user_id="201",
+            message_id="m_follow",
+            raw={},
+        )
+    )
+
+    assert second_service.inbounds[0].stage == "prepare-world"
+    assert second_service.inbounds[0].scope == "group"
+    assert second_service.inbounds[0].group_id == "100"
+    assert second_service.inbounds[0].text == "I want to build a dragon archivist."
+    assert actions[0]["params"] == {
+        "group_id": 100,
+        "message": "prepare continued",
+    }
+    assert "m_follow" not in second_runtime.messages
+
+
+@pytest.mark.asyncio
+async def test_persisted_private_stage_route_survives_restart(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'private-stage-routes.db'}")
+    create_tables(engine)
+    first_service = DeliveryStageSessionService(
+        StageSessionResult(private_replies=[("201", "Tell me privately.")])
+    )
+    first_runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=first_service,
+        stage_route_store=StageRouteBindingStore(engine),
+    )
+
+    await first_runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/prepare world ask 201 privately",
+            group_id="100",
+            user_id="200",
+            message_id="m_prepare",
+            raw={},
+        )
+    )
+
+    second_service = ScriptedStageSessionService(replies=["private noted"])
+    second_runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=second_service,
+        stage_route_store=StageRouteBindingStore(engine),
+    )
+    actions = await second_runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="private",
+            text="My private answer.",
+            group_id=None,
+            user_id="201",
+            message_id="m_private",
+            raw={},
+        )
+    )
+
+    assert second_service.inbounds[0].stage == "prepare-world"
+    assert second_service.inbounds[0].scope == "private"
+    assert second_service.inbounds[0].group_id == "100"
+    assert second_service.inbounds[0].user_id == "201"
+    assert second_service.inbounds[0].text == "My private answer."
+    assert actions[0]["params"] == {
+        "user_id": 201,
+        "message": "private noted",
+    }
+
+
+@pytest.mark.asyncio
+async def test_enter_world_clears_persisted_active_stage_route(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'cleared-stage-routes.db'}")
+    create_tables(engine)
+    first_service = ScriptedStageSessionService(
+        replies=["prepare started", "run entry started"],
+    )
+    first_runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=first_service,
+        stage_route_store=StageRouteBindingStore(engine),
+    )
+
+    await first_runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/prepare world use art_deadbeef",
+            group_id="100",
+            user_id="200",
+            message_id="m_prepare",
+            raw={},
+        )
+    )
+    await first_runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/enter world use art_prepared",
+            group_id="100",
+            user_id="200",
+            message_id="m_enter",
+            raw={},
+        )
+    )
+
+    second_service = ScriptedStageSessionService(replies=["should not be used"])
+    second_runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=second_service,
+        stage_route_store=StageRouteBindingStore(engine),
+    )
+    actions = await second_runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="I inspect the door now.",
+            group_id="100",
+            user_id="201",
+            message_id="m_after_enter",
+            raw={},
+        )
+    )
+
+    assert actions == []
+    assert second_service.inbounds == []
+    assert "m_after_enter" in second_runtime.messages

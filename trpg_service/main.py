@@ -39,6 +39,7 @@ from trpg_service.storage.outbox import SqliteOutbox
 from trpg_service.storage.runtime_context import NapCatBindingRuntimeContextResolver
 from trpg_service.storage.run_state_store import DatabaseRunStateStore
 from trpg_service.storage.seat_bindings import SeatBindingStore
+from trpg_service.storage.stage_routes import StageRouteBindingStore
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -147,6 +148,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         group_run_starter=DatabaseGroupRunStarter(app.state.engine, settings.trpg_artifact_root),
         group_job_manager=group_job_manager,
         stage_session_service=app.state.stage_session_service,
+        stage_route_store=StageRouteBindingStore(app.state.engine),
         seat_binding_store=SeatBindingStore(app.state.engine),
         inbound_event_store=SqliteInboundEventStore(app.state.engine),
     )

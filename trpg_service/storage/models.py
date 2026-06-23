@@ -126,6 +126,23 @@ class StageSessionEventRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class StageRouteBindingRecord(Base):
+    __tablename__ = "stage_route_bindings"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("srb"))
+    route_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    group_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    user_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    stage: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="active")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow,
+    )
+
+
 class OutboxRecord(Base):
     __tablename__ = "outbox"
 
