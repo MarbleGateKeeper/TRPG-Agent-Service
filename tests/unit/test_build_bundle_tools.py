@@ -875,11 +875,23 @@ def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_regis
         "rule-package-worked-examples-coverage",
         "rule-package-overrides-conflicts",
     ]
+    assert provenance["rulePackageVerification"] == {
+        "ok": True,
+        "summary": "Rule examples 1/1, content examples 1/1.",
+        "exampleCount": 1,
+        "contentExampleCount": 1,
+    }
+    assert "stdout" not in provenance["rulePackageVerification"]
+    assert "stderr" not in provenance["rulePackageVerification"]
+    assert "command" not in provenance["rulePackageVerification"]
+    assert "examples" not in provenance["rulePackageVerification"]
+    assert "contentExamples" not in provenance["rulePackageVerification"]
+    assert "errors" not in provenance["rulePackageVerification"]
     assert "def resolve(" in engine_py
     assert "'source': 'draft'" in engine_py
     assert rules_md == "# Risk Die\nRoll one die from the validated draft."
     assert moves == [{"id": "draft-push"}]
-    assert bundle_bridge.calls == [bundle_path]
+    assert bundle_bridge.calls == [bundle_path, bundle_path]
     assert len(rule_bridge.calls) == 1
     assert not rule_bridge.calls[0].exists()
     assert rule_bridge.calls[0].parent.name.startswith(

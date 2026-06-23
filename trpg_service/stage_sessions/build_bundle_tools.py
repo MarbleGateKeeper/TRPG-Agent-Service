@@ -3,8 +3,10 @@ import json
 from pathlib import Path
 from pathlib import PurePosixPath
 import re
+from tempfile import NamedTemporaryFile
 from tempfile import TemporaryDirectory
 from uuid import uuid4
+from zipfile import ZIP_DEFLATED
 from zipfile import ZipFile
 
 from sqlalchemy.engine import Engine
@@ -366,6 +368,20 @@ class StageBuildBundleTools:
                 "report": self._compact_rule_package_failure_report(rule_report),
             }
         rule_package_verification = self._compact_rule_package_verification(rule_report)
+        self._write_rule_package_verification_provenance(
+            bundle_path,
+            rule_package_verification,
+        )
+        verification_report = self._verify_library_bundle(
+            bundle_path,
+            "verify-rule-package-bundle",
+        )
+        if verification_report["status"] != "valid":
+            return {
+                "ok": False,
+                "reason": "rule_package_bundle_verification_failed",
+                "verificationReport": verification_report,
+            }
         with session_scope(self.engine) as session:
             artifact = self._register_library_bundle(
                 session=session,
@@ -1296,6 +1312,44 @@ class StageBuildBundleTools:
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 destination.write_bytes(archive.read(info))
         return target_dir
+
+    def _write_rule_package_verification_provenance(
+        self,
+        bundle_path: Path,
+        rule_package_verification: dict,
+    ) -> None:
+        with ZipFile(bundle_path, "r") as archive:
+            provenance = json.loads(
+                archive.read("build-provenance.json").decode("utf-8")
+            )
+            members = [
+                (info, archive.read(info.filename))
+                for info in archive.infolist()
+                if info.filename != "build-provenance.json"
+            ]
+        provenance["rulePackageVerification"] = rule_package_verification
+        replacement = json.dumps(
+            provenance,
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+        )
+        with NamedTemporaryFile(
+            "wb",
+            delete=False,
+            dir=bundle_path.parent,
+            suffix=".zip",
+        ) as temp_file:
+            temp_path = Path(temp_file.name)
+        try:
+            with ZipFile(temp_path, "w", compression=ZIP_DEFLATED) as output:
+                for info, content in members:
+                    output.writestr(info, content)
+                output.writestr("build-provenance.json", replacement)
+            temp_path.replace(bundle_path)
+        finally:
+            if temp_path.exists():
+                temp_path.unlink()
 
     def _normalize_rule_package_report(self, value) -> dict:
         if not isinstance(value, dict):
