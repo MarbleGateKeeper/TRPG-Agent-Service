@@ -490,6 +490,44 @@ def test_assemble_session_draft_builds_schema_shaped_session_from_workspace(tmp_
     assert workspace["draftVersions"][0]["content"] == session
 
 
+def test_assemble_session_draft_allows_toolkit_table_generation_without_fixed_characters():
+    tools = StagePrepareSessionTools()
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {
+                "artifactId": "art_toolkit",
+                "scenarioId": "garden-toolkit",
+                "lobby": {
+                    "contentMode": "toolkit-generator",
+                    "authorityDistribution": "GMless-distributed",
+                    "worldGenProtocol": {"genProcedure": [{"id": "home"}]},
+                },
+            },
+            "tableGenSetup": {
+                "relationshipSeeds": [{"from": "s1", "to": "s2", "text": "old friends"}],
+                "toneAnswers": [{"promptId": "home", "answer": "the rain garden"}],
+                "initialWorld": {"places": ["rain garden"]},
+                "facilitatorAssignment": {"mode": "rotating"},
+                "sourceEventIds": ["m_tablegen"],
+            },
+            "safetyDraft": {"stopSignal": "pause"},
+            "confirmationLedger": {
+                "table": {
+                    "summary": "The table confirmed the toolkit setup.",
+                    "sourceEventIds": ["m_confirm"],
+                }
+            },
+        }
+    }
+
+    result = tools.assemble_session_draft({"draftId": "draft_toolkit"}, workspace)
+
+    assert result["ok"] is True
+    assert result["session"]["tableGenSetup"]["initialWorld"]["places"] == ["rain garden"]
+    assert result["session"]["playerCharacters"] == []
+    assert "selectedDifficulty" not in result["session"]
+
+
 def test_record_table_confirmation_updates_prepare_confirmation_ledger():
     tools = StagePrepareSessionTools()
     workspace = {}

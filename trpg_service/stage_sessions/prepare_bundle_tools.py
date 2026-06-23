@@ -210,10 +210,16 @@ class StagePrepareBundleTools:
         return {"ok": result.ok, "errors": result.errors}
 
     def _readiness_error(self, session_doc: dict, workspace: dict) -> str | dict | None:
+        content_mode = self._content_mode(workspace)
+        is_toolkit = content_mode in {"toolkit-generator", "hybrid"}
+        if is_toolkit and not isinstance(session_doc.get("tableGenSetup"), dict):
+            return "missing_table_gen_setup"
         player_characters = session_doc.get("playerCharacters")
-        if not isinstance(player_characters, list) or not player_characters:
+        if not isinstance(player_characters, list):
+            player_characters = []
+        if not is_toolkit and not player_characters:
             return "missing_confirmed_player_characters"
-        if not _request_string(session_doc, "selectedDifficulty"):
+        if not is_toolkit and not _request_string(session_doc, "selectedDifficulty"):
             return "missing_selected_difficulty"
         safety = session_doc.get("safety")
         if not isinstance(safety, dict) or not _request_string(safety, "stopSignal"):
@@ -228,6 +234,18 @@ class StagePrepareBundleTools:
         if confirmation_error is not None:
             return confirmation_error
         return None
+
+    def _content_mode(self, workspace: dict) -> str:
+        prepare_workspace = workspace.get("prepareWorkspace")
+        if not isinstance(prepare_workspace, dict):
+            return "authored-scenario"
+        source_scenario = prepare_workspace.get("sourceScenario")
+        if not isinstance(source_scenario, dict):
+            return "authored-scenario"
+        lobby = source_scenario.get("lobby")
+        if not isinstance(lobby, dict):
+            return "authored-scenario"
+        return _request_string(lobby, "contentMode") or "authored-scenario"
 
     def _private_safety_error(self, safety: dict, workspace: dict) -> dict | None:
         prepare_workspace = workspace.get("prepareWorkspace")

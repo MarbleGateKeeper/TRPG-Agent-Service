@@ -172,6 +172,10 @@ def load_scenario_bundle_lobby(bundle_path: str | Path) -> ScenarioBundleLobby:
             ("id", "name", "impactSpoilerFree"),
         ),
     }
+    if "authorityDistribution" in meta:
+        lobby["authorityDistribution"] = meta["authorityDistribution"]
+    if "worldGenProtocol" in meta:
+        lobby["worldGenProtocol"] = meta["worldGenProtocol"]
     if table_character_creation:
         lobby["characterCreation"] = table_character_creation
     access_points = _compact_labeled_items(scenario.get("accessPoints") or [])

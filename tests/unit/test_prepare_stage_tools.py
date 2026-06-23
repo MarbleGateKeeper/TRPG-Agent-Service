@@ -71,6 +71,35 @@ def write_scenario_bundle(path: Path) -> tuple[Path, dict]:
     return path, manifest
 
 
+def write_toolkit_scenario_bundle(path: Path) -> tuple[Path, dict]:
+    manifest = {
+        "bundleType": "scenario",
+        "schemaVersion": "0.1",
+        "scenarioId": "garden-toolkit",
+        "producedBy": "build",
+        "handoffTo": "prepare",
+        "primary": {"role": "scenario", "file": "garden-toolkit.scn.json"},
+    }
+    scenario = {
+        "meta": {
+            "scenarioId": "garden-toolkit",
+            "schemaVersion": "0.1",
+            "contentMode": "toolkit-generator",
+            "authorityDistribution": "GMless-distributed",
+            "worldGenProtocol": {
+                "genProcedure": [{"id": "home", "prompt": "What place feels safe?"}],
+                "promptDecks": [{"id": "seasons", "cards": ["rain", "bloom"]}],
+                "facilitationKit": {"facilitatorMode": "rotating"},
+                "safetyMechanics": ["pause card first"],
+            },
+        }
+    }
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr("garden-toolkit.scn.json", json.dumps(scenario))
+    return path, manifest
+
+
 def add_scenario_artifact(engine, path: str, manifest: dict, source: dict | None = None) -> str:
     with session_scope(engine) as session:
         return add_artifact(
@@ -124,6 +153,34 @@ def test_read_scenario_lobby_reads_selected_bundle_and_caches_lobby(tmp_path):
     assert result["lobby"]["worldFacts"][0]["coreFacts"][0]["value"] == "closed"
     assert workspace["prepareWorkspace"]["sourceScenario"]["lobby"] == result["lobby"]
     assert workspace["prepareWorkspace"]["sourceScenario"]["path"] == str(bundle_path)
+
+
+def test_read_scenario_lobby_preserves_toolkit_metadata(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'prepare-tools.db'}")
+    create_tables(engine)
+    bundle_path, manifest = write_toolkit_scenario_bundle(
+        tmp_path / "garden-toolkit.scenario-bundle.zip"
+    )
+    artifact_id = add_scenario_artifact(engine, str(bundle_path), manifest)
+    tools = PrepareStageTools(engine=engine)
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {
+                "artifactId": artifact_id,
+                "scenarioId": "garden-toolkit",
+                "path": str(bundle_path),
+            }
+        }
+    }
+
+    result = tools.read_scenario_lobby({}, workspace)
+
+    assert result["ok"] is True
+    lobby = result["lobby"]
+    assert lobby["contentMode"] == "toolkit-generator"
+    assert lobby["authorityDistribution"] == "GMless-distributed"
+    assert lobby["worldGenProtocol"]["genProcedure"][0]["id"] == "home"
+    assert workspace["prepareWorkspace"]["sourceScenario"]["lobby"] == lobby
 
 
 def test_select_scenario_bundle_hides_stage_artifact_from_other_group(tmp_path):

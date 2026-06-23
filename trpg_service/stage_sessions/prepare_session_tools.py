@@ -199,23 +199,34 @@ class StagePrepareSessionTools:
         scenario_id = self._scenario_id(prepare_workspace)
         if scenario_id is None:
             return {"ok": False, "reason": "missing_source_scenario"}
-        player_characters = self._confirmed_player_characters(prepare_workspace)
-        if not player_characters:
-            return {
-                "ok": False,
-                "reason": "missing_confirmed_player_characters",
-            }
-        character_validation_error = validate_confirmed_prepare_characters(
-            prepare_workspace,
-        )
-        if character_validation_error is not None:
-            return character_validation_error
-        selected_difficulty = (
-            _request_string(request, "selectedDifficulty")
-            or _request_string(prepare_workspace.get("tableChoices") or {}, "selectedDifficulty")
-        )
-        if selected_difficulty is None:
-            return {"ok": False, "reason": "missing_selected_difficulty"}
+        source_lobby = self._source_lobby(workspace) or {}
+        content_mode = _request_string(source_lobby, "contentMode") or "authored-scenario"
+        is_toolkit = content_mode in {"toolkit-generator", "hybrid"}
+        if is_toolkit:
+            player_characters = []
+            if not isinstance(prepare_workspace.get("tableGenSetup"), dict):
+                return {"ok": False, "reason": "missing_table_gen_setup"}
+        else:
+            player_characters = self._confirmed_player_characters(prepare_workspace)
+            if not player_characters:
+                return {
+                    "ok": False,
+                    "reason": "missing_confirmed_player_characters",
+                }
+            character_validation_error = validate_confirmed_prepare_characters(
+                prepare_workspace,
+            )
+            if character_validation_error is not None:
+                return character_validation_error
+            selected_difficulty = (
+                _request_string(request, "selectedDifficulty")
+                or _request_string(
+                    prepare_workspace.get("tableChoices") or {},
+                    "selectedDifficulty",
+                )
+            )
+            if selected_difficulty is None:
+                return {"ok": False, "reason": "missing_selected_difficulty"}
         safety = request.get("safety")
         if not isinstance(safety, dict):
             safety = prepare_workspace.get("safetyDraft")
@@ -235,15 +246,19 @@ class StagePrepareSessionTools:
             return confirmation_error
         session = {
             "meta": {"scenarioId": scenario_id, "schemaVersion": "0.1"},
-            "selectedCasting": self._selected_casting(prepare_workspace),
             "playerCharacters": player_characters,
-            "selectedDifficulty": selected_difficulty,
-            "selectedOptionalRules": self._selected_optional_rules(
-                request,
-                prepare_workspace,
-            ),
             "safety": safety,
         }
+        if is_toolkit:
+            session["tableGenSetup"] = prepare_workspace["tableGenSetup"]
+            session.setdefault("playerCharacters", [])
+        else:
+            session["selectedCasting"] = self._selected_casting(prepare_workspace)
+            session["selectedDifficulty"] = selected_difficulty
+            session["selectedOptionalRules"] = self._selected_optional_rules(
+                request,
+                prepare_workspace,
+            )
         seats = self._seats_for_confirmed_characters(prepare_workspace, player_characters)
         if seats:
             session["seats"] = seats

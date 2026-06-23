@@ -217,6 +217,21 @@ def session_draft_with_seat() -> dict:
     return draft
 
 
+def toolkit_session_draft() -> dict:
+    return {
+        "meta": {"scenarioId": "dragon-gate", "schemaVersion": "0.1"},
+        "playerCharacters": [],
+        "tableGenSetup": {
+            "relationshipSeeds": [{"from": "s1", "to": "s2", "text": "old friends"}],
+            "toneAnswers": [{"promptId": "home", "answer": "the rain garden"}],
+            "initialWorld": {"places": ["rain garden"]},
+            "facilitatorAssignment": {"mode": "rotating"},
+            "sourceEventIds": ["m_tablegen"],
+        },
+        "safety": {"stopSignal": "pause"},
+    }
+
+
 def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal.db'}")
     create_tables(engine)
@@ -427,6 +442,102 @@ def test_seal_prepared_bundle_rejects_incomplete_session_readiness(tmp_path):
         assert result == {"ok": False, "reason": reason}
         assert prepared_artifacts(engine) == []
         assert "sealedPreparedBundle" not in workspace["prepareWorkspace"]
+
+
+def test_seal_prepared_bundle_allows_toolkit_without_characters_or_difficulty(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-toolkit.db'}")
+    create_tables(engine)
+    scenario_path, scenario_manifest = write_scenario_bundle(
+        tmp_path / "dragon-gate.scenario-bundle.zip"
+    )
+    scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
+    tools = StagePrepareBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {
+                "artifactId": scenario_artifact_id,
+                "lobby": {"contentMode": "toolkit-generator"},
+            },
+            "confirmationLedger": {
+                "table": {
+                    "summary": "The table confirmed the toolkit setup.",
+                    "sourceEventIds": ["m_confirm"],
+                },
+            },
+        },
+        "draftVersions": [
+            {
+                "id": "draft_toolkit",
+                "draftType": "session",
+                "version": 1,
+                "content": toolkit_session_draft(),
+            }
+        ],
+    }
+
+    result = tools.seal_prepared_bundle({"draftId": "draft_toolkit"}, workspace)
+
+    assert result["ok"] is True
+    [artifact] = prepared_artifacts(engine)
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        sealed_session = json.loads(
+            archive.read("dragon-gate.session.json").decode("utf-8")
+        )
+        run_state = json.loads(archive.read("dragon-gate.run.json").decode("utf-8"))
+    assert sealed_session["tableGenSetup"]["initialWorld"]["places"] == ["rain garden"]
+    assert sealed_session["playerCharacters"] == []
+    assert "selectedDifficulty" not in sealed_session
+    assert run_state["party"] == []
+
+
+def test_seal_prepared_bundle_rejects_toolkit_without_table_generation_setup(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-toolkit-missing.db'}")
+    create_tables(engine)
+    scenario_path, scenario_manifest = write_scenario_bundle(
+        tmp_path / "dragon-gate.scenario-bundle.zip"
+    )
+    scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
+    tools = StagePrepareBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    session_doc = toolkit_session_draft()
+    session_doc.pop("tableGenSetup")
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {
+                "artifactId": scenario_artifact_id,
+                "lobby": {"contentMode": "toolkit-generator"},
+            },
+            "confirmationLedger": {
+                "table": {
+                    "summary": "The table confirmed the toolkit setup.",
+                    "sourceEventIds": ["m_confirm"],
+                },
+            },
+        },
+        "draftVersions": [
+            {
+                "id": "draft_toolkit",
+                "draftType": "session",
+                "version": 1,
+                "content": session_doc,
+            }
+        ],
+    }
+
+    result = tools.seal_prepared_bundle({"draftId": "draft_toolkit"}, workspace)
+
+    assert result == {"ok": False, "reason": "missing_table_gen_setup"}
+    assert prepared_artifacts(engine) == []
+    assert "sealedPreparedBundle" not in workspace["prepareWorkspace"]
 
 
 def test_seal_prepared_bundle_validates_prepare_content_extensions(tmp_path):
