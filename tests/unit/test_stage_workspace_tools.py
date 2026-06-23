@@ -269,6 +269,22 @@ async def test_stage_workspace_prompt_injects_indexes_without_large_draft_bodies
                         }
                     ],
                 },
+                "confirmationLedgers": {
+                    "rule-package": {
+                        "productType": "rule-package",
+                        "milestones": {},
+                        "requiredConfirmations": [
+                            {
+                                "kind": "rule-package-input-scope",
+                                "status": "confirmed",
+                                "summary": "Author accepted the rule package scope.",
+                                "sourceEventIds": ["sev_rule_scope"],
+                                "rawTranscript": "NEVER_PROMPT_RULE_LEDGER_RAW",
+                            }
+                        ],
+                        "clearanceItems": [],
+                    }
+                },
             },
             "prepareWorkspace": {
                 "confirmationLedger": {
@@ -350,8 +366,10 @@ async def test_stage_workspace_prompt_injects_indexes_without_large_draft_bodies
     assert "art_source_keep" in prompt
     assert "Dragon senate tone" in prompt
     assert "confirmationLedger" in prompt
+    assert "confirmationLedgers" in prompt
     assert "scope_budget" in prompt
     assert "difficulty-presets" in prompt
+    assert "rule-package-input-scope" in prompt
     assert "fact_gate_name" in prompt
     assert "Table confirmed characters, safety, and difficulty." in prompt
     assert "fact_moon_oath" in prompt
@@ -364,6 +382,7 @@ async def test_stage_workspace_prompt_injects_indexes_without_large_draft_bodies
     assert "NEVER_PROMPT_INDEX_DETAILS" not in prompt
     assert "NEVER_PROMPT_PENDING_FACT_DETAILS" not in prompt
     assert "NEVER_PROMPT_LEDGER_RAW" not in prompt
+    assert "NEVER_PROMPT_RULE_LEDGER_RAW" not in prompt
     assert "NEVER_PROMPT_PREPARE_LEDGER_RAW" not in prompt
     assert "art_prompt_hidden" not in prompt
 

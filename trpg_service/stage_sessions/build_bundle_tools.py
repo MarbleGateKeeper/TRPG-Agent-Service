@@ -28,6 +28,21 @@ REQUIRED_SCENARIO_CONFIRMATIONS = (
     "rules-full-mechanics",
 )
 
+REQUIRED_BACKGROUND_PACKAGE_CONFIRMATIONS = (
+    "background-package-scope",
+    "background-package-canon-contents",
+    "background-package-hard-constraints",
+    "background-package-canon-fidelity",
+)
+
+REQUIRED_RULE_PACKAGE_CONFIRMATIONS = (
+    "rule-package-input-scope",
+    "rule-package-mechanics-full",
+    "rule-package-content-catalog-runtime-extensible",
+    "rule-package-worked-examples-coverage",
+    "rule-package-overrides-conflicts",
+)
+
 BUILD_CONFIRMATION_DONE_STATUSES = {
     "accepted",
     "accepted-with-edits",
@@ -173,6 +188,15 @@ class StageBuildBundleTools:
         validation_error = self._draft_validation_error(draft)
         if validation_error is not None:
             return validation_error
+        preseal_error = self._library_preseal_error(
+            draft=draft,
+            package=package,
+            workspace=workspace,
+            product_type="background-package",
+            required_confirmations=REQUIRED_BACKGROUND_PACKAGE_CONFIRMATIONS,
+        )
+        if preseal_error is not None:
+            return preseal_error
         package_id = self._package_id(request, package, "background-package")
         package_file = f"{package_id}.bgpkg.json"
         manifest = self._build_library_manifest(
@@ -182,7 +206,11 @@ class StageBuildBundleTools:
             primary_file=package_file,
         )
         seal_id = _request_string(request, "sealId") or f"stage-{uuid4().hex}"
-        provenance = self._build_provenance(draft, workspace)
+        provenance = self._build_provenance(
+            draft,
+            workspace,
+            product_type="background-package",
+        )
         bundle_path = self._write_background_package_bundle(
             seal_id=seal_id,
             safe_id=package_id,
@@ -240,6 +268,15 @@ class StageBuildBundleTools:
         validation_error = self._draft_validation_error(draft)
         if validation_error is not None:
             return validation_error
+        preseal_error = self._library_preseal_error(
+            draft=draft,
+            package=package,
+            workspace=workspace,
+            product_type="rule-package",
+            required_confirmations=REQUIRED_RULE_PACKAGE_CONFIRMATIONS,
+        )
+        if preseal_error is not None:
+            return preseal_error
         package_id = self._package_id(request, package, "rule-package")
         package_file = f"{package_id}.ruleengine.json"
         manifest = self._build_library_manifest(
@@ -249,7 +286,11 @@ class StageBuildBundleTools:
             primary_file=package_file,
         )
         seal_id = _request_string(request, "sealId") or f"stage-{uuid4().hex}"
-        provenance = self._build_provenance(draft, workspace)
+        provenance = self._build_provenance(
+            draft,
+            workspace,
+            product_type="rule-package",
+        )
         bundle_path = self._write_rule_package_bundle(
             seal_id=seal_id,
             safe_id=package_id,
@@ -522,7 +563,13 @@ class StageBuildBundleTools:
             "mustNotContain": ["*.review.md", "*.camp.json"],
         }
 
-    def _build_provenance(self, draft: dict, workspace: dict) -> dict:
+    def _build_provenance(
+        self,
+        draft: dict,
+        workspace: dict,
+        *,
+        product_type: str | None = None,
+    ) -> dict:
         provenance = {
             "type": "build-world-stage",
             "draftId": draft["id"],
@@ -531,7 +578,7 @@ class StageBuildBundleTools:
             "summaries": workspace.get("summaries") or [],
             "materialIndex": _compact_material_index(workspace.get("materialIndex")),
         }
-        ledger = self._confirmation_ledger(workspace)
+        ledger = self._confirmation_ledger(workspace, product_type=product_type)
         if ledger is not None:
             provenance["confirmationLedger"] = compact_confirmation_ledger(ledger)
         return provenance
@@ -562,6 +609,52 @@ class StageBuildBundleTools:
             }
         return None
 
+    def _library_preseal_error(
+        self,
+        *,
+        draft: dict,
+        package: dict,
+        workspace: dict,
+        product_type: str,
+        required_confirmations: tuple[str, ...],
+    ) -> dict | None:
+        draft_id = draft.get("id")
+        ledger_error = self._library_confirmation_ledger_error(
+            draft=draft,
+            workspace=workspace,
+            product_type=product_type,
+            required_confirmations=required_confirmations,
+        )
+        if ledger_error is not None:
+            return ledger_error
+        workspace_index_error = self._workspace_index_clearance_error(
+            draft_id,
+            workspace,
+        )
+        if workspace_index_error is not None:
+            return workspace_index_error
+        pending_review_path = self._pending_review_path(package)
+        if pending_review_path is not None:
+            return {
+                "ok": False,
+                "reason": "pending_review_in_draft",
+                "draftId": draft_id,
+                "path": pending_review_path,
+            }
+        if self.validation_bridge is None:
+            return {
+                "ok": False,
+                "reason": "missing_validation_bridge",
+                "draftId": draft_id,
+            }
+        if self.bundle_bridge is None:
+            return {
+                "ok": False,
+                "reason": "missing_bundle_bridge",
+                "draftId": draft_id,
+            }
+        return None
+
     def _confirmation_ledger_error(
         self,
         draft: dict,
@@ -569,7 +662,7 @@ class StageBuildBundleTools:
     ) -> dict | None:
         draft_id = draft.get("id")
         draft_version = draft.get("version")
-        ledger = self._confirmation_ledger(workspace)
+        ledger = self._confirmation_ledger(workspace, product_type="scenario")
         if ledger is None:
             return {
                 "ok": False,
@@ -644,10 +737,83 @@ class StageBuildBundleTools:
                 }
         return None
 
-    def _confirmation_ledger(self, workspace: dict) -> dict | None:
+    def _library_confirmation_ledger_error(
+        self,
+        *,
+        draft: dict,
+        workspace: dict,
+        product_type: str,
+        required_confirmations: tuple[str, ...],
+    ) -> dict | None:
+        draft_id = draft.get("id")
+        draft_version = draft.get("version")
+        ledger = self._confirmation_ledger(workspace, product_type=product_type)
+        if ledger is None:
+            return {
+                "ok": False,
+                "reason": "missing_build_confirmation_ledger",
+                "draftId": draft_id,
+            }
+        if ledger.get("productType") != product_type:
+            return {
+                "ok": False,
+                "reason": "invalid_build_confirmation_ledger_product",
+                "draftId": draft_id,
+                "productType": ledger.get("productType"),
+            }
+        required = ledger.get("requiredConfirmations")
+        required_by_kind = {
+            item.get("kind"): item
+            for item in required or []
+            if isinstance(item, dict) and isinstance(item.get("kind"), str)
+        }
+        for kind in required_confirmations:
+            confirmation = required_by_kind.get(kind)
+            if not self._valid_build_confirmation(
+                confirmation,
+                draft_id=draft_id,
+                draft_version=draft_version,
+            ):
+                stale = self._stale_confirmation_error(
+                    confirmation,
+                    draft_id=draft_id,
+                    draft_version=draft_version,
+                )
+                if stale is not None:
+                    return stale
+                return {
+                    "ok": False,
+                    "reason": "missing_build_required_confirmation",
+                    "draftId": draft_id,
+                    "confirmation": kind,
+                }
+        for item in ledger.get("clearanceItems") or []:
+            if not isinstance(item, dict):
+                continue
+            if self._is_open_build_status(item.get("status")):
+                return {
+                    "ok": False,
+                    "reason": "open_build_clearance_item",
+                    "draftId": draft_id,
+                    "itemId": item.get("id"),
+                }
+        return None
+
+    def _confirmation_ledger(
+        self,
+        workspace: dict,
+        *,
+        product_type: str | None = None,
+    ) -> dict | None:
         build_workspace = workspace.get("buildWorkspace")
         if not isinstance(build_workspace, dict):
             return None
+        if product_type is not None:
+            ledgers = build_workspace.get("confirmationLedgers")
+            if isinstance(ledgers, dict):
+                ledger = ledgers.get(product_type)
+                if isinstance(ledger, dict):
+                    return ledger
         ledger = build_workspace.get("confirmationLedger")
         return ledger if isinstance(ledger, dict) else None
 

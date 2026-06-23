@@ -82,6 +82,83 @@ def test_record_build_confirmation_stores_required_confirmation_by_kind():
     ]
 
 
+def test_record_build_confirmation_can_start_rule_package_ledger():
+    tools = StageBuildLedgerTools()
+    workspace = {}
+
+    result = tools.record_build_confirmation(
+        {
+            "productType": "rule-package",
+            "kind": "rule-package-input-scope",
+            "category": "required",
+            "status": "confirmed",
+            "summary": "Author confirmed the reusable rule-engine scope.",
+            "draftId": "draft_rule_1",
+            "sourceEventIds": ["sev_rule_scope"],
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert workspace["buildWorkspace"]["confirmationLedger"]["productType"] == (
+        "rule-package"
+    )
+    assert workspace["buildWorkspace"]["confirmationLedger"][
+        "requiredConfirmations"
+    ] == [
+        {
+            "kind": "rule-package-input-scope",
+            "status": "confirmed",
+            "summary": "Author confirmed the reusable rule-engine scope.",
+            "appliesToDraftId": "draft_rule_1",
+            "sourceEventIds": ["sev_rule_scope"],
+        }
+    ]
+
+
+def test_record_build_confirmation_preserves_existing_different_product_ledger():
+    tools = StageBuildLedgerTools()
+    workspace = {
+        "buildWorkspace": {
+            "confirmationLedger": {
+                "productType": "scenario",
+                "milestones": {},
+                "requiredConfirmations": [],
+                "clearanceItems": [],
+            }
+        }
+    }
+
+    result = tools.record_build_confirmation(
+        {
+            "productType": "rule-package",
+            "kind": "rule-package-input-scope",
+            "category": "required",
+            "status": "confirmed",
+            "summary": "Author confirmed the reusable rule-engine scope.",
+            "draftId": "draft_rule_1",
+            "sourceEventIds": ["sev_rule_scope"],
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert workspace["buildWorkspace"]["confirmationLedger"]["productType"] == (
+        "scenario"
+    )
+    assert workspace["buildWorkspace"]["confirmationLedgers"]["rule-package"][
+        "requiredConfirmations"
+    ] == [
+        {
+            "kind": "rule-package-input-scope",
+            "status": "confirmed",
+            "summary": "Author confirmed the reusable rule-engine scope.",
+            "appliesToDraftId": "draft_rule_1",
+            "sourceEventIds": ["sev_rule_scope"],
+        }
+    ]
+
+
 def test_record_build_confirmation_rejects_missing_evidence():
     tools = StageBuildLedgerTools()
     workspace = {}

@@ -1204,6 +1204,7 @@ def _stage_workspace_prompt_entry(stage_workspace: dict) -> dict:
         elif key in {
             "draftArtifacts",
             "confirmationLedger",
+            "confirmationLedgers",
             "sourceScenario",
             "sourcePreparedBundle",
             "tableChoices",
@@ -1214,6 +1215,8 @@ def _stage_workspace_prompt_entry(stage_workspace: dict) -> dict:
         }:
             if key == "confirmationLedger":
                 entry[key] = compact_confirmation_ledger(value)
+            elif key == "confirmationLedgers":
+                entry[key] = _confirmation_ledgers_prompt_entry(value)
             else:
                 entry[key] = _compact_prompt_value(value)
     return entry
@@ -1227,6 +1230,16 @@ def _sealed_artifact_prompt_entry(value) -> dict:
         "kind": value.get("kind"),
         "bundleStatus": value.get("bundleStatus"),
         "validationStatus": value.get("validationStatus"),
+    }
+
+
+def _confirmation_ledgers_prompt_entry(value) -> dict:
+    if not isinstance(value, dict):
+        return {}
+    return {
+        str(key): compact_confirmation_ledger(ledger)
+        for key, ledger in value.items()
+        if isinstance(ledger, dict)
     }
 
 

@@ -207,6 +207,53 @@ def build_confirmation_ledger(draft_id: str = "draft_scn_1") -> dict:
     }
 
 
+def background_confirmation_ledger(draft_id: str = "draft_bg_1") -> dict:
+    def confirmation(kind: str, status: str = "confirmed") -> dict:
+        return {
+            "kind": kind,
+            "status": status,
+            "appliesToDraftId": draft_id,
+            "summary": f"Author accepted {kind}.",
+            "sourceEventIds": [f"sev_{kind}"],
+        }
+
+    return {
+        "productType": "background-package",
+        "milestones": {},
+        "requiredConfirmations": [
+            confirmation("background-package-scope"),
+            confirmation("background-package-canon-contents"),
+            confirmation("background-package-hard-constraints"),
+            confirmation("background-package-canon-fidelity"),
+        ],
+        "clearanceItems": [],
+    }
+
+
+def rule_confirmation_ledger(draft_id: str = "draft_rule_1") -> dict:
+    def confirmation(kind: str, status: str = "confirmed") -> dict:
+        return {
+            "kind": kind,
+            "status": status,
+            "appliesToDraftId": draft_id,
+            "summary": f"Author accepted {kind}.",
+            "sourceEventIds": [f"sev_{kind}"],
+        }
+
+    return {
+        "productType": "rule-package",
+        "milestones": {},
+        "requiredConfirmations": [
+            confirmation("rule-package-input-scope"),
+            confirmation("rule-package-mechanics-full"),
+            confirmation("rule-package-content-catalog-runtime-extensible"),
+            confirmation("rule-package-worked-examples-coverage"),
+            confirmation("rule-package-overrides-conflicts", status="not-applicable"),
+        ],
+        "clearanceItems": [],
+    }
+
+
 def build_confirmation_ledger_with_raw_fields() -> dict:
     ledger = build_confirmation_ledger()
     ledger["milestones"]["scope_budget"]["rawTranscript"] = (
@@ -588,6 +635,7 @@ def test_seal_background_package_bundle_verifies_registers_and_updates_workspace
     tools = StageBuildBundleTools(
         engine=engine,
         artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
         bundle_bridge=bundle_bridge,
     )
     workspace = {
@@ -598,7 +646,8 @@ def test_seal_background_package_bundle_verifies_registers_and_updates_workspace
                     "version": 1,
                     "title": "Old City",
                 }
-            }
+            },
+            "confirmationLedger": background_confirmation_ledger(),
         },
         "draftVersions": [
             {
@@ -652,6 +701,16 @@ def test_seal_background_package_bundle_verifies_registers_and_updates_workspace
     }
     assert package == background_package_draft()
     assert provenance["draftId"] == "draft_bg_1"
+    assert provenance["confirmationLedger"]["productType"] == "background-package"
+    assert [
+        item["kind"]
+        for item in provenance["confirmationLedger"]["requiredConfirmations"]
+    ] == [
+        "background-package-scope",
+        "background-package-canon-contents",
+        "background-package-hard-constraints",
+        "background-package-canon-fidelity",
+    ]
     assert "old-city.bgpkg.json" in index_md
     assert bundle_bridge.calls == [bundle_path]
 
@@ -665,6 +724,7 @@ def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_regis
     tools = StageBuildBundleTools(
         engine=engine,
         artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
         bundle_bridge=bundle_bridge,
     )
     workspace = {
@@ -675,7 +735,8 @@ def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_regis
                     "version": 1,
                     "title": "Risk Die",
                 }
-            }
+            },
+            "confirmationLedger": rule_confirmation_ledger(),
         },
         "draftVersions": [
             {
@@ -707,6 +768,7 @@ def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_regis
     with ZipFile(bundle_path, "r") as archive:
         manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
         package = json.loads(archive.read("risk-die.ruleengine.json").decode("utf-8"))
+        provenance = json.loads(archive.read("build-provenance.json").decode("utf-8"))
         engine_py = archive.read("engine.py").decode("utf-8")
         rules_md = archive.read("rules.md").decode("utf-8")
         moves = json.loads(archive.read("content/moves.json").decode("utf-8"))
@@ -714,6 +776,17 @@ def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_regis
     assert manifest["bundleType"] == "rule-package"
     assert manifest["primary"] == {"role": "rule-engine", "file": "risk-die.ruleengine.json"}
     assert package == rule_package_draft_with_bodies()
+    assert provenance["confirmationLedger"]["productType"] == "rule-package"
+    assert [
+        item["kind"]
+        for item in provenance["confirmationLedger"]["requiredConfirmations"]
+    ] == [
+        "rule-package-input-scope",
+        "rule-package-mechanics-full",
+        "rule-package-content-catalog-runtime-extensible",
+        "rule-package-worked-examples-coverage",
+        "rule-package-overrides-conflicts",
+    ]
     assert "def resolve(" in engine_py
     assert "'source': 'draft'" in engine_py
     assert rules_md == "# Risk Die\nRoll one die from the validated draft."
@@ -727,9 +800,11 @@ def test_seal_rule_package_request_bodies_do_not_override_validated_draft(tmp_pa
     tools = StageBuildBundleTools(
         engine=engine,
         artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
         bundle_bridge=RecordingBundleBridge(ok=True),
     )
     workspace = {
+        "buildWorkspace": {"confirmationLedger": rule_confirmation_ledger()},
         "draftVersions": [
             {
                 "id": "draft_rule_1",
@@ -777,6 +852,7 @@ def test_seal_rule_package_reads_bodies_from_files_map(tmp_path):
     tools = StageBuildBundleTools(
         engine=engine,
         artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
         bundle_bridge=RecordingBundleBridge(ok=True),
     )
     package = rule_package_draft()
@@ -791,6 +867,7 @@ def test_seal_rule_package_reads_bodies_from_files_map(tmp_path):
         "content/moves.json": [{"id": "files-map-push"}],
     }
     workspace = {
+        "buildWorkspace": {"confirmationLedger": rule_confirmation_ledger()},
         "draftVersions": [
             {
                 "id": "draft_rule_1",
@@ -822,9 +899,11 @@ def test_seal_background_package_rejects_bundle_verification_failure(tmp_path):
     tools = StageBuildBundleTools(
         engine=engine,
         artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
         bundle_bridge=RecordingBundleBridge(ok=False),
     )
     workspace = {
+        "buildWorkspace": {"confirmationLedger": background_confirmation_ledger()},
         "draftVersions": [
             {
                 "id": "draft_bg_1",
@@ -842,7 +921,327 @@ def test_seal_background_package_rejects_bundle_verification_failure(tmp_path):
     assert result["reason"] == "background_package_bundle_verification_failed"
     assert result["verificationReport"]["status"] == "invalid"
     assert artifacts_of_kind(engine, "background-package") == []
-    assert "buildWorkspace" not in workspace
+    assert "sealedBackgroundPackage" not in workspace["buildWorkspace"]
+
+
+def test_seal_background_package_rejects_missing_confirmation_ledger(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_bg_1",
+                "draftType": "background-package",
+                "version": 1,
+                "content": background_package_draft(),
+                "validation": validation_ok("background-package"),
+            }
+        ],
+    }
+
+    result = tools.seal_background_package({"draftId": "draft_bg_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "missing_build_confirmation_ledger",
+        "draftId": "draft_bg_1",
+    }
+    assert artifacts_of_kind(engine, "background-package") == []
+    assert not (tmp_path / "artifacts" / "background-package").exists()
+
+
+def test_seal_background_package_rejects_wrong_confirmation_product(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = {
+        "buildWorkspace": {"confirmationLedger": build_confirmation_ledger()},
+        "draftVersions": [
+            {
+                "id": "draft_bg_1",
+                "draftType": "background-package",
+                "version": 1,
+                "content": background_package_draft(),
+                "validation": validation_ok("background-package"),
+            }
+        ],
+    }
+
+    result = tools.seal_background_package({"draftId": "draft_bg_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "invalid_build_confirmation_ledger_product",
+        "draftId": "draft_bg_1",
+        "productType": "scenario",
+    }
+    assert artifacts_of_kind(engine, "background-package") == []
+    assert not (tmp_path / "artifacts" / "background-package").exists()
+
+
+def test_seal_background_package_rejects_unconfirmed_canon_requirement(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    ledger = background_confirmation_ledger()
+    ledger["requiredConfirmations"] = [
+        item
+        for item in ledger["requiredConfirmations"]
+        if item["kind"] != "background-package-canon-fidelity"
+    ]
+    workspace = {
+        "buildWorkspace": {"confirmationLedger": ledger},
+        "draftVersions": [
+            {
+                "id": "draft_bg_1",
+                "draftType": "background-package",
+                "version": 1,
+                "content": background_package_draft(),
+                "validation": validation_ok("background-package"),
+            }
+        ],
+    }
+
+    result = tools.seal_background_package({"draftId": "draft_bg_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "missing_build_required_confirmation",
+        "draftId": "draft_bg_1",
+        "confirmation": "background-package-canon-fidelity",
+    }
+    assert artifacts_of_kind(engine, "background-package") == []
+    assert not (tmp_path / "artifacts" / "background-package").exists()
+
+
+def test_seal_background_package_rejects_pending_review_in_draft(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    package = background_package_draft()
+    package["canon"]["entities"][0]["coreFacts"] = [
+        {
+            "id": "fact_gate_origin",
+            "status": "pending-review",
+            "summary": "The AI supplied an origin legend.",
+        }
+    ]
+    workspace = {
+        "buildWorkspace": {"confirmationLedger": background_confirmation_ledger()},
+        "draftVersions": [
+            {
+                "id": "draft_bg_1",
+                "draftType": "background-package",
+                "version": 1,
+                "content": package,
+                "validation": validation_ok("background-package"),
+            }
+        ],
+    }
+
+    result = tools.seal_background_package({"draftId": "draft_bg_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "pending_review_in_draft",
+        "draftId": "draft_bg_1",
+        "path": "canon.entities[0].coreFacts[0].status",
+    }
+    assert artifacts_of_kind(engine, "background-package") == []
+    assert not (tmp_path / "artifacts" / "background-package").exists()
+
+
+def test_seal_rule_package_rejects_missing_confirmation_ledger(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_rule_1",
+                "draftType": "rule-package",
+                "version": 1,
+                "content": rule_package_draft(),
+                "validation": validation_ok("rule-package"),
+            }
+        ],
+    }
+
+    result = tools.seal_rule_package({"draftId": "draft_rule_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "missing_build_confirmation_ledger",
+        "draftId": "draft_rule_1",
+    }
+    assert artifacts_of_kind(engine, "rule-package") == []
+    assert not (tmp_path / "artifacts" / "rule-package").exists()
+
+
+def test_seal_rule_package_uses_product_specific_confirmation_ledger(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = {
+        "buildWorkspace": {
+            "confirmationLedger": build_confirmation_ledger(),
+            "confirmationLedgers": {
+                "rule-package": rule_confirmation_ledger(),
+            },
+        },
+        "draftVersions": [
+            {
+                "id": "draft_rule_1",
+                "draftType": "rule-package",
+                "version": 1,
+                "content": rule_package_draft(),
+                "validation": validation_ok("rule-package"),
+            }
+        ],
+    }
+
+    result = tools.seal_rule_package({"draftId": "draft_rule_1"}, workspace)
+
+    assert result["ok"] is True
+    [artifact] = artifacts_of_kind(engine, "rule-package")
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        provenance = json.loads(archive.read("build-provenance.json").decode("utf-8"))
+    assert provenance["confirmationLedger"]["productType"] == "rule-package"
+
+
+def test_seal_rule_package_rejects_unconfirmed_mechanics(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    ledger = rule_confirmation_ledger()
+    ledger["requiredConfirmations"] = [
+        item
+        for item in ledger["requiredConfirmations"]
+        if item["kind"] != "rule-package-mechanics-full"
+    ]
+    workspace = {
+        "buildWorkspace": {"confirmationLedger": ledger},
+        "draftVersions": [
+            {
+                "id": "draft_rule_1",
+                "draftType": "rule-package",
+                "version": 1,
+                "content": rule_package_draft(),
+                "validation": validation_ok("rule-package"),
+            }
+        ],
+    }
+
+    result = tools.seal_rule_package({"draftId": "draft_rule_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "missing_build_required_confirmation",
+        "draftId": "draft_rule_1",
+        "confirmation": "rule-package-mechanics-full",
+    }
+    assert artifacts_of_kind(engine, "rule-package") == []
+    assert not (tmp_path / "artifacts" / "rule-package").exists()
+
+
+def test_seal_rule_package_rejects_missing_validation_bridge_without_writing(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = {
+        "buildWorkspace": {"confirmationLedger": rule_confirmation_ledger()},
+        "draftVersions": [
+            {
+                "id": "draft_rule_1",
+                "draftType": "rule-package",
+                "version": 1,
+                "content": rule_package_draft(),
+                "validation": validation_ok("rule-package"),
+            }
+        ],
+    }
+
+    result = tools.seal_rule_package({"draftId": "draft_rule_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "missing_validation_bridge",
+        "draftId": "draft_rule_1",
+    }
+    assert artifacts_of_kind(engine, "rule-package") == []
+    assert not (tmp_path / "artifacts" / "rule-package").exists()
+
+
+def test_seal_rule_package_rejects_missing_bundle_bridge_without_writing(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+    )
+    workspace = {
+        "buildWorkspace": {"confirmationLedger": rule_confirmation_ledger()},
+        "draftVersions": [
+            {
+                "id": "draft_rule_1",
+                "draftType": "rule-package",
+                "version": 1,
+                "content": rule_package_draft(),
+                "validation": validation_ok("rule-package"),
+            }
+        ],
+    }
+
+    result = tools.seal_rule_package({"draftId": "draft_rule_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "missing_bundle_bridge",
+        "draftId": "draft_rule_1",
+    }
+    assert artifacts_of_kind(engine, "rule-package") == []
+    assert not (tmp_path / "artifacts" / "rule-package").exists()
 
 
 def test_seal_rule_package_ignores_unsafe_declared_members(tmp_path):
@@ -851,11 +1250,13 @@ def test_seal_rule_package_ignores_unsafe_declared_members(tmp_path):
     tools = StageBuildBundleTools(
         engine=engine,
         artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
         bundle_bridge=RecordingBundleBridge(ok=True),
     )
     package = rule_package_draft()
     package["data"] = ["../secret.json", "content/moves.json"]
     workspace = {
+        "buildWorkspace": {"confirmationLedger": rule_confirmation_ledger()},
         "draftVersions": [
             {
                 "id": "draft_rule_1",
@@ -883,6 +1284,7 @@ def test_seal_rule_package_ignores_unsafe_draft_file_contents(tmp_path):
     tools = StageBuildBundleTools(
         engine=engine,
         artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
         bundle_bridge=RecordingBundleBridge(ok=True),
     )
     package = rule_package_draft()
@@ -892,6 +1294,7 @@ def test_seal_rule_package_ignores_unsafe_draft_file_contents(tmp_path):
         "content/moves.json": [{"id": "safe-draft-move"}],
     }
     workspace = {
+        "buildWorkspace": {"confirmationLedger": rule_confirmation_ledger()},
         "draftVersions": [
             {
                 "id": "draft_rule_1",

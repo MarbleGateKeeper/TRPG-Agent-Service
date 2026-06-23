@@ -36,7 +36,10 @@ class StageBuildLedgerTools:
             "sourceEventIds": source_event_ids,
         }
         entry = _without_none(entry)
-        ledger = _build_confirmation_ledger(workspace)
+        ledger = _build_confirmation_ledger(
+            workspace,
+            product_type=_request_string(request, "productType"),
+        )
         if category == "milestone":
             ledger["milestones"][kind] = entry
         else:
@@ -66,23 +69,36 @@ class StageBuildLedgerTools:
             "sourceEventIds": source_event_ids,
         }
         entry = _without_none(entry)
-        ledger = _build_confirmation_ledger(workspace)
+        ledger = _build_confirmation_ledger(
+            workspace,
+            product_type=_request_string(request, "productType"),
+        )
         _upsert_by_key(ledger["clearanceItems"], "id", entry)
         return {"ok": True, "clearanceItem": entry, "confirmationLedger": ledger}
 
 
-def _build_confirmation_ledger(workspace: dict) -> dict:
+def _build_confirmation_ledger(
+    workspace: dict,
+    *,
+    product_type: str | None = None,
+) -> dict:
     build_workspace = workspace.setdefault("buildWorkspace", {})
-    ledger = build_workspace.setdefault(
-        "confirmationLedger",
-        {
-            "productType": "scenario",
-            "milestones": {},
-            "requiredConfirmations": [],
-            "clearanceItems": [],
-        },
-    )
-    ledger.setdefault("productType", "scenario")
+    product_type = product_type or "scenario"
+    ledger = build_workspace.get("confirmationLedger")
+    if not isinstance(ledger, dict):
+        ledger = _new_confirmation_ledger(product_type)
+        build_workspace["confirmationLedger"] = ledger
+    elif _request_string(ledger, "productType") not in {None, product_type}:
+        ledgers = build_workspace.setdefault("confirmationLedgers", {})
+        if not isinstance(ledgers, dict):
+            ledgers = {}
+            build_workspace["confirmationLedgers"] = ledgers
+        product_ledger = ledgers.get(product_type)
+        if not isinstance(product_ledger, dict):
+            product_ledger = _new_confirmation_ledger(product_type)
+            ledgers[product_type] = product_ledger
+        ledger = product_ledger
+    ledger.setdefault("productType", product_type)
     milestones = ledger.setdefault("milestones", {})
     if not isinstance(milestones, dict):
         ledger["milestones"] = {}
@@ -93,6 +109,15 @@ def _build_confirmation_ledger(workspace: dict) -> dict:
     if not isinstance(clearance, list):
         ledger["clearanceItems"] = []
     return ledger
+
+
+def _new_confirmation_ledger(product_type: str) -> dict:
+    return {
+        "productType": product_type,
+        "milestones": {},
+        "requiredConfirmations": [],
+        "clearanceItems": [],
+    }
 
 
 def _request_string(request: dict, key: str) -> str | None:

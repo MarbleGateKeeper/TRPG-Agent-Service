@@ -83,10 +83,11 @@ def default_stage_tool_specs() -> dict[str, str]:
         ),
         "record_build_confirmation": (
             "Record internal build-world evidence after the AI has shown "
-            "substantive milestone, difficulty, rules, or player-packaging "
-            "content to the author and received an accepted/edited/resolved "
-            "natural-language decision. This is a sealing ledger, not a QQ "
-            "command or rollback feature."
+            "substantive scenario, background-package, or rule-package content "
+            "to the author and received an accepted/edited/resolved "
+            "natural-language decision. Include productType when recording "
+            "standalone background-package or rule-package evidence. This is "
+            "a sealing ledger, not a QQ command or rollback feature."
         ),
         "record_build_clearance": (
             "Record that a build-world pending-review fact, review item, "
@@ -106,12 +107,23 @@ def default_stage_tool_specs() -> dict[str, str]:
         ),
         "seal_background_package": (
             "Package a validated build-world background-package draft into a "
-            "standalone reusable library artifact."
+            "standalone reusable library artifact only after the internal "
+            "build confirmation ledger uses productType background-package, "
+            "records author confirmation of scope, canon contents, hard "
+            "constraints, and canon-fidelity clearance, has no open clearance "
+            "items or pending-review draft facts, and validation/bundle bridges "
+            "are configured."
         ),
         "seal_rule_package": (
             "Package a validated build-world rule-package draft into a "
             "standalone reusable library artifact. File bodies come from the "
-            "validated draft, not from the sealing request."
+            "validated draft, not from the sealing request. Seal only after "
+            "the internal build confirmation ledger uses productType "
+            "rule-package, records author confirmation of input scope, full "
+            "mechanics, content catalog/runtime extensibility, worked-example "
+            "coverage, and overrides/conflicts handling, has no open clearance "
+            "items or pending-review draft facts, and validation/bundle bridges "
+            "are configured."
         ),
         "select_scenario_bundle": (
             "Select and contract-check a scenario bundle when prepare-world has "
