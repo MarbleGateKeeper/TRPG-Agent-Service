@@ -92,6 +92,7 @@ class StageBuildBundleTools:
     artifact_root: Path
     validation_bridge: object | None = None
     bundle_bridge: object | None = None
+    rule_package_verification_bridge: object | None = None
 
     def tool_handlers(self) -> dict:
         return {
@@ -337,6 +338,25 @@ class StageBuildBundleTools:
                 "reason": "rule_package_bundle_verification_failed",
                 "verificationReport": verification_report,
             }
+        if self.rule_package_verification_bridge is None:
+            return {
+                "ok": False,
+                "reason": "missing_rule_package_verification_bridge",
+                "draftId": draft.get("id"),
+            }
+        rule_engine_dir = self._extract_rule_package_verification_dir(
+            bundle_path,
+            package_id,
+        )
+        rule_report = self.rule_package_verification_bridge.verify(rule_engine_dir)
+        if not bool(rule_report.get("ok")):
+            return {
+                "ok": False,
+                "reason": "rule_package_source_verification_failed",
+                "draftId": draft["id"],
+                "report": rule_report,
+            }
+        rule_package_verification = self._compact_rule_package_verification(rule_report)
         with session_scope(self.engine) as session:
             artifact = self._register_library_bundle(
                 session=session,
@@ -346,13 +366,18 @@ class StageBuildBundleTools:
                 kind="rule-package",
                 verification_report=verification_report,
                 workspace=workspace,
+                source_verification=rule_package_verification,
             )
             rule_package = {
                 "artifactId": artifact.id,
                 "draftId": draft["id"],
                 "validationStatus": artifact.validation_status,
             }
-            rule_package_workspace = {**rule_package, "path": artifact.path}
+            rule_package_workspace = {
+                **rule_package,
+                "path": artifact.path,
+                "rulePackageVerification": rule_package_verification,
+            }
         build_workspace = workspace.setdefault("buildWorkspace", {})
         build_workspace["sealedRulePackage"] = rule_package_workspace
         draft["sealedRulePackage"] = rule_package_workspace
@@ -360,6 +385,7 @@ class StageBuildBundleTools:
             "ok": True,
             "rulePackage": rule_package,
             "verificationReport": verification_report,
+            "rulePackageVerification": rule_package_verification,
         }
 
     def _scenario_draft(self, request: dict, workspace: dict) -> dict | None:
@@ -1244,6 +1270,43 @@ class StageBuildBundleTools:
                 report["status"] = "invalid"
         return report
 
+    def _extract_rule_package_verification_dir(
+        self,
+        bundle_path: Path,
+        package_id: str,
+    ) -> Path:
+        target_dir = (
+            bundle_path.parent
+            / ".rule-package-source-verification"
+            / f"{package_id}-{uuid4().hex}.ruleengine"
+        )
+        target_dir.mkdir(parents=True, exist_ok=True)
+        with ZipFile(bundle_path, "r") as archive:
+            for info in archive.infolist():
+                if info.is_dir():
+                    continue
+                member = self._safe_zip_member_path(info.filename)
+                if member is None:
+                    continue
+                destination = target_dir.joinpath(*PurePosixPath(member).parts)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(archive.read(info))
+        return target_dir
+
+    def _compact_rule_package_verification(self, report: dict) -> dict:
+        examples = report.get("examples") if isinstance(report.get("examples"), list) else []
+        content_examples = (
+            report.get("contentExamples")
+            if isinstance(report.get("contentExamples"), list)
+            else []
+        )
+        return {
+            "ok": True,
+            "summary": report.get("summary") if isinstance(report.get("summary"), str) else "",
+            "exampleCount": len(examples),
+            "contentExampleCount": len(content_examples),
+        }
+
     def _validation_failure_reason(self, validation_report: dict) -> str:
         failed_check = next(
             (
@@ -1305,12 +1368,15 @@ class StageBuildBundleTools:
         kind: str,
         verification_report: dict,
         workspace: dict,
+        source_verification: dict | None = None,
     ) -> ArtifactRecord:
         source = {
             "type": "build-world-stage",
             "draftId": draft_id,
         }
         source.update(_runtime_source_context(workspace))
+        if source_verification is not None:
+            source["rulePackageVerification"] = source_verification
         artifact = ArtifactRecord(
             kind=kind,
             project_id=None,

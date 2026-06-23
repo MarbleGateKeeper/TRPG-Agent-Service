@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import json
 
 
 @dataclass
@@ -8,6 +9,9 @@ class StageBuildLedgerTools:
             "record_build_clearance": self.record_build_clearance,
             "record_build_confirmation": self.record_build_confirmation,
             "record_canon_fidelity_report": self.record_canon_fidelity_report,
+            "record_rule_package_verification_report": (
+                self.record_rule_package_verification_report
+            ),
         }
 
     def record_build_confirmation(self, request: dict, workspace: dict) -> dict:
@@ -126,6 +130,44 @@ class StageBuildLedgerTools:
             "canonFidelityReady": _canon_report_ready(entry),
         }
 
+    def record_rule_package_verification_report(
+        self,
+        request: dict,
+        workspace: dict,
+    ) -> dict:
+        draft_id = _request_string(request, "draftId")
+        if draft_id is None:
+            return {"ok": False, "reason": "missing_rule_package_verification_draft_id"}
+        status = _normalized_status(request.get("status"))
+        if status not in {"passed", "failed"}:
+            return {"ok": False, "reason": "invalid_rule_package_verification_status"}
+        summary = _request_string(request, "summary")
+        if summary is None:
+            return {"ok": False, "reason": "missing_rule_package_verification_summary"}
+        errors = _string_list(request.get("errors"))
+        if status == "passed" and errors:
+            return {
+                "ok": False,
+                "reason": "passed_rule_package_verification_has_errors",
+                "errors": errors,
+            }
+        entry = {
+            "draftId": draft_id,
+            "status": status,
+            "summary": summary,
+            "examples": _json_list(request.get("examples")),
+            "contentExamples": _json_list(request.get("contentExamples")),
+            "errors": errors,
+            "sourceEventIds": _string_list(request.get("sourceEventIds")),
+        }
+        reports = _rule_package_verification_reports(workspace)
+        reports[draft_id] = entry
+        return {
+            "ok": True,
+            "rulePackageVerificationReady": status == "passed",
+            "report": entry,
+        }
+
 
 CANON_FIDELITY_PASSING_STATUSES = {
     "passed",
@@ -204,6 +246,27 @@ def _canon_fidelity_reports(workspace: dict, *, product_type: str) -> list:
         reports = []
         reports_by_product[product_type] = reports
     return reports
+
+
+def _rule_package_verification_reports(workspace: dict) -> dict:
+    build_workspace = workspace.setdefault("buildWorkspace", {})
+    reports = build_workspace.get("rulePackageVerificationReports")
+    if not isinstance(reports, dict):
+        reports = {}
+        build_workspace["rulePackageVerificationReports"] = reports
+    return reports
+
+
+def _json_list(value) -> list:
+    if not isinstance(value, list):
+        return []
+    items = []
+    for item in value:
+        try:
+            items.append(json.loads(json.dumps(item, ensure_ascii=False)))
+        except (TypeError, ValueError):
+            continue
+    return items
 
 
 def _canon_report_checks(value) -> dict | None:

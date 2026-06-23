@@ -334,3 +334,115 @@ def test_record_canon_fidelity_report_rejects_passed_report_with_open_blocking_i
         "issueId": "missing_gender",
     }
     assert workspace == {}
+
+
+def test_record_rule_package_verification_report_stores_compact_report_by_draft():
+    tools = StageBuildLedgerTools()
+    workspace = {}
+
+    result = tools.record_rule_package_verification_report(
+        {
+            "draftId": "draft_rule_1",
+            "status": "PASSED",
+            "summary": "Rule examples 1/1, content examples 1/1.",
+            "examples": [{"desc": "risk die adds one", "passed": True}],
+            "contentExamples": [{"desc": "content item loads", "passed": True}],
+            "errors": [],
+            "sourceEventIds": ["sev_verify"],
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["rulePackageVerificationReady"] is True
+    assert result["report"] == {
+        "draftId": "draft_rule_1",
+        "status": "passed",
+        "summary": "Rule examples 1/1, content examples 1/1.",
+        "examples": [{"desc": "risk die adds one", "passed": True}],
+        "contentExamples": [{"desc": "content item loads", "passed": True}],
+        "errors": [],
+        "sourceEventIds": ["sev_verify"],
+    }
+    assert workspace["buildWorkspace"]["rulePackageVerificationReports"] == {
+        "draft_rule_1": result["report"]
+    }
+
+
+def test_record_rule_package_verification_report_upserts_by_draft_id():
+    tools = StageBuildLedgerTools()
+    workspace = {}
+    tools.record_rule_package_verification_report(
+        {
+            "draftId": "draft_rule_1",
+            "status": "failed",
+            "summary": "Rule examples 0/1.",
+            "errors": ["run_examples() failed"],
+        },
+        workspace,
+    )
+
+    result = tools.record_rule_package_verification_report(
+        {
+            "draftId": "draft_rule_1",
+            "status": "passed",
+            "summary": "Rule examples 1/1.",
+            "examples": [{"desc": "fixed example", "passed": True}],
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert workspace["buildWorkspace"]["rulePackageVerificationReports"] == {
+        "draft_rule_1": {
+            "draftId": "draft_rule_1",
+            "status": "passed",
+            "summary": "Rule examples 1/1.",
+            "examples": [{"desc": "fixed example", "passed": True}],
+            "contentExamples": [],
+            "errors": [],
+            "sourceEventIds": [],
+        }
+    }
+
+
+def test_record_rule_package_verification_report_rejects_passed_report_with_errors():
+    tools = StageBuildLedgerTools()
+    workspace = {}
+
+    result = tools.record_rule_package_verification_report(
+        {
+            "draftId": "draft_rule_1",
+            "status": "passed",
+            "summary": "Rule examples 1/1.",
+            "errors": ["content item references missing ability"],
+        },
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "passed_rule_package_verification_has_errors",
+        "errors": ["content item references missing ability"],
+    }
+    assert workspace == {}
+
+
+def test_record_rule_package_verification_report_rejects_invalid_status():
+    tools = StageBuildLedgerTools()
+    workspace = {}
+
+    result = tools.record_rule_package_verification_report(
+        {
+            "draftId": "draft_rule_1",
+            "status": "needs-review",
+            "summary": "Verifier report was inconclusive.",
+        },
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "invalid_rule_package_verification_status",
+    }
+    assert workspace == {}

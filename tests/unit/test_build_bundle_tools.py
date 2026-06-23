@@ -40,6 +40,36 @@ class RecordingBundleBridge:
         return BridgeResult(self.ok, ["bundle", "verify", str(bundle_path)])
 
 
+class PassingRulePackageVerificationBridge:
+    def __init__(self):
+        self.calls = []
+
+    def verify(self, bundle_dir: Path) -> dict:
+        self.calls.append(Path(bundle_dir))
+        return {
+            "ok": True,
+            "summary": "Rule examples 1/1, content examples 1/1.",
+            "examples": [{"desc": "draft smoke", "passed": True}],
+            "contentExamples": [{"desc": "content smoke", "passed": True}],
+            "errors": [],
+        }
+
+
+class FailingRulePackageVerificationBridge:
+    def __init__(self):
+        self.calls = []
+
+    def verify(self, bundle_dir: Path) -> dict:
+        self.calls.append(Path(bundle_dir))
+        return {
+            "ok": False,
+            "summary": "瑙勫垯渚嬮\uE55B 0/1",
+            "examples": [{"desc": "bad example", "passed": False}],
+            "contentExamples": [],
+            "errors": ["run_examples() failed"],
+        }
+
+
 def scenario_draft() -> dict:
     return {
         "meta": {
@@ -754,11 +784,13 @@ def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_regis
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
     create_tables(engine)
     bundle_bridge = RecordingBundleBridge(ok=True)
+    rule_bridge = PassingRulePackageVerificationBridge()
     tools = StageBuildBundleTools(
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
         bundle_bridge=bundle_bridge,
+        rule_package_verification_bridge=rule_bridge,
     )
     workspace = {
         "buildWorkspace": {
@@ -796,6 +828,14 @@ def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_regis
     assert artifact["bundle_status"] == "valid"
     assert artifact["validation_status"] == "valid"
     assert workspace["buildWorkspace"]["sealedRulePackage"]["artifactId"] == artifact_id
+    assert workspace["buildWorkspace"]["sealedRulePackage"][
+        "rulePackageVerification"
+    ] == {
+        "ok": True,
+        "summary": "Rule examples 1/1, content examples 1/1.",
+        "exampleCount": 1,
+        "contentExampleCount": 1,
+    }
 
     bundle_path = Path(artifact["path"])
     with ZipFile(bundle_path, "r") as archive:
@@ -825,6 +865,15 @@ def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_regis
     assert rules_md == "# Risk Die\nRoll one die from the validated draft."
     assert moves == [{"id": "draft-push"}]
     assert bundle_bridge.calls == [bundle_path]
+    assert len(rule_bridge.calls) == 1
+    assert rule_bridge.calls[0].is_dir()
+    assert rule_bridge.calls[0].parent.name == ".rule-package-source-verification"
+    assert artifact["source"]["rulePackageVerification"] == {
+        "ok": True,
+        "summary": "Rule examples 1/1, content examples 1/1.",
+        "exampleCount": 1,
+        "contentExampleCount": 1,
+    }
 
 
 def test_seal_rule_package_request_bodies_do_not_override_validated_draft(tmp_path):
@@ -835,6 +884,7 @@ def test_seal_rule_package_request_bodies_do_not_override_validated_draft(tmp_pa
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
         bundle_bridge=RecordingBundleBridge(ok=True),
+        rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
     )
     workspace = {
         "buildWorkspace": {"confirmationLedger": rule_confirmation_ledger()},
@@ -887,6 +937,7 @@ def test_seal_rule_package_reads_bodies_from_files_map(tmp_path):
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
         bundle_bridge=RecordingBundleBridge(ok=True),
+        rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
     )
     package = rule_package_draft()
     package["files"] = {
@@ -934,6 +985,7 @@ def test_seal_rule_package_rejects_missing_engine_source_without_writing(tmp_pat
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
         bundle_bridge=RecordingBundleBridge(ok=True),
+        rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
     )
     package = rule_package_draft()
     package["rulesText"] = "# Risk Die\nRules are present."
@@ -970,6 +1022,7 @@ def test_seal_rule_package_rejects_engine_without_required_exports(tmp_path):
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
         bundle_bridge=RecordingBundleBridge(ok=True),
+        rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
     )
     package = rule_package_draft()
     package["engineSource"] = (
@@ -1010,6 +1063,7 @@ def test_seal_rule_package_rejects_missing_rules_text_without_writing(tmp_path):
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
         bundle_bridge=RecordingBundleBridge(ok=True),
+        rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
     )
     package = rule_package_draft()
     package["engineSource"] = (
@@ -1051,6 +1105,7 @@ def test_seal_rule_package_rejects_declared_member_without_body(tmp_path):
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
         bundle_bridge=RecordingBundleBridge(ok=True),
+        rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
     )
     package = rule_package_draft()
     package["engineSource"] = (
@@ -1114,6 +1169,83 @@ def test_seal_background_package_rejects_bundle_verification_failure(tmp_path):
     assert result["verificationReport"]["status"] == "invalid"
     assert artifacts_of_kind(engine, "background-package") == []
     assert "sealedBackgroundPackage" not in workspace["buildWorkspace"]
+
+
+def test_seal_rule_package_rejects_source_verification_failure(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    failing_bridge = FailingRulePackageVerificationBridge()
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+        rule_package_verification_bridge=failing_bridge,
+    )
+    workspace = {
+        "buildWorkspace": {"confirmationLedger": rule_confirmation_ledger()},
+        "draftVersions": [
+            {
+                "id": "draft_rule_1",
+                "draftType": "rule-package",
+                "version": 1,
+                "content": rule_package_draft_with_bodies(),
+                "validation": validation_ok("rule-package"),
+            }
+        ],
+    }
+
+    result = tools.seal_rule_package({"draftId": "draft_rule_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "rule_package_source_verification_failed",
+        "draftId": "draft_rule_1",
+        "report": {
+            "ok": False,
+            "summary": "瑙勫垯渚嬮\uE55B 0/1",
+            "examples": [{"desc": "bad example", "passed": False}],
+            "contentExamples": [],
+            "errors": ["run_examples() failed"],
+        },
+    }
+    assert len(failing_bridge.calls) == 1
+    assert failing_bridge.calls[0].is_dir()
+    assert artifacts_of_kind(engine, "rule-package") == []
+    assert "sealedRulePackage" not in workspace["buildWorkspace"]
+
+
+def test_seal_rule_package_rejects_missing_source_verification_bridge(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = {
+        "buildWorkspace": {"confirmationLedger": rule_confirmation_ledger()},
+        "draftVersions": [
+            {
+                "id": "draft_rule_1",
+                "draftType": "rule-package",
+                "version": 1,
+                "content": rule_package_draft_with_bodies(),
+                "validation": validation_ok("rule-package"),
+            }
+        ],
+    }
+
+    result = tools.seal_rule_package({"draftId": "draft_rule_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "missing_rule_package_verification_bridge",
+        "draftId": "draft_rule_1",
+    }
+    assert artifacts_of_kind(engine, "rule-package") == []
+    assert "sealedRulePackage" not in workspace["buildWorkspace"]
 
 
 def test_seal_background_package_rejects_missing_confirmation_ledger(tmp_path):
@@ -1304,6 +1436,7 @@ def test_seal_rule_package_uses_product_specific_confirmation_ledger(tmp_path):
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
         bundle_bridge=RecordingBundleBridge(ok=True),
+        rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
     )
     workspace = {
         "buildWorkspace": {
@@ -1444,6 +1577,7 @@ def test_seal_rule_package_ignores_unsafe_declared_members(tmp_path):
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
         bundle_bridge=RecordingBundleBridge(ok=True),
+        rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
     )
     package = rule_package_draft_with_bodies()
     package["data"] = ["../secret.json", "content/moves.json"]
@@ -1478,6 +1612,7 @@ def test_seal_rule_package_ignores_unsafe_draft_file_contents(tmp_path):
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
         bundle_bridge=RecordingBundleBridge(ok=True),
+        rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
     )
     package = rule_package_draft_with_bodies()
     package["data"] = ["content/moves.json"]

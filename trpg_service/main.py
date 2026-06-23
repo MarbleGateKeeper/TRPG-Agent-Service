@@ -9,6 +9,7 @@ from trpg_service.ai.providers.metrics import (
 from trpg_service.config import Settings, resolve_web_search_openai_config
 from trpg_service.diagnostics import build_stage_session_diagnostics
 from trpg_service.engine_bridge.bundle import BundleBridge
+from trpg_service.engine_bridge.rule_package import RulePackageVerificationBridge
 from trpg_service.engine_bridge.validate import ValidationBridge
 from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.materials import ConfigurableWebSearcher
@@ -80,6 +81,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             artifact_root=settings.trpg_artifact_root,
             validation_bridge=ValidationBridge(settings.trpg_skill_source),
             bundle_bridge=BundleBridge(settings.trpg_skill_source),
+            rule_package_verification_bridge=RulePackageVerificationBridge(
+                settings.trpg_skill_source
+            ),
         ).tool_handlers()
     )
     stage_tool_handlers.update(StageBuildLedgerTools().tool_handlers())

@@ -106,6 +106,14 @@ def default_stage_tool_specs() -> dict[str, str]:
             "unblocks sealing only when the report passes; the service does "
             "not pretend to perform the semantic audit in code."
         ),
+        "record_rule_package_verification_report": (
+            "Record an internal build-world rule-package source-verification "
+            "report for the current draft after source verifier evidence has "
+            "been reviewed in the StageSession. This model-callable evidence "
+            "tool stores compact examples/contentExamples/errors by draftId; "
+            "it is not a QQ command and does not parse natural-language "
+            "service commands."
+        ),
         "seal_scenario_bundle": (
             "Package a validated build-world scenario draft into a scenario "
             "bundle artifact for prepare-world handoff only after the "
@@ -134,8 +142,9 @@ def default_stage_tool_specs() -> dict[str, str]:
             "rule-package, records author confirmation of input scope, full "
             "mechanics, content catalog/runtime extensibility, worked-example "
             "coverage, and overrides/conflicts handling, has no open clearance "
-            "items or pending-review draft facts, and validation/bundle bridges "
-            "are configured."
+            "items or pending-review draft facts, validation/bundle bridges "
+            "are configured, and the unpacked generated rule-engine directory "
+            "passes the source Skill engine/verify_bundle.py gate."
         ),
         "select_scenario_bundle": (
             "Select and contract-check a scenario bundle when prepare-world has "
