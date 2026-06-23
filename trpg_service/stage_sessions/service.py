@@ -100,9 +100,14 @@ class InMemoryStageSessionService:
             required_threshold=self.summary_required_threshold,
         )
         messages = self._messages_for_inbound(inbound, [], state)
-        response = await self.provider.complete(
-            ModelRequest(purpose=inbound.stage, messages=messages)
+        response = await self._complete_model(
+            stage_session_id,
+            inbound,
+            messages,
         )
+        if response is None:
+            self._store_debug_snapshot(state)
+            return _model_error_result()
         self._record_model_response(stage_session_id, inbound.stage, response.text, state)
         self._persist_workspace(stage_session_id, state)
         tool_results: list[StageToolResult] = []
@@ -123,16 +128,18 @@ class InMemoryStageSessionService:
                         tool_result,
                         state,
                     )
-                    response = await self.provider.complete(
-                        ModelRequest(
-                            purpose=inbound.stage,
-                            messages=self._messages_for_inbound(
-                                inbound,
-                                tool_results,
-                                state,
-                            ),
-                        )
+                    response = await self._complete_model(
+                        stage_session_id,
+                        inbound,
+                        self._messages_for_inbound(
+                            inbound,
+                            tool_results,
+                            state,
+                        ),
                     )
+                    if response is None:
+                        self._store_debug_snapshot(state)
+                        return _model_error_result()
                     self._record_model_response(
                         stage_session_id,
                         inbound.stage,
@@ -153,12 +160,14 @@ class InMemoryStageSessionService:
                 )
             self._persist_workspace(stage_session_id, state)
             self._refresh_conversation_health(stage_session_id, state)
-            response = await self.provider.complete(
-                ModelRequest(
-                    purpose=inbound.stage,
-                    messages=self._messages_for_inbound(inbound, tool_results, state),
-                )
+            response = await self._complete_model(
+                stage_session_id,
+                inbound,
+                self._messages_for_inbound(inbound, tool_results, state),
             )
+            if response is None:
+                self._store_debug_snapshot(state)
+                return _model_error_result()
             self._record_model_response(
                 stage_session_id,
                 inbound.stage,
@@ -174,6 +183,35 @@ class InMemoryStageSessionService:
         )
         self._store_debug_snapshot(state)
         return result
+
+    async def _complete_model(
+        self,
+        stage_session_id: str | None,
+        inbound: StageInbound,
+        messages: list[dict],
+    ) -> object | None:
+        try:
+            return await self.provider.complete(
+                ModelRequest(purpose=inbound.stage, messages=messages)
+            )
+        except Exception as error:
+            self._record_model_error(stage_session_id, inbound, error)
+            return None
+
+    def _record_model_error(
+        self,
+        stage_session_id: str | None,
+        inbound: StageInbound,
+        error: Exception,
+    ) -> None:
+        payload = {
+            "stage": inbound.stage,
+            "messageId": inbound.message_id,
+            "retryable": True,
+            "errorType": type(error).__name__,
+        }
+        self.events.append({"kind": "model-error", "payload": payload})
+        self._persist_event(stage_session_id, "model-error", payload)
 
     def _summary_required_guard_needed(
         self,
@@ -636,6 +674,14 @@ def parse_stage_tool_requests(text: str) -> list[StageToolRequest]:
             )
         )
     return tool_requests[:3]
+
+
+def _model_error_result() -> StageSessionResult:
+    return StageSessionResult(
+        public_replies=[
+            "阶段 AI 调用失败，本次消息没有完成处理。请稍后重新发送这句话。"
+        ]
+    )
 
 
 def _tool_guide_entries(

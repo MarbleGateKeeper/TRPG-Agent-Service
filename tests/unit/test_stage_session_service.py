@@ -6,6 +6,11 @@ from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.stage_sessions.service import InMemoryStageSessionService
 from trpg_service.stage_sessions.types import StageInbound
 from trpg_service.stage_sessions.profiles import StageProfileProvider
+from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
+from trpg_service.storage.repositories import (
+    get_or_create_stage_session,
+    list_stage_session_events,
+)
 
 
 class SequentialProvider:
@@ -17,6 +22,62 @@ class SequentialProvider:
         self.requests.append(request)
         index = min(len(self.requests) - 1, len(self.responses) - 1)
         return ModelResponse(text=self.responses[index], raw={"index": index})
+
+
+class FailingProvider:
+    def __init__(self, error: Exception):
+        self.error = error
+        self.requests = []
+
+    async def complete(self, request):
+        self.requests.append(request)
+        raise self.error
+
+
+@pytest.mark.asyncio
+async def test_stage_session_provider_failure_returns_controlled_error_and_event(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-provider-error.db'}")
+    create_tables(engine)
+    provider = FailingProvider(
+        RuntimeError("provider unavailable api_key=secret-token"),
+    )
+    service = InMemoryStageSessionService(provider=provider, engine=engine)
+
+    result = await service.handle_inbound(
+        StageInbound(
+            stage="prepare-world",
+            scope="group",
+            text="Keep preparing the dragon gate.",
+            group_id="100",
+            user_id="200",
+            message_id="m_provider_error",
+            raw={},
+        )
+    )
+
+    assert result.public_replies == [
+        "阶段 AI 调用失败，本次消息没有完成处理。请稍后重新发送这句话。"
+    ]
+    assert "secret-token" not in result.public_replies[0]
+    with session_scope(engine) as session:
+        stage_session = get_or_create_stage_session(
+            session,
+            stage="prepare-world",
+            scope="group",
+            group_id="100",
+            user_id=None,
+        )
+        events = [
+            {"kind": event.kind, "payload": dict(event.payload)}
+            for event in list_stage_session_events(session, stage_session.id)
+        ]
+    assert [event["kind"] for event in events] == ["inbound", "model-error"]
+    assert events[-1]["payload"] == {
+        "stage": "prepare-world",
+        "messageId": "m_provider_error",
+        "retryable": True,
+        "errorType": "RuntimeError",
+    }
 
 
 @pytest.mark.asyncio
