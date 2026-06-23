@@ -64,6 +64,15 @@ def build_stage_session_diagnostics(engine: Engine) -> dict[str, Any]:
                     ).group_by(StageSessionEventRecord.stage_session_id)
                 )
             }
+            inbound_events_by_session: dict[str, list[dict]] = {}
+            for event in session.scalars(
+                select(StageSessionEventRecord).where(
+                    StageSessionEventRecord.kind == "inbound"
+                )
+            ):
+                inbound_events_by_session.setdefault(event.stage_session_id, []).append(
+                    {"id": event.id, "payload": dict(event.payload or {})}
+                )
             event_kinds = {
                 kind: event_count
                 for kind, event_count in session.execute(
@@ -97,7 +106,10 @@ def build_stage_session_diagnostics(engine: Engine) -> dict[str, Any]:
             }
 
             workspace_summaries = [
-                _stage_workspace_summary(stage_session["workspace"])
+                _stage_workspace_summary(
+                    stage_session["workspace"],
+                    inbound_events_by_session.get(stage_session["id"], []),
+                )
                 for stage_session in stage_sessions
             ]
             sessions = [
@@ -160,6 +172,25 @@ def build_stage_session_diagnostics(engine: Engine) -> dict[str, Any]:
             "withRuntimeContext": sum(
                 1 for summary in workspace_summaries if summary["hasRuntimeContext"]
             ),
+            "summaryPressure": {
+                "withRecommendedSummary": sum(
+                    1
+                    for summary in workspace_summaries
+                    if summary["summaryPressure"]["summaryRecommended"]
+                ),
+                "withRequiredSummary": sum(
+                    1
+                    for summary in workspace_summaries
+                    if summary["summaryPressure"]["summaryRequired"]
+                ),
+                "maxUnsummarizedInboundEvents": max(
+                    (
+                        summary["summaryPressure"]["unsummarizedInboundEvents"]
+                        for summary in workspace_summaries
+                    ),
+                    default=0,
+                ),
+            },
         },
         "sessions": sessions,
     }
@@ -179,6 +210,11 @@ def _empty_stage_session_diagnostics() -> dict[str, Any]:
             "withNotes": 0,
             "withSealedArtifacts": 0,
             "withRuntimeContext": 0,
+            "summaryPressure": {
+                "withRecommendedSummary": 0,
+                "withRequiredSummary": 0,
+                "maxUnsummarizedInboundEvents": 0,
+            },
         },
         "sessions": [],
     }
@@ -224,7 +260,10 @@ def _model_check(settings: Settings) -> dict[str, Any]:
     }
 
 
-def _stage_workspace_summary(workspace: dict) -> dict[str, Any]:
+def _stage_workspace_summary(
+    workspace: dict,
+    inbound_events: list[dict],
+) -> dict[str, Any]:
     return {
         "hasSummaries": _non_empty_list(workspace.get("summaries")),
         "draftVersionCount": _list_count(workspace.get("draftVersions")),
@@ -237,7 +276,48 @@ def _stage_workspace_summary(workspace: dict) -> dict[str, Any]:
             for key in ("buildWorkspace", "prepareWorkspace", "runWorkspace")
             if isinstance(workspace.get(key), dict)
         ),
+        "summaryPressure": _summary_pressure_summary(workspace, inbound_events),
     }
+
+
+def _summary_pressure_summary(workspace: dict, inbound_events: list[dict]) -> dict[str, Any]:
+    inbound_ids = _diagnostic_inbound_event_ids(inbound_events)
+    covered_ids = _summary_source_event_ids(workspace)
+    unsummarized = len(
+        [event_id for event_id in inbound_ids if event_id not in covered_ids]
+    )
+    return {
+        "totalInboundEvents": len(inbound_ids),
+        "unsummarizedInboundEvents": unsummarized,
+        "summaryRecommended": unsummarized >= 6,
+        "summaryRequired": unsummarized >= 10,
+    }
+
+
+def _diagnostic_inbound_event_ids(inbound_events: list[dict]) -> list[str]:
+    event_ids: list[str] = []
+    for event in inbound_events:
+        payload = event.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        event_id = _string_value(payload.get("messageId")) or _string_value(
+            event.get("id")
+        )
+        if event_id is not None:
+            event_ids.append(event_id)
+    return list(dict.fromkeys(event_ids))
+
+
+def _summary_source_event_ids(workspace: dict) -> set[str]:
+    source_ids: set[str] = set()
+    for summary in workspace.get("summaries") or []:
+        if not isinstance(summary, dict):
+            continue
+        for source_id in summary.get("sourceEventIds") or []:
+            clean_source_id = _string_value(source_id)
+            if clean_source_id is not None:
+                source_ids.add(clean_source_id)
+    return source_ids
 
 
 def _has_sealed_stage_artifact(workspace: dict) -> bool:
@@ -262,6 +342,13 @@ def _non_empty_list(value) -> bool:
 
 def _list_count(value) -> int:
     return len(value) if isinstance(value, list) else 0
+
+
+def _string_value(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value or None
 
 
 def _run_override_summary(settings: Settings) -> dict[str, Any]:

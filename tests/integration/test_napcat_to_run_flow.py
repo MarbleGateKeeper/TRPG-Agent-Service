@@ -301,6 +301,11 @@ def test_diagnostics_endpoint_reports_stage_sessions_without_raw_content(tmp_pat
             "withNotes": 0,
             "withSealedArtifacts": 1,
             "withRuntimeContext": 0,
+            "summaryPressure": {
+                "withRecommendedSummary": 0,
+                "withRequiredSummary": 0,
+                "maxUnsummarizedInboundEvents": 1,
+            },
         },
         "sessions": [
             {
@@ -317,6 +322,12 @@ def test_diagnostics_endpoint_reports_stage_sessions_without_raw_content(tmp_pat
                     "hasSealedArtifacts": True,
                     "hasRuntimeContext": False,
                     "stageWorkspaces": ["buildWorkspace"],
+                    "summaryPressure": {
+                        "totalInboundEvents": 1,
+                        "unsummarizedInboundEvents": 1,
+                        "summaryRecommended": False,
+                        "summaryRequired": False,
+                    },
                 },
             }
         ],

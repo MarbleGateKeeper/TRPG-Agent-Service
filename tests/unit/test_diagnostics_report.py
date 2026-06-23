@@ -182,6 +182,11 @@ def test_diagnostics_report_includes_stage_session_counts_without_content(tmp_pa
             "withNotes": 1,
             "withSealedArtifacts": 1,
             "withRuntimeContext": 1,
+            "summaryPressure": {
+                "withRecommendedSummary": 0,
+                "withRequiredSummary": 0,
+                "maxUnsummarizedInboundEvents": 1,
+            },
         },
         "sessions": [
             {
@@ -198,10 +203,91 @@ def test_diagnostics_report_includes_stage_session_counts_without_content(tmp_pa
                     "hasSealedArtifacts": True,
                     "hasRuntimeContext": True,
                     "stageWorkspaces": ["prepareWorkspace"],
+                    "summaryPressure": {
+                        "totalInboundEvents": 1,
+                        "unsummarizedInboundEvents": 1,
+                        "summaryRecommended": False,
+                        "summaryRequired": False,
+                    },
                 },
             }
         ],
     }
+    assert "NeverLeak" not in str(report)
+
+
+def test_diagnostics_report_includes_summary_pressure_without_event_ids(tmp_path):
+    db_path = tmp_path / "diagnostics-summary-pressure.db"
+    engine = create_sqlite_engine(f"sqlite:///{db_path}")
+    create_tables(engine)
+    with session_scope(engine) as session:
+        stage_session = get_or_create_stage_session(
+            session,
+            stage="build-world",
+            scope="group",
+            group_id="NeverLeakGroup",
+            user_id=None,
+        )
+        update_stage_session_workspace(
+            session,
+            stage_session,
+            {
+                "summaries": [
+                    {
+                        "summary": "NeverLeak covered authoring notes",
+                        "sourceEventIds": ["NeverLeakMessage0"],
+                    }
+                ]
+            },
+        )
+        for index in range(11):
+            append_stage_session_event(
+                session,
+                stage_session.id,
+                "inbound",
+                {
+                    "messageId": f"NeverLeakMessage{index}",
+                    "text": f"NeverLeak authoring detail {index}",
+                },
+            )
+        stage_session_id = stage_session.id
+    settings = Settings(
+        trpg_db_url=f"sqlite:///{db_path}",
+        model_provider="fake",
+        web_search_provider="bridge",
+    )
+
+    report = build_diagnostics_report(settings)
+
+    assert report["stageSessions"]["workspace"]["summaryPressure"] == {
+        "withRecommendedSummary": 1,
+        "withRequiredSummary": 1,
+        "maxUnsummarizedInboundEvents": 10,
+    }
+    assert report["stageSessions"]["sessions"] == [
+        {
+            "id": stage_session_id,
+            "stage": "build-world",
+            "scope": "group",
+            "status": "active",
+            "eventCount": 11,
+            "workspace": {
+                "hasSummaries": True,
+                "draftVersionCount": 0,
+                "materialCount": 0,
+                "noteCount": 0,
+                "hasSealedArtifacts": False,
+                "hasRuntimeContext": False,
+                "stageWorkspaces": [],
+                "summaryPressure": {
+                    "totalInboundEvents": 11,
+                    "unsummarizedInboundEvents": 10,
+                    "summaryRecommended": True,
+                    "summaryRequired": True,
+                },
+            },
+        }
+    ]
     assert "NeverLeak" not in str(report)
 
 
@@ -259,6 +345,11 @@ def test_diagnostics_report_handles_uninitialized_stage_session_tables(tmp_path)
             "withNotes": 0,
             "withSealedArtifacts": 0,
             "withRuntimeContext": 0,
+            "summaryPressure": {
+                "withRecommendedSummary": 0,
+                "withRequiredSummary": 0,
+                "maxUnsummarizedInboundEvents": 0,
+            },
         },
         "sessions": [],
     }
