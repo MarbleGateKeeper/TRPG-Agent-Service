@@ -8,10 +8,7 @@ from trpg_service.floor.outbox import receipt_error, receipt_is_success
 from trpg_service.storage.models import (
     ArtifactRecord,
     InboundEventRecord,
-    JobEventRecord,
-    JobRecord,
     NapCatBindingRecord,
-    NapCatJobBindingRecord,
     OutboxRecord,
     RunRecord,
     SeatBindingRecord,
@@ -69,7 +66,6 @@ def create_run(
         current_run_artifact_id=current_run_artifact_id,
         status="ready",
         turn_index=0,
-        last_turn_job_id=None,
     )
     session.add(run)
     session.flush()
@@ -91,73 +87,6 @@ def update_run_current_artifact(
     session.flush()
     session.refresh(run)
     return run
-
-
-def create_job(
-    session: Session,
-    job_type: str,
-    status: str,
-    checkpoint: dict,
-    project_id: str | None = None,
-    table_id: str | None = None,
-    run_id: str | None = None,
-    input_artifact_ids: list[str] | None = None,
-    output_artifact_ids: list[str] | None = None,
-    input_payload: dict | None = None,
-    result: dict | None = None,
-    error: dict | None = None,
-) -> JobRecord:
-    job = JobRecord(
-        type=job_type,
-        project_id=project_id,
-        table_id=table_id,
-        run_id=run_id,
-        status=status,
-        input_artifact_ids=input_artifact_ids or [],
-        output_artifact_ids=output_artifact_ids or [],
-        input=input_payload or {},
-        result=result,
-        error=error,
-        checkpoint=checkpoint,
-    )
-    session.add(job)
-    session.flush()
-    session.refresh(job)
-    return job
-
-
-def get_job(session: Session, job_id: str) -> JobRecord | None:
-    return session.get(JobRecord, job_id)
-
-
-def update_job_checkpoint(session: Session, job: JobRecord, checkpoint: dict) -> JobRecord:
-    job.checkpoint = checkpoint
-    session.flush()
-    session.refresh(job)
-    return job
-
-
-def add_job_event(
-    session: Session,
-    job_id: str,
-    kind: str,
-    payload: dict,
-) -> JobEventRecord:
-    event = JobEventRecord(job_id=job_id, kind=kind, payload=payload)
-    session.add(event)
-    session.flush()
-    session.refresh(event)
-    return event
-
-
-def list_job_events(session: Session, job_id: str) -> list[JobEventRecord]:
-    return list(
-        session.scalars(
-            select(JobEventRecord)
-            .where(JobEventRecord.job_id == job_id)
-            .order_by(JobEventRecord.created_at)
-        )
-    )
 
 
 def get_or_create_stage_session(
@@ -533,94 +462,6 @@ def list_napcat_bindings(session: Session) -> list[NapCatBindingRecord]:
     return list(
         session.scalars(select(NapCatBindingRecord).order_by(NapCatBindingRecord.created_at))
     )
-
-
-def upsert_napcat_job_binding(
-    session: Session,
-    group_id: str,
-    job_id: str,
-    initiator_user_id: str,
-) -> NapCatJobBindingRecord:
-    binding = session.scalar(
-        select(NapCatJobBindingRecord).where(NapCatJobBindingRecord.group_id == group_id)
-    )
-    if binding is None:
-        binding = NapCatJobBindingRecord(
-            group_id=group_id,
-            job_id=job_id,
-            initiator_user_id=initiator_user_id,
-            status="active",
-        )
-        session.add(binding)
-    else:
-        binding.job_id = job_id
-        binding.initiator_user_id = initiator_user_id
-        binding.status = "active"
-    session.flush()
-    session.refresh(binding)
-    return binding
-
-
-def get_napcat_job_binding_by_group(
-    session: Session,
-    group_id: str,
-) -> NapCatJobBindingRecord | None:
-    return session.scalar(
-        select(NapCatJobBindingRecord).where(
-            NapCatJobBindingRecord.group_id == group_id,
-            NapCatJobBindingRecord.status == "active",
-        )
-    )
-
-
-def get_completed_napcat_job_binding_by_group(
-    session: Session,
-    group_id: str,
-) -> NapCatJobBindingRecord | None:
-    return session.scalar(
-        select(NapCatJobBindingRecord)
-        .where(
-            NapCatJobBindingRecord.group_id == group_id,
-            NapCatJobBindingRecord.status == "completed",
-        )
-        .order_by(NapCatJobBindingRecord.updated_at.desc())
-    )
-
-
-def list_active_napcat_job_bindings(session: Session) -> list[NapCatJobBindingRecord]:
-    return list(
-        session.scalars(
-            select(NapCatJobBindingRecord).where(NapCatJobBindingRecord.status == "active")
-        )
-    )
-
-
-def complete_napcat_job_binding(
-    session: Session,
-    group_id: str,
-    job_id: str,
-) -> NapCatJobBindingRecord | None:
-    binding = get_napcat_job_binding_by_group(session, group_id)
-    if binding is None or binding.job_id != job_id:
-        return None
-    binding.status = "completed"
-    session.flush()
-    session.refresh(binding)
-    return binding
-
-
-def cancel_napcat_job_binding(
-    session: Session,
-    group_id: str,
-    job_id: str,
-) -> NapCatJobBindingRecord | None:
-    binding = get_napcat_job_binding_by_group(session, group_id)
-    if binding is None or binding.job_id != job_id:
-        return None
-    binding.status = "cancelled"
-    session.flush()
-    session.refresh(binding)
-    return binding
 
 
 def upsert_seat_binding(

@@ -162,7 +162,6 @@ async def test_prepare_world_does_not_call_internal_prepare_scaffold_when_stage_
     service = ScriptedStageSessionService(replies=["我会先确认你要进入哪一扇门。"])
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": ""}),
-        group_job_manager=ExplodingInternalScaffoldManager(),
         stage_session_service=service,
     )
     event = NormalizedNapCatEvent(
@@ -740,7 +739,6 @@ async def test_removed_trpg_business_command_is_ignored_without_active_stage_ses
     service = ScriptedStageSessionService(replies=["should not be called"])
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": ""}),
-        group_job_manager=ExplodingScaffoldManager(),
         stage_session_service=service,
     )
 

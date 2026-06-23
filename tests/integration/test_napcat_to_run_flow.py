@@ -112,7 +112,7 @@ def test_diagnostics_endpoint_reports_model_runtime_after_service_model_call(tmp
     settings = make_settings(
         tmp_path,
         model_provider="fake",
-        fake_build_response='{"milestone":"premise","summary":"same"}',
+        fake_build_response="Diagnostic build-world response.",
     )
     app = create_app(settings=settings)
     client = TestClient(app)

@@ -3,16 +3,14 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
+from sqlalchemy import inspect
 
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.config import Settings
 from trpg_service.main import create_app
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
-from trpg_service.storage.repositories import (
-    add_artifact,
-    get_napcat_job_binding_by_group,
-)
+from trpg_service.storage.repositories import add_artifact
 
 
 class SequentialProvider:
@@ -158,8 +156,7 @@ def add_prepared_artifact(app, bundle_path: Path) -> str:
 
 
 def assert_no_internal_job_binding(app) -> None:
-    with session_scope(app.state.engine) as session:
-        assert get_napcat_job_binding_by_group(session, "100") is None
+    assert "napcat_job_bindings" not in inspect(app.state.engine).get_table_names()
 
 
 def test_napcat_create_world_routes_to_stage_session_without_job_scaffold(tmp_path):

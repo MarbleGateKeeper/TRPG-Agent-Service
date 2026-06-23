@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 
-from trpg_service.api import artifacts, jobs, napcat, napcat_bindings, outbox, runs, tables
+from trpg_service.api import artifacts, napcat, napcat_bindings, outbox, runs, tables
 from trpg_service.ai.providers.factory import create_model_provider
 from trpg_service.ai.providers.metrics import (
     InstrumentedModelProvider,
@@ -12,7 +12,6 @@ from trpg_service.engine_bridge.bundle import BundleBridge
 from trpg_service.engine_bridge.validate import ValidationBridge
 from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.materials import ConfigurableWebSearcher
-from trpg_service.runners.build_world import BuildMilestoneRunner
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
 from trpg_service.stage_sessions.build_tools import StageBuildTools
 from trpg_service.stage_sessions.conversation_tools import StageConversationTools
@@ -30,7 +29,6 @@ from trpg_service.stage_sessions.validation import StageJsonValidationBridge
 from trpg_service.stage_sessions.workspace_tools import StageWorkspaceTools
 from trpg_service.storage.artifact_paths import DatabaseArtifactPathResolver
 from trpg_service.storage.db import create_sqlite_engine, create_tables
-from trpg_service.storage.group_job_manager import DatabaseGroupJobManager
 from trpg_service.storage.group_run_starter import DatabaseGroupRunStarter
 from trpg_service.storage.inbound_events import SqliteInboundEventStore
 from trpg_service.storage.outbox import SqliteOutbox
@@ -62,14 +60,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openai_model=web_search_openai_config.model,
         timeout_sec=web_search_openai_config.timeout_sec,
     )
-    group_job_manager = DatabaseGroupJobManager(
+    stage_material_tools = StageMaterialTools(
         app.state.engine,
-        settings.trpg_artifact_root,
-        build_runner=BuildMilestoneRunner(model_provider, web_searcher=web_searcher.search),
-        validation_bridge=ValidationBridge(settings.trpg_skill_source),
-        bundle_bridge=BundleBridge(settings.trpg_skill_source),
+        web_searcher=web_searcher.search,
     )
-    group_job_manager.build_runner.material_reader = group_job_manager.read_material
     stage_tool_handlers = StageWorkspaceTools().tool_handlers()
     stage_tool_handlers.update(StageConversationTools(app.state.engine).tool_handlers())
     stage_tool_handlers.update(
@@ -89,11 +83,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ).tool_handlers()
     )
     stage_tool_handlers.update(
-        StageMaterialTools(
-            app.state.engine,
-            url_material_fetcher=group_job_manager.url_material_fetcher,
-            web_searcher=web_searcher.search,
-        ).tool_handlers()
+        stage_material_tools.tool_handlers()
     )
     stage_tool_handlers.update(
         StagePrepareDraftTools(
@@ -132,18 +122,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         outbox=SqliteOutbox(app.state.engine),
         context_resolver=NapCatBindingRuntimeContextResolver(app.state.engine),
         artifact_path_resolver=DatabaseArtifactPathResolver(app.state.engine),
-        material_reader=group_job_manager.read_material,
+        material_reader=lambda request: stage_material_tools.read_material(request, {}),
         web_searcher=web_searcher.search,
         run_state_store=DatabaseRunStateStore(app.state.engine, settings.trpg_artifact_root),
         group_run_starter=DatabaseGroupRunStarter(app.state.engine, settings.trpg_artifact_root),
-        group_job_manager=group_job_manager,
         stage_session_service=app.state.stage_session_service,
         stage_route_store=StageRouteBindingStore(app.state.engine),
         seat_binding_store=SeatBindingStore(app.state.engine),
         inbound_event_store=SqliteInboundEventStore(app.state.engine),
     )
     app.include_router(artifacts.router)
-    app.include_router(jobs.router)
     app.include_router(tables.router)
     app.include_router(runs.router)
     app.include_router(outbox.router)

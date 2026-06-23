@@ -13,7 +13,6 @@ from trpg_service.storage.repositories import (
     create_run,
     create_table,
     get_artifact,
-    get_job,
     upsert_napcat_binding,
     upsert_seat_binding,
 )
@@ -59,22 +58,18 @@ class DatabaseGroupRunStarter:
                 table_id=table.id,
                 run_id=run.id,
             )
-            source = artifact.source or {}
-            source_job_id = source.get("jobId")
-            source_job = get_job(session, source_job_id) if source_job_id else None
-            if source_job is not None:
-                for user_id, seat_key in (
-                    (source_job.checkpoint or {}).get("prepareSeatBindings") or {}
-                ).items():
-                    upsert_seat_binding(
-                        session,
-                        platform="napcat",
-                        group_id=group_id,
-                        table_id=table.id,
-                        run_id=run.id,
-                        user_id=str(user_id),
-                        seat_key=str(seat_key),
-                    )
+            for user_id, seat_key in (
+                (artifact.source or {}).get("prepareSeatBindings") or {}
+            ).items():
+                upsert_seat_binding(
+                    session,
+                    platform="napcat",
+                    group_id=group_id,
+                    table_id=table.id,
+                    run_id=run.id,
+                    user_id=str(user_id),
+                    seat_key=str(seat_key),
+                )
             return GroupRunStartResult(
                 ok=True,
                 table_id=table.id,

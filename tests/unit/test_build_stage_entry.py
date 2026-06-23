@@ -57,7 +57,6 @@ async def test_create_world_does_not_call_internal_build_scaffold_when_stage_ses
     service = ScriptedStageSessionService(replies=["我会先把这当作创世会话。"])
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": ""}),
-        group_job_manager=ExplodingInternalScaffoldManager(),
         stage_session_service=service,
     )
     event = NormalizedNapCatEvent(

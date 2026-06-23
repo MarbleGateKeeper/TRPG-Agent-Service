@@ -3,6 +3,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
+from sqlalchemy import inspect
 
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.config import Settings
@@ -12,7 +13,6 @@ from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import (
     add_artifact,
     get_or_create_stage_session,
-    get_napcat_job_binding_by_group,
     list_stage_session_events,
 )
 
@@ -51,6 +51,20 @@ def make_app(tmp_path: Path):
             model_provider="fake",
         )
     )
+
+
+def test_create_app_does_not_mount_legacy_group_job_scaffold(tmp_path):
+    app = make_app(tmp_path)
+    client = TestClient(app)
+
+    assert not hasattr(app.state, "group_job_manager")
+    assert not hasattr(app.state.floor_runtime, "group_job_manager")
+    assert client.post("/jobs/build-world", json={"input": {"brief": "old"}}).status_code == 404
+    assert {
+        "jobs",
+        "job_events",
+        "napcat_job_bindings",
+    }.isdisjoint(inspect(app.state.engine).get_table_names())
 
 
 def make_skill_source(root: Path) -> Path:
@@ -302,10 +316,6 @@ def test_app_prepare_world_uses_stage_session_service_not_internal_job_scaffold(
         )
         response = websocket.receive_json()
 
-    with session_scope(app.state.engine) as session:
-        internal_scaffold_binding = get_napcat_job_binding_by_group(session, "100")
-
-    assert internal_scaffold_binding is None
     assert response["action"] == "send_group_msg"
     assert response["params"]["message"] == (
         "The lobby door opens. Tell me who you want to be in this world."

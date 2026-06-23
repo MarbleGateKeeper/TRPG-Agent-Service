@@ -65,38 +65,6 @@ class RecordingRunStateStore:
         self.persisted_turns.append((run_id, messages, envelopes, run_state_patch))
 
 
-class JobResult:
-    def __init__(self, *, ok, message, job_id=None):
-        self.ok = ok
-        self.message = message
-        self.job_id = job_id
-
-
-class RecordingGroupJobManager:
-    def __init__(self):
-        self.started_builds = []
-        self.recorded_inputs = []
-
-    def start_build_job(self, group_id, user_id, brief):
-        self.started_builds.append((group_id, user_id, brief))
-        return JobResult(ok=True, message=f"build:{brief}", job_id="job_build")
-
-    async def start_build_job_async(self, group_id, user_id, brief):
-        self.started_builds.append((group_id, user_id, brief))
-        return JobResult(ok=True, message=f"build:{brief}", job_id="job_build")
-
-    def record_group_input(self, group_id, user_id, message_id, text):
-        self.recorded_inputs.append((group_id, user_id, message_id, text))
-        return None
-
-    async def record_group_input_async(self, group_id, user_id, message_id, text):
-        self.recorded_inputs.append((group_id, user_id, message_id, text))
-        return None
-
-    def status_for_group(self, group_id):
-        return JobResult(ok=True, message="status")
-
-
 class RecordingGroupRunStarter:
     def __init__(self):
         self.started_runs = []
@@ -128,8 +96,7 @@ async def test_join_binds_user_to_stable_seat_and_confirms_group():
 
 @pytest.mark.asyncio
 async def test_create_world_requires_stage_session_by_default():
-    jobs = RecordingGroupJobManager()
-    runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}), group_job_manager=jobs)
+    runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
 
     actions = await runtime.handle_event(
         group_message(
@@ -139,8 +106,6 @@ async def test_create_world_requires_stage_session_by_default():
         )
     )
 
-    assert jobs.started_builds == []
-    assert jobs.recorded_inputs == []
     assert actions[0]["params"]["message"] == "阶段会话服务未配置，无法启动世界创建。"
 
 
@@ -155,11 +120,9 @@ async def test_create_world_without_brief_returns_new_usage():
 
 @pytest.mark.asyncio
 async def test_prepare_and_enter_world_require_stage_session_by_default():
-    jobs = RecordingGroupJobManager()
     run_starter = RecordingGroupRunStarter()
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": ""}),
-        group_job_manager=jobs,
         group_run_starter=run_starter,
     )
 
@@ -179,18 +142,15 @@ async def test_prepare_and_enter_world_require_stage_session_by_default():
     )
 
     assert run_starter.started_runs == []
-    assert jobs.recorded_inputs == []
     assert prepared[0]["params"]["message"] == "阶段会话服务未配置，无法启动入场准备。"
     assert entered[0]["params"]["message"] == "阶段会话服务未配置，无法进入世界。"
 
 
 @pytest.mark.asyncio
 async def test_stage_entry_routes_never_use_group_job_scaffold_without_stage_session():
-    jobs = RecordingGroupJobManager()
     run_starter = RecordingGroupRunStarter()
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": ""}),
-        group_job_manager=jobs,
         group_run_starter=run_starter,
     )
 
@@ -212,8 +172,6 @@ async def test_stage_entry_routes_never_use_group_job_scaffold_without_stage_ses
         )
     )
 
-    assert jobs.started_builds == []
-    assert jobs.recorded_inputs == []
     assert run_starter.started_runs == []
     assert create_actions[0]["params"]["message"] == "阶段会话服务未配置，无法启动世界创建。"
     assert prepare_actions[0]["params"]["message"] == "阶段会话服务未配置，无法启动入场准备。"
@@ -222,11 +180,9 @@ async def test_stage_entry_routes_never_use_group_job_scaffold_without_stage_ses
 
 @pytest.mark.asyncio
 async def test_removed_trpg_stage_start_commands_are_ignored_without_active_job():
-    jobs = RecordingGroupJobManager()
     run_starter = RecordingGroupRunStarter()
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": ""}),
-        group_job_manager=jobs,
         group_run_starter=run_starter,
     )
 
@@ -243,8 +199,6 @@ async def test_removed_trpg_stage_start_commands_are_ignored_without_active_job(
     assert build == []
     assert prepare == []
     assert start == []
-    assert jobs.started_builds == []
-    assert jobs.recorded_inputs == []
     assert run_starter.started_runs == []
     assert "310" not in runtime.messages
     assert "311" not in runtime.messages
@@ -253,9 +207,8 @@ async def test_removed_trpg_stage_start_commands_are_ignored_without_active_job(
 
 @pytest.mark.asyncio
 async def test_removed_build_control_commands_are_ignored_without_active_job():
-    jobs = RecordingGroupJobManager()
     provider = RecordingProvider()
-    runtime = FloorRuntime(provider=provider, group_job_manager=jobs)
+    runtime = FloorRuntime(provider=provider)
 
     accepted = await runtime.handle_event(
         group_message("/trpg build accept", user_id=200, message_id=313)
@@ -266,7 +219,6 @@ async def test_removed_build_control_commands_are_ignored_without_active_job():
 
     assert accepted == []
     assert confirmed == []
-    assert jobs.recorded_inputs == []
     assert provider.requests == []
     assert "313" not in runtime.messages
     assert "314" not in runtime.messages
@@ -275,10 +227,8 @@ async def test_removed_build_control_commands_are_ignored_without_active_job():
 
 @pytest.mark.asyncio
 async def test_removed_trpg_job_status_is_ignored_by_default():
-    jobs = RecordingGroupJobManager()
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": ""}),
-        group_job_manager=jobs,
     )
 
     actions = await runtime.handle_event(
@@ -286,16 +236,13 @@ async def test_removed_trpg_job_status_is_ignored_by_default():
     )
 
     assert actions == []
-    assert jobs.recorded_inputs == []
     assert "315" not in runtime.messages
 
 
 @pytest.mark.asyncio
 async def test_malformed_removed_trpg_prefix_is_ignored_without_entering_run_batch():
-    jobs = RecordingGroupJobManager()
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": ""}),
-        group_job_manager=jobs,
     )
 
     actions = await runtime.handle_event(
@@ -303,18 +250,14 @@ async def test_malformed_removed_trpg_prefix_is_ignored_without_entering_run_bat
     )
 
     assert actions == []
-    assert jobs.recorded_inputs == []
     assert "316" not in runtime.messages
 
 
 @pytest.mark.asyncio
 async def test_natural_start_words_do_not_auto_enter_latest_prepared_bundle():
-    jobs = RecordingGroupJobManager()
-    jobs.latest_prepared_bundle_id = "art_456def"
     run_starter = RecordingGroupRunStarter()
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": ""}),
-        group_job_manager=jobs,
         group_run_starter=run_starter,
     )
 

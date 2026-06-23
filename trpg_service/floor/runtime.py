@@ -87,22 +87,6 @@ class GroupRunStarter(Protocol):
         raise NotImplementedError
 
 
-class GroupJobManager(Protocol):
-    def start_build_job(self, group_id: str, user_id: str, brief: str):
-        raise NotImplementedError
-
-    def record_group_input(self, group_id: str, user_id: str, message_id: str | None, text: str):
-        raise NotImplementedError
-
-    async def record_group_input_async(
-        self,
-        group_id: str,
-        user_id: str,
-        message_id: str | None,
-        text: str,
-    ):
-        raise NotImplementedError
-
 class SeatBindingStore(Protocol):
     def bind(
         self,
@@ -207,7 +191,6 @@ class FloorRuntime:
     web_searcher: Callable[[dict], dict] | None = None
     run_state_store: RunStateStore | None = None
     group_run_starter: GroupRunStarter | None = None
-    group_job_manager: GroupJobManager | None = None
     stage_session_service: StageSessionService | None = None
     stage_route_store: StageRouteStore | None = None
     seat_binding_store: SeatBindingStore | None = None

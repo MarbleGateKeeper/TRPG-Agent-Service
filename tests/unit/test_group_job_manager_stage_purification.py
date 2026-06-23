@@ -1,7 +1,15 @@
-from trpg_service.storage.group_job_manager import DatabaseGroupJobManager
+from dataclasses import fields
+from importlib.util import find_spec
+
+from trpg_service.floor.runtime import FloorRuntime
 
 
-def test_group_job_manager_does_not_expose_prepare_private_scaffold_api():
-    assert not hasattr(DatabaseGroupJobManager, "record_private_input")
-    assert not hasattr(DatabaseGroupJobManager, "record_private_input_async")
-    assert not hasattr(DatabaseGroupJobManager, "latest_prepared_bundle_for_group")
+def test_floor_runtime_no_longer_accepts_legacy_group_job_scaffold():
+    field_names = {field.name for field in fields(FloorRuntime)}
+
+    assert "group_job_manager" not in field_names
+
+
+def test_legacy_build_group_job_modules_are_removed():
+    assert find_spec("trpg_service.storage.group_job_manager") is None
+    assert find_spec("trpg_service.runners.build_world") is None

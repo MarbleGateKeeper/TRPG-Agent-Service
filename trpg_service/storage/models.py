@@ -56,46 +56,12 @@ class RunRecord(Base):
     current_run_artifact_id: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="ready")
     turn_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    last_turn_job_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=utcnow,
         onupdate=utcnow,
     )
-
-
-class JobRecord(Base):
-    __tablename__ = "jobs"
-
-    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("job"))
-    type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    project_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
-    table_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
-    run_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
-    status: Mapped[str] = mapped_column(String(32), nullable=False)
-    input_artifact_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
-    output_artifact_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
-    input: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
-    result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    error: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    checkpoint: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        default=utcnow,
-        onupdate=utcnow,
-    )
-
-
-class JobEventRecord(Base):
-    __tablename__ = "job_events"
-
-    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("evt"))
-    job_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    kind: Mapped[str] = mapped_column(String(64), nullable=False)
-    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class StageSessionRecord(Base):
@@ -188,22 +154,6 @@ class NapCatBindingRecord(Base):
     group_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
     table_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     run_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        default=utcnow,
-        onupdate=utcnow,
-    )
-
-
-class NapCatJobBindingRecord(Base):
-    __tablename__ = "napcat_job_bindings"
-
-    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("njb"))
-    group_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
-    job_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    initiator_user_id: Mapped[str] = mapped_column(String(64), nullable=False)
-    status: Mapped[str] = mapped_column(String(32), nullable=False, default="active")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
