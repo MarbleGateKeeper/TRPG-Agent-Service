@@ -32,7 +32,8 @@ def default_stage_tool_specs() -> dict[str, str]:
         "list_artifact_candidates": (
             "List recent artifact candidates by contract such as scenario-to-prepare "
             "or prepared-to-run when users refer to a world/table without an artifact id. "
-            "Returns metadata only; choose relevance yourself."
+            "Defaults to the current group plus global/imported artifacts and returns "
+            "metadata only; choose relevance yourself."
         ),
         "register_material_ref": (
             "Register a known URL or artifact as an unread material handle so it "

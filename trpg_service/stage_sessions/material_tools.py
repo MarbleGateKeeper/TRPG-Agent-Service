@@ -52,6 +52,7 @@ class StageMaterialTools:
             return {"ok": False, "reason": "missing_artifact_store"}
         contract = _contract_name(request.get("contract"))
         limit = _positive_int(request.get("limit"), default=8, maximum=25)
+        runtime_group_id = _runtime_group_id(workspace)
         with session_scope(self.engine) as session:
             query = select(ArtifactRecord).order_by(ArtifactRecord.created_at.desc())
             if artifact_kind := _artifact_kind_filter(contract, request.get("kind")):
@@ -59,6 +60,11 @@ class StageMaterialTools:
             candidates = []
             for artifact in session.scalars(query):
                 if not _artifact_matches_contract(artifact, contract):
+                    continue
+                if not _candidate_visible_to_context(
+                    artifact.source,
+                    runtime_group_id,
+                ):
                     continue
                 candidates.append(_candidate_view(artifact))
                 if len(candidates) >= limit:
@@ -311,6 +317,34 @@ def _artifact_matches_contract(artifact, contract: str) -> bool:
     if contract == "prepared-to-run":
         return artifact_satisfies_bundle_contract(artifact, PREPARED_TO_RUN)
     return True
+
+
+def _runtime_group_id(workspace: dict) -> str | None:
+    runtime_context = workspace.get("_runtimeContext")
+    if not isinstance(runtime_context, dict):
+        return None
+    group_id = runtime_context.get("groupId")
+    if not isinstance(group_id, str):
+        return None
+    group_id = group_id.strip()
+    return group_id or None
+
+
+def _candidate_visible_to_context(
+    source: dict | None,
+    runtime_group_id: str | None,
+) -> bool:
+    if runtime_group_id is None:
+        return True
+    if not isinstance(source, dict):
+        return True
+    source_type = source.get("type")
+    if source_type not in {"build-world-stage", "prepare-world-stage"}:
+        return True
+    artifact_group_id = source.get("groupId")
+    if not isinstance(artifact_group_id, str) or not artifact_group_id.strip():
+        return True
+    return artifact_group_id.strip() == runtime_group_id
 
 
 def _candidate_view(artifact) -> dict:

@@ -79,6 +79,7 @@ class StageBuildBundleTools:
                 manifest=manifest,
                 draft_id=draft["id"],
                 validation_report=validation_report,
+                workspace=workspace,
             )
             scenario_bundle = {
                 "artifactId": artifact.id,
@@ -142,6 +143,7 @@ class StageBuildBundleTools:
                 draft_id=draft["id"],
                 kind="background-package",
                 verification_report=verification_report,
+                workspace=workspace,
             )
             background_package = {
                 "artifactId": artifact.id,
@@ -208,6 +210,7 @@ class StageBuildBundleTools:
                 draft_id=draft["id"],
                 kind="rule-package",
                 verification_report=verification_report,
+                workspace=workspace,
             )
             rule_package = {
                 "artifactId": artifact.id,
@@ -509,7 +512,13 @@ class StageBuildBundleTools:
         manifest: dict,
         draft_id: str,
         validation_report: dict,
+        workspace: dict,
     ) -> ArtifactRecord:
+        source = {
+            "type": "build-world-stage",
+            "draftId": draft_id,
+        }
+        source.update(_runtime_source_context(workspace))
         artifact = ArtifactRecord(
             kind="scenario-bundle",
             project_id=None,
@@ -521,10 +530,7 @@ class StageBuildBundleTools:
             validation_report=validation_report,
             bundle_status="valid",
             bundle_manifest=manifest,
-            source={
-                "type": "build-world-stage",
-                "draftId": draft_id,
-            },
+            source=source,
         )
         return add_artifact(session, artifact)
 
@@ -536,7 +542,13 @@ class StageBuildBundleTools:
         draft_id: str,
         kind: str,
         verification_report: dict,
+        workspace: dict,
     ) -> ArtifactRecord:
+        source = {
+            "type": "build-world-stage",
+            "draftId": draft_id,
+        }
+        source.update(_runtime_source_context(workspace))
         artifact = ArtifactRecord(
             kind=kind,
             project_id=None,
@@ -548,10 +560,7 @@ class StageBuildBundleTools:
             validation_report=verification_report,
             bundle_status="valid",
             bundle_manifest=manifest,
-            source={
-                "type": "build-world-stage",
-                "draftId": draft_id,
-            },
+            source=source,
         )
         return add_artifact(session, artifact)
 
@@ -645,3 +654,15 @@ def _request_string(request: dict, key: str) -> str | None:
         return None
     value = value.strip()
     return value or None
+
+
+def _runtime_source_context(workspace: dict) -> dict:
+    runtime_context = workspace.get("_runtimeContext")
+    if not isinstance(runtime_context, dict):
+        return {}
+    source = {}
+    for source_key, runtime_key in (("groupId", "groupId"), ("userId", "userId")):
+        value = runtime_context.get(runtime_key)
+        if isinstance(value, str) and value.strip():
+            source[source_key] = value.strip()
+    return source

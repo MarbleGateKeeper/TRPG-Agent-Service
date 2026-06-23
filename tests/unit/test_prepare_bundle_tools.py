@@ -211,6 +211,7 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
                 "content": session_draft(),
             }
         ],
+        "_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"},
     }
 
     result = tools.seal_prepared_bundle(
@@ -226,6 +227,8 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
     assert artifact["bundle_status"] == "valid"
     assert artifact["validation_status"] == "valid"
     assert artifact["source"]["sourceArtifactId"] == scenario_artifact_id
+    assert artifact["source"]["groupId"] == "100"
+    assert artifact["source"]["userId"] == "200"
     assert workspace["prepareWorkspace"]["sealedPreparedBundle"]["artifactId"] == artifact_id
 
     bundle_path = Path(artifact["path"])

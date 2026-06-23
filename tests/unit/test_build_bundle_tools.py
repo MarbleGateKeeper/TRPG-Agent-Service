@@ -161,6 +161,7 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
         ],
         "summaries": [{"summary": "Author confirmed the dragon gate premise."}],
         "materialIndex": [{"id": "mat_1", "kind": "note"}],
+        "_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"},
     }
 
     result = tools.seal_scenario_bundle(
@@ -176,6 +177,8 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
     assert artifact["bundle_status"] == "valid"
     assert artifact["validation_status"] == "valid"
     assert artifact["source"]["draftId"] == "draft_scn_1"
+    assert artifact["source"]["groupId"] == "100"
+    assert artifact["source"]["userId"] == "200"
     assert workspace["buildWorkspace"]["sealedScenarioBundle"]["artifactId"] == artifact_id
 
     bundle_path = Path(artifact["path"])

@@ -63,6 +63,7 @@ def add_contract_artifact(
     path: str,
     manifest: dict | None,
     bundle_status: str = "valid",
+    source: dict | None = None,
 ) -> str:
     with session_scope(engine) as session:
         artifact = add_artifact(
@@ -79,7 +80,7 @@ def add_contract_artifact(
                 validation_report=None,
                 bundle_status=bundle_status,
                 bundle_manifest=manifest,
-                source={"type": "test"},
+                source=source or {"type": "test"},
             ),
         )
         return artifact.id
@@ -347,3 +348,65 @@ def test_list_artifact_candidates_returns_safe_recent_contract_matches(tmp_path)
         ],
     }
     assert str(tmp_path) not in str(result)
+
+
+def test_list_artifact_candidates_filters_stage_artifacts_from_other_groups(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'group-candidates.db'}")
+    create_tables(engine)
+    manifest = {
+        "bundleType": "scenario",
+        "scenarioId": "dragon-gate",
+        "producedBy": "build",
+        "handoffTo": "prepare",
+        "primary": {"role": "scenario", "file": "dragon.scn.json"},
+    }
+    add_contract_artifact(
+        engine,
+        artifact_id="art_global",
+        kind="scenario-bundle",
+        path=str(tmp_path / "global.scenario-bundle.zip"),
+        manifest=manifest,
+        source={"type": "imported-local", "sourcePath": "memory://global"},
+    )
+    add_contract_artifact(
+        engine,
+        artifact_id="art_other_group",
+        kind="scenario-bundle",
+        path=str(tmp_path / "other.scenario-bundle.zip"),
+        manifest=manifest,
+        source={
+            "type": "build-world-stage",
+            "draftId": "draft_other",
+            "groupId": "999",
+            "userId": "900",
+        },
+    )
+    add_contract_artifact(
+        engine,
+        artifact_id="art_same_group",
+        kind="scenario-bundle",
+        path=str(tmp_path / "same.scenario-bundle.zip"),
+        manifest=manifest,
+        source={
+            "type": "build-world-stage",
+            "draftId": "draft_same",
+            "groupId": "100",
+            "userId": "200",
+        },
+    )
+    tools = StageMaterialTools(engine=engine)
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}
+
+    result = tools.list_artifact_candidates(
+        {"contract": "scenario-to-prepare", "limit": 10},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert [candidate["artifactId"] for candidate in result["candidates"]] == [
+        "art_same_group",
+        "art_global",
+    ]
+    assert "art_other_group" not in str(result)
+    assert "groupId" not in str(result)
+    assert "userId" not in str(result)

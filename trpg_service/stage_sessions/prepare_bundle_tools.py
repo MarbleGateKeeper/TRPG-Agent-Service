@@ -150,6 +150,7 @@ class StagePrepareBundleTools:
                 draft_id=draft["id"],
                 validation_report=validation_report,
                 prepare_seat_bindings=self._prepare_seat_bindings(workspace),
+                workspace=workspace,
             )
             prepared_bundle = {
                 "artifactId": artifact.id,
@@ -423,12 +424,14 @@ class StagePrepareBundleTools:
         draft_id: str,
         validation_report: dict,
         prepare_seat_bindings: dict[str, str],
+        workspace: dict,
     ) -> ArtifactRecord:
         source = {
             "type": "prepare-world-stage",
             "sourceArtifactId": source_artifact_id,
             "draftId": draft_id,
         }
+        source.update(_runtime_source_context(workspace))
         if prepare_seat_bindings:
             source["prepareSeatBindings"] = prepare_seat_bindings
         artifact = ArtifactRecord(
@@ -470,3 +473,15 @@ def _request_string(request: dict, key: str) -> str | None:
         return None
     value = value.strip()
     return value or None
+
+
+def _runtime_source_context(workspace: dict) -> dict:
+    runtime_context = workspace.get("_runtimeContext")
+    if not isinstance(runtime_context, dict):
+        return {}
+    source = {}
+    for source_key, runtime_key in (("groupId", "groupId"), ("userId", "userId")):
+        value = runtime_context.get(runtime_key)
+        if isinstance(value, str) and value.strip():
+            source[source_key] = value.strip()
+    return source
