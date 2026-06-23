@@ -20,6 +20,8 @@ def _read_json_member(archive: ZipFile, member: str) -> dict:
         return json.loads(archive.read(member).decode("utf-8"))
     except KeyError as exc:
         raise PrepareLobbyError(f"scenario bundle is missing {member}") from exc
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise PrepareLobbyError(f"scenario bundle has unreadable JSON in {member}") from exc
 
 
 def _compact_options(options: list[dict], fields: tuple[str, ...]) -> list[dict]:

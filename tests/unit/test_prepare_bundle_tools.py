@@ -85,6 +85,47 @@ def write_toolkit_scenario_bundle(path: Path) -> tuple[Path, dict]:
     return path, manifest
 
 
+def write_hybrid_scenario_bundle(path: Path) -> tuple[Path, dict]:
+    manifest = {
+        "bundleType": "scenario",
+        "schemaVersion": "0.1",
+        "scenarioId": "dragon-gate",
+        "producedBy": "build",
+        "handoffTo": "prepare",
+        "primary": {"role": "scenario", "file": "dragon-gate.scn.json"},
+    }
+    scenario = {
+        "meta": {
+            "scenarioId": "dragon-gate",
+            "schemaVersion": "0.1",
+            "contentMode": "hybrid",
+            "worldGenProtocol": {
+                "genProcedure": [{"id": "home", "prompt": "What place feels safe?"}],
+            },
+        },
+        "playerSetup": {"briefSpoilerFree": "A dragon gate waits."},
+    }
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr("dragon-gate.scn.json", json.dumps(scenario))
+    return path, manifest
+
+
+def write_malformed_scenario_bundle(path: Path) -> tuple[Path, dict]:
+    manifest = {
+        "bundleType": "scenario",
+        "schemaVersion": "0.1",
+        "scenarioId": "dragon-gate",
+        "producedBy": "build",
+        "handoffTo": "prepare",
+        "primary": {"role": "scenario", "file": "dragon-gate.scn.json"},
+    }
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr("dragon-gate.scn.json", b'{"meta": ')
+    return path, manifest
+
+
 def write_scenario_bundle_with_rule_package(path: Path) -> tuple[Path, dict]:
     rule_dir = "deps/obsidian-gate-core@0.1.0.ruleengine"
     rule_manifest_file = f"{rule_dir}/obsidian-gate-core.ruleengine.json"
@@ -514,6 +555,43 @@ def test_seal_prepared_bundle_uses_source_mode_over_spoofed_workspace_lobby(tmp_
     assert "sealedPreparedBundle" not in workspace["prepareWorkspace"]
 
 
+def test_seal_prepared_bundle_returns_unreadable_for_malformed_source_json(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-malformed.db'}")
+    create_tables(engine)
+    scenario_path, scenario_manifest = write_malformed_scenario_bundle(
+        tmp_path / "dragon-gate.scenario-bundle.zip"
+    )
+    scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
+    tools = StagePrepareBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {"artifactId": scenario_artifact_id},
+            "confirmationLedger": confirmation_ledger(),
+        },
+        "draftVersions": [
+            {
+                "id": "draft_malformed_source",
+                "draftType": "session",
+                "version": 1,
+                "content": session_draft(),
+            }
+        ],
+    }
+
+    result = tools.seal_prepared_bundle({"draftId": "draft_malformed_source"}, workspace)
+
+    assert result["ok"] is False
+    assert result["reason"] == "unreadable_source_scenario"
+    assert result["artifactId"] == scenario_artifact_id
+    assert prepared_artifacts(engine) == []
+    assert "sealedPreparedBundle" not in workspace["prepareWorkspace"]
+
+
 def test_seal_prepared_bundle_allows_toolkit_without_characters_or_difficulty(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-toolkit.db'}")
     create_tables(engine)
@@ -563,6 +641,54 @@ def test_seal_prepared_bundle_allows_toolkit_without_characters_or_difficulty(tm
     assert sealed_session["playerCharacters"] == []
     assert "selectedDifficulty" not in sealed_session
     assert run_state["party"] == []
+
+
+def test_seal_prepared_bundle_allows_hybrid_table_generation_without_authored_choices(
+    tmp_path,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-hybrid.db'}")
+    create_tables(engine)
+    scenario_path, scenario_manifest = write_hybrid_scenario_bundle(
+        tmp_path / "dragon-gate.scenario-bundle.zip"
+    )
+    scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
+    tools = StagePrepareBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {"artifactId": scenario_artifact_id},
+            "confirmationLedger": {
+                "table": {
+                    "summary": "The table confirmed the hybrid setup.",
+                    "sourceEventIds": ["m_confirm"],
+                },
+            },
+        },
+        "draftVersions": [
+            {
+                "id": "draft_hybrid",
+                "draftType": "session",
+                "version": 1,
+                "content": toolkit_session_draft(),
+            }
+        ],
+    }
+
+    result = tools.seal_prepared_bundle({"draftId": "draft_hybrid"}, workspace)
+
+    assert result["ok"] is True
+    [artifact] = prepared_artifacts(engine)
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        sealed_session = json.loads(
+            archive.read("dragon-gate.session.json").decode("utf-8")
+        )
+    assert sealed_session["tableGenSetup"]["initialWorld"]["places"] == ["rain garden"]
+    assert sealed_session["playerCharacters"] == []
+    assert "selectedDifficulty" not in sealed_session
 
 
 def test_seal_prepared_bundle_rejects_toolkit_without_table_generation_setup(tmp_path):
