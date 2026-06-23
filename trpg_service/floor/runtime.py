@@ -13,7 +13,7 @@ from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
 from trpg_service.ai.providers.base import ModelProvider
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.floor.batching import TurnBatcher
-from trpg_service.floor.delivery_plan import Control, create_delivery_plan
+from trpg_service.floor.delivery_plan import Control, Delivery, create_delivery_plan
 from trpg_service.floor.outbox import Outbox
 from trpg_service.floor.seats import SeatManager
 from trpg_service.runners.locks import RunAlreadyLockedError, RunLockRegistry
@@ -1134,23 +1134,70 @@ class FloorRuntime:
         actions: list[dict] = []
         for message in result.public_replies:
             if private_reply_to_sender:
+                action = onebot_action(
+                    "send_private_msg",
+                    {"user_id": int(event.user_id), "message": message},
+                )
                 actions.append(
-                    onebot_action(
-                        "send_private_msg",
-                        {"user_id": int(event.user_id), "message": message},
+                    self._enqueue_stage_action(
+                        action,
+                        kind="stage-private",
+                        stage=stage,
+                        target_id=target_group_id,
+                        text=message,
                     )
                 )
             else:
-                actions.extend(self._group_message(target_group_id, message))
+                action = onebot_action(
+                    "send_group_msg",
+                    {"group_id": int(target_group_id), "message": message},
+                )
+                actions.append(
+                    self._enqueue_stage_action(
+                        action,
+                        kind="stage-public",
+                        stage=stage,
+                        target_id=target_group_id,
+                        text=message,
+                    )
+                )
         for user_id, message in result.private_replies:
             self._bind_private_stage_context(user_id, target_group_id, stage)
+            action = onebot_action(
+                "send_private_msg",
+                {"user_id": int(user_id), "message": message},
+            )
             actions.append(
-                onebot_action(
-                    "send_private_msg",
-                    {"user_id": int(user_id), "message": message},
+                self._enqueue_stage_action(
+                    action,
+                    kind="stage-private",
+                    stage=stage,
+                    target_id=target_group_id,
+                    text=message,
                 )
             )
         return actions
+
+    def _enqueue_stage_action(
+        self,
+        action: dict,
+        *,
+        kind: str,
+        stage: str,
+        target_id: str,
+        text: str,
+    ) -> dict:
+        delivery = Delivery(
+            kind=kind,
+            table_id=f"stage:{stage}:{target_id}",
+            text=text,
+        )
+        item = self.outbox.enqueue(delivery, action)
+        if item.action is not None:
+            return dict(item.action)
+        action = dict(action)
+        action["echo"] = item.id
+        return action
 
     def _group_message(self, group_id: str, message: str) -> list[dict]:
         return [

@@ -214,6 +214,125 @@ def test_napcat_prepare_world_routes_tail_to_stage_ai_without_artifact_extractio
     assert_no_internal_job_binding(app)
 
 
+def test_napcat_stage_session_actions_are_persisted_to_outbox(tmp_path):
+    app = make_app(tmp_path)
+    provider = SequentialProvider(
+        {
+            "prepare-world": [
+                json.dumps(
+                    {
+                        "deliveries": [
+                            {
+                                "audience": "public",
+                                "text": "The lobby opens.",
+                            },
+                            {
+                                "audience": "private",
+                                "userId": "201",
+                                "text": "Your private safety note is recorded.",
+                            },
+                        ]
+                    }
+                )
+            ]
+        }
+    )
+    app.state.stage_session_service.provider = provider
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(812, "/prepare world open a lobby"))
+        public = websocket.receive_json()
+        private = websocket.receive_json()
+        outbox_items = client.get("/outbox").json()["items"]
+        websocket.send_json({"retcode": 0, "echo": public["echo"]})
+        receipt = websocket.receive_json()
+
+    assert public["action"] == "send_group_msg"
+    assert public["echo"]
+    assert private["action"] == "send_private_msg"
+    assert private["echo"]
+    assert receipt == {"ok": True, "kind": "receipt", "echo": public["echo"]}
+    assert {item["id"] for item in outbox_items} == {
+        public["echo"],
+        private["echo"],
+    }
+    actions_by_id = {item["id"]: item["action"] for item in outbox_items}
+    assert actions_by_id[public["echo"]]["action"] == "send_group_msg"
+    assert actions_by_id[public["echo"]]["echo"] == public["echo"]
+    assert actions_by_id[private["echo"]]["action"] == "send_private_msg"
+    assert actions_by_id[private["echo"]]["echo"] == private["echo"]
+    persisted_public = client.get(f"/outbox/{public['echo']}").json()
+    assert persisted_public["status"] == "sent"
+    assert persisted_public["response"] == {"retcode": 0, "echo": public["echo"]}
+
+
+def test_napcat_replays_pending_stage_session_action_after_restart(tmp_path):
+    db_url = f"sqlite:///{tmp_path / 'napcat-stage-outbox.db'}"
+    app = create_app(
+        settings=Settings(
+            trpg_db_url=db_url,
+            trpg_artifact_root=tmp_path / "artifacts",
+            trpg_skill_source=make_fake_skill_source(tmp_path / "skill-source"),
+            model_provider="fake",
+        )
+    )
+    provider = SequentialProvider(
+        {
+            "prepare-world": [
+                json.dumps(
+                    {
+                        "deliveries": [
+                            {
+                                "audience": "public",
+                                "text": "The lobby opens.",
+                            },
+                            {
+                                "audience": "private",
+                                "userId": "201",
+                                "text": "Your private note is pending.",
+                            },
+                        ]
+                    }
+                )
+            ]
+        }
+    )
+    app.state.stage_session_service.provider = provider
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(group_message(813, "/prepare world open a lobby"))
+        public = websocket.receive_json()
+        private = websocket.receive_json()
+        websocket.send_json({"retcode": 0, "echo": public["echo"]})
+        websocket.receive_json()
+
+    restarted_app = create_app(
+        settings=Settings(
+            trpg_db_url=db_url,
+            trpg_artifact_root=tmp_path / "artifacts",
+            trpg_skill_source=make_fake_skill_source(tmp_path / "skill-source-restarted"),
+            model_provider="fake",
+        )
+    )
+    restarted_client = TestClient(restarted_app)
+
+    with restarted_client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json({"post_type": "meta_event", "meta_event_type": "lifecycle"})
+        replayed = websocket.receive_json()
+
+    assert replayed == private
+    assert replayed["echo"] == private["echo"]
+    assert replayed["action"] == "send_private_msg"
+    statuses = {
+        item["id"]: item["status"]
+        for item in restarted_client.get("/outbox").json()["items"]
+    }
+    assert statuses[public["echo"]] == "sent"
+    assert statuses[private["echo"]] == "pending"
+
+
 def test_napcat_non_entry_slash_commands_are_ignored(tmp_path):
     app = make_app(tmp_path)
     provider = SequentialProvider({"build-world": ["should not be called"]})
