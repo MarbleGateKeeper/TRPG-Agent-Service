@@ -37,4 +37,21 @@ def test_offline_napcat_flow_smoke_runs_representative_build_prepare_run(tmp_pat
         "publicAndPrivateDelivery": True,
         "multiUserPrivateRouting": True,
         "runStatePersisted": True,
+        "stageSessionRoutesNaturalFollowups": True,
+        "stageSessionCancelClearsRoutes": True,
+    }
+    assert report["stageSessions"] == {
+        "usesStageSessions": True,
+        "buildTexts": [
+            "Haunted observatory",
+            "Keep the softer ending and add an old star chart.",
+        ],
+        "prepareTexts": [
+            "Use the observatory scenario.",
+            "My private safety line is eye injury.",
+        ],
+        "coauthorPrivateRouteAfterPrepare": None,
+        "cancelMessage": "已取消当前准备流程。",
+        "groupRouteAfterCancel": None,
+        "privateRouteAfterCancel": None,
     }

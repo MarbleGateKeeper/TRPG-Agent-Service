@@ -481,8 +481,28 @@ class FloorRuntime:
             self.private_stage_contexts_by_user[event.user_id] = context
         return context
 
-    def _activate_group_stage(self, group_id: str | None, stage: str) -> None:
+    def _activate_group_stage(
+        self,
+        group_id: str | None,
+        stage: str,
+        *,
+        switched_by_event: NormalizedNapCatEvent | None = None,
+    ) -> None:
         if group_id is not None and stage in {"build-world", "prepare-world"}:
+            active_stage = self.active_group_stages.get(group_id)
+            if active_stage is None and self.stage_route_store is not None:
+                active_stage = self.stage_route_store.active_group_stage(group_id)
+            if active_stage is not None and active_stage != stage:
+                self._clear_group_stage(
+                    group_id,
+                    stage=active_stage,
+                    cancelled_by=self._stage_switch_cancel_record(
+                        switched_by_event,
+                        group_id,
+                        active_stage,
+                        stage,
+                    ),
+                )
             self.active_group_stages[group_id] = stage
             if self.stage_route_store is not None:
                 self.stage_route_store.activate_group_stage(group_id, stage)
@@ -614,6 +634,23 @@ class FloorRuntime:
             "userId": event.user_id,
             "messageId": event.message_id,
             "text": text,
+        }
+
+    def _stage_switch_cancel_record(
+        self,
+        event: NormalizedNapCatEvent | None,
+        group_id: str,
+        from_stage: str,
+        to_stage: str,
+    ) -> dict:
+        return {
+            "scope": event.scope if event is not None else "system",
+            "groupId": group_id,
+            "userId": event.user_id if event is not None else None,
+            "messageId": event.message_id if event is not None else None,
+            "reason": "stage-switched",
+            "fromStage": from_stage,
+            "toStage": to_stage,
         }
 
     def _is_run_settle_request(self, text: str) -> bool:
@@ -1213,7 +1250,11 @@ class FloorRuntime:
         if clear_group_stage:
             self._clear_group_stage(target_group_id)
         if activate_group_stage:
-            self._activate_group_stage(target_group_id, stage)
+            self._activate_group_stage(
+                target_group_id,
+                stage,
+                switched_by_event=event,
+            )
             self._bind_private_stage_context(event.user_id, target_group_id, stage)
         actions: list[dict] = []
         for message in result.public_replies:

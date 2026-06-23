@@ -10,6 +10,21 @@ from trpg_service.config import Settings
 from trpg_service.main import create_app
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.repositories import get_napcat_job_binding_by_group
+from trpg_service.storage.stage_routes import StageRouteBindingStore
+from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
+
+
+class RecordingStageSessionService:
+    def __init__(self):
+        self.inbounds: list[StageInbound] = []
+
+    async def handle_inbound(self, inbound: StageInbound) -> StageSessionResult:
+        self.inbounds.append(inbound)
+        if inbound.stage == "build-world":
+            return StageSessionResult(public_replies=["build stage noted"])
+        if inbound.scope == "private":
+            return StageSessionResult(public_replies=["private prepare noted"])
+        return StageSessionResult(public_replies=["prepare stage noted"])
 
 
 def run_offline_napcat_flow(root: str | Path | None = None) -> dict:
@@ -71,6 +86,7 @@ def run_offline_napcat_flow(root: str | Path | None = None) -> dict:
         build = _drive_build(client, websocket)
         prepare = _drive_prepare(client, websocket, build["scenarioBundleId"])
         run = _drive_run(client, websocket, prepare["preparedBundleId"])
+        stage_sessions = _drive_stage_session_routes(app, websocket)
     checks = {
         "buildScenarioBundleCreated": bool(build["scenarioBundleId"]),
         "preparedBundleCreated": bool(prepare["preparedBundleId"]),
@@ -84,6 +100,25 @@ def run_offline_napcat_flow(root: str | Path | None = None) -> dict:
             {"userId": 201, "message": "Both keys turn in the hidden lock."},
         ],
         "runStatePersisted": bool(run["currentRunArtifactId"]),
+        "stageSessionRoutesNaturalFollowups": stage_sessions[
+            "usesStageSessions"
+        ]
+        and stage_sessions["buildTexts"]
+        == [
+            "Haunted observatory",
+            "Keep the softer ending and add an old star chart.",
+        ]
+        and stage_sessions["prepareTexts"]
+        == [
+            "Use the observatory scenario.",
+            "My private safety line is eye injury.",
+        ],
+        "stageSessionCancelClearsRoutes": (
+            stage_sessions["cancelMessage"] == "已取消当前准备流程。"
+            and stage_sessions["coauthorPrivateRouteAfterPrepare"] is None
+            and stage_sessions["groupRouteAfterCancel"] is None
+            and stage_sessions["privateRouteAfterCancel"] is None
+        ),
     }
     return {
         "ok": all(checks.values()),
@@ -91,6 +126,7 @@ def run_offline_napcat_flow(root: str | Path | None = None) -> dict:
         "build": build,
         "prepare": prepare,
         "run": run,
+        "stageSessions": stage_sessions,
         "checks": checks,
     }
 
@@ -186,6 +222,52 @@ def _drive_run(client: Any, websocket, prepared_bundle_id: str) -> dict:
     }
 
 
+def _drive_stage_session_routes(app: Any, websocket) -> dict:
+    service = RecordingStageSessionService()
+    app.state.stage_session_service = service
+    app.state.floor_runtime.stage_session_service = service
+    app.state.floor_runtime.stage_route_store = StageRouteBindingStore(app.state.engine)
+    route_store = app.state.floor_runtime.stage_route_store
+    group_id = "100"
+
+    websocket.send_json(_group_message(400, 200, "/create world Haunted observatory"))
+    websocket.receive_json()
+    websocket.send_json(
+        _group_message(
+            401,
+            201,
+            "Keep the softer ending and add an old star chart.",
+        )
+    )
+    websocket.receive_json()
+
+    websocket.send_json(
+        _group_message(402, 200, "/prepare world Use the observatory scenario.")
+    )
+    websocket.receive_json()
+    coauthor_private_route_after_prepare = route_store.private_stage_context("201")
+    websocket.send_json(
+        _private_message(403, 200, "My private safety line is eye injury.")
+    )
+    websocket.receive_json()
+    websocket.send_json(_group_message(404, 200, "这次准备先取消。"))
+    cancelled = websocket.receive_json()
+
+    return {
+        "usesStageSessions": bool(service.inbounds),
+        "buildTexts": [
+            inbound.text for inbound in service.inbounds if inbound.stage == "build-world"
+        ],
+        "prepareTexts": [
+            inbound.text for inbound in service.inbounds if inbound.stage == "prepare-world"
+        ],
+        "coauthorPrivateRouteAfterPrepare": coauthor_private_route_after_prepare,
+        "cancelMessage": cancelled["params"]["message"],
+        "groupRouteAfterCancel": route_store.active_group_stage(group_id),
+        "privateRouteAfterCancel": route_store.private_stage_context("200"),
+    }
+
+
 def _prepare_source_texts(events: list[dict]) -> dict:
     source_by_kind = {
         "prepare-casting-selected": "casting",
@@ -234,6 +316,16 @@ def _group_message(message_id: int, user_id: int, raw_message: str) -> dict:
         "post_type": "message",
         "message_type": "group",
         "group_id": 100,
+        "user_id": user_id,
+        "message_id": message_id,
+        "raw_message": raw_message,
+    }
+
+
+def _private_message(message_id: int, user_id: int, raw_message: str) -> dict:
+    return {
+        "post_type": "message",
+        "message_type": "private",
         "user_id": user_id,
         "message_id": message_id,
         "raw_message": raw_message,

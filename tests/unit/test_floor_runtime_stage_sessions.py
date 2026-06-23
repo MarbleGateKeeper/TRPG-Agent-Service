@@ -828,6 +828,141 @@ async def test_persisted_private_stage_route_survives_restart(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_switching_group_stage_clears_previous_private_stage_routes(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'switch-stage-routes.db'}")
+    create_tables(engine)
+    route_store = StageRouteBindingStore(engine)
+    service = ScriptedStageSessionService(
+        replies=[
+            "build started",
+            "build coauthor noted",
+            "prepare started",
+        ]
+    )
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=service,
+        stage_route_store=route_store,
+    )
+
+    await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/create world dragon courts",
+            group_id="100",
+            user_id="200",
+            message_id="m_create",
+            raw={},
+        )
+    )
+    await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="I can coauthor the old star chart.",
+            group_id="100",
+            user_id="201",
+            message_id="m_build_follow",
+            raw={},
+        )
+    )
+
+    assert route_store.private_stage_context("201") == ("100", "build-world")
+
+    await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/prepare world use the confirmed observatory",
+            group_id="100",
+            user_id="200",
+            message_id="m_prepare",
+            raw={},
+        )
+    )
+
+    assert route_store.active_group_stage("100") == "prepare-world"
+    assert route_store.private_stage_context("200") == ("100", "prepare-world")
+    assert route_store.private_stage_context("201") is None
+    assert runtime.private_stage_contexts_by_user == {"200": ("100", "prepare-world")}
+
+
+@pytest.mark.asyncio
+async def test_switching_group_stage_cancels_previous_persisted_stage_session(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'switch-stage-session.db'}")
+    create_tables(engine)
+    provider = QueueStageProvider(["build started", "prepare started"])
+    stage_service = InMemoryStageSessionService(provider=provider, engine=engine)
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=stage_service,
+        stage_route_store=StageRouteBindingStore(engine),
+    )
+
+    await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/create world dragon courts",
+            group_id="100",
+            user_id="200",
+            message_id="m_create",
+            raw={},
+        )
+    )
+    with session_scope(engine) as session:
+        build_session = session.scalar(
+            select(StageSessionRecord).where(
+                StageSessionRecord.stage == "build-world",
+                StageSessionRecord.scope == "group",
+                StageSessionRecord.group_id == "100",
+                StageSessionRecord.status == "active",
+            )
+        )
+        assert build_session is not None
+        build_session_id = build_session.id
+
+    await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/prepare world use the confirmed observatory",
+            group_id="100",
+            user_id="200",
+            message_id="m_prepare",
+            raw={},
+        )
+    )
+
+    with session_scope(engine) as session:
+        cancelled_build = session.get(StageSessionRecord, build_session_id)
+        active_prepare = session.scalar(
+            select(StageSessionRecord).where(
+                StageSessionRecord.stage == "prepare-world",
+                StageSessionRecord.scope == "group",
+                StageSessionRecord.group_id == "100",
+                StageSessionRecord.status == "active",
+            )
+        )
+        assert cancelled_build is not None
+        events = list_stage_session_events(session, build_session_id)
+
+        assert cancelled_build.status == "cancelled"
+        assert active_prepare is not None
+        assert events[-1].kind == "stage-cancelled"
+        assert events[-1].payload["cancelledBy"] == {
+            "scope": "group",
+            "groupId": "100",
+            "userId": "200",
+            "messageId": "m_prepare",
+            "reason": "stage-switched",
+            "fromStage": "build-world",
+            "toStage": "prepare-world",
+        }
+
+
+@pytest.mark.asyncio
 async def test_enter_world_clears_persisted_active_stage_route(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'cleared-stage-routes.db'}")
     create_tables(engine)
