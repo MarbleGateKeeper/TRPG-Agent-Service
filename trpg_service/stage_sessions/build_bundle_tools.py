@@ -63,6 +63,28 @@ BUILD_OPEN_STATUSES = {
     "todo",
 }
 
+CANON_FIDELITY_PASSING_STATUSES = {
+    "passed",
+    "passed-with-waivers",
+    "waived",
+}
+
+CANON_FIDELITY_OPEN_STATUSES = {
+    "blocked",
+    "failed",
+    "needs-review",
+    "open",
+    "pending",
+    "pending-review",
+}
+
+CANON_FIDELITY_BLOCKING_SEVERITIES = {
+    "blocker",
+    "blocking",
+    "critical",
+    "high",
+}
+
 
 @dataclass
 class StageBuildBundleTools:
@@ -584,6 +606,12 @@ class StageBuildBundleTools:
         ledger = self._confirmation_ledger(workspace, product_type=product_type)
         if ledger is not None:
             provenance["confirmationLedger"] = compact_confirmation_ledger(ledger)
+        if product_type in {None, "scenario"}:
+            canon_report = self._canon_fidelity_report(draft, workspace)
+            if canon_report is not None:
+                provenance["canonFidelityReport"] = self._compact_canon_report(
+                    canon_report
+                )
         return provenance
 
     def _scenario_preseal_error(
@@ -596,6 +624,9 @@ class StageBuildBundleTools:
         ledger_error = self._confirmation_ledger_error(draft, workspace)
         if ledger_error is not None:
             return ledger_error
+        canon_error = self._scenario_canon_fidelity_error(draft, workspace)
+        if canon_error is not None:
+            return canon_error
         workspace_index_error = self._workspace_index_clearance_error(
             draft_id,
             workspace,
@@ -740,6 +771,37 @@ class StageBuildBundleTools:
                 }
         return None
 
+    def _scenario_canon_fidelity_error(
+        self,
+        draft: dict,
+        workspace: dict,
+    ) -> dict | None:
+        draft_id = draft.get("id")
+        report = self._canon_fidelity_report(draft, workspace)
+        if report is None:
+            return {
+                "ok": False,
+                "reason": "missing_canon_fidelity_report",
+                "draftId": draft_id,
+            }
+        status = _normalized_status(report.get("status"))
+        if status not in CANON_FIDELITY_PASSING_STATUSES:
+            return {
+                "ok": False,
+                "reason": "canon_fidelity_report_not_passed",
+                "draftId": draft_id,
+                "status": report.get("status"),
+            }
+        open_issue = self._open_blocking_canon_issue(report.get("issues") or [])
+        if open_issue is not None:
+            return {
+                "ok": False,
+                "reason": "canon_fidelity_open_blocking_issue",
+                "draftId": draft_id,
+                "issueId": open_issue.get("id"),
+            }
+        return None
+
     def _library_confirmation_ledger_error(
         self,
         *,
@@ -819,6 +881,83 @@ class StageBuildBundleTools:
                     return ledger
         ledger = build_workspace.get("confirmationLedger")
         return ledger if isinstance(ledger, dict) else None
+
+    def _canon_fidelity_report(
+        self,
+        draft: dict,
+        workspace: dict,
+        *,
+        product_type: str = "scenario",
+    ) -> dict | None:
+        build_workspace = workspace.get("buildWorkspace")
+        if not isinstance(build_workspace, dict):
+            return None
+        reports_by_product = build_workspace.get("canonFidelityReports")
+        if not isinstance(reports_by_product, dict):
+            return None
+        reports = reports_by_product.get(product_type)
+        if not isinstance(reports, list):
+            return None
+        draft_id = draft.get("id")
+        draft_version = draft.get("version")
+        versionless_match = None
+        for report in reports:
+            if not isinstance(report, dict):
+                continue
+            if report.get("draftId") != draft_id:
+                continue
+            report_version = report.get("draftVersion")
+            if isinstance(report_version, int) and isinstance(draft_version, int):
+                if report_version == draft_version:
+                    return report
+                continue
+            if report_version is None:
+                versionless_match = report
+        return versionless_match
+
+    def _compact_canon_report(self, report: dict) -> dict:
+        allowed_keys = (
+            "productType",
+            "draftId",
+            "draftVersion",
+            "status",
+            "summary",
+            "sourceEventIds",
+            "checks",
+        )
+        compact = {key: report[key] for key in allowed_keys if key in report}
+        issues = []
+        for item in report.get("issues") or []:
+            if not isinstance(item, dict):
+                continue
+            issue = {
+                key: item[key]
+                for key in (
+                    "id",
+                    "kind",
+                    "severity",
+                    "status",
+                    "summary",
+                    "sourceEventIds",
+                    "path",
+                )
+                if key in item
+            }
+            issues.append(issue)
+        compact["issues"] = issues
+        return compact
+
+    def _open_blocking_canon_issue(self, issues: list) -> dict | None:
+        for issue in issues:
+            if not isinstance(issue, dict):
+                continue
+            severity = _normalized_status(issue.get("severity"))
+            status = _normalized_status(issue.get("status"))
+            if severity in CANON_FIDELITY_BLOCKING_SEVERITIES and (
+                status is None or status in CANON_FIDELITY_OPEN_STATUSES
+            ):
+                return issue
+        return None
 
     def _workspace_index_clearance_error(
         self,

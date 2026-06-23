@@ -241,3 +241,96 @@ def test_record_build_clearance_upserts_by_item_id():
             "sourceEventIds": ["sev_waive"],
         }
     ]
+
+
+def test_record_canon_fidelity_report_stores_report_for_scenario_draft():
+    tools = StageBuildLedgerTools()
+    workspace = {}
+
+    result = tools.record_canon_fidelity_report(
+        {
+            "productType": "scenario",
+            "draftId": "draft_scn_1",
+            "draftVersion": 2,
+            "status": "passed",
+            "summary": "Core facts were checked against author materials.",
+            "sourceEventIds": ["sev_audit"],
+            "checks": {
+                "coreFactsChecklist": "passed",
+                "sourceRecall": "passed",
+                "claimPrecision": "passed",
+                "generatedConfirmedBasis": "passed",
+                "pendingReview": "passed",
+            },
+            "issues": [
+                {
+                    "id": "issue_density",
+                    "severity": "advisory",
+                    "status": "waived",
+                    "summary": "Author accepted a dense city texture layer.",
+                    "sourceEventIds": ["sev_waive"],
+                }
+            ],
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["canonFidelityReady"] is True
+    assert workspace["buildWorkspace"]["canonFidelityReports"]["scenario"] == [
+        {
+            "productType": "scenario",
+            "draftId": "draft_scn_1",
+            "draftVersion": 2,
+            "status": "passed",
+            "summary": "Core facts were checked against author materials.",
+            "sourceEventIds": ["sev_audit"],
+            "checks": {
+                "coreFactsChecklist": "passed",
+                "sourceRecall": "passed",
+                "claimPrecision": "passed",
+                "generatedConfirmedBasis": "passed",
+                "pendingReview": "passed",
+            },
+            "issues": [
+                {
+                    "id": "issue_density",
+                    "severity": "advisory",
+                    "status": "waived",
+                    "summary": "Author accepted a dense city texture layer.",
+                    "sourceEventIds": ["sev_waive"],
+                }
+            ],
+        }
+    ]
+
+
+def test_record_canon_fidelity_report_rejects_passed_report_with_open_blocking_issue():
+    tools = StageBuildLedgerTools()
+    workspace = {}
+
+    result = tools.record_canon_fidelity_report(
+        {
+            "draftId": "draft_scn_1",
+            "status": "passed",
+            "summary": "Audit claimed success despite a blocking issue.",
+            "sourceEventIds": ["sev_audit"],
+            "issues": [
+                {
+                    "id": "missing_gender",
+                    "severity": "blocking",
+                    "status": "open",
+                    "summary": "A source character gender fact is missing.",
+                    "sourceEventIds": ["sev_issue"],
+                }
+            ],
+        },
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "passed_canon_report_has_open_blocking_issue",
+        "issueId": "missing_gender",
+    }
+    assert workspace == {}

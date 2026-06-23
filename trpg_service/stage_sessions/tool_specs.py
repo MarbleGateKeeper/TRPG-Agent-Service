@@ -98,15 +98,24 @@ def default_stage_tool_specs() -> dict[str, str]:
             "natural conversation before sealing. Use this to clear the "
             "pre-seal ledger; do not present it as a user command."
         ),
+        "record_canon_fidelity_report": (
+            "Record a build-world canon-fidelity audit report after the AI "
+            "has semantically checked the current scenario draft against "
+            "author materials, confirmations, pending-review facts, and "
+            "source Skill canon-fidelity rules. This records evidence and "
+            "unblocks sealing only when the report passes; the service does "
+            "not pretend to perform the semantic audit in code."
+        ),
         "seal_scenario_bundle": (
             "Package a validated build-world scenario draft into a scenario "
             "bundle artifact for prepare-world handoff only after the "
             "build confirmation ledger has all five source-skill milestone "
             "confirmations, required difficulty/rules/player-facing "
-            "confirmations, no open clearance items, no pending-review "
-            "draft facts, and configured validation/bundle bridges. Pass "
-            "dependencyArtifactIds when the scenario must vendor validated "
-            "background-package or rule-package artifacts."
+            "confirmations, a passing canon-fidelity report for the current "
+            "draft, no open clearance items, no pending-review draft facts, "
+            "and configured validation/bundle bridges. Pass dependencyArtifactIds "
+            "when the scenario must vendor validated background-package or "
+            "rule-package artifacts."
         ),
         "seal_background_package": (
             "Package a validated build-world background-package draft into a "

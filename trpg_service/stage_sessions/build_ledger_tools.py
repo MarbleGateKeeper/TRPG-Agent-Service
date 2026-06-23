@@ -7,6 +7,7 @@ class StageBuildLedgerTools:
         return {
             "record_build_clearance": self.record_build_clearance,
             "record_build_confirmation": self.record_build_confirmation,
+            "record_canon_fidelity_report": self.record_canon_fidelity_report,
         }
 
     def record_build_confirmation(self, request: dict, workspace: dict) -> dict:
@@ -76,6 +77,78 @@ class StageBuildLedgerTools:
         _upsert_by_key(ledger["clearanceItems"], "id", entry)
         return {"ok": True, "clearanceItem": entry, "confirmationLedger": ledger}
 
+    def record_canon_fidelity_report(self, request: dict, workspace: dict) -> dict:
+        draft_id = _request_string(request, "draftId")
+        if draft_id is None:
+            return {"ok": False, "reason": "missing_canon_report_draft_id"}
+        status = _request_string(request, "status")
+        if status is None:
+            return {"ok": False, "reason": "missing_canon_report_status"}
+        summary = _request_string(request, "summary")
+        if summary is None:
+            return {"ok": False, "reason": "missing_canon_report_summary"}
+        source_event_ids = _string_list(request.get("sourceEventIds"))
+        if not source_event_ids:
+            return {"ok": False, "reason": "missing_source_event_ids"}
+        issues = _canon_report_issues(request.get("issues"))
+        normalized_status = _normalized_status(status)
+        if normalized_status in CANON_FIDELITY_PASSING_STATUSES:
+            open_blocking_issue = _open_blocking_canon_issue(issues)
+            if open_blocking_issue is not None:
+                return {
+                    "ok": False,
+                    "reason": "passed_canon_report_has_open_blocking_issue",
+                    "issueId": open_blocking_issue.get("id"),
+                }
+        entry = {
+            "productType": _request_string(request, "productType") or "scenario",
+            "draftId": draft_id,
+            "draftVersion": (
+                request.get("draftVersion")
+                if isinstance(request.get("draftVersion"), int)
+                else None
+            ),
+            "status": status,
+            "summary": summary,
+            "sourceEventIds": source_event_ids,
+            "checks": _canon_report_checks(request.get("checks")),
+            "issues": issues,
+        }
+        entry = _without_none(entry)
+        reports = _canon_fidelity_reports(
+            workspace,
+            product_type=entry["productType"],
+        )
+        _upsert_canon_report(reports, entry)
+        return {
+            "ok": True,
+            "canonFidelityReport": entry,
+            "canonFidelityReady": _canon_report_ready(entry),
+        }
+
+
+CANON_FIDELITY_PASSING_STATUSES = {
+    "passed",
+    "passed-with-waivers",
+    "waived",
+}
+
+CANON_FIDELITY_OPEN_STATUSES = {
+    "blocked",
+    "failed",
+    "needs-review",
+    "open",
+    "pending",
+    "pending-review",
+}
+
+CANON_FIDELITY_BLOCKING_SEVERITIES = {
+    "blocker",
+    "blocking",
+    "critical",
+    "high",
+}
+
 
 def _build_confirmation_ledger(
     workspace: dict,
@@ -120,6 +193,83 @@ def _new_confirmation_ledger(product_type: str) -> dict:
     }
 
 
+def _canon_fidelity_reports(workspace: dict, *, product_type: str) -> list:
+    build_workspace = workspace.setdefault("buildWorkspace", {})
+    reports_by_product = build_workspace.get("canonFidelityReports")
+    if not isinstance(reports_by_product, dict):
+        reports_by_product = {}
+        build_workspace["canonFidelityReports"] = reports_by_product
+    reports = reports_by_product.get(product_type)
+    if not isinstance(reports, list):
+        reports = []
+        reports_by_product[product_type] = reports
+    return reports
+
+
+def _canon_report_checks(value) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    checks = {}
+    for key, item in value.items():
+        if isinstance(key, str) and key.strip() and isinstance(item, str) and item.strip():
+            checks[key.strip()] = item.strip()
+    return checks or None
+
+
+def _canon_report_issues(value) -> list[dict]:
+    if not isinstance(value, list):
+        return []
+    issues = []
+    allowed_keys = (
+        "id",
+        "kind",
+        "severity",
+        "status",
+        "summary",
+        "sourceEventIds",
+        "path",
+    )
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        issue = {key: item[key] for key in allowed_keys if key in item}
+        if "sourceEventIds" in issue:
+            issue["sourceEventIds"] = _string_list(issue["sourceEventIds"])
+        issues.append(_without_none(issue))
+    return issues
+
+
+def _open_blocking_canon_issue(issues: list[dict]) -> dict | None:
+    for issue in issues:
+        severity = _normalized_status(issue.get("severity"))
+        status = _normalized_status(issue.get("status"))
+        if severity in CANON_FIDELITY_BLOCKING_SEVERITIES and (
+            status is None or status in CANON_FIDELITY_OPEN_STATUSES
+        ):
+            return issue
+    return None
+
+
+def _canon_report_ready(report: dict) -> bool:
+    status = _normalized_status(report.get("status"))
+    if status not in CANON_FIDELITY_PASSING_STATUSES:
+        return False
+    return _open_blocking_canon_issue(report.get("issues") or []) is None
+
+
+def _upsert_canon_report(reports: list, entry: dict) -> None:
+    for index, item in enumerate(reports):
+        if not isinstance(item, dict):
+            continue
+        if item.get("draftId") != entry.get("draftId"):
+            continue
+        if item.get("draftVersion") != entry.get("draftVersion"):
+            continue
+        reports[index] = entry
+        return
+    reports.append(entry)
+
+
 def _request_string(request: dict, key: str) -> str | None:
     value = request.get(key)
     if not isinstance(value, str):
@@ -136,6 +286,13 @@ def _string_list(value) -> list[str]:
 
 def _without_none(value: dict) -> dict:
     return {key: item for key, item in value.items() if item is not None}
+
+
+def _normalized_status(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip().casefold()
+    return value or None
 
 
 def _upsert_by_key(items: list, key: str, entry: dict) -> None:

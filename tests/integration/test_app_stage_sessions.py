@@ -553,6 +553,23 @@ def test_app_build_world_stage_ai_can_save_validate_and_seal_scenario_bundle(
                 {
                     "toolRequests": [
                         {
+                            "id": "canon_audit",
+                            "tool": "record_canon_fidelity_report",
+                            "productType": "scenario",
+                            "draftId": "draft_scn_1",
+                            "status": "passed",
+                            "summary": "Core facts checked against author request and draft.",
+                            "sourceEventIds": ["41"],
+                            "checks": {
+                                "coreFactsChecklist": "passed",
+                                "sourceRecall": "passed",
+                                "claimPrecision": "passed",
+                                "generatedConfirmedBasis": "passed",
+                                "pendingReview": "passed",
+                            },
+                            "issues": [],
+                        },
+                        {
                             "id": "seal_1",
                             "tool": "seal_scenario_bundle",
                             "draftId": "draft_scn_1",
@@ -1232,6 +1249,9 @@ def test_app_stage_session_service_filters_compact_tool_specs_for_build(tmp_path
     assert "record_build_clearance: Record that a build-world pending-review fact" in (
         system_prompt
     )
+    assert "record_canon_fidelity_report: Record a build-world canon-fidelity" in (
+        system_prompt
+    )
     assert "select_scenario_bundle: Select and contract-check a scenario bundle" not in (
         system_prompt
     )
@@ -1276,6 +1296,9 @@ def test_app_stage_session_service_filters_compact_tool_specs_for_prepare(tmp_pa
     )
     assert "save_scenario_draft: Save a build-world scenario draft" not in system_prompt
     assert "record_build_confirmation: Record internal build-world evidence" not in (
+        system_prompt
+    )
+    assert "record_canon_fidelity_report: Record a build-world canon-fidelity" not in (
         system_prompt
     )
 
@@ -1340,6 +1363,7 @@ def test_app_stage_session_service_wires_build_tools(tmp_path):
     assert "validate_rule_package_draft" in tool_names
     assert "record_build_confirmation" in tool_names
     assert "record_build_clearance" in tool_names
+    assert "record_canon_fidelity_report" in tool_names
     assert "seal_scenario_bundle" in tool_names
     assert "seal_background_package" in tool_names
     assert "seal_rule_package" in tool_names

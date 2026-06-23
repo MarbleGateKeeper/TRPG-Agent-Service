@@ -273,6 +273,25 @@ def build_confirmation_ledger_with_raw_fields() -> dict:
     return ledger
 
 
+def canon_fidelity_report(draft_id: str = "draft_scn_1", draft_version: int = 1) -> dict:
+    return {
+        "productType": "scenario",
+        "draftId": draft_id,
+        "draftVersion": draft_version,
+        "status": "passed",
+        "summary": "Core facts checked against author materials and confirmations.",
+        "sourceEventIds": ["sev_canon_audit"],
+        "checks": {
+            "coreFactsChecklist": "passed",
+            "sourceRecall": "passed",
+            "claimPrecision": "passed",
+            "generatedConfirmedBasis": "passed",
+            "pendingReview": "passed",
+        },
+        "issues": [],
+    }
+
+
 def scenario_artifacts(engine) -> list[dict]:
     with session_scope(engine) as session:
         records = session.scalars(
@@ -316,6 +335,7 @@ def validated_scenario_workspace(
     scenario: dict | None = None,
     ledger: dict | None = None,
     workspace_index: dict | None = None,
+    canon_report: dict | None = None,
 ) -> dict:
     workspace = {
         "draftVersions": [
@@ -330,6 +350,10 @@ def validated_scenario_workspace(
     }
     if ledger is not None:
         workspace["buildWorkspace"] = {"confirmationLedger": ledger}
+        if canon_report is not None:
+            workspace["buildWorkspace"]["canonFidelityReports"] = {
+                "scenario": [canon_report]
+            }
     if workspace_index is not None:
         workspace["workspaceIndex"] = workspace_index
     return workspace
@@ -382,6 +406,9 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
             }
         ],
         "_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"},
+    }
+    workspace["buildWorkspace"]["canonFidelityReports"] = {
+        "scenario": [canon_fidelity_report()]
     }
 
     result = tools.seal_scenario_bundle(
@@ -486,6 +513,7 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
             }
         ],
     }
+    assert provenance["canonFidelityReport"] == canon_fidelity_report()
     assert "NEVER_BUNDLE_LEDGER_RAW" not in json.dumps(
         provenance,
         ensure_ascii=False,
@@ -563,6 +591,7 @@ def test_seal_scenario_bundle_vendors_referenced_library_artifacts(tmp_path):
     workspace = {
         "buildWorkspace": {
             "confirmationLedger": build_confirmation_ledger(),
+            "canonFidelityReports": {"scenario": [canon_fidelity_report()]},
         },
         "draftVersions": [
             {
@@ -1513,6 +1542,7 @@ def test_seal_scenario_bundle_uses_current_scenario_draft_pointer(tmp_path):
                 "scenario": {"draftId": "draft_scn_1", "version": 1}
             },
             "confirmationLedger": build_confirmation_ledger(),
+            "canonFidelityReports": {"scenario": [canon_fidelity_report()]},
         },
         "draftVersions": [
             {
@@ -1555,6 +1585,85 @@ def test_seal_scenario_bundle_rejects_missing_build_confirmation_ledger(tmp_path
     assert not (tmp_path / "artifacts" / "scenario").exists()
 
 
+def test_seal_scenario_bundle_rejects_missing_canon_fidelity_report(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = validated_scenario_workspace(
+        ledger=build_confirmation_ledger(),
+        canon_report=None,
+    )
+
+    result = tools.seal_scenario_bundle({"draftId": "draft_scn_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "missing_canon_fidelity_report",
+        "draftId": "draft_scn_1",
+    }
+    assert scenario_artifacts(engine) == []
+    assert not (tmp_path / "artifacts" / "scenario").exists()
+
+
+def test_seal_scenario_bundle_rejects_stale_canon_fidelity_report(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = validated_scenario_workspace(
+        ledger=build_confirmation_ledger(),
+        canon_report=canon_fidelity_report(draft_version=2),
+    )
+
+    result = tools.seal_scenario_bundle({"draftId": "draft_scn_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "missing_canon_fidelity_report",
+        "draftId": "draft_scn_1",
+    }
+    assert scenario_artifacts(engine) == []
+    assert not (tmp_path / "artifacts" / "scenario").exists()
+
+
+def test_seal_scenario_bundle_rejects_failed_canon_fidelity_report(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    report = canon_fidelity_report()
+    report["status"] = "needs-review"
+    report["summary"] = "Source recall found unresolved missing facts."
+    workspace = validated_scenario_workspace(
+        ledger=build_confirmation_ledger(),
+        canon_report=report,
+    )
+
+    result = tools.seal_scenario_bundle({"draftId": "draft_scn_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "canon_fidelity_report_not_passed",
+        "draftId": "draft_scn_1",
+        "status": "needs-review",
+    }
+    assert scenario_artifacts(engine) == []
+    assert not (tmp_path / "artifacts" / "scenario").exists()
+
+
 def test_seal_scenario_bundle_rejects_unconfirmed_build_milestone(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
     create_tables(engine)
@@ -1566,7 +1675,10 @@ def test_seal_scenario_bundle_rejects_unconfirmed_build_milestone(tmp_path):
     )
     ledger = build_confirmation_ledger()
     ledger["milestones"].pop("player_packaging")
-    workspace = validated_scenario_workspace(ledger=ledger)
+    workspace = validated_scenario_workspace(
+        ledger=ledger,
+        canon_report=canon_fidelity_report(),
+    )
 
     result = tools.seal_scenario_bundle({"draftId": "draft_scn_1"}, workspace)
 
@@ -1590,7 +1702,10 @@ def test_seal_scenario_bundle_rejects_stale_build_confirmation_ledger(tmp_path):
         bundle_bridge=RecordingBundleBridge(ok=True),
     )
     ledger = build_confirmation_ledger(draft_id="draft_old")
-    workspace = validated_scenario_workspace(ledger=ledger)
+    workspace = validated_scenario_workspace(
+        ledger=ledger,
+        canon_report=canon_fidelity_report(),
+    )
 
     result = tools.seal_scenario_bundle({"draftId": "draft_scn_1"}, workspace)
 
@@ -1624,7 +1739,10 @@ def test_seal_scenario_bundle_rejects_open_build_clearance_item(tmp_path):
             "sourceEventIds": ["sev_fact"],
         }
     ]
-    workspace = validated_scenario_workspace(ledger=ledger)
+    workspace = validated_scenario_workspace(
+        ledger=ledger,
+        canon_report=canon_fidelity_report(),
+    )
 
     result = tools.seal_scenario_bundle({"draftId": "draft_scn_1"}, workspace)
 
@@ -1649,6 +1767,7 @@ def test_seal_scenario_bundle_rejects_workspace_index_pending_fact(tmp_path):
     )
     workspace = validated_scenario_workspace(
         ledger=build_confirmation_ledger(),
+        canon_report=canon_fidelity_report(),
         workspace_index={
             "pendingFacts": [
                 {
@@ -1684,6 +1803,7 @@ def test_seal_scenario_bundle_rejects_workspace_index_review_item(tmp_path):
     )
     workspace = validated_scenario_workspace(
         ledger=build_confirmation_ledger(),
+        canon_report=canon_fidelity_report(),
         workspace_index={
             "reviewItems": [
                 {
@@ -1735,6 +1855,7 @@ def test_seal_scenario_bundle_rejects_pending_review_in_draft(tmp_path):
     workspace = validated_scenario_workspace(
         scenario=scenario,
         ledger=build_confirmation_ledger(),
+        canon_report=canon_fidelity_report(),
     )
 
     result = tools.seal_scenario_bundle({"draftId": "draft_scn_1"}, workspace)
@@ -1759,7 +1880,10 @@ def test_seal_scenario_bundle_rejects_missing_validation_bridge_without_writing(
         artifact_root=tmp_path / "artifacts",
         bundle_bridge=RecordingBundleBridge(ok=True),
     )
-    workspace = validated_scenario_workspace(ledger=build_confirmation_ledger())
+    workspace = validated_scenario_workspace(
+        ledger=build_confirmation_ledger(),
+        canon_report=canon_fidelity_report(),
+    )
 
     result = tools.seal_scenario_bundle({"draftId": "draft_scn_1"}, workspace)
 
@@ -1780,7 +1904,10 @@ def test_seal_scenario_bundle_rejects_missing_bundle_bridge_without_writing(tmp_
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
     )
-    workspace = validated_scenario_workspace(ledger=build_confirmation_ledger())
+    workspace = validated_scenario_workspace(
+        ledger=build_confirmation_ledger(),
+        canon_report=canon_fidelity_report(),
+    )
 
     result = tools.seal_scenario_bundle({"draftId": "draft_scn_1"}, workspace)
 
@@ -1807,6 +1934,7 @@ def test_seal_scenario_bundle_rejects_missing_dependency_artifact_without_regist
     workspace = {
         "buildWorkspace": {
             "confirmationLedger": build_confirmation_ledger(),
+            "canonFidelityReports": {"scenario": [canon_fidelity_report()]},
         },
         "draftVersions": [
             {
@@ -1994,6 +2122,7 @@ def test_seal_scenario_bundle_rejects_validation_failure_without_registering(tmp
     workspace = {
         "buildWorkspace": {
             "confirmationLedger": build_confirmation_ledger(),
+            "canonFidelityReports": {"scenario": [canon_fidelity_report()]},
         },
         "draftVersions": [
             {

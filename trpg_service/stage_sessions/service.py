@@ -49,6 +49,7 @@ STAGE_SPECIFIC_TOOLS = {
         {
             "record_build_clearance",
             "record_build_confirmation",
+            "record_canon_fidelity_report",
             "save_background_package_draft",
             "save_rule_package_draft",
             "save_scenario_draft",

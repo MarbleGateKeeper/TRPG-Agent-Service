@@ -383,6 +383,62 @@ async def test_stage_session_rejects_tool_unavailable_to_current_stage_without_m
 
 
 @pytest.mark.asyncio
+async def test_stage_session_rejects_build_canon_report_tool_from_prepare_stage():
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "canon_from_prepare",
+                            "tool": "record_canon_fidelity_report",
+                            "draftId": "draft_scn_1",
+                            "status": "passed",
+                            "summary": "Should not be available in prepare.",
+                            "sourceEventIds": ["m1"],
+                        }
+                    ]
+                }
+            ),
+            "I will continue prepare-world without build sealing tools.",
+        ]
+    )
+    service = InMemoryStageSessionService(
+        provider=provider,
+        tool_handlers={
+            "record_canon_fidelity_report": lambda request, workspace: workspace.setdefault(
+                "buildWorkspace",
+                {},
+            ).setdefault("canonFidelityReports", request),
+        },
+        tool_specs={
+            "record_canon_fidelity_report": "Build-only canon-fidelity report tool.",
+        },
+    )
+
+    result = await service.handle_inbound(
+        StageInbound(
+            stage="prepare-world",
+            scope="group",
+            text="Prepare this table.",
+            group_id="100",
+            user_id="200",
+            message_id="m_prepare_canon_reject",
+            raw={},
+        )
+    )
+
+    assert result.public_replies == [
+        "I will continue prepare-world without build sealing tools."
+    ]
+    assert "buildWorkspace" not in service.workspace
+    second_prompt = provider.requests[1].messages[-1]["content"]
+    assert "tool_unavailable_for_stage" in second_prompt
+    assert "record_canon_fidelity_report" in second_prompt
+    assert "prepare-world" in second_prompt
+
+
+@pytest.mark.asyncio
 async def test_stage_session_workspace_prompt_redacts_private_safety_terms():
     provider = SequentialProvider(["Safety noted without public details."])
     service = InMemoryStageSessionService(provider=provider)
