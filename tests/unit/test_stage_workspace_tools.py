@@ -759,7 +759,6 @@ async def test_stage_session_prompt_reports_summary_pressure_without_summarizing
     service = InMemoryStageSessionService(
         provider=provider,
         engine=engine,
-        tool_handlers=StageWorkspaceTools().tool_handlers(),
         summary_recommended_threshold=2,
         summary_required_threshold=3,
     )
@@ -789,6 +788,67 @@ async def test_stage_session_prompt_reports_summary_pressure_without_summarizing
         "summaryRecommended": True,
         "summaryRequired": True,
     }
+
+
+@pytest.mark.asyncio
+async def test_summary_required_blocks_final_delivery_until_summary_tool_runs(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'summary-required-gate.db'}")
+    create_tables(engine)
+    provider = QueueProvider(
+        [
+            "I will continue without preserving the older design notes.",
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "summary_1",
+                            "tool": "update_workspace_summary",
+                            "summary": "The dragon senate design note is now covered.",
+                            "sourceEventIds": ["m0"],
+                        }
+                    ]
+                }
+            ),
+            "Now that the notes are preserved, I can continue.",
+        ]
+    )
+    service = InMemoryStageSessionService(
+        provider=provider,
+        engine=engine,
+        tool_handlers=StageWorkspaceTools().tool_handlers(),
+        summary_recommended_threshold=1,
+        summary_required_threshold=1,
+    )
+
+    result = await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="Keep the dragon senate design note.",
+            group_id="100",
+            user_id="200",
+            message_id="m0",
+            raw={},
+        )
+    )
+
+    guard_prompt = provider.requests[1].messages[-1]["content"]
+    final_health = _prompt_section(provider.requests[2], "STAGE_CONVERSATION_HEALTH")
+
+    assert result.public_replies == [
+        "Now that the notes are preserved, I can continue."
+    ]
+    assert "I will continue without preserving" not in result.public_replies
+    assert "conversation_memory_guard" in guard_prompt
+    assert "summary_required" in guard_prompt
+    assert "update_workspace_summary" in guard_prompt
+    assert final_health["summaryRequired"] is False
+    assert service.workspace["summaries"] == [
+        {
+            "summary": "The dragon senate design note is now covered.",
+            "sourceEventIds": ["m0"],
+        }
+    ]
 
 
 @pytest.mark.asyncio

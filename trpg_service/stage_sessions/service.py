@@ -106,9 +106,41 @@ class InMemoryStageSessionService:
         self._record_model_response(stage_session_id, inbound.stage, response.text, state)
         self._persist_workspace(stage_session_id, state)
         tool_results: list[StageToolResult] = []
+        memory_guard_sent = False
         for _tool_round in range(self.max_tool_rounds):
             tool_requests = parse_stage_tool_requests(response.text)
             if not tool_requests:
+                if (
+                    not memory_guard_sent
+                    and self._summary_required_guard_needed(state)
+                ):
+                    memory_guard_sent = True
+                    tool_result = self._summary_required_guard_result()
+                    tool_results.append(tool_result)
+                    self._record_tool_result(
+                        stage_session_id,
+                        inbound.stage,
+                        tool_result,
+                        state,
+                    )
+                    response = await self.provider.complete(
+                        ModelRequest(
+                            purpose=inbound.stage,
+                            messages=self._messages_for_inbound(
+                                inbound,
+                                tool_results,
+                                state,
+                            ),
+                        )
+                    )
+                    self._record_model_response(
+                        stage_session_id,
+                        inbound.stage,
+                        response.text,
+                        state,
+                    )
+                    self._persist_workspace(stage_session_id, state)
+                    continue
                 break
             for tool_request in tool_requests:
                 tool_result = self._execute_tool_request(tool_request, state)
@@ -142,6 +174,48 @@ class InMemoryStageSessionService:
         )
         self._store_debug_snapshot(state)
         return result
+
+    def _summary_required_guard_needed(
+        self,
+        state: _StageSessionCallState,
+    ) -> bool:
+        if not isinstance(state.conversation_health, dict):
+            return False
+        if state.conversation_health.get("summaryRequired") is not True:
+            return False
+        return any(
+            tool in self.tool_handlers
+            for tool in (
+                "update_workspace_summary",
+                "update_workspace_index",
+            )
+        )
+
+    def _summary_required_guard_result(self) -> StageToolResult:
+        available_tools = [
+            tool
+            for tool in (
+                "read_conversation_events",
+                "update_workspace_summary",
+                "update_workspace_index",
+            )
+            if tool in self.tool_handlers
+        ]
+        return StageToolResult(
+            tool="conversation_memory_guard",
+            request_id="summary_required",
+            status="error",
+            payload={
+                "code": "summary_required",
+                "message": (
+                    "STAGE_CONVERSATION_HEALTH.summaryRequired is true. "
+                    "Before final player-facing delivery, preserve the "
+                    "unsummarized user intent with workspace memory tools."
+                ),
+                "requiredBeforeFinalDelivery": True,
+                "availableMemoryTools": available_tools,
+            },
+        )
 
     def _session_lock(self, inbound: StageInbound) -> asyncio.Lock:
         key = self._session_lock_key(inbound)
