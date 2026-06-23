@@ -423,10 +423,7 @@ def _structured_deliveries_to_envelopes(
                 )
             elif text:
                 envelopes.append(
-                    AudienceEnvelope(
-                        kind="gm-only",
-                        text="Unroutable structured private delivery withheld.",
-                    )
+                    AudienceEnvelope(kind="private", text=text, seat_keys=[])
                 )
         elif audience == "gm-only":
             if text:

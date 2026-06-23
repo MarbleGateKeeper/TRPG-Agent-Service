@@ -9,6 +9,7 @@ class Delivery:
     table_id: str
     text: str
     seat_key: str | None = None
+    metadata: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,19 @@ def create_delivery_plan(table_id: str, envelopes: list[AudienceEnvelope]) -> De
         if envelope.kind == "public":
             deliveries.append(Delivery(kind="table-public", table_id=table_id, text=envelope.text))
         elif envelope.kind == "private":
+            if not envelope.seat_keys:
+                deliveries.append(
+                    Delivery(
+                        kind="audit-only",
+                        table_id=table_id,
+                        text="Unroutable private delivery withheld.",
+                        metadata={
+                            "reason": "missing_private_target",
+                            "withheldKind": "private",
+                        },
+                    )
+                )
+                continue
             for seat_key in envelope.seat_keys:
                 deliveries.append(
                     Delivery(

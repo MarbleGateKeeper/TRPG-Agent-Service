@@ -504,6 +504,36 @@ async def test_malformed_sensitive_audience_label_is_not_sent_to_group():
 
 
 @pytest.mark.asyncio
+async def test_unroutable_structured_private_delivery_is_audit_handled():
+    runtime = FloorRuntime(
+        provider=FakeModelProvider(
+            {
+                "run": (
+                    '{"deliveries":[{"audience":"private",'
+                    '"text":"Hidden text without a target."}]}'
+                )
+            }
+        )
+    )
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I listen.", user_id=200, message_id=301))
+
+    actions = await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
+
+    assert actions == []
+    [item] = list(runtime.outbox.items.values())
+    assert item.delivery.kind == "audit-only"
+    assert item.delivery.text == "Unroutable private delivery withheld."
+    assert item.delivery.metadata == {
+        "reason": "missing_private_target",
+        "withheldKind": "private",
+    }
+    assert item.action is None
+    assert item.status == "sent"
+    assert item.response == {"status": "ok", "auditOnly": True}
+
+
+@pytest.mark.asyncio
 async def test_gm_only_delivery_is_audit_handled_not_failed():
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": "〔公开〕The room answers.\n〔仅GM〕trace stays hidden."})
