@@ -159,6 +159,30 @@ async def test_stage_session_prompt_lists_available_tools_and_call_format():
 
 
 @pytest.mark.asyncio
+async def test_stage_session_prompt_explains_conversation_health_summary_duty():
+    provider = SequentialProvider(["I can continue naturally."])
+    service = InMemoryStageSessionService(provider=provider)
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="Keep building the long-form world discussion.",
+            group_id="100",
+            user_id="200",
+            message_id="m_health_prompt",
+            raw={},
+        )
+    )
+
+    system_prompt = provider.requests[0].messages[0]["content"]
+    assert "STAGE_CONVERSATION_HEALTH" in system_prompt
+    assert "summaryRequired" in system_prompt
+    assert "call update_workspace_summary before continuing" in system_prompt
+    assert "Do not ask players to run summary commands" in system_prompt
+
+
+@pytest.mark.asyncio
 async def test_stage_session_prompt_includes_compact_tool_specs():
     provider = SequentialProvider(["I can continue naturally."])
     service = InMemoryStageSessionService(

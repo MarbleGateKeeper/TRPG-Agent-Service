@@ -385,7 +385,13 @@ class InMemoryStageSessionService:
             '{audience:"private",userId or seatId or seatIds,text},'
             '{audience:"audit",text,reason}]. '
             "Private content must never be duplicated in public text; "
-            "unroutable private deliveries are withheld by the service."
+            "unroutable private deliveries are withheld by the service. "
+            "STAGE_CONVERSATION_HEALTH is an operational memory signal: "
+            "when summaryRequired is true, call update_workspace_summary "
+            "before continuing so older user intent stays recoverable; "
+            "when summaryRecommended is true, prefer saving a compact "
+            "summary at the next natural pause. Do not ask players to run "
+            "summary commands."
         )
         if self.stage_profiles is not None:
             profile = self.stage_profiles.profile_for(inbound.stage)
