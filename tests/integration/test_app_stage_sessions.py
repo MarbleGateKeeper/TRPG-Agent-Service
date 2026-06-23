@@ -261,6 +261,15 @@ def group_message(message_id: int, text: str) -> dict:
     }
 
 
+def message_payload(request, heading: str) -> dict:
+    prefix = f"{heading}\n"
+    for message in request.messages:
+        content = message["content"]
+        if isinstance(content, str) and content.startswith(prefix):
+            return json.loads(content.removeprefix(prefix))
+    raise AssertionError(f"request did not contain {heading}")
+
+
 def test_app_prepare_world_uses_stage_session_service_not_internal_job_scaffold(tmp_path):
     app = make_app(tmp_path)
     scenario_id = add_scenario_artifact(app)
@@ -301,10 +310,19 @@ def test_app_prepare_world_uses_stage_session_service_not_internal_job_scaffold(
     assert response["params"]["message"] == (
         "The lobby door opens. Tell me who you want to be in this world."
     )
-    assert app.state.stage_session_service.workspace["prepareWorkspace"]["sourceScenario"][
-        "artifactId"
-    ] == scenario_id
-    assert provider.requests[0].purpose == "prepare-world"
+    assert app.state.stage_session_service.workspace["prepareWorkspace"][
+        "sourceScenario"
+    ] == {
+        "artifactId": scenario_id,
+        "scenarioId": "dragon-gate",
+        "path": "memory://scenario-bundle",
+    }
+    first_request = provider.requests[0]
+    first_inbound = message_payload(first_request, "STAGE_INBOUND")
+
+    assert first_request.purpose == "prepare-world"
+    assert first_inbound["text"] == f"Use the dragon world with id {scenario_id}."
+    assert scenario_id in first_inbound["text"]
 
 
 def test_app_prepare_world_stage_ai_can_save_table_choices_and_safety(tmp_path):

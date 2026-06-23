@@ -43,6 +43,15 @@ def add_artifact_record(engine, kind: str, bundle_manifest: dict | None) -> str:
         return add_artifact(session, artifact).id
 
 
+def message_payload(request, heading: str) -> dict:
+    prefix = f"{heading}\n"
+    for message in request.messages:
+        content = message["content"]
+        if isinstance(content, str) and content.startswith(prefix):
+            return json.loads(content.removeprefix(prefix))
+    raise AssertionError(f"request did not contain {heading}")
+
+
 @pytest.mark.asyncio
 async def test_prepare_ai_selects_scenario_bundle_through_tool(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'prepare-stage.db'}")
@@ -190,3 +199,90 @@ async def test_prepare_ai_can_list_candidate_scenarios_before_selecting(tmp_path
     assert stage_service.workspace["prepareWorkspace"]["sourceScenario"][
         "artifactId"
     ] == scenario_id
+
+
+@pytest.mark.asyncio
+async def test_prepare_runtime_does_not_extract_artifact_id_before_model(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'prepare-model-led.db'}")
+    create_tables(engine)
+    scenario_id = add_artifact_record(
+        engine,
+        "scenario-bundle",
+        {
+            "bundleType": "scenario",
+            "schemaVersion": "0.1",
+            "scenarioId": "dragon-gate",
+            "producedBy": "build",
+            "handoffTo": "prepare",
+            "primary": {"role": "scenario", "file": "dragon-gate.scn.json"},
+        },
+    )
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "select_1",
+                            "tool": "select_scenario_bundle",
+                            "artifactId": scenario_id,
+                        }
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            "We can use that world and keep room for self-built dragons.",
+        ]
+    )
+    prepare_tools = PrepareStageTools(engine=engine)
+    stage_service = InMemoryStageSessionService(
+        provider=provider,
+        tool_handlers=prepare_tools.tool_handlers(),
+    )
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=stage_service,
+    )
+
+    actions = await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text=f"/prepare world please use {scenario_id} but allow self-built dragons",
+            group_id="100",
+            user_id="200",
+            message_id="m_model_led",
+            raw={},
+        )
+    )
+
+    first_request = provider.requests[0]
+    first_inbound = message_payload(first_request, "STAGE_INBOUND")
+    first_workspace_messages = [
+        message
+        for message in first_request.messages
+        if isinstance(message["content"], str)
+        and message["content"].startswith("STAGE_WORKSPACE\n")
+    ]
+    first_workspace = (
+        json.loads(
+            first_workspace_messages[0]["content"].removeprefix("STAGE_WORKSPACE\n")
+        )
+        if first_workspace_messages
+        else {}
+    )
+
+    assert first_inbound["text"] == (
+        f"please use {scenario_id} but allow self-built dragons"
+    )
+    assert scenario_id in first_inbound["text"]
+    assert "allow self-built dragons" in first_inbound["text"]
+    assert "sourceScenario" not in first_workspace.get("prepareWorkspace", {})
+    assert actions[0]["params"]["message"] == (
+        "We can use that world and keep room for self-built dragons."
+    )
+    assert stage_service.workspace["prepareWorkspace"]["sourceScenario"] == {
+        "artifactId": scenario_id,
+        "scenarioId": "dragon-gate",
+        "path": "memory://scenario-bundle",
+    }
