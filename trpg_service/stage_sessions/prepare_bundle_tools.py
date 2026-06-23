@@ -44,13 +44,6 @@ class StagePrepareBundleTools:
         session_doc = draft.get("content")
         if not isinstance(session_doc, dict):
             return {"ok": False, "reason": "invalid_session_draft"}
-        readiness_error = self._readiness_error(session_doc, workspace)
-        if readiness_error is not None:
-            if isinstance(readiness_error, dict):
-                return {"ok": False, **readiness_error}
-            return {"ok": False, "reason": readiness_error}
-        if self.validation_bridge is None or self.bundle_bridge is None:
-            return {"ok": False, "reason": "missing_validation_bridge"}
 
         with session_scope(self.engine) as session:
             source_artifact = get_artifact(session, source_artifact_id)
@@ -84,6 +77,18 @@ class StagePrepareBundleTools:
                     "artifactId": source_artifact_id,
                     "error": str(exc),
                 }
+
+            readiness_error = self._readiness_error(
+                session_doc,
+                workspace,
+                source_lobby=scenario_bundle.lobby,
+            )
+            if readiness_error is not None:
+                if isinstance(readiness_error, dict):
+                    return {"ok": False, **readiness_error}
+                return {"ok": False, "reason": readiness_error}
+            if self.validation_bridge is None or self.bundle_bridge is None:
+                return {"ok": False, "reason": "missing_validation_bridge"}
 
             scenario_file = self._scenario_file(scenario_bundle.manifest)
             scenario_id = self._scenario_id(
@@ -209,8 +214,14 @@ class StagePrepareBundleTools:
         )
         return {"ok": result.ok, "errors": result.errors}
 
-    def _readiness_error(self, session_doc: dict, workspace: dict) -> str | dict | None:
-        content_mode = self._content_mode(workspace)
+    def _readiness_error(
+        self,
+        session_doc: dict,
+        workspace: dict,
+        *,
+        source_lobby: dict | None = None,
+    ) -> str | dict | None:
+        content_mode = self._content_mode(workspace, source_lobby=source_lobby)
         is_toolkit = content_mode in {"toolkit-generator", "hybrid"}
         if is_toolkit and not isinstance(session_doc.get("tableGenSetup"), dict):
             return "missing_table_gen_setup"
@@ -235,7 +246,9 @@ class StagePrepareBundleTools:
             return confirmation_error
         return None
 
-    def _content_mode(self, workspace: dict) -> str:
+    def _content_mode(self, workspace: dict, *, source_lobby: dict | None = None) -> str:
+        if isinstance(source_lobby, dict):
+            return _request_string(source_lobby, "contentMode") or "authored-scenario"
         prepare_workspace = workspace.get("prepareWorkspace")
         if not isinstance(prepare_workspace, dict):
             return "authored-scenario"

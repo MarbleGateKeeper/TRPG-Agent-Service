@@ -58,6 +58,33 @@ def write_scenario_bundle(path: Path) -> tuple[Path, dict]:
     return path, manifest
 
 
+def write_toolkit_scenario_bundle(path: Path) -> tuple[Path, dict]:
+    manifest = {
+        "bundleType": "scenario",
+        "schemaVersion": "0.1",
+        "scenarioId": "dragon-gate",
+        "producedBy": "build",
+        "handoffTo": "prepare",
+        "primary": {"role": "scenario", "file": "dragon-gate.scn.json"},
+    }
+    scenario = {
+        "meta": {
+            "scenarioId": "dragon-gate",
+            "schemaVersion": "0.1",
+            "contentMode": "toolkit-generator",
+            "authorityDistribution": "GMless-distributed",
+            "worldGenProtocol": {
+                "genProcedure": [{"id": "home", "prompt": "What place feels safe?"}],
+            },
+        },
+        "playerSetup": {"briefSpoilerFree": "A dragon gate waits."},
+    }
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr("dragon-gate.scn.json", json.dumps(scenario))
+    return path, manifest
+
+
 def write_scenario_bundle_with_rule_package(path: Path) -> tuple[Path, dict]:
     rule_dir = "deps/obsidian-gate-core@0.1.0.ruleengine"
     rule_manifest_file = f"{rule_dir}/obsidian-gate-core.ruleengine.json"
@@ -444,10 +471,53 @@ def test_seal_prepared_bundle_rejects_incomplete_session_readiness(tmp_path):
         assert "sealedPreparedBundle" not in workspace["prepareWorkspace"]
 
 
+def test_seal_prepared_bundle_uses_source_mode_over_spoofed_workspace_lobby(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-spoofed-mode.db'}")
+    create_tables(engine)
+    scenario_path, scenario_manifest = write_scenario_bundle(
+        tmp_path / "dragon-gate.scenario-bundle.zip"
+    )
+    scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
+    tools = StagePrepareBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {
+                "artifactId": scenario_artifact_id,
+                "lobby": {"contentMode": "toolkit-generator"},
+            },
+            "confirmationLedger": {
+                "table": {
+                    "summary": "The table confirmed the toolkit setup.",
+                    "sourceEventIds": ["m_confirm"],
+                },
+            },
+        },
+        "draftVersions": [
+            {
+                "id": "draft_spoofed_toolkit",
+                "draftType": "session",
+                "version": 1,
+                "content": toolkit_session_draft(),
+            }
+        ],
+    }
+
+    result = tools.seal_prepared_bundle({"draftId": "draft_spoofed_toolkit"}, workspace)
+
+    assert result == {"ok": False, "reason": "missing_confirmed_player_characters"}
+    assert prepared_artifacts(engine) == []
+    assert "sealedPreparedBundle" not in workspace["prepareWorkspace"]
+
+
 def test_seal_prepared_bundle_allows_toolkit_without_characters_or_difficulty(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-toolkit.db'}")
     create_tables(engine)
-    scenario_path, scenario_manifest = write_scenario_bundle(
+    scenario_path, scenario_manifest = write_toolkit_scenario_bundle(
         tmp_path / "dragon-gate.scenario-bundle.zip"
     )
     scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
@@ -498,7 +568,7 @@ def test_seal_prepared_bundle_allows_toolkit_without_characters_or_difficulty(tm
 def test_seal_prepared_bundle_rejects_toolkit_without_table_generation_setup(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-toolkit-missing.db'}")
     create_tables(engine)
-    scenario_path, scenario_manifest = write_scenario_bundle(
+    scenario_path, scenario_manifest = write_toolkit_scenario_bundle(
         tmp_path / "dragon-gate.scenario-bundle.zip"
     )
     scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
