@@ -55,6 +55,36 @@ def add_bundle_artifact(engine) -> str:
         return artifact.id
 
 
+def add_contract_artifact(
+    engine,
+    *,
+    artifact_id: str,
+    kind: str,
+    path: str,
+    manifest: dict | None,
+    bundle_status: str = "valid",
+) -> str:
+    with session_scope(engine) as session:
+        artifact = add_artifact(
+            session,
+            ArtifactRecord(
+                id=artifact_id,
+                kind=kind,
+                project_id=None,
+                path=path,
+                sha256=artifact_id[-1] * 64,
+                size_bytes=10,
+                schema_name=None,
+                validation_status="skipped",
+                validation_report=None,
+                bundle_status=bundle_status,
+                bundle_manifest=manifest,
+                source={"type": "test"},
+            ),
+        )
+        return artifact.id
+
+
 def test_inspect_artifact_returns_metadata_without_reading_body(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'materials.db'}")
     create_tables(engine)
@@ -227,3 +257,93 @@ def test_read_material_reads_text_artifact_slice(tmp_path):
         "truncated": True,
         "text": "dragon lineage notes",
     }
+
+
+def test_list_artifact_candidates_returns_safe_recent_contract_matches(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'artifact-candidates.db'}")
+    create_tables(engine)
+    add_contract_artifact(
+        engine,
+        artifact_id="art_old",
+        kind="scenario-bundle",
+        path=str(tmp_path / "old.scenario-bundle.zip"),
+        manifest={
+            "bundleType": "scenario",
+            "scenarioId": "old-gate",
+            "producedBy": "build",
+            "handoffTo": "prepare",
+            "primary": {"role": "scenario", "file": "old.scn.json"},
+        },
+    )
+    add_contract_artifact(
+        engine,
+        artifact_id="art_wrong",
+        kind="prepared-bundle",
+        path=str(tmp_path / "wrong.prepared-bundle.zip"),
+        manifest={
+            "bundleType": "prepared",
+            "scenarioId": "prepared-gate",
+            "producedBy": "prepare",
+            "handoffTo": "run",
+            "primary": {"role": "session", "file": "prepared.session.json"},
+        },
+    )
+    add_contract_artifact(
+        engine,
+        artifact_id="art_new",
+        kind="scenario-bundle",
+        path=str(tmp_path / "new.scenario-bundle.zip"),
+        manifest={
+            "bundleType": "scenario",
+            "scenarioId": "new-gate",
+            "producedBy": "build",
+            "handoffTo": "prepare",
+            "primary": {"role": "scenario", "file": "new.scn.json"},
+        },
+    )
+    tools = StageMaterialTools(engine=engine)
+
+    result = tools.list_artifact_candidates(
+        {"contract": "scenario-to-prepare", "limit": 5},
+        {},
+    )
+
+    assert result == {
+        "ok": True,
+        "contract": "scenario-to-prepare",
+        "limit": 5,
+        "returned": 2,
+        "candidates": [
+            {
+                "artifactId": "art_new",
+                "kind": "scenario-bundle",
+                "sizeBytes": 10,
+                "validationStatus": "skipped",
+                "bundleStatus": "valid",
+                "manifest": {
+                    "bundleType": "scenario",
+                    "scenarioId": "new-gate",
+                    "producedBy": "build",
+                    "handoffTo": "prepare",
+                    "primaryRole": "scenario",
+                },
+                "source": {"type": "test"},
+            },
+            {
+                "artifactId": "art_old",
+                "kind": "scenario-bundle",
+                "sizeBytes": 10,
+                "validationStatus": "skipped",
+                "bundleStatus": "valid",
+                "manifest": {
+                    "bundleType": "scenario",
+                    "scenarioId": "old-gate",
+                    "producedBy": "build",
+                    "handoffTo": "prepare",
+                    "primaryRole": "scenario",
+                },
+                "source": {"type": "test"},
+            },
+        ],
+    }
+    assert str(tmp_path) not in str(result)

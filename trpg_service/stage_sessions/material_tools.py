@@ -4,10 +4,17 @@ from pathlib import Path
 from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
 
+from trpg_service.artifacts.contracts import (
+    PREPARED_TO_RUN,
+    SCENARIO_TO_PREPARE,
+    artifact_satisfies_bundle_contract,
+)
 from trpg_service.materials import UrlMaterialFetcher
 from trpg_service.storage.db import session_scope
+from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import get_artifact
 
 
@@ -34,9 +41,34 @@ class StageMaterialTools:
     def tool_handlers(self) -> dict:
         return {
             "inspect_artifact": self.inspect_artifact,
+            "list_artifact_candidates": self.list_artifact_candidates,
             "register_material_ref": self.register_material_ref,
             "search_web": self.search_web,
             "read_material": self.read_material,
+        }
+
+    def list_artifact_candidates(self, request: dict, workspace: dict) -> dict:
+        if self.engine is None:
+            return {"ok": False, "reason": "missing_artifact_store"}
+        contract = _contract_name(request.get("contract"))
+        limit = _positive_int(request.get("limit"), default=8, maximum=25)
+        with session_scope(self.engine) as session:
+            query = select(ArtifactRecord).order_by(ArtifactRecord.created_at.desc())
+            if artifact_kind := _artifact_kind_filter(contract, request.get("kind")):
+                query = query.where(ArtifactRecord.kind == artifact_kind)
+            candidates = []
+            for artifact in session.scalars(query):
+                if not _artifact_matches_contract(artifact, contract):
+                    continue
+                candidates.append(_candidate_view(artifact))
+                if len(candidates) >= limit:
+                    break
+        return {
+            "ok": True,
+            "contract": contract,
+            "limit": limit,
+            "returned": len(candidates),
+            "candidates": candidates,
         }
 
     def inspect_artifact(self, request: dict, workspace: dict) -> dict:
@@ -237,9 +269,86 @@ def _non_negative_int(value, default: int) -> int:
     return max(0, parsed)
 
 
-def _positive_int(value, default: int) -> int:
+def _positive_int(value, default: int, maximum: int | None = None) -> int:
     try:
         parsed = int(value)
     except (TypeError, ValueError):
         return default
-    return max(1, parsed)
+    parsed = max(1, parsed)
+    if maximum is not None:
+        return min(parsed, maximum)
+    return parsed
+
+
+def _contract_name(value) -> str:
+    if not isinstance(value, str):
+        return "any"
+    normalized = value.strip().casefold().replace("_", "-")
+    aliases = {
+        "scenario": "scenario-to-prepare",
+        "scenario-bundle": "scenario-to-prepare",
+        "scenario-to-prepare": "scenario-to-prepare",
+        "prepared": "prepared-to-run",
+        "prepared-bundle": "prepared-to-run",
+        "prepared-to-run": "prepared-to-run",
+    }
+    return aliases.get(normalized, normalized or "any")
+
+
+def _artifact_kind_filter(contract: str, requested_kind) -> str | None:
+    if contract == "scenario-to-prepare":
+        return SCENARIO_TO_PREPARE.kind
+    if contract == "prepared-to-run":
+        return PREPARED_TO_RUN.kind
+    if isinstance(requested_kind, str) and requested_kind.strip():
+        return requested_kind.strip()
+    return None
+
+
+def _artifact_matches_contract(artifact, contract: str) -> bool:
+    if contract == "scenario-to-prepare":
+        return artifact_satisfies_bundle_contract(artifact, SCENARIO_TO_PREPARE)
+    if contract == "prepared-to-run":
+        return artifact_satisfies_bundle_contract(artifact, PREPARED_TO_RUN)
+    return True
+
+
+def _candidate_view(artifact) -> dict:
+    return {
+        "artifactId": artifact.id,
+        "kind": artifact.kind,
+        "sizeBytes": artifact.size_bytes,
+        "validationStatus": artifact.validation_status,
+        "bundleStatus": artifact.bundle_status,
+        "manifest": _manifest_summary(artifact.bundle_manifest),
+        "source": _source_summary(artifact.source),
+    }
+
+
+def _manifest_summary(manifest: dict | None) -> dict | None:
+    if not isinstance(manifest, dict):
+        return None
+    primary = manifest.get("primary")
+    primary_role = primary.get("role") if isinstance(primary, dict) else None
+    keys = (
+        "bundleType",
+        "scenarioId",
+        "sessionId",
+        "producedBy",
+        "handoffTo",
+    )
+    summary = {key: manifest[key] for key in keys if key in manifest}
+    if isinstance(primary_role, str) and primary_role.strip():
+        summary["primaryRole"] = primary_role.strip()
+    return summary
+
+
+def _source_summary(source: dict | None) -> dict | None:
+    if not isinstance(source, dict):
+        return None
+    summary = {}
+    for key in ("type", "sourceArtifactId", "draftId"):
+        value = source.get(key)
+        if isinstance(value, str) and value.strip():
+            summary[key] = value.strip()
+    return summary or None

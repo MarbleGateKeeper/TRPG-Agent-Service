@@ -29,6 +29,11 @@ def default_stage_tool_specs() -> dict[str, str]:
             "Inspect artifact metadata and bundle manifest by artifactId before "
             "deciding whether it can be useful material."
         ),
+        "list_artifact_candidates": (
+            "List recent artifact candidates by contract such as scenario-to-prepare "
+            "or prepared-to-run when users refer to a world/table without an artifact id. "
+            "Returns metadata only; choose relevance yourself."
+        ),
         "register_material_ref": (
             "Register a known URL or artifact as an unread material handle so it "
             "can be read later by materialId."

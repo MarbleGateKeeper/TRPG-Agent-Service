@@ -6,6 +6,7 @@ from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.floor.runtime import FloorRuntime
+from trpg_service.stage_sessions.material_tools import StageMaterialTools
 from trpg_service.stage_sessions.prepare_tools import PrepareStageTools
 from trpg_service.stage_sessions.service import InMemoryStageSessionService
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
@@ -110,3 +111,82 @@ async def test_prepare_ai_selects_scenario_bundle_through_tool(tmp_path):
     second_prompt = provider.requests[1].messages[-1]["content"]
     assert "select_scenario_bundle" in second_prompt
     assert scenario_id in second_prompt
+
+
+@pytest.mark.asyncio
+async def test_prepare_ai_can_list_candidate_scenarios_before_selecting(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'prepare-candidates.db'}")
+    create_tables(engine)
+    scenario_id = add_artifact_record(
+        engine,
+        "scenario-bundle",
+        {
+            "bundleType": "scenario",
+            "schemaVersion": "0.1",
+            "scenarioId": "recent-dragon-gate",
+            "producedBy": "build",
+            "handoffTo": "prepare",
+            "primary": {"role": "scenario", "file": "recent-dragon-gate.scn.json"},
+        },
+    )
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "candidates_1",
+                            "tool": "list_artifact_candidates",
+                            "contract": "scenario-to-prepare",
+                        }
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "select_1",
+                            "tool": "select_scenario_bundle",
+                            "artifactId": scenario_id,
+                        }
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            "我找到了最近可进入的世界，会先开启入场大厅。",
+        ]
+    )
+    prepare_tools = PrepareStageTools(engine=engine)
+    tool_handlers = StageMaterialTools(engine=engine).tool_handlers()
+    tool_handlers.update(prepare_tools.tool_handlers())
+    stage_service = InMemoryStageSessionService(
+        provider=provider,
+        tool_handlers=tool_handlers,
+    )
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=stage_service,
+    )
+
+    actions = await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/prepare world 用刚才那个龙族世界开局，先不要让我贴编号",
+            group_id="100",
+            user_id="200",
+            message_id="m_candidates",
+            raw={},
+        )
+    )
+
+    first_tool_result_prompt = provider.requests[1].messages[-1]["content"]
+    assert "list_artifact_candidates" in first_tool_result_prompt
+    assert scenario_id in first_tool_result_prompt
+    assert "memory://scenario-bundle" not in first_tool_result_prompt
+    assert actions[0]["params"]["message"] == "我找到了最近可进入的世界，会先开启入场大厅。"
+    assert stage_service.workspace["prepareWorkspace"]["sourceScenario"][
+        "artifactId"
+    ] == scenario_id
