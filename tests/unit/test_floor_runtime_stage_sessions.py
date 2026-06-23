@@ -1,11 +1,19 @@
 import pytest
+from sqlalchemy import select
 
 from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.floor.runtime import FloorRuntime
+from trpg_service.ai.providers.base import ModelResponse
+from trpg_service.stage_sessions.service import InMemoryStageSessionService
 from trpg_service.stage_sessions.scripted import ScriptedStageSessionService
 from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
-from trpg_service.storage.db import create_sqlite_engine, create_tables
+from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
+from trpg_service.storage.models import StageSessionRecord
+from trpg_service.storage.repositories import (
+    get_or_create_stage_session,
+    list_stage_session_events,
+)
 from trpg_service.storage.stage_routes import StageRouteBindingStore
 
 
@@ -17,6 +25,21 @@ class DeliveryStageSessionService:
     async def handle_inbound(self, inbound: StageInbound) -> StageSessionResult:
         self.inbounds.append(inbound)
         return self.result
+
+
+class QueueStageProvider:
+    def __init__(self, responses: list[str]):
+        self.responses = responses
+        self.requests = []
+
+    async def complete(self, request):
+        self.requests.append(request)
+        return ModelResponse(text=self.responses.pop(0))
+
+
+def record_workspace_note(request: dict, workspace: dict) -> dict:
+    workspace.setdefault("notes", []).append(request["note"])
+    return {"ok": True}
 
 
 @pytest.mark.asyncio
@@ -229,6 +252,283 @@ async def test_prepare_world_followup_group_message_continues_active_stage_sessi
 
 
 @pytest.mark.asyncio
+async def test_prepare_world_cancel_clears_active_stage_without_forwarding_to_model():
+    service = ScriptedStageSessionService(
+        replies=["prepare started", "should not receive cancel"],
+    )
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        context_resolver=lambda _event: None,
+        stage_session_service=service,
+    )
+
+    await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/prepare world use art_deadbeef",
+            group_id="100",
+            user_id="200",
+            message_id="m_prepare",
+            raw={},
+        )
+    )
+    cancelled = await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="这次准备先取消。",
+            group_id="100",
+            user_id="200",
+            message_id="m_cancel",
+            raw={},
+        )
+    )
+    after_cancel = await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="I want to build a dragon archivist.",
+            group_id="100",
+            user_id="201",
+            message_id="m_after_cancel",
+            raw={},
+        )
+    )
+
+    assert cancelled[0]["action"] == "send_group_msg"
+    assert cancelled[0]["params"] == {
+        "group_id": 100,
+        "message": "已取消当前准备流程。",
+    }
+    assert [inbound.text for inbound in service.inbounds] == [
+        "use art_deadbeef",
+    ]
+    assert after_cancel == []
+    assert runtime.active_group_stages == {}
+    assert runtime.private_stage_contexts_by_user == {}
+    assert "m_after_cancel" not in runtime.messages
+
+
+@pytest.mark.asyncio
+async def test_stage_cancel_marks_persisted_session_cancelled_and_new_entry_is_fresh(
+    tmp_path,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'cancel-stage-session.db'}")
+    create_tables(engine)
+    provider = QueueStageProvider(
+        [
+            (
+                '{"toolRequests":[{"id":"note_old",'
+                '"tool":"record_workspace_note","note":"old workspace"}]}'
+            ),
+            "old prepare started",
+            "new prepare started",
+        ]
+    )
+    stage_service = InMemoryStageSessionService(
+        provider=provider,
+        engine=engine,
+        tool_handlers={"record_workspace_note": record_workspace_note},
+    )
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        context_resolver=lambda _event: None,
+        stage_session_service=stage_service,
+        stage_route_store=StageRouteBindingStore(engine),
+    )
+
+    await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/prepare world use art_deadbeef",
+            group_id="100",
+            user_id="200",
+            message_id="m_prepare",
+            raw={},
+        )
+    )
+    with session_scope(engine) as session:
+        original = get_or_create_stage_session(
+            session,
+            stage="prepare-world",
+            scope="group",
+            group_id="100",
+            user_id=None,
+        )
+        original_session_id = original.id
+        assert original.workspace["notes"] == ["old workspace"]
+
+    await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="这次准备先取消。",
+            group_id="100",
+            user_id="200",
+            message_id="m_cancel",
+            raw={},
+        )
+    )
+
+    with session_scope(engine) as session:
+        original = session.get(StageSessionRecord, original_session_id)
+        assert original is not None
+        events = list_stage_session_events(session, original_session_id)
+
+        assert original.status == "cancelled"
+        assert events[-1].kind == "stage-cancelled"
+        assert events[-1].payload["cancelledBy"] == {
+            "scope": "group",
+            "groupId": "100",
+            "userId": "200",
+            "messageId": "m_cancel",
+            "text": "这次准备先取消。",
+        }
+
+    await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/prepare world restart cleanly",
+            group_id="100",
+            user_id="200",
+            message_id="m_prepare_again",
+            raw={},
+        )
+    )
+
+    with session_scope(engine) as session:
+        active = session.scalar(
+            select(StageSessionRecord).where(
+                StageSessionRecord.stage == "prepare-world",
+                StageSessionRecord.scope == "group",
+                StageSessionRecord.group_id == "100",
+                StageSessionRecord.user_id.is_(None),
+                StageSessionRecord.status == "active",
+            )
+        )
+
+        assert active is not None
+        assert active.id != original_session_id
+        assert "notes" not in active.workspace
+
+
+@pytest.mark.asyncio
+async def test_create_world_cancel_clears_persisted_group_and_private_stage_routes(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'cancel-build-routes.db'}")
+    create_tables(engine)
+    route_store = StageRouteBindingStore(engine)
+    service = DeliveryStageSessionService(
+        StageSessionResult(private_replies=[("201", "Tell me privately.")])
+    )
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        context_resolver=lambda _event: None,
+        stage_session_service=service,
+        stage_route_store=route_store,
+    )
+
+    await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/create world dragon courts",
+            group_id="100",
+            user_id="200",
+            message_id="m_create",
+            raw={},
+        )
+    )
+    cancelled = await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="取消这次共创，先不做了。",
+            group_id="100",
+            user_id="200",
+            message_id="m_cancel",
+            raw={},
+        )
+    )
+
+    second_service = ScriptedStageSessionService(replies=["should not be used"])
+    second_runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        context_resolver=lambda _event: None,
+        stage_session_service=second_service,
+        stage_route_store=route_store,
+    )
+    private_after_cancel = await second_runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="private",
+            text="My private followup.",
+            group_id=None,
+            user_id="201",
+            message_id="m_private_after_cancel",
+            raw={},
+        )
+    )
+
+    assert cancelled[0]["action"] == "send_group_msg"
+    assert cancelled[0]["params"] == {
+        "group_id": 100,
+        "message": "已取消当前共创任务。",
+    }
+    assert [inbound.text for inbound in service.inbounds] == ["dragon courts"]
+    assert route_store.active_group_stage("100") is None
+    assert route_store.private_stage_context("201") is None
+    assert private_after_cancel == []
+    assert second_service.inbounds == []
+
+
+@pytest.mark.asyncio
+async def test_stage_creative_revision_that_says_cancel_this_is_forwarded_to_model():
+    service = ScriptedStageSessionService(
+        replies=["build started", "revision noted"],
+    )
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=service,
+    )
+
+    await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/create world dragon courts",
+            group_id="100",
+            user_id="200",
+            message_id="m_create",
+            raw={},
+        )
+    )
+    actions = await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="取消这次 NPC 的设定，改成龙族长老。",
+            group_id="100",
+            user_id="200",
+            message_id="m_revision",
+            raw={},
+        )
+    )
+
+    assert [inbound.text for inbound in service.inbounds] == [
+        "dragon courts",
+        "取消这次 NPC 的设定，改成龙族长老。",
+    ]
+    assert actions[0]["params"] == {
+        "group_id": 100,
+        "message": "revision noted",
+    }
+    assert runtime.active_group_stages == {"100": "build-world"}
+
+
+@pytest.mark.asyncio
 async def test_legacy_trpg_build_subcommand_is_ignored_during_active_stage_session():
     service = ScriptedStageSessionService(replies=["build started"])
     runtime = FloorRuntime(
@@ -355,6 +655,70 @@ async def test_private_stage_reply_binds_target_user_for_followup_private_messag
         "user_id": 201,
         "message": "Secret noted.",
     }
+
+
+@pytest.mark.asyncio
+async def test_private_stage_cancel_clears_group_route_and_replies_privately(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'cancel-private-routes.db'}")
+    create_tables(engine)
+    route_store = StageRouteBindingStore(engine)
+    service = DeliveryStageSessionService(
+        StageSessionResult(private_replies=[("201", "Tell me privately.")])
+    )
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        context_resolver=lambda _event: None,
+        stage_session_service=service,
+        stage_route_store=route_store,
+    )
+
+    await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/prepare world ask 201 privately",
+            group_id="100",
+            user_id="200",
+            message_id="m_prepare",
+            raw={},
+        )
+    )
+    cancelled = await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="private",
+            text="取消这次准备。",
+            group_id=None,
+            user_id="201",
+            message_id="m_private_cancel",
+            raw={},
+        )
+    )
+    group_after_cancel = await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="I want to self-build a dragon archivist.",
+            group_id="100",
+            user_id="201",
+            message_id="m_after_cancel",
+            raw={},
+        )
+    )
+
+    assert cancelled[0]["action"] == "send_private_msg"
+    assert cancelled[0]["params"] == {
+        "user_id": 201,
+        "message": "已取消当前准备流程。",
+    }
+    assert [inbound.text for inbound in service.inbounds] == [
+        "ask 201 privately",
+    ]
+    assert route_store.active_group_stage("100") is None
+    assert route_store.private_stage_context("201") is None
+    assert runtime.active_group_stages == {}
+    assert runtime.private_stage_contexts_by_user == {}
+    assert group_after_cancel == []
 
 
 @pytest.mark.asyncio

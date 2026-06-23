@@ -194,7 +194,12 @@ class StageRouteStore(Protocol):
     def private_stage_context(self, user_id: str) -> tuple[str, str] | None:
         raise NotImplementedError
 
-    def clear_group_stage(self, group_id: str) -> None:
+    def clear_group_stage(
+        self,
+        group_id: str,
+        stage: str | None = None,
+        cancelled_by: dict | None = None,
+    ) -> None:
         raise NotImplementedError
 
 
@@ -297,6 +302,16 @@ class FloorRuntime:
         if text == "/trpg job status":
             return self._job_status(event)
         if (active_stage := self._active_group_stage(event)) is not None:
+            if self._is_stage_cancel_request(text):
+                self._clear_group_stage(
+                    event.group_id,
+                    stage=active_stage,
+                    cancelled_by=self._stage_cancel_record(event, text),
+                )
+                return self._group_message(
+                    event.group_id,
+                    self._stage_cancelled_message(active_stage),
+                )
             if self._is_unknown_slash_command(text):
                 return []
             return await self._handle_stage_command_async(
@@ -306,9 +321,24 @@ class FloorRuntime:
                 activate_group_stage=True,
             )
         if (private_stage := self._private_stage_context(event)) is not None:
+            group_id, stage = private_stage
+            if self._is_stage_cancel_request(text):
+                self._clear_group_stage(
+                    group_id,
+                    stage=stage,
+                    cancelled_by=self._stage_cancel_record(event, text, group_id=group_id),
+                )
+                return [
+                    onebot_action(
+                        "send_private_msg",
+                        {
+                            "user_id": int(event.user_id),
+                            "message": self._stage_cancelled_message(stage),
+                        },
+                    )
+                ]
             if self._is_unknown_slash_command(text):
                 return []
-            group_id, stage = private_stage
             return await self._handle_stage_command_async(
                 event,
                 stage,
@@ -471,7 +501,13 @@ class FloorRuntime:
             if self.stage_route_store is not None:
                 self.stage_route_store.bind_private_stage(user_id, group_id, stage)
 
-    def _clear_group_stage(self, group_id: str | None) -> None:
+    def _clear_group_stage(
+        self,
+        group_id: str | None,
+        *,
+        stage: str | None = None,
+        cancelled_by: dict | None = None,
+    ) -> None:
         if group_id is None:
             return
         self.active_group_stages.pop(group_id, None)
@@ -481,7 +517,7 @@ class FloorRuntime:
             if context[0] != group_id
         }
         if self.stage_route_store is not None:
-            self.stage_route_store.clear_group_stage(group_id)
+            self.stage_route_store.clear_group_stage(group_id, stage, cancelled_by)
 
     def _command_body(self, text: str, prefixes: tuple[str, ...]) -> str | None:
         stripped = text.strip()
@@ -496,6 +532,89 @@ class FloorRuntime:
 
     def _is_unknown_slash_command(self, text: str) -> bool:
         return text.strip().startswith("/")
+
+    def _is_stage_cancel_request(self, text: str) -> bool:
+        normalized = re.sub(r"\s+", " ", text.strip().casefold())
+        normalized = re.sub(r"[，,。.!！?？；;：:]+", " ", normalized)
+        normalized = re.sub(r"\s+", " ", normalized).strip()
+        if not normalized:
+            return False
+        exact = {
+            "/cancel",
+            "/stop",
+            "/trpg cancel",
+            "/trpg job cancel",
+            "/trpg build cancel",
+            "/trpg prepare cancel",
+            "cancel",
+            "cancel this",
+            "cancel this job",
+            "cancel this task",
+            "cancel current job",
+            "cancel current task",
+            "abort",
+            "abort this job",
+            "stop this job",
+            "drop this job",
+            "取消",
+            "取消任务",
+            "取消这个任务",
+            "取消当前任务",
+            "取消这次任务",
+            "取消这次共创",
+            "取消这次准备",
+            "这次共创先取消",
+            "这次准备先取消",
+            "停止这个任务",
+            "结束这个任务",
+            "先取消共创",
+            "先取消准备",
+            "共创先取消",
+            "准备先取消",
+        }
+        if normalized in exact:
+            return True
+        cancel_prefixes = (
+            "cancel ",
+            "abort ",
+            "stop this ",
+            "drop this ",
+            "取消这次任务",
+            "取消这次流程",
+            "取消这次共创",
+            "取消这次准备",
+            "取消当前任务",
+            "取消当前流程",
+            "取消当前共创",
+            "取消当前准备",
+            "这次共创先取消",
+            "这次准备先取消",
+            "先取消共创",
+            "先取消准备",
+        )
+        return any(normalized.startswith(prefix) for prefix in cancel_prefixes)
+
+    def _stage_cancelled_message(self, stage: str) -> str:
+        if stage == "build-world":
+            return "已取消当前共创任务。"
+        if stage == "prepare-world":
+            return "已取消当前准备流程。"
+        return "已取消当前流程。"
+
+    def _stage_cancel_record(
+        self,
+        event: NormalizedNapCatEvent,
+        text: str,
+        *,
+        group_id: str | None = None,
+    ) -> dict:
+        return {
+            "scope": event.scope,
+            "groupId": group_id or event.group_id,
+            "userId": event.user_id,
+            "messageId": event.message_id,
+            "text": text,
+        }
 
     def _is_run_settle_request(self, text: str) -> bool:
         normalized = text.strip().casefold().rstrip("。.!！")

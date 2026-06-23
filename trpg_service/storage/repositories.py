@@ -232,6 +232,33 @@ def list_stage_session_events(
     )
 
 
+def cancel_active_stage_sessions_for_group(
+    session: Session,
+    group_id: str,
+    stage: str | None,
+    cancelled_by: dict,
+) -> list[StageSessionRecord]:
+    query = select(StageSessionRecord).where(
+        StageSessionRecord.group_id == group_id,
+        StageSessionRecord.status == "active",
+    )
+    if stage is not None:
+        query = query.where(StageSessionRecord.stage == stage)
+    cancelled: list[StageSessionRecord] = []
+    for stage_session in session.scalars(query):
+        stage_session.status = "cancelled"
+        session.add(
+            StageSessionEventRecord(
+                stage_session_id=stage_session.id,
+                kind="stage-cancelled",
+                payload={"stage": stage_session.stage, "cancelledBy": cancelled_by},
+            )
+        )
+        cancelled.append(stage_session)
+    session.flush()
+    return cancelled
+
+
 def upsert_group_stage_route(
     session: Session,
     group_id: str,

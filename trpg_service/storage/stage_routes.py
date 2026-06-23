@@ -2,6 +2,7 @@ from sqlalchemy.engine import Engine
 
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.repositories import (
+    cancel_active_stage_sessions_for_group,
     clear_stage_routes_for_group,
     get_group_stage_route,
     get_private_stage_route,
@@ -34,6 +35,18 @@ class StageRouteBindingStore:
                 return None
             return binding.group_id, binding.stage
 
-    def clear_group_stage(self, group_id: str) -> None:
+    def clear_group_stage(
+        self,
+        group_id: str,
+        stage: str | None = None,
+        cancelled_by: dict | None = None,
+    ) -> None:
         with session_scope(self.engine) as session:
+            if cancelled_by is not None:
+                cancel_active_stage_sessions_for_group(
+                    session,
+                    group_id,
+                    stage,
+                    cancelled_by,
+                )
             clear_stage_routes_for_group(session, group_id)
