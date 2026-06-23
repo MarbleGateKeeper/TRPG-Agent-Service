@@ -5,8 +5,35 @@ from pathlib import Path
 
 STAGE_PROFILE_REFERENCE_ALLOWLIST: dict[str, tuple[str, ...]] = {
     "build-world": (
-        "worldgen-protocol.md",
+        "onboarding.md",
+        "intake-and-scale.md",
+        "revise-and-interject.md",
+        "grill-the-author.md",
         "canon-fidelity.md",
+        "bundle-and-handoff.md",
+        "player-facing-packaging.md",
+        "creation-texture.md",
+        "bgpkg.md",
+        "rule-system.md",
+        "rule-package-build.md",
+        "worldgen-protocol.md",
+        "content-system.md",
+        "experience-engine.md",
+        "setting-fill.md",
+        "theme-filter.md",
+        "seed-potential.md",
+        "selfrunkit-beats-nodes.md",
+        "peak-end.md",
+        "surprise.md",
+        "simulation-pillar.md",
+        "sea-generation.md",
+        "contact-arc.md",
+        "diversity-engine.md",
+        "dramatic-irony.md",
+        "mega-campaign.md",
+        "side-threads.md",
+        "forward-sim.md",
+        "author-review-export.md",
     ),
     "prepare-world": (
         "session-zero.md",
@@ -14,6 +41,11 @@ STAGE_PROFILE_REFERENCE_ALLOWLIST: dict[str, tuple[str, ...]] = {
     ),
     "run-world": (
         "session-state.md",
+        "world-tick-and-sim.md",
+        "resolution.md",
+        "turn-and-narrate.md",
+        "multiplayer.md",
+        "canon-injection.md",
     ),
 }
 
