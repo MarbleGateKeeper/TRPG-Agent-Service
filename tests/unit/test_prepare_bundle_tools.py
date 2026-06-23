@@ -337,6 +337,55 @@ def test_seal_prepared_bundle_rejects_missing_table_confirmation(tmp_path):
     assert "sealedPreparedBundle" not in workspace["prepareWorkspace"]
 
 
+def test_seal_prepared_bundle_rejects_missing_private_safety_term(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-private-safety.db'}")
+    create_tables(engine)
+    scenario_path, scenario_manifest = write_scenario_bundle(
+        tmp_path / "dragon-gate.scenario-bundle.zip"
+    )
+    scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
+    tools = StagePrepareBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {"artifactId": scenario_artifact_id},
+            "confirmationLedger": confirmation_ledger(),
+            "safetyDraft": {
+                "stopSignal": "pause",
+                "privateTerms": [
+                    {
+                        "seat": "s1",
+                        "lines": ["memory erasure"],
+                        "sourceEventIds": ["sev_private_safety"],
+                    }
+                ],
+            },
+        },
+        "draftVersions": [
+            {
+                "id": "draft_session_1",
+                "draftType": "session",
+                "version": 1,
+                "content": session_draft(),
+            }
+        ],
+    }
+
+    result = tools.seal_prepared_bundle({"draftId": "draft_session_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "missing_private_safety_term",
+        "seat": "s1",
+    }
+    assert prepared_artifacts(engine) == []
+    assert "sealedPreparedBundle" not in workspace["prepareWorkspace"]
+
+
 def test_seal_prepared_bundle_rejects_incomplete_session_readiness(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-incomplete.db'}")
     create_tables(engine)

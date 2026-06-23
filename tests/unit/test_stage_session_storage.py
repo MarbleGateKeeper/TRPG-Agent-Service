@@ -1,4 +1,7 @@
+from sqlalchemy import select
+
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
+from trpg_service.storage.models import StageSessionRecord
 from trpg_service.storage.repositories import (
     append_stage_session_event,
     get_or_create_stage_session,
@@ -243,6 +246,72 @@ def test_stage_session_service_keeps_group_workspaces_isolated(tmp_path):
 
         assert first.workspace["notes"] == ["第一群"]
         assert "notes" not in second.workspace
+
+
+def test_private_prepare_inbound_reuses_group_stage_workspace(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-private-group.db'}")
+    create_tables(engine)
+    with session_scope(engine) as session:
+        stage_session = get_or_create_stage_session(
+            session,
+            stage="prepare-world",
+            scope="group",
+            group_id="100",
+            user_id=None,
+        )
+        update_stage_session_workspace(
+            session,
+            stage_session,
+            {"notes": ["group lobby context"]},
+        )
+    provider = SingleResponseProvider("private input received")
+    service = InMemoryStageSessionService(provider=provider, engine=engine)
+
+    import asyncio
+
+    asyncio.run(
+        service.handle_inbound(
+            StageInbound(
+                stage="prepare-world",
+                scope="private",
+                text="My private safety line.",
+                group_id="100",
+                user_id="201",
+                message_id="m_private",
+                raw={},
+            )
+        )
+    )
+
+    inbound = next(
+        message["content"]
+        for message in provider.requests[0].messages
+        if message["content"].startswith("STAGE_INBOUND\n")
+    )
+    workspace = _request_workspace(provider.requests[0])
+    with session_scope(engine) as session:
+        records = list(
+            session.scalars(
+                select(StageSessionRecord).where(
+                    StageSessionRecord.stage == "prepare-world",
+                    StageSessionRecord.status == "active",
+                )
+            )
+        )
+        stored_sessions = [
+            {
+                "scope": record.scope,
+                "group_id": record.group_id,
+                "user_id": record.user_id,
+            }
+            for record in records
+        ]
+
+    assert '"scope":"private"' in inbound
+    assert workspace["notes"] == ["group lobby context"]
+    assert stored_sessions == [
+        {"scope": "group", "group_id": "100", "user_id": None}
+    ]
 
 
 def test_stage_session_service_persists_structured_delivery_audit_events(tmp_path):

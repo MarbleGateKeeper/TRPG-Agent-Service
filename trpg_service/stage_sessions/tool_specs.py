@@ -120,8 +120,11 @@ def default_stage_tool_specs() -> dict[str, str]:
             "AI has confirmed them through natural conversation."
         ),
         "save_safety_draft": (
-            "Save prepare-world stop signal, lines, and veils. Use private "
-            "delivery when a player gives private safety terms."
+            "Save prepare-world stop signal, lines, and veils after natural "
+            "conversation. When a player gives safety terms privately, call "
+            "this with visibility/private context so the raw terms are kept "
+            "as internal per-seat safety and are not merged into public table "
+            "summary text."
         ),
         "record_table_confirmation": (
             "Record the final table confirmation after the AI has shown the "

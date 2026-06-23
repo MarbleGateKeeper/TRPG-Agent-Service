@@ -23,6 +23,7 @@ from trpg_service.stage_sessions.types import (
     StageToolResult,
 )
 from trpg_service.stage_sessions.profiles import StageProfileProvider
+from trpg_service.stage_sessions.prepare_safety import redacted_private_safety_terms
 
 
 @dataclass
@@ -267,11 +268,12 @@ class InMemoryStageSessionService:
         self,
         inbound: StageInbound,
     ) -> tuple[str, str, str | None, str | None]:
+        scope, group_id, user_id = _stage_session_storage_key(inbound)
         return (
             inbound.stage,
-            inbound.scope,
-            inbound.group_id,
-            None if inbound.scope == "group" else inbound.user_id,
+            scope,
+            group_id,
+            user_id,
         )
 
     def _load_persisted_session(
@@ -287,13 +289,14 @@ class InMemoryStageSessionService:
                     conversation_health=None,
                 ),
             )
+        scope, group_id, user_id = _stage_session_storage_key(inbound)
         with session_scope(self.engine) as session:
             stage_session = get_or_create_stage_session(
                 session,
                 stage=inbound.stage,
-                scope=inbound.scope,
-                group_id=inbound.group_id,
-                user_id=None if inbound.scope == "group" else inbound.user_id,
+                scope=scope,
+                group_id=group_id,
+                user_id=user_id,
             )
             if stage_session.workspace:
                 workspace = dict(stage_session.workspace)
@@ -681,6 +684,20 @@ def _model_error_result() -> StageSessionResult:
         public_replies=[
             "阶段 AI 调用失败，本次消息没有完成处理。请稍后重新发送这句话。"
         ]
+    )
+
+
+def _stage_session_storage_key(inbound: StageInbound) -> tuple[str, str | None, str | None]:
+    if (
+        inbound.stage in {"build-world", "prepare-world"}
+        and inbound.scope == "private"
+        and inbound.group_id is not None
+    ):
+        return ("group", inbound.group_id, None)
+    return (
+        inbound.scope,
+        inbound.group_id,
+        None if inbound.scope == "group" else inbound.user_id,
     )
 
 
@@ -1221,7 +1238,11 @@ def _active_run_prompt_entry(value) -> dict:
 def _compact_prompt_value(value):
     if isinstance(value, dict):
         return {
-            key: _compact_prompt_value(child)
+            key: (
+                redacted_private_safety_terms(child)
+                if key == "privateTerms"
+                else _compact_prompt_value(child)
+            )
             for key, child in value.items()
             if key not in {"content", "path", "raw", "text", "secretObjective"}
         }

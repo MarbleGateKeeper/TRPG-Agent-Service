@@ -61,6 +61,51 @@ def test_save_safety_draft_merges_stop_signal_lines_and_veils():
     }
 
 
+def test_save_private_safety_draft_records_private_terms_by_seat_without_public_merge():
+    tools = StagePrepareSessionTools()
+    workspace = {
+        "_runtimeContext": {
+            "scope": "private",
+            "userId": "201",
+            "messageId": "sev_private",
+        },
+        "prepareWorkspace": {
+            "seatBindings": [
+                {"platform": "napcat", "userId": "201", "seatId": "s1"},
+            ],
+        },
+    }
+
+    result = tools.save_safety_draft(
+        {
+            "visibility": "private",
+            "lines": ["memory erasure"],
+            "veils": ["body possession"],
+        },
+        workspace,
+    )
+
+    assert result == {
+        "ok": True,
+        "safetyDraft": {
+            "privateTermCount": 1,
+            "sourceEventIds": ["sev_private"],
+        },
+    }
+    assert workspace["prepareWorkspace"]["safetyDraft"] == {
+        "sourceEventIds": ["sev_private"],
+        "privateTerms": [
+            {
+                "seat": "s1",
+                "userId": "201",
+                "lines": ["memory erasure"],
+                "veils": ["body possession"],
+                "sourceEventIds": ["sev_private"],
+            }
+        ],
+    }
+
+
 def test_save_prepare_content_extension_upserts_draft_and_confirmed_session_extension():
     tools = StagePrepareSessionTools()
     workspace = {}
@@ -184,6 +229,15 @@ def test_assemble_session_draft_builds_schema_shaped_session_from_workspace():
                 "stopSignal": "pause",
                 "lines": ["eye injury"],
                 "veils": ["romance"],
+                "privateTerms": [
+                    {
+                        "seat": "s1",
+                        "userId": "201",
+                        "lines": ["memory erasure"],
+                        "veils": ["body possession"],
+                        "sourceEventIds": ["sev_private_safety"],
+                    }
+                ],
             },
             "contentExtensions": [extension],
             "confirmationLedger": {
@@ -229,6 +283,13 @@ def test_assemble_session_draft_builds_schema_shaped_session_from_workspace():
             "stopSignal": "pause",
             "lines": ["eye injury"],
             "veils": ["romance"],
+            "perPlayer": [
+                {
+                    "seat": "s1",
+                    "lines": ["memory erasure"],
+                    "veils": ["body possession"],
+                }
+            ],
         },
         "contentExtensions": [extension],
         "briefSpoilerFreeShown": "A dragon gate waits.",
@@ -380,6 +441,59 @@ def test_assemble_session_draft_rejects_missing_table_confirmation():
     result = tools.assemble_session_draft({}, workspace)
 
     assert result == {"ok": False, "reason": "missing_table_confirmation"}
+    assert "draftVersions" not in workspace
+
+
+def test_assemble_session_draft_rejects_unresolved_private_safety_terms():
+    tools = StagePrepareSessionTools()
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {"scenarioId": "dragon-gate"},
+            "playerCharacterDrafts": [
+                {
+                    "pcId": "pc_drake",
+                    "character": {"id": "pc_drake", "name": "Drake", "stats": {}},
+                    "reviewStatus": "confirmed",
+                    "confirmation": {
+                        "summary": "Drake confirmed.",
+                        "sourceEventIds": ["sev_confirm_pc"],
+                    },
+                }
+            ],
+            "tableChoices": {"selectedDifficulty": "normal"},
+            "safetyDraft": {
+                "stopSignal": "pause",
+                "privateTerms": [
+                    {
+                        "userId": "201",
+                        "lines": ["memory erasure"],
+                        "sourceEventIds": ["sev_private_safety"],
+                    }
+                ],
+            },
+            "confirmationLedger": {
+                "playerCharacters": [
+                    {
+                        "pcId": "pc_drake",
+                        "summary": "Drake confirmed.",
+                        "sourceEventIds": ["sev_confirm_pc"],
+                    }
+                ],
+                "table": {
+                    "summary": "Table confirmed.",
+                    "sourceEventIds": ["sev_confirm_table"],
+                },
+            },
+        }
+    }
+
+    result = tools.assemble_session_draft({}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "unresolved_private_safety_terms",
+        "userId": "201",
+    }
     assert "draftVersions" not in workspace
 
 

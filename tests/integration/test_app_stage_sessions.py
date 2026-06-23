@@ -602,7 +602,7 @@ def test_app_prepare_world_stage_ai_can_save_table_choices_and_safety(tmp_path):
         "stopSignal": "pause",
         "lines": ["eye injury"],
         "veils": ["romance"],
-        "sourceEventIds": [],
+        "sourceEventIds": ["11"],
     }
 
 
@@ -698,6 +698,128 @@ def test_app_stage_session_structured_delivery_routes_public_private_and_audit(
         "delivery-plan",
         "audit-event",
     ]
+
+
+def test_app_prepare_private_safety_uses_private_stage_context_and_seat_binding(
+    tmp_path,
+):
+    app = make_app(tmp_path)
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "seat_1",
+                            "tool": "assign_prepare_seat",
+                            "seatId": "s1",
+                            "pcId": "pc_lan",
+                            "platform": "napcat",
+                            "userId": "201",
+                        }
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps(
+                {
+                    "deliveries": [
+                        {
+                            "audience": "private",
+                            "seatId": "s1",
+                            "text": "Tell me any safety lines privately.",
+                        }
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "safety_private_1",
+                            "tool": "save_safety_draft",
+                            "visibility": "private",
+                            "lines": ["memory erasure"],
+                            "veils": ["body possession"],
+                        }
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps(
+                {
+                    "deliveries": [
+                        {
+                            "audience": "private",
+                            "seatId": "s1",
+                            "text": "Your private safety terms are recorded.",
+                        }
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+        ]
+    )
+    app.state.stage_session_service.provider = provider
+
+    client = TestClient(app)
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 32,
+                "raw_message": "/prepare world bind s1 to user 201 for private safety",
+            }
+        )
+        first_private = websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "private",
+                "user_id": 201,
+                "message_id": 33,
+                "raw_message": "My line is memory erasure and veil body possession.",
+            }
+        )
+        second_private = websocket.receive_json()
+
+    workspace = app.state.stage_session_service.workspace
+    safety_draft = workspace["prepareWorkspace"]["safetyDraft"]
+    assert first_private["action"] == "send_private_msg"
+    assert first_private["params"] == {
+        "user_id": 201,
+        "message": "Tell me any safety lines privately.",
+    }
+    assert second_private["action"] == "send_private_msg"
+    assert second_private["params"] == {
+        "user_id": 201,
+        "message": "Your private safety terms are recorded.",
+    }
+    assert provider.requests[2].purpose == "prepare-world"
+    assert message_payload(provider.requests[2], "STAGE_INBOUND") == {
+        "stage": "prepare-world",
+        "scope": "private",
+        "groupId": "100",
+        "userId": "201",
+        "messageId": "33",
+        "text": "My line is memory erasure and veil body possession.",
+    }
+    assert safety_draft == {
+        "sourceEventIds": ["33"],
+        "privateTerms": [
+            {
+                "seat": "s1",
+                "userId": "201",
+                "lines": ["memory erasure"],
+                "veils": ["body possession"],
+                "sourceEventIds": ["33"],
+            }
+        ],
+    }
 
 
 def test_app_stage_session_service_wires_workspace_and_run_tools(tmp_path):

@@ -292,6 +292,63 @@ async def test_stage_session_prompt_includes_compact_tool_specs():
 
 
 @pytest.mark.asyncio
+async def test_stage_session_workspace_prompt_redacts_private_safety_terms():
+    provider = SequentialProvider(["Safety noted without public details."])
+    service = InMemoryStageSessionService(provider=provider)
+    service.workspace["prepareWorkspace"] = {
+        "safetyDraft": {
+            "stopSignal": "pause",
+            "lines": ["public line"],
+            "privateTerms": [
+                {
+                    "seat": "s1",
+                    "userId": "201",
+                    "lines": ["memory erasure"],
+                    "veils": ["body possession"],
+                    "sourceEventIds": ["sev_private_safety"],
+                }
+            ],
+        }
+    }
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="prepare-world",
+            scope="group",
+            text="Summarize safety without revealing private terms.",
+            group_id="100",
+            user_id="200",
+            message_id="m_private_safety_prompt",
+            raw={},
+        )
+    )
+
+    workspace_prompt = next(
+        message["content"]
+        for message in provider.requests[0].messages
+        if message["content"].startswith("STAGE_WORKSPACE\n")
+    )
+    workspace_payload = json.loads(workspace_prompt.removeprefix("STAGE_WORKSPACE\n"))
+
+    safety_prompt = workspace_payload["prepareWorkspace"]["safetyDraft"]
+    assert safety_prompt == {
+        "stopSignal": "pause",
+        "lines": ["public line"],
+        "privateTerms": [
+            {
+                "seat": "s1",
+                "userId": "201",
+                "lineCount": 1,
+                "veilCount": 1,
+                "sourceEventIds": ["sev_private_safety"],
+            }
+        ],
+    }
+    assert "memory erasure" not in workspace_prompt
+    assert "body possession" not in workspace_prompt
+
+
+@pytest.mark.asyncio
 async def test_stage_session_prompt_includes_matching_skill_profile(tmp_path):
     source = tmp_path / "skill-source"
     for stage, body in {

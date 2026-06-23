@@ -17,6 +17,7 @@ from trpg_service.runners.prepare_lobby import PrepareLobbyError, load_scenario_
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact, get_artifact
+from trpg_service.stage_sessions.prepare_safety import missing_private_safety_term_error
 
 
 @dataclass
@@ -45,6 +46,8 @@ class StagePrepareBundleTools:
             return {"ok": False, "reason": "invalid_session_draft"}
         readiness_error = self._readiness_error(session_doc, workspace)
         if readiness_error is not None:
+            if isinstance(readiness_error, dict):
+                return {"ok": False, **readiness_error}
             return {"ok": False, "reason": readiness_error}
         if self.validation_bridge is None or self.bundle_bridge is None:
             return {"ok": False, "reason": "missing_validation_bridge"}
@@ -206,7 +209,7 @@ class StagePrepareBundleTools:
         )
         return {"ok": result.ok, "errors": result.errors}
 
-    def _readiness_error(self, session_doc: dict, workspace: dict) -> str | None:
+    def _readiness_error(self, session_doc: dict, workspace: dict) -> str | dict | None:
         player_characters = session_doc.get("playerCharacters")
         if not isinstance(player_characters, list) or not player_characters:
             return "missing_confirmed_player_characters"
@@ -215,6 +218,9 @@ class StagePrepareBundleTools:
         safety = session_doc.get("safety")
         if not isinstance(safety, dict) or not _request_string(safety, "stopSignal"):
             return "missing_safety"
+        private_safety_error = self._private_safety_error(safety, workspace)
+        if private_safety_error is not None:
+            return private_safety_error
         confirmation_error = self._confirmation_error(
             player_characters=player_characters,
             workspace=workspace,
@@ -222,6 +228,12 @@ class StagePrepareBundleTools:
         if confirmation_error is not None:
             return confirmation_error
         return None
+
+    def _private_safety_error(self, safety: dict, workspace: dict) -> dict | None:
+        prepare_workspace = workspace.get("prepareWorkspace")
+        if not isinstance(prepare_workspace, dict):
+            return None
+        return missing_private_safety_term_error(prepare_workspace, safety)
 
     def _confirmation_error(
         self,

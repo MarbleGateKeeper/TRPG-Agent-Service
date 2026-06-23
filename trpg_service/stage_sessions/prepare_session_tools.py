@@ -4,6 +4,12 @@ from trpg_service.stage_sessions.prepare_character_validation import (
     validate_confirmed_prepare_characters,
 )
 from trpg_service.stage_sessions.prepare_draft_tools import StagePrepareDraftTools
+from trpg_service.stage_sessions.prepare_safety import (
+    safety_request_is_private,
+    safety_source_event_ids,
+    save_private_safety_terms,
+    session_safety_from_workspace_safety,
+)
 
 
 @dataclass
@@ -48,6 +54,16 @@ class StagePrepareSessionTools:
         if stop_signal is None and lines is None and veils is None:
             return {"ok": False, "reason": "missing_safety_choice"}
         prepare_workspace = workspace.setdefault("prepareWorkspace", {})
+        source_event_ids = safety_source_event_ids(request, workspace)
+        if safety_request_is_private(request, workspace):
+            return save_private_safety_terms(
+                request,
+                workspace,
+                prepare_workspace,
+                lines=lines or [],
+                veils=veils or [],
+                source_event_ids=source_event_ids,
+            )
         safety = prepare_workspace.setdefault("safetyDraft", {})
         if stop_signal is not None:
             safety["stopSignal"] = stop_signal
@@ -57,7 +73,7 @@ class StagePrepareSessionTools:
             safety["veils"] = _merged_unique(_string_list(safety.get("veils")), veils)
         safety["sourceEventIds"] = _merged_unique(
             _string_list(safety.get("sourceEventIds")),
-            _string_list(request.get("sourceEventIds")),
+            source_event_ids,
         )
         return {"ok": True, "safetyDraft": dict(safety)}
 
@@ -141,6 +157,12 @@ class StagePrepareSessionTools:
             safety = prepare_workspace.get("safetyDraft")
         if not isinstance(safety, dict) or not _request_string(safety, "stopSignal"):
             return {"ok": False, "reason": "missing_safety"}
+        safety, safety_error = session_safety_from_workspace_safety(
+            safety,
+            prepare_workspace,
+        )
+        if safety_error is not None:
+            return safety_error
         confirmation_error = self._confirmation_error(
             prepare_workspace,
             player_characters,
