@@ -88,6 +88,285 @@ def test_save_player_character_draft_rejects_mismatched_ids_without_mutation():
     assert workspace["prepareWorkspace"]["playerCharacterDrafts"][0]["pcId"] == "pc_drake"
 
 
+def test_save_player_character_draft_rejects_unknown_casting_ref_without_mutation():
+    tools = StagePreparePlayerTools()
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {
+                "lobby": {
+                    "castingOptions": [
+                        {"id": "dragon-heir", "descriptionSpoilerFree": "Dragon blood."}
+                    ]
+                }
+            },
+            "playerCharacterDrafts": [],
+        }
+    }
+
+    result = tools.save_player_character_draft(
+        {
+            "pcId": "pc_drake",
+            "character": {"id": "pc_drake", "name": "Drake", "stats": {}},
+            "castingOptionRef": "storm-exile",
+            "reviewStatus": "confirmed",
+        },
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "unknown_casting_option_ref",
+        "pcId": "pc_drake",
+        "castingOptionRef": "storm-exile",
+    }
+    assert workspace["prepareWorkspace"]["playerCharacterDrafts"] == []
+    assert "selectedCastingDrafts" not in workspace["prepareWorkspace"]
+
+
+def test_save_confirmed_player_character_rejects_required_stat_gap_without_mutation():
+    tools = StagePreparePlayerTools()
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {
+                "lobby": {
+                    "statSchema": {
+                        "dimensions": [
+                            {"id": "fire", "name": "Fire", "required": True},
+                            {"id": "shadow", "name": "Shadow"},
+                        ]
+                    },
+                    "castingOptions": [{"id": "dragon-heir"}],
+                }
+            }
+        }
+    }
+
+    result = tools.save_player_character_draft(
+        {
+            "pcId": "pc_drake",
+            "character": {
+                "id": "pc_drake",
+                "name": "Drake",
+                "stats": {"shadow": 1},
+            },
+            "castingOptionRef": "dragon-heir",
+            "reviewStatus": "confirmed",
+        },
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "missing_required_character_stat",
+        "pcId": "pc_drake",
+        "statId": "fire",
+    }
+    assert "playerCharacterDrafts" not in workspace["prepareWorkspace"]
+
+
+def test_save_confirmed_player_character_rejects_stat_outside_standard():
+    tools = StagePreparePlayerTools()
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {
+                "lobby": {
+                    "statSchema": {
+                        "dimensions": [
+                            {"id": "fire", "name": "Fire"},
+                            {"id": "shadow", "name": "Shadow"},
+                        ]
+                    },
+                    "castingOptions": [
+                        {"id": "dragon-heir", "statStandard": {"maxRank": 2}}
+                    ],
+                }
+            },
+            "playerCharacterDrafts": [],
+        }
+    }
+
+    result = tools.save_player_character_draft(
+        {
+            "pcId": "pc_drake",
+            "character": {
+                "id": "pc_drake",
+                "name": "Drake",
+                "stats": {"fire": 3},
+            },
+            "castingOptionRef": "dragon-heir",
+            "reviewStatus": "confirmed",
+        },
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "character_stat_above_max",
+        "pcId": "pc_drake",
+        "statId": "fire",
+        "value": 3,
+        "max": 2,
+    }
+    assert workspace["prepareWorkspace"]["playerCharacterDrafts"] == []
+
+
+def test_save_confirmed_player_character_validates_inherited_casting_ref():
+    tools = StagePreparePlayerTools()
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {
+                "lobby": {
+                    "statSchema": {"dimensions": [{"id": "fire", "name": "Fire"}]},
+                    "castingOptions": [
+                        {"id": "dragon-heir", "statStandard": {"maxRank": 2}}
+                    ],
+                }
+            },
+            "playerCharacterDrafts": [
+                {
+                    "pcId": "pc_drake",
+                    "character": {"id": "pc_drake", "name": "Drake", "stats": {"fire": 1}},
+                    "castingOptionRef": "dragon-heir",
+                    "reviewStatus": "draft",
+                }
+            ],
+        }
+    }
+
+    result = tools.save_player_character_draft(
+        {
+            "pcId": "pc_drake",
+            "character": {
+                "id": "pc_drake",
+                "name": "Drake",
+                "stats": {"fire": 3},
+            },
+            "reviewStatus": "confirmed",
+        },
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "character_stat_above_max",
+        "pcId": "pc_drake",
+        "statId": "fire",
+        "value": 3,
+        "max": 2,
+    }
+    assert workspace["prepareWorkspace"]["playerCharacterDrafts"][0]["reviewStatus"] == "draft"
+
+
+def test_save_confirmed_player_character_rejects_unknown_stat_dimension():
+    tools = StagePreparePlayerTools()
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {
+                "lobby": {
+                    "statSchema": {
+                        "dimensions": [{"id": "fire", "name": "Fire"}],
+                    },
+                    "castingOptions": [{"id": "dragon-heir"}],
+                }
+            }
+        }
+    }
+
+    result = tools.save_player_character_draft(
+        {
+            "pcId": "pc_drake",
+            "character": {
+                "id": "pc_drake",
+                "name": "Drake",
+                "stats": {"water": 1},
+            },
+            "castingOptionRef": "dragon-heir",
+            "reviewStatus": "confirmed",
+        },
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "unknown_character_stat",
+        "pcId": "pc_drake",
+        "statId": "water",
+    }
+    assert "playerCharacterDrafts" not in workspace["prepareWorkspace"]
+
+
+def test_save_confirmed_player_character_checks_table_stat_standard_budget():
+    tools = StagePreparePlayerTools()
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {
+                "lobby": {
+                    "statSchema": {
+                        "dimensions": [
+                            {"id": "fire", "name": "Fire"},
+                            {"id": "shadow", "name": "Shadow"},
+                        ],
+                    },
+                    "statStandard": {"budget": 4},
+                    "castingOptions": [{"id": "dragon-heir"}],
+                }
+            }
+        }
+    }
+
+    result = tools.save_player_character_draft(
+        {
+            "pcId": "pc_drake",
+            "character": {
+                "id": "pc_drake",
+                "name": "Drake",
+                "stats": {"fire": 3, "shadow": 2},
+            },
+            "castingOptionRef": "dragon-heir",
+            "reviewStatus": "confirmed",
+        },
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "character_stat_budget_exceeded",
+        "pcId": "pc_drake",
+        "total": 5,
+        "budget": 4,
+    }
+    assert "playerCharacterDrafts" not in workspace["prepareWorkspace"]
+
+
+def test_save_draft_player_character_allows_incomplete_required_stats():
+    tools = StagePreparePlayerTools()
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {
+                "lobby": {
+                    "statSchema": {
+                        "dimensions": [{"id": "fire", "name": "Fire", "required": True}],
+                    },
+                    "castingOptions": [{"id": "dragon-heir"}],
+                }
+            }
+        }
+    }
+
+    result = tools.save_player_character_draft(
+        {
+            "pcId": "pc_drake",
+            "character": {"id": "pc_drake", "name": "Drake", "stats": {}},
+            "castingOptionRef": "dragon-heir",
+            "reviewStatus": "draft",
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert workspace["prepareWorkspace"]["playerCharacterDrafts"][0]["reviewStatus"] == "draft"
+
+
 def test_assign_prepare_seat_upserts_schema_shaped_seat():
     tools = StagePreparePlayerTools()
     workspace = {

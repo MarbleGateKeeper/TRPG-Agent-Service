@@ -1,5 +1,9 @@
 from dataclasses import dataclass
 
+from trpg_service.stage_sessions.prepare_character_validation import (
+    validate_prepare_character_entry,
+)
+
 
 @dataclass
 class StagePreparePlayerTools:
@@ -35,13 +39,27 @@ class StagePreparePlayerTools:
             "sourceEventIds": _string_list(request.get("sourceEventIds")),
         }
         prepare_workspace = workspace.setdefault("prepareWorkspace", {})
-        drafts = prepare_workspace.setdefault("playerCharacterDrafts", [])
-        existing = _find_by_key(drafts, "pcId", pc_id)
+        existing_drafts = prepare_workspace.get("playerCharacterDrafts")
+        existing = (
+            _find_by_key(existing_drafts, "pcId", pc_id)
+            if isinstance(existing_drafts, list)
+            else None
+        )
         if existing is not None:
             if entry["castingOptionRef"] is None:
                 entry["castingOptionRef"] = existing.get("castingOptionRef")
             if entry["seatId"] is None:
                 entry["seatId"] = existing.get("seatId")
+        validation_error = validate_prepare_character_entry(
+            prepare_workspace=prepare_workspace,
+            pc_id=pc_id,
+            character=character,
+            casting_option_ref=entry["castingOptionRef"],
+            strict_required=entry["reviewStatus"] == "confirmed",
+        )
+        if validation_error is not None:
+            return validation_error
+        drafts = prepare_workspace.setdefault("playerCharacterDrafts", [])
         _upsert_by_key(drafts, "pcId", entry)
         self._upsert_selected_casting(
             prepare_workspace,

@@ -345,3 +345,51 @@ def test_assemble_session_draft_rejects_missing_safety_without_mutation():
 
     assert result == {"ok": False, "reason": "missing_safety"}
     assert "draftVersions" not in workspace
+
+
+def test_assemble_session_draft_rejects_confirmed_character_with_invalid_stats():
+    tools = StagePrepareSessionTools()
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {
+                "scenarioId": "dragon-gate",
+                "lobby": {
+                    "statSchema": {
+                        "dimensions": [
+                            {"id": "fire", "name": "Fire"},
+                            {"id": "shadow", "name": "Shadow"},
+                        ]
+                    },
+                    "castingOptions": [
+                        {"id": "dragon-heir", "statStandard": {"maxRank": 2}}
+                    ],
+                },
+            },
+            "playerCharacterDrafts": [
+                {
+                    "pcId": "pc_drake",
+                    "character": {
+                        "id": "pc_drake",
+                        "name": "Drake",
+                        "stats": {"fire": 3},
+                    },
+                    "castingOptionRef": "dragon-heir",
+                    "reviewStatus": "confirmed",
+                }
+            ],
+            "tableChoices": {"selectedDifficulty": "normal"},
+            "safetyDraft": {"stopSignal": "pause"},
+        }
+    }
+
+    result = tools.assemble_session_draft({}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "character_stat_above_max",
+        "pcId": "pc_drake",
+        "statId": "fire",
+        "value": 3,
+        "max": 2,
+    }
+    assert "draftVersions" not in workspace

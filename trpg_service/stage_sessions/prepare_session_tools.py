@@ -1,5 +1,8 @@
 from dataclasses import dataclass
 
+from trpg_service.stage_sessions.prepare_character_validation import (
+    validate_confirmed_prepare_characters,
+)
 from trpg_service.stage_sessions.prepare_draft_tools import StagePrepareDraftTools
 
 
@@ -110,6 +113,11 @@ class StagePrepareSessionTools:
                 "ok": False,
                 "reason": "missing_confirmed_player_characters",
             }
+        character_validation_error = validate_confirmed_prepare_characters(
+            prepare_workspace,
+        )
+        if character_validation_error is not None:
+            return character_validation_error
         selected_difficulty = (
             _request_string(request, "selectedDifficulty")
             or _request_string(prepare_workspace.get("tableChoices") or {}, "selectedDifficulty")

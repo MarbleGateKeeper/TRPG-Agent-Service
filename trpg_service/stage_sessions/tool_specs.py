@@ -102,7 +102,9 @@ def default_stage_tool_specs() -> dict[str, str]:
         ),
         "save_player_character_draft": (
             "Persist a prepare-world player character draft, import, or revision "
-            "with reviewStatus such as draft or confirmed."
+            "with reviewStatus such as draft or confirmed. Confirmed drafts "
+            "are checked against selected casting refs and objective "
+            "statSchema/statStandard bounds."
         ),
         "assign_prepare_seat": (
             "Persist prepare-world seat metadata and optional NapCat user-to-seat "
@@ -122,7 +124,8 @@ def default_stage_tool_specs() -> dict[str, str]:
         ),
         "assemble_session_draft": (
             "Assemble confirmed prepare workspace data into a schema-shaped "
-            "session draft only when required inputs are present."
+            "session draft only when required inputs are present and confirmed "
+            "characters still satisfy objective casting/stat boundaries."
         ),
         "save_session_draft": (
             "Save a prepare-world session draft explicitly supplied by the AI. "
