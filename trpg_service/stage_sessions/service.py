@@ -819,6 +819,10 @@ def _workspace_prompt_view(workspace: dict) -> dict:
             for material in workspace["materialIndex"]
             if isinstance(material, dict)
         ]
+    if isinstance(workspace.get("workspaceIndex"), dict):
+        view["workspaceIndex"] = _workspace_index_prompt_entry(
+            workspace["workspaceIndex"],
+        )
     if isinstance(workspace.get("draftVersions"), list):
         view["draftVersions"] = [
             _draft_prompt_entry(draft)
@@ -1019,6 +1023,35 @@ def _material_prompt_entry(material: dict) -> dict:
         "sourceEventIds",
     )
     return {key: material[key] for key in allowed_keys if key in material}
+
+
+def _workspace_index_prompt_entry(workspace_index: dict) -> dict:
+    allowed_collections = ("decisions", "pendingFacts", "openThreads", "reviewItems")
+    entry: dict = {}
+    for collection in allowed_collections:
+        items = workspace_index.get(collection)
+        if isinstance(items, list):
+            compact_items = [
+                _workspace_index_item_prompt_entry(item)
+                for item in items
+                if isinstance(item, dict)
+            ]
+            if compact_items:
+                entry[collection] = compact_items
+    return entry
+
+
+def _workspace_index_item_prompt_entry(item: dict) -> dict:
+    allowed_keys = (
+        "id",
+        "stage",
+        "title",
+        "status",
+        "summary",
+        "owner",
+        "sourceEventIds",
+    )
+    return {key: item[key] for key in allowed_keys if key in item}
 
 
 def _stage_workspace_prompt_entry(stage_workspace: dict) -> dict:

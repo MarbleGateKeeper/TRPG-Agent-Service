@@ -4,6 +4,12 @@ def default_stage_tool_specs() -> dict[str, str]:
             "Save a compact long-context summary with source event ids after "
             "important decisions, research conclusions, or table agreements."
         ),
+        "update_workspace_index": (
+            "Save or revise compact long-session indexes: confirmed decisions, "
+            "pending facts, open threads, and review items. Use after the AI "
+            "has understood natural conversation; this does not advance a "
+            "fixed workflow."
+        ),
         "save_draft_version": (
             "Persist a versioned internal draft for long build/prepare work. "
             "Use this for recoverability, not as a user-visible rollback feature."

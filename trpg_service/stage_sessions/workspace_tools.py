@@ -1,12 +1,20 @@
 from dataclasses import dataclass
 from uuid import uuid4
 
+INDEX_KINDS = {
+    "decisions": "decision",
+    "pendingFacts": "fact",
+    "openThreads": "thread",
+    "reviewItems": "review",
+}
+
 
 @dataclass
 class StageWorkspaceTools:
     def tool_handlers(self) -> dict:
         return {
             "update_workspace_summary": self.update_workspace_summary,
+            "update_workspace_index": self.update_workspace_index,
             "save_draft_version": self.save_draft_version,
             "read_draft_version": self.read_draft_version,
             "register_authoring_material": self.register_authoring_material,
@@ -23,6 +31,28 @@ class StageWorkspaceTools:
         }
         workspace.setdefault("summaries", []).append(entry)
         return {"ok": True, "summary": entry}
+
+    def update_workspace_index(self, request: dict, workspace: dict) -> dict:
+        workspace_index = workspace.setdefault("workspaceIndex", {})
+        changed: dict[str, list[dict]] = {}
+        for index_key, id_prefix in INDEX_KINDS.items():
+            entries = _index_entries(request.get(index_key), id_prefix)
+            if not entries:
+                continue
+            target = workspace_index.setdefault(index_key, [])
+            _upsert_index_entries(target, entries)
+            changed[index_key] = entries
+        if not changed:
+            return {"ok": False, "reason": "missing_index_entries"}
+        return {
+            "ok": True,
+            "updated": changed,
+            "workspaceIndex": {
+                key: list(workspace_index.get(key) or [])
+                for key in INDEX_KINDS
+                if workspace_index.get(key)
+            },
+        }
 
     def save_draft_version(self, request: dict, workspace: dict) -> dict:
         draft_type = request.get("draftType")
@@ -101,7 +131,50 @@ def _request_string(request: dict, key: str) -> str | None:
     return value or None
 
 
+def _index_entries(value, id_prefix: str) -> list[dict]:
+    if not isinstance(value, list):
+        return []
+    entries = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        title = _request_string(item, "title")
+        summary = _request_string(item, "summary")
+        if title is None and summary is None:
+            continue
+        entry = {
+            "id": _request_string(item, "id") or f"{id_prefix}_{uuid4().hex}",
+            "stage": _request_string(item, "stage"),
+            "title": title,
+            "status": _request_string(item, "status") or "open",
+            "summary": summary,
+            "owner": _request_string(item, "owner"),
+            "sourceEventIds": _string_list(item.get("sourceEventIds")),
+        }
+        entries.append(_without_none(entry))
+    return entries
+
+
+def _upsert_index_entries(target: list, entries: list[dict]) -> None:
+    existing_by_id = {
+        entry.get("id"): index
+        for index, entry in enumerate(target)
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str)
+    }
+    for entry in entries:
+        entry_id = entry["id"]
+        if entry_id in existing_by_id:
+            target[existing_by_id[entry_id]] = entry
+        else:
+            existing_by_id[entry_id] = len(target)
+            target.append(entry)
+
+
 def _string_list(value) -> list[str]:
     if not isinstance(value, list):
         return []
     return [item for item in value if isinstance(item, str) and item.strip()]
+
+
+def _without_none(value: dict) -> dict:
+    return {key: item for key, item in value.items() if item is not None}

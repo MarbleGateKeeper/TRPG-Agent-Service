@@ -241,6 +241,47 @@ async def test_stage_workspace_prompt_injects_indexes_without_large_draft_bodies
                     "path": r"C:\Projects\TRPG-Service\private\sealed.zip",
                 },
             },
+            "workspaceIndex": {
+                "decisions": [
+                    {
+                        "id": "dec_dragon_senate",
+                        "stage": "build-world",
+                        "title": "Dragon senate tone",
+                        "status": "confirmed",
+                        "summary": "Keep the politics formal and memory-driven.",
+                        "details": "NEVER_PROMPT_INDEX_DETAILS",
+                        "sourceEventIds": ["sev_1"],
+                    }
+                ],
+                "pendingFacts": [
+                    {
+                        "id": "fact_moon_oath",
+                        "stage": "build-world",
+                        "title": "Moon-oath origin",
+                        "status": "needs-research",
+                        "summary": "Research whether the oath should be religious.",
+                        "details": {"body": "NEVER_PROMPT_PENDING_FACT_DETAILS"},
+                    }
+                ],
+                "openThreads": [
+                    {
+                        "id": "thread_finale",
+                        "stage": "build-world",
+                        "title": "Finale pressure",
+                        "status": "open",
+                        "summary": "Choose a non-combat ending pressure.",
+                    }
+                ],
+                "reviewItems": [
+                    {
+                        "id": "review_safety",
+                        "stage": "prepare-world",
+                        "title": "Safety terms",
+                        "status": "pending",
+                        "summary": "Confirm lines and veils before sealing.",
+                    }
+                ],
+            },
         }
 
     provider = QueueProvider(["Continuing from indexed context."])
@@ -268,11 +309,127 @@ async def test_stage_workspace_prompt_injects_indexes_without_large_draft_bodies
     assert "draft_full_scenario" in prompt
     assert "Long lore packet" in prompt
     assert "art_source_keep" in prompt
+    assert "Dragon senate tone" in prompt
+    assert "fact_moon_oath" in prompt
+    assert "Finale pressure" in prompt
+    assert "Safety terms" in prompt
     assert r"C:\Projects\TRPG-Service\private\source.zip" not in prompt
     assert r"C:\Projects\TRPG-Service\private\sealed.zip" not in prompt
     assert "NEVER_PROMPT_DRAFT_BODY" not in prompt
     assert "NEVER_PROMPT_MATERIAL_BODY" not in prompt
+    assert "NEVER_PROMPT_INDEX_DETAILS" not in prompt
+    assert "NEVER_PROMPT_PENDING_FACT_DETAILS" not in prompt
     assert "art_prompt_hidden" not in prompt
+
+
+@pytest.mark.asyncio
+async def test_update_workspace_index_persists_and_replaces_model_led_indexes():
+    provider = QueueProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "index_1",
+                            "tool": "update_workspace_index",
+                            "decisions": [
+                                {
+                                    "id": "dec_tone",
+                                    "stage": "build-world",
+                                    "title": "Tone",
+                                    "status": "confirmed",
+                                    "summary": "Use formal court intrigue.",
+                                    "sourceEventIds": ["m1"],
+                                }
+                            ],
+                            "pendingFacts": [
+                                {
+                                    "id": "fact_calendar",
+                                    "stage": "build-world",
+                                    "title": "Calendar",
+                                    "status": "needs-research",
+                                    "summary": "Research lunar calendar options.",
+                                }
+                            ],
+                            "openThreads": [
+                                {
+                                    "id": "thread_player_hook",
+                                    "stage": "prepare-world",
+                                    "title": "Player hook",
+                                    "status": "open",
+                                    "summary": "Ask whether self-builds can add factions.",
+                                }
+                            ],
+                            "reviewItems": [
+                                {
+                                    "id": "review_bundle",
+                                    "stage": "build-world",
+                                    "title": "Bundle readiness",
+                                    "status": "pending",
+                                    "summary": "Check local canon before sealing.",
+                                }
+                            ],
+                        }
+                    ]
+                }
+            ),
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "index_2",
+                            "tool": "update_workspace_index",
+                            "decisions": [
+                                {
+                                    "id": "dec_tone",
+                                    "stage": "build-world",
+                                    "title": "Tone",
+                                    "status": "revised",
+                                    "summary": "Use formal intrigue with warmer player-facing entry.",
+                                    "sourceEventIds": ["m2"],
+                                }
+                            ],
+                        }
+                    ]
+                }
+            ),
+            "The long-session index is updated.",
+        ]
+    )
+    service = InMemoryStageSessionService(
+        provider=provider,
+        tool_handlers=StageWorkspaceTools().tool_handlers(),
+    )
+
+    result = await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="Keep the core decisions organized while we iterate.",
+            group_id="100",
+            user_id="200",
+            message_id="m1",
+            raw={},
+        )
+    )
+
+    index = service.workspace["workspaceIndex"]
+    assert result.public_replies == ["The long-session index is updated."]
+    assert index["decisions"] == [
+        {
+            "id": "dec_tone",
+            "stage": "build-world",
+            "title": "Tone",
+            "status": "revised",
+            "summary": "Use formal intrigue with warmer player-facing entry.",
+            "sourceEventIds": ["m2"],
+        }
+    ]
+    assert index["pendingFacts"][0]["id"] == "fact_calendar"
+    assert index["openThreads"][0]["id"] == "thread_player_hook"
+    assert index["reviewItems"][0]["id"] == "review_bundle"
+    tool_results = _prompt_section(provider.requests[1], "STAGE_TOOL_RESULTS")
+    assert tool_results[0]["payload"]["workspaceIndex"]["decisions"][0]["id"] == "dec_tone"
 
 
 @pytest.mark.asyncio
