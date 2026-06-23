@@ -16,6 +16,11 @@ from trpg_service.materials import UrlMaterialFetcher
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import get_artifact
+from trpg_service.stage_sessions.artifact_visibility import (
+    artifact_visible_to_group,
+    artifact_visible_to_workspace,
+    runtime_group_id,
+)
 
 
 _TEXT_MATERIAL_SUFFIXES = {
@@ -52,7 +57,7 @@ class StageMaterialTools:
             return {"ok": False, "reason": "missing_artifact_store"}
         contract = _contract_name(request.get("contract"))
         limit = _positive_int(request.get("limit"), default=8, maximum=25)
-        runtime_group_id = _runtime_group_id(workspace)
+        group_id = runtime_group_id(workspace)
         with session_scope(self.engine) as session:
             query = select(ArtifactRecord).order_by(ArtifactRecord.created_at.desc())
             if artifact_kind := _artifact_kind_filter(contract, request.get("kind")):
@@ -63,7 +68,7 @@ class StageMaterialTools:
                     continue
                 if not _candidate_visible_to_context(
                     artifact.source,
-                    runtime_group_id,
+                    group_id,
                 ):
                     continue
                 candidates.append(_candidate_view(artifact))
@@ -83,6 +88,8 @@ class StageMaterialTools:
             return {"ok": False, "reason": "missing_artifact_id"}
         artifact = self._get_artifact(artifact_id.strip())
         if artifact is None:
+            return {"ok": False, "reason": "artifact_not_found", "artifactId": artifact_id}
+        if not artifact_visible_to_workspace(artifact.source, workspace):
             return {"ok": False, "reason": "artifact_not_found", "artifactId": artifact_id}
         return {
             "ok": True,
@@ -141,7 +148,7 @@ class StageMaterialTools:
             material_ref.get("artifactId"),
             str,
         ):
-            return self._read_artifact_material(request.get("id"), material_ref)
+            return self._read_artifact_material(request.get("id"), material_ref, workspace)
         return {
             "requestId": request.get("id"),
             "status": "unsupported",
@@ -189,10 +196,21 @@ class StageMaterialTools:
                 return dict(material)
         return None
 
-    def _read_artifact_material(self, request_id: str | None, material_ref: dict) -> dict:
+    def _read_artifact_material(
+        self,
+        request_id: str | None,
+        material_ref: dict,
+        workspace: dict,
+    ) -> dict:
         artifact_id = material_ref["artifactId"]
         artifact = self._get_artifact(artifact_id)
         if artifact is None:
+            return {
+                "requestId": request_id,
+                "status": "missing",
+                "materialRef": material_ref,
+            }
+        if not artifact_visible_to_workspace(artifact.source, workspace):
             return {
                 "requestId": request_id,
                 "status": "missing",
@@ -319,32 +337,11 @@ def _artifact_matches_contract(artifact, contract: str) -> bool:
     return True
 
 
-def _runtime_group_id(workspace: dict) -> str | None:
-    runtime_context = workspace.get("_runtimeContext")
-    if not isinstance(runtime_context, dict):
-        return None
-    group_id = runtime_context.get("groupId")
-    if not isinstance(group_id, str):
-        return None
-    group_id = group_id.strip()
-    return group_id or None
-
-
 def _candidate_visible_to_context(
     source: dict | None,
-    runtime_group_id: str | None,
+    group_id: str | None,
 ) -> bool:
-    if runtime_group_id is None:
-        return True
-    if not isinstance(source, dict):
-        return True
-    source_type = source.get("type")
-    if source_type not in {"build-world-stage", "prepare-world-stage"}:
-        return True
-    artifact_group_id = source.get("groupId")
-    if not isinstance(artifact_group_id, str) or not artifact_group_id.strip():
-        return True
-    return artifact_group_id.strip() == runtime_group_id
+    return artifact_visible_to_group(source, group_id)
 
 
 def _candidate_view(artifact) -> dict:

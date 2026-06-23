@@ -11,6 +11,7 @@ from trpg_service.artifacts.contracts import (
 from trpg_service.runners.prepare_lobby import PrepareLobbyError, load_scenario_bundle_lobby
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.repositories import get_artifact
+from trpg_service.stage_sessions.artifact_visibility import artifact_visible_to_workspace
 
 
 @dataclass
@@ -34,6 +35,12 @@ class PrepareStageTools:
         with session_scope(self.engine) as session:
             artifact = get_artifact(session, artifact_id)
             if artifact is None:
+                return {
+                    "ok": False,
+                    "reason": "artifact_not_found",
+                    "artifactId": artifact_id,
+                }
+            if not artifact_visible_to_workspace(artifact.source, workspace):
                 return {
                     "ok": False,
                     "reason": "artifact_not_found",
@@ -66,6 +73,12 @@ class PrepareStageTools:
         with session_scope(self.engine) as session:
             artifact = get_artifact(session, artifact_id)
             if artifact is None:
+                return {
+                    "ok": False,
+                    "reason": "artifact_not_found",
+                    "artifactId": artifact_id,
+                }
+            if not artifact_visible_to_workspace(artifact.source, workspace):
                 return {
                     "ok": False,
                     "reason": "artifact_not_found",

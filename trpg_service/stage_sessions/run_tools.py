@@ -18,6 +18,7 @@ from trpg_service.storage.repositories import (
     upsert_napcat_binding,
 )
 from trpg_service.storage.run_artifacts import register_initial_run_from_prepared_bundle
+from trpg_service.stage_sessions.artifact_visibility import artifact_visible_to_workspace
 
 
 @dataclass
@@ -43,6 +44,12 @@ class RunStageTools:
         with session_scope(self.engine) as session:
             artifact = get_artifact(session, artifact_id)
             if artifact is None:
+                return {
+                    "ok": False,
+                    "reason": "artifact_not_found",
+                    "artifactId": artifact_id,
+                }
+            if not artifact_visible_to_workspace(artifact.source, workspace):
                 return {
                     "ok": False,
                     "reason": "artifact_not_found",
@@ -75,6 +82,12 @@ class RunStageTools:
         with session_scope(self.engine) as session:
             artifact = get_artifact(session, artifact_id)
             if artifact is None:
+                return {
+                    "ok": False,
+                    "reason": "artifact_not_found",
+                    "artifactId": artifact_id,
+                }
+            if not artifact_visible_to_workspace(artifact.source, workspace):
                 return {
                     "ok": False,
                     "reason": "artifact_not_found",
@@ -117,6 +130,12 @@ class RunStageTools:
         with session_scope(self.engine) as session:
             artifact = get_artifact(session, artifact_id)
             if artifact is None:
+                return {
+                    "ok": False,
+                    "reason": "artifact_not_found",
+                    "artifactId": artifact_id,
+                }
+            if not artifact_visible_to_workspace(artifact.source, workspace):
                 return {
                     "ok": False,
                     "reason": "artifact_not_found",

@@ -6,7 +6,7 @@ from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
 
 
-def add_text_artifact(engine, path: Path) -> str:
+def add_text_artifact(engine, path: Path, source: dict | None = None) -> str:
     with session_scope(engine) as session:
         artifact = add_artifact(
             session,
@@ -22,7 +22,7 @@ def add_text_artifact(engine, path: Path) -> str:
                 validation_report=None,
                 bundle_status="not-bundle",
                 bundle_manifest=None,
-                source={"type": "test"},
+                source=source or {"type": "test"},
             ),
         )
         return artifact.id
@@ -111,6 +111,41 @@ def test_inspect_artifact_returns_metadata_without_reading_body(tmp_path):
             },
         },
     }
+
+
+def test_inspect_artifact_hides_stage_artifact_from_other_group(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'materials.db'}")
+    create_tables(engine)
+    add_contract_artifact(
+        engine,
+        artifact_id="art_other_group",
+        kind="scenario-bundle",
+        path="memory://scenario",
+        manifest={
+            "bundleType": "scenario",
+            "producedBy": "build",
+            "handoffTo": "prepare",
+            "primary": {"role": "scenario", "file": "scenario.json"},
+        },
+        source={
+            "type": "build-world-stage",
+            "draftId": "draft_other",
+            "groupId": "999",
+            "userId": "900",
+        },
+    )
+    tools = StageMaterialTools(engine=engine)
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}
+
+    result = tools.inspect_artifact({"artifactId": "art_other_group"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "artifact_not_found",
+        "artifactId": "art_other_group",
+    }
+    assert "groupId" not in str(result)
+    assert "userId" not in str(result)
 
 
 def test_register_material_ref_adds_material_index_entry():
@@ -258,6 +293,38 @@ def test_read_material_reads_text_artifact_slice(tmp_path):
         "truncated": True,
         "text": "dragon lineage notes",
     }
+
+
+def test_read_material_hides_stage_artifact_from_other_group(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'read-materials.db'}")
+    create_tables(engine)
+    text_path = tmp_path / "secret-notes.md"
+    text_path.write_text("secret cross-group notes", encoding="utf-8")
+    artifact_id = add_text_artifact(
+        engine,
+        text_path,
+        source={
+            "type": "build-world-stage",
+            "draftId": "draft_other",
+            "groupId": "999",
+            "userId": "900",
+        },
+    )
+    tools = StageMaterialTools(engine=engine)
+    material_ref = {"kind": "artifact", "artifactId": artifact_id}
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}
+
+    result = tools.read_material(
+        {"id": "read_1", "materialRef": material_ref},
+        workspace,
+    )
+
+    assert result == {
+        "requestId": "read_1",
+        "status": "missing",
+        "materialRef": material_ref,
+    }
+    assert "secret cross-group notes" not in str(result)
 
 
 def test_list_artifact_candidates_returns_safe_recent_contract_matches(tmp_path):

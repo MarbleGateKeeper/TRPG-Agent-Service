@@ -136,6 +136,41 @@ def test_read_prepared_bundle_context_loads_session_and_live_save(tmp_path):
     ]
 
 
+def test_read_prepared_bundle_context_hides_stage_artifact_from_other_group(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-context.db'}")
+    create_tables(engine)
+    prepared_path = write_prepared_bundle(tmp_path / "dragon-gate.prepared-bundle.zip")
+    prepared_id = add_prepared_artifact(
+        engine,
+        prepared_path,
+        source={
+            "type": "prepare-world-stage",
+            "sourceArtifactId": "art_scenario",
+            "draftId": "draft_other",
+            "groupId": "999",
+            "userId": "900",
+        },
+    )
+    workspace = {
+        "_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"},
+        "runWorkspace": {
+            "sourcePreparedBundle": {
+                "artifactId": prepared_id,
+                "path": str(prepared_path),
+            }
+        },
+    }
+
+    result = RunStageTools(engine).read_prepared_bundle_context({}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "artifact_not_found",
+        "artifactId": prepared_id,
+    }
+    assert "preparedBundleContext" not in workspace["runWorkspace"]
+
+
 def test_read_prepared_bundle_context_rejects_missing_source_without_mutation(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-context.db'}")
     create_tables(engine)
@@ -186,7 +221,7 @@ def write_prepared_bundle(path: Path) -> Path:
     return path
 
 
-def add_prepared_artifact(engine, path: Path) -> str:
+def add_prepared_artifact(engine, path: Path, source: dict | None = None) -> str:
     with session_scope(engine) as session:
         return add_artifact(
             session,
@@ -211,9 +246,39 @@ def add_prepared_artifact(engine, path: Path) -> str:
                     },
                     "liveSave": {"file": "dragon-gate.run.json"},
                 },
-                source={"type": "test"},
+                source=source or {"type": "test"},
             ),
         ).id
+
+
+def test_select_prepared_bundle_hides_stage_artifact_from_other_group(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-tools.db'}")
+    create_tables(engine)
+    prepared_path = write_prepared_bundle(tmp_path / "dragon-gate.prepared-bundle.zip")
+    prepared_id = add_prepared_artifact(
+        engine,
+        prepared_path,
+        source={
+            "type": "prepare-world-stage",
+            "sourceArtifactId": "art_scenario",
+            "draftId": "draft_other",
+            "groupId": "999",
+            "userId": "900",
+        },
+    )
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}
+
+    result = RunStageTools(engine).select_prepared_bundle(
+        {"artifactId": prepared_id},
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "artifact_not_found",
+        "artifactId": prepared_id,
+    }
+    assert "runWorkspace" not in workspace
 
 
 def test_start_run_from_prepared_bundle_registers_initial_run_and_binding(tmp_path):
@@ -257,6 +322,44 @@ def test_start_run_from_prepared_bundle_registers_initial_run_and_binding(tmp_pa
     assert stored["currentArtifactKind"] == "run-json"
     run_state = json.loads(Path(stored["currentArtifactPath"]).read_text(encoding="utf-8"))
     assert run_state["party"][0]["seatId"] == "s1"
+
+
+def test_start_run_from_prepared_bundle_hides_stage_artifact_from_other_group(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-start.db'}")
+    create_tables(engine)
+    prepared_path = write_prepared_bundle(tmp_path / "dragon-gate.prepared-bundle.zip")
+    prepared_id = add_prepared_artifact(
+        engine,
+        prepared_path,
+        source={
+            "type": "prepare-world-stage",
+            "sourceArtifactId": "art_scenario",
+            "draftId": "draft_other",
+            "groupId": "999",
+            "userId": "900",
+        },
+    )
+    workspace = {
+        "_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"},
+        "runWorkspace": {
+            "sourcePreparedBundle": {
+                "artifactId": prepared_id,
+                "path": str(prepared_path),
+            }
+        },
+    }
+
+    result = RunStageTools(
+        engine,
+        artifact_root=tmp_path / "artifacts",
+    ).start_run_from_prepared_bundle({}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "artifact_not_found",
+        "artifactId": prepared_id,
+    }
+    assert "activeRun" not in workspace["runWorkspace"]
 
 
 def test_start_run_from_prepared_bundle_imports_prepare_seat_bindings(tmp_path):

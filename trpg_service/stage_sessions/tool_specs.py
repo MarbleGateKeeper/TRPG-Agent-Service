@@ -27,7 +27,8 @@ def default_stage_tool_specs() -> dict[str, str]:
         ),
         "inspect_artifact": (
             "Inspect artifact metadata and bundle manifest by artifactId before "
-            "deciding whether it can be useful material."
+            "deciding whether it can be useful material. Stage-created artifacts "
+            "from other groups are hidden."
         ),
         "list_artifact_candidates": (
             "List recent artifact candidates by contract such as scenario-to-prepare "
@@ -45,7 +46,8 @@ def default_stage_tool_specs() -> dict[str, str]:
         ),
         "read_material": (
             "Read a registered material by materialId or explicit materialRef. "
-            "Use after choosing which source is relevant."
+            "Use after choosing which source is relevant. Stage-created artifacts "
+            "from other groups are hidden."
         ),
         "save_scenario_draft": (
             "Save a build-world scenario draft after the AI has created or "
@@ -85,7 +87,8 @@ def default_stage_tool_specs() -> dict[str, str]:
         ),
         "select_scenario_bundle": (
             "Select and contract-check a scenario bundle when prepare-world has "
-            "enough conversational context to choose a source scenario."
+            "enough conversational context to choose a source scenario. "
+            "Stage-created artifacts from other groups are hidden."
         ),
         "read_scenario_lobby": (
             "Read spoiler-safe lobby context, creation standards, menus, stat "
@@ -129,7 +132,8 @@ def default_stage_tool_specs() -> dict[str, str]:
         ),
         "select_prepared_bundle": (
             "Select and contract-check a prepared bundle when run-world has "
-            "enough conversational context to choose a table source."
+            "enough conversational context to choose a table source. "
+            "Stage-created artifacts from other groups are hidden."
         ),
         "read_prepared_bundle_context": (
             "Read manifest, session, and initial live-save context from the "
