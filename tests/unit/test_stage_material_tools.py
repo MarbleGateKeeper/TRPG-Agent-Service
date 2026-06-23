@@ -148,6 +148,53 @@ def write_prepared_bundle(path: Path) -> tuple[Path, dict]:
     return path, manifest
 
 
+def write_scenario_bundle_with_declared_members(path: Path) -> tuple[Path, dict]:
+    rule_dir = "deps/obsidian-core@0.1.0.ruleengine"
+    rule_manifest_file = f"{rule_dir}/obsidian-core.ruleengine.json"
+    engine_file = f"{rule_dir}/engine.py"
+    rules_doc_file = f"{rule_dir}/rules.md"
+    shard_file = "shards/dragon-court.json"
+    manifest = {
+        "bundleType": "scenario",
+        "scenarioId": "dragon-gate",
+        "producedBy": "build",
+        "handoffTo": "prepare",
+        "primary": {"role": "scenario", "file": "dragon-gate.scn.json"},
+        "vendoredDependencies": [
+            {
+                "role": "rule-engine",
+                "package": "obsidian-core",
+                "version": "0.1.0",
+                "file": rule_manifest_file,
+                "members": [engine_file, rules_doc_file],
+            }
+        ],
+        "shards": [{"segmentId": "dragon-court", "file": shard_file}],
+    }
+    scenario = {
+        "meta": {
+            "scenarioId": "dragon-gate",
+            "schemaVersion": "0.1",
+            "rulePackages": [{"package": "obsidian-core", "version": "0.1.0"}],
+        }
+    }
+    rule_manifest = {
+        "meta": {"id": "obsidian-core", "version": "0.1.0"},
+        "entry": "engine.py",
+        "rulesDoc": "rules.md",
+    }
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr("index.md", "# Dragon Gate\n\nUse the declared rule engine.")
+        archive.writestr("dragon-gate.scn.json", json.dumps(scenario))
+        archive.writestr(rule_manifest_file, json.dumps(rule_manifest))
+        archive.writestr(engine_file, "def resolve(action):\n    return action\n")
+        archive.writestr(rules_doc_file, "Rules text for the dragon court.")
+        archive.writestr(shard_file, json.dumps({"segmentId": "dragon-court"}))
+        archive.writestr("notes.secret.md", "must not leak")
+    return path, manifest
+
+
 def test_inspect_artifact_returns_metadata_without_reading_body(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'materials.db'}")
     create_tables(engine)
@@ -498,6 +545,127 @@ def test_read_material_rejects_unsafe_bundle_member_paths(tmp_path):
         "error": "invalid member path",
     }
     assert "must not read" not in str(result)
+
+
+def test_read_material_reads_declared_bundle_dependency_member_by_path(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'declared-member.db'}")
+    create_tables(engine)
+    bundle_path, manifest = write_scenario_bundle_with_declared_members(
+        tmp_path / "declared.scenario-bundle.zip"
+    )
+    artifact_id = add_contract_artifact(
+        engine,
+        artifact_id="art_declared_member_bundle",
+        kind="scenario-bundle",
+        path=str(bundle_path),
+        manifest=manifest,
+    )
+    tools = StageMaterialTools(engine=engine)
+
+    result = tools.read_material(
+        {
+            "id": "read_rule_doc",
+            "materialRef": {
+                "kind": "artifact",
+                "artifactId": artifact_id,
+                "member": "deps/obsidian-core@0.1.0.ruleengine/rules.md",
+                "offset": 0,
+                "limit": 11,
+            },
+        },
+        {},
+    )
+
+    assert result == {
+        "requestId": "read_rule_doc",
+        "status": "readable",
+        "artifactId": "art_declared_member_bundle",
+        "kind": "scenario-bundle",
+        "member": {
+            "file": "deps/obsidian-core@0.1.0.ruleengine/rules.md",
+            "declaredAs": "vendoredDependencies[0].members[1]",
+            "text": "Rules text ",
+            "offset": 0,
+            "limit": 11,
+            "truncated": True,
+        },
+    }
+
+
+def test_read_material_reads_bundle_index_navigation_member(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'index-member.db'}")
+    create_tables(engine)
+    bundle_path, manifest = write_scenario_bundle_with_declared_members(
+        tmp_path / "index.scenario-bundle.zip"
+    )
+    artifact_id = add_contract_artifact(
+        engine,
+        artifact_id="art_index_member_bundle",
+        kind="scenario-bundle",
+        path=str(bundle_path),
+        manifest=manifest,
+    )
+    tools = StageMaterialTools(engine=engine)
+
+    result = tools.read_material(
+        {
+            "id": "read_index",
+            "materialRef": {
+                "kind": "artifact",
+                "artifactId": artifact_id,
+                "member": "index.md",
+            },
+        },
+        {},
+    )
+
+    assert result["status"] == "readable"
+    assert result["member"] == {
+        "file": "index.md",
+        "declaredAs": "index",
+        "text": "# Dragon Gate\n\nUse the declared rule engine.",
+        "offset": 0,
+        "limit": 12000,
+        "truncated": False,
+    }
+
+
+def test_read_material_rejects_undeclared_bundle_member_by_path(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'undeclared-member.db'}")
+    create_tables(engine)
+    bundle_path, manifest = write_scenario_bundle_with_declared_members(
+        tmp_path / "undeclared.scenario-bundle.zip"
+    )
+    artifact_id = add_contract_artifact(
+        engine,
+        artifact_id="art_undeclared_member_bundle",
+        kind="scenario-bundle",
+        path=str(bundle_path),
+        manifest=manifest,
+    )
+    tools = StageMaterialTools(engine=engine)
+
+    result = tools.read_material(
+        {
+            "id": "read_undeclared",
+            "materialRef": {
+                "kind": "artifact",
+                "artifactId": artifact_id,
+                "member": "notes.secret.md",
+            },
+        },
+        {},
+    )
+
+    assert result == {
+        "requestId": "read_undeclared",
+        "status": "unreadable",
+        "artifactId": "art_undeclared_member_bundle",
+        "kind": "scenario-bundle",
+        "member": "notes.secret.md",
+        "error": "bundle member is not declared by manifest",
+    }
+    assert "must not leak" not in str(result)
 
 
 def test_read_material_hides_stage_artifact_from_other_group(tmp_path):

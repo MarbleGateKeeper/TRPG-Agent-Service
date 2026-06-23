@@ -1222,6 +1222,9 @@ def test_app_stage_session_service_wires_compact_tool_specs(tmp_path):
     assert "Choose them yourself." in system_prompt
     assert "list_artifact_candidates: List recent artifact candidates" in system_prompt
     assert "search_web: Search the configured service-owned web bridge" in system_prompt
+    assert "For bundle artifacts, pass materialRef.member to read a specific" in (
+        system_prompt
+    )
     assert "save_scenario_draft: Save a build-world scenario draft" in system_prompt
     assert "record_build_confirmation: Record internal build-world evidence" in (
         system_prompt

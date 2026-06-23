@@ -247,6 +247,13 @@ class StageMaterialTools:
                     "text": fragment,
                 }
             if artifact.kind.endswith("-bundle"):
+                if "member" in material_ref:
+                    return self._read_bundle_member_material(
+                        request_id,
+                        artifact,
+                        path,
+                        material_ref,
+                    )
                 return self._read_bundle_material(request_id, artifact, path)
         except (BadZipFile, OSError, KeyError, ValueError) as exc:
             return {
@@ -290,6 +297,65 @@ class StageMaterialTools:
                 payload["liveSave"] = self._read_manifest_member(archive, live_save)
         return payload
 
+    def _read_bundle_member_material(
+        self,
+        request_id: str | None,
+        artifact,
+        path: Path,
+        material_ref: dict,
+    ) -> dict:
+        requested_member = material_ref.get("member")
+        member = _safe_zip_member(requested_member)
+        if member is None:
+            return {
+                "requestId": request_id,
+                "status": "unreadable",
+                "artifactId": artifact.id,
+                "kind": artifact.kind,
+                "member": requested_member,
+                "error": "invalid member path",
+            }
+        with ZipFile(path, "r") as archive:
+            manifest = self._bundle_manifest(archive, artifact.bundle_manifest)
+            declared = _declared_bundle_members(manifest)
+            declared_as = declared.get(member)
+            if declared_as is None:
+                return {
+                    "requestId": request_id,
+                    "status": "unreadable",
+                    "artifactId": artifact.id,
+                    "kind": artifact.kind,
+                    "member": member,
+                    "error": "bundle member is not declared by manifest",
+                }
+            if member not in archive.namelist():
+                return {
+                    "requestId": request_id,
+                    "status": "missing",
+                    "artifactId": artifact.id,
+                    "kind": artifact.kind,
+                    "member": member,
+                    "declaredAs": declared_as,
+                }
+            offset = _non_negative_int(material_ref.get("offset"), default=0)
+            limit = _positive_int(
+                material_ref.get("limit"),
+                default=_BUNDLE_TEXT_MEMBER_LIMIT,
+            )
+            return {
+                "requestId": request_id,
+                "status": "readable",
+                "artifactId": artifact.id,
+                "kind": artifact.kind,
+                "member": self._read_zip_member(
+                    archive,
+                    member,
+                    declared_as=declared_as,
+                    offset=offset,
+                    limit=limit,
+                ),
+            }
+
     def _bundle_manifest(self, archive: ZipFile, stored_manifest: dict | None) -> dict | None:
         if isinstance(stored_manifest, dict):
             return stored_manifest
@@ -309,6 +375,20 @@ class StageMaterialTools:
             return {**result, "status": "unreadable", "error": "invalid member path"}
         if member not in archive.namelist():
             return {**result, "status": "missing"}
+        return {**result, **self._read_zip_member(archive, member)}
+
+    def _read_zip_member(
+        self,
+        archive: ZipFile,
+        member: str,
+        *,
+        declared_as: str | None = None,
+        offset: int = 0,
+        limit: int = _BUNDLE_TEXT_MEMBER_LIMIT,
+    ) -> dict:
+        result = {"file": member}
+        if declared_as is not None:
+            result["declaredAs"] = declared_as
         data = archive.read(member)
         try:
             text = data.decode("utf-8")
@@ -318,10 +398,15 @@ class StageMaterialTools:
             parsed = json.loads(text)
             if isinstance(parsed, (dict, list)):
                 return {**result, "json": parsed}
+        offset = max(0, offset)
+        limit = max(1, limit)
+        fragment = text[offset : offset + limit]
         return {
             **result,
-            "text": text[:_BUNDLE_TEXT_MEMBER_LIMIT],
-            "truncated": len(text) > _BUNDLE_TEXT_MEMBER_LIMIT,
+            "text": fragment,
+            "offset": offset,
+            "limit": limit,
+            "truncated": offset + limit < len(text),
         }
 
     def _get_artifact(self, artifact_id: str):
@@ -396,6 +481,42 @@ def _manifest_member_entry(manifest: dict | None, key: str) -> dict | None:
     if not isinstance(entry.get("file"), str):
         return None
     return entry
+
+
+def _declared_bundle_members(manifest: dict | None) -> dict[str, str]:
+    if not isinstance(manifest, dict):
+        return {}
+    declared: dict[str, str] = {}
+    _add_declared_member(declared, "index.md", "index")
+    for key in ("primary", "carriedScenario", "liveSave"):
+        entry = manifest.get(key)
+        if isinstance(entry, dict):
+            _add_declared_member(declared, entry.get("file"), key)
+    for index, dependency in enumerate(manifest.get("vendoredDependencies") or []):
+        if not isinstance(dependency, dict):
+            continue
+        _add_declared_member(
+            declared,
+            dependency.get("file"),
+            f"vendoredDependencies[{index}].file",
+        )
+        for member_index, member in enumerate(dependency.get("members") or []):
+            _add_declared_member(
+                declared,
+                member,
+                f"vendoredDependencies[{index}].members[{member_index}]",
+            )
+    for index, shard in enumerate(manifest.get("shards") or []):
+        if isinstance(shard, dict):
+            _add_declared_member(declared, shard.get("file"), f"shards[{index}].file")
+    return declared
+
+
+def _add_declared_member(declared: dict[str, str], value, label: str) -> None:
+    member = _safe_zip_member(value)
+    if member is None:
+        return
+    declared.setdefault(member, label)
 
 
 def _safe_zip_member(value) -> str | None:

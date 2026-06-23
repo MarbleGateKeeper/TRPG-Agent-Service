@@ -52,6 +52,9 @@ def default_stage_tool_specs() -> dict[str, str]:
         ),
         "read_material": (
             "Read a registered material by materialId or explicit materialRef. "
+            "For bundle artifacts, pass materialRef.member to read a specific "
+            "manifest-declared member such as index.md, primary, carriedScenario, "
+            "liveSave, vendored dependency files/members, or shards. "
             "Use after choosing which source is relevant. Stage-created artifacts "
             "from other groups are hidden."
         ),
