@@ -27,6 +27,70 @@ from trpg_service.stage_sessions.ledger_prompt import compact_confirmation_ledge
 from trpg_service.stage_sessions.prepare_safety import redacted_private_safety_terms
 
 
+SHARED_STAGE_TOOLS = frozenset(
+    {
+        "inspect_artifact",
+        "list_artifact_candidates",
+        "read_conversation_events",
+        "read_draft_version",
+        "read_material",
+        "record_workspace_note",
+        "register_authoring_material",
+        "register_material_ref",
+        "save_draft_version",
+        "search_web",
+        "update_workspace_index",
+        "update_workspace_summary",
+    }
+)
+
+STAGE_SPECIFIC_TOOLS = {
+    "build-world": frozenset(
+        {
+            "record_build_clearance",
+            "record_build_confirmation",
+            "save_background_package_draft",
+            "save_rule_package_draft",
+            "save_scenario_draft",
+            "seal_background_package",
+            "seal_rule_package",
+            "seal_scenario_bundle",
+            "validate_background_package_draft",
+            "validate_rule_package_draft",
+            "validate_scenario_draft",
+        }
+    ),
+    "prepare-world": frozenset(
+        {
+            "assemble_session_draft",
+            "assign_prepare_seat",
+            "read_scenario_lobby",
+            "record_table_confirmation",
+            "save_player_character_draft",
+            "save_prepare_content_extension",
+            "save_safety_draft",
+            "save_session_draft",
+            "save_table_choices",
+            "seal_prepared_bundle",
+            "select_scenario_bundle",
+            "validate_session_draft",
+        }
+    ),
+    "run-world": frozenset(
+        {
+            "read_prepared_bundle_context",
+            "select_prepared_bundle",
+            "start_run_from_prepared_bundle",
+        }
+    ),
+}
+
+PRODUCT_STAGE_TOOLS = frozenset().union(
+    SHARED_STAGE_TOOLS,
+    *STAGE_SPECIFIC_TOOLS.values(),
+)
+
+
 @dataclass
 class _StageSessionCallState:
     workspace: dict
@@ -119,10 +183,10 @@ class InMemoryStageSessionService:
             if not tool_requests:
                 if (
                     not memory_guard_sent
-                    and self._summary_required_guard_needed(state)
+                    and self._summary_required_guard_needed(inbound.stage, state)
                 ):
                     memory_guard_sent = True
-                    tool_result = self._summary_required_guard_result()
+                    tool_result = self._summary_required_guard_result(inbound.stage)
                     tool_results.append(tool_result)
                     self._record_tool_result(
                         stage_session_id,
@@ -152,7 +216,11 @@ class InMemoryStageSessionService:
                     continue
                 break
             for tool_request in tool_requests:
-                tool_result = self._execute_tool_request(tool_request, state)
+                tool_result = self._execute_tool_request(
+                    tool_request,
+                    state,
+                    inbound.stage,
+                )
                 tool_results.append(tool_result)
                 self._record_tool_result(
                     stage_session_id,
@@ -217,6 +285,7 @@ class InMemoryStageSessionService:
 
     def _summary_required_guard_needed(
         self,
+        stage: str,
         state: _StageSessionCallState,
     ) -> bool:
         if not isinstance(state.conversation_health, dict):
@@ -224,14 +293,15 @@ class InMemoryStageSessionService:
         if state.conversation_health.get("summaryRequired") is not True:
             return False
         return any(
-            tool in self.tool_handlers
+            tool in self._tool_handlers_for_stage(stage)
             for tool in (
                 "update_workspace_summary",
                 "update_workspace_index",
             )
         )
 
-    def _summary_required_guard_result(self) -> StageToolResult:
+    def _summary_required_guard_result(self, stage: str) -> StageToolResult:
+        available_stage_tools = self._tool_handlers_for_stage(stage)
         available_tools = [
             tool
             for tool in (
@@ -239,7 +309,7 @@ class InMemoryStageSessionService:
                 "update_workspace_summary",
                 "update_workspace_index",
             )
-            if tool in self.tool_handlers
+            if tool in available_stage_tools
         ]
         return StageToolResult(
             tool="conversation_memory_guard",
@@ -447,7 +517,22 @@ class InMemoryStageSessionService:
         self,
         request: StageToolRequest,
         state: _StageSessionCallState,
+        stage: str,
     ) -> StageToolResult:
+        if not _tool_available_for_stage(request.tool, stage):
+            return StageToolResult(
+                tool=request.tool,
+                request_id=request.id,
+                status="error",
+                payload={
+                    "code": "tool_unavailable_for_stage",
+                    "stage": stage,
+                    "tool": request.tool,
+                    "message": (
+                        f"Tool {request.tool} is not available in stage {stage}."
+                    ),
+                },
+            )
         handler = self.tool_handlers.get(request.tool)
         if handler is None:
             return StageToolResult(
@@ -484,6 +569,7 @@ class InMemoryStageSessionService:
         tool_results: list[StageToolResult],
         state: _StageSessionCallState,
     ) -> list[dict]:
+        available_tools = self._tool_handlers_for_stage(inbound.stage)
         system_content = (
             "You are an Obsidian Gate stage agent. Continue the "
             f"{inbound.stage} conversation directly with users. "
@@ -492,8 +578,8 @@ class InMemoryStageSessionService:
             "or workflow jargon in player-facing replies. "
             "When a tool is needed, reply with JSON containing "
             'toolRequests:[{id,tool,...payload}]. Available tools: '
-            f"{', '.join(sorted(self.tool_handlers)) or '(none)'}. "
-            f"{self._tool_guide_prompt()}"
+            f"{', '.join(sorted(available_tools)) or '(none)'}. "
+            f"{self._tool_guide_prompt(available_tools)}"
             "For final delivery, plain text is treated as one public group "
             "reply. When any content is private, audit-only, or has multiple "
             "audiences, reply with one JSON object: "
@@ -586,11 +672,21 @@ class InMemoryStageSessionService:
                         ]
                     ),
                 }
-            )
+        )
         return messages
 
-    def _tool_guide_prompt(self) -> str:
-        guide = _tool_guide_entries(self.tool_handlers, self.tool_specs)
+    def _tool_handlers_for_stage(self, stage: str) -> dict[str, StageToolHandler]:
+        return {
+            name: handler
+            for name, handler in self.tool_handlers.items()
+            if _tool_available_for_stage(name, stage)
+        }
+
+    def _tool_guide_prompt(
+        self,
+        tool_handlers: dict[str, StageToolHandler],
+    ) -> str:
+        guide = _tool_guide_entries(tool_handlers, self.tool_specs)
         if not guide:
             return ""
         return (
@@ -700,6 +796,14 @@ def _stage_session_storage_key(inbound: StageInbound) -> tuple[str, str | None, 
         inbound.group_id,
         None if inbound.scope == "group" else inbound.user_id,
     )
+
+
+def _tool_available_for_stage(tool: str, stage: str) -> bool:
+    if tool not in PRODUCT_STAGE_TOOLS:
+        return True
+    if tool in SHARED_STAGE_TOOLS:
+        return True
+    return tool in STAGE_SPECIFIC_TOOLS.get(stage, frozenset())
 
 
 def _tool_guide_entries(

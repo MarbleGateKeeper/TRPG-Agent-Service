@@ -292,6 +292,97 @@ async def test_stage_session_prompt_includes_compact_tool_specs():
 
 
 @pytest.mark.asyncio
+async def test_stage_session_prompt_only_lists_tools_available_to_current_stage():
+    provider = SequentialProvider(["I can continue naturally."])
+    service = InMemoryStageSessionService(
+        provider=provider,
+        tool_handlers={
+            "save_scenario_draft": lambda request, workspace: {"ok": True},
+            "select_scenario_bundle": lambda request, workspace: {"ok": True},
+            "read_prepared_bundle_context": lambda request, workspace: {"ok": True},
+            "update_workspace_summary": lambda request, workspace: {"ok": True},
+        },
+        tool_specs={
+            "save_scenario_draft": "Build-only draft tool.",
+            "select_scenario_bundle": "Prepare-only scenario selection tool.",
+            "read_prepared_bundle_context": "Run-only prepared context tool.",
+            "update_workspace_summary": "Shared long-context memory tool.",
+        },
+    )
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="Keep building the dragon senate draft.",
+            group_id="100",
+            user_id="200",
+            message_id="m_stage_tool_prompt",
+            raw={},
+        )
+    )
+
+    system_prompt = provider.requests[0].messages[0]["content"]
+    assert "save_scenario_draft" in system_prompt
+    assert "update_workspace_summary" in system_prompt
+    assert "select_scenario_bundle" not in system_prompt
+    assert "read_prepared_bundle_context" not in system_prompt
+
+
+@pytest.mark.asyncio
+async def test_stage_session_rejects_tool_unavailable_to_current_stage_without_mutation():
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "tool_prepare_from_build",
+                            "tool": "select_scenario_bundle",
+                            "artifactId": "art_123",
+                        }
+                    ]
+                }
+            ),
+            "I will stay in build-world and keep authoring instead.",
+        ]
+    )
+    service = InMemoryStageSessionService(
+        provider=provider,
+        tool_handlers={
+            "select_scenario_bundle": lambda request, workspace: workspace.setdefault(
+                "prepareWorkspace",
+                {},
+            ).setdefault("sourceScenario", request),
+        },
+        tool_specs={
+            "select_scenario_bundle": "Prepare-only scenario selection tool.",
+        },
+    )
+
+    result = await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="Build a world; do not prepare yet.",
+            group_id="100",
+            user_id="200",
+            message_id="m_stage_tool_reject",
+            raw={},
+        )
+    )
+
+    assert result.public_replies == [
+        "I will stay in build-world and keep authoring instead."
+    ]
+    assert "prepareWorkspace" not in service.workspace
+    second_prompt = provider.requests[1].messages[-1]["content"]
+    assert "tool_unavailable_for_stage" in second_prompt
+    assert "select_scenario_bundle" in second_prompt
+    assert "build-world" in second_prompt
+
+
+@pytest.mark.asyncio
 async def test_stage_session_workspace_prompt_redacts_private_safety_terms():
     provider = SequentialProvider(["Safety noted without public details."])
     service = InMemoryStageSessionService(provider=provider)

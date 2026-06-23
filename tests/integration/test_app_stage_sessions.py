@@ -1198,7 +1198,7 @@ def test_app_stage_session_service_wires_workspace_tools(tmp_path):
     assert "record_workspace_note" in tool_names
 
 
-def test_app_stage_session_service_wires_compact_tool_specs(tmp_path):
+def test_app_stage_session_service_filters_compact_tool_specs_for_build(tmp_path):
     app = make_app(tmp_path)
     provider = SequentialProvider(["Tool guide loaded."])
     app.state.stage_session_service.provider = provider
@@ -1232,6 +1232,39 @@ def test_app_stage_session_service_wires_compact_tool_specs(tmp_path):
     assert "record_build_clearance: Record that a build-world pending-review fact" in (
         system_prompt
     )
+    assert "select_scenario_bundle: Select and contract-check a scenario bundle" not in (
+        system_prompt
+    )
+    assert "assemble_session_draft: Assemble confirmed prepare workspace data" not in (
+        system_prompt
+    )
+    assert "seal_prepared_bundle: Package a validated prepare-world session draft" not in (
+        system_prompt
+    )
+
+
+def test_app_stage_session_service_filters_compact_tool_specs_for_prepare(tmp_path):
+    app = make_app(tmp_path)
+    provider = SequentialProvider(["Prepare tool guide loaded."])
+    app.state.stage_session_service.provider = provider
+
+    client = TestClient(app)
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                22,
+                "/prepare world Help us enter the dragon senate scenario.",
+            )
+        )
+        websocket.receive_json()
+
+    system_prompt = provider.requests[0].messages[0]["content"]
+    assert "STAGE_TOOL_GUIDE" in system_prompt
+    assert "These are model-callable service tools, not player QQ commands." in (
+        system_prompt
+    )
+    assert "list_artifact_candidates: List recent artifact candidates" in system_prompt
+    assert "search_web: Search the configured service-owned web bridge" in system_prompt
     assert "select_scenario_bundle: Select and contract-check a scenario bundle" in (
         system_prompt
     )
@@ -1239,6 +1272,10 @@ def test_app_stage_session_service_wires_compact_tool_specs(tmp_path):
         system_prompt
     )
     assert "seal_prepared_bundle: Package a validated prepare-world session draft" in (
+        system_prompt
+    )
+    assert "save_scenario_draft: Save a build-world scenario draft" not in system_prompt
+    assert "record_build_confirmation: Record internal build-world evidence" not in (
         system_prompt
     )
 
