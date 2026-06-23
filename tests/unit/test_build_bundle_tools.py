@@ -539,6 +539,52 @@ def test_build_sealing_rejects_failed_draft_validation_without_registering(tmp_p
     assert "buildWorkspace" not in workspace
 
 
+def test_seal_scenario_bundle_rejects_failed_readiness_validation_without_registering(
+    tmp_path,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    validation = {
+        "ok": False,
+        "schema": "scenario",
+        "errors": ["playerSetup is required for prepare-world handoff"],
+        "warnings": [],
+        "readiness": {
+            "ok": False,
+            "errors": ["playerSetup is required for prepare-world handoff"],
+            "warnings": [],
+        },
+    }
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_scn_1",
+                "draftType": "scenario",
+                "version": 1,
+                "content": {"meta": {"scenarioId": "dragon-gate"}},
+                "validation": validation,
+            }
+        ],
+    }
+
+    result = tools.seal_scenario_bundle({"draftId": "draft_scn_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "draft_validation_failed",
+        "draftId": "draft_scn_1",
+        "validation": validation,
+    }
+    assert scenario_artifacts(engine) == []
+    assert "buildWorkspace" not in workspace
+
+
 def test_seal_scenario_bundle_rejects_validation_failure_without_registering(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
     create_tables(engine)

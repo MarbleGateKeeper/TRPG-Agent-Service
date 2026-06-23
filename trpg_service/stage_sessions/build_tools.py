@@ -1,5 +1,8 @@
 from dataclasses import dataclass
 
+from trpg_service.stage_sessions.build_scenario_readiness import (
+    validate_scenario_readiness,
+)
 from trpg_service.stage_sessions.workspace_tools import StageWorkspaceTools
 
 
@@ -89,6 +92,7 @@ class StageBuildTools:
                 "draftId": draft_id,
             }
         validation = self._validate_payload(draft["content"], schema="scenario")
+        validation = self._with_scenario_readiness(validation, draft["content"])
         draft["validation"] = validation
         return {
             "ok": bool(validation.get("ok")),
@@ -167,3 +171,16 @@ class StageBuildTools:
             "schema": schema,
             "errors": ["validation bridge does not support JSON payload validation"],
         }
+
+    def _with_scenario_readiness(self, validation: dict, scenario: dict) -> dict:
+        readiness = validate_scenario_readiness(scenario)
+        merged = dict(validation)
+        errors = list(merged.get("errors") or [])
+        errors.extend(readiness["errors"])
+        warnings = list(merged.get("warnings") or [])
+        warnings.extend(readiness["warnings"])
+        merged["errors"] = errors
+        merged["warnings"] = warnings
+        merged["readiness"] = readiness
+        merged["ok"] = bool(merged.get("ok")) and readiness["ok"]
+        return merged

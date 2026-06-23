@@ -15,6 +15,54 @@ class RecordingValidationBridge:
         }
 
 
+def playable_scenario() -> dict:
+    return {
+        "meta": {"scenarioId": "dragon-senate"},
+        "playerSetup": {
+            "briefSpoilerFree": "A senate of dragons is about to vote.",
+            "partySize": {
+                "min": 1,
+                "max": 3,
+                "supportsSolo": True,
+                "supportsMulti": True,
+            },
+            "castingOptions": [
+                {
+                    "id": "heir",
+                    "kind": "self-build",
+                    "descriptionSpoilerFree": "A young envoy with a claim on the gate.",
+                    "characterCreation": {
+                        "hardRequirements": ["Must have a reason to address the senate."],
+                    },
+                    "entryRefs": ["petition"],
+                    "strongStartRef": "summons",
+                }
+            ],
+        },
+        "accessPoints": [
+            {
+                "id": "petition",
+                "where": "senate-door",
+                "bendsToward": "Publicly challenge the gate vote.",
+                "appliesToCasting": ["heir"],
+            }
+        ],
+        "strongStart": [
+            {
+                "id": "summons",
+                "scene": "The bronze doors open before the final vote.",
+                "appliesToCasting": ["heir"],
+            }
+        ],
+        "difficultyPresets": [
+            {"id": "normal", "experienceNote": "Political pressure stays fair."}
+        ],
+        "statSchema": {
+            "dimensions": [{"id": "fire", "name": "Fire"}],
+        },
+    }
+
+
 def test_save_scenario_draft_records_build_workspace_and_draft_version():
     tools = StageBuildTools()
     workspace = {}
@@ -53,7 +101,7 @@ def test_validate_scenario_draft_uses_validator_and_records_result():
                 "id": "draft_scn_1",
                 "draftType": "scenario",
                 "version": 1,
-                "content": {"meta": {"id": "dragon-senate"}},
+                "content": playable_scenario(),
             }
         ]
     }
@@ -67,11 +115,17 @@ def test_validate_scenario_draft_uses_validator_and_records_result():
         "ok": True,
         "draftId": "draft_scn_1",
         "version": 1,
-        "validation": {"ok": True, "schema": "scenario", "errors": []},
+        "validation": {
+            "ok": True,
+            "schema": "scenario",
+            "errors": [],
+            "warnings": [],
+            "readiness": {"ok": True, "errors": [], "warnings": []},
+        },
     }
     assert validator.calls == [
         {
-            "payload": {"meta": {"id": "dragon-senate"}},
+            "payload": playable_scenario(),
             "schema": "scenario",
         }
     ]
@@ -79,6 +133,141 @@ def test_validate_scenario_draft_uses_validator_and_records_result():
         "ok": True,
         "schema": "scenario",
         "errors": [],
+        "warnings": [],
+        "readiness": {"ok": True, "errors": [], "warnings": []},
+    }
+
+
+def test_validate_scenario_draft_rejects_missing_player_facing_menu():
+    validator = RecordingValidationBridge(ok=True)
+    tools = StageBuildTools(validation_bridge=validator)
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_scn_1",
+                "draftType": "scenario",
+                "version": 1,
+                "content": {"meta": {"scenarioId": "dragon-senate"}},
+            }
+        ]
+    }
+
+    result = tools.validate_scenario_draft({"draftId": "draft_scn_1"}, workspace)
+
+    assert result["ok"] is False
+    assert result["validation"]["readiness"]["errors"] == [
+        "playerSetup is required for prepare-world handoff",
+        "difficultyPresets must include at least one player-facing difficulty option",
+    ]
+    assert workspace["draftVersions"][0]["validation"] == result["validation"]
+
+
+def test_validate_scenario_draft_rejects_self_build_without_hard_requirements():
+    validator = RecordingValidationBridge(ok=True)
+    tools = StageBuildTools(validation_bridge=validator)
+    scenario = playable_scenario()
+    scenario["playerSetup"]["castingOptions"][0].pop("characterCreation")
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_scn_1",
+                "draftType": "scenario",
+                "version": 1,
+                "content": scenario,
+            }
+        ]
+    }
+
+    result = tools.validate_scenario_draft({"draftId": "draft_scn_1"}, workspace)
+
+    assert result["ok"] is False
+    assert result["validation"]["readiness"]["errors"] == [
+        "castingOption 'heir' must declare hardRequirements for self-build/archetype character creation"
+    ]
+
+
+def test_validate_scenario_draft_accepts_table_character_creation_as_player_menu():
+    validator = RecordingValidationBridge(ok=True)
+    tools = StageBuildTools(validation_bridge=validator)
+    scenario = playable_scenario()
+    scenario["playerSetup"].pop("castingOptions")
+    scenario["playerSetup"]["characterCreation"] = {
+        "hardRequirements": ["Must have a concrete reason to enter the senate."],
+    }
+    scenario["accessPoints"][0].pop("appliesToCasting")
+    scenario["strongStart"][0].pop("appliesToCasting")
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_scn_1",
+                "draftType": "scenario",
+                "version": 1,
+                "content": scenario,
+            }
+        ]
+    }
+
+    result = tools.validate_scenario_draft({"draftId": "draft_scn_1"}, workspace)
+
+    assert result["ok"] is True
+    assert result["validation"]["readiness"] == {"ok": True, "errors": [], "warnings": []}
+
+
+def test_validate_scenario_draft_rejects_player_menu_reference_gaps():
+    validator = RecordingValidationBridge(ok=True)
+    tools = StageBuildTools(validation_bridge=validator)
+    scenario = playable_scenario()
+    scenario["playerSetup"]["castingOptions"][0]["entryRefs"] = ["missing-entry"]
+    scenario["playerSetup"]["castingOptions"][0]["strongStartRef"] = "missing-start"
+    scenario["accessPoints"][0]["appliesToCasting"] = ["unknown-cast"]
+    scenario["strongStart"][0]["appliesToCasting"] = ["unknown-cast"]
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_scn_1",
+                "draftType": "scenario",
+                "version": 1,
+                "content": scenario,
+            }
+        ]
+    }
+
+    result = tools.validate_scenario_draft({"draftId": "draft_scn_1"}, workspace)
+
+    assert result["ok"] is False
+    assert result["validation"]["readiness"]["errors"] == [
+        "castingOption 'heir' entryRefs contains unknown accessPoint 'missing-entry'",
+        "castingOption 'heir' strongStartRef points to unknown strongStart 'missing-start'",
+        "accessPoint 'petition' appliesToCasting contains unknown castingOption 'unknown-cast'",
+        "strongStart 'summons' appliesToCasting contains unknown castingOption 'unknown-cast'",
+    ]
+
+
+def test_validate_scenario_draft_warns_when_freeform_track_lacks_stat_schema():
+    validator = RecordingValidationBridge(ok=True)
+    tools = StageBuildTools(validation_bridge=validator)
+    scenario = playable_scenario()
+    scenario.pop("statSchema")
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_scn_1",
+                "draftType": "scenario",
+                "version": 1,
+                "content": scenario,
+            }
+        ]
+    }
+
+    result = tools.validate_scenario_draft({"draftId": "draft_scn_1"}, workspace)
+
+    assert result["ok"] is True
+    assert result["validation"]["readiness"] == {
+        "ok": True,
+        "errors": [],
+        "warnings": [
+            "freeform scenario has no statSchema; prepare/run will lack an explicit stat model"
+        ],
     }
 
 

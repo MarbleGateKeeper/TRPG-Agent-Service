@@ -61,7 +61,8 @@ def default_stage_tool_specs() -> dict[str, str]:
         ),
         "validate_scenario_draft": (
             "Validate a saved scenario draft through the source Skill schema "
-            "bridge before sealing."
+            "bridge and service-side prepare-handoff readiness checks before "
+            "sealing."
         ),
         "save_background_package_draft": (
             "Save a build-world background-package draft for reusable canon, "
