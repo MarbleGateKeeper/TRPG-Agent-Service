@@ -29,6 +29,7 @@ from trpg_service.stage_sessions.profiles import StageProfileProvider
 class _StageSessionCallState:
     workspace: dict
     recent_events: list[dict]
+    conversation_health: dict | None = None
 
 
 @dataclass
@@ -43,6 +44,8 @@ class InMemoryStageSessionService:
     recent_event_limit: int = 8
     recent_events: list[dict] = field(default_factory=list)
     stage_profiles: StageProfileProvider | None = None
+    summary_recommended_threshold: int = 6
+    summary_required_threshold: int = 10
     session_locks: dict[tuple[str, str, str | None, str | None], asyncio.Lock] = field(
         default_factory=dict
     )
@@ -89,6 +92,13 @@ class InMemoryStageSessionService:
                 "raw": inbound.raw,
             },
         )
+        state.conversation_health = _conversation_health_with_current_inbound(
+            state.conversation_health,
+            state.workspace,
+            inbound.message_id,
+            recommended_threshold=self.summary_recommended_threshold,
+            required_threshold=self.summary_required_threshold,
+        )
         messages = self._messages_for_inbound(inbound, [], state)
         response = await self.provider.complete(
             ModelRequest(purpose=inbound.stage, messages=messages)
@@ -110,6 +120,7 @@ class InMemoryStageSessionService:
                     state,
                 )
             self._persist_workspace(stage_session_id, state)
+            self._refresh_conversation_health(stage_session_id, state)
             response = await self.provider.complete(
                 ModelRequest(
                     purpose=inbound.stage,
@@ -161,6 +172,7 @@ class InMemoryStageSessionService:
                 _StageSessionCallState(
                     workspace=deepcopy(self.workspace),
                     recent_events=deepcopy(self.recent_events),
+                    conversation_health=None,
                 ),
             )
         with session_scope(self.engine) as session:
@@ -181,11 +193,18 @@ class InMemoryStageSessionService:
                     -self.recent_event_limit :
                 ]
             ]
+            conversation_health = _conversation_health_prompt_view(
+                events=list_stage_session_events(session, stage_session.id),
+                workspace=workspace,
+                recommended_threshold=self.summary_recommended_threshold,
+                required_threshold=self.summary_required_threshold,
+            )
             return (
                 stage_session.id,
                 _StageSessionCallState(
                     workspace=workspace,
                     recent_events=recent_events,
+                    conversation_health=conversation_health,
                 ),
             )
 
@@ -216,6 +235,25 @@ class InMemoryStageSessionService:
                     stage_session,
                     dict(state.workspace),
                 )
+
+    def _refresh_conversation_health(
+        self,
+        stage_session_id: str | None,
+        state: _StageSessionCallState,
+    ) -> None:
+        if self.engine is None or stage_session_id is None:
+            return
+        with session_scope(self.engine) as session:
+            events = [
+                {"id": event.id, "kind": event.kind, "payload": dict(event.payload)}
+                for event in list_stage_session_events(session, stage_session_id)
+            ]
+        state.conversation_health = _conversation_health_prompt_view(
+            events=events,
+            workspace=state.workspace,
+            recommended_threshold=self.summary_recommended_threshold,
+            required_threshold=self.summary_required_threshold,
+        )
 
     def _record_model_response(
         self,
@@ -399,6 +437,14 @@ class InMemoryStageSessionService:
                     "role": "user",
                     "content": "STAGE_RECENT_EVENTS\n"
                     + _stable_json(state.recent_events[-self.recent_event_limit :]),
+                }
+            )
+        if state.conversation_health:
+            messages.append(
+                {
+                    "role": "user",
+                    "content": "STAGE_CONVERSATION_HEALTH\n"
+                    + _stable_json(state.conversation_health),
                 }
             )
         if tool_results:
@@ -819,6 +865,105 @@ def _recent_event_prompt_view(kind: str, payload: dict) -> dict:
             if key in payload
         },
     }
+
+
+def _conversation_health_prompt_view(
+    events,
+    workspace: dict,
+    recommended_threshold: int,
+    required_threshold: int,
+) -> dict:
+    inbound_ids = _inbound_event_ids(events)
+    covered_ids = _summary_source_event_ids(workspace)
+    uncovered_ids = [event_id for event_id in inbound_ids if event_id not in covered_ids]
+    return _conversation_health_entry(
+        workspace,
+        total_inbound=len(inbound_ids),
+        uncovered_ids=uncovered_ids,
+        recommended_threshold=recommended_threshold,
+        required_threshold=required_threshold,
+    )
+
+
+def _conversation_health_with_current_inbound(
+    health: dict | None,
+    workspace: dict,
+    message_id: str | None,
+    *,
+    recommended_threshold: int,
+    required_threshold: int,
+) -> dict | None:
+    if health is None:
+        return None
+    clean_message_id = _string_value(message_id)
+    if clean_message_id is None:
+        return health
+    inbound_ids = list(health.get("recentUncoveredInboundIds") or [])
+    covered_ids = _summary_source_event_ids(workspace)
+    total_inbound = int(health.get("totalInboundEvents") or 0)
+    unsummarized = int(health.get("unsummarizedInboundEvents") or 0)
+    total_inbound += 1
+    if clean_message_id not in covered_ids:
+        unsummarized += 1
+        inbound_ids.append(clean_message_id)
+    inbound_ids = inbound_ids[-5:]
+    return _conversation_health_entry(
+        workspace,
+        total_inbound=total_inbound,
+        uncovered_ids=inbound_ids,
+        recommended_threshold=recommended_threshold,
+        required_threshold=required_threshold,
+    )
+
+
+def _conversation_health_entry(
+    workspace: dict,
+    *,
+    total_inbound: int,
+    uncovered_ids: list[str],
+    recommended_threshold: int,
+    required_threshold: int,
+) -> dict:
+    unsummarized = len(uncovered_ids)
+    return {
+        "totalInboundEvents": total_inbound,
+        "unsummarizedInboundEvents": unsummarized,
+        "recentUncoveredInboundIds": uncovered_ids[-5:],
+        "summaryCount": len(workspace.get("summaries") or []),
+        "draftVersionCount": len(workspace.get("draftVersions") or []),
+        "materialCount": len(workspace.get("materialIndex") or []),
+        "summaryRecommended": unsummarized >= recommended_threshold,
+        "summaryRequired": unsummarized >= required_threshold,
+    }
+
+
+def _inbound_event_ids(events) -> list[str]:
+    event_ids: list[str] = []
+    for event in events:
+        kind = event.get("kind") if isinstance(event, dict) else getattr(event, "kind", None)
+        if kind != "inbound":
+            continue
+        payload = event.get("payload") if isinstance(event, dict) else getattr(event, "payload", None)
+        if not isinstance(payload, dict):
+            continue
+        event_id = _string_value(payload.get("messageId")) or _string_value(
+            event.get("id") if isinstance(event, dict) else getattr(event, "id", None)
+        )
+        if event_id is not None:
+            event_ids.append(event_id)
+    return list(dict.fromkeys(event_ids))
+
+
+def _summary_source_event_ids(workspace: dict) -> set[str]:
+    source_ids: set[str] = set()
+    for summary in workspace.get("summaries") or []:
+        if not isinstance(summary, dict):
+            continue
+        for source_id in summary.get("sourceEventIds") or []:
+            clean_source_id = _string_value(source_id)
+            if clean_source_id is not None:
+                source_ids.add(clean_source_id)
+    return source_ids
 
 
 def _payload_shape(value) -> dict:

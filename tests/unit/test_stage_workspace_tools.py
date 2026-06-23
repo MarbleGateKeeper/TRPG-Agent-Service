@@ -25,6 +25,16 @@ class QueueProvider:
         return ModelResponse(text=self.responses.pop(0))
 
 
+def _prompt_section(request, heading: str) -> dict:
+    for message in request.messages:
+        content = message.get("content")
+        if not isinstance(content, str):
+            continue
+        if content.startswith(f"{heading}\n"):
+            return json.loads(content.split("\n", 1)[1])
+    raise AssertionError(f"request did not include {heading}")
+
+
 @pytest.mark.asyncio
 async def test_stage_workspace_tools_persist_summary_draft_and_material_index():
     provider = QueueProvider(
@@ -570,3 +580,180 @@ async def test_stage_session_ai_can_search_then_read_material_by_registered_id()
     assert fetched_urls == ["https://example.test/dragon-courts"]
     assert service.workspace["materialIndex"][0]["status"] == "unread"
     assert "Full dragon-court research body." in provider.requests[2].messages[-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_stage_session_prompt_reports_summary_pressure_without_summarizing(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'summary-pressure.db'}")
+    create_tables(engine)
+    provider = QueueProvider(["noted"] * 3)
+    service = InMemoryStageSessionService(
+        provider=provider,
+        engine=engine,
+        tool_handlers=StageWorkspaceTools().tool_handlers(),
+        summary_recommended_threshold=2,
+        summary_required_threshold=3,
+    )
+
+    for index in range(3):
+        await service.handle_inbound(
+            StageInbound(
+                stage="build-world",
+                scope="group",
+                text=f"Authoring detail {index}",
+                group_id="100",
+                user_id="200",
+                message_id=f"m{index}",
+                raw={},
+            )
+        )
+
+    health = _prompt_section(provider.requests[-1], "STAGE_CONVERSATION_HEALTH")
+
+    assert health == {
+        "totalInboundEvents": 3,
+        "unsummarizedInboundEvents": 3,
+        "recentUncoveredInboundIds": ["m0", "m1", "m2"],
+        "summaryCount": 0,
+        "draftVersionCount": 0,
+        "materialCount": 0,
+        "summaryRecommended": True,
+        "summaryRequired": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_workspace_summary_source_ids_reduce_summary_pressure(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'summary-coverage.db'}")
+    create_tables(engine)
+    provider = QueueProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "summary_1",
+                            "tool": "update_workspace_summary",
+                            "summary": "The first two authoring details are covered.",
+                            "sourceEventIds": ["m0", "m1"],
+                        }
+                    ]
+                }
+            ),
+            "summary saved",
+            "noted",
+            "noted",
+        ]
+    )
+    service = InMemoryStageSessionService(
+        provider=provider,
+        engine=engine,
+        tool_handlers=StageWorkspaceTools().tool_handlers(),
+        summary_recommended_threshold=2,
+        summary_required_threshold=3,
+    )
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="Authoring detail 0",
+            group_id="100",
+            user_id="200",
+            message_id="m0",
+            raw={},
+        )
+    )
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="Authoring detail 1",
+            group_id="100",
+            user_id="200",
+            message_id="m1",
+            raw={},
+        )
+    )
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="Authoring detail 2",
+            group_id="100",
+            user_id="200",
+            message_id="m2",
+            raw={},
+        )
+    )
+
+    health = _prompt_section(provider.requests[-1], "STAGE_CONVERSATION_HEALTH")
+
+    assert health == {
+        "totalInboundEvents": 3,
+        "unsummarizedInboundEvents": 1,
+        "recentUncoveredInboundIds": ["m2"],
+        "summaryCount": 1,
+        "draftVersionCount": 0,
+        "materialCount": 0,
+        "summaryRecommended": False,
+        "summaryRequired": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_tool_round_summary_update_refreshes_conversation_health(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'summary-refresh.db'}")
+    create_tables(engine)
+    provider = QueueProvider(
+        [
+            "noted",
+            "noted",
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "summary_1",
+                            "tool": "update_workspace_summary",
+                            "summary": "All three authoring details are covered.",
+                            "sourceEventIds": ["m0", "m1", "m2"],
+                        }
+                    ]
+                }
+            ),
+            "summary saved",
+        ]
+    )
+    service = InMemoryStageSessionService(
+        provider=provider,
+        engine=engine,
+        tool_handlers=StageWorkspaceTools().tool_handlers(),
+        summary_recommended_threshold=2,
+        summary_required_threshold=3,
+    )
+
+    for index in range(3):
+        await service.handle_inbound(
+            StageInbound(
+                stage="build-world",
+                scope="group",
+                text=f"Authoring detail {index}",
+                group_id="100",
+                user_id="200",
+                message_id=f"m{index}",
+                raw={},
+            )
+        )
+
+    health = _prompt_section(provider.requests[-1], "STAGE_CONVERSATION_HEALTH")
+
+    assert health == {
+        "totalInboundEvents": 3,
+        "unsummarizedInboundEvents": 0,
+        "recentUncoveredInboundIds": [],
+        "summaryCount": 1,
+        "draftVersionCount": 0,
+        "materialCount": 0,
+        "summaryRecommended": False,
+        "summaryRequired": False,
+    }
