@@ -289,6 +289,11 @@ def test_diagnostics_endpoint_reports_stage_sessions_without_raw_content(tmp_pat
                 "tool-result": 1,
             },
         },
+        "routes": {
+            "groupActive": 0,
+            "privateActive": 0,
+            "byStage": {},
+        },
         "workspace": {
             "withSummaries": 1,
             "withDraftVersions": 1,
@@ -317,6 +322,36 @@ def test_diagnostics_endpoint_reports_stage_sessions_without_raw_content(tmp_pat
         ],
     }
     assert "NeverLeak" not in response.text
+
+
+def test_diagnostics_endpoint_reports_stage_route_counts_without_qq_ids(tmp_path):
+    app = create_app(settings=make_settings(tmp_path, model_provider="fake"))
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 991001,
+                "user_id": 992001,
+                "message_id": 991,
+                "raw_message": "/prepare world keep route diagnostics private",
+            }
+        )
+        websocket.receive_json()
+
+    response = client.get("/diagnostics")
+
+    assert response.status_code == 200
+    assert response.json()["stageSessions"]["routes"] == {
+        "groupActive": 1,
+        "privateActive": 1,
+        "byStage": {"prepare-world": 2},
+    }
+    assert "991001" not in response.text
+    assert "992001" not in response.text
+    assert "keep route diagnostics private" not in response.text
 
 
 def test_napcat_websocket_accepts_lifecycle_event(tmp_path):

@@ -7,6 +7,8 @@ from trpg_service.storage.repositories import (
     append_stage_session_event,
     get_or_create_stage_session,
     update_stage_session_workspace,
+    upsert_group_stage_route,
+    upsert_private_stage_route,
 )
 
 
@@ -168,6 +170,11 @@ def test_diagnostics_report_includes_stage_session_counts_without_content(tmp_pa
         "active": 1,
         "byStage": {"prepare-world": 1},
         "events": {"total": 1, "byKind": {"inbound": 1}},
+        "routes": {
+            "groupActive": 0,
+            "privateActive": 0,
+            "byStage": {},
+        },
         "workspace": {
             "withSummaries": 1,
             "withDraftVersions": 0,
@@ -198,6 +205,34 @@ def test_diagnostics_report_includes_stage_session_counts_without_content(tmp_pa
     assert "NeverLeak" not in str(report)
 
 
+def test_diagnostics_report_includes_stage_route_counts_without_qq_ids(tmp_path):
+    db_path = tmp_path / "diagnostics-routes.db"
+    engine = create_sqlite_engine(f"sqlite:///{db_path}")
+    create_tables(engine)
+    with session_scope(engine) as session:
+        upsert_group_stage_route(session, "NeverLeakGroup", "prepare-world")
+        upsert_private_stage_route(
+            session,
+            "NeverLeakUser",
+            "NeverLeakGroup",
+            "prepare-world",
+        )
+    settings = Settings(
+        trpg_db_url=f"sqlite:///{db_path}",
+        model_provider="fake",
+        web_search_provider="bridge",
+    )
+
+    report = build_diagnostics_report(settings)
+
+    assert report["stageSessions"]["routes"] == {
+        "groupActive": 1,
+        "privateActive": 1,
+        "byStage": {"prepare-world": 2},
+    }
+    assert "NeverLeak" not in str(report)
+
+
 def test_diagnostics_report_handles_uninitialized_stage_session_tables(tmp_path):
     settings = Settings(
         trpg_db_url=f"sqlite:///{tmp_path / 'fresh.db'}",
@@ -212,6 +247,11 @@ def test_diagnostics_report_handles_uninitialized_stage_session_tables(tmp_path)
         "active": 0,
         "byStage": {},
         "events": {"total": 0, "byKind": {}},
+        "routes": {
+            "groupActive": 0,
+            "privateActive": 0,
+            "byStage": {},
+        },
         "workspace": {
             "withSummaries": 0,
             "withDraftVersions": 0,

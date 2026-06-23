@@ -8,7 +8,11 @@ from sqlalchemy.engine import Engine
 
 from trpg_service.config import Settings, resolve_web_search_openai_config
 from trpg_service.storage.db import create_sqlite_engine, session_scope
-from trpg_service.storage.models import StageSessionEventRecord, StageSessionRecord
+from trpg_service.storage.models import (
+    StageRouteBindingRecord,
+    StageSessionEventRecord,
+    StageSessionRecord,
+)
 
 
 OPENAI_COMPATIBLE_PROVIDERS = {
@@ -69,6 +73,28 @@ def build_stage_session_diagnostics(engine: Engine) -> dict[str, Any]:
                     ).group_by(StageSessionEventRecord.kind)
                 )
             }
+            route_counts_by_type = {
+                route_type: route_count
+                for route_type, route_count in session.execute(
+                    select(
+                        StageRouteBindingRecord.route_type,
+                        func.count(StageRouteBindingRecord.id),
+                    )
+                    .where(StageRouteBindingRecord.status == "active")
+                    .group_by(StageRouteBindingRecord.route_type)
+                )
+            }
+            route_counts_by_stage = {
+                stage: route_count
+                for stage, route_count in session.execute(
+                    select(
+                        StageRouteBindingRecord.stage,
+                        func.count(StageRouteBindingRecord.id),
+                    )
+                    .where(StageRouteBindingRecord.status == "active")
+                    .group_by(StageRouteBindingRecord.stage)
+                )
+            }
 
             workspace_summaries = [
                 _stage_workspace_summary(stage_session["workspace"])
@@ -107,6 +133,14 @@ def build_stage_session_diagnostics(engine: Engine) -> dict[str, Any]:
             "total": sum(int(count) for count in events_by_session.values()),
             "byKind": {kind: int(count) for kind, count in event_kinds.items()},
         },
+        "routes": {
+            "groupActive": int(route_counts_by_type.get("group", 0)),
+            "privateActive": int(route_counts_by_type.get("private", 0)),
+            "byStage": {
+                stage: int(count)
+                for stage, count in sorted(route_counts_by_stage.items())
+            },
+        },
         "workspace": {
             "withSummaries": sum(
                 1 for summary in workspace_summaries if summary["hasSummaries"]
@@ -137,6 +171,7 @@ def _empty_stage_session_diagnostics() -> dict[str, Any]:
         "active": 0,
         "byStage": {},
         "events": {"total": 0, "byKind": {}},
+        "routes": {"groupActive": 0, "privateActive": 0, "byStage": {}},
         "workspace": {
             "withSummaries": 0,
             "withDraftVersions": 0,
