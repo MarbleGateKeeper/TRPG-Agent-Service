@@ -1728,25 +1728,9 @@ def _compact_material_entry(item: dict) -> dict:
         "summary",
         "artifactId",
         "url",
-        "status",
         "sourceEventIds",
     )
-    entry = {key: item[key] for key in allowed_keys if key in item}
-    if isinstance(item.get("lastRead"), dict):
-        entry["lastRead"] = _compact_material_last_read(item["lastRead"])
-    return entry
-
-
-def _compact_material_last_read(last_read: dict) -> dict:
-    allowed_keys = (
-        "requestId",
-        "status",
-        "kind",
-        "truncated",
-        "artifactId",
-        "member",
-    )
-    return {key: last_read[key] for key in allowed_keys if key in last_read}
+    return {key: item[key] for key in allowed_keys if key in item}
 
 
 def _runtime_source_context(workspace: dict) -> dict:

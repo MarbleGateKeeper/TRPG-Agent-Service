@@ -520,6 +520,105 @@ def test_read_material_reads_prepared_bundle_session_and_run_seed(tmp_path):
     }
 
 
+def test_build_material_candidates_include_prior_artifacts_without_creative_decisions(
+    tmp_path,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'iteration-materials.db'}")
+    create_tables(engine)
+    scenario_path, scenario_manifest = write_scenario_bundle(
+        tmp_path / "prior.scenario-bundle.zip"
+    )
+    prepared_path, prepared_manifest = write_prepared_bundle(
+        tmp_path / "prior.prepared-bundle.zip"
+    )
+    run_path = tmp_path / "prior.run.json"
+    run_path.write_text(
+        json.dumps({"meta": {"campaignId": "camp_prev"}, "turn": 7}),
+        encoding="utf-8",
+    )
+    campaign_path = tmp_path / "prior.campaign.json"
+    campaign_path.write_text(
+        json.dumps({"meta": {"campaignId": "camp_prev"}, "chapters": []}),
+        encoding="utf-8",
+    )
+    artifacts = {
+        "scenario-bundle": add_contract_artifact(
+            engine,
+            artifact_id="art_prev_scenario",
+            kind="scenario-bundle",
+            path=str(scenario_path),
+            manifest=scenario_manifest,
+        ),
+        "prepared-bundle": add_contract_artifact(
+            engine,
+            artifact_id="art_prev_prepared",
+            kind="prepared-bundle",
+            path=str(prepared_path),
+            manifest=prepared_manifest,
+        ),
+        "run-json": add_contract_artifact(
+            engine,
+            artifact_id="art_prev_run",
+            kind="run-json",
+            path=str(run_path),
+            manifest=None,
+            bundle_status="not-bundle",
+        ),
+        "campaign-json": add_contract_artifact(
+            engine,
+            artifact_id="art_prev_campaign",
+            kind="campaign-json",
+            path=str(campaign_path),
+            manifest=None,
+            bundle_status="not-bundle",
+        ),
+    }
+    tools = StageMaterialTools(engine=engine)
+
+    result = tools.list_artifact_candidates({"contract": "any", "limit": 10}, {})
+
+    assert result["ok"] is True
+    assert {item["kind"] for item in result["candidates"]} >= {
+        "scenario-bundle",
+        "prepared-bundle",
+        "run-json",
+        "campaign-json",
+    }
+    assert str(tmp_path) not in json.dumps(result, ensure_ascii=False)
+    assert "creativeDecision" not in json.dumps(result, ensure_ascii=False)
+
+    reads = {
+        kind: tools.read_material(
+            {
+                "id": f"read_{kind}",
+                "materialRef": {"kind": "artifact", "artifactId": artifact_id},
+            },
+            {},
+        )
+        for kind, artifact_id in artifacts.items()
+    }
+
+    assert reads["scenario-bundle"]["members"] == [
+        "manifest.json",
+        "dragon-gate.scn.json",
+        "index.md",
+    ]
+    assert set(reads["prepared-bundle"]["members"]) == {
+        "manifest.json",
+        "dragon-gate.session.json",
+        "dragon-gate.scn.json",
+        "dragon-gate.run.json",
+    }
+    assert reads["run-json"]["status"] == "readable"
+    assert reads["run-json"]["kind"] == "run-json"
+    assert reads["campaign-json"]["status"] == "readable"
+    assert reads["campaign-json"]["kind"] == "campaign-json"
+    assert "creativeDecision" not in json.dumps(reads, ensure_ascii=False)
+    assert "revisionIntent" not in json.dumps(reads, ensure_ascii=False)
+    assert "continueAs" not in json.dumps(reads, ensure_ascii=False)
+    assert "promotion" not in json.dumps(reads, ensure_ascii=False)
+
+
 def test_read_material_rejects_unsafe_bundle_member_paths(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'unsafe-bundle-member.db'}")
     create_tables(engine)

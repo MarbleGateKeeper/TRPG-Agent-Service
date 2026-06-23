@@ -37,6 +37,13 @@ _TEXT_MATERIAL_SUFFIXES = {
     ".log",
 }
 
+_TEXT_ARTIFACT_KINDS = {
+    "campaign-json",
+    "other",
+    "review-md",
+    "run-json",
+}
+
 _BUNDLE_TEXT_MEMBER_LIMIT = 12000
 
 
@@ -237,8 +244,9 @@ class StageMaterialTools:
                 "error": "memory artifact has no readable file body",
             }
         try:
-            if artifact.kind == "review-md" or (
-                artifact.kind == "other" and path.suffix.lower() in _TEXT_MATERIAL_SUFFIXES
+            if (
+                artifact.kind in _TEXT_ARTIFACT_KINDS
+                and path.suffix.lower() in _TEXT_MATERIAL_SUFFIXES
             ):
                 text = path.read_text(encoding="utf-8")
                 offset = _non_negative_int(material_ref.get("offset"), default=0)
