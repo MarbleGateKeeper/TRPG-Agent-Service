@@ -1,17 +1,21 @@
 import json
 
 import pytest
+from sqlalchemy import select
 
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.stage_sessions.service import InMemoryStageSessionService
 from trpg_service.stage_sessions.types import StageInbound
+from trpg_service.stage_sessions.conversation_tools import StageConversationTools
 from trpg_service.stage_sessions.material_tools import StageMaterialTools
 from trpg_service.stage_sessions.workspace_tools import StageWorkspaceTools
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
+from trpg_service.storage.models import StageSessionRecord
 from trpg_service.storage.repositories import (
     append_stage_session_event,
     get_or_create_stage_session,
     list_stage_session_events,
+    update_stage_session_workspace,
 )
 
 
@@ -757,3 +761,145 @@ async def test_tool_round_summary_update_refreshes_conversation_health(tmp_path)
         "summaryRecommended": False,
         "summaryRequired": False,
     }
+
+
+@pytest.mark.asyncio
+async def test_stage_ai_can_read_unsummarized_inbound_events_for_recovery(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'conversation-log.db'}")
+    create_tables(engine)
+    with session_scope(engine) as session:
+        stage_session = get_or_create_stage_session(
+            session,
+            stage="build-world",
+            scope="group",
+            group_id="100",
+            user_id=None,
+        )
+        update_stage_session_workspace(
+            session,
+            stage_session,
+            {
+                "summaries": [
+                    {
+                        "summary": "The first authoring detail is already covered.",
+                        "sourceEventIds": ["old_0"],
+                    }
+                ]
+            },
+        )
+        append_stage_session_event(
+            session,
+            stage_session.id,
+            "inbound",
+            {
+                "messageId": "old_0",
+                "userId": "200",
+                "text": "NeverPrompt covered detail",
+            },
+        )
+        append_stage_session_event(
+            session,
+            stage_session.id,
+            "inbound",
+            {
+                "messageId": "old_1",
+                "userId": "201",
+                "text": "Keep the lost city under the dragon senate.",
+            },
+        )
+        append_stage_session_event(
+            session,
+            stage_session.id,
+            "inbound",
+            {
+                "messageId": "old_2",
+                "userId": "202",
+                "text": "Make the star chart a faction treaty.",
+            },
+        )
+        other_session = get_or_create_stage_session(
+            session,
+            stage="build-world",
+            scope="group",
+            group_id="999",
+            user_id=None,
+        )
+        append_stage_session_event(
+            session,
+            other_session.id,
+            "inbound",
+            {
+                "messageId": "other_1",
+                "userId": "299",
+                "text": "NeverLeak other group text",
+            },
+        )
+    provider = QueueProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "events_1",
+                            "tool": "read_conversation_events",
+                            "coverage": "unsummarized",
+                            "limit": 10,
+                        }
+                    ]
+                }
+            ),
+            "I recovered the older authoring notes before summarizing.",
+        ]
+    )
+    handlers = StageWorkspaceTools().tool_handlers()
+    handlers.update(StageConversationTools(engine).tool_handlers())
+    service = InMemoryStageSessionService(
+        provider=provider,
+        engine=engine,
+        tool_handlers=handlers,
+        recent_event_limit=1,
+    )
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="Now recover anything that fell out of the short prompt.",
+            group_id="100",
+            user_id="200",
+            message_id="current",
+            raw={},
+        )
+    )
+
+    tool_result_prompt = provider.requests[1].messages[-1]["content"]
+
+    assert "STAGE_TOOL_RESULTS" in tool_result_prompt
+    assert "Keep the lost city under the dragon senate." in tool_result_prompt
+    assert "Make the star chart a faction treaty." in tool_result_prompt
+    assert "Now recover anything that fell out of the short prompt." in tool_result_prompt
+    assert "NeverPrompt covered detail" not in tool_result_prompt
+    assert "NeverLeak other group text" not in tool_result_prompt
+
+
+def test_read_conversation_events_does_not_create_missing_session(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'missing-session.db'}")
+    create_tables(engine)
+    workspace = {
+        "_runtimeContext": {
+            "stage": "build-world",
+            "scope": "group",
+            "groupId": "404",
+            "userId": "200",
+        }
+    }
+
+    result = StageConversationTools(engine).read_conversation_events(
+        {"tool": "read_conversation_events"},
+        workspace,
+    )
+
+    assert result == {"ok": False, "reason": "stage_session_not_found"}
+    with session_scope(engine) as session:
+        records = list(session.scalars(select(StageSessionRecord)))
+    assert records == []

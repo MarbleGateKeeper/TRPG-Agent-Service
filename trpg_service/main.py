@@ -18,6 +18,7 @@ from trpg_service.runners.prepare_menu_selection import PrepareMenuSelectionRunn
 from trpg_service.runners.prepare_safety import PrepareSafetyRunner
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
 from trpg_service.stage_sessions.build_tools import StageBuildTools
+from trpg_service.stage_sessions.conversation_tools import StageConversationTools
 from trpg_service.stage_sessions.material_tools import StageMaterialTools
 from trpg_service.stage_sessions.prepare_bundle_tools import StagePrepareBundleTools
 from trpg_service.stage_sessions.prepare_draft_tools import StagePrepareDraftTools
@@ -82,6 +83,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         group_job_manager.read_material
     )
     stage_tool_handlers = StageWorkspaceTools().tool_handlers()
+    stage_tool_handlers.update(StageConversationTools(app.state.engine).tool_handlers())
     stage_tool_handlers.update(
         StageBuildTools(
             validation_bridge=StageJsonValidationBridge(

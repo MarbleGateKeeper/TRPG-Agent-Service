@@ -188,10 +188,15 @@ async def test_stage_session_prompt_includes_compact_tool_specs():
     service = InMemoryStageSessionService(
         provider=provider,
         tool_handlers={
+            "read_conversation_events": lambda request, workspace: {"ok": True},
             "save_scenario_draft": lambda request, workspace: {"ok": True},
             "search_web": lambda request, workspace: {"ok": True},
         },
         tool_specs={
+            "read_conversation_events": (
+                "Read current stage-session inbound user messages when long "
+                "context needs recovery."
+            ),
             "save_scenario_draft": (
                 "Persist a build-world scenario JSON draft when the authoring "
                 "discussion has enough model-authored structure. Payload: scenario."
@@ -217,6 +222,7 @@ async def test_stage_session_prompt_includes_compact_tool_specs():
 
     system_prompt = provider.requests[0].messages[0]["content"]
     assert "STAGE_TOOL_GUIDE" in system_prompt
+    assert "read_conversation_events: Read current stage-session inbound user messages" in system_prompt
     assert "save_scenario_draft: Persist a build-world scenario JSON draft" in system_prompt
     assert "search_web: Use the service-owned web bridge" in system_prompt
     assert "Do not present these as QQ commands" in system_prompt

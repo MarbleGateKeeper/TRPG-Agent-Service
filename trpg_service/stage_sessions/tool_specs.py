@@ -20,6 +20,11 @@ def default_stage_tool_specs() -> dict[str, str]:
             "Store a short internal note for facts, concerns, pending issues, or "
             "conversation commitments that should survive prompt compaction."
         ),
+        "read_conversation_events": (
+            "Read current stage-session inbound user messages by page, especially "
+            "unsummarized events, when long build/prepare context needs recovery "
+            "before updating summaries or drafts."
+        ),
         "inspect_artifact": (
             "Inspect artifact metadata and bundle manifest by artifactId before "
             "deciding whether it can be useful material."
