@@ -82,6 +82,13 @@ def script_stage_run_start(app, prepared_bundle_id: str) -> None:
     )
 
 
+def receive_action_and_ack(websocket):
+    action = websocket.receive_json()
+    websocket.send_json({"status": "ok", "echo": action["echo"]})
+    websocket.receive_json()
+    return action
+
+
 class SequencedProvider:
     def __init__(self, response_texts: list[str]):
         self.response_texts = response_texts
@@ -1774,7 +1781,7 @@ def test_napcat_custom_session_stop_signal_interrupts_group_run(tmp_path):
                 "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
-        websocket.receive_json()
+        receive_action_and_ack(websocket)
         binding = client.get("/adapters/napcat/bindings").json()["items"][0]
         websocket.send_json(
             {
@@ -2035,7 +2042,7 @@ def test_napcat_rewrite_during_safety_pause_records_instruction_without_model_ca
                 "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
-        websocket.receive_json()
+        receive_action_and_ack(websocket)
         binding = client.get("/adapters/napcat/bindings").json()["items"][0]
         websocket.send_json(
             {
@@ -2117,7 +2124,7 @@ def test_napcat_unsupported_rewind_and_review_during_safety_pause_do_not_enter_b
                 "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
-        websocket.receive_json()
+        receive_action_and_ack(websocket)
         binding = client.get("/adapters/napcat/bindings").json()["items"][0]
         websocket.send_json(
             {
@@ -2210,7 +2217,7 @@ def test_napcat_skip_during_safety_pause_clears_pause_without_model_call(tmp_pat
                 "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
-        websocket.receive_json()
+        receive_action_and_ack(websocket)
         binding = client.get("/adapters/napcat/bindings").json()["items"][0]
         websocket.send_json(
             {

@@ -418,18 +418,82 @@ def _apply_edit(run_state: dict, edit: dict) -> None:
 
 
 def _path_is_allowed(path: str) -> bool:
+    if path.startswith("party["):
+        return True
     return any(path == prefix or path.startswith(prefix) for prefix in _ALLOWED_EDIT_PREFIXES)
 
 
 def _resolve_parent(root: dict, path: str) -> tuple[dict | None, str]:
-    parts = path.split(".")
-    if not parts:
+    parts = _parse_patch_path(path)
+    if not parts or not isinstance(parts[-1], str):
         return None, ""
+
     current = root
-    for part in parts[:-1]:
-        if not isinstance(current, dict):
-            return None, ""
-        current = current.setdefault(part, {})
+    for index, part in enumerate(parts[:-1]):
+        if isinstance(current, dict):
+            if not isinstance(part, str) or not part:
+                return None, ""
+            if part not in current:
+                if _path_step_requires_existing_list(parts, index):
+                    return None, ""
+                current[part] = {}
+            current = current[part]
+            continue
+
+        if isinstance(current, list):
+            list_index = _list_index_from_path_part(part)
+            if list_index is None or list_index >= len(current):
+                return None, ""
+            current = current[list_index]
+            continue
+
+        return None, ""
+
     if not isinstance(current, dict):
         return None, ""
     return current, parts[-1]
+
+
+def _parse_patch_path(path: str) -> list[str | int] | None:
+    if not path:
+        return None
+    tokens: list[str | int] = []
+    for segment in path.split("."):
+        if not segment:
+            return None
+        bracket_index = segment.find("[")
+        if bracket_index == -1:
+            tokens.append(segment)
+            continue
+        if bracket_index == 0:
+            return None
+        tokens.append(segment[:bracket_index])
+        cursor = bracket_index
+        while cursor < len(segment):
+            if segment[cursor] != "[":
+                return None
+            close_index = segment.find("]", cursor + 1)
+            if close_index == -1:
+                return None
+            index_text = segment[cursor + 1 : close_index]
+            if not index_text.isdigit():
+                return None
+            tokens.append(int(index_text))
+            cursor = close_index + 1
+    return tokens
+
+
+def _path_step_requires_existing_list(parts: list[str | int], index: int) -> bool:
+    if parts[index] != "party" or index + 1 >= len(parts):
+        return False
+    return _list_index_from_path_part(parts[index + 1]) is not None
+
+
+def _list_index_from_path_part(part: str | int) -> int | None:
+    if isinstance(part, int):
+        if part < 0:
+            return None
+        return part
+    if isinstance(part, str) and part.isdigit():
+        return int(part)
+    return None

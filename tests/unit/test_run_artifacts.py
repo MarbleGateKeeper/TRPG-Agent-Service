@@ -38,6 +38,73 @@ def test_apply_run_state_patch_ignores_invalid_shapes():
     assert "ruleTraceLog" not in run_state
 
 
+def test_apply_run_state_patch_updates_existing_party_members_by_index():
+    run_state = {
+        "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
+        "activeScenario": {"scenarioId": "demo"},
+        "worldState": {"basePins": [], "overlay": {}},
+        "party": [
+            {"id": "pc1", "name": "Lin", "stats": {}, "conditions": []},
+            {"id": "pc2", "name": "Mara", "stats": {}},
+        ],
+    }
+
+    _apply_run_state_patch(
+        run_state,
+        {
+            "edits": [
+                {
+                    "op": "add",
+                    "path": "party.0.conditions",
+                    "value": "winded",
+                },
+                {
+                    "op": "set",
+                    "path": "party[1].position.scene",
+                    "value": "upper-gallery",
+                },
+                {
+                    "op": "set",
+                    "path": "party.4.name",
+                    "value": "Ghost",
+                },
+            ]
+        },
+    )
+
+    assert run_state["party"] == [
+        {"id": "pc1", "name": "Lin", "stats": {}, "conditions": ["winded"]},
+        {
+            "id": "pc2",
+            "name": "Mara",
+            "stats": {},
+            "position": {"scene": "upper-gallery"},
+        },
+    ]
+
+
+def test_apply_run_state_patch_ignores_invalid_party_indexes():
+    run_state = {
+        "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
+        "activeScenario": {"scenarioId": "demo"},
+        "worldState": {"basePins": [], "overlay": {}},
+        "party": [{"id": "pc1", "name": "Lin"}],
+    }
+
+    _apply_run_state_patch(
+        run_state,
+        {
+            "edits": [
+                {"op": "set", "path": "party[-1].name", "value": "Ghost"},
+                {"op": "set", "path": "party.one.name", "value": "Ghost"},
+                {"op": "set", "path": "party[3].name", "value": "Ghost"},
+            ]
+        },
+    )
+
+    assert run_state["party"] == [{"id": "pc1", "name": "Lin"}]
+
+
 def test_register_next_run_rejects_invalid_run_state_patch(db_session, artifact_root, tmp_path):
     current_run = tmp_path / "current.run.json"
     current_run.write_text(
