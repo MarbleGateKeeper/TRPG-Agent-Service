@@ -109,9 +109,6 @@ class GroupJobManager(Protocol):
     def record_private_input(self, user_id: str, message_id: str | None, text: str):
         raise NotImplementedError
 
-    def status_for_group(self, group_id: str):
-        raise NotImplementedError
-
     def latest_prepared_bundle_for_group(self, group_id: str) -> str | None:
         raise NotImplementedError
 
@@ -225,7 +222,6 @@ class FloorRuntime:
     stage_route_store: StageRouteStore | None = None
     seat_binding_store: SeatBindingStore | None = None
     inbound_event_store: InboundEventStore | None = None
-    enable_internal_job_scaffold_routes: bool = False
     private_contexts_by_user: dict[str, RuntimeContext] = field(default_factory=dict)
     active_group_stages: dict[str, str] = field(default_factory=dict)
     private_stage_contexts_by_user: dict[str, tuple[str, str]] = field(default_factory=dict)
@@ -246,65 +242,58 @@ class FloorRuntime:
         if not text:
             return []
         if (enter_world_body := self._command_body(text, ("/enter world",))) is not None:
-            if self.stage_session_service is not None:
-                return await self._handle_stage_command_async(
-                    event,
-                    "run-world",
-                    enter_world_body,
-                    activate_group_stage=False,
-                    clear_group_stage=True,
-                )
-            if self.enable_internal_job_scaffold_routes:
-                self._clear_group_stage(event.group_id)
-                return self._start_group_run(event, text)
-            return self._stage_session_unavailable(event, "进入世界")
+            if self.stage_session_service is None:
+                return self._stage_session_unavailable(event, "进入世界")
+            return await self._handle_stage_command_async(
+                event,
+                "run-world",
+                enter_world_body,
+                activate_group_stage=False,
+                clear_group_stage=True,
+            )
         if (
             create_world_brief := self._command_body(
                 text,
                 ("/create world", "/start world"),
             )
         ) is not None:
-            if self.stage_session_service is not None:
+            if self.stage_session_service is None:
                 if not create_world_brief:
                     return self._group_message(
                         event.group_id,
                         "用法：/create world <自然语言创作需求>",
                     )
-                return await self._handle_stage_command_async(
-                    event,
-                    "build-world",
-                    create_world_brief,
-                    activate_group_stage=True,
-                )
-            if self.enable_internal_job_scaffold_routes:
-                if (actions := await self._record_job_input_async(event)) is not None:
-                    return actions
-                return await self._start_build_job_from_brief_async(
-                    event,
-                    create_world_brief,
-                )
+                return self._stage_session_unavailable(event, "启动世界创建")
             if not create_world_brief:
                 return self._group_message(
                     event.group_id,
                     "用法：/create world <自然语言创作需求>",
                 )
-            return self._stage_session_unavailable(event, "启动世界创建")
+            return await self._handle_stage_command_async(
+                event,
+                "build-world",
+                create_world_brief,
+                activate_group_stage=True,
+            )
         if (
             prepare_world_body := self._command_body(text, ("/prepare world",))
         ) is not None:
-            if self.stage_session_service is not None:
-                return await self._handle_stage_command_async(
-                    event,
-                    "prepare-world",
-                    prepare_world_body,
-                    activate_group_stage=True,
-                )
-            if self.enable_internal_job_scaffold_routes:
-                return await self._start_prepare_job_async(event, text)
-            return self._stage_session_unavailable(event, "启动入场准备")
-        if text == "/trpg job status":
-            return self._job_status(event)
-        if (active_stage := self._active_group_stage(event)) is not None:
+            if self.stage_session_service is None:
+                return self._stage_session_unavailable(event, "启动入场准备")
+            return await self._handle_stage_command_async(
+                event,
+                "prepare-world",
+                prepare_world_body,
+                activate_group_stage=True,
+            )
+        if self._is_removed_trpg_stage_command(text):
+            return []
+        active_stage = self._active_group_stage(event)
+        if active_stage is not None and self._is_removed_trpg_job_scaffold_command(text):
+            return []
+        if active_stage is None and self._is_removed_trpg_job_scaffold_command(text):
+            return []
+        if active_stage is not None:
             if self._is_stage_cancel_request(text):
                 self._clear_group_stage(
                     event.group_id,
@@ -349,11 +338,6 @@ class FloorRuntime:
                 group_id=group_id,
                 private_reply_to_sender=True,
             )
-        if self._is_removed_trpg_stage_command(text) or (
-            self.stage_session_service is not None
-            and self._is_removed_trpg_job_scaffold_command(text)
-        ):
-            return []
         context = self._context_for(event)
         if context is None:
             if (actions := await self._record_job_input_async(event)) is not None:
@@ -585,8 +569,6 @@ class FloorRuntime:
         exact = {
             "/cancel",
             "/stop",
-            "/trpg cancel",
-            "/trpg job cancel",
             "cancel",
             "cancel this",
             "cancel this job",
@@ -1161,84 +1143,6 @@ class FloorRuntime:
             )
         ]
 
-    def _start_group_run(self, event: NormalizedNapCatEvent, text: str) -> list[dict]:
-        if event.group_id is None:
-            return []
-        artifact_id = self._single_artifact_id_from_text(text)
-        if artifact_id is None:
-            message = "请在开场说明里带上一个准备产物的 art_... 编号。"
-        elif self.group_run_starter is None:
-            message = "TRPG start command is not configured."
-        else:
-            result = self.group_run_starter(event.group_id, artifact_id)
-            message = result.message
-            if result.ok and result.table_id is not None and result.run_id is not None:
-                trailing_text = self._command_text_without_single_artifact(
-                    text,
-                    ("/enter world",),
-                    artifact_id,
-                )
-                if trailing_text:
-                    self._record_message(
-                        NormalizedNapCatEvent(
-                            kind=event.kind,
-                            scope=event.scope,
-                            text=trailing_text,
-                            group_id=event.group_id,
-                            user_id=event.user_id,
-                            message_id=(
-                                f"{event.message_id}:run-start-input"
-                                if event.message_id is not None
-                                else None
-                            ),
-                            raw={**event.raw, "raw_message": trailing_text},
-                        ),
-                        RuntimeContext(
-                            table_id=result.table_id,
-                            run_id=result.run_id,
-                            input_artifact_ids=[artifact_id],
-                            platform_group_id=event.group_id,
-                        ),
-                    )
-        return [
-            onebot_action(
-                "send_group_msg",
-                {
-                    "group_id": int(event.group_id),
-                    "message": message,
-                },
-            )
-        ]
-
-    async def _start_build_job_from_brief_async(
-        self,
-        event: NormalizedNapCatEvent,
-        brief: str,
-    ) -> list[dict]:
-        if event.group_id is None:
-            return []
-        if event.user_id is None:
-            return []
-        if not brief:
-            message = "用法：/create world <自然语言创作需求>"
-        elif self.group_job_manager is None:
-            message = "TRPG job commands are not configured."
-        elif hasattr(self.group_job_manager, "start_build_job_async"):
-            result = await self.group_job_manager.start_build_job_async(
-                event.group_id,
-                event.user_id,
-                brief,
-            )
-            message = result.message
-        else:
-            result = self.group_job_manager.start_build_job(
-                event.group_id,
-                event.user_id,
-                brief,
-            )
-            message = result.message
-        return self._group_message(event.group_id, message)
-
     async def _handle_stage_command_async(
         self,
         event: NormalizedNapCatEvent,
@@ -1298,188 +1202,11 @@ class FloorRuntime:
             )
         return actions
 
-    def _start_prepare_job(self, event: NormalizedNapCatEvent, text: str) -> list[dict]:
-        if event.group_id is None:
-            return []
-        if event.user_id is None:
-            return []
-        artifact_id = self._single_artifact_id_from_text(text)
-        if artifact_id is None:
-            message = "请在准备说明里带上一个剧本产物的 art_... 编号。"
-        elif self.group_job_manager is None:
-            message = "TRPG job commands are not configured."
-        else:
-            result = self.group_job_manager.start_prepare_job(
-                event.group_id,
-                event.user_id,
-                artifact_id,
-            )
-            message = result.message
-        return self._group_message(event.group_id, message)
-
-    async def _start_prepare_job_async(
-        self,
-        event: NormalizedNapCatEvent,
-        text: str,
-    ) -> list[dict]:
-        if event.group_id is None:
-            return []
-        if event.user_id is None:
-            return []
-        artifact_id = self._single_artifact_id_from_text(text)
-        if artifact_id is None or self.group_job_manager is None:
-            return self._start_prepare_job(event, text)
-        result = self.group_job_manager.start_prepare_job(
-            event.group_id,
-            event.user_id,
-            artifact_id,
-        )
-        message = result.message
-        if result.ok and result.job_id is not None:
-            trailing_text = self._command_text_without_single_artifact(
-                text,
-                ("/prepare world",),
-                artifact_id,
-            )
-            if trailing_text:
-                synthetic_event = NormalizedNapCatEvent(
-                    kind=event.kind,
-                    scope=event.scope,
-                    text=trailing_text,
-                    group_id=event.group_id,
-                    user_id=event.user_id,
-                    message_id=(
-                        f"{event.message_id}:prepare-start-input"
-                        if event.message_id is not None
-                        else None
-                    ),
-                    raw={**event.raw, "raw_message": trailing_text},
-                )
-                if (
-                    actions := await self._record_job_input_async(synthetic_event)
-                ) is not None:
-                    return actions
-        return self._group_message(event.group_id, message)
-
-    def _single_artifact_id_from_text(self, text: str) -> str | None:
-        artifact_ids = list(dict.fromkeys(re.findall(r"\bart_[0-9a-fA-F]+\b", text)))
-        if len(artifact_ids) != 1:
-            return None
-        return artifact_ids[0]
-
-    def _command_text_without_single_artifact(
-        self,
-        text: str,
-        prefixes: tuple[str, ...],
-        artifact_id: str,
-    ) -> str:
-        body = self._command_body(text, prefixes)
-        if body is None:
-            return ""
-        without_artifact = re.sub(
-            rf"\b{re.escape(artifact_id)}\b",
-            "",
-            body,
-            count=1,
-        )
-        compacted = re.sub(r"\s+", " ", without_artifact).strip()
-        return re.sub(r"\s+([,.;:!?，。！？；：、])", r"\1", compacted)
-
-    def _job_status(self, event: NormalizedNapCatEvent) -> list[dict]:
-        if event.group_id is None:
-            return []
-        if self.group_job_manager is None:
-            message = "TRPG job commands are not configured."
-        else:
-            message = self.group_job_manager.status_for_group(event.group_id).message
-        return self._group_message(event.group_id, message)
-
     def _record_job_input(self, event: NormalizedNapCatEvent) -> list[dict] | None:
-        if not self.enable_internal_job_scaffold_routes:
-            return None
-        if self.group_job_manager is None:
-            return None
-        if event.user_id is None:
-            return None
-        if event.scope == "private":
-            result = self.group_job_manager.record_private_input(
-                user_id=event.user_id,
-                message_id=event.message_id,
-                text=event.text,
-            )
-            if result is None:
-                return None
-            return [
-                onebot_action(
-                    "send_private_msg",
-                    {
-                        "user_id": int(event.user_id),
-                        "message": result.message,
-                    },
-                )
-            ]
-        if event.group_id is None:
-            return None
-        result = self.group_job_manager.record_group_input(
-            group_id=event.group_id,
-            user_id=event.user_id,
-            message_id=event.message_id,
-            text=event.text,
-        )
-        if result is None:
-            return None
-        return self._group_message(event.group_id, result.message)
+        return None
 
     async def _record_job_input_async(self, event: NormalizedNapCatEvent) -> list[dict] | None:
-        if not self.enable_internal_job_scaffold_routes:
-            return None
-        if self.group_job_manager is None:
-            return None
-        if event.user_id is None:
-            return None
-        if event.scope == "private":
-            if hasattr(self.group_job_manager, "record_private_input_async"):
-                result = await self.group_job_manager.record_private_input_async(
-                    user_id=event.user_id,
-                    message_id=event.message_id,
-                    text=event.text,
-                )
-            else:
-                result = self.group_job_manager.record_private_input(
-                    user_id=event.user_id,
-                    message_id=event.message_id,
-                    text=event.text,
-                )
-            if result is None:
-                return None
-            return [
-                onebot_action(
-                    "send_private_msg",
-                    {
-                        "user_id": int(event.user_id),
-                        "message": result.message,
-                    },
-                )
-            ]
-        if event.scope != "group" or event.group_id is None:
-            return self._record_job_input(event)
-        if hasattr(self.group_job_manager, "record_group_input_async"):
-            result = await self.group_job_manager.record_group_input_async(
-                group_id=event.group_id,
-                user_id=event.user_id,
-                message_id=event.message_id,
-                text=event.text,
-            )
-        else:
-            result = self.group_job_manager.record_group_input(
-                group_id=event.group_id,
-                user_id=event.user_id,
-                message_id=event.message_id,
-                text=event.text,
-            )
-        if result is None:
-            return None
-        return self._group_message(event.group_id, result.message)
+        return None
 
     def _group_message(self, group_id: str, message: str) -> list[dict]:
         return [

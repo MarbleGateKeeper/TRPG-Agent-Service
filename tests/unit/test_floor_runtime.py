@@ -202,46 +202,40 @@ async def test_prepare_and_enter_world_require_stage_session_by_default():
 
 
 @pytest.mark.asyncio
-async def test_internal_job_scaffold_routes_can_be_enabled_explicitly():
+async def test_stage_entry_routes_never_use_group_job_scaffold_without_stage_session():
     jobs = RecordingGroupJobManager()
     run_starter = RecordingGroupRunStarter()
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": ""}),
         group_job_manager=jobs,
         group_run_starter=run_starter,
-        enable_internal_job_scaffold_routes=True,
     )
 
-    built = await runtime.handle_event(
+    create_actions = await runtime.handle_event(
+        group_message("/create world dragon courts", user_id=200, message_id=401)
+    )
+    prepare_actions = await runtime.handle_event(
         group_message(
-            "/create world 我想要一个都是龙族的世界，冲突来自血脉记忆。",
+            "/prepare world use art_123abc naturally",
             user_id=200,
-            message_id=301,
+            message_id=402,
         )
     )
-    prepared = await runtime.handle_event(
+    enter_actions = await runtime.handle_event(
         group_message(
-            "/prepare world 我们用这个剧本 art_123abc 开一桌偏调查的准备。",
+            "/enter world use art_456def naturally",
             user_id=200,
-            message_id=302,
-        )
-    )
-    entered = await runtime.handle_event(
-        group_message(
-            "/enter world 就用这份准备好的包 art_456def 开场。",
-            user_id=200,
-            message_id=303,
+            message_id=403,
         )
     )
 
-    assert jobs.started_builds == [
-        ("100", "200", "我想要一个都是龙族的世界，冲突来自血脉记忆。")
-    ]
-    assert jobs.started_prepares == [("100", "200", "art_123abc")]
-    assert run_starter.started_runs == [("100", "art_456def")]
-    assert built[0]["params"]["message"] == "build:我想要一个都是龙族的世界，冲突来自血脉记忆。"
-    assert prepared[0]["params"]["message"] == "prepare:art_123abc"
-    assert entered[0]["params"]["message"] == "enter:art_456def"
+    assert jobs.started_builds == []
+    assert jobs.started_prepares == []
+    assert jobs.recorded_inputs == []
+    assert run_starter.started_runs == []
+    assert create_actions[0]["params"]["message"] == "阶段会话服务未配置，无法启动世界创建。"
+    assert prepare_actions[0]["params"]["message"] == "阶段会话服务未配置，无法启动入场准备。"
+    assert enter_actions[0]["params"]["message"] == "阶段会话服务未配置，无法进入世界。"
 
 
 @pytest.mark.asyncio
@@ -296,6 +290,23 @@ async def test_removed_build_control_commands_are_ignored_without_active_job():
     assert "313" not in runtime.messages
     assert "314" not in runtime.messages
     assert "run_1" not in runtime.batcher.open_batches
+
+
+@pytest.mark.asyncio
+async def test_removed_trpg_job_status_is_ignored_by_default():
+    jobs = RecordingGroupJobManager()
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        group_job_manager=jobs,
+    )
+
+    actions = await runtime.handle_event(
+        group_message("/trpg job status", user_id=200, message_id=315)
+    )
+
+    assert actions == []
+    assert jobs.recorded_inputs == []
+    assert "315" not in runtime.messages
 
 
 @pytest.mark.asyncio

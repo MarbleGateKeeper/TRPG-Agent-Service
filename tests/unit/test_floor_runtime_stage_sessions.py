@@ -76,6 +76,32 @@ async def test_prepare_world_routes_tail_text_unchanged_to_stage_session():
 
 
 @pytest.mark.asyncio
+async def test_prepare_world_tail_keeps_artifact_mentions_as_natural_language():
+    service = ScriptedStageSessionService(replies=["prepare started"])
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=service,
+    )
+
+    await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/prepare world use art_deadbeef, but first check if dragon self-build is allowed",
+            group_id="100",
+            user_id="200",
+            message_id="m_prepare_tail",
+            raw={},
+        )
+    )
+
+    assert service.inbounds[0].stage == "prepare-world"
+    assert service.inbounds[0].text == (
+        "use art_deadbeef, but first check if dragon self-build is allowed"
+    )
+
+
+@pytest.mark.asyncio
 async def test_stage_session_result_routes_public_private_and_ignores_audit_for_qq_actions():
     service = DeliveryStageSessionService(
         StageSessionResult(
@@ -635,6 +661,44 @@ async def test_removed_stage_specific_cancel_command_does_not_cancel_active_stag
     assert len(service.inbounds) == 1
     assert runtime.active_group_stages == {"100": "build-world"}
     assert "m_removed_cancel" not in runtime.messages
+
+
+@pytest.mark.parametrize("removed_command", ["/trpg cancel", "/trpg job cancel"])
+@pytest.mark.asyncio
+async def test_removed_trpg_cancel_commands_do_not_cancel_active_stage(removed_command):
+    service = ScriptedStageSessionService(replies=["build started"])
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=service,
+    )
+
+    await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/create world dragon courts",
+            group_id="100",
+            user_id="200",
+            message_id="m_start",
+            raw={},
+        )
+    )
+    actions = await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text=removed_command,
+            group_id="100",
+            user_id="200",
+            message_id="m_removed_job_cancel",
+            raw={},
+        )
+    )
+
+    assert actions == []
+    assert len(service.inbounds) == 1
+    assert runtime.active_group_stages == {"100": "build-world"}
+    assert "m_removed_job_cancel" not in runtime.messages
 
 
 @pytest.mark.asyncio
