@@ -91,9 +91,6 @@ class GroupJobManager(Protocol):
     def start_build_job(self, group_id: str, user_id: str, brief: str):
         raise NotImplementedError
 
-    def start_prepare_job(self, group_id: str, user_id: str, scenario_bundle_artifact_id: str):
-        raise NotImplementedError
-
     def record_group_input(self, group_id: str, user_id: str, message_id: str | None, text: str):
         raise NotImplementedError
 
@@ -105,13 +102,6 @@ class GroupJobManager(Protocol):
         text: str,
     ):
         raise NotImplementedError
-
-    def record_private_input(self, user_id: str, message_id: str | None, text: str):
-        raise NotImplementedError
-
-    def latest_prepared_bundle_for_group(self, group_id: str) -> str | None:
-        raise NotImplementedError
-
 
 class SeatBindingStore(Protocol):
     def bind(
@@ -289,8 +279,6 @@ class FloorRuntime:
         if self._is_removed_trpg_stage_command(text):
             return []
         active_stage = self._active_group_stage(event)
-        if self._is_removed_trpg_job_scaffold_command(text):
-            return []
         if active_stage is not None:
             if self._is_stage_cancel_request(text):
                 self._clear_group_stage(
@@ -423,19 +411,6 @@ class FloorRuntime:
         normalized = text.strip().casefold()
         return normalized.startswith(
             ("/trpg build", "/trpg prepare", "/trpg start")
-        )
-
-    def _is_removed_trpg_job_scaffold_command(self, text: str) -> bool:
-        normalized = text.strip().casefold()
-        return normalized.startswith(
-            (
-                "/trpg choose",
-                "/trpg character",
-                "/trpg confirm",
-                "/trpg difficulty",
-                "/trpg optional",
-                "/trpg safety",
-            )
         )
 
     def _is_create_world_command(self, text: str) -> bool:

@@ -51,14 +51,8 @@ async def test_create_world_does_not_call_internal_build_scaffold_when_stage_ses
         async def record_group_input_async(self, *args, **kwargs):
             return None
 
-        def record_private_input(self, *args, **kwargs):
-            return None
-
         def status_for_group(self, group_id):
             raise AssertionError("not used")
-
-        def latest_prepared_bundle_for_group(self, group_id):
-            return None
 
     service = ScriptedStageSessionService(replies=["我会先把这当作创世会话。"])
     runtime = FloorRuntime(

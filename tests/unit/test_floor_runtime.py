@@ -75,9 +75,7 @@ class JobResult:
 class RecordingGroupJobManager:
     def __init__(self):
         self.started_builds = []
-        self.started_prepares = []
         self.recorded_inputs = []
-        self.latest_prepared_bundle_id = None
 
     def start_build_job(self, group_id, user_id, brief):
         self.started_builds.append((group_id, user_id, brief))
@@ -87,14 +85,6 @@ class RecordingGroupJobManager:
         self.started_builds.append((group_id, user_id, brief))
         return JobResult(ok=True, message=f"build:{brief}", job_id="job_build")
 
-    def start_prepare_job(self, group_id, user_id, scenario_bundle_artifact_id):
-        self.started_prepares.append((group_id, user_id, scenario_bundle_artifact_id))
-        return JobResult(
-            ok=True,
-            message=f"prepare:{scenario_bundle_artifact_id}",
-            job_id="job_prepare",
-        )
-
     def record_group_input(self, group_id, user_id, message_id, text):
         self.recorded_inputs.append((group_id, user_id, message_id, text))
         return None
@@ -103,14 +93,8 @@ class RecordingGroupJobManager:
         self.recorded_inputs.append((group_id, user_id, message_id, text))
         return None
 
-    def record_private_input(self, user_id, message_id, text):
-        return None
-
     def status_for_group(self, group_id):
         return JobResult(ok=True, message="status")
-
-    def latest_prepared_bundle_for_group(self, group_id):
-        return self.latest_prepared_bundle_id
 
 
 class RecordingGroupRunStarter:
@@ -194,7 +178,6 @@ async def test_prepare_and_enter_world_require_stage_session_by_default():
         )
     )
 
-    assert jobs.started_prepares == []
     assert run_starter.started_runs == []
     assert jobs.recorded_inputs == []
     assert prepared[0]["params"]["message"] == "阶段会话服务未配置，无法启动入场准备。"
@@ -230,7 +213,6 @@ async def test_stage_entry_routes_never_use_group_job_scaffold_without_stage_ses
     )
 
     assert jobs.started_builds == []
-    assert jobs.started_prepares == []
     assert jobs.recorded_inputs == []
     assert run_starter.started_runs == []
     assert create_actions[0]["params"]["message"] == "阶段会话服务未配置，无法启动世界创建。"
@@ -262,7 +244,6 @@ async def test_removed_trpg_stage_start_commands_are_ignored_without_active_job(
     assert prepare == []
     assert start == []
     assert jobs.started_builds == []
-    assert jobs.started_prepares == []
     assert jobs.recorded_inputs == []
     assert run_starter.started_runs == []
     assert "310" not in runtime.messages

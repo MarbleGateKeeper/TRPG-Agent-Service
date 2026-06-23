@@ -13,9 +13,6 @@ from trpg_service.engine_bridge.validate import ValidationBridge
 from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.materials import ConfigurableWebSearcher
 from trpg_service.runners.build_world import BuildMilestoneRunner
-from trpg_service.runners.prepare_character import PrepareCharacterRunner
-from trpg_service.runners.prepare_menu_selection import PrepareMenuSelectionRunner
-from trpg_service.runners.prepare_safety import PrepareSafetyRunner
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
 from trpg_service.stage_sessions.build_tools import StageBuildTools
 from trpg_service.stage_sessions.conversation_tools import StageConversationTools
@@ -69,19 +66,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.engine,
         settings.trpg_artifact_root,
         build_runner=BuildMilestoneRunner(model_provider, web_searcher=web_searcher.search),
-        prepare_character_runner=PrepareCharacterRunner(
-            model_provider,
-            web_searcher=web_searcher.search,
-        ),
-        prepare_menu_selection_runner=PrepareMenuSelectionRunner(model_provider),
-        prepare_safety_runner=PrepareSafetyRunner(model_provider),
         validation_bridge=ValidationBridge(settings.trpg_skill_source),
         bundle_bridge=BundleBridge(settings.trpg_skill_source),
     )
     group_job_manager.build_runner.material_reader = group_job_manager.read_material
-    group_job_manager.prepare_character_runner.material_reader = (
-        group_job_manager.read_material
-    )
     stage_tool_handlers = StageWorkspaceTools().tool_handlers()
     stage_tool_handlers.update(StageConversationTools(app.state.engine).tool_handlers())
     stage_tool_handlers.update(

@@ -150,23 +150,14 @@ async def test_stage_session_result_routes_public_private_and_ignores_audit_for_
 @pytest.mark.asyncio
 async def test_prepare_world_does_not_call_internal_prepare_scaffold_when_stage_session_exists():
     class ExplodingInternalScaffoldManager:
-        def start_prepare_job(self, *args, **kwargs):
-            raise AssertionError("internal start_prepare_job scaffold must not be called")
-
         def record_group_input(self, *args, **kwargs):
             return None
 
         async def record_group_input_async(self, *args, **kwargs):
             return None
 
-        def record_private_input(self, *args, **kwargs):
-            return None
-
         def status_for_group(self, group_id):
             raise AssertionError("not used")
-
-        def latest_prepared_bundle_for_group(self, group_id):
-            return None
 
     service = ScriptedStageSessionService(replies=["我会先确认你要进入哪一扇门。"])
     runtime = FloorRuntime(
@@ -702,7 +693,7 @@ async def test_removed_trpg_cancel_commands_do_not_cancel_active_stage(removed_c
 
 
 @pytest.mark.asyncio
-async def test_removed_prepare_scaffold_command_is_ignored_during_active_stage_session():
+async def test_unknown_slash_command_is_ignored_during_active_stage_session():
     service = ScriptedStageSessionService(replies=["prepare started"])
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": ""}),
@@ -724,17 +715,17 @@ async def test_removed_prepare_scaffold_command_is_ignored_during_active_stage_s
         NormalizedNapCatEvent(
             kind="message",
             scope="group",
-            text="/trpg choose keeper",
+            text="/not-a-stage-command keeper",
             group_id="100",
             user_id="200",
-            message_id="m_removed_choose",
+            message_id="m_unknown_slash",
             raw={},
         )
     )
 
     assert actions == []
     assert len(service.inbounds) == 1
-    assert "m_removed_choose" not in runtime.messages
+    assert "m_unknown_slash" not in runtime.messages
 
 
 @pytest.mark.asyncio
@@ -744,9 +735,6 @@ async def test_removed_trpg_business_command_is_ignored_without_active_stage_ses
             raise AssertionError("removed business command must be ignored")
 
         async def record_group_input_async(self, *args, **kwargs):
-            raise AssertionError("removed business command must be ignored")
-
-        def record_private_input(self, *args, **kwargs):
             raise AssertionError("removed business command must be ignored")
 
     service = ScriptedStageSessionService(replies=["should not be called"])
@@ -772,53 +760,6 @@ async def test_removed_trpg_business_command_is_ignored_without_active_stage_ses
                 group_id="100",
                 user_id="200",
                 message_id=f"m_removed_idle_{index}",
-                raw={},
-            )
-        )
-        assert actions == []
-
-    assert service.inbounds == []
-
-
-@pytest.mark.asyncio
-async def test_removed_prepare_scaffold_commands_are_ignored_without_active_stage_session():
-    class ExplodingScaffoldManager:
-        def record_group_input(self, *args, **kwargs):
-            raise AssertionError("removed prepare scaffold command must be ignored")
-
-        async def record_group_input_async(self, *args, **kwargs):
-            raise AssertionError("removed prepare scaffold command must be ignored")
-
-        def record_private_input(self, *args, **kwargs):
-            raise AssertionError("removed prepare scaffold command must be ignored")
-
-    service = ScriptedStageSessionService(replies=["should not be called"])
-    runtime = FloorRuntime(
-        provider=FakeModelProvider({"run": ""}),
-        group_job_manager=ExplodingScaffoldManager(),
-        stage_session_service=service,
-    )
-
-    for index, text in enumerate(
-        (
-            "/trpg choose keeper",
-            "/trpg character Lin | Keeper of old keys.",
-            "/trpg confirm character",
-            "/trpg difficulty hard",
-            "/trpg optional scar-clock",
-            "/trpg safety stop=pause",
-            "/trpg confirm table",
-        ),
-        start=1,
-    ):
-        actions = await runtime.handle_event(
-            NormalizedNapCatEvent(
-                kind="message",
-                scope="group",
-                text=text,
-                group_id="100",
-                user_id="200",
-                message_id=f"m_removed_prepare_{index}",
                 raw={},
             )
         )
