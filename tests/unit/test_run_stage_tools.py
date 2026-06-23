@@ -54,11 +54,15 @@ def test_select_prepared_bundle_validates_contract_and_updates_workspace(tmp_pat
     assert result["sourcePreparedBundle"] == {
         "artifactId": "art_abc123",
         "sessionId": "session_dragon_table",
-        "path": str(tmp_path / "prepared.zip"),
     }
-    assert workspace["runWorkspace"]["sourcePreparedBundle"] == result[
-        "sourcePreparedBundle"
-    ]
+    assert {
+        key: value
+        for key, value in workspace["runWorkspace"]["sourcePreparedBundle"].items()
+        if key != "path"
+    } == result["sourcePreparedBundle"]
+    assert workspace["runWorkspace"]["sourcePreparedBundle"]["path"] == str(
+        tmp_path / "prepared.zip"
+    )
 
 
 def test_select_prepared_bundle_rejects_wrong_contract(tmp_path):

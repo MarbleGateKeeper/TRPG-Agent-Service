@@ -154,15 +154,15 @@ class StagePrepareBundleTools:
             )
             prepared_bundle = {
                 "artifactId": artifact.id,
-                "path": artifact.path,
                 "draftId": draft["id"],
                 "sourceArtifactId": source_artifact_id,
                 "validationStatus": artifact.validation_status,
             }
+            prepared_bundle_workspace = {**prepared_bundle, "path": artifact.path}
 
         prepare_workspace = workspace.setdefault("prepareWorkspace", {})
-        prepare_workspace["sealedPreparedBundle"] = prepared_bundle
-        draft["sealedPreparedBundle"] = prepared_bundle
+        prepare_workspace["sealedPreparedBundle"] = prepared_bundle_workspace
+        draft["sealedPreparedBundle"] = prepared_bundle_workspace
         return {
             "ok": True,
             "preparedBundle": prepared_bundle,

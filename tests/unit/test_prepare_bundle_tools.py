@@ -221,6 +221,7 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
 
     assert result["ok"] is True
     artifact_id = result["preparedBundle"]["artifactId"]
+    assert "path" not in result["preparedBundle"]
     [artifact] = prepared_artifacts(engine)
     assert artifact["id"] == artifact_id
     assert artifact["kind"] == "prepared-bundle"

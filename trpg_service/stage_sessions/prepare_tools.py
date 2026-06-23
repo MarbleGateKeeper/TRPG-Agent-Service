@@ -63,7 +63,7 @@ class PrepareStageTools:
         prepare_workspace["sourceScenario"] = source_scenario
         return {
             "ok": True,
-            "sourceScenario": source_scenario,
+            "sourceScenario": _model_visible_source_scenario(source_scenario),
         }
 
     def read_scenario_lobby(self, request: dict, workspace: dict) -> dict:
@@ -121,7 +121,9 @@ class PrepareStageTools:
         return {
             "ok": True,
             "artifactId": artifact_id,
-            "sourceScenario": prepare_workspace["sourceScenario"],
+            "sourceScenario": _model_visible_source_scenario(
+                prepare_workspace["sourceScenario"],
+            ),
             "lobby": bundle.lobby,
         }
 
@@ -147,3 +149,7 @@ class PrepareStageTools:
             return None
         artifact_id = source_scenario.get("artifactId")
         return artifact_id.strip() if isinstance(artifact_id, str) and artifact_id.strip() else None
+
+
+def _model_visible_source_scenario(source_scenario: dict) -> dict:
+    return {key: value for key, value in source_scenario.items() if key != "path"}

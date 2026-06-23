@@ -114,6 +114,8 @@ def test_read_scenario_lobby_reads_selected_bundle_and_caches_lobby(tmp_path):
     assert result["ok"] is True
     assert result["artifactId"] == artifact_id
     assert result["lobby"]["scenarioId"] == "dragon-gate"
+    assert "path" not in result["sourceScenario"]
+    assert str(bundle_path) not in str(result)
     assert result["lobby"]["briefSpoilerFree"] == "A dragon gate waits."
     assert result["lobby"]["castingOptions"][0]["id"] == "dragon-heir"
     assert result["lobby"]["difficultyPresets"][0]["id"] == "normal"
@@ -121,6 +123,7 @@ def test_read_scenario_lobby_reads_selected_bundle_and_caches_lobby(tmp_path):
     assert result["lobby"]["statSchema"]["dimensions"][0]["id"] == "fire"
     assert result["lobby"]["worldFacts"][0]["coreFacts"][0]["value"] == "closed"
     assert workspace["prepareWorkspace"]["sourceScenario"]["lobby"] == result["lobby"]
+    assert workspace["prepareWorkspace"]["sourceScenario"]["path"] == str(bundle_path)
 
 
 def test_select_scenario_bundle_hides_stage_artifact_from_other_group(tmp_path):

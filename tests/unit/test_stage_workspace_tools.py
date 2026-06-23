@@ -232,8 +232,14 @@ async def test_stage_workspace_prompt_injects_indexes_without_large_draft_bodies
                         "version": 7,
                     }
                 },
-                "sourceScenario": {"artifactId": "art_source_keep"},
-                "sealedScenarioBundle": {"artifactId": "art_prompt_hidden"},
+                "sourceScenario": {
+                    "artifactId": "art_source_keep",
+                    "path": r"C:\Projects\TRPG-Service\private\source.zip",
+                },
+                "sealedScenarioBundle": {
+                    "artifactId": "art_prompt_hidden",
+                    "path": r"C:\Projects\TRPG-Service\private\sealed.zip",
+                },
             },
         }
 
@@ -262,6 +268,8 @@ async def test_stage_workspace_prompt_injects_indexes_without_large_draft_bodies
     assert "draft_full_scenario" in prompt
     assert "Long lore packet" in prompt
     assert "art_source_keep" in prompt
+    assert r"C:\Projects\TRPG-Service\private\source.zip" not in prompt
+    assert r"C:\Projects\TRPG-Service\private\sealed.zip" not in prompt
     assert "NEVER_PROMPT_DRAFT_BODY" not in prompt
     assert "NEVER_PROMPT_MATERIAL_BODY" not in prompt
     assert "art_prompt_hidden" not in prompt

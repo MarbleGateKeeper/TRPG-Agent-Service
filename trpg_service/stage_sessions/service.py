@@ -1048,7 +1048,6 @@ def _sealed_artifact_prompt_entry(value) -> dict:
     return {
         "sealed": True,
         "kind": value.get("kind"),
-        "path": value.get("path"),
         "bundleStatus": value.get("bundleStatus"),
         "validationStatus": value.get("validationStatus"),
     }
@@ -1069,7 +1068,7 @@ def _compact_prompt_value(value):
         return {
             key: _compact_prompt_value(child)
             for key, child in value.items()
-            if key not in {"content", "raw", "text", "secretObjective"}
+            if key not in {"content", "path", "raw", "text", "secretObjective"}
         }
     if isinstance(value, list):
         return [_compact_prompt_value(item) for item in value]

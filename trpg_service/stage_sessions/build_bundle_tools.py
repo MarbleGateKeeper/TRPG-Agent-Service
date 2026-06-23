@@ -83,13 +83,13 @@ class StageBuildBundleTools:
             )
             scenario_bundle = {
                 "artifactId": artifact.id,
-                "path": artifact.path,
                 "draftId": draft["id"],
                 "validationStatus": artifact.validation_status,
             }
+            scenario_bundle_workspace = {**scenario_bundle, "path": artifact.path}
         build_workspace = workspace.setdefault("buildWorkspace", {})
-        build_workspace["sealedScenarioBundle"] = scenario_bundle
-        draft["sealedScenarioBundle"] = scenario_bundle
+        build_workspace["sealedScenarioBundle"] = scenario_bundle_workspace
+        draft["sealedScenarioBundle"] = scenario_bundle_workspace
         return {
             "ok": True,
             "scenarioBundle": scenario_bundle,
@@ -147,13 +147,13 @@ class StageBuildBundleTools:
             )
             background_package = {
                 "artifactId": artifact.id,
-                "path": artifact.path,
                 "draftId": draft["id"],
                 "validationStatus": artifact.validation_status,
             }
+            background_package_workspace = {**background_package, "path": artifact.path}
         build_workspace = workspace.setdefault("buildWorkspace", {})
-        build_workspace["sealedBackgroundPackage"] = background_package
-        draft["sealedBackgroundPackage"] = background_package
+        build_workspace["sealedBackgroundPackage"] = background_package_workspace
+        draft["sealedBackgroundPackage"] = background_package_workspace
         return {
             "ok": True,
             "backgroundPackage": background_package,
@@ -214,13 +214,13 @@ class StageBuildBundleTools:
             )
             rule_package = {
                 "artifactId": artifact.id,
-                "path": artifact.path,
                 "draftId": draft["id"],
                 "validationStatus": artifact.validation_status,
             }
+            rule_package_workspace = {**rule_package, "path": artifact.path}
         build_workspace = workspace.setdefault("buildWorkspace", {})
-        build_workspace["sealedRulePackage"] = rule_package
-        draft["sealedRulePackage"] = rule_package
+        build_workspace["sealedRulePackage"] = rule_package_workspace
+        draft["sealedRulePackage"] = rule_package_workspace
         return {
             "ok": True,
             "rulePackage": rule_package,

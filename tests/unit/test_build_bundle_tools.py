@@ -171,6 +171,7 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
 
     assert result["ok"] is True
     artifact_id = result["scenarioBundle"]["artifactId"]
+    assert "path" not in result["scenarioBundle"]
     [artifact] = scenario_artifacts(engine)
     assert artifact["id"] == artifact_id
     assert artifact["kind"] == "scenario-bundle"
@@ -244,6 +245,7 @@ def test_seal_background_package_bundle_verifies_registers_and_updates_workspace
 
     assert result["ok"] is True
     artifact_id = result["backgroundPackage"]["artifactId"]
+    assert "path" not in result["backgroundPackage"]
     [artifact] = artifacts_of_kind(engine, "background-package")
     assert artifact["id"] == artifact_id
     assert artifact["bundle_status"] == "valid"
@@ -328,6 +330,7 @@ def test_seal_rule_package_bundle_writes_engine_members_verifies_and_registers(t
 
     assert result["ok"] is True
     artifact_id = result["rulePackage"]["artifactId"]
+    assert "path" not in result["rulePackage"]
     [artifact] = artifacts_of_kind(engine, "rule-package")
     assert artifact["id"] == artifact_id
     assert artifact["bundle_status"] == "valid"

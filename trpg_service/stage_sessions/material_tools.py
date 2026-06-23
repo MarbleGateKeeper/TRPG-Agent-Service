@@ -96,7 +96,6 @@ class StageMaterialTools:
             "artifact": {
                 "artifactId": artifact.id,
                 "kind": artifact.kind,
-                "path": artifact.path,
                 "sizeBytes": artifact.size_bytes,
                 "validationStatus": artifact.validation_status,
                 "bundleStatus": artifact.bundle_status,

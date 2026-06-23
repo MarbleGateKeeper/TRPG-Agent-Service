@@ -99,7 +99,6 @@ def test_inspect_artifact_returns_metadata_without_reading_body(tmp_path):
         "artifact": {
             "artifactId": "art_bundle",
             "kind": "prepared-bundle",
-            "path": "memory://prepared",
             "sizeBytes": 10,
             "validationStatus": "skipped",
             "bundleStatus": "valid",

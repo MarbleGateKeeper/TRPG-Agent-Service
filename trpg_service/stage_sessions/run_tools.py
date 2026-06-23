@@ -72,7 +72,9 @@ class RunStageTools:
         run_workspace["sourcePreparedBundle"] = source_prepared_bundle
         return {
             "ok": True,
-            "sourcePreparedBundle": source_prepared_bundle,
+            "sourcePreparedBundle": _model_visible_source_prepared_bundle(
+                source_prepared_bundle,
+            ),
         }
 
     def read_prepared_bundle_context(self, request: dict, workspace: dict) -> dict:
@@ -257,3 +259,11 @@ class RunStageTools:
             for user_id, seat_key in bindings.items()
             if str(user_id).strip() and str(seat_key).strip()
         }
+
+
+def _model_visible_source_prepared_bundle(source_prepared_bundle: dict) -> dict:
+    return {
+        key: value
+        for key, value in source_prepared_bundle.items()
+        if key != "path"
+    }
