@@ -301,3 +301,47 @@ def test_assemble_session_draft_rejects_missing_confirmed_characters():
         "reason": "missing_confirmed_player_characters",
     }
     assert "draftVersions" not in workspace
+
+
+def test_assemble_session_draft_rejects_missing_selected_difficulty_without_mutation():
+    tools = StagePrepareSessionTools()
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {"scenarioId": "dragon-gate"},
+            "playerCharacterDrafts": [
+                {
+                    "pcId": "pc_drake",
+                    "character": {"id": "pc_drake", "name": "Drake", "stats": {}},
+                    "reviewStatus": "confirmed",
+                }
+            ],
+            "safetyDraft": {"stopSignal": "pause"},
+        }
+    }
+
+    result = tools.assemble_session_draft({}, workspace)
+
+    assert result == {"ok": False, "reason": "missing_selected_difficulty"}
+    assert "draftVersions" not in workspace
+
+
+def test_assemble_session_draft_rejects_missing_safety_without_mutation():
+    tools = StagePrepareSessionTools()
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {"scenarioId": "dragon-gate"},
+            "playerCharacterDrafts": [
+                {
+                    "pcId": "pc_drake",
+                    "character": {"id": "pc_drake", "name": "Drake", "stats": {}},
+                    "reviewStatus": "confirmed",
+                }
+            ],
+            "tableChoices": {"selectedDifficulty": "normal"},
+        }
+    }
+
+    result = tools.assemble_session_draft({}, workspace)
+
+    assert result == {"ok": False, "reason": "missing_safety"}
+    assert "draftVersions" not in workspace
