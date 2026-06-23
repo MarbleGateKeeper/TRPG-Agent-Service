@@ -255,10 +255,6 @@ class FloorRuntime:
                 )
             self._clear_group_stage(event.group_id)
             return self._start_group_run(event, text)
-        if self._is_build_control_command(text):
-            if (actions := await self._record_job_input_async(event)) is not None:
-                return actions
-            return []
         if (
             create_world_brief := self._command_body(
                 text,
@@ -280,10 +276,6 @@ class FloorRuntime:
             if (actions := await self._record_job_input_async(event)) is not None:
                 return actions
             return await self._start_build_job_from_brief_async(event, create_world_brief)
-        if text.startswith("/trpg build"):
-            if (actions := await self._record_job_input_async(event)) is not None:
-                return actions
-            return []
         if (
             prepare_world_body := self._command_body(text, ("/prepare world",))
         ) is not None:
@@ -295,10 +287,6 @@ class FloorRuntime:
                     activate_group_stage=True,
                 )
             return await self._start_prepare_job_async(event, text)
-        if text.startswith("/trpg prepare") or text.startswith("/trpg start"):
-            if (actions := await self._record_job_input_async(event)) is not None:
-                return actions
-            return []
         if text == "/trpg job status":
             return self._job_status(event)
         if (active_stage := self._active_group_stage(event)) is not None:
@@ -346,6 +334,11 @@ class FloorRuntime:
                 group_id=group_id,
                 private_reply_to_sender=True,
             )
+        if self._is_removed_trpg_stage_command(text) or (
+            self.stage_session_service is not None
+            and self._is_removed_trpg_job_scaffold_command(text)
+        ):
+            return []
         context = self._context_for(event)
         if context is None:
             if (actions := await self._record_job_input_async(event)) is not None:
@@ -435,9 +428,24 @@ class FloorRuntime:
                 seat_key=runtime_message.seat_key,
             )
 
-    def _is_build_control_command(self, text: str) -> bool:
-        normalized = text.strip()
-        return normalized in {"/trpg build accept", "/trpg build confirm"}
+    def _is_removed_trpg_stage_command(self, text: str) -> bool:
+        normalized = text.strip().casefold()
+        return normalized.startswith(
+            ("/trpg build", "/trpg prepare", "/trpg start")
+        )
+
+    def _is_removed_trpg_job_scaffold_command(self, text: str) -> bool:
+        normalized = text.strip().casefold()
+        return normalized.startswith(
+            (
+                "/trpg choose",
+                "/trpg character",
+                "/trpg confirm",
+                "/trpg difficulty",
+                "/trpg optional",
+                "/trpg safety",
+            )
+        )
 
     def _is_create_world_command(self, text: str) -> bool:
         return self._command_body(text, ("/create world", "/start world")) is not None

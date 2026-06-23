@@ -202,7 +202,7 @@ async def test_prepare_and_enter_world_start_from_single_artifact_id():
 
 
 @pytest.mark.asyncio
-async def test_legacy_trpg_start_commands_are_ignored_without_active_job():
+async def test_removed_trpg_stage_start_commands_are_ignored_without_active_job():
     jobs = RecordingGroupJobManager()
     run_starter = RecordingGroupRunStarter()
     runtime = FloorRuntime(
@@ -226,6 +226,7 @@ async def test_legacy_trpg_start_commands_are_ignored_without_active_job():
     assert start == []
     assert jobs.started_builds == []
     assert jobs.started_prepares == []
+    assert jobs.recorded_inputs == []
     assert run_starter.started_runs == []
     assert "310" not in runtime.messages
     assert "311" not in runtime.messages
@@ -233,7 +234,7 @@ async def test_legacy_trpg_start_commands_are_ignored_without_active_job():
 
 
 @pytest.mark.asyncio
-async def test_legacy_build_control_commands_are_ignored_without_active_job():
+async def test_removed_build_control_commands_are_ignored_without_active_job():
     jobs = RecordingGroupJobManager()
     provider = RecordingProvider()
     runtime = FloorRuntime(provider=provider, group_job_manager=jobs)
@@ -247,10 +248,28 @@ async def test_legacy_build_control_commands_are_ignored_without_active_job():
 
     assert accepted == []
     assert confirmed == []
+    assert jobs.recorded_inputs == []
     assert provider.requests == []
     assert "313" not in runtime.messages
     assert "314" not in runtime.messages
     assert "run_1" not in runtime.batcher.open_batches
+
+
+@pytest.mark.asyncio
+async def test_malformed_removed_trpg_prefix_is_ignored_without_entering_run_batch():
+    jobs = RecordingGroupJobManager()
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        group_job_manager=jobs,
+    )
+
+    actions = await runtime.handle_event(
+        group_message("/trpg builddraft is not a command", user_id=200, message_id=316)
+    )
+
+    assert actions == []
+    assert jobs.recorded_inputs == []
+    assert "316" not in runtime.messages
 
 
 @pytest.mark.asyncio

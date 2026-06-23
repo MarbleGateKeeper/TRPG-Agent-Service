@@ -529,7 +529,7 @@ async def test_stage_creative_revision_that_says_cancel_this_is_forwarded_to_mod
 
 
 @pytest.mark.asyncio
-async def test_legacy_trpg_build_subcommand_is_ignored_during_active_stage_session():
+async def test_removed_trpg_build_subcommand_is_ignored_during_active_stage_session():
     service = ScriptedStageSessionService(replies=["build started"])
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": ""}),
@@ -554,14 +554,176 @@ async def test_legacy_trpg_build_subcommand_is_ignored_during_active_stage_sessi
             text="/trpg build draft a fixed command shape",
             group_id="100",
             user_id="200",
-            message_id="m_legacy",
+            message_id="m_removed",
             raw={},
         )
     )
 
     assert actions == []
     assert len(service.inbounds) == 1
-    assert "m_legacy" not in runtime.messages
+    assert "m_removed" not in runtime.messages
+
+
+@pytest.mark.asyncio
+async def test_removed_trpg_build_control_is_ignored_during_active_stage_session():
+    service = ScriptedStageSessionService(replies=["build started"])
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=service,
+    )
+
+    await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/create world dragon courts",
+            group_id="100",
+            user_id="200",
+            message_id="m_start",
+            raw={},
+        )
+    )
+    actions = await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/trpg build accept",
+            group_id="100",
+            user_id="200",
+            message_id="m_removed_accept",
+            raw={},
+        )
+    )
+
+    assert actions == []
+    assert len(service.inbounds) == 1
+    assert "m_removed_accept" not in runtime.messages
+
+
+@pytest.mark.asyncio
+async def test_removed_prepare_scaffold_command_is_ignored_during_active_stage_session():
+    service = ScriptedStageSessionService(replies=["prepare started"])
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=service,
+    )
+
+    await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/prepare world use the recent observatory",
+            group_id="100",
+            user_id="200",
+            message_id="m_start",
+            raw={},
+        )
+    )
+    actions = await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/trpg choose keeper",
+            group_id="100",
+            user_id="200",
+            message_id="m_removed_choose",
+            raw={},
+        )
+    )
+
+    assert actions == []
+    assert len(service.inbounds) == 1
+    assert "m_removed_choose" not in runtime.messages
+
+
+@pytest.mark.asyncio
+async def test_removed_trpg_business_command_is_ignored_without_active_stage_session():
+    class ExplodingScaffoldManager:
+        def record_group_input(self, *args, **kwargs):
+            raise AssertionError("removed business command must be ignored")
+
+        async def record_group_input_async(self, *args, **kwargs):
+            raise AssertionError("removed business command must be ignored")
+
+        def record_private_input(self, *args, **kwargs):
+            raise AssertionError("removed business command must be ignored")
+
+    service = ScriptedStageSessionService(replies=["should not be called"])
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        group_job_manager=ExplodingScaffoldManager(),
+        stage_session_service=service,
+    )
+
+    for index, text in enumerate(
+        (
+            "/trpg build draft a fixed command shape",
+            "/trpg prepare art_deadbeef",
+            "/trpg start art_deadbeef",
+        ),
+        start=1,
+    ):
+        actions = await runtime.handle_event(
+            NormalizedNapCatEvent(
+                kind="message",
+                scope="group",
+                text=text,
+                group_id="100",
+                user_id="200",
+                message_id=f"m_removed_idle_{index}",
+                raw={},
+            )
+        )
+        assert actions == []
+
+    assert service.inbounds == []
+
+
+@pytest.mark.asyncio
+async def test_removed_prepare_scaffold_commands_are_ignored_without_active_stage_session():
+    class ExplodingScaffoldManager:
+        def record_group_input(self, *args, **kwargs):
+            raise AssertionError("removed prepare scaffold command must be ignored")
+
+        async def record_group_input_async(self, *args, **kwargs):
+            raise AssertionError("removed prepare scaffold command must be ignored")
+
+        def record_private_input(self, *args, **kwargs):
+            raise AssertionError("removed prepare scaffold command must be ignored")
+
+    service = ScriptedStageSessionService(replies=["should not be called"])
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        group_job_manager=ExplodingScaffoldManager(),
+        stage_session_service=service,
+    )
+
+    for index, text in enumerate(
+        (
+            "/trpg choose keeper",
+            "/trpg character Lin | Keeper of old keys.",
+            "/trpg confirm character",
+            "/trpg difficulty hard",
+            "/trpg optional scar-clock",
+            "/trpg safety stop=pause",
+            "/trpg confirm table",
+        ),
+        start=1,
+    ):
+        actions = await runtime.handle_event(
+            NormalizedNapCatEvent(
+                kind="message",
+                scope="group",
+                text=text,
+                group_id="100",
+                user_id="200",
+                message_id=f"m_removed_prepare_{index}",
+                raw={},
+            )
+        )
+        assert actions == []
+
+    assert service.inbounds == []
 
 
 @pytest.mark.asyncio

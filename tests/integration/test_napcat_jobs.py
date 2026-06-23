@@ -658,7 +658,7 @@ def advance_prepare_job_to_table_confirmation(app, websocket, scenario_bundle_id
 
 def accept_all_build_milestones(websocket, first_message_id: int = 700) -> None:
     for offset in range(5):
-        websocket.send_json(group_message(first_message_id + offset, 200, "/trpg build accept"))
+        websocket.send_json(group_message(first_message_id + offset, 200, "accept this milestone"))
         websocket.receive_json()
 
 
@@ -999,7 +999,7 @@ def test_napcat_build_background_package_accept_advances_product_milestone(tmp_p
         websocket.receive_json()
         job_id = active_build_job_id(app)
 
-        websocket.send_json(group_message(8272, 200, "/trpg build accept"))
+        websocket.send_json(group_message(8272, 200, "accept this milestone"))
         accepted = websocket.receive_json()
 
     job = client.get(f"/jobs/{job_id}").json()
@@ -1021,7 +1021,7 @@ def test_napcat_build_rule_package_accept_advances_product_milestone(tmp_path):
         websocket.receive_json()
         job_id = active_build_job_id(app)
 
-        websocket.send_json(group_message(8274, 200, "/trpg build accept"))
+        websocket.send_json(group_message(8274, 200, "accept this milestone"))
         accepted = websocket.receive_json()
 
     job = client.get(f"/jobs/{job_id}").json()
@@ -1101,10 +1101,10 @@ def test_napcat_build_job_requires_initiator_to_accept_milestone(tmp_path):
         websocket.receive_json()
         job_id = active_build_job_id(app)
 
-        websocket.send_json(group_message(805, 201, "/trpg build accept"))
+        websocket.send_json(group_message(805, 201, "accept this milestone"))
         rejected = websocket.receive_json()
 
-        websocket.send_json(group_message(806, 200, "/trpg build accept"))
+        websocket.send_json(group_message(806, 200, "accept this milestone"))
         accepted = websocket.receive_json()
 
     job = client.get(f"/jobs/{job_id}").json()
@@ -1168,7 +1168,7 @@ def test_napcat_build_job_accepts_milestone_from_clear_natural_language(tmp_path
     ]
 
 
-def test_napcat_build_revise_prefix_is_natural_language_during_active_job(tmp_path):
+def test_napcat_build_natural_language_revision_refreshes_active_job(tmp_path):
     app = make_app(tmp_path)
     provider = RecordingProvider(
         json.dumps(
@@ -1191,7 +1191,7 @@ def test_napcat_build_revise_prefix_is_natural_language_during_active_job(tmp_pa
             group_message(
                 808,
                 200,
-                "/trpg build revise Make it a one-shot for 2 players with a softer ending.",
+                "Make it a one-shot for 2 players with a softer ending.",
             )
         )
         drafted = websocket.receive_json()
@@ -1205,10 +1205,10 @@ def test_napcat_build_revise_prefix_is_natural_language_during_active_job(tmp_pa
     assert milestone["id"] == "scale-and-budget"
     assert "revisionNotes" not in milestone
     assert milestone["source"] == "model"
-    assert "/trpg build revise Make it a one-shot" in prompt
+    assert "Make it a one-shot for 2 players" in prompt
 
 
-def test_napcat_build_draft_prefix_is_natural_language_during_active_job(tmp_path):
+def test_napcat_build_natural_language_refreshes_draft_during_active_job(tmp_path):
     app = make_app(tmp_path)
     provider = RecordingProvider(
         json.dumps(
@@ -1232,7 +1232,7 @@ def test_napcat_build_draft_prefix_is_natural_language_during_active_job(tmp_pat
 
         websocket.send_json(group_message(810, 200, "Keep it investigative."))
         websocket.receive_json()
-        websocket.send_json(group_message(811, 200, "/trpg build draft"))
+        websocket.send_json(group_message(811, 200, "Refresh the draft with those notes."))
         drafted = websocket.receive_json()
 
     job = client.get(f"/jobs/{job_id}").json()
@@ -1246,7 +1246,7 @@ def test_napcat_build_draft_prefix_is_natural_language_during_active_job(tmp_pat
     assert milestone["proposal"]["partySize"]["max"] == 2
     assert milestone["questions"] == ["Should the ending lean hopeful or bitter?"]
     assert milestone["source"] == "model"
-    assert "/trpg build draft" in prompt
+    assert "Refresh the draft with those notes." in prompt
 
 
 def test_napcat_create_world_starts_build_with_natural_language_brief(tmp_path):
@@ -1320,7 +1320,7 @@ def test_napcat_build_natural_language_input_refreshes_model_draft(tmp_path):
     assert milestone["proposal"]["combatDensity"] == "low"
 
 
-def test_napcat_build_prefixed_natural_language_during_active_job_refreshes_draft(tmp_path):
+def test_napcat_build_plain_natural_language_during_active_job_refreshes_draft(tmp_path):
     app = make_app(tmp_path)
     provider = RecordingProvider(
         json.dumps(
@@ -1340,7 +1340,7 @@ def test_napcat_build_prefixed_natural_language_during_active_job_refreshes_draf
         job_id = active_build_job_id(app)
 
         websocket.send_json(
-            group_message(815, 200, "/trpg build 新增一个被河流记住的背誓者。")
+            group_message(815, 200, "Add a river-remembered oathbreaker.")
         )
         drafted = websocket.receive_json()
 
@@ -1349,7 +1349,7 @@ def test_napcat_build_prefixed_natural_language_during_active_job_refreshes_draf
 
     assert "The active build absorbed the authoring note." in drafted["params"]["message"]
     assert "build-world 已在运行" not in drafted["params"]["message"]
-    assert "/trpg build 新增一个被河流记住的背誓者。" in prompt
+    assert "Add a river-remembered oathbreaker." in prompt
     assert job["checkpoint"]["currentMilestone"]["source"] == "model"
 
 
@@ -1407,7 +1407,7 @@ def test_napcat_build_draft_includes_existing_artifact_sources_in_model_context(
             )
         )
         websocket.receive_json()
-        websocket.send_json(group_message(826, 200, "/trpg build draft"))
+        websocket.send_json(group_message(826, 200, "Refresh the draft with those notes."))
         websocket.receive_json()
 
     prompt = provider.requests[0].messages[1]["content"]
@@ -1621,7 +1621,7 @@ def test_napcat_build_confirm_folds_campaign_json_into_continuation(tmp_path):
         websocket.receive_json()
         job_id = active_build_job_id(app)
         accept_all_build_milestones(websocket, 8291)
-        websocket.send_json(group_message(8296, 200, "/trpg build confirm"))
+        websocket.send_json(group_message(8296, 200, "export the bundle"))
         confirmed = websocket.receive_json()
 
     scenario_bundle_id = extract_visible_artifact_id(confirmed["params"]["message"])
@@ -1669,7 +1669,7 @@ def test_napcat_build_draft_includes_existing_build_artifact_summary_in_model_co
             )
         )
         websocket.receive_json()
-        websocket.send_json(group_message(828, 200, "/trpg build draft"))
+        websocket.send_json(group_message(828, 200, "Refresh the draft with those notes."))
         websocket.receive_json()
 
     prompt = provider.requests[-1].messages[1]["content"]
@@ -2502,7 +2502,7 @@ def test_napcat_build_job_confirm_exports_scenario_bundle_for_prepare(tmp_path):
         websocket.send_json(group_message(806, 201, "The ghost should be sympathetic."))
         websocket.receive_json()
         accept_all_build_milestones(websocket, 700)
-        websocket.send_json(group_message(807, 200, "/trpg build confirm"))
+        websocket.send_json(group_message(807, 200, "export the bundle"))
         confirmed = websocket.receive_json()
 
         scenario_bundle_id = extract_visible_artifact_id(confirmed["params"]["message"])
@@ -2675,7 +2675,7 @@ def test_napcat_build_revise_preserves_source_scenario_origin(tmp_path):
         websocket.receive_json()
         job_id = active_build_job_id(app)
         accept_all_build_milestones(websocket, 8082)
-        websocket.send_json(group_message(8087, 200, "/trpg build confirm"))
+        websocket.send_json(group_message(8087, 200, "export the bundle"))
         confirmed = websocket.receive_json()
 
     scenario_bundle_id = extract_visible_artifact_id(confirmed["params"]["message"])
@@ -2716,7 +2716,7 @@ def test_napcat_build_revise_preserves_continue_origin_context(tmp_path):
         websocket.receive_json()
         job_id = active_build_job_id(app)
         accept_all_build_milestones(websocket, 8089)
-        websocket.send_json(group_message(8094, 200, "/trpg build confirm"))
+        websocket.send_json(group_message(8094, 200, "export the bundle"))
         confirmed = websocket.receive_json()
 
     scenario_bundle_id = extract_visible_artifact_id(confirmed["params"]["message"])
@@ -2783,7 +2783,7 @@ def test_napcat_build_scenario_vendors_referenced_library_artifacts(tmp_path):
         websocket.receive_json()
         job_id = active_build_job_id(app)
         accept_all_build_milestones(websocket, 821)
-        websocket.send_json(group_message(826, 200, "/trpg build confirm"))
+        websocket.send_json(group_message(826, 200, "export the bundle"))
         confirmed = websocket.receive_json()
 
     scenario_bundle_id = extract_visible_artifact_id(confirmed["params"]["message"])
@@ -2886,7 +2886,7 @@ def test_napcat_build_scenario_keeps_colliding_vendored_rule_paths_distinct(tmp_
         websocket.receive_json()
         job_id = active_build_job_id(app)
         accept_all_build_milestones(websocket, 828)
-        websocket.send_json(group_message(833, 200, "/trpg build confirm"))
+        websocket.send_json(group_message(833, 200, "export the bundle"))
         confirmed = websocket.receive_json()
 
     scenario_bundle_id = extract_visible_artifact_id(confirmed["params"]["message"])
@@ -3076,7 +3076,7 @@ def test_napcat_build_confirm_uses_confirmed_scenario_structure_proposals(tmp_pa
             ],
         )
 
-        websocket.send_json(group_message(810, 200, "/trpg build confirm"))
+        websocket.send_json(group_message(810, 200, "export the bundle"))
         confirmed = websocket.receive_json()
 
     scenario_bundle_id = extract_visible_artifact_id(confirmed["params"]["message"])
@@ -3219,7 +3219,7 @@ def test_napcat_build_confirm_preserves_scenario_local_canon_core_facts(tmp_path
             ],
         )
 
-        websocket.send_json(group_message(8102, 200, "/trpg build confirm"))
+        websocket.send_json(group_message(8102, 200, "export the bundle"))
         confirmed = websocket.receive_json()
 
     scenario_bundle_id = extract_visible_artifact_id(confirmed["params"]["message"])
@@ -3344,7 +3344,7 @@ def test_napcat_build_confirm_preserves_scenario_local_canon_events_narratives_a
             ],
         )
 
-        websocket.send_json(group_message(8104, 200, "/trpg build confirm"))
+        websocket.send_json(group_message(8104, 200, "export the bundle"))
         confirmed = websocket.receive_json()
 
     scenario_bundle_id = extract_visible_artifact_id(confirmed["params"]["message"])
@@ -3395,7 +3395,7 @@ def test_napcat_build_confirm_exports_background_package_bundle(tmp_path):
         websocket.receive_json()
         job_id = active_build_job_id(app)
         accept_all_build_milestones(websocket, 720)
-        websocket.send_json(group_message(819, 200, "/trpg build confirm"))
+        websocket.send_json(group_message(819, 200, "export the bundle"))
         confirmed = websocket.receive_json()
 
     package_id = extract_visible_artifact_id(confirmed["params"]["message"])
@@ -3527,7 +3527,7 @@ def test_napcat_build_background_package_body_uses_confirmed_proposals(tmp_path)
             ],
         )
 
-        websocket.send_json(group_message(8192, 200, "/trpg build confirm"))
+        websocket.send_json(group_message(8192, 200, "export the bundle"))
         confirmed = websocket.receive_json()
 
     package_id = extract_visible_artifact_id(confirmed["params"]["message"])
@@ -3626,7 +3626,7 @@ def test_napcat_build_background_package_preserves_entity_core_facts(tmp_path):
             ],
         )
 
-        websocket.send_json(group_message(81922, 200, "/trpg build confirm"))
+        websocket.send_json(group_message(81922, 200, "export the bundle"))
         confirmed = websocket.receive_json()
 
     package_id = extract_visible_artifact_id(confirmed["params"]["message"])
@@ -3740,7 +3740,7 @@ def test_napcat_build_background_package_preserves_canon_events_and_narratives(
             ],
         )
 
-        websocket.send_json(group_message(81924, 200, "/trpg build confirm"))
+        websocket.send_json(group_message(81924, 200, "export the bundle"))
         confirmed = websocket.receive_json()
 
     package_id = extract_visible_artifact_id(confirmed["params"]["message"])
@@ -3780,7 +3780,7 @@ def test_napcat_build_confirm_exports_rule_package_bundle(tmp_path):
         websocket.receive_json()
         job_id = active_build_job_id(app)
         accept_all_build_milestones(websocket, 730)
-        websocket.send_json(group_message(822, 200, "/trpg build confirm"))
+        websocket.send_json(group_message(822, 200, "export the bundle"))
         confirmed = websocket.receive_json()
 
     package_id = extract_visible_artifact_id(confirmed["params"]["message"])
@@ -3936,7 +3936,7 @@ def test_napcat_build_rule_package_body_uses_confirmed_proposals(tmp_path):
             ],
         )
 
-        websocket.send_json(group_message(8222, 200, "/trpg build confirm"))
+        websocket.send_json(group_message(8222, 200, "export the bundle"))
         confirmed = websocket.receive_json()
 
     package_id = extract_visible_artifact_id(confirmed["params"]["message"])
@@ -4047,7 +4047,7 @@ def test_napcat_build_rule_package_uses_confirmed_engine_source(tmp_path):
             ],
         )
 
-        websocket.send_json(group_message(8224, 200, "/trpg build confirm"))
+        websocket.send_json(group_message(8224, 200, "export the bundle"))
         confirmed = websocket.receive_json()
 
     package_id = extract_visible_artifact_id(confirmed["params"]["message"])
@@ -4182,13 +4182,13 @@ def test_napcat_build_confirm_uses_player_facing_packaging_proposal(tmp_path, mo
         websocket.receive_json()
         job_id = active_build_job_id(app)
         for offset in range(4):
-            websocket.send_json(group_message(813 + offset, 200, "/trpg build accept"))
+            websocket.send_json(group_message(813 + offset, 200, "accept this milestone"))
             websocket.receive_json()
-        websocket.send_json(group_message(817, 200, "/trpg build draft"))
+        websocket.send_json(group_message(817, 200, "Refresh the draft with those notes."))
         websocket.receive_json()
-        websocket.send_json(group_message(818, 200, "/trpg build accept"))
+        websocket.send_json(group_message(818, 200, "accept this milestone"))
         websocket.receive_json()
-        websocket.send_json(group_message(819, 200, "/trpg build confirm"))
+        websocket.send_json(group_message(819, 200, "export the bundle"))
         confirmed = websocket.receive_json()
 
     scenario_bundle_id = extract_visible_artifact_id(confirmed["params"]["message"])
@@ -4397,7 +4397,7 @@ def test_napcat_build_confirm_resolves_player_packaging_string_refs(
         )
 
     with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(group_message(8202, 200, "/trpg build confirm"))
+        websocket.send_json(group_message(8202, 200, "export the bundle"))
         confirmed_message = receive_group_action(websocket)
 
     scenario_bundle_id = extract_visible_artifact_id(
@@ -4448,7 +4448,7 @@ def test_napcat_build_confirm_rejects_when_scenario_bundle_verification_fails(
         websocket.receive_json()
         job_id = active_build_job_id(app)
         accept_all_build_milestones(websocket, 830)
-        websocket.send_json(group_message(822, 200, "/trpg build confirm"))
+        websocket.send_json(group_message(822, 200, "export the bundle"))
         rejected = websocket.receive_json()
 
     job = client.get(f"/jobs/{job_id}").json()
@@ -4479,7 +4479,7 @@ def test_napcat_build_confirm_rejects_when_scenario_validation_fails(
         websocket.receive_json()
         job_id = active_build_job_id(app)
         accept_all_build_milestones(websocket, 840)
-        websocket.send_json(group_message(824, 200, "/trpg build confirm"))
+        websocket.send_json(group_message(824, 200, "export the bundle"))
         rejected = websocket.receive_json()
 
     job = client.get(f"/jobs/{job_id}").json()
