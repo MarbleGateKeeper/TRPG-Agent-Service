@@ -81,7 +81,6 @@ def run_offline_napcat_flow(root: str | Path | None = None) -> dict:
         )
     )
     app.state.floor_runtime.stage_session_service = None
-    app.state.floor_runtime.enable_internal_job_scaffold_routes = True
     client = TestClient(app)
     with client.websocket_connect("/ws/napcat") as websocket:
         build = _drive_build(client, websocket)
