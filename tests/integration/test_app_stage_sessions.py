@@ -261,7 +261,7 @@ def group_message(message_id: int, text: str) -> dict:
     }
 
 
-def test_app_prepare_world_uses_stage_session_service_not_legacy_job(tmp_path):
+def test_app_prepare_world_uses_stage_session_service_not_internal_job_scaffold(tmp_path):
     app = make_app(tmp_path)
     scenario_id = add_scenario_artifact(app)
     provider = SequentialProvider(
@@ -294,9 +294,9 @@ def test_app_prepare_world_uses_stage_session_service_not_legacy_job(tmp_path):
         response = websocket.receive_json()
 
     with session_scope(app.state.engine) as session:
-        legacy_binding = get_napcat_job_binding_by_group(session, "100")
+        internal_scaffold_binding = get_napcat_job_binding_by_group(session, "100")
 
-    assert legacy_binding is None
+    assert internal_scaffold_binding is None
     assert response["action"] == "send_group_msg"
     assert response["params"]["message"] == (
         "The lobby door opens. Tell me who you want to be in this world."

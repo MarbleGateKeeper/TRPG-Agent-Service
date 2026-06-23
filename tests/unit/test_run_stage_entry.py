@@ -37,9 +37,9 @@ async def test_enter_world_routes_tail_text_unchanged_to_stage_session():
 
 
 @pytest.mark.asyncio
-async def test_enter_world_does_not_call_legacy_run_starter_when_stage_session_exists():
+async def test_enter_world_does_not_call_internal_run_starter_when_stage_session_exists():
     def exploding_run_starter(*args, **kwargs):
-        raise AssertionError("legacy group_run_starter must not be called")
+        raise AssertionError("internal group_run_starter scaffold must not be called")
 
     service = ScriptedStageSessionService(replies=["I will find the prepared bundle myself."])
     runtime = FloorRuntime(

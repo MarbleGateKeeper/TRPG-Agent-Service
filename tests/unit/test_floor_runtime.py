@@ -143,7 +143,7 @@ async def test_join_binds_user_to_stable_seat_and_confirms_group():
 
 
 @pytest.mark.asyncio
-async def test_create_world_starts_build_with_natural_language_brief():
+async def test_create_world_requires_stage_session_by_default():
     jobs = RecordingGroupJobManager()
     runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}), group_job_manager=jobs)
 
@@ -155,10 +155,9 @@ async def test_create_world_starts_build_with_natural_language_brief():
         )
     )
 
-    assert jobs.started_builds == [
-        ("100", "200", "我想要一个都是龙族的世界，冲突来自血脉记忆。")
-    ]
-    assert actions[0]["params"]["message"] == "build:我想要一个都是龙族的世界，冲突来自血脉记忆。"
+    assert jobs.started_builds == []
+    assert jobs.recorded_inputs == []
+    assert actions[0]["params"]["message"] == "阶段会话服务未配置，无法启动世界创建。"
 
 
 @pytest.mark.asyncio
@@ -171,7 +170,7 @@ async def test_create_world_without_brief_returns_new_usage():
 
 
 @pytest.mark.asyncio
-async def test_prepare_and_enter_world_start_from_single_artifact_id():
+async def test_prepare_and_enter_world_require_stage_session_by_default():
     jobs = RecordingGroupJobManager()
     run_starter = RecordingGroupRunStarter()
     runtime = FloorRuntime(
@@ -195,8 +194,52 @@ async def test_prepare_and_enter_world_start_from_single_artifact_id():
         )
     )
 
+    assert jobs.started_prepares == []
+    assert run_starter.started_runs == []
+    assert jobs.recorded_inputs == []
+    assert prepared[0]["params"]["message"] == "阶段会话服务未配置，无法启动入场准备。"
+    assert entered[0]["params"]["message"] == "阶段会话服务未配置，无法进入世界。"
+
+
+@pytest.mark.asyncio
+async def test_internal_job_scaffold_routes_can_be_enabled_explicitly():
+    jobs = RecordingGroupJobManager()
+    run_starter = RecordingGroupRunStarter()
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        group_job_manager=jobs,
+        group_run_starter=run_starter,
+        enable_internal_job_scaffold_routes=True,
+    )
+
+    built = await runtime.handle_event(
+        group_message(
+            "/create world 我想要一个都是龙族的世界，冲突来自血脉记忆。",
+            user_id=200,
+            message_id=301,
+        )
+    )
+    prepared = await runtime.handle_event(
+        group_message(
+            "/prepare world 我们用这个剧本 art_123abc 开一桌偏调查的准备。",
+            user_id=200,
+            message_id=302,
+        )
+    )
+    entered = await runtime.handle_event(
+        group_message(
+            "/enter world 就用这份准备好的包 art_456def 开场。",
+            user_id=200,
+            message_id=303,
+        )
+    )
+
+    assert jobs.started_builds == [
+        ("100", "200", "我想要一个都是龙族的世界，冲突来自血脉记忆。")
+    ]
     assert jobs.started_prepares == [("100", "200", "art_123abc")]
     assert run_starter.started_runs == [("100", "art_456def")]
+    assert built[0]["params"]["message"] == "build:我想要一个都是龙族的世界，冲突来自血脉记忆。"
     assert prepared[0]["params"]["message"] == "prepare:art_123abc"
     assert entered[0]["params"]["message"] == "enter:art_456def"
 

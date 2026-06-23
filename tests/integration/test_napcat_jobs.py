@@ -464,6 +464,7 @@ def make_app(tmp_path: Path):
         )
     )
     app.state.floor_runtime.stage_session_service = None
+    app.state.floor_runtime.enable_internal_job_scaffold_routes = True
     return app
 
 
@@ -727,7 +728,7 @@ def test_napcat_build_job_command_binds_group_and_records_multi_author_input(tmp
     assert "世界规模" in status["params"]["message"]
 
 
-def test_napcat_build_guidance_uses_natural_language_not_legacy_commands(tmp_path):
+def test_napcat_build_guidance_uses_natural_language_not_removed_commands(tmp_path):
     app = make_app(tmp_path)
     client = TestClient(app)
 
@@ -4747,7 +4748,7 @@ def test_napcat_prepare_job_choose_casting_option_advances_to_character_creation
     assert events[-1]["payload"]["castingOptionRef"] == "keeper"
 
 
-def test_napcat_prepare_malformed_legacy_choose_prompt_stays_player_facing(tmp_path):
+def test_napcat_prepare_removed_choose_prompt_stays_player_facing(tmp_path):
     app = make_app(tmp_path)
     bundle = write_scenario_bundle(tmp_path / "observatory.scenario-bundle.zip")
     scenario_bundle_id = add_bundle_artifact_record(app, bundle, "scenario-bundle")

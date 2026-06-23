@@ -37,13 +37,13 @@ async def test_create_world_routes_tail_text_unchanged_to_stage_session():
 
 
 @pytest.mark.asyncio
-async def test_create_world_does_not_call_legacy_build_job_when_stage_session_exists():
-    class ExplodingLegacyManager:
+async def test_create_world_does_not_call_internal_build_scaffold_when_stage_session_exists():
+    class ExplodingInternalScaffoldManager:
         def start_build_job(self, *args, **kwargs):
-            raise AssertionError("legacy start_build_job must not be called")
+            raise AssertionError("internal start_build_job scaffold must not be called")
 
         async def start_build_job_async(self, *args, **kwargs):
-            raise AssertionError("legacy start_build_job_async must not be called")
+            raise AssertionError("internal start_build_job_async scaffold must not be called")
 
         def record_group_input(self, *args, **kwargs):
             return None
@@ -63,7 +63,7 @@ async def test_create_world_does_not_call_legacy_build_job_when_stage_session_ex
     service = ScriptedStageSessionService(replies=["我会先把这当作创世会话。"])
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": ""}),
-        group_job_manager=ExplodingLegacyManager(),
+        group_job_manager=ExplodingInternalScaffoldManager(),
         stage_session_service=service,
     )
     event = NormalizedNapCatEvent(

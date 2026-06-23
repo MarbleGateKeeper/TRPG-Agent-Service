@@ -122,10 +122,10 @@ async def test_stage_session_result_routes_public_private_and_ignores_audit_for_
 
 
 @pytest.mark.asyncio
-async def test_prepare_world_does_not_call_legacy_start_prepare_job_when_stage_session_exists():
-    class ExplodingLegacyManager:
+async def test_prepare_world_does_not_call_internal_prepare_scaffold_when_stage_session_exists():
+    class ExplodingInternalScaffoldManager:
         def start_prepare_job(self, *args, **kwargs):
-            raise AssertionError("legacy start_prepare_job must not be called")
+            raise AssertionError("internal start_prepare_job scaffold must not be called")
 
         def record_group_input(self, *args, **kwargs):
             return None
@@ -145,7 +145,7 @@ async def test_prepare_world_does_not_call_legacy_start_prepare_job_when_stage_s
     service = ScriptedStageSessionService(replies=["我会先确认你要进入哪一扇门。"])
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": ""}),
-        group_job_manager=ExplodingLegacyManager(),
+        group_job_manager=ExplodingInternalScaffoldManager(),
         stage_session_service=service,
     )
     event = NormalizedNapCatEvent(
@@ -598,6 +598,43 @@ async def test_removed_trpg_build_control_is_ignored_during_active_stage_session
     assert actions == []
     assert len(service.inbounds) == 1
     assert "m_removed_accept" not in runtime.messages
+
+
+@pytest.mark.asyncio
+async def test_removed_stage_specific_cancel_command_does_not_cancel_active_stage():
+    service = ScriptedStageSessionService(replies=["build started"])
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=service,
+    )
+
+    await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/create world dragon courts",
+            group_id="100",
+            user_id="200",
+            message_id="m_start",
+            raw={},
+        )
+    )
+    actions = await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/trpg build cancel",
+            group_id="100",
+            user_id="200",
+            message_id="m_removed_cancel",
+            raw={},
+        )
+    )
+
+    assert actions == []
+    assert len(service.inbounds) == 1
+    assert runtime.active_group_stages == {"100": "build-world"}
+    assert "m_removed_cancel" not in runtime.messages
 
 
 @pytest.mark.asyncio

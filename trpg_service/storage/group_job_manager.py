@@ -724,8 +724,6 @@ class DatabaseGroupJobManager:
         exact = {
             "/trpg cancel",
             "/trpg job cancel",
-            "/trpg build cancel",
-            "/trpg prepare cancel",
             "cancel",
             "cancel this",
             "cancel this job",

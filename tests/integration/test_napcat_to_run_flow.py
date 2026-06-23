@@ -417,7 +417,7 @@ def test_napcat_websocket_accepts_bearer_access_token(tmp_path):
     assert response["kind"] == "meta_event"
 
 
-def test_napcat_legacy_build_start_command_is_ignored(tmp_path):
+def test_napcat_removed_trpg_build_start_command_is_ignored(tmp_path):
     client = TestClient(create_app(settings=make_settings(tmp_path)))
 
     with client.websocket_connect("/ws/napcat") as websocket:

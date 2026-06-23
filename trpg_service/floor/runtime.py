@@ -225,6 +225,7 @@ class FloorRuntime:
     stage_route_store: StageRouteStore | None = None
     seat_binding_store: SeatBindingStore | None = None
     inbound_event_store: InboundEventStore | None = None
+    enable_internal_job_scaffold_routes: bool = False
     private_contexts_by_user: dict[str, RuntimeContext] = field(default_factory=dict)
     active_group_stages: dict[str, str] = field(default_factory=dict)
     private_stage_contexts_by_user: dict[str, tuple[str, str]] = field(default_factory=dict)
@@ -253,8 +254,10 @@ class FloorRuntime:
                     activate_group_stage=False,
                     clear_group_stage=True,
                 )
-            self._clear_group_stage(event.group_id)
-            return self._start_group_run(event, text)
+            if self.enable_internal_job_scaffold_routes:
+                self._clear_group_stage(event.group_id)
+                return self._start_group_run(event, text)
+            return self._stage_session_unavailable(event, "进入世界")
         if (
             create_world_brief := self._command_body(
                 text,
@@ -273,9 +276,19 @@ class FloorRuntime:
                     create_world_brief,
                     activate_group_stage=True,
                 )
-            if (actions := await self._record_job_input_async(event)) is not None:
-                return actions
-            return await self._start_build_job_from_brief_async(event, create_world_brief)
+            if self.enable_internal_job_scaffold_routes:
+                if (actions := await self._record_job_input_async(event)) is not None:
+                    return actions
+                return await self._start_build_job_from_brief_async(
+                    event,
+                    create_world_brief,
+                )
+            if not create_world_brief:
+                return self._group_message(
+                    event.group_id,
+                    "用法：/create world <自然语言创作需求>",
+                )
+            return self._stage_session_unavailable(event, "启动世界创建")
         if (
             prepare_world_body := self._command_body(text, ("/prepare world",))
         ) is not None:
@@ -286,7 +299,9 @@ class FloorRuntime:
                     prepare_world_body,
                     activate_group_stage=True,
                 )
-            return await self._start_prepare_job_async(event, text)
+            if self.enable_internal_job_scaffold_routes:
+                return await self._start_prepare_job_async(event, text)
+            return self._stage_session_unavailable(event, "启动入场准备")
         if text == "/trpg job status":
             return self._job_status(event)
         if (active_stage := self._active_group_stage(event)) is not None:
@@ -572,8 +587,6 @@ class FloorRuntime:
             "/stop",
             "/trpg cancel",
             "/trpg job cancel",
-            "/trpg build cancel",
-            "/trpg prepare cancel",
             "cancel",
             "cancel this",
             "cancel this job",
@@ -1382,6 +1395,8 @@ class FloorRuntime:
         return self._group_message(event.group_id, message)
 
     def _record_job_input(self, event: NormalizedNapCatEvent) -> list[dict] | None:
+        if not self.enable_internal_job_scaffold_routes:
+            return None
         if self.group_job_manager is None:
             return None
         if event.user_id is None:
@@ -1416,6 +1431,8 @@ class FloorRuntime:
         return self._group_message(event.group_id, result.message)
 
     async def _record_job_input_async(self, event: NormalizedNapCatEvent) -> list[dict] | None:
+        if not self.enable_internal_job_scaffold_routes:
+            return None
         if self.group_job_manager is None:
             return None
         if event.user_id is None:
@@ -1474,6 +1491,18 @@ class FloorRuntime:
                 },
             )
         ]
+
+    def _stage_session_unavailable(
+        self,
+        event: NormalizedNapCatEvent,
+        action_name: str,
+    ) -> list[dict]:
+        if event.group_id is None:
+            return []
+        return self._group_message(
+            event.group_id,
+            f"阶段会话服务未配置，无法{action_name}。",
+        )
 
     def _record_message(self, event: NormalizedNapCatEvent, context: RuntimeContext) -> None:
         if event.message_id is None:
