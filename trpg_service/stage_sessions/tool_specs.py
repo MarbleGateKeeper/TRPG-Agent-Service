@@ -81,9 +81,26 @@ def default_stage_tool_specs() -> dict[str, str]:
             "Validate a saved rule-package draft before sealing a library "
             "product."
         ),
+        "record_build_confirmation": (
+            "Record internal build-world evidence after the AI has shown "
+            "substantive milestone, difficulty, rules, or player-packaging "
+            "content to the author and received an accepted/edited/resolved "
+            "natural-language decision. This is a sealing ledger, not a QQ "
+            "command or rollback feature."
+        ),
+        "record_build_clearance": (
+            "Record that a build-world pending-review fact, review item, "
+            "risk, or warning was resolved or explicitly waived through "
+            "natural conversation before sealing. Use this to clear the "
+            "pre-seal ledger; do not present it as a user command."
+        ),
         "seal_scenario_bundle": (
             "Package a validated build-world scenario draft into a scenario "
-            "bundle artifact for prepare-world handoff. Pass "
+            "bundle artifact for prepare-world handoff only after the "
+            "build confirmation ledger has all five source-skill milestone "
+            "confirmations, required difficulty/rules/player-facing "
+            "confirmations, no open clearance items, no pending-review "
+            "draft facts, and configured validation/bundle bridges. Pass "
             "dependencyArtifactIds when the scenario must vendor validated "
             "background-package or rule-package artifacts."
         ),

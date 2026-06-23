@@ -13,6 +13,7 @@ from trpg_service.engine_bridge.validate import ValidationBridge
 from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.materials import ConfigurableWebSearcher
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
+from trpg_service.stage_sessions.build_ledger_tools import StageBuildLedgerTools
 from trpg_service.stage_sessions.build_tools import StageBuildTools
 from trpg_service.stage_sessions.conversation_tools import StageConversationTools
 from trpg_service.stage_sessions.material_tools import StageMaterialTools
@@ -82,6 +83,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             bundle_bridge=BundleBridge(settings.trpg_skill_source),
         ).tool_handlers()
     )
+    stage_tool_handlers.update(StageBuildLedgerTools().tool_handlers())
     stage_tool_handlers.update(
         stage_material_tools.tool_handlers()
     )

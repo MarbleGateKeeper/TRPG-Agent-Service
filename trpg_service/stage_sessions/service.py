@@ -23,6 +23,7 @@ from trpg_service.stage_sessions.types import (
     StageToolResult,
 )
 from trpg_service.stage_sessions.profiles import StageProfileProvider
+from trpg_service.stage_sessions.ledger_prompt import compact_confirmation_ledger
 from trpg_service.stage_sessions.prepare_safety import redacted_private_safety_terms
 
 
@@ -1202,6 +1203,7 @@ def _stage_workspace_prompt_entry(stage_workspace: dict) -> dict:
             entry[key] = _active_run_prompt_entry(value)
         elif key in {
             "draftArtifacts",
+            "confirmationLedger",
             "sourceScenario",
             "sourcePreparedBundle",
             "tableChoices",
@@ -1210,7 +1212,10 @@ def _stage_workspace_prompt_entry(stage_workspace: dict) -> dict:
             "seatDrafts",
             "seatBindings",
         }:
-            entry[key] = _compact_prompt_value(value)
+            if key == "confirmationLedger":
+                entry[key] = compact_confirmation_ledger(value)
+            else:
+                entry[key] = _compact_prompt_value(value)
     return entry
 
 

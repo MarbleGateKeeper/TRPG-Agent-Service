@@ -12,6 +12,41 @@ from trpg_service.artifacts.hashing import sha256_file
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
+from trpg_service.stage_sessions.ledger_prompt import compact_confirmation_ledger
+
+
+REQUIRED_SCENARIO_BUILD_MILESTONES = (
+    "scope_budget",
+    "diverse_skeleton",
+    "default_timeline",
+    "beats_details_sea",
+    "player_packaging",
+)
+
+REQUIRED_SCENARIO_CONFIRMATIONS = (
+    "difficulty-presets",
+    "rules-full-mechanics",
+)
+
+BUILD_CONFIRMATION_DONE_STATUSES = {
+    "accepted",
+    "accepted-with-edits",
+    "confirmed",
+    "edited",
+    "not-applicable",
+    "rejected-resolved",
+    "resolved",
+    "waived",
+}
+
+BUILD_OPEN_STATUSES = {
+    "blocked",
+    "needs-review",
+    "open",
+    "pending",
+    "pending-review",
+    "todo",
+}
 
 
 @dataclass
@@ -42,6 +77,21 @@ class StageBuildBundleTools:
         validation_error = self._draft_validation_error(draft)
         if validation_error is not None:
             return validation_error
+        preseal_error = self._scenario_preseal_error(draft, scenario, workspace)
+        if preseal_error is not None:
+            return preseal_error
+        if self.validation_bridge is None:
+            return {
+                "ok": False,
+                "reason": "missing_validation_bridge",
+                "draftId": draft.get("id"),
+            }
+        if self.bundle_bridge is None:
+            return {
+                "ok": False,
+                "reason": "missing_bundle_bridge",
+                "draftId": draft.get("id"),
+            }
         scenario_id = self._scenario_id(request, scenario)
         safe_id = self._safe_bundle_id(scenario_id)
         scenario_file = f"{safe_id}.scn.json"
@@ -56,6 +106,7 @@ class StageBuildBundleTools:
             "producedBy": "build",
             "handoffTo": "prepare",
             "primary": {"role": "scenario", "file": scenario_file},
+            "mustNotContain": ["*.review.md", "*.camp.json"],
         }
         if dependencies:
             manifest["vendoredDependencies"] = [
@@ -472,14 +523,250 @@ class StageBuildBundleTools:
         }
 
     def _build_provenance(self, draft: dict, workspace: dict) -> dict:
-        return {
+        provenance = {
             "type": "build-world-stage",
             "draftId": draft["id"],
             "draftVersion": draft.get("version"),
             "title": draft.get("title"),
             "summaries": workspace.get("summaries") or [],
-            "materialIndex": workspace.get("materialIndex") or [],
+            "materialIndex": _compact_material_index(workspace.get("materialIndex")),
         }
+        ledger = self._confirmation_ledger(workspace)
+        if ledger is not None:
+            provenance["confirmationLedger"] = compact_confirmation_ledger(ledger)
+        return provenance
+
+    def _scenario_preseal_error(
+        self,
+        draft: dict,
+        scenario: dict,
+        workspace: dict,
+    ) -> dict | None:
+        draft_id = draft.get("id")
+        ledger_error = self._confirmation_ledger_error(draft, workspace)
+        if ledger_error is not None:
+            return ledger_error
+        workspace_index_error = self._workspace_index_clearance_error(
+            draft_id,
+            workspace,
+        )
+        if workspace_index_error is not None:
+            return workspace_index_error
+        pending_review_path = self._pending_review_path(scenario)
+        if pending_review_path is not None:
+            return {
+                "ok": False,
+                "reason": "pending_review_in_draft",
+                "draftId": draft_id,
+                "path": pending_review_path,
+            }
+        return None
+
+    def _confirmation_ledger_error(
+        self,
+        draft: dict,
+        workspace: dict,
+    ) -> dict | None:
+        draft_id = draft.get("id")
+        draft_version = draft.get("version")
+        ledger = self._confirmation_ledger(workspace)
+        if ledger is None:
+            return {
+                "ok": False,
+                "reason": "missing_build_confirmation_ledger",
+                "draftId": draft_id,
+            }
+        if ledger.get("productType") not in {None, "scenario"}:
+            return {
+                "ok": False,
+                "reason": "invalid_build_confirmation_ledger_product",
+                "draftId": draft_id,
+                "productType": ledger.get("productType"),
+            }
+        milestones = ledger.get("milestones")
+        if not isinstance(milestones, dict):
+            milestones = {}
+        for milestone in REQUIRED_SCENARIO_BUILD_MILESTONES:
+            confirmation = milestones.get(milestone)
+            if not self._valid_build_confirmation(
+                confirmation,
+                draft_id=draft_id,
+                draft_version=draft_version,
+            ):
+                stale = self._stale_confirmation_error(
+                    confirmation,
+                    draft_id=draft_id,
+                    draft_version=draft_version,
+                )
+                if stale is not None:
+                    return stale
+                return {
+                    "ok": False,
+                    "reason": "missing_build_milestone_confirmation",
+                    "draftId": draft_id,
+                    "milestone": milestone,
+                }
+        required = ledger.get("requiredConfirmations")
+        required_by_kind = {
+            item.get("kind"): item
+            for item in required or []
+            if isinstance(item, dict) and isinstance(item.get("kind"), str)
+        }
+        for kind in REQUIRED_SCENARIO_CONFIRMATIONS:
+            confirmation = required_by_kind.get(kind)
+            if not self._valid_build_confirmation(
+                confirmation,
+                draft_id=draft_id,
+                draft_version=draft_version,
+            ):
+                stale = self._stale_confirmation_error(
+                    confirmation,
+                    draft_id=draft_id,
+                    draft_version=draft_version,
+                )
+                if stale is not None:
+                    return stale
+                return {
+                    "ok": False,
+                    "reason": "missing_build_required_confirmation",
+                    "draftId": draft_id,
+                    "confirmation": kind,
+                }
+        for item in ledger.get("clearanceItems") or []:
+            if not isinstance(item, dict):
+                continue
+            if self._is_open_build_status(item.get("status")):
+                return {
+                    "ok": False,
+                    "reason": "open_build_clearance_item",
+                    "draftId": draft_id,
+                    "itemId": item.get("id"),
+                }
+        return None
+
+    def _confirmation_ledger(self, workspace: dict) -> dict | None:
+        build_workspace = workspace.get("buildWorkspace")
+        if not isinstance(build_workspace, dict):
+            return None
+        ledger = build_workspace.get("confirmationLedger")
+        return ledger if isinstance(ledger, dict) else None
+
+    def _workspace_index_clearance_error(
+        self,
+        draft_id,
+        workspace: dict,
+    ) -> dict | None:
+        workspace_index = workspace.get("workspaceIndex")
+        if not isinstance(workspace_index, dict):
+            return None
+        checks = (
+            ("pendingFacts", "open_workspace_index_pending_fact"),
+            ("reviewItems", "open_workspace_index_review_item"),
+        )
+        for key, reason in checks:
+            for item in workspace_index.get(key) or []:
+                if not isinstance(item, dict):
+                    continue
+                stage = _request_string(item, "stage")
+                if stage not in {None, "build", "build-world"}:
+                    continue
+                if self._is_open_build_status(item.get("status")):
+                    return {
+                        "ok": False,
+                        "reason": reason,
+                        "draftId": draft_id,
+                        "itemId": item.get("id"),
+                    }
+        return None
+
+    def _valid_build_confirmation(
+        self,
+        confirmation,
+        *,
+        draft_id,
+        draft_version,
+    ) -> bool:
+        if not isinstance(confirmation, dict):
+            return False
+        if self._stale_confirmation_error(
+            confirmation,
+            draft_id=draft_id,
+            draft_version=draft_version,
+        ) is not None:
+            return False
+        status = _normalized_status(confirmation.get("status"))
+        if status not in BUILD_CONFIRMATION_DONE_STATUSES:
+            return False
+        if _request_string(confirmation, "summary") is None:
+            return False
+        if not _string_list(confirmation.get("sourceEventIds")):
+            return False
+        return True
+
+    def _stale_confirmation_error(
+        self,
+        confirmation,
+        *,
+        draft_id,
+        draft_version,
+    ) -> dict | None:
+        if not isinstance(confirmation, dict):
+            return None
+        confirmation_draft_id = (
+            _request_string(confirmation, "appliesToDraftId")
+            or _request_string(confirmation, "draftId")
+        )
+        if confirmation_draft_id is not None and confirmation_draft_id != draft_id:
+            return {
+                "ok": False,
+                "reason": "stale_build_confirmation",
+                "draftId": draft_id,
+                "confirmationDraftId": confirmation_draft_id,
+            }
+        confirmation_version = confirmation.get("appliesToDraftVersion")
+        if confirmation_version is None:
+            confirmation_version = confirmation.get("draftVersion")
+        if (
+            isinstance(confirmation_version, int)
+            and isinstance(draft_version, int)
+            and confirmation_version != draft_version
+        ):
+            return {
+                "ok": False,
+                "reason": "stale_build_confirmation",
+                "draftId": draft_id,
+                "confirmationDraftVersion": confirmation_version,
+            }
+        return None
+
+    def _is_open_build_status(self, status) -> bool:
+        normalized = _normalized_status(status)
+        if normalized is None:
+            return True
+        return normalized in BUILD_OPEN_STATUSES or (
+            normalized not in BUILD_CONFIRMATION_DONE_STATUSES
+        )
+
+    def _pending_review_path(self, value, path: str = "") -> str | None:
+        if isinstance(value, dict):
+            for key, item in value.items():
+                child_path = f"{path}.{key}" if path else str(key)
+                if (
+                    key == "status"
+                    and isinstance(item, str)
+                    and item.strip().casefold() == "pending-review"
+                ):
+                    return child_path
+                nested = self._pending_review_path(item, child_path)
+                if nested is not None:
+                    return nested
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                child_path = f"{path}[{index}]" if path else f"[{index}]"
+                nested = self._pending_review_path(item, child_path)
+                if nested is not None:
+                    return nested
+        return None
 
     def _write_scenario_bundle(
         self,
@@ -849,6 +1136,43 @@ def _request_string(request: dict, key: str) -> str | None:
         return None
     value = value.strip()
     return value or None
+
+
+def _string_list(value) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+
+
+def _normalized_status(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip().casefold()
+    return value or None
+
+
+def _compact_material_index(value) -> list[dict]:
+    if not isinstance(value, list):
+        return []
+    return [
+        _compact_material_entry(item)
+        for item in value
+        if isinstance(item, dict)
+    ]
+
+
+def _compact_material_entry(item: dict) -> dict:
+    allowed_keys = (
+        "id",
+        "kind",
+        "title",
+        "summary",
+        "artifactId",
+        "url",
+        "status",
+        "sourceEventIds",
+    )
+    return {key: item[key] for key in allowed_keys if key in item}
 
 
 def _runtime_source_context(workspace: dict) -> dict:

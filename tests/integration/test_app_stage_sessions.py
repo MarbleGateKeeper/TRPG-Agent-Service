@@ -9,6 +9,7 @@ from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.config import Settings
 from trpg_service.main import create_app
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
+from trpg_service.stage_sessions.build_ledger_tools import StageBuildLedgerTools
 from trpg_service.stage_sessions.build_tools import StageBuildTools
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
@@ -90,6 +91,9 @@ def install_lightweight_build_stage_tools(app, artifact_root: Path) -> None:
     app.state.stage_session_service.tool_handlers.update(build_tools.tool_handlers())
     app.state.stage_session_service.tool_handlers.update(
         build_bundle_tools.tool_handlers()
+    )
+    app.state.stage_session_service.tool_handlers.update(
+        StageBuildLedgerTools().tool_handlers()
     )
 
 
@@ -438,6 +442,7 @@ def test_app_build_world_stage_ai_can_save_validate_and_seal_scenario_bundle(
 ):
     app = make_app(tmp_path)
     install_lightweight_build_stage_tools(app, tmp_path / "artifacts")
+    app.state.stage_session_service.max_tool_rounds = 4
     scenario = stage_build_playable_scenario()
     provider = SequentialProvider(
         [
@@ -450,7 +455,22 @@ def test_app_build_world_stage_ai_can_save_validate_and_seal_scenario_bundle(
                             "draftId": "draft_scn_1",
                             "title": "Dragon Gate",
                             "scenario": scenario,
-                        }
+                        },
+                        {
+                            "id": "validate_1",
+                            "tool": "validate_scenario_draft",
+                            "draftId": "draft_scn_1",
+                        },
+                        {
+                            "id": "confirm_scope",
+                            "tool": "record_build_confirmation",
+                            "category": "milestone",
+                            "kind": "scope_budget",
+                            "status": "confirmed",
+                            "summary": "Author accepted the scope and budget.",
+                            "draftId": "draft_scn_1",
+                            "sourceEventIds": ["41"],
+                        },
                     ]
                 },
                 ensure_ascii=False,
@@ -459,10 +479,72 @@ def test_app_build_world_stage_ai_can_save_validate_and_seal_scenario_bundle(
                 {
                     "toolRequests": [
                         {
-                            "id": "validate_1",
-                            "tool": "validate_scenario_draft",
+                            "id": "confirm_skeleton",
+                            "tool": "record_build_confirmation",
+                            "category": "milestone",
+                            "kind": "diverse_skeleton",
+                            "status": "confirmed",
+                            "summary": "Author accepted the scenario skeleton.",
                             "draftId": "draft_scn_1",
-                        }
+                            "sourceEventIds": ["41"],
+                        },
+                        {
+                            "id": "confirm_timeline",
+                            "tool": "record_build_confirmation",
+                            "category": "milestone",
+                            "kind": "default_timeline",
+                            "status": "confirmed",
+                            "summary": "Author accepted the default timeline.",
+                            "draftId": "draft_scn_1",
+                            "sourceEventIds": ["41"],
+                        },
+                        {
+                            "id": "confirm_beats",
+                            "tool": "record_build_confirmation",
+                            "category": "milestone",
+                            "kind": "beats_details_sea",
+                            "status": "confirmed",
+                            "summary": "Author accepted the beats and details.",
+                            "draftId": "draft_scn_1",
+                            "sourceEventIds": ["41"],
+                        },
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "confirm_packaging",
+                            "tool": "record_build_confirmation",
+                            "category": "milestone",
+                            "kind": "player_packaging",
+                            "status": "confirmed",
+                            "summary": "Author accepted the player-facing packaging.",
+                            "draftId": "draft_scn_1",
+                            "sourceEventIds": ["41"],
+                        },
+                        {
+                            "id": "confirm_difficulty",
+                            "tool": "record_build_confirmation",
+                            "category": "required",
+                            "kind": "difficulty-presets",
+                            "status": "confirmed",
+                            "summary": "Author accepted the difficulty presets.",
+                            "draftId": "draft_scn_1",
+                            "sourceEventIds": ["41"],
+                        },
+                        {
+                            "id": "confirm_rules",
+                            "tool": "record_build_confirmation",
+                            "category": "required",
+                            "kind": "rules-full-mechanics",
+                            "status": "not-applicable",
+                            "summary": "No custom rule package applies to this scenario.",
+                            "draftId": "draft_scn_1",
+                            "sourceEventIds": ["41"],
+                        },
                     ]
                 },
                 ensure_ascii=False,
@@ -522,13 +604,14 @@ def test_app_build_world_stage_ai_can_save_validate_and_seal_scenario_bundle(
         )
 
     first_inbound = message_payload(provider.requests[0], "STAGE_INBOUND")
-    tool_result_prompt = provider.requests[3].messages[-1]["content"]
+    tool_result_prompt = provider.requests[4].messages[-1]["content"]
 
     assert response["action"] == "send_group_msg"
     assert response["params"]["message"] == (
         "Dragon Gate has been sealed for prepare-world."
     )
     assert [request.purpose for request in provider.requests] == [
+        "build-world",
         "build-world",
         "build-world",
         "build-world",
@@ -1140,6 +1223,12 @@ def test_app_stage_session_service_wires_compact_tool_specs(tmp_path):
     assert "list_artifact_candidates: List recent artifact candidates" in system_prompt
     assert "search_web: Search the configured service-owned web bridge" in system_prompt
     assert "save_scenario_draft: Save a build-world scenario draft" in system_prompt
+    assert "record_build_confirmation: Record internal build-world evidence" in (
+        system_prompt
+    )
+    assert "record_build_clearance: Record that a build-world pending-review fact" in (
+        system_prompt
+    )
     assert "select_scenario_bundle: Select and contract-check a scenario bundle" in (
         system_prompt
     )
@@ -1209,6 +1298,8 @@ def test_app_stage_session_service_wires_build_tools(tmp_path):
     assert "validate_scenario_draft" in tool_names
     assert "validate_background_package_draft" in tool_names
     assert "validate_rule_package_draft" in tool_names
+    assert "record_build_confirmation" in tool_names
+    assert "record_build_clearance" in tool_names
     assert "seal_scenario_bundle" in tool_names
     assert "seal_background_package" in tool_names
     assert "seal_rule_package" in tool_names

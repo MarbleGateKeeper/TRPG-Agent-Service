@@ -180,6 +180,52 @@ def validation_ok(schema: str) -> dict:
     return {"ok": True, "schema": schema, "errors": []}
 
 
+def build_confirmation_ledger(draft_id: str = "draft_scn_1") -> dict:
+    def confirmation(kind: str, status: str = "confirmed") -> dict:
+        return {
+            "kind": kind,
+            "status": status,
+            "appliesToDraftId": draft_id,
+            "summary": f"Author accepted {kind}.",
+            "sourceEventIds": [f"sev_{kind}"],
+        }
+
+    return {
+        "productType": "scenario",
+        "milestones": {
+            "scope_budget": confirmation("scope_budget"),
+            "diverse_skeleton": confirmation("diverse_skeleton"),
+            "default_timeline": confirmation("default_timeline"),
+            "beats_details_sea": confirmation("beats_details_sea"),
+            "player_packaging": confirmation("player_packaging"),
+        },
+        "requiredConfirmations": [
+            confirmation("difficulty-presets"),
+            confirmation("rules-full-mechanics", status="not-applicable"),
+        ],
+        "clearanceItems": [],
+    }
+
+
+def build_confirmation_ledger_with_raw_fields() -> dict:
+    ledger = build_confirmation_ledger()
+    ledger["milestones"]["scope_budget"]["rawTranscript"] = (
+        "NEVER_BUNDLE_LEDGER_RAW"
+    )
+    ledger["requiredConfirmations"][0]["debugNotes"] = "NEVER_BUNDLE_LEDGER_DEBUG"
+    ledger["clearanceItems"] = [
+        {
+            "id": "fact_gate_keeper",
+            "kind": "pending-review-fact",
+            "status": "resolved",
+            "summary": "Gate keeper name confirmed.",
+            "sourceEventIds": ["sev_clear"],
+            "rawTranscript": "NEVER_BUNDLE_CLEARANCE_RAW",
+        }
+    ]
+    return ledger
+
+
 def scenario_artifacts(engine) -> list[dict]:
     with session_scope(engine) as session:
         records = session.scalars(
@@ -218,6 +264,30 @@ def artifacts_of_kind(engine, kind: str) -> list[dict]:
         ]
 
 
+def validated_scenario_workspace(
+    *,
+    scenario: dict | None = None,
+    ledger: dict | None = None,
+    workspace_index: dict | None = None,
+) -> dict:
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_scn_1",
+                "draftType": "scenario",
+                "version": 1,
+                "content": scenario or scenario_draft(),
+                "validation": validation_ok("scenario"),
+            }
+        ],
+    }
+    if ledger is not None:
+        workspace["buildWorkspace"] = {"confirmationLedger": ledger}
+    if workspace_index is not None:
+        workspace["workspaceIndex"] = workspace_index
+    return workspace
+
+
 def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
     create_tables(engine)
@@ -237,7 +307,8 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
                     "version": 1,
                     "title": "Dragon Gate",
                 }
-            }
+            },
+            "confirmationLedger": build_confirmation_ledger_with_raw_fields(),
         },
         "draftVersions": [
             {
@@ -250,7 +321,17 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
             }
         ],
         "summaries": [{"summary": "Author confirmed the dragon gate premise."}],
-        "materialIndex": [{"id": "mat_1", "kind": "note"}],
+        "materialIndex": [
+            {
+                "id": "mat_1",
+                "kind": "note",
+                "title": "Gate notes",
+                "summary": "Usable source notes.",
+                "text": "NEVER_BUNDLE_MATERIAL_TEXT",
+                "path": r"C:\Projects\TRPG-Service\private\notes.md",
+                "raw": {"body": "NEVER_BUNDLE_MATERIAL_RAW"},
+            }
+        ],
         "_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"},
     }
 
@@ -287,11 +368,104 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
         "producedBy": "build",
         "handoffTo": "prepare",
         "primary": {"role": "scenario", "file": "dragon-gate.scn.json"},
+        "mustNotContain": ["*.review.md", "*.camp.json"],
     }
     assert scenario == scenario_draft()
     assert provenance["draftId"] == "draft_scn_1"
+    assert provenance["confirmationLedger"] == {
+        "productType": "scenario",
+        "milestones": {
+            "scope_budget": {
+                "kind": "scope_budget",
+                "status": "confirmed",
+                "appliesToDraftId": "draft_scn_1",
+                "summary": "Author accepted scope_budget.",
+                "sourceEventIds": ["sev_scope_budget"],
+            },
+            "diverse_skeleton": {
+                "kind": "diverse_skeleton",
+                "status": "confirmed",
+                "appliesToDraftId": "draft_scn_1",
+                "summary": "Author accepted diverse_skeleton.",
+                "sourceEventIds": ["sev_diverse_skeleton"],
+            },
+            "default_timeline": {
+                "kind": "default_timeline",
+                "status": "confirmed",
+                "appliesToDraftId": "draft_scn_1",
+                "summary": "Author accepted default_timeline.",
+                "sourceEventIds": ["sev_default_timeline"],
+            },
+            "beats_details_sea": {
+                "kind": "beats_details_sea",
+                "status": "confirmed",
+                "appliesToDraftId": "draft_scn_1",
+                "summary": "Author accepted beats_details_sea.",
+                "sourceEventIds": ["sev_beats_details_sea"],
+            },
+            "player_packaging": {
+                "kind": "player_packaging",
+                "status": "confirmed",
+                "appliesToDraftId": "draft_scn_1",
+                "summary": "Author accepted player_packaging.",
+                "sourceEventIds": ["sev_player_packaging"],
+            },
+        },
+        "requiredConfirmations": [
+            {
+                "kind": "difficulty-presets",
+                "status": "confirmed",
+                "appliesToDraftId": "draft_scn_1",
+                "summary": "Author accepted difficulty-presets.",
+                "sourceEventIds": ["sev_difficulty-presets"],
+            },
+            {
+                "kind": "rules-full-mechanics",
+                "status": "not-applicable",
+                "appliesToDraftId": "draft_scn_1",
+                "summary": "Author accepted rules-full-mechanics.",
+                "sourceEventIds": ["sev_rules-full-mechanics"],
+            },
+        ],
+        "clearanceItems": [
+            {
+                "id": "fact_gate_keeper",
+                "kind": "pending-review-fact",
+                "status": "resolved",
+                "summary": "Gate keeper name confirmed.",
+                "sourceEventIds": ["sev_clear"],
+            }
+        ],
+    }
+    assert "NEVER_BUNDLE_LEDGER_RAW" not in json.dumps(
+        provenance,
+        ensure_ascii=False,
+    )
+    assert "NEVER_BUNDLE_LEDGER_DEBUG" not in json.dumps(
+        provenance,
+        ensure_ascii=False,
+    )
+    assert "NEVER_BUNDLE_CLEARANCE_RAW" not in json.dumps(
+        provenance,
+        ensure_ascii=False,
+    )
     assert provenance["summaries"] == workspace["summaries"]
-    assert provenance["materialIndex"] == workspace["materialIndex"]
+    assert provenance["materialIndex"] == [
+        {
+            "id": "mat_1",
+            "kind": "note",
+            "title": "Gate notes",
+            "summary": "Usable source notes.",
+        }
+    ]
+    assert "NEVER_BUNDLE_MATERIAL_TEXT" not in json.dumps(
+        provenance,
+        ensure_ascii=False,
+    )
+    assert "NEVER_BUNDLE_MATERIAL_RAW" not in json.dumps(
+        provenance,
+        ensure_ascii=False,
+    )
     assert "dragon-gate.scn.json" in index_md
     assert validator.calls[0]["path"].name == "dragon-gate.scn.json"
     assert bundle_bridge.calls == [bundle_path]
@@ -336,6 +510,9 @@ def test_seal_scenario_bundle_vendors_referenced_library_artifacts(tmp_path):
         {"package": "risk-die", "version": "0.1.0"}
     ]
     workspace = {
+        "buildWorkspace": {
+            "confirmationLedger": build_confirmation_ledger(),
+        },
         "draftVersions": [
             {
                 "id": "draft_scn_1",
@@ -768,7 +945,8 @@ def test_seal_scenario_bundle_uses_current_scenario_draft_pointer(tmp_path):
         "buildWorkspace": {
             "draftArtifacts": {
                 "scenario": {"draftId": "draft_scn_1", "version": 1}
-            }
+            },
+            "confirmationLedger": build_confirmation_ledger(),
         },
         "draftVersions": [
             {
@@ -789,6 +967,266 @@ def test_seal_scenario_bundle_uses_current_scenario_draft_pointer(tmp_path):
     assert artifact["source"]["draftId"] == "draft_scn_1"
 
 
+def test_seal_scenario_bundle_rejects_missing_build_confirmation_ledger(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = validated_scenario_workspace()
+
+    result = tools.seal_scenario_bundle({"draftId": "draft_scn_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "missing_build_confirmation_ledger",
+        "draftId": "draft_scn_1",
+    }
+    assert scenario_artifacts(engine) == []
+    assert not (tmp_path / "artifacts" / "scenario").exists()
+
+
+def test_seal_scenario_bundle_rejects_unconfirmed_build_milestone(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    ledger = build_confirmation_ledger()
+    ledger["milestones"].pop("player_packaging")
+    workspace = validated_scenario_workspace(ledger=ledger)
+
+    result = tools.seal_scenario_bundle({"draftId": "draft_scn_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "missing_build_milestone_confirmation",
+        "draftId": "draft_scn_1",
+        "milestone": "player_packaging",
+    }
+    assert scenario_artifacts(engine) == []
+    assert not (tmp_path / "artifacts" / "scenario").exists()
+
+
+def test_seal_scenario_bundle_rejects_stale_build_confirmation_ledger(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    ledger = build_confirmation_ledger(draft_id="draft_old")
+    workspace = validated_scenario_workspace(ledger=ledger)
+
+    result = tools.seal_scenario_bundle({"draftId": "draft_scn_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "stale_build_confirmation",
+        "draftId": "draft_scn_1",
+        "confirmationDraftId": "draft_old",
+    }
+    assert scenario_artifacts(engine) == []
+    assert not (tmp_path / "artifacts" / "scenario").exists()
+
+
+def test_seal_scenario_bundle_rejects_open_build_clearance_item(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    ledger = build_confirmation_ledger()
+    ledger["clearanceItems"] = [
+        {
+            "id": "fact_mayor_name",
+            "kind": "pending-review-fact",
+            "status": "open",
+            "severity": "blocking",
+            "summary": "Mayor name was invented by the AI and still needs author review.",
+            "sourceEventIds": ["sev_fact"],
+        }
+    ]
+    workspace = validated_scenario_workspace(ledger=ledger)
+
+    result = tools.seal_scenario_bundle({"draftId": "draft_scn_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "open_build_clearance_item",
+        "draftId": "draft_scn_1",
+        "itemId": "fact_mayor_name",
+    }
+    assert scenario_artifacts(engine) == []
+    assert not (tmp_path / "artifacts" / "scenario").exists()
+
+
+def test_seal_scenario_bundle_rejects_workspace_index_pending_fact(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = validated_scenario_workspace(
+        ledger=build_confirmation_ledger(),
+        workspace_index={
+            "pendingFacts": [
+                {
+                    "id": "fact_gate_keeper",
+                    "stage": "build",
+                    "status": "open",
+                    "summary": "Gate keeper title needs author confirmation.",
+                }
+            ]
+        },
+    )
+
+    result = tools.seal_scenario_bundle({"draftId": "draft_scn_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "open_workspace_index_pending_fact",
+        "draftId": "draft_scn_1",
+        "itemId": "fact_gate_keeper",
+    }
+    assert scenario_artifacts(engine) == []
+    assert not (tmp_path / "artifacts" / "scenario").exists()
+
+
+def test_seal_scenario_bundle_rejects_workspace_index_review_item(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = validated_scenario_workspace(
+        ledger=build_confirmation_ledger(),
+        workspace_index={
+            "reviewItems": [
+                {
+                    "id": "review_density",
+                    "stage": "build",
+                    "status": "needs-review",
+                    "summary": "Density warning must be handled or waived.",
+                }
+            ]
+        },
+    )
+
+    result = tools.seal_scenario_bundle({"draftId": "draft_scn_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "open_workspace_index_review_item",
+        "draftId": "draft_scn_1",
+        "itemId": "review_density",
+    }
+    assert scenario_artifacts(engine) == []
+    assert not (tmp_path / "artifacts" / "scenario").exists()
+
+
+def test_seal_scenario_bundle_rejects_pending_review_in_draft(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    scenario = scenario_draft()
+    scenario["nodeGraph"] = {
+        "nodes": [
+            {
+                "id": "gate-keeper",
+                "coreFacts": [
+                    {
+                        "id": "fact_gate_keeper_name",
+                        "status": "pending-review",
+                        "summary": "The AI supplied a placeholder title.",
+                    }
+                ],
+            }
+        ]
+    }
+    workspace = validated_scenario_workspace(
+        scenario=scenario,
+        ledger=build_confirmation_ledger(),
+    )
+
+    result = tools.seal_scenario_bundle({"draftId": "draft_scn_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "pending_review_in_draft",
+        "draftId": "draft_scn_1",
+        "path": "nodeGraph.nodes[0].coreFacts[0].status",
+    }
+    assert scenario_artifacts(engine) == []
+    assert not (tmp_path / "artifacts" / "scenario").exists()
+
+
+def test_seal_scenario_bundle_rejects_missing_validation_bridge_without_writing(
+    tmp_path,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = validated_scenario_workspace(ledger=build_confirmation_ledger())
+
+    result = tools.seal_scenario_bundle({"draftId": "draft_scn_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "missing_validation_bridge",
+        "draftId": "draft_scn_1",
+    }
+    assert scenario_artifacts(engine) == []
+    assert not (tmp_path / "artifacts" / "scenario").exists()
+
+
+def test_seal_scenario_bundle_rejects_missing_bundle_bridge_without_writing(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+    )
+    workspace = validated_scenario_workspace(ledger=build_confirmation_ledger())
+
+    result = tools.seal_scenario_bundle({"draftId": "draft_scn_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "missing_bundle_bridge",
+        "draftId": "draft_scn_1",
+    }
+    assert scenario_artifacts(engine) == []
+    assert not (tmp_path / "artifacts" / "scenario").exists()
+
+
 def test_seal_scenario_bundle_rejects_missing_dependency_artifact_without_registering(
     tmp_path,
 ):
@@ -801,6 +1239,9 @@ def test_seal_scenario_bundle_rejects_missing_dependency_artifact_without_regist
         bundle_bridge=RecordingBundleBridge(ok=True),
     )
     workspace = {
+        "buildWorkspace": {
+            "confirmationLedger": build_confirmation_ledger(),
+        },
         "draftVersions": [
             {
                 "id": "draft_scn_1",
@@ -826,7 +1267,7 @@ def test_seal_scenario_bundle_rejects_missing_dependency_artifact_without_regist
         "artifactId": "art_missing",
     }
     assert scenario_artifacts(engine) == []
-    assert "buildWorkspace" not in workspace
+    assert "sealedScenarioBundle" not in workspace["buildWorkspace"]
 
 
 def test_build_sealing_rejects_unvalidated_drafts_without_registering(tmp_path):
@@ -985,6 +1426,9 @@ def test_seal_scenario_bundle_rejects_validation_failure_without_registering(tmp
         bundle_bridge=RecordingBundleBridge(ok=True),
     )
     workspace = {
+        "buildWorkspace": {
+            "confirmationLedger": build_confirmation_ledger(),
+        },
         "draftVersions": [
             {
                 "id": "draft_scn_1",
@@ -1002,4 +1446,4 @@ def test_seal_scenario_bundle_rejects_validation_failure_without_registering(tmp
     assert result["reason"] == "scenario_output_validation_failed"
     assert result["validationReport"]["status"] == "invalid"
     assert scenario_artifacts(engine) == []
-    assert "buildWorkspace" not in workspace
+    assert "sealedScenarioBundle" not in workspace["buildWorkspace"]

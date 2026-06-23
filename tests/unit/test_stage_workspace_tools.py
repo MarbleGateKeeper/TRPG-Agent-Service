@@ -240,6 +240,45 @@ async def test_stage_workspace_prompt_injects_indexes_without_large_draft_bodies
                     "artifactId": "art_prompt_hidden",
                     "path": r"C:\Projects\TRPG-Service\private\sealed.zip",
                 },
+                "confirmationLedger": {
+                    "productType": "scenario",
+                    "milestones": {
+                        "scope_budget": {
+                            "kind": "scope_budget",
+                            "status": "confirmed",
+                            "summary": "Author accepted a tight scope.",
+                            "sourceEventIds": ["sev_scope"],
+                            "rawTranscript": "NEVER_PROMPT_LEDGER_RAW",
+                        }
+                    },
+                    "requiredConfirmations": [
+                        {
+                            "kind": "difficulty-presets",
+                            "status": "confirmed",
+                            "summary": "Author accepted normal difficulty.",
+                            "sourceEventIds": ["sev_diff"],
+                        }
+                    ],
+                    "clearanceItems": [
+                        {
+                            "id": "fact_gate_name",
+                            "kind": "pending-review-fact",
+                            "status": "resolved",
+                            "summary": "Gate name confirmed.",
+                            "sourceEventIds": ["sev_clear"],
+                        }
+                    ],
+                },
+            },
+            "prepareWorkspace": {
+                "confirmationLedger": {
+                    "productType": "prepare-session",
+                    "table": {
+                        "summary": "Table confirmed characters, safety, and difficulty.",
+                        "sourceEventIds": ["sev_table"],
+                        "rawTranscript": "NEVER_PROMPT_PREPARE_LEDGER_RAW",
+                    }
+                }
             },
             "workspaceIndex": {
                 "decisions": [
@@ -310,6 +349,11 @@ async def test_stage_workspace_prompt_injects_indexes_without_large_draft_bodies
     assert "Long lore packet" in prompt
     assert "art_source_keep" in prompt
     assert "Dragon senate tone" in prompt
+    assert "confirmationLedger" in prompt
+    assert "scope_budget" in prompt
+    assert "difficulty-presets" in prompt
+    assert "fact_gate_name" in prompt
+    assert "Table confirmed characters, safety, and difficulty." in prompt
     assert "fact_moon_oath" in prompt
     assert "Finale pressure" in prompt
     assert "Safety terms" in prompt
@@ -319,6 +363,8 @@ async def test_stage_workspace_prompt_injects_indexes_without_large_draft_bodies
     assert "NEVER_PROMPT_MATERIAL_BODY" not in prompt
     assert "NEVER_PROMPT_INDEX_DETAILS" not in prompt
     assert "NEVER_PROMPT_PENDING_FACT_DETAILS" not in prompt
+    assert "NEVER_PROMPT_LEDGER_RAW" not in prompt
+    assert "NEVER_PROMPT_PREPARE_LEDGER_RAW" not in prompt
     assert "art_prompt_hidden" not in prompt
 
 
