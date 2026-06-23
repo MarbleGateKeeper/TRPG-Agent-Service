@@ -277,6 +277,9 @@ class StageBuildBundleTools:
         )
         if preseal_error is not None:
             return preseal_error
+        completeness_error = self._rule_package_completeness_error(draft, package)
+        if completeness_error is not None:
+            return completeness_error
         package_id = self._package_id(request, package, "rule-package")
         package_file = f"{package_id}.ruleengine.json"
         manifest = self._build_library_manifest(
@@ -1032,10 +1035,7 @@ class StageBuildBundleTools:
             output.writestr("engine.py", engine_source)
             output.writestr("rules.md", rules_text)
             for member in self._rule_package_declared_members(package, package_file):
-                output.writestr(
-                    member,
-                    member_contents.get(member, self._placeholder_rule_package_member(member)),
-                )
+                output.writestr(member, member_contents[member])
             output.writestr(
                 "index.md",
                 self._library_index_markdown(safe_id, "rule-package", package_file),
@@ -1187,43 +1187,74 @@ class StageBuildBundleTools:
         )
         return add_artifact(session, artifact)
 
+    def _rule_package_completeness_error(
+        self,
+        draft: dict,
+        package: dict,
+    ) -> dict | None:
+        draft_id = draft.get("id")
+        engine_source = self._package_engine_source(package)
+        if engine_source is None:
+            return {
+                "ok": False,
+                "reason": "missing_rule_package_engine_source",
+                "draftId": draft_id,
+            }
+        if not self._valid_rule_package_engine_source(engine_source):
+            return {
+                "ok": False,
+                "reason": "invalid_rule_package_engine_source",
+                "draftId": draft_id,
+            }
+        if self._package_rules_text(package) is None:
+            return {
+                "ok": False,
+                "reason": "missing_rule_package_rules_text",
+                "draftId": draft_id,
+            }
+        member_contents = self._member_contents(package)
+        package_file = f"{self._package_id({}, package, 'rule-package')}.ruleengine.json"
+        for member in self._rule_package_declared_members(package, package_file):
+            if member not in member_contents:
+                return {
+                    "ok": False,
+                    "reason": "missing_rule_package_member_body",
+                    "draftId": draft_id,
+                    "member": member,
+                }
+        return None
+
     def _rules_text(self, package: dict, package_id: str) -> str:
+        text = self._package_rules_text(package)
+        if text is not None:
+            return text
+        raise ValueError(f"rule package {package_id} is missing rules text")
+
+    def _engine_source(self, package: dict) -> str:
+        source = self._package_engine_source(package)
+        if source is not None and self._valid_rule_package_engine_source(source):
+            return source if source.endswith("\n") else f"{source}\n"
+        raise ValueError("rule package is missing a valid engine source")
+
+    def _package_engine_source(self, package: dict) -> str | None:
+        entry = _request_string(package, "entry") or "engine.py"
+        return _request_string(package, "engineSource") or self._package_file_text(
+            package,
+            entry,
+        )
+
+    def _valid_rule_package_engine_source(self, source: str) -> bool:
+        return "def resolve(" in source and "def run_examples(" in source
+
+    def _package_rules_text(self, package: dict) -> str | None:
         text = _request_string(package, "rulesText") or _request_string(
             package,
             "rulesDocText",
         )
-        if text:
+        if text is not None:
             return text
         rules_doc = _request_string(package, "rulesDoc") or "rules.md"
-        file_text = self._package_file_text(package, rules_doc)
-        if file_text is not None:
-            return file_text
-        return "\n".join(
-            [
-                f"# {package_id}",
-                "",
-                "This rule package was sealed from a build-world stage draft.",
-            ]
-        )
-
-    def _engine_source(self, package: dict) -> str:
-        entry = _request_string(package, "entry") or "engine.py"
-        source = _request_string(package, "engineSource")
-        if source is None:
-            source = self._package_file_text(package, entry)
-        if source and "def resolve(" in source and "def run_examples(" in source:
-            return source if source.endswith("\n") else f"{source}\n"
-        return "\n".join(
-            [
-                "def resolve(request, state):",
-                "    return {'ok': True, 'request': request, 'state': state}",
-                "",
-                "",
-                "def run_examples():",
-                "    return [{'desc': 'smoke', 'passed': True, 'expected': True, 'got': True}]",
-                "",
-            ]
-        )
+        return self._package_file_text(package, rules_doc)
 
     def _member_contents(self, package: dict) -> dict[str, str]:
         raw = self._package_file_contents(package)
@@ -1285,15 +1316,6 @@ class StageBuildBundleTools:
         if path.is_absolute():
             return None
         return path.as_posix()
-
-    def _placeholder_rule_package_member(self, member: str) -> str:
-        if member.endswith(".py"):
-            return "# Placeholder module reserved by the rule-package draft.\n"
-        if member.endswith(".md"):
-            return "# Placeholder\n"
-        if member.endswith(".json"):
-            return "{}\n"
-        return ""
 
 
 def _request_string(request: dict, key: str) -> str | None:

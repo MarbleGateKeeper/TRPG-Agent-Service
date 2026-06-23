@@ -893,6 +893,165 @@ def test_seal_rule_package_reads_bodies_from_files_map(tmp_path):
     assert moves == [{"id": "files-map-push"}]
 
 
+def test_seal_rule_package_rejects_missing_engine_source_without_writing(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    package = rule_package_draft()
+    package["rulesText"] = "# Risk Die\nRules are present."
+    package["fileContents"] = {"content/moves.json": [{"id": "push"}]}
+    workspace = {
+        "buildWorkspace": {"confirmationLedger": rule_confirmation_ledger()},
+        "draftVersions": [
+            {
+                "id": "draft_rule_1",
+                "draftType": "rule-package",
+                "version": 1,
+                "content": package,
+                "validation": validation_ok("rule-package"),
+            }
+        ],
+    }
+
+    result = tools.seal_rule_package({"draftId": "draft_rule_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "missing_rule_package_engine_source",
+        "draftId": "draft_rule_1",
+    }
+    assert artifacts_of_kind(engine, "rule-package") == []
+    assert not (tmp_path / "artifacts" / "rule-package").exists()
+
+
+def test_seal_rule_package_rejects_engine_without_required_exports(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    package = rule_package_draft()
+    package["engineSource"] = (
+        "def resolve(request, state):\n"
+        "    return {'ok': True}\n"
+    )
+    package["rulesText"] = "# Risk Die\nRules are present."
+    package["fileContents"] = {"content/moves.json": [{"id": "push"}]}
+    workspace = {
+        "buildWorkspace": {"confirmationLedger": rule_confirmation_ledger()},
+        "draftVersions": [
+            {
+                "id": "draft_rule_1",
+                "draftType": "rule-package",
+                "version": 1,
+                "content": package,
+                "validation": validation_ok("rule-package"),
+            }
+        ],
+    }
+
+    result = tools.seal_rule_package({"draftId": "draft_rule_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "invalid_rule_package_engine_source",
+        "draftId": "draft_rule_1",
+    }
+    assert artifacts_of_kind(engine, "rule-package") == []
+    assert not (tmp_path / "artifacts" / "rule-package").exists()
+
+
+def test_seal_rule_package_rejects_missing_rules_text_without_writing(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    package = rule_package_draft()
+    package["engineSource"] = (
+        "def resolve(request, state):\n"
+        "    return {'ok': True}\n\n"
+        "def run_examples():\n"
+        "    return [{'desc': 'draft smoke', 'passed': True}]\n"
+    )
+    package["fileContents"] = {"content/moves.json": [{"id": "push"}]}
+    workspace = {
+        "buildWorkspace": {"confirmationLedger": rule_confirmation_ledger()},
+        "draftVersions": [
+            {
+                "id": "draft_rule_1",
+                "draftType": "rule-package",
+                "version": 1,
+                "content": package,
+                "validation": validation_ok("rule-package"),
+            }
+        ],
+    }
+
+    result = tools.seal_rule_package({"draftId": "draft_rule_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "missing_rule_package_rules_text",
+        "draftId": "draft_rule_1",
+    }
+    assert artifacts_of_kind(engine, "rule-package") == []
+    assert not (tmp_path / "artifacts" / "rule-package").exists()
+
+
+def test_seal_rule_package_rejects_declared_member_without_body(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    package = rule_package_draft()
+    package["engineSource"] = (
+        "def resolve(request, state):\n"
+        "    return {'ok': True}\n\n"
+        "def run_examples():\n"
+        "    return [{'desc': 'draft smoke', 'passed': True}]\n"
+    )
+    package["rulesText"] = "# Risk Die\nRules are present."
+    workspace = {
+        "buildWorkspace": {"confirmationLedger": rule_confirmation_ledger()},
+        "draftVersions": [
+            {
+                "id": "draft_rule_1",
+                "draftType": "rule-package",
+                "version": 1,
+                "content": package,
+                "validation": validation_ok("rule-package"),
+            }
+        ],
+    }
+
+    result = tools.seal_rule_package({"draftId": "draft_rule_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "missing_rule_package_member_body",
+        "draftId": "draft_rule_1",
+        "member": "content/moves.json",
+    }
+    assert artifacts_of_kind(engine, "rule-package") == []
+    assert not (tmp_path / "artifacts" / "rule-package").exists()
+
+
 def test_seal_background_package_rejects_bundle_verification_failure(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
     create_tables(engine)
@@ -1087,7 +1246,7 @@ def test_seal_rule_package_rejects_missing_confirmation_ledger(tmp_path):
                 "id": "draft_rule_1",
                 "draftType": "rule-package",
                 "version": 1,
-                "content": rule_package_draft(),
+                "content": rule_package_draft_with_bodies(),
                 "validation": validation_ok("rule-package"),
             }
         ],
@@ -1125,7 +1284,7 @@ def test_seal_rule_package_uses_product_specific_confirmation_ledger(tmp_path):
                 "id": "draft_rule_1",
                 "draftType": "rule-package",
                 "version": 1,
-                "content": rule_package_draft(),
+                "content": rule_package_draft_with_bodies(),
                 "validation": validation_ok("rule-package"),
             }
         ],
@@ -1253,7 +1412,7 @@ def test_seal_rule_package_ignores_unsafe_declared_members(tmp_path):
         validation_bridge=RecordingValidationBridge(ok=True),
         bundle_bridge=RecordingBundleBridge(ok=True),
     )
-    package = rule_package_draft()
+    package = rule_package_draft_with_bodies()
     package["data"] = ["../secret.json", "content/moves.json"]
     workspace = {
         "buildWorkspace": {"confirmationLedger": rule_confirmation_ledger()},
@@ -1287,7 +1446,7 @@ def test_seal_rule_package_ignores_unsafe_draft_file_contents(tmp_path):
         validation_bridge=RecordingValidationBridge(ok=True),
         bundle_bridge=RecordingBundleBridge(ok=True),
     )
-    package = rule_package_draft()
+    package = rule_package_draft_with_bodies()
     package["data"] = ["content/moves.json"]
     package["fileContents"] = {
         "../secret.json": {"leak": True},
