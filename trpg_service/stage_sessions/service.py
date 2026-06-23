@@ -480,9 +480,11 @@ class InMemoryStageSessionService:
         return (
             "\n\nSTAGE_TOOL_GUIDE\n"
             "These are model-callable service tools, not player QQ commands. "
-            "Do not present these as QQ commands or require users to name them. "
-            "Choose them yourself when the natural-language conversation needs "
-            "persistence, material access, validation, packaging, or routing. "
+            "Do not present these as QQ commands. "
+            "Do not require users to name them. "
+            "Choose them yourself. "
+            "Call them when the natural-language conversation needs persistence, "
+            "material access, validation, packaging, or routing. "
             "Keep tool results out of player-facing text unless the result is "
             "safe and useful to explain.\n"
             + "\n".join(f"- {name}: {description}" for name, description in guide)

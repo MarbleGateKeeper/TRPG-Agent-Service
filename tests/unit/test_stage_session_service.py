@@ -225,7 +225,9 @@ async def test_stage_session_prompt_includes_compact_tool_specs():
     assert "read_conversation_events: Read current stage-session inbound user messages" in system_prompt
     assert "save_scenario_draft: Persist a build-world scenario JSON draft" in system_prompt
     assert "search_web: Use the service-owned web bridge" in system_prompt
-    assert "Do not present these as QQ commands" in system_prompt
+    assert "These are model-callable service tools, not player QQ commands." in system_prompt
+    assert "Do not present these as QQ commands." in system_prompt
+    assert "Choose them yourself." in system_prompt
 
 
 @pytest.mark.asyncio
@@ -285,7 +287,7 @@ async def test_stage_session_prompt_includes_matching_profile_references(tmp_pat
         "BUILD CANON REFERENCE",
         encoding="utf-8",
     )
-    (source / "skills" / "build-world" / "references" / "creation-texture.md").write_text(
+    (source / "skills" / "build-world" / "references" / "not-stage-core.md").write_text(
         "UNLISTED BUILD REFERENCE",
         encoding="utf-8",
     )
