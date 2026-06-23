@@ -46,6 +46,10 @@ REQUIRED_RULE_PACKAGE_CONFIRMATIONS = (
     "rule-package-overrides-conflicts",
 )
 
+MAX_RULE_PACKAGE_REPORT_ERRORS = 10
+MAX_RULE_PACKAGE_REPORT_ERROR_LENGTH = 300
+MAX_RULE_PACKAGE_REPORT_SUMMARY_LENGTH = 500
+
 BUILD_CONFIRMATION_DONE_STATUSES = {
     "accepted",
     "accepted-with-edits",
@@ -303,7 +307,13 @@ class StageBuildBundleTools:
         )
         if preseal_error is not None:
             return preseal_error
-        completeness_error = self._rule_package_completeness_error(draft, package)
+        package_id = self._package_id(request, package, "rule-package")
+        package_file = f"{package_id}.ruleengine.json"
+        completeness_error = self._rule_package_completeness_error(
+            draft,
+            package,
+            package_file,
+        )
         if completeness_error is not None:
             return completeness_error
         if self.rule_package_verification_bridge is None:
@@ -312,8 +322,6 @@ class StageBuildBundleTools:
                 "reason": "missing_rule_package_verification_bridge",
                 "draftId": draft.get("id"),
             }
-        package_id = self._package_id(request, package, "rule-package")
-        package_file = f"{package_id}.ruleengine.json"
         manifest = self._build_library_manifest(
             bundle_type="rule-package",
             package_id=package_id,
@@ -1370,6 +1378,8 @@ class StageBuildBundleTools:
         if not isinstance(errors, list):
             validation_errors.append("invalid_rule_package_verification_report.errors")
             errors = []
+        else:
+            errors = _compact_rule_package_report_errors(errors)
         examples = report.get("examples")
         if not isinstance(examples, list):
             validation_errors.append("invalid_rule_package_verification_report.examples")
@@ -1384,12 +1394,14 @@ class StageBuildBundleTools:
         if not isinstance(summary, str):
             validation_errors.append("invalid_rule_package_verification_report.summary")
             summary = ""
+        else:
+            summary = _truncate_text(
+                summary,
+                MAX_RULE_PACKAGE_REPORT_SUMMARY_LENGTH,
+            )
         if validation_errors:
             ok = False
-            errors = [
-                *validation_errors,
-                *[item for item in errors if isinstance(item, str)],
-            ]
+            errors = _compact_rule_package_report_errors([*validation_errors, *errors])
         normalized = {
             "ok": ok,
             "errors": errors,
@@ -1412,12 +1424,16 @@ class StageBuildBundleTools:
             if isinstance(report.get("contentExamples"), list)
             else []
         )
+        summary = (
+            report.get("summary")
+            if isinstance(report.get("summary"), str)
+            else ""
+        )
         return {
             "ok": True,
-            "summary": (
-                report.get("summary")
-                if isinstance(report.get("summary"), str)
-                else ""
+            "summary": _truncate_text(
+                summary,
+                MAX_RULE_PACKAGE_REPORT_SUMMARY_LENGTH,
             ),
             "exampleCount": len(examples),
             "contentExampleCount": len(content_examples),
@@ -1426,7 +1442,7 @@ class StageBuildBundleTools:
     def _compact_rule_package_failure_report(self, report: dict) -> dict:
         compact = self._compact_rule_package_verification(report)
         compact["ok"] = False
-        compact["errors"] = (
+        compact["errors"] = _compact_rule_package_report_errors(
             report.get("errors") if isinstance(report.get("errors"), list) else []
         )
         if isinstance(report.get("returncode"), int):
@@ -1522,6 +1538,7 @@ class StageBuildBundleTools:
         self,
         draft: dict,
         package: dict,
+        package_file: str,
     ) -> dict | None:
         draft_id = draft.get("id")
         engine_source = self._package_engine_source(package)
@@ -1544,7 +1561,6 @@ class StageBuildBundleTools:
                 "draftId": draft_id,
             }
         member_contents = self._member_contents(package)
-        package_file = f"{self._package_id({}, package, 'rule-package')}.ruleengine.json"
         for member in self._rule_package_declared_members(package, package_file):
             if member not in member_contents:
                 return {
@@ -1641,6 +1657,8 @@ class StageBuildBundleTools:
             return None
         normalized = value.strip().replace("\\", "/")
         raw_parts = normalized.split("/")
+        if any(":" in part for part in raw_parts):
+            return None
         if any(part in {"", ".", ".."} for part in raw_parts):
             return None
         path = PurePosixPath(normalized)
@@ -1661,6 +1679,28 @@ def _string_list(value) -> list[str]:
     if not isinstance(value, list):
         return []
     return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+
+
+def _compact_rule_package_report_errors(errors: list) -> list[str]:
+    return [
+        _truncate_text(
+            _rule_package_report_error_text(error),
+            MAX_RULE_PACKAGE_REPORT_ERROR_LENGTH,
+        )
+        for error in errors[:MAX_RULE_PACKAGE_REPORT_ERRORS]
+    ]
+
+
+def _rule_package_report_error_text(error) -> str:
+    if isinstance(error, str):
+        return error
+    return json.dumps(error, ensure_ascii=False, default=str, sort_keys=True)
+
+
+def _truncate_text(value: str, max_length: int) -> str:
+    if len(value) <= max_length:
+        return value
+    return f"{value[: max_length - 3]}..."
 
 
 def _normalized_status(value) -> str | None:
@@ -1747,6 +1787,8 @@ def _safe_zip_member_path(value) -> str | None:
         return None
     normalized = value.strip().replace("\\", "/")
     raw_parts = normalized.split("/")
+    if any(":" in part for part in raw_parts):
+        return None
     if any(part in {"", ".", ".."} for part in raw_parts):
         return None
     path = PurePosixPath(normalized)

@@ -1,15 +1,22 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import textwrap
 
 
+MAX_REPORT_ERRORS = 10
+MAX_REPORT_ERROR_LENGTH = 300
+MAX_REPORT_SUMMARY_LENGTH = 500
+
+
 class RulePackageVerificationBridge:
-    def __init__(self, skill_source_root: str | Path):
+    def __init__(self, skill_source_root: str | Path, timeout_sec: float = 30.0):
         self.skill_source_root = Path(skill_source_root)
+        self.timeout_sec = timeout_sec
 
     def verify(self, bundle_dir: str | Path) -> dict:
         bundle_dir = Path(bundle_dir)
@@ -32,23 +39,53 @@ class RulePackageVerificationBridge:
             str(verifier_script),
             str(bundle_dir),
         ]
-        completed = subprocess.run(
-            helper_command,
-            cwd=str(self.skill_source_root),
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            capture_output=True,
-            check=False,
+        try:
+            completed = subprocess.run(
+                helper_command,
+                cwd=str(self.skill_source_root),
+                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                capture_output=True,
+                check=False,
+                timeout=self.timeout_sec,
+            )
+        except subprocess.TimeoutExpired as exc:
+            timeout_text = f"{self.timeout_sec:g}"
+            return {
+                "command": command,
+                "returncode": -1,
+                "stdout": _timeout_output(exc.stdout),
+                "stderr": _timeout_output(exc.stderr),
+                "timed_out": True,
+                "timeout_error": (
+                    f"source verifier timed out after {timeout_text} seconds"
+                ),
+            }
+        return _completed_payload(
+            command,
+            completed.returncode,
+            completed.stdout,
+            completed.stderr,
         )
-        return {
-            "command": command,
-            "returncode": completed.returncode,
-            "stdout": completed.stdout,
-            "stderr": completed.stderr,
-        }
 
     def _parse_envelope(self, completed: dict) -> dict:
+        if completed.get("timed_out") is True:
+            return {
+                "report": {
+                    "ok": False,
+                    "errors": [
+                        completed.get("timeout_error") or "source verifier timed out"
+                    ],
+                    "examples": [],
+                    "contentExamples": [],
+                    "summary": "source verifier timed out",
+                },
+                "stdout": completed["stdout"],
+                "stderr": completed["stderr"],
+                "returncode": completed["returncode"],
+            }
         try:
             envelope = json.loads(completed["stdout"])
         except json.JSONDecodeError:
@@ -112,6 +149,8 @@ def _normalize_report(value: dict) -> dict:
     if not isinstance(errors, list):
         validation_errors.append("invalid_rule_package_verification_report.errors")
         errors = []
+    else:
+        errors = _compact_errors(errors)
     examples = report.get("examples")
     if not isinstance(examples, list):
         validation_errors.append("invalid_rule_package_verification_report.examples")
@@ -126,12 +165,11 @@ def _normalize_report(value: dict) -> dict:
     if not isinstance(summary, str):
         validation_errors.append("invalid_rule_package_verification_report.summary")
         summary = ""
+    else:
+        summary = _truncate_report_text(summary, MAX_REPORT_SUMMARY_LENGTH)
     if validation_errors:
         ok = False
-        errors = [
-            *validation_errors,
-            *[item for item in errors if isinstance(item, str)],
-        ]
+        errors = _compact_errors([*validation_errors, *errors])
     return {
         "ok": ok,
         "errors": errors,
@@ -139,6 +177,47 @@ def _normalize_report(value: dict) -> dict:
         "contentExamples": content_examples,
         "summary": summary,
     }
+
+
+def _completed_payload(
+    command: list[str],
+    returncode: int,
+    stdout: str,
+    stderr: str,
+) -> dict:
+    return {
+        "command": command,
+        "returncode": returncode,
+        "stdout": stdout,
+        "stderr": stderr,
+    }
+
+
+def _timeout_output(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return str(value)
+
+
+def _compact_errors(errors: list) -> list[str]:
+    return [
+        _truncate_report_text(_error_text(error), MAX_REPORT_ERROR_LENGTH)
+        for error in errors[:MAX_REPORT_ERRORS]
+    ]
+
+
+def _error_text(error) -> str:
+    if isinstance(error, str):
+        return error
+    return json.dumps(error, ensure_ascii=False, default=str, sort_keys=True)
+
+
+def _truncate_report_text(value: str, max_length: int) -> str:
+    if len(value) <= max_length:
+        return value
+    return f"{value[: max_length - 3]}..."
 
 
 def _non_dict_report() -> dict:
@@ -159,6 +238,8 @@ _VERIFY_HELPER = textwrap.dedent(
     import json
     import sys
     from pathlib import Path
+
+    sys.dont_write_bytecode = True
 
     verifier_script = Path(sys.argv[1])
     bundle_dir = Path(sys.argv[2])

@@ -22,6 +22,9 @@ def write_fake_source_verifier(source_root: Path) -> None:
         "        }\n"
         "    if mode == 'raise':\n"
         "        raise RuntimeError('verifier exploded')\n"
+        "    if mode == 'sleep':\n"
+        "        import time\n"
+        "        time.sleep(5)\n"
         "    if mode == 'non-dict':\n"
         "        return ['not', 'a', 'dict']\n"
         "    if mode == 'malformed':\n"
@@ -76,6 +79,34 @@ def test_rule_package_verification_bridge_uses_source_verifier_subprocess(tmp_pa
     assert report["returncode"] == 0
     assert isinstance(report["stdout"], str)
     assert isinstance(report["stderr"], str)
+
+
+def test_rule_package_verification_bridge_does_not_write_source_pycache(tmp_path):
+    source = tmp_path / "source"
+    bundle_dir = tmp_path / "risk-die.ruleengine"
+    write_fake_source_verifier(source)
+    write_ruleengine_package(bundle_dir, source)
+
+    report = RulePackageVerificationBridge(source).verify(bundle_dir)
+
+    assert report["ok"] is True
+    assert list(source.rglob("__pycache__")) == []
+
+
+def test_rule_package_verification_bridge_times_out_fail_closed(tmp_path):
+    source = tmp_path / "source"
+    bundle_dir = tmp_path / "risk-die.ruleengine"
+    write_fake_source_verifier(source)
+    write_ruleengine_package(bundle_dir, source, mode="sleep")
+
+    report = RulePackageVerificationBridge(source, timeout_sec=0.1).verify(bundle_dir)
+
+    assert report["ok"] is False
+    assert report["summary"] == "source verifier timed out"
+    assert report["errors"] == ["source verifier timed out after 0.1 seconds"]
+    assert report["examples"] == []
+    assert report["contentExamples"] == []
+    assert report["returncode"] == -1
 
 
 def test_rule_package_verification_bridge_normalizes_malformed_report_fail_closed(

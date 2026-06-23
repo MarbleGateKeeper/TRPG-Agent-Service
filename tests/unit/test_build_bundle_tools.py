@@ -85,6 +85,35 @@ class MalformedTruthyRulePackageVerificationBridge:
         }
 
 
+class NoisyFailingRulePackageVerificationBridge:
+    def __init__(self):
+        self.calls = []
+
+    def verify(self, bundle_dir: Path) -> dict:
+        self.calls.append(Path(bundle_dir))
+        return {
+            "ok": False,
+            "summary": "S" * 2000,
+            "examples": [
+                {"desc": f"example {index}", "passed": False}
+                for index in range(25)
+            ],
+            "contentExamples": [
+                {"desc": f"content {index}", "passed": False}
+                for index in range(15)
+            ],
+            "errors": [
+                {"message": "structured error", "detail": "D" * 500},
+                "E" * 2000,
+                *[f"extra error {index}" for index in range(30)],
+            ],
+            "stdout": "raw stdout must not escape" * 100,
+            "stderr": "raw stderr must not escape" * 100,
+            "command": ["python", "verify_bundle.py", str(bundle_dir)],
+            "returncode": 1,
+        }
+
+
 def scenario_draft() -> dict:
     return {
         "meta": {
@@ -1170,6 +1199,49 @@ def test_seal_rule_package_rejects_declared_member_without_body(tmp_path):
     assert not (tmp_path / "artifacts" / "rule-package").exists()
 
 
+def test_seal_rule_package_rejects_missing_member_body_with_request_bundle_id(
+    tmp_path,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+        rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
+    )
+    package = rule_package_draft_with_bodies()
+    package["data"] = ["risk-die.ruleengine.json"]
+    package["fileContents"] = {"content/moves.json": [{"id": "draft-push"}]}
+    workspace = {
+        "buildWorkspace": {"confirmationLedger": rule_confirmation_ledger()},
+        "draftVersions": [
+            {
+                "id": "draft_rule_1",
+                "draftType": "rule-package",
+                "version": 1,
+                "content": package,
+                "validation": validation_ok("rule-package"),
+            }
+        ],
+    }
+
+    result = tools.seal_rule_package(
+        {"draftId": "draft_rule_1", "bundleId": "renamed"},
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "missing_rule_package_member_body",
+        "draftId": "draft_rule_1",
+        "member": "risk-die.ruleengine.json",
+    }
+    assert artifacts_of_kind(engine, "rule-package") == []
+    assert "sealedRulePackage" not in workspace["buildWorkspace"]
+
+
 def test_seal_background_package_rejects_bundle_verification_failure(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
     create_tables(engine)
@@ -1285,6 +1357,60 @@ def test_seal_rule_package_rejects_truthy_malformed_ok(tmp_path):
     }
     assert len(malformed_bridge.calls) == 1
     assert not malformed_bridge.calls[0].exists()
+    assert artifacts_of_kind(engine, "rule-package") == []
+    assert "sealedRulePackage" not in workspace["buildWorkspace"]
+
+
+def test_seal_rule_package_bounds_source_verification_failure_payload(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    noisy_bridge = NoisyFailingRulePackageVerificationBridge()
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+        rule_package_verification_bridge=noisy_bridge,
+    )
+    workspace = {
+        "buildWorkspace": {"confirmationLedger": rule_confirmation_ledger()},
+        "draftVersions": [
+            {
+                "id": "draft_rule_1",
+                "draftType": "rule-package",
+                "version": 1,
+                "content": rule_package_draft_with_bodies(),
+                "validation": validation_ok("rule-package"),
+            }
+        ],
+    }
+
+    result = tools.seal_rule_package({"draftId": "draft_rule_1"}, workspace)
+
+    assert result["ok"] is False
+    assert result["reason"] == "rule_package_source_verification_failed"
+    report = result["report"]
+    assert set(report) == {
+        "ok",
+        "summary",
+        "errors",
+        "exampleCount",
+        "contentExampleCount",
+        "returncode",
+    }
+    assert report["ok"] is False
+    assert len(report["summary"]) <= 500
+    assert len(report["errors"]) <= 10
+    assert all(isinstance(error, str) for error in report["errors"])
+    assert all(len(error) <= 300 for error in report["errors"])
+    assert report["exampleCount"] == 25
+    assert report["contentExampleCount"] == 15
+    assert report["returncode"] == 1
+    assert "stdout" not in report
+    assert "stderr" not in report
+    assert "command" not in report
+    assert "examples" not in report
+    assert "contentExamples" not in report
     assert artifacts_of_kind(engine, "rule-package") == []
     assert "sealedRulePackage" not in workspace["buildWorkspace"]
 
@@ -1655,7 +1781,13 @@ def test_seal_rule_package_ignores_unsafe_declared_members(tmp_path):
         rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
     )
     package = rule_package_draft_with_bodies()
-    package["data"] = ["../secret.json", "content/moves.json"]
+    package["data"] = [
+        "../secret.json",
+        "C:/x.json",
+        "C:\\x.json",
+        "folder/C:/x.json",
+        "content/moves.json",
+    ]
     workspace = {
         "buildWorkspace": {"confirmationLedger": rule_confirmation_ledger()},
         "draftVersions": [
@@ -1676,6 +1808,11 @@ def test_seal_rule_package_ignores_unsafe_declared_members(tmp_path):
     with ZipFile(Path(artifact["path"]), "r") as archive:
         names = set(archive.namelist())
     assert "../secret.json" not in names
+    assert "C:/x.json" not in names
+    assert "C:\\x.json" not in names
+    assert "folder/C:/x.json" not in names
+    assert "C/x.json" not in names
+    assert "folder/C/x.json" not in names
     assert "content/moves.json" in names
 
 
@@ -1693,6 +1830,9 @@ def test_seal_rule_package_ignores_unsafe_draft_file_contents(tmp_path):
     package["data"] = ["content/moves.json"]
     package["fileContents"] = {
         "../secret.json": {"leak": True},
+        "C:/x.json": {"leak": True},
+        "C:\\x.json": {"leak": True},
+        "folder/C:/x.json": {"leak": True},
         "content/moves.json": [{"id": "safe-draft-move"}],
     }
     workspace = {
@@ -1717,6 +1857,11 @@ def test_seal_rule_package_ignores_unsafe_draft_file_contents(tmp_path):
         moves = json.loads(archive.read("content/moves.json").decode("utf-8"))
     assert "../secret.json" not in names
     assert "secret.json" not in names
+    assert "C:/x.json" not in names
+    assert "C:\\x.json" not in names
+    assert "folder/C:/x.json" not in names
+    assert "C/x.json" not in names
+    assert "folder/C/x.json" not in names
     assert moves == [{"id": "safe-draft-move"}]
 
 
