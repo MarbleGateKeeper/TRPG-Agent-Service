@@ -289,9 +289,7 @@ class FloorRuntime:
         if self._is_removed_trpg_stage_command(text):
             return []
         active_stage = self._active_group_stage(event)
-        if active_stage is not None and self._is_removed_trpg_job_scaffold_command(text):
-            return []
-        if active_stage is None and self._is_removed_trpg_job_scaffold_command(text):
+        if self._is_removed_trpg_job_scaffold_command(text):
             return []
         if active_stage is not None:
             if self._is_stage_cancel_request(text):
@@ -340,12 +338,8 @@ class FloorRuntime:
             )
         context = self._context_for(event)
         if context is None:
-            if (actions := await self._record_job_input_async(event)) is not None:
-                return actions
             return []
         if event.scope == "private" and not self._has_private_run_context(event.user_id):
-            if (actions := await self._record_job_input_async(event)) is not None:
-                return actions
             return []
         if (rewrite_instruction := self._safety_rewrite_instruction(text)) is not None:
             return self._handle_safety_rewrite(event, context, rewrite_instruction)
@@ -377,8 +371,6 @@ class FloorRuntime:
             return self._status(event, context)
         if self._safety_pause_active(context.run_id):
             return self._safety_pause_message(event, context)
-        if (actions := await self._record_job_input_async(event)) is not None:
-            return actions
         if self._is_unknown_slash_command(text):
             return []
         self._record_message(event, context)
@@ -1201,12 +1193,6 @@ class FloorRuntime:
                 )
             )
         return actions
-
-    def _record_job_input(self, event: NormalizedNapCatEvent) -> list[dict] | None:
-        return None
-
-    async def _record_job_input_async(self, event: NormalizedNapCatEvent) -> list[dict] | None:
-        return None
 
     def _group_message(self, group_id: str, message: str) -> list[dict]:
         return [
