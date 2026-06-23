@@ -1,97 +1,66 @@
-import json
 from pathlib import Path
 
 from trpg_service.engine_bridge.rule_package import RulePackageVerificationBridge
 
 
-SOURCE_SKILL = Path(r"D:\Workspace\TRPG Discussion")
+def write_fake_source_verifier(source_root: Path) -> None:
+    engine_dir = source_root / "engine"
+    engine_dir.mkdir(parents=True)
+    (engine_dir / "verify_bundle.py").write_text(
+        "from pathlib import Path\n\n"
+        "def verify_bundle(bundle_dir):\n"
+        "    bundle_dir = Path(bundle_dir)\n"
+        "    mode = (bundle_dir / 'mode.txt').read_text(encoding='utf-8').strip()\n"
+        "    expected_cwd = (bundle_dir / 'expected-cwd.txt').read_text(encoding='utf-8')\n"
+        "    if str(Path.cwd()) != expected_cwd:\n"
+        "        return {\n"
+        "            'ok': False,\n"
+        "            'errors': [f'wrong cwd: {Path.cwd()}'],\n"
+        "            'examples': [],\n"
+        "            'contentExamples': [],\n"
+        "            'summary': 'wrong cwd',\n"
+        "        }\n"
+        "    if mode == 'raise':\n"
+        "        raise RuntimeError('verifier exploded')\n"
+        "    if mode == 'non-dict':\n"
+        "        return ['not', 'a', 'dict']\n"
+        "    if mode == 'malformed':\n"
+        "        return {\n"
+        "            'ok': 'false',\n"
+        "            'errors': 'bad errors',\n"
+        "            'examples': 'bad examples',\n"
+        "            'contentExamples': 'bad content examples',\n"
+        "            'summary': {'bad': 'summary'},\n"
+        "        }\n"
+        "    return {\n"
+        "        'ok': True,\n"
+        "        'errors': [],\n"
+        "        'examples': [{'desc': 'risk die adds one', 'passed': True}],\n"
+        "        'contentExamples': [{'desc': 'item content is usable', 'passed': True}],\n"
+        "        'summary': 'Rule examples 1/1',\n"
+        "    }\n",
+        encoding="utf-8",
+    )
 
 
-def write_ruleengine_package(bundle_dir: Path) -> None:
+def write_ruleengine_package(
+    bundle_dir: Path,
+    source_root: Path,
+    *,
+    mode: str = "success",
+) -> None:
     bundle_dir.mkdir(parents=True)
-    (bundle_dir / "content").mkdir()
-    (bundle_dir / "risk-die.ruleengine.json").write_text(
-        json.dumps(
-            {
-                "meta": {"id": "risk-die", "version": "0.1.0"},
-                "entry": "engine.py",
-                "rulesDoc": "rules.md",
-                "vocab": "vocab.json",
-                "contentSchema": "content-schema.json",
-                "content": ["content/items.json"],
-            },
-            ensure_ascii=False,
-            indent=2,
-            sort_keys=True,
-        ),
-        encoding="utf-8",
-    )
-    (bundle_dir / "engine.py").write_text(
-        "def resolve(request, state):\n"
-        "    risk = int(request.get('risk', 1))\n"
-        "    return {'ok': True, 'risk': risk, 'total': risk + 1}\n\n"
-        "def run_examples():\n"
-        "    result = resolve({'risk': 2}, {})\n"
-        "    return [{'desc': 'risk die adds one', 'passed': result['total'] == 3}]\n\n"
-        "def validate_content(content_type, item):\n"
-        "    return []\n\n"
-        "def can_create(item, state=None):\n"
-        "    return True\n\n"
-        "def content_examples():\n"
-        "    return [{'desc': 'item content is usable', 'passed': True}]\n",
-        encoding="utf-8",
-    )
-    (bundle_dir / "rules.md").write_text(
-        "# Risk Die\n\nRoll a risk die and add one.",
-        encoding="utf-8",
-    )
-    (bundle_dir / "vocab.json").write_text(
-        json.dumps({"abilities": ["push"]}, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    (bundle_dir / "content-schema.json").write_text(
-        json.dumps(
-            {
-                "types": {
-                    "item": {
-                        "shape": {
-                            "required": ["id", "type", "name", "ability"],
-                            "fields": {
-                                "id": {"type": "string"},
-                                "type": {"type": "string"},
-                                "name": {"type": "string"},
-                                "ability": {"type": "string"},
-                            },
-                        },
-                        "vocabRefs": [{"path": "ability", "vocab": "abilities"}],
-                        "runtimeExtensible": {
-                            "stage": "prepare",
-                            "createGate": "can_create",
-                        },
-                    }
-                }
-            },
-            ensure_ascii=False,
-            indent=2,
-            sort_keys=True,
-        ),
-        encoding="utf-8",
-    )
-    (bundle_dir / "content" / "items.json").write_text(
-        json.dumps(
-            [{"id": "rope", "type": "item", "name": "Rope", "ability": "push"}],
-            ensure_ascii=False,
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
+    (bundle_dir / "mode.txt").write_text(mode, encoding="utf-8")
+    (bundle_dir / "expected-cwd.txt").write_text(str(source_root), encoding="utf-8")
 
 
-def test_rule_package_verification_bridge_uses_source_verifier(tmp_path):
+def test_rule_package_verification_bridge_uses_source_verifier_subprocess(tmp_path):
+    source = tmp_path / "source"
     bundle_dir = tmp_path / "risk-die.ruleengine"
-    write_ruleengine_package(bundle_dir)
+    write_fake_source_verifier(source)
+    write_ruleengine_package(bundle_dir, source)
 
-    report = RulePackageVerificationBridge(SOURCE_SKILL).verify(bundle_dir)
+    report = RulePackageVerificationBridge(source).verify(bundle_dir)
 
     assert report["ok"] is True
     assert report["errors"] == []
@@ -101,9 +70,67 @@ def test_rule_package_verification_bridge_uses_source_verifier(tmp_path):
     assert report["contentExamples"] == [
         {"desc": "item content is usable", "passed": True}
     ]
-    assert "summary" in report
+    assert report["summary"] == "Rule examples 1/1"
     assert Path(report["command"][-2]).name == "verify_bundle.py"
     assert Path(report["command"][-1]) == bundle_dir
     assert report["returncode"] == 0
     assert isinstance(report["stdout"], str)
     assert isinstance(report["stderr"], str)
+
+
+def test_rule_package_verification_bridge_normalizes_malformed_report_fail_closed(
+    tmp_path,
+):
+    source = tmp_path / "source"
+    bundle_dir = tmp_path / "risk-die.ruleengine"
+    write_fake_source_verifier(source)
+    write_ruleengine_package(bundle_dir, source, mode="malformed")
+
+    report = RulePackageVerificationBridge(source).verify(bundle_dir)
+
+    assert report["ok"] is False
+    assert report["errors"] == [
+        "invalid_rule_package_verification_report.ok",
+        "invalid_rule_package_verification_report.errors",
+        "invalid_rule_package_verification_report.examples",
+        "invalid_rule_package_verification_report.contentExamples",
+        "invalid_rule_package_verification_report.summary",
+    ]
+    assert report["examples"] == []
+    assert report["contentExamples"] == []
+    assert report["summary"] == ""
+    assert report["returncode"] == 0
+
+
+def test_rule_package_verification_bridge_handles_verifier_exception(tmp_path):
+    source = tmp_path / "source"
+    bundle_dir = tmp_path / "risk-die.ruleengine"
+    write_fake_source_verifier(source)
+    write_ruleengine_package(bundle_dir, source, mode="raise")
+
+    report = RulePackageVerificationBridge(source).verify(bundle_dir)
+
+    assert report["ok"] is False
+    assert report["errors"] == [
+        "source verifier failed: RuntimeError('verifier exploded')"
+    ]
+    assert report["examples"] == []
+    assert report["contentExamples"] == []
+    assert report["summary"] == "source verifier exception"
+    assert report["returncode"] == 1
+
+
+def test_rule_package_verification_bridge_handles_non_dict_report(tmp_path):
+    source = tmp_path / "source"
+    bundle_dir = tmp_path / "risk-die.ruleengine"
+    write_fake_source_verifier(source)
+    write_ruleengine_package(bundle_dir, source, mode="non-dict")
+
+    report = RulePackageVerificationBridge(source).verify(bundle_dir)
+
+    assert report["ok"] is False
+    assert report["errors"] == ["source verifier returned a non-object report"]
+    assert report["examples"] == []
+    assert report["contentExamples"] == []
+    assert report["summary"] == "source verifier invalid report"
+    assert report["returncode"] == 1

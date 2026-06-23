@@ -70,6 +70,21 @@ class FailingRulePackageVerificationBridge:
         }
 
 
+class MalformedTruthyRulePackageVerificationBridge:
+    def __init__(self):
+        self.calls = []
+
+    def verify(self, bundle_dir: Path) -> dict:
+        self.calls.append(Path(bundle_dir))
+        return {
+            "ok": "false",
+            "summary": "Malformed verifier report.",
+            "examples": [{"desc": "bad truthy ok", "passed": False}],
+            "contentExamples": [],
+            "errors": [],
+        }
+
+
 def scenario_draft() -> dict:
     return {
         "meta": {
@@ -866,8 +881,11 @@ def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_regis
     assert moves == [{"id": "draft-push"}]
     assert bundle_bridge.calls == [bundle_path]
     assert len(rule_bridge.calls) == 1
-    assert rule_bridge.calls[0].is_dir()
-    assert rule_bridge.calls[0].parent.name == ".rule-package-source-verification"
+    assert not rule_bridge.calls[0].exists()
+    assert rule_bridge.calls[0].parent.name.startswith(
+        ".rule-package-source-verification-"
+    )
+    assert not any(bundle_path.parent.glob(".rule-package-source-verification*"))
     assert artifact["source"]["rulePackageVerification"] == {
         "ok": True,
         "summary": "Rule examples 1/1, content examples 1/1.",
@@ -1197,20 +1215,64 @@ def test_seal_rule_package_rejects_source_verification_failure(tmp_path):
 
     result = tools.seal_rule_package({"draftId": "draft_rule_1"}, workspace)
 
-    assert result == {
+    assert result["ok"] is False
+    assert result["reason"] == "rule_package_source_verification_failed"
+    assert result["draftId"] == "draft_rule_1"
+    assert result["report"] == {
         "ok": False,
-        "reason": "rule_package_source_verification_failed",
-        "draftId": "draft_rule_1",
-        "report": {
-            "ok": False,
             "summary": "瑙勫垯渚嬮\uE55B 0/1",
-            "examples": [{"desc": "bad example", "passed": False}],
-            "contentExamples": [],
-            "errors": ["run_examples() failed"],
-        },
+        "errors": ["run_examples() failed"],
+        "exampleCount": 1,
+        "contentExampleCount": 0,
     }
     assert len(failing_bridge.calls) == 1
-    assert failing_bridge.calls[0].is_dir()
+    assert not failing_bridge.calls[0].exists()
+    assert not any(
+        (tmp_path / "artifacts" / "rule-package").glob(
+            ".rule-package-source-verification*"
+        )
+    )
+    assert artifacts_of_kind(engine, "rule-package") == []
+    assert "sealedRulePackage" not in workspace["buildWorkspace"]
+
+
+def test_seal_rule_package_rejects_truthy_malformed_ok(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    malformed_bridge = MalformedTruthyRulePackageVerificationBridge()
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+        rule_package_verification_bridge=malformed_bridge,
+    )
+    workspace = {
+        "buildWorkspace": {"confirmationLedger": rule_confirmation_ledger()},
+        "draftVersions": [
+            {
+                "id": "draft_rule_1",
+                "draftType": "rule-package",
+                "version": 1,
+                "content": rule_package_draft_with_bodies(),
+                "validation": validation_ok("rule-package"),
+            }
+        ],
+    }
+
+    result = tools.seal_rule_package({"draftId": "draft_rule_1"}, workspace)
+
+    assert result["ok"] is False
+    assert result["reason"] == "rule_package_source_verification_failed"
+    assert result["report"] == {
+        "ok": False,
+        "summary": "Malformed verifier report.",
+        "errors": ["invalid_rule_package_verification_report.ok"],
+        "exampleCount": 1,
+        "contentExampleCount": 0,
+    }
+    assert len(malformed_bridge.calls) == 1
+    assert not malformed_bridge.calls[0].exists()
     assert artifacts_of_kind(engine, "rule-package") == []
     assert "sealedRulePackage" not in workspace["buildWorkspace"]
 
@@ -1246,6 +1308,7 @@ def test_seal_rule_package_rejects_missing_source_verification_bridge(tmp_path):
     }
     assert artifacts_of_kind(engine, "rule-package") == []
     assert "sealedRulePackage" not in workspace["buildWorkspace"]
+    assert not (tmp_path / "artifacts" / "rule-package").exists()
 
 
 def test_seal_background_package_rejects_missing_confirmation_ledger(tmp_path):

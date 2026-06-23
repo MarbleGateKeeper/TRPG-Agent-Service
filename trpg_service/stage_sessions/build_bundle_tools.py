@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 from pathlib import PurePosixPath
 import re
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 from zipfile import ZipFile
 
@@ -303,6 +304,12 @@ class StageBuildBundleTools:
         completeness_error = self._rule_package_completeness_error(draft, package)
         if completeness_error is not None:
             return completeness_error
+        if self.rule_package_verification_bridge is None:
+            return {
+                "ok": False,
+                "reason": "missing_rule_package_verification_bridge",
+                "draftId": draft.get("id"),
+            }
         package_id = self._package_id(request, package, "rule-package")
         package_file = f"{package_id}.ruleengine.json"
         manifest = self._build_library_manifest(
@@ -338,23 +345,25 @@ class StageBuildBundleTools:
                 "reason": "rule_package_bundle_verification_failed",
                 "verificationReport": verification_report,
             }
-        if self.rule_package_verification_bridge is None:
-            return {
-                "ok": False,
-                "reason": "missing_rule_package_verification_bridge",
-                "draftId": draft.get("id"),
-            }
-        rule_engine_dir = self._extract_rule_package_verification_dir(
-            bundle_path,
-            package_id,
-        )
-        rule_report = self.rule_package_verification_bridge.verify(rule_engine_dir)
-        if not bool(rule_report.get("ok")):
+        with TemporaryDirectory(
+            prefix=".rule-package-source-verification-",
+            dir=bundle_path.parent,
+        ) as verification_root:
+            rule_engine_dir = Path(verification_root) / f"{package_id}.ruleengine"
+            self._extract_rule_package_verification_dir(
+                bundle_path,
+                rule_engine_dir,
+            )
+            raw_rule_report = self.rule_package_verification_bridge.verify(
+                rule_engine_dir
+            )
+            rule_report = self._normalize_rule_package_report(raw_rule_report)
+        if rule_report.get("ok") is not True:
             return {
                 "ok": False,
                 "reason": "rule_package_source_verification_failed",
                 "draftId": draft["id"],
-                "report": rule_report,
+                "report": self._compact_rule_package_failure_report(rule_report),
             }
         rule_package_verification = self._compact_rule_package_verification(rule_report)
         with session_scope(self.engine) as session:
@@ -1273,13 +1282,8 @@ class StageBuildBundleTools:
     def _extract_rule_package_verification_dir(
         self,
         bundle_path: Path,
-        package_id: str,
+        target_dir: Path,
     ) -> Path:
-        target_dir = (
-            bundle_path.parent
-            / ".rule-package-source-verification"
-            / f"{package_id}-{uuid4().hex}.ruleengine"
-        )
         target_dir.mkdir(parents=True, exist_ok=True)
         with ZipFile(bundle_path, "r") as archive:
             for info in archive.infolist():
@@ -1293,8 +1297,62 @@ class StageBuildBundleTools:
                 destination.write_bytes(archive.read(info))
         return target_dir
 
+    def _normalize_rule_package_report(self, value) -> dict:
+        if not isinstance(value, dict):
+            return {
+                "ok": False,
+                "errors": ["source verifier returned a non-object report"],
+                "examples": [],
+                "contentExamples": [],
+                "summary": "source verifier invalid report",
+            }
+        report = json.loads(json.dumps(value, ensure_ascii=False, default=str))
+        validation_errors = []
+        ok = report.get("ok")
+        if not isinstance(ok, bool):
+            validation_errors.append("invalid_rule_package_verification_report.ok")
+            ok = False
+        errors = report.get("errors")
+        if not isinstance(errors, list):
+            validation_errors.append("invalid_rule_package_verification_report.errors")
+            errors = []
+        examples = report.get("examples")
+        if not isinstance(examples, list):
+            validation_errors.append("invalid_rule_package_verification_report.examples")
+            examples = []
+        content_examples = report.get("contentExamples")
+        if not isinstance(content_examples, list):
+            validation_errors.append(
+                "invalid_rule_package_verification_report.contentExamples"
+            )
+            content_examples = []
+        summary = report.get("summary")
+        if not isinstance(summary, str):
+            validation_errors.append("invalid_rule_package_verification_report.summary")
+            summary = ""
+        if validation_errors:
+            ok = False
+            errors = [
+                *validation_errors,
+                *[item for item in errors if isinstance(item, str)],
+            ]
+        normalized = {
+            "ok": ok,
+            "errors": errors,
+            "examples": examples,
+            "contentExamples": content_examples,
+            "summary": summary,
+        }
+        if isinstance(report.get("returncode"), int):
+            normalized["returncode"] = report["returncode"]
+        return normalized
+
     def _compact_rule_package_verification(self, report: dict) -> dict:
-        examples = report.get("examples") if isinstance(report.get("examples"), list) else []
+        examples = (
+            report.get("examples")
+            if isinstance(report.get("examples"), list)
+            else []
+        )
         content_examples = (
             report.get("contentExamples")
             if isinstance(report.get("contentExamples"), list)
@@ -1302,10 +1360,24 @@ class StageBuildBundleTools:
         )
         return {
             "ok": True,
-            "summary": report.get("summary") if isinstance(report.get("summary"), str) else "",
+            "summary": (
+                report.get("summary")
+                if isinstance(report.get("summary"), str)
+                else ""
+            ),
             "exampleCount": len(examples),
             "contentExampleCount": len(content_examples),
         }
+
+    def _compact_rule_package_failure_report(self, report: dict) -> dict:
+        compact = self._compact_rule_package_verification(report)
+        compact["ok"] = False
+        compact["errors"] = (
+            report.get("errors") if isinstance(report.get("errors"), list) else []
+        )
+        if isinstance(report.get("returncode"), int):
+            compact["returncode"] = report["returncode"]
+        return compact
 
     def _validation_failure_reason(self, validation_report: dict) -> str:
         failed_check = next(
