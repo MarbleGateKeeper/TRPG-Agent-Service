@@ -134,8 +134,11 @@ class StageMaterialTools:
 
     def read_material(self, request: dict, workspace: dict) -> dict:
         material_ref = request.get("materialRef") if isinstance(request, dict) else None
+        material_entry = None
         if not isinstance(material_ref, dict):
-            material_ref = self._workspace_material_ref(request, workspace)
+            material_entry = self._workspace_material_entry(request, workspace)
+            if material_entry is not None:
+                material_ref = dict(material_entry)
         if not isinstance(material_ref, dict):
             return {
                 "requestId": request.get("id") if isinstance(request, dict) else None,
@@ -145,17 +148,23 @@ class StageMaterialTools:
         if material_ref.get("kind") == "url" and isinstance(material_ref.get("url"), str):
             fetcher = self.url_material_fetcher or UrlMaterialFetcher()
             material = fetcher.fetch(material_ref["url"])
-            return {"requestId": request.get("id"), **material}
+            result = {"requestId": request.get("id"), **material}
+            _record_material_read(material_entry, result)
+            return result
         if material_ref.get("kind") == "artifact" and isinstance(
             material_ref.get("artifactId"),
             str,
         ):
-            return self._read_artifact_material(request.get("id"), material_ref, workspace)
-        return {
+            result = self._read_artifact_material(request.get("id"), material_ref, workspace)
+            _record_material_read(material_entry, result)
+            return result
+        result = {
             "requestId": request.get("id"),
             "status": "unsupported",
             "materialRef": material_ref,
         }
+        _record_material_read(material_entry, result)
+        return result
 
     def _material_refs_from_search_result(self, request: dict, result: dict) -> list[dict]:
         if result.get("status") != "readable":
@@ -187,7 +196,7 @@ class StageMaterialTools:
             refs.append(ref)
         return refs
 
-    def _workspace_material_ref(self, request: dict, workspace: dict) -> dict | None:
+    def _workspace_material_entry(self, request: dict, workspace: dict) -> dict | None:
         material_id = request.get("materialId") if isinstance(request, dict) else None
         if not isinstance(material_id, str) or not material_id.strip():
             return None
@@ -195,7 +204,7 @@ class StageMaterialTools:
             if not isinstance(material, dict):
                 continue
             if material.get("id") == material_id.strip():
-                return dict(material)
+                return material
         return None
 
     def _read_artifact_material(
@@ -472,6 +481,47 @@ def _artifact_matches_contract(artifact, contract: str) -> bool:
     return True
 
 
+def _record_material_read(material_entry: dict | None, result: dict) -> None:
+    if material_entry is None:
+        return
+    status = result.get("status")
+    if isinstance(status, str) and status.strip():
+        material_entry["status"] = "read" if status == "readable" else status.strip()
+    else:
+        material_entry["status"] = "read"
+    last_read = {
+        "requestId": result.get("requestId"),
+        "status": result.get("status"),
+        "kind": _material_result_kind(result),
+        "truncated": result.get("truncated"),
+        "artifactId": result.get("artifactId"),
+        "member": _material_result_member(result),
+    }
+    material_entry["lastRead"] = _without_none(last_read)
+
+
+def _material_result_kind(result: dict) -> str | None:
+    kind = result.get("kind")
+    if isinstance(kind, str) and kind.strip():
+        return kind.strip()
+    if isinstance(result.get("url"), str):
+        return "url"
+    if "member" in result:
+        return "bundle-member"
+    return None
+
+
+def _material_result_member(result: dict) -> str | None:
+    member = result.get("member")
+    if isinstance(member, dict):
+        member_file = member.get("file")
+        if isinstance(member_file, str) and member_file.strip():
+            return member_file.strip()
+    if isinstance(member, str) and member.strip():
+        return member.strip()
+    return None
+
+
 def _manifest_member_entry(manifest: dict | None, key: str) -> dict | None:
     if not isinstance(manifest, dict):
         return None
@@ -578,3 +628,7 @@ def _source_summary(source: dict | None) -> dict | None:
         if isinstance(value, str) and value.strip():
             summary[key] = value.strip()
     return summary or None
+
+
+def _without_none(value: dict) -> dict:
+    return {key: item for key, item in value.items() if item is not None}

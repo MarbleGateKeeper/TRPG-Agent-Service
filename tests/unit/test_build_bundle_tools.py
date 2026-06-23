@@ -374,6 +374,8 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
                 "kind": "note",
                 "title": "Gate notes",
                 "summary": "Usable source notes.",
+                "status": "read",
+                "lastRead": {"status": "readable", "kind": "url"},
                 "text": "NEVER_BUNDLE_MATERIAL_TEXT",
                 "path": r"C:\Projects\TRPG-Service\private\notes.md",
                 "raw": {"body": "NEVER_BUNDLE_MATERIAL_RAW"},
@@ -503,6 +505,8 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
             "kind": "note",
             "title": "Gate notes",
             "summary": "Usable source notes.",
+            "status": "read",
+            "lastRead": {"status": "readable", "kind": "url"},
         }
     ]
     assert "NEVER_BUNDLE_MATERIAL_TEXT" not in json.dumps(

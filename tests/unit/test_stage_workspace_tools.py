@@ -211,6 +211,13 @@ async def test_stage_workspace_prompt_injects_indexes_without_large_draft_bodies
                     "kind": "external-text",
                     "title": "Long lore packet",
                     "summary": "A lore packet about rites.",
+                    "status": "read",
+                    "lastRead": {
+                        "requestId": "read_lore",
+                        "status": "readable",
+                        "kind": "url",
+                        "truncated": False,
+                    },
                     "text": "NEVER_PROMPT_MATERIAL_BODY",
                 }
             ],
@@ -363,6 +370,8 @@ async def test_stage_workspace_prompt_injects_indexes_without_large_draft_bodies
     assert "Keep lineage politics in focus." in prompt
     assert "draft_full_scenario" in prompt
     assert "Long lore packet" in prompt
+    assert "lastRead" in prompt
+    assert "read_lore" in prompt
     assert "art_source_keep" in prompt
     assert "Dragon senate tone" in prompt
     assert "confirmationLedger" in prompt
@@ -812,7 +821,16 @@ async def test_stage_session_ai_can_search_then_read_material_by_registered_id()
     assert result.public_replies == ["I read the research and can keep designing."]
     assert search_calls[0]["query"] == "dragon court rituals"
     assert fetched_urls == ["https://example.test/dragon-courts"]
-    assert service.workspace["materialIndex"][0]["status"] == "unread"
+    assert service.workspace["materialIndex"][0]["status"] == "read"
+    assert service.workspace["materialIndex"][0]["lastRead"] == {
+        "requestId": "read_1",
+        "status": "readable",
+        "kind": "url",
+        "truncated": False,
+    }
+    assert "Full dragon-court research body." not in str(
+        service.workspace["materialIndex"]
+    )
     assert "Full dragon-court research body." in provider.requests[2].messages[-1]["content"]
 
 

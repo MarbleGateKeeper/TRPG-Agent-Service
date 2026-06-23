@@ -367,6 +367,20 @@ def test_read_material_resolves_workspace_material_id_to_url_ref():
         "text": "Full article text.",
         "truncated": False,
     }
+    assert workspace["materialIndex"][0] == {
+        "id": "mat_court",
+        "kind": "url",
+        "url": "https://example.test/dragon-courts",
+        "title": "Dragon Courts",
+        "status": "read",
+        "lastRead": {
+            "requestId": "read_1",
+            "status": "readable",
+            "kind": "url",
+            "truncated": False,
+        },
+    }
+    assert "Full article text." not in str(workspace["materialIndex"])
 
 
 def test_read_material_reads_text_artifact_slice(tmp_path):

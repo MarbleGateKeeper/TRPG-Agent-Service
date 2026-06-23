@@ -1162,7 +1162,22 @@ def _material_prompt_entry(material: dict) -> dict:
         "status",
         "sourceEventIds",
     )
-    return {key: material[key] for key in allowed_keys if key in material}
+    entry = {key: material[key] for key in allowed_keys if key in material}
+    if isinstance(material.get("lastRead"), dict):
+        entry["lastRead"] = _material_last_read_prompt_entry(material["lastRead"])
+    return entry
+
+
+def _material_last_read_prompt_entry(last_read: dict) -> dict:
+    allowed_keys = (
+        "requestId",
+        "status",
+        "kind",
+        "truncated",
+        "artifactId",
+        "member",
+    )
+    return {key: last_read[key] for key in allowed_keys if key in last_read}
 
 
 def _workspace_index_prompt_entry(workspace_index: dict) -> dict:
