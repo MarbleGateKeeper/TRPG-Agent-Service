@@ -74,7 +74,8 @@ def default_stage_tool_specs() -> dict[str, str]:
         ),
         "save_rule_package_draft": (
             "Save a build-world rule-package draft for reusable rules, rule "
-            "engine metadata, content schemas, or rule docs."
+            "engine metadata/source, content schemas, member file bodies, or "
+            "rule docs."
         ),
         "validate_rule_package_draft": (
             "Validate a saved rule-package draft before sealing a library "
@@ -90,7 +91,8 @@ def default_stage_tool_specs() -> dict[str, str]:
         ),
         "seal_rule_package": (
             "Package a validated build-world rule-package draft into a "
-            "standalone reusable library artifact."
+            "standalone reusable library artifact. File bodies come from the "
+            "validated draft, not from the sealing request."
         ),
         "select_scenario_bundle": (
             "Select and contract-check a scenario bundle when prepare-world has "

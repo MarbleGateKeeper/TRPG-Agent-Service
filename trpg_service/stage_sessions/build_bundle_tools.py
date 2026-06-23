@@ -196,9 +196,9 @@ class StageBuildBundleTools:
             manifest=manifest,
             package_file=package_file,
             package=package,
-            rules_text=self._rules_text(request, package_id),
-            engine_source=self._engine_source(request),
-            member_contents=self._member_contents(request),
+            rules_text=self._rules_text(package, package_id),
+            engine_source=self._engine_source(package),
+            member_contents=self._member_contents(package),
             build_provenance=provenance,
         )
         verification_report = self._verify_library_bundle(
@@ -590,10 +590,17 @@ class StageBuildBundleTools:
         )
         return add_artifact(session, artifact)
 
-    def _rules_text(self, request: dict, package_id: str) -> str:
-        text = _request_string(request, "rulesText") or _request_string(request, "rulesDoc")
+    def _rules_text(self, package: dict, package_id: str) -> str:
+        text = _request_string(package, "rulesText") or _request_string(
+            package,
+            "rulesDocText",
+        )
         if text:
             return text
+        rules_doc = _request_string(package, "rulesDoc") or "rules.md"
+        file_text = self._package_file_text(package, rules_doc)
+        if file_text is not None:
+            return file_text
         return "\n".join(
             [
                 f"# {package_id}",
@@ -602,8 +609,11 @@ class StageBuildBundleTools:
             ]
         )
 
-    def _engine_source(self, request: dict) -> str:
-        source = _request_string(request, "engineSource")
+    def _engine_source(self, package: dict) -> str:
+        entry = _request_string(package, "entry") or "engine.py"
+        source = _request_string(package, "engineSource")
+        if source is None:
+            source = self._package_file_text(package, entry)
         if source and "def resolve(" in source and "def run_examples(" in source:
             return source if source.endswith("\n") else f"{source}\n"
         return "\n".join(
@@ -618,15 +628,30 @@ class StageBuildBundleTools:
             ]
         )
 
-    def _member_contents(self, request: dict) -> dict[str, str]:
-        raw = request.get("fileContents")
-        if not isinstance(raw, dict):
-            return {}
+    def _member_contents(self, package: dict) -> dict[str, str]:
+        raw = self._package_file_contents(package)
         contents: dict[str, str] = {}
         for raw_member, content in raw.items():
             member = self._safe_zip_member_path(raw_member)
             if member is not None:
                 contents[member] = self._member_text(content)
+        return contents
+
+    def _package_file_text(self, package: dict, member: str) -> str | None:
+        safe_member = self._safe_zip_member_path(member)
+        if safe_member is None:
+            return None
+        raw = self._package_file_contents(package)
+        if safe_member not in raw:
+            return None
+        return self._member_text(raw[safe_member])
+
+    def _package_file_contents(self, package: dict) -> dict:
+        contents = {}
+        for key in ("files", "fileContents"):
+            raw = package.get(key)
+            if isinstance(raw, dict):
+                contents.update(raw)
         return contents
 
     def _member_text(self, content) -> str:

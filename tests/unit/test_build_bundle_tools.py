@@ -92,6 +92,23 @@ def rule_package_draft() -> dict:
     }
 
 
+def rule_package_draft_with_bodies() -> dict:
+    package = rule_package_draft()
+    package.update(
+        {
+            "engineSource": (
+                "def resolve(request, state):\n"
+                "    return {'ok': True, 'total': request.get('total'), 'source': 'draft'}\n\n"
+                "def run_examples():\n"
+                "    return [{'desc': 'draft smoke', 'passed': True}]\n"
+            ),
+            "rulesText": "# Risk Die\nRoll one die from the validated draft.",
+            "fileContents": {"content/moves.json": [{"id": "draft-push"}]},
+        }
+    )
+    return package
+
+
 def validation_ok(schema: str) -> dict:
     return {"ok": True, "schema": schema, "errors": []}
 
@@ -287,7 +304,9 @@ def test_seal_background_package_bundle_verifies_registers_and_updates_workspace
     assert bundle_bridge.calls == [bundle_path]
 
 
-def test_seal_rule_package_bundle_writes_engine_members_verifies_and_registers(tmp_path):
+def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_registers(
+    tmp_path,
+):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
     create_tables(engine)
     bundle_bridge = RecordingBundleBridge(ok=True)
@@ -312,26 +331,14 @@ def test_seal_rule_package_bundle_writes_engine_members_verifies_and_registers(t
                 "draftType": "rule-package",
                 "version": 1,
                 "title": "Risk Die",
-                "content": rule_package_draft(),
+                "content": rule_package_draft_with_bodies(),
                 "validation": validation_ok("rule-package"),
             }
         ],
     }
-    engine_source = (
-        "def resolve(request, state):\n"
-        "    return {'ok': True, 'total': request.get('total')}\n\n"
-        "def run_examples():\n"
-        "    return [{'desc': 'smoke', 'passed': True}]\n"
-    )
 
     result = tools.seal_rule_package(
-        {
-            "draftId": "draft_rule_1",
-            "bundleId": "risk-die",
-            "engineSource": engine_source,
-            "rulesText": "# Risk Die\nRoll one die.",
-            "fileContents": {"content/moves.json": [{"id": "push"}]},
-        },
+        {"draftId": "draft_rule_1", "bundleId": "risk-die"},
         workspace,
     )
 
@@ -354,11 +361,107 @@ def test_seal_rule_package_bundle_writes_engine_members_verifies_and_registers(t
 
     assert manifest["bundleType"] == "rule-package"
     assert manifest["primary"] == {"role": "rule-engine", "file": "risk-die.ruleengine.json"}
-    assert package == rule_package_draft()
+    assert package == rule_package_draft_with_bodies()
     assert "def resolve(" in engine_py
-    assert rules_md == "# Risk Die\nRoll one die."
-    assert moves == [{"id": "push"}]
+    assert "'source': 'draft'" in engine_py
+    assert rules_md == "# Risk Die\nRoll one die from the validated draft."
+    assert moves == [{"id": "draft-push"}]
     assert bundle_bridge.calls == [bundle_path]
+
+
+def test_seal_rule_package_request_bodies_do_not_override_validated_draft(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_rule_1",
+                "draftType": "rule-package",
+                "version": 1,
+                "title": "Risk Die",
+                "content": rule_package_draft_with_bodies(),
+                "validation": validation_ok("rule-package"),
+            }
+        ],
+    }
+
+    result = tools.seal_rule_package(
+        {
+            "draftId": "draft_rule_1",
+            "bundleId": "risk-die",
+            "engineSource": (
+                "def resolve(request, state):\n"
+                "    return {'ok': False, 'source': 'request-override'}\n\n"
+                "def run_examples():\n"
+                "    return []\n"
+            ),
+            "rulesText": "# Request Override",
+            "fileContents": {"content/moves.json": [{"id": "request-override"}]},
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    [artifact] = artifacts_of_kind(engine, "rule-package")
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        engine_py = archive.read("engine.py").decode("utf-8")
+        rules_md = archive.read("rules.md").decode("utf-8")
+        moves = json.loads(archive.read("content/moves.json").decode("utf-8"))
+
+    assert "request-override" not in engine_py
+    assert "'source': 'draft'" in engine_py
+    assert rules_md == "# Risk Die\nRoll one die from the validated draft."
+    assert moves == [{"id": "draft-push"}]
+
+
+def test_seal_rule_package_reads_bodies_from_files_map(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    package = rule_package_draft()
+    package["files"] = {
+        "engine.py": (
+            "def resolve(request, state):\n"
+            "    return {'ok': True, 'source': 'files-map'}\n\n"
+            "def run_examples():\n"
+            "    return [{'desc': 'files map', 'passed': True}]\n"
+        ),
+        "rules.md": "# Risk Die\nRules from the files map.",
+        "content/moves.json": [{"id": "files-map-push"}],
+    }
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_rule_1",
+                "draftType": "rule-package",
+                "version": 1,
+                "content": package,
+                "validation": validation_ok("rule-package"),
+            }
+        ],
+    }
+
+    result = tools.seal_rule_package({"draftId": "draft_rule_1"}, workspace)
+
+    assert result["ok"] is True
+    [artifact] = artifacts_of_kind(engine, "rule-package")
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        engine_py = archive.read("engine.py").decode("utf-8")
+        rules_md = archive.read("rules.md").decode("utf-8")
+        moves = json.loads(archive.read("content/moves.json").decode("utf-8"))
+
+    assert "'source': 'files-map'" in engine_py
+    assert rules_md == "# Risk Die\nRules from the files map.\n"
+    assert moves == [{"id": "files-map-push"}]
 
 
 def test_seal_background_package_rejects_bundle_verification_failure(tmp_path):
@@ -420,6 +523,44 @@ def test_seal_rule_package_ignores_unsafe_declared_members(tmp_path):
         names = set(archive.namelist())
     assert "../secret.json" not in names
     assert "content/moves.json" in names
+
+
+def test_seal_rule_package_ignores_unsafe_draft_file_contents(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    package = rule_package_draft()
+    package["data"] = ["content/moves.json"]
+    package["fileContents"] = {
+        "../secret.json": {"leak": True},
+        "content/moves.json": [{"id": "safe-draft-move"}],
+    }
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_rule_1",
+                "draftType": "rule-package",
+                "version": 1,
+                "content": package,
+                "validation": validation_ok("rule-package"),
+            }
+        ],
+    }
+
+    result = tools.seal_rule_package({"draftId": "draft_rule_1"}, workspace)
+
+    assert result["ok"] is True
+    [artifact] = artifacts_of_kind(engine, "rule-package")
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        names = set(archive.namelist())
+        moves = json.loads(archive.read("content/moves.json").decode("utf-8"))
+    assert "../secret.json" not in names
+    assert "secret.json" not in names
+    assert moves == [{"id": "safe-draft-move"}]
 
 
 def test_seal_scenario_bundle_rejects_missing_draft_without_registering(tmp_path):
