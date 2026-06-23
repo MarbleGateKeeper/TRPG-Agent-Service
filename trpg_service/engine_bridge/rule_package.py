@@ -234,17 +234,47 @@ _VERIFY_HELPER = textwrap.dedent(
     """
     import contextlib
     import importlib.util
-    import io
     import json
     import sys
     from pathlib import Path
 
     sys.dont_write_bytecode = True
 
+    CAPTURE_LIMIT = 32768
+    TRUNCATION_MARKER = "... [truncated]"
+
+    class BoundedCapture:
+        def __init__(self, limit):
+            self.limit = limit
+            self.parts = []
+            self.size = 0
+            self.truncated = False
+
+        def write(self, value):
+            if not isinstance(value, str):
+                value = str(value)
+            remaining = self.limit - self.size
+            if remaining > 0:
+                chunk = value[:remaining]
+                self.parts.append(chunk)
+                self.size += len(chunk)
+            if len(value) > remaining:
+                self.truncated = True
+            return len(value)
+
+        def flush(self):
+            return None
+
+        def getvalue(self):
+            value = "".join(self.parts)
+            if self.truncated:
+                return f"{value}{TRUNCATION_MARKER}"
+            return value
+
     verifier_script = Path(sys.argv[1])
     bundle_dir = Path(sys.argv[2])
-    captured_stdout = io.StringIO()
-    captured_stderr = io.StringIO()
+    captured_stdout = BoundedCapture(CAPTURE_LIMIT)
+    captured_stderr = BoundedCapture(CAPTURE_LIMIT)
     returncode = 0
     with contextlib.redirect_stdout(captured_stdout), contextlib.redirect_stderr(captured_stderr):
         try:

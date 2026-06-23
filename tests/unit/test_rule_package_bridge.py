@@ -3,11 +3,16 @@ from pathlib import Path
 from trpg_service.engine_bridge.rule_package import RulePackageVerificationBridge
 
 
+CAPTURE_LIMIT = 32768
+TRUNCATION_MARKER = "... [truncated]"
+
+
 def write_fake_source_verifier(source_root: Path) -> None:
     engine_dir = source_root / "engine"
     engine_dir.mkdir(parents=True)
     (engine_dir / "verify_bundle.py").write_text(
-        "from pathlib import Path\n\n"
+        "from pathlib import Path\n"
+        "import sys\n\n"
         "def verify_bundle(bundle_dir):\n"
         "    bundle_dir = Path(bundle_dir)\n"
         "    mode = (bundle_dir / 'mode.txt').read_text(encoding='utf-8').strip()\n"
@@ -25,6 +30,9 @@ def write_fake_source_verifier(source_root: Path) -> None:
         "    if mode == 'sleep':\n"
         "        import time\n"
         "        time.sleep(5)\n"
+        "    if mode == 'noisy':\n"
+        "        print('O' * 50000)\n"
+        "        sys.stderr.write('E' * 50000)\n"
         "    if mode == 'non-dict':\n"
         "        return ['not', 'a', 'dict']\n"
         "    if mode == 'malformed':\n"
@@ -107,6 +115,29 @@ def test_rule_package_verification_bridge_times_out_fail_closed(tmp_path):
     assert report["examples"] == []
     assert report["contentExamples"] == []
     assert report["returncode"] == -1
+
+
+def test_rule_package_verification_bridge_bounds_captured_output(tmp_path):
+    source = tmp_path / "source"
+    bundle_dir = tmp_path / "risk-die.ruleengine"
+    write_fake_source_verifier(source)
+    write_ruleengine_package(bundle_dir, source, mode="noisy")
+
+    report = RulePackageVerificationBridge(source).verify(bundle_dir)
+
+    assert report["ok"] is True
+    assert report["errors"] == []
+    assert report["examples"] == [
+        {"desc": "risk die adds one", "passed": True}
+    ]
+    assert report["contentExamples"] == [
+        {"desc": "item content is usable", "passed": True}
+    ]
+    assert report["summary"] == "Rule examples 1/1"
+    assert len(report["stdout"]) <= CAPTURE_LIMIT + len(TRUNCATION_MARKER)
+    assert len(report["stderr"]) <= CAPTURE_LIMIT + len(TRUNCATION_MARKER)
+    assert TRUNCATION_MARKER in report["stdout"]
+    assert TRUNCATION_MARKER in report["stderr"]
 
 
 def test_rule_package_verification_bridge_normalizes_malformed_report_fail_closed(
