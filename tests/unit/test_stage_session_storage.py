@@ -21,6 +21,17 @@ def _request_group_id(request) -> str:
     raise AssertionError("request did not contain STAGE_INBOUND")
 
 
+def _request_workspace(request) -> dict:
+    import json
+
+    for message in request.messages:
+        content = message.get("content")
+        if not isinstance(content, str) or not content.startswith("STAGE_WORKSPACE\n"):
+            continue
+        return json.loads(content.split("\n", 1)[1])
+    return {}
+
+
 def test_stage_session_storage_persists_workspace_and_events(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-sessions.db'}")
     create_tables(engine)
@@ -378,3 +389,102 @@ def test_stage_session_service_isolates_concurrent_group_workspaces(tmp_path):
         assert first.workspace["_runtimeContext"]["groupId"] == "100"
         assert second.workspace["notes"] == ["note-101"]
         assert second.workspace["_runtimeContext"]["groupId"] == "101"
+
+
+def test_stage_session_service_serializes_concurrent_writes_to_same_session(tmp_path):
+    import asyncio
+    import json
+
+    class SameSessionBarrierProvider:
+        def __init__(self):
+            self.requests = []
+            self.initial_message_ids: list[str] = []
+            self.second_initial_workspace: dict | None = None
+            self.initial_ready = asyncio.Event()
+
+        async def complete(self, request):
+            self.requests.append(request)
+            has_tool_results = any(
+                isinstance(message.get("content"), str)
+                and message["content"].startswith("STAGE_TOOL_RESULTS\n")
+                for message in request.messages
+            )
+            if has_tool_results:
+                return ModelResponse(text="recorded")
+            inbound = next(
+                json.loads(message["content"].split("\n", 1)[1])
+                for message in request.messages
+                if isinstance(message.get("content"), str)
+                and message["content"].startswith("STAGE_INBOUND\n")
+            )
+            self.initial_message_ids.append(inbound["messageId"])
+            if len(self.initial_message_ids) == 2:
+                self.second_initial_workspace = _request_workspace(request)
+                self.initial_ready.set()
+            try:
+                await asyncio.wait_for(self.initial_ready.wait(), timeout=0.05)
+            except TimeoutError:
+                pass
+            return ModelResponse(
+                text=json.dumps(
+                    {
+                        "toolRequests": [
+                            {
+                                "id": f"note_{inbound['messageId']}",
+                                "tool": "record_note",
+                                "note": f"note-{inbound['messageId']}",
+                            }
+                        ]
+                    }
+                )
+            )
+
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-same-session.db'}")
+    create_tables(engine)
+    provider = SameSessionBarrierProvider()
+    service = InMemoryStageSessionService(
+        provider=provider,
+        engine=engine,
+        tool_handlers={"record_note": record_note},
+    )
+
+    async def run_pair() -> None:
+        await asyncio.gather(
+            service.handle_inbound(
+                StageInbound(
+                    stage="prepare-world",
+                    scope="group",
+                    text="first same session message",
+                    group_id="100",
+                    user_id="200",
+                    message_id="m1",
+                    raw={},
+                )
+            ),
+            service.handle_inbound(
+                StageInbound(
+                    stage="prepare-world",
+                    scope="group",
+                    text="second same session message",
+                    group_id="100",
+                    user_id="201",
+                    message_id="m2",
+                    raw={},
+                )
+            ),
+        )
+
+    asyncio.run(run_pair())
+
+    with session_scope(engine) as session:
+        stage_session = get_or_create_stage_session(
+            session,
+            stage="prepare-world",
+            scope="group",
+            group_id="100",
+            user_id=None,
+        )
+
+        assert stage_session.workspace["notes"] == ["note-m1", "note-m2"]
+        assert provider.second_initial_workspace is not None
+        assert provider.second_initial_workspace["notes"] == ["note-m1"]

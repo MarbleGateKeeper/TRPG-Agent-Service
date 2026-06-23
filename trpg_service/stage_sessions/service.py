@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
 from copy import deepcopy
+import asyncio
 import json
 
 from sqlalchemy.engine import Engine
@@ -42,8 +43,15 @@ class InMemoryStageSessionService:
     recent_event_limit: int = 8
     recent_events: list[dict] = field(default_factory=list)
     stage_profiles: StageProfileProvider | None = None
+    session_locks: dict[tuple[str, str, str | None, str | None], asyncio.Lock] = field(
+        default_factory=dict
+    )
 
     async def handle_inbound(self, inbound: StageInbound) -> StageSessionResult:
+        async with self._session_lock(inbound):
+            return await self._handle_inbound_locked(inbound)
+
+    async def _handle_inbound_locked(self, inbound: StageInbound) -> StageSessionResult:
         stage_session_id, state = self._load_persisted_session(inbound)
         state.workspace["_runtimeContext"] = {
             "stage": inbound.stage,
@@ -123,6 +131,25 @@ class InMemoryStageSessionService:
         )
         self._store_debug_snapshot(state)
         return result
+
+    def _session_lock(self, inbound: StageInbound) -> asyncio.Lock:
+        key = self._session_lock_key(inbound)
+        lock = self.session_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self.session_locks[key] = lock
+        return lock
+
+    def _session_lock_key(
+        self,
+        inbound: StageInbound,
+    ) -> tuple[str, str, str | None, str | None]:
+        return (
+            inbound.stage,
+            inbound.scope,
+            inbound.group_id,
+            None if inbound.scope == "group" else inbound.user_id,
+        )
 
     def _load_persisted_session(
         self,
