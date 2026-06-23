@@ -83,7 +83,9 @@ def default_stage_tool_specs() -> dict[str, str]:
         ),
         "seal_scenario_bundle": (
             "Package a validated build-world scenario draft into a scenario "
-            "bundle artifact for prepare-world handoff."
+            "bundle artifact for prepare-world handoff. Pass "
+            "dependencyArtifactIds when the scenario must vendor validated "
+            "background-package or rule-package artifacts."
         ),
         "seal_background_package": (
             "Package a validated build-world background-package draft into a "

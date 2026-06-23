@@ -4,9 +4,11 @@ from zipfile import ZipFile
 
 from sqlalchemy import select
 
+from trpg_service.artifacts.hashing import sha256_file
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
+from trpg_service.storage.repositories import add_artifact
 
 
 class BridgeResult:
@@ -109,6 +111,71 @@ def rule_package_draft_with_bodies() -> dict:
     return package
 
 
+def write_background_package_bundle(path: Path) -> Path:
+    manifest = {
+        "bundleType": "background-package",
+        "schemaVersion": "0.1",
+        "okfVersion": "0.1",
+        "scenarioId": "old-city",
+        "producedBy": "build",
+        "primary": {"role": "background-package", "file": "old-city.bgpkg.json"},
+        "vendoredDependencies": [],
+        "mustNotContain": ["*.review.md", "*.camp.json"],
+    }
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr("old-city.bgpkg.json", json.dumps(background_package_draft()))
+    return path
+
+
+def write_rule_package_bundle(path: Path) -> Path:
+    manifest = {
+        "bundleType": "rule-package",
+        "schemaVersion": "0.1",
+        "okfVersion": "0.1",
+        "scenarioId": "risk-die",
+        "producedBy": "build",
+        "primary": {"role": "rule-engine", "file": "risk-die.ruleengine.json"},
+        "vendoredDependencies": [],
+        "mustNotContain": ["*.review.md", "*.camp.json"],
+    }
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr("risk-die.ruleengine.json", json.dumps(rule_package_draft()))
+        archive.writestr(
+            "engine.py",
+            (
+                "def resolve(request, state):\n"
+                "    return {'ok': True}\n\n"
+                "def run_examples():\n"
+                "    return []\n"
+            ),
+        )
+        archive.writestr("rules.md", "# Risk Die\n")
+        archive.writestr("content/moves.json", json.dumps([{"id": "push"}]))
+    return path
+
+
+def add_library_artifact(engine, kind: str, path: Path, manifest: dict) -> str:
+    with session_scope(engine) as session:
+        return add_artifact(
+            session,
+            ArtifactRecord(
+                kind=kind,
+                project_id=None,
+                path=str(path),
+                sha256=sha256_file(path),
+                size_bytes=path.stat().st_size,
+                schema_name=None,
+                validation_status="valid",
+                validation_report={"status": "valid"},
+                bundle_status="valid",
+                bundle_manifest=manifest,
+                source={"type": "test"},
+            ),
+        ).id
+
+
 def validation_ok(schema: str) -> dict:
     return {"ok": True, "schema": schema, "errors": []}
 
@@ -126,6 +193,7 @@ def scenario_artifacts(engine) -> list[dict]:
                 "bundle_status": artifact.bundle_status,
                 "validation_status": artifact.validation_status,
                 "source": artifact.source,
+                "bundle_manifest": artifact.bundle_manifest,
             }
             for artifact in records
         ]
@@ -227,6 +295,113 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
     assert "dragon-gate.scn.json" in index_md
     assert validator.calls[0]["path"].name == "dragon-gate.scn.json"
     assert bundle_bridge.calls == [bundle_path]
+
+
+def test_seal_scenario_bundle_vendors_referenced_library_artifacts(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    validator = RecordingValidationBridge(ok=True)
+    bundle_bridge = RecordingBundleBridge(ok=True)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=validator,
+        bundle_bridge=bundle_bridge,
+    )
+    background_path = write_background_package_bundle(
+        tmp_path / "old-city.background-package-bundle.zip"
+    )
+    rule_path = write_rule_package_bundle(tmp_path / "risk-die.rule-package-bundle.zip")
+    with ZipFile(background_path, "r") as archive:
+        background_manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+    with ZipFile(rule_path, "r") as archive:
+        rule_manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+    background_artifact_id = add_library_artifact(
+        engine,
+        "background-package",
+        background_path,
+        background_manifest,
+    )
+    rule_artifact_id = add_library_artifact(
+        engine,
+        "rule-package",
+        rule_path,
+        rule_manifest,
+    )
+    scenario = scenario_draft()
+    scenario["meta"]["backgroundPackages"] = [
+        {"package": "old-city", "version": "0.1.0"}
+    ]
+    scenario["meta"]["rulePackages"] = [
+        {"package": "risk-die", "version": "0.1.0"}
+    ]
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_scn_1",
+                "draftType": "scenario",
+                "version": 1,
+                "title": "Dragon Gate",
+                "content": scenario,
+                "validation": validation_ok("scenario"),
+            }
+        ],
+    }
+
+    result = tools.seal_scenario_bundle(
+        {
+            "draftId": "draft_scn_1",
+            "bundleId": "dragon-gate",
+            "dependencyArtifactIds": [background_artifact_id, rule_artifact_id],
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    [artifact] = scenario_artifacts(engine)
+    bundle_path = Path(artifact["path"])
+    with ZipFile(bundle_path, "r") as archive:
+        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        names = set(archive.namelist())
+        background_payload = json.loads(
+            archive.read("deps/old-city@0.1.0.bgpkg.json").decode("utf-8")
+        )
+        rule_payload = json.loads(
+            archive.read(
+                "deps/risk-die@0.1.0.ruleengine/risk-die.ruleengine.json"
+            ).decode("utf-8")
+        )
+        rule_engine = archive.read(
+            "deps/risk-die@0.1.0.ruleengine/engine.py"
+        ).decode("utf-8")
+
+    assert manifest["vendoredDependencies"] == [
+        {
+            "role": "background-package",
+            "package": "old-city",
+            "version": "0.1.0",
+            "file": "deps/old-city@0.1.0.bgpkg.json",
+        },
+        {
+            "role": "rule-engine",
+            "package": "risk-die",
+            "version": "0.1.0",
+            "file": "deps/risk-die@0.1.0.ruleengine/risk-die.ruleengine.json",
+            "members": [
+                "deps/risk-die@0.1.0.ruleengine/engine.py",
+                "deps/risk-die@0.1.0.ruleengine/rules.md",
+                "deps/risk-die@0.1.0.ruleengine/content/moves.json",
+            ],
+        },
+    ]
+    assert scenario_artifacts(engine)[0]["bundle_manifest"]["vendoredDependencies"] == (
+        manifest["vendoredDependencies"]
+    )
+    assert "deps/old-city@0.1.0.bgpkg.json" in names
+    assert "deps/risk-die@0.1.0.ruleengine/engine.py" in names
+    assert background_payload == background_package_draft()
+    assert rule_payload == rule_package_draft()
+    assert "def resolve(" in rule_engine
 
 
 def test_seal_background_package_bundle_verifies_registers_and_updates_workspace(tmp_path):
@@ -575,6 +750,80 @@ def test_seal_scenario_bundle_rejects_missing_draft_without_registering(tmp_path
         "ok": False,
         "reason": "draft_not_found",
         "draftId": "missing",
+    }
+    assert scenario_artifacts(engine) == []
+    assert "buildWorkspace" not in workspace
+
+
+def test_seal_scenario_bundle_uses_current_scenario_draft_pointer(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = {
+        "buildWorkspace": {
+            "draftArtifacts": {
+                "scenario": {"draftId": "draft_scn_1", "version": 1}
+            }
+        },
+        "draftVersions": [
+            {
+                "id": "draft_scn_1",
+                "draftType": "scenario",
+                "version": 1,
+                "content": scenario_draft(),
+                "validation": validation_ok("scenario"),
+            }
+        ],
+    }
+
+    result = tools.seal_scenario_bundle({}, workspace)
+
+    assert result["ok"] is True
+    assert result["scenarioBundle"]["draftId"] == "draft_scn_1"
+    [artifact] = scenario_artifacts(engine)
+    assert artifact["source"]["draftId"] == "draft_scn_1"
+
+
+def test_seal_scenario_bundle_rejects_missing_dependency_artifact_without_registering(
+    tmp_path,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_scn_1",
+                "draftType": "scenario",
+                "version": 1,
+                "content": scenario_draft(),
+                "validation": validation_ok("scenario"),
+            }
+        ],
+    }
+
+    result = tools.seal_scenario_bundle(
+        {
+            "draftId": "draft_scn_1",
+            "dependencyArtifactIds": ["art_missing"],
+        },
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "dependency_artifact_not_found",
+        "artifactId": "art_missing",
     }
     assert scenario_artifacts(engine) == []
     assert "buildWorkspace" not in workspace

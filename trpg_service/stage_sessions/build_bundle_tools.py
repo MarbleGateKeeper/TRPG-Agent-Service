@@ -45,6 +45,10 @@ class StageBuildBundleTools:
         scenario_id = self._scenario_id(request, scenario)
         safe_id = self._safe_bundle_id(scenario_id)
         scenario_file = f"{safe_id}.scn.json"
+        dependencies_or_error = self._scenario_dependencies(request)
+        if isinstance(dependencies_or_error, dict):
+            return dependencies_or_error
+        dependencies = dependencies_or_error
         manifest = {
             "bundleType": "scenario",
             "schemaVersion": "0.1",
@@ -53,6 +57,10 @@ class StageBuildBundleTools:
             "handoffTo": "prepare",
             "primary": {"role": "scenario", "file": scenario_file},
         }
+        if dependencies:
+            manifest["vendoredDependencies"] = [
+                dependency["manifestEntry"] for dependency in dependencies
+            ]
         seal_id = _request_string(request, "sealId") or f"stage-{uuid4().hex}"
         provenance = self._build_provenance(draft, workspace)
         bundle_path = self._write_scenario_bundle(
@@ -62,6 +70,7 @@ class StageBuildBundleTools:
             scenario_file=scenario_file,
             scenario=scenario,
             build_provenance=provenance,
+            dependencies=dependencies,
         )
         validation_report = self._validate_scenario_outputs(
             seal_id=seal_id,
@@ -276,6 +285,137 @@ class StageBuildBundleTools:
             return None
         return _request_string(pointer, "draftId")
 
+    def _scenario_dependencies(self, request: dict) -> list[dict] | dict:
+        raw_ids = request.get("dependencyArtifactIds")
+        if raw_ids is None:
+            return []
+        if not isinstance(raw_ids, list):
+            return {"ok": False, "reason": "invalid_dependency_artifact_ids"}
+        dependencies: list[dict] = []
+        seen: set[str] = set()
+        with session_scope(self.engine) as session:
+            for raw_id in raw_ids:
+                if not isinstance(raw_id, str) or not raw_id.strip():
+                    return {"ok": False, "reason": "invalid_dependency_artifact_id"}
+                artifact_id = raw_id.strip()
+                if artifact_id in seen:
+                    continue
+                seen.add(artifact_id)
+                artifact = session.get(ArtifactRecord, artifact_id)
+                if artifact is None:
+                    return {
+                        "ok": False,
+                        "reason": "dependency_artifact_not_found",
+                        "artifactId": artifact_id,
+                    }
+                dependency = self._scenario_dependency_from_artifact(artifact)
+                if "reason" in dependency:
+                    dependency["artifactId"] = artifact_id
+                    return dependency
+                dependencies.append(dependency)
+        return dependencies
+
+    def _scenario_dependency_from_artifact(self, artifact: ArtifactRecord) -> dict:
+        if artifact.kind not in {"background-package", "rule-package"}:
+            return {
+                "ok": False,
+                "reason": "unsupported_dependency_artifact_kind",
+                "kind": artifact.kind,
+            }
+        if artifact.bundle_status != "valid":
+            return {"ok": False, "reason": "dependency_bundle_not_valid"}
+        path = Path(artifact.path)
+        if not path.is_file():
+            return {"ok": False, "reason": "dependency_artifact_path_not_found"}
+        try:
+            with ZipFile(path, "r") as archive:
+                source_manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+                primary = source_manifest.get("primary")
+                if not isinstance(primary, dict):
+                    return {"ok": False, "reason": "dependency_primary_missing"}
+                if artifact.kind == "background-package":
+                    return self._background_dependency(archive, primary)
+                return self._rule_dependency(archive, primary)
+        except (OSError, KeyError, json.JSONDecodeError):
+            return {"ok": False, "reason": "dependency_bundle_unreadable"}
+
+    def _background_dependency(self, archive: ZipFile, primary: dict) -> dict:
+        primary_file = self._safe_zip_member_path(primary.get("file"))
+        if primary_file is None:
+            return {"ok": False, "reason": "dependency_primary_path_unsafe"}
+        try:
+            package = json.loads(archive.read(primary_file).decode("utf-8"))
+        except (KeyError, UnicodeDecodeError, json.JSONDecodeError):
+            return {"ok": False, "reason": "dependency_primary_unreadable"}
+        meta = package.get("meta") if isinstance(package.get("meta"), dict) else {}
+        package_id = self._safe_bundle_id(_request_string(meta, "id") or "background-package")
+        version = _request_string(meta, "version") or "0.0.0"
+        target = f"deps/{package_id}@{self._safe_bundle_id(version)}.bgpkg.json"
+        return {
+            "manifestEntry": {
+                "role": "background-package",
+                "package": package_id,
+                "version": version,
+                "file": target,
+            },
+            "members": [{"target": target, "content": archive.read(primary_file)}],
+        }
+
+    def _rule_dependency(self, archive: ZipFile, primary: dict) -> dict:
+        primary_file = self._safe_zip_member_path(primary.get("file"))
+        if primary_file is None:
+            return {"ok": False, "reason": "dependency_primary_path_unsafe"}
+        try:
+            package = json.loads(archive.read(primary_file).decode("utf-8"))
+        except (KeyError, UnicodeDecodeError, json.JSONDecodeError):
+            return {"ok": False, "reason": "dependency_primary_unreadable"}
+        meta = package.get("meta") if isinstance(package.get("meta"), dict) else {}
+        package_id = self._safe_bundle_id(_request_string(meta, "id") or "rule-package")
+        version = _request_string(meta, "version") or "0.0.0"
+        base_dir = f"deps/{package_id}@{self._safe_bundle_id(version)}.ruleengine"
+        primary_target = f"{base_dir}/{Path(primary_file).name}"
+        copied_members = [{"target": primary_target, "content": archive.read(primary_file)}]
+        manifest_members: list[str] = []
+        for source_member in self._rule_package_source_members(package, primary_file):
+            try:
+                content = archive.read(source_member)
+            except KeyError:
+                return {
+                    "ok": False,
+                    "reason": "dependency_member_missing",
+                    "member": source_member,
+                }
+            relative_member = _relative_member(source_member, primary_file)
+            target_member = f"{base_dir}/{relative_member}"
+            copied_members.append({"target": target_member, "content": content})
+            manifest_members.append(target_member)
+        return {
+            "manifestEntry": {
+                "role": "rule-engine",
+                "package": package_id,
+                "version": version,
+                "file": primary_target,
+                "members": manifest_members,
+            },
+            "members": copied_members,
+        }
+
+    def _rule_package_source_members(self, package: dict, primary_file: str) -> list[str]:
+        members: list[str] = []
+        for key in ("entry", "rulesDoc", "vocab", "contentSchema"):
+            member = _resolve_sibling_member(primary_file, package.get(key))
+            if member is not None:
+                members.append(member)
+        for key in ("modules", "data", "content"):
+            values = package.get(key)
+            if not isinstance(values, list):
+                continue
+            for value in values:
+                member = _resolve_sibling_member(primary_file, value)
+                if member is not None:
+                    members.append(member)
+        return list(dict.fromkeys(members))
+
     def _draft_validation_error(self, draft: dict) -> dict | None:
         validation = draft.get("validation")
         if not isinstance(validation, dict):
@@ -349,6 +489,7 @@ class StageBuildBundleTools:
         scenario_file: str,
         scenario: dict,
         build_provenance: dict,
+        dependencies: list[dict],
     ) -> Path:
         target_dir = self.artifact_root / "scenario" / seal_id
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -366,6 +507,9 @@ class StageBuildBundleTools:
                 "build-provenance.json",
                 json.dumps(build_provenance, ensure_ascii=False, indent=2, sort_keys=True),
             )
+            for dependency in dependencies:
+                for member in dependency["members"]:
+                    output.writestr(member["target"], member["content"])
             output.writestr("index.md", self._scenario_index_markdown(safe_id, scenario_file))
         return target
 
@@ -717,3 +861,37 @@ def _runtime_source_context(workspace: dict) -> dict:
         if isinstance(value, str) and value.strip():
             source[source_key] = value.strip()
     return source
+
+
+def _resolve_sibling_member(base_member: str, sibling_member) -> str | None:
+    safe_sibling = _safe_zip_member_path(sibling_member)
+    if safe_sibling is None:
+        return None
+    base_parent = PurePosixPath(base_member).parent
+    if str(base_parent) == ".":
+        return safe_sibling
+    return _safe_zip_member_path((base_parent / safe_sibling).as_posix())
+
+
+def _relative_member(source_member: str, primary_file: str) -> str:
+    primary_parent = PurePosixPath(primary_file).parent
+    source_path = PurePosixPath(source_member)
+    if str(primary_parent) == ".":
+        return source_path.as_posix()
+    try:
+        return source_path.relative_to(primary_parent).as_posix()
+    except ValueError:
+        return source_path.name
+
+
+def _safe_zip_member_path(value) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    normalized = value.strip().replace("\\", "/")
+    raw_parts = normalized.split("/")
+    if any(part in {"", ".", ".."} for part in raw_parts):
+        return None
+    path = PurePosixPath(normalized)
+    if path.is_absolute():
+        return None
+    return path.as_posix()
