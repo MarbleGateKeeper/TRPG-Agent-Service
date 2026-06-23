@@ -39,6 +39,9 @@ class StageBuildBundleTools:
         scenario = draft.get("content")
         if not isinstance(scenario, dict):
             return {"ok": False, "reason": "invalid_scenario_draft"}
+        validation_error = self._draft_validation_error(draft)
+        if validation_error is not None:
+            return validation_error
         scenario_id = self._scenario_id(request, scenario)
         safe_id = self._safe_bundle_id(scenario_id)
         scenario_file = f"{safe_id}.scn.json"
@@ -107,6 +110,9 @@ class StageBuildBundleTools:
         package = draft.get("content")
         if not isinstance(package, dict):
             return {"ok": False, "reason": "invalid_background_package_draft"}
+        validation_error = self._draft_validation_error(draft)
+        if validation_error is not None:
+            return validation_error
         package_id = self._package_id(request, package, "background-package")
         package_file = f"{package_id}.bgpkg.json"
         manifest = self._build_library_manifest(
@@ -171,6 +177,9 @@ class StageBuildBundleTools:
         package = draft.get("content")
         if not isinstance(package, dict):
             return {"ok": False, "reason": "invalid_rule_package_draft"}
+        validation_error = self._draft_validation_error(draft)
+        if validation_error is not None:
+            return validation_error
         package_id = self._package_id(request, package, "rule-package")
         package_file = f"{package_id}.ruleengine.json"
         manifest = self._build_library_manifest(
@@ -266,6 +275,23 @@ class StageBuildBundleTools:
         if not isinstance(pointer, dict):
             return None
         return _request_string(pointer, "draftId")
+
+    def _draft_validation_error(self, draft: dict) -> dict | None:
+        validation = draft.get("validation")
+        if not isinstance(validation, dict):
+            return {
+                "ok": False,
+                "reason": "draft_not_validated",
+                "draftId": draft.get("id"),
+            }
+        if validation.get("ok") is not True:
+            return {
+                "ok": False,
+                "reason": "draft_validation_failed",
+                "draftId": draft.get("id"),
+                "validation": validation,
+            }
+        return None
 
     def _scenario_id(self, request: dict, scenario: dict) -> str:
         requested = _request_string(request, "bundleId")

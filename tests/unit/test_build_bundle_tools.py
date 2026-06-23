@@ -92,6 +92,10 @@ def rule_package_draft() -> dict:
     }
 
 
+def validation_ok(schema: str) -> dict:
+    return {"ok": True, "schema": schema, "errors": []}
+
+
 def scenario_artifacts(engine) -> list[dict]:
     with session_scope(engine) as session:
         records = session.scalars(
@@ -157,6 +161,7 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
                 "version": 1,
                 "title": "Dragon Gate",
                 "content": scenario_draft(),
+                "validation": validation_ok("scenario"),
             }
         ],
         "summaries": [{"summary": "Author confirmed the dragon gate premise."}],
@@ -233,6 +238,7 @@ def test_seal_background_package_bundle_verifies_registers_and_updates_workspace
                 "version": 1,
                 "title": "Old City",
                 "content": background_package_draft(),
+                "validation": validation_ok("background-package"),
             }
         ],
         "summaries": [{"summary": "Author confirmed the city canon."}],
@@ -307,6 +313,7 @@ def test_seal_rule_package_bundle_writes_engine_members_verifies_and_registers(t
                 "version": 1,
                 "title": "Risk Die",
                 "content": rule_package_draft(),
+                "validation": validation_ok("rule-package"),
             }
         ],
     }
@@ -369,6 +376,7 @@ def test_seal_background_package_rejects_bundle_verification_failure(tmp_path):
                 "draftType": "background-package",
                 "version": 1,
                 "content": background_package_draft(),
+                "validation": validation_ok("background-package"),
             }
         ],
     }
@@ -399,6 +407,7 @@ def test_seal_rule_package_ignores_unsafe_declared_members(tmp_path):
                 "draftType": "rule-package",
                 "version": 1,
                 "content": package,
+                "validation": validation_ok("rule-package"),
             }
         ],
     }
@@ -430,6 +439,106 @@ def test_seal_scenario_bundle_rejects_missing_draft_without_registering(tmp_path
     assert "buildWorkspace" not in workspace
 
 
+def test_build_sealing_rejects_unvalidated_drafts_without_registering(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    cases = [
+        (
+            "scenario",
+            tools.seal_scenario_bundle,
+            {
+                "id": "draft_scn_1",
+                "draftType": "scenario",
+                "version": 1,
+                "content": scenario_draft(),
+            },
+            scenario_artifacts,
+        ),
+        (
+            "background-package",
+            tools.seal_background_package,
+            {
+                "id": "draft_bg_1",
+                "draftType": "background-package",
+                "version": 1,
+                "content": background_package_draft(),
+            },
+            lambda db_engine: artifacts_of_kind(db_engine, "background-package"),
+        ),
+        (
+            "rule-package",
+            tools.seal_rule_package,
+            {
+                "id": "draft_rule_1",
+                "draftType": "rule-package",
+                "version": 1,
+                "content": rule_package_draft(),
+            },
+            lambda db_engine: artifacts_of_kind(db_engine, "rule-package"),
+        ),
+    ]
+
+    for draft_type, seal, draft, artifact_reader in cases:
+        workspace = {"draftVersions": [draft]}
+
+        result = seal({"draftId": draft["id"]}, workspace)
+
+        assert result == {
+            "ok": False,
+            "reason": "draft_not_validated",
+            "draftId": draft["id"],
+        }, draft_type
+        assert artifact_reader(engine) == []
+        assert "buildWorkspace" not in workspace
+
+
+def test_build_sealing_rejects_failed_draft_validation_without_registering(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_scn_1",
+                "draftType": "scenario",
+                "version": 1,
+                "content": scenario_draft(),
+                "validation": {
+                    "ok": False,
+                    "schema": "scenario",
+                    "errors": ["missing playerSetup"],
+                },
+            }
+        ],
+    }
+
+    result = tools.seal_scenario_bundle({"draftId": "draft_scn_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "draft_validation_failed",
+        "draftId": "draft_scn_1",
+        "validation": {
+            "ok": False,
+            "schema": "scenario",
+            "errors": ["missing playerSetup"],
+        },
+    }
+    assert scenario_artifacts(engine) == []
+    assert "buildWorkspace" not in workspace
+
+
 def test_seal_scenario_bundle_rejects_validation_failure_without_registering(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
     create_tables(engine)
@@ -446,6 +555,7 @@ def test_seal_scenario_bundle_rejects_validation_failure_without_registering(tmp
                 "draftType": "scenario",
                 "version": 1,
                 "content": scenario_draft(),
+                "validation": validation_ok("scenario"),
             }
         ],
     }
