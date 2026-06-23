@@ -11,6 +11,7 @@ class StagePrepareSessionTools:
     def tool_handlers(self) -> dict:
         return {
             "assemble_session_draft": self.assemble_session_draft,
+            "record_table_confirmation": self.record_table_confirmation,
             "save_prepare_content_extension": self.save_prepare_content_extension,
             "save_safety_draft": self.save_safety_draft,
             "save_table_choices": self.save_table_choices,
@@ -59,6 +60,17 @@ class StagePrepareSessionTools:
             _string_list(request.get("sourceEventIds")),
         )
         return {"ok": True, "safetyDraft": dict(safety)}
+
+    def record_table_confirmation(self, request: dict, workspace: dict) -> dict:
+        summary = _request_string(request, "summary")
+        source_event_ids = _string_list(request.get("sourceEventIds"))
+        if summary is None or not source_event_ids:
+            return {"ok": False, "reason": "missing_table_confirmation"}
+        entry = {"summary": summary, "sourceEventIds": source_event_ids}
+        prepare_workspace = workspace.setdefault("prepareWorkspace", {})
+        ledger = prepare_workspace.setdefault("confirmationLedger", {})
+        ledger["table"] = entry
+        return {"ok": True, "tableConfirmation": entry}
 
     def save_prepare_content_extension(self, request: dict, workspace: dict) -> dict:
         content_extension = request.get("contentExtension")
@@ -129,6 +141,12 @@ class StagePrepareSessionTools:
             safety = prepare_workspace.get("safetyDraft")
         if not isinstance(safety, dict) or not _request_string(safety, "stopSignal"):
             return {"ok": False, "reason": "missing_safety"}
+        confirmation_error = self._confirmation_error(
+            prepare_workspace,
+            player_characters,
+        )
+        if confirmation_error is not None:
+            return confirmation_error
         session = {
             "meta": {"scenarioId": scenario_id, "schemaVersion": "0.1"},
             "selectedCasting": self._selected_casting(prepare_workspace),
@@ -179,6 +197,49 @@ class StagePrepareSessionTools:
             if isinstance(character, dict):
                 characters.append(dict(character))
         return characters
+
+    def _confirmation_error(
+        self,
+        prepare_workspace: dict,
+        player_characters: list[dict],
+    ) -> dict | None:
+        ledger = prepare_workspace.get("confirmationLedger")
+        if not isinstance(ledger, dict):
+            ledger = {}
+        confirmed_pc_ids = {
+            character["id"]
+            for character in player_characters
+            if isinstance(character.get("id"), str)
+        }
+        ledger_confirmed_pc_ids = {
+            confirmation["pcId"]
+            for confirmation in ledger.get("playerCharacters") or []
+            if isinstance(confirmation, dict)
+            and isinstance(confirmation.get("pcId"), str)
+            and _request_string(confirmation, "summary") is not None
+            and _string_list(confirmation.get("sourceEventIds"))
+        }
+        draft_confirmed_pc_ids = {
+            _request_string(draft, "pcId")
+            for draft in prepare_workspace.get("playerCharacterDrafts") or []
+            if isinstance(draft, dict)
+            and draft.get("reviewStatus") == "confirmed"
+            and _valid_draft_confirmation(draft.get("confirmation"))
+        }
+        confirmed_by_either = ledger_confirmed_pc_ids | {
+            pc_id for pc_id in draft_confirmed_pc_ids if pc_id is not None
+        }
+        for pc_id in sorted(confirmed_pc_ids):
+            if pc_id not in confirmed_by_either:
+                return {
+                    "ok": False,
+                    "reason": "missing_character_confirmation",
+                    "pcId": pc_id,
+                }
+        table_confirmation = ledger.get("table")
+        if not _valid_draft_confirmation(table_confirmation):
+            return {"ok": False, "reason": "missing_table_confirmation"}
+        return None
 
     def _selected_casting(self, prepare_workspace: dict) -> list[dict]:
         selected: list[dict] = []
@@ -282,3 +343,11 @@ def _upsert_by_key(items: list, key: str, entry: dict) -> None:
             items[index] = stored
             return
     items.append(stored)
+
+
+def _valid_draft_confirmation(value) -> bool:
+    if not isinstance(value, dict):
+        return False
+    return _request_string(value, "summary") is not None and bool(
+        _string_list(value.get("sourceEventIds"))
+    )

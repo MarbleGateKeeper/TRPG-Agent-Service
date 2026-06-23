@@ -59,8 +59,23 @@ class StagePreparePlayerTools:
         )
         if validation_error is not None:
             return validation_error
+        if entry["reviewStatus"] == "confirmed":
+            confirmation = _character_confirmation(request)
+            if confirmation is None:
+                return {
+                    "ok": False,
+                    "reason": "missing_character_confirmation",
+                    "pcId": pc_id,
+                }
+            entry["confirmation"] = confirmation
         drafts = prepare_workspace.setdefault("playerCharacterDrafts", [])
         _upsert_by_key(drafts, "pcId", entry)
+        if entry["reviewStatus"] == "confirmed":
+            self._upsert_player_confirmation(
+                prepare_workspace,
+                pc_id=pc_id,
+                confirmation=entry["confirmation"],
+            )
         self._upsert_selected_casting(
             prepare_workspace,
             pc_id=pc_id,
@@ -108,6 +123,24 @@ class StagePreparePlayerTools:
         entry = {"castingOptionRef": casting_option_ref, "pcId": pc_id}
         _upsert_by_key(selected, "pcId", entry)
 
+    def _upsert_player_confirmation(
+        self,
+        prepare_workspace: dict,
+        pc_id: str,
+        confirmation: dict,
+    ) -> None:
+        ledger = prepare_workspace.setdefault("confirmationLedger", {})
+        confirmations = ledger.setdefault("playerCharacters", [])
+        _upsert_by_key(
+            confirmations,
+            "pcId",
+            {
+                "pcId": pc_id,
+                "summary": confirmation["summary"],
+                "sourceEventIds": confirmation["sourceEventIds"],
+            },
+        )
+
     def _seat_binding(self, request: dict, seat_id: str) -> dict | None:
         user_id = (
             _request_string(request, "platformUserId")
@@ -134,6 +167,14 @@ def _upsert_by_key(items: list, key: str, entry: dict) -> None:
             items[index] = {field: data for field, data in entry.items() if data is not None}
             return
     items.append({field: data for field, data in entry.items() if data is not None})
+
+
+def _character_confirmation(request: dict) -> dict | None:
+    summary = _request_string(request, "confirmationSummary")
+    source_event_ids = _string_list(request.get("confirmationSourceEventIds"))
+    if summary is None or not source_event_ids:
+        return None
+    return {"summary": summary, "sourceEventIds": source_event_ids}
 
 
 def _request_string(request: dict, key: str) -> str | None:

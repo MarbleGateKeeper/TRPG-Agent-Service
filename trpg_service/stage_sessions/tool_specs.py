@@ -123,6 +123,11 @@ def default_stage_tool_specs() -> dict[str, str]:
             "Save prepare-world stop signal, lines, and veils. Use private "
             "delivery when a player gives private safety terms."
         ),
+        "record_table_confirmation": (
+            "Record the final table confirmation after the AI has shown the "
+            "characters, difficulty, optional rules, safety terms, seats, and "
+            "remaining open questions through natural conversation."
+        ),
         "save_prepare_content_extension": (
             "Persist prepare-stage custom content such as careers, items, skills, "
             "backgrounds, or factions that the source scenario/rules allow."

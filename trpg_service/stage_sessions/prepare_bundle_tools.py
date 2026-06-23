@@ -43,7 +43,7 @@ class StagePrepareBundleTools:
         session_doc = draft.get("content")
         if not isinstance(session_doc, dict):
             return {"ok": False, "reason": "invalid_session_draft"}
-        readiness_error = self._readiness_error(session_doc)
+        readiness_error = self._readiness_error(session_doc, workspace)
         if readiness_error is not None:
             return {"ok": False, "reason": readiness_error}
         if self.validation_bridge is None or self.bundle_bridge is None:
@@ -206,7 +206,7 @@ class StagePrepareBundleTools:
         )
         return {"ok": result.ok, "errors": result.errors}
 
-    def _readiness_error(self, session_doc: dict) -> str | None:
+    def _readiness_error(self, session_doc: dict, workspace: dict) -> str | None:
         player_characters = session_doc.get("playerCharacters")
         if not isinstance(player_characters, list) or not player_characters:
             return "missing_confirmed_player_characters"
@@ -215,6 +215,48 @@ class StagePrepareBundleTools:
         safety = session_doc.get("safety")
         if not isinstance(safety, dict) or not _request_string(safety, "stopSignal"):
             return "missing_safety"
+        confirmation_error = self._confirmation_error(
+            player_characters=player_characters,
+            workspace=workspace,
+        )
+        if confirmation_error is not None:
+            return confirmation_error
+        return None
+
+    def _confirmation_error(
+        self,
+        *,
+        player_characters: list,
+        workspace: dict,
+    ) -> str | None:
+        prepare_workspace = workspace.get("prepareWorkspace")
+        if not isinstance(prepare_workspace, dict):
+            return "missing_table_confirmation"
+        ledger = prepare_workspace.get("confirmationLedger")
+        if not isinstance(ledger, dict):
+            return "missing_table_confirmation"
+        confirmed_pc_ids = {
+            character["id"]
+            for character in player_characters
+            if isinstance(character, dict) and isinstance(character.get("id"), str)
+        }
+        ledger_pc_ids = {
+            confirmation["pcId"]
+            for confirmation in ledger.get("playerCharacters") or []
+            if isinstance(confirmation, dict)
+            and isinstance(confirmation.get("pcId"), str)
+            and _request_string(confirmation, "summary") is not None
+            and _string_list(confirmation.get("sourceEventIds"))
+        }
+        if not confirmed_pc_ids <= ledger_pc_ids:
+            return "missing_character_confirmation"
+        table_confirmation = ledger.get("table")
+        if not (
+            isinstance(table_confirmation, dict)
+            and _request_string(table_confirmation, "summary") is not None
+            and _string_list(table_confirmation.get("sourceEventIds"))
+        ):
+            return "missing_table_confirmation"
         return None
 
     def _session_draft(self, request: dict, workspace: dict) -> dict | None:
@@ -487,6 +529,12 @@ def _request_string(request: dict, key: str) -> str | None:
         return None
     value = value.strip()
     return value or None
+
+
+def _string_list(value) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [item.strip() for item in value if isinstance(item, str) and item.strip()]
 
 
 def _runtime_source_context(workspace: dict) -> dict:

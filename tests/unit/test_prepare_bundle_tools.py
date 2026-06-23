@@ -171,6 +171,22 @@ def session_draft() -> dict:
     }
 
 
+def confirmation_ledger() -> dict:
+    return {
+        "playerCharacters": [
+            {
+                "pcId": "pc_drake",
+                "summary": "Drake's player confirmed the full card.",
+                "sourceEventIds": ["sev_confirm_pc"],
+            }
+        ],
+        "table": {
+            "summary": "The table confirmed characters, difficulty, safety, and seats.",
+            "sourceEventIds": ["sev_confirm_table"],
+        },
+    }
+
+
 def incomplete_session_without_safety() -> dict:
     draft = session_draft()
     draft.pop("safety")
@@ -219,6 +235,7 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
     workspace = {
         "prepareWorkspace": {
             "sourceScenario": {"artifactId": scenario_artifact_id},
+            "confirmationLedger": confirmation_ledger(),
         },
         "draftVersions": [
             {
@@ -277,6 +294,49 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
     assert bundle_bridge.calls == [bundle_path]
 
 
+def test_seal_prepared_bundle_rejects_missing_table_confirmation(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-confirm.db'}")
+    create_tables(engine)
+    scenario_path, scenario_manifest = write_scenario_bundle(
+        tmp_path / "dragon-gate.scenario-bundle.zip"
+    )
+    scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
+    tools = StagePrepareBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {"artifactId": scenario_artifact_id},
+            "confirmationLedger": {
+                "playerCharacters": [
+                    {
+                        "pcId": "pc_drake",
+                        "summary": "Drake confirmed.",
+                        "sourceEventIds": ["sev_confirm_pc"],
+                    }
+                ],
+            },
+        },
+        "draftVersions": [
+            {
+                "id": "draft_session_1",
+                "draftType": "session",
+                "version": 1,
+                "content": session_draft(),
+            }
+        ],
+    }
+
+    result = tools.seal_prepared_bundle({"draftId": "draft_session_1"}, workspace)
+
+    assert result == {"ok": False, "reason": "missing_table_confirmation"}
+    assert prepared_artifacts(engine) == []
+    assert "sealedPreparedBundle" not in workspace["prepareWorkspace"]
+
+
 def test_seal_prepared_bundle_rejects_incomplete_session_readiness(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-incomplete.db'}")
     create_tables(engine)
@@ -301,6 +361,7 @@ def test_seal_prepared_bundle_rejects_incomplete_session_readiness(tmp_path):
         workspace = {
             "prepareWorkspace": {
                 "sourceScenario": {"artifactId": scenario_artifact_id},
+                "confirmationLedger": confirmation_ledger(),
             },
             "draftVersions": [
                 {
@@ -342,6 +403,7 @@ def test_seal_prepared_bundle_validates_prepare_content_extensions(tmp_path):
     workspace = {
         "prepareWorkspace": {
             "sourceScenario": {"artifactId": scenario_artifact_id},
+            "confirmationLedger": confirmation_ledger(),
         },
         "draftVersions": [
             {
@@ -394,6 +456,7 @@ def test_seal_prepared_bundle_rejects_invalid_prepare_content_extensions(tmp_pat
     workspace = {
         "prepareWorkspace": {
             "sourceScenario": {"artifactId": scenario_artifact_id},
+            "confirmationLedger": confirmation_ledger(),
         },
         "draftVersions": [
             {
@@ -439,6 +502,7 @@ def test_seal_prepared_bundle_records_prepare_seat_bindings_as_source_metadata(t
     workspace = {
         "prepareWorkspace": {
             "sourceScenario": {"artifactId": scenario_artifact_id},
+            "confirmationLedger": confirmation_ledger(),
             "seatBindings": [
                 {"platform": "napcat", "userId": "200", "seatId": "s1"},
             ],
@@ -502,6 +566,7 @@ def test_seal_prepared_bundle_rejects_validation_failure_without_registering(tmp
     workspace = {
         "prepareWorkspace": {
             "sourceScenario": {"artifactId": scenario_artifact_id},
+            "confirmationLedger": confirmation_ledger(),
         },
         "draftVersions": [
             {

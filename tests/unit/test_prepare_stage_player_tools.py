@@ -30,6 +30,8 @@ def test_save_player_character_draft_upserts_character_and_casting_pointer():
             },
             "castingOptionRef": "dragon-heir",
             "reviewStatus": "confirmed",
+            "confirmationSummary": "Drake's player confirmed the full card.",
+            "confirmationSourceEventIds": ["sev_confirm"],
             "sourceEventIds": ["sev_2"],
         },
         workspace,
@@ -50,12 +52,58 @@ def test_save_player_character_draft_upserts_character_and_casting_pointer():
             "castingOptionRef": "dragon-heir",
             "seatId": "s1",
             "reviewStatus": "confirmed",
+            "confirmation": {
+                "summary": "Drake's player confirmed the full card.",
+                "sourceEventIds": ["sev_confirm"],
+            },
             "sourceEventIds": ["sev_2"],
+        }
+    ]
+    assert prepare_workspace["confirmationLedger"]["playerCharacters"] == [
+        {
+            "pcId": "pc_drake",
+            "summary": "Drake's player confirmed the full card.",
+            "sourceEventIds": ["sev_confirm"],
         }
     ]
     assert prepare_workspace["selectedCastingDrafts"] == [
         {"castingOptionRef": "dragon-heir", "pcId": "pc_drake"}
     ]
+
+
+def test_confirmed_player_character_requires_confirmation_source_without_mutation():
+    tools = StagePreparePlayerTools()
+    workspace = {
+        "prepareWorkspace": {
+            "playerCharacterDrafts": [
+                {
+                    "pcId": "pc_drake",
+                    "character": {"id": "pc_drake", "name": "Drake", "stats": {}},
+                    "reviewStatus": "draft",
+                }
+            ]
+        }
+    }
+
+    result = tools.save_player_character_draft(
+        {
+            "pcId": "pc_drake",
+            "character": {"id": "pc_drake", "name": "Drake", "stats": {}},
+            "reviewStatus": "confirmed",
+            "sourceEventIds": ["sev_draft"],
+        },
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "missing_character_confirmation",
+        "pcId": "pc_drake",
+    }
+    assert workspace["prepareWorkspace"]["playerCharacterDrafts"][0][
+        "reviewStatus"
+    ] == "draft"
+    assert "confirmationLedger" not in workspace["prepareWorkspace"]
 
 
 def test_save_player_character_draft_rejects_mismatched_ids_without_mutation():

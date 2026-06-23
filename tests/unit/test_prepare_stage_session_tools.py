@@ -153,6 +153,10 @@ def test_assemble_session_draft_builds_schema_shaped_session_from_workspace():
                     "character": {"id": "pc_drake", "name": "Drake", "stats": {"fire": 3}},
                     "castingOptionRef": "dragon-heir",
                     "reviewStatus": "confirmed",
+                    "confirmation": {
+                        "summary": "Drake's player confirmed the full card.",
+                        "sourceEventIds": ["sev_confirm_pc"],
+                    },
                 },
                 {
                     "pcId": "pc_unready",
@@ -182,6 +186,19 @@ def test_assemble_session_draft_builds_schema_shaped_session_from_workspace():
                 "veils": ["romance"],
             },
             "contentExtensions": [extension],
+            "confirmationLedger": {
+                "playerCharacters": [
+                    {
+                        "pcId": "pc_drake",
+                        "summary": "Drake's player confirmed the full card.",
+                        "sourceEventIds": ["sev_confirm_pc"],
+                    }
+                ],
+                "table": {
+                    "summary": "The table confirmed characters, difficulty, safety, and seats.",
+                    "sourceEventIds": ["sev_confirm_table"],
+                },
+            },
         }
     }
 
@@ -225,6 +242,31 @@ def test_assemble_session_draft_builds_schema_shaped_session_from_workspace():
     assert workspace["draftVersions"][0]["content"] == session
 
 
+def test_record_table_confirmation_updates_prepare_confirmation_ledger():
+    tools = StagePrepareSessionTools()
+    workspace = {}
+
+    result = tools.record_table_confirmation(
+        {
+            "summary": "Everyone confirmed characters, difficulty, safety, and seats.",
+            "sourceEventIds": ["sev_table_confirm"],
+        },
+        workspace,
+    )
+
+    assert result == {
+        "ok": True,
+        "tableConfirmation": {
+            "summary": "Everyone confirmed characters, difficulty, safety, and seats.",
+            "sourceEventIds": ["sev_table_confirm"],
+        },
+    }
+    assert workspace["prepareWorkspace"]["confirmationLedger"]["table"] == {
+        "summary": "Everyone confirmed characters, difficulty, safety, and seats.",
+        "sourceEventIds": ["sev_table_confirm"],
+    }
+
+
 def test_assemble_session_draft_allows_request_overrides_for_table_choices():
     tools = StagePrepareSessionTools()
     workspace = {
@@ -235,8 +277,25 @@ def test_assemble_session_draft_allows_request_overrides_for_table_choices():
                     "pcId": "pc_drake",
                     "character": {"id": "pc_drake", "name": "Drake", "stats": {}},
                     "reviewStatus": "confirmed",
+                    "confirmation": {
+                        "summary": "Drake confirmed.",
+                        "sourceEventIds": ["sev_confirm_pc"],
+                    },
                 }
             ],
+            "confirmationLedger": {
+                "playerCharacters": [
+                    {
+                        "pcId": "pc_drake",
+                        "summary": "Drake confirmed.",
+                        "sourceEventIds": ["sev_confirm_pc"],
+                    }
+                ],
+                "table": {
+                    "summary": "Table confirmed.",
+                    "sourceEventIds": ["sev_confirm_table"],
+                },
+            },
         }
     }
 
@@ -253,6 +312,75 @@ def test_assemble_session_draft_allows_request_overrides_for_table_choices():
     assert result["session"]["selectedDifficulty"] == "hard"
     assert result["session"]["selectedOptionalRules"] == []
     assert result["session"]["safety"] == {"stopSignal": "pause"}
+
+
+def test_assemble_session_draft_rejects_confirmed_character_without_confirmation():
+    tools = StagePrepareSessionTools()
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {"scenarioId": "dragon-gate"},
+            "playerCharacterDrafts": [
+                {
+                    "pcId": "pc_drake",
+                    "character": {"id": "pc_drake", "name": "Drake", "stats": {}},
+                    "reviewStatus": "confirmed",
+                }
+            ],
+            "tableChoices": {"selectedDifficulty": "normal"},
+            "safetyDraft": {"stopSignal": "pause"},
+            "confirmationLedger": {
+                "table": {
+                    "summary": "Table confirmed.",
+                    "sourceEventIds": ["sev_confirm_table"],
+                }
+            },
+        }
+    }
+
+    result = tools.assemble_session_draft({}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "missing_character_confirmation",
+        "pcId": "pc_drake",
+    }
+    assert "draftVersions" not in workspace
+
+
+def test_assemble_session_draft_rejects_missing_table_confirmation():
+    tools = StagePrepareSessionTools()
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {"scenarioId": "dragon-gate"},
+            "playerCharacterDrafts": [
+                {
+                    "pcId": "pc_drake",
+                    "character": {"id": "pc_drake", "name": "Drake", "stats": {}},
+                    "reviewStatus": "confirmed",
+                    "confirmation": {
+                        "summary": "Drake confirmed.",
+                        "sourceEventIds": ["sev_confirm_pc"],
+                    },
+                }
+            ],
+            "tableChoices": {"selectedDifficulty": "normal"},
+            "safetyDraft": {"stopSignal": "pause"},
+            "confirmationLedger": {
+                "playerCharacters": [
+                    {
+                        "pcId": "pc_drake",
+                        "summary": "Drake confirmed.",
+                        "sourceEventIds": ["sev_confirm_pc"],
+                    }
+                ],
+            },
+        }
+    }
+
+    result = tools.assemble_session_draft({}, workspace)
+
+    assert result == {"ok": False, "reason": "missing_table_confirmation"}
+    assert "draftVersions" not in workspace
 
 
 def test_assemble_session_draft_rejects_missing_source_without_mutation():
