@@ -1,4 +1,6 @@
+import json
 from pathlib import Path
+from zipfile import ZipFile
 
 from trpg_service.stage_sessions.material_tools import StageMaterialTools
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
@@ -84,6 +86,66 @@ def add_contract_artifact(
             ),
         )
         return artifact.id
+
+
+def write_scenario_bundle(path: Path) -> tuple[Path, dict]:
+    manifest = {
+        "bundleType": "scenario",
+        "scenarioId": "dragon-gate",
+        "producedBy": "build",
+        "handoffTo": "prepare",
+        "primary": {"role": "scenario", "file": "dragon-gate.scn.json"},
+    }
+    scenario = {
+        "meta": {"scenarioId": "dragon-gate", "schemaVersion": "0.1"},
+        "playerSetup": {
+            "briefSpoilerFree": "A city of memory-bound dragon courts.",
+            "castingOptions": [
+                {
+                    "id": "archivist",
+                    "descriptionSpoilerFree": "A keeper of oath tablets.",
+                }
+            ],
+        },
+        "difficultyPresets": [{"id": "normal", "experienceNote": "Balanced intrigue."}],
+    }
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr("dragon-gate.scn.json", json.dumps(scenario))
+        archive.writestr("index.md", "# Dragon Gate")
+    return path, manifest
+
+
+def write_prepared_bundle(path: Path) -> tuple[Path, dict]:
+    manifest = {
+        "bundleType": "prepared",
+        "scenarioId": "dragon-gate",
+        "producedBy": "prepare",
+        "handoffTo": "run",
+        "primary": {"role": "session", "file": "dragon-gate.session.json"},
+        "carriedScenario": {"file": "dragon-gate.scn.json"},
+        "liveSave": {"file": "dragon-gate.run.json"},
+    }
+    scenario = {"meta": {"scenarioId": "dragon-gate", "schemaVersion": "0.1"}}
+    session = {
+        "meta": {"scenarioId": "dragon-gate", "schemaVersion": "0.1"},
+        "playerCharacters": [{"id": "pc1", "name": "Lin"}],
+        "selectedDifficulty": "normal",
+        "safety": {"stopSignal": "X-card", "lines": [], "veils": []},
+    }
+    run_state = {
+        "meta": {"campaignId": "camp_dragon", "schemaVersion": "0.1"},
+        "activeScenario": {"scenarioId": "dragon-gate"},
+        "worldState": {"basePins": [], "overlay": {"clock": "dawn"}},
+        "party": [{"id": "pc1", "name": "Lin"}],
+        "sessionLog": [],
+    }
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr("dragon-gate.scn.json", json.dumps(scenario))
+        archive.writestr("dragon-gate.session.json", json.dumps(session))
+        archive.writestr("dragon-gate.run.json", json.dumps(run_state))
+    return path, manifest
 
 
 def test_inspect_artifact_returns_metadata_without_reading_body(tmp_path):
@@ -292,6 +354,150 @@ def test_read_material_reads_text_artifact_slice(tmp_path):
         "truncated": True,
         "text": "dragon lineage notes",
     }
+
+
+def test_read_material_reads_scenario_bundle_primary_json(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'read-scenario-bundle.db'}")
+    create_tables(engine)
+    bundle_path, manifest = write_scenario_bundle(tmp_path / "dragon-gate.scenario-bundle.zip")
+    artifact_id = add_contract_artifact(
+        engine,
+        artifact_id="art_scenario_bundle",
+        kind="scenario-bundle",
+        path=str(bundle_path),
+        manifest=manifest,
+    )
+    tools = StageMaterialTools(engine=engine)
+
+    result = tools.read_material(
+        {
+            "id": "read_scenario",
+            "materialRef": {"kind": "artifact", "artifactId": artifact_id},
+        },
+        {},
+    )
+
+    assert result["requestId"] == "read_scenario"
+    assert result["status"] == "readable"
+    assert result["artifactId"] == "art_scenario_bundle"
+    assert result["kind"] == "scenario-bundle"
+    assert result["bundleManifest"] == manifest
+    assert result["members"] == [
+        "manifest.json",
+        "dragon-gate.scn.json",
+        "index.md",
+    ]
+    assert result["primary"] == {
+        "role": "scenario",
+        "file": "dragon-gate.scn.json",
+        "json": {
+            "meta": {"scenarioId": "dragon-gate", "schemaVersion": "0.1"},
+            "playerSetup": {
+                "briefSpoilerFree": "A city of memory-bound dragon courts.",
+                "castingOptions": [
+                    {
+                        "id": "archivist",
+                        "descriptionSpoilerFree": "A keeper of oath tablets.",
+                    }
+                ],
+            },
+            "difficultyPresets": [
+                {"id": "normal", "experienceNote": "Balanced intrigue."}
+            ],
+        },
+    }
+
+
+def test_read_material_reads_prepared_bundle_session_and_run_seed(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'read-prepared-bundle.db'}")
+    create_tables(engine)
+    bundle_path, manifest = write_prepared_bundle(tmp_path / "dragon-gate.prepared-bundle.zip")
+    artifact_id = add_contract_artifact(
+        engine,
+        artifact_id="art_prepared_bundle",
+        kind="prepared-bundle",
+        path=str(bundle_path),
+        manifest=manifest,
+    )
+    tools = StageMaterialTools(engine=engine)
+
+    result = tools.read_material(
+        {
+            "id": "read_prepared",
+            "materialRef": {"kind": "artifact", "artifactId": artifact_id},
+        },
+        {},
+    )
+
+    assert result["requestId"] == "read_prepared"
+    assert result["status"] == "readable"
+    assert result["artifactId"] == "art_prepared_bundle"
+    assert result["kind"] == "prepared-bundle"
+    assert result["primary"] == {
+        "role": "session",
+        "file": "dragon-gate.session.json",
+        "json": {
+            "meta": {"scenarioId": "dragon-gate", "schemaVersion": "0.1"},
+            "playerCharacters": [{"id": "pc1", "name": "Lin"}],
+            "selectedDifficulty": "normal",
+            "safety": {"stopSignal": "X-card", "lines": [], "veils": []},
+        },
+    }
+    assert result["carriedScenario"] == {
+        "file": "dragon-gate.scn.json",
+        "json": {"meta": {"scenarioId": "dragon-gate", "schemaVersion": "0.1"}},
+    }
+    assert result["liveSave"] == {
+        "file": "dragon-gate.run.json",
+        "json": {
+            "meta": {"campaignId": "camp_dragon", "schemaVersion": "0.1"},
+            "activeScenario": {"scenarioId": "dragon-gate"},
+            "worldState": {"basePins": [], "overlay": {"clock": "dawn"}},
+            "party": [{"id": "pc1", "name": "Lin"}],
+            "sessionLog": [],
+        },
+    }
+
+
+def test_read_material_rejects_unsafe_bundle_member_paths(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'unsafe-bundle-member.db'}")
+    create_tables(engine)
+    bundle_path = tmp_path / "unsafe.scenario-bundle.zip"
+    manifest = {
+        "bundleType": "scenario",
+        "scenarioId": "unsafe",
+        "producedBy": "build",
+        "handoffTo": "prepare",
+        "primary": {"role": "scenario", "file": "../secret.json"},
+    }
+    with ZipFile(bundle_path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr("secret.json", json.dumps({"secret": "must not read"}))
+    artifact_id = add_contract_artifact(
+        engine,
+        artifact_id="art_unsafe_bundle",
+        kind="scenario-bundle",
+        path=str(bundle_path),
+        manifest=manifest,
+    )
+    tools = StageMaterialTools(engine=engine)
+
+    result = tools.read_material(
+        {
+            "id": "read_unsafe",
+            "materialRef": {"kind": "artifact", "artifactId": artifact_id},
+        },
+        {},
+    )
+
+    assert result["status"] == "readable"
+    assert result["primary"] == {
+        "role": "scenario",
+        "file": "../secret.json",
+        "status": "unreadable",
+        "error": "invalid member path",
+    }
+    assert "must not read" not in str(result)
 
 
 def test_read_material_hides_stage_artifact_from_other_group(tmp_path):

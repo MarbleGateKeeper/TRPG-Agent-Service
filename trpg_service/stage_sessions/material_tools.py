@@ -1,6 +1,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
+import json
+from pathlib import Path, PurePosixPath
 from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 
@@ -35,6 +36,8 @@ _TEXT_MATERIAL_SUFFIXES = {
     ".yml",
     ".log",
 }
+
+_BUNDLE_TEXT_MEMBER_LIMIT = 12000
 
 
 @dataclass
@@ -244,7 +247,7 @@ class StageMaterialTools:
                     "text": fragment,
                 }
             if artifact.kind.endswith("-bundle"):
-                return self._bundle_summary(request_id, artifact, path)
+                return self._read_bundle_material(request_id, artifact, path)
         except (BadZipFile, OSError, KeyError, ValueError) as exc:
             return {
                 "requestId": request_id,
@@ -260,17 +263,65 @@ class StageMaterialTools:
             "materialRef": material_ref,
         }
 
-    def _bundle_summary(self, request_id: str | None, artifact, path: Path) -> dict:
-        members = []
-        with ZipFile(path, "r") as archive:
-            members = archive.namelist()[:50]
-        return {
+    def _read_bundle_material(self, request_id: str | None, artifact, path: Path) -> dict:
+        payload = {
             "requestId": request_id,
-            "status": "summary-only",
+            "status": "readable",
             "artifactId": artifact.id,
             "kind": artifact.kind,
             "bundleManifest": artifact.bundle_manifest,
-            "members": members,
+        }
+        with ZipFile(path, "r") as archive:
+            members = archive.namelist()[:50]
+            manifest = self._bundle_manifest(archive, artifact.bundle_manifest)
+            payload["bundleManifest"] = manifest
+            payload["members"] = members
+            primary = _manifest_member_entry(manifest, "primary")
+            if primary is not None:
+                payload["primary"] = self._read_manifest_member(archive, primary)
+            carried_scenario = _manifest_member_entry(manifest, "carriedScenario")
+            if carried_scenario is not None:
+                payload["carriedScenario"] = self._read_manifest_member(
+                    archive,
+                    carried_scenario,
+                )
+            live_save = _manifest_member_entry(manifest, "liveSave")
+            if live_save is not None:
+                payload["liveSave"] = self._read_manifest_member(archive, live_save)
+        return payload
+
+    def _bundle_manifest(self, archive: ZipFile, stored_manifest: dict | None) -> dict | None:
+        if isinstance(stored_manifest, dict):
+            return stored_manifest
+        if "manifest.json" not in archive.namelist():
+            return None
+        loaded = json.loads(archive.read("manifest.json").decode("utf-8"))
+        return loaded if isinstance(loaded, dict) else None
+
+    def _read_manifest_member(self, archive: ZipFile, entry: dict) -> dict:
+        member = _safe_zip_member(entry.get("file"))
+        result = {
+            key: entry[key]
+            for key in ("role", "file")
+            if isinstance(entry.get(key), str) and entry.get(key).strip()
+        }
+        if member is None:
+            return {**result, "status": "unreadable", "error": "invalid member path"}
+        if member not in archive.namelist():
+            return {**result, "status": "missing"}
+        data = archive.read(member)
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return {**result, "status": "binary", "sizeBytes": len(data)}
+        if member.lower().endswith(".json"):
+            parsed = json.loads(text)
+            if isinstance(parsed, (dict, list)):
+                return {**result, "json": parsed}
+        return {
+            **result,
+            "text": text[:_BUNDLE_TEXT_MEMBER_LIMIT],
+            "truncated": len(text) > _BUNDLE_TEXT_MEMBER_LIMIT,
         }
 
     def _get_artifact(self, artifact_id: str):
@@ -334,6 +385,30 @@ def _artifact_matches_contract(artifact, contract: str) -> bool:
     if contract == "prepared-to-run":
         return artifact_satisfies_bundle_contract(artifact, PREPARED_TO_RUN)
     return True
+
+
+def _manifest_member_entry(manifest: dict | None, key: str) -> dict | None:
+    if not isinstance(manifest, dict):
+        return None
+    entry = manifest.get(key)
+    if not isinstance(entry, dict):
+        return None
+    if not isinstance(entry.get("file"), str):
+        return None
+    return entry
+
+
+def _safe_zip_member(value) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    normalized = value.strip().replace("\\", "/")
+    raw_parts = normalized.split("/")
+    if any(part in {"", ".", ".."} for part in raw_parts):
+        return None
+    path = PurePosixPath(normalized)
+    if path.is_absolute():
+        return None
+    return path.as_posix()
 
 
 def _candidate_visible_to_context(
