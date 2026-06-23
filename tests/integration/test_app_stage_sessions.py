@@ -8,6 +8,8 @@ from sqlalchemy import inspect
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.config import Settings
 from trpg_service.main import create_app
+from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
+from trpg_service.stage_sessions.build_tools import StageBuildTools
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import (
@@ -43,6 +45,30 @@ class PurposeSequencedProvider:
         return ModelResponse(text=responses[index], raw={"index": index})
 
 
+class BridgeResult:
+    def __init__(self, ok: bool = True):
+        self.ok = ok
+        self.stdout = "ok" if ok else "failed"
+        self.stderr = "" if ok else "failed"
+        self.returncode = 0 if ok else 1
+        self.command = ["test-bridge"]
+
+
+class JsonPayloadValidationBridge:
+    def validate_json_payload(self, payload: dict, schema: str) -> dict:
+        return {"ok": True, "schema": schema, "errors": []}
+
+
+class AlwaysOkValidationBridge:
+    def validate(self, artifact_path: Path, schema=None):
+        return BridgeResult(ok=True)
+
+
+class AlwaysOkBundleBridge:
+    def verify(self, bundle_path: Path):
+        return BridgeResult(ok=True)
+
+
 def make_app(tmp_path: Path):
     return create_app(
         settings=Settings(
@@ -50,6 +76,20 @@ def make_app(tmp_path: Path):
             trpg_artifact_root=tmp_path / "artifacts",
             model_provider="fake",
         )
+    )
+
+
+def install_lightweight_build_stage_tools(app, artifact_root: Path) -> None:
+    build_tools = StageBuildTools(validation_bridge=JsonPayloadValidationBridge())
+    build_bundle_tools = StageBuildBundleTools(
+        engine=app.state.engine,
+        artifact_root=artifact_root,
+        validation_bridge=AlwaysOkValidationBridge(),
+        bundle_bridge=AlwaysOkBundleBridge(),
+    )
+    app.state.stage_session_service.tool_handlers.update(build_tools.tool_handlers())
+    app.state.stage_session_service.tool_handlers.update(
+        build_bundle_tools.tool_handlers()
     )
 
 
@@ -209,6 +249,64 @@ def write_prepared_bundle(path: Path) -> Path:
     return path
 
 
+def stage_build_playable_scenario() -> dict:
+    return {
+        "meta": {
+            "scenarioId": "dragon-gate",
+            "schemaVersion": "0.1",
+            "contentMode": "authored-scenario",
+        },
+        "hardConstraints": ["The gate vote must happen tonight."],
+        "arc": {"summary": "Decide whether the dragon gate opens."},
+        "defaultTimeline": [],
+        "endingConditions": ["The gate's fate is decided."],
+        "playerSetup": {
+            "briefSpoilerFree": "A dragon gate waits under a public vote.",
+            "partySize": {
+                "min": 1,
+                "max": 3,
+                "supportsSolo": True,
+                "supportsMulti": True,
+            },
+            "castingOptions": [
+                {
+                    "id": "envoy",
+                    "kind": "self-build",
+                    "descriptionSpoilerFree": "An envoy with standing before the gate.",
+                    "characterCreation": {
+                        "hardRequirements": [
+                            "Must have a reason to address the gate council."
+                        ],
+                    },
+                    "entryRefs": ["petition"],
+                    "strongStartRef": "summons",
+                }
+            ],
+        },
+        "accessPoints": [
+            {
+                "id": "petition",
+                "where": "council-door",
+                "bendsToward": "Challenge the gate vote.",
+                "appliesToCasting": ["envoy"],
+            }
+        ],
+        "strongStart": [
+            {
+                "id": "summons",
+                "scene": "The council doors open before the last vote.",
+                "appliesToCasting": ["envoy"],
+            }
+        ],
+        "difficultyPresets": [
+            {"id": "normal", "experienceNote": "Political pressure stays fair."}
+        ],
+        "statSchema": {
+            "dimensions": [{"id": "fire", "name": "Fire"}],
+        },
+    }
+
+
 def add_real_prepared_artifact(app, bundle_path: Path) -> str:
     artifact = ArtifactRecord(
         kind="prepared-bundle",
@@ -333,6 +431,122 @@ def test_app_prepare_world_uses_stage_session_service_not_internal_job_scaffold(
     assert first_request.purpose == "prepare-world"
     assert first_inbound["text"] == f"Use the dragon world with id {scenario_id}."
     assert scenario_id in first_inbound["text"]
+
+
+def test_app_build_world_stage_ai_can_save_validate_and_seal_scenario_bundle(
+    tmp_path,
+):
+    app = make_app(tmp_path)
+    install_lightweight_build_stage_tools(app, tmp_path / "artifacts")
+    scenario = stage_build_playable_scenario()
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "save_1",
+                            "tool": "save_scenario_draft",
+                            "draftId": "draft_scn_1",
+                            "title": "Dragon Gate",
+                            "scenario": scenario,
+                        }
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "validate_1",
+                            "tool": "validate_scenario_draft",
+                            "draftId": "draft_scn_1",
+                        }
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "seal_1",
+                            "tool": "seal_scenario_bundle",
+                            "draftId": "draft_scn_1",
+                            "bundleId": "dragon-gate",
+                        }
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            "Dragon Gate has been sealed for prepare-world.",
+        ]
+    )
+    app.state.stage_session_service.provider = provider
+
+    client = TestClient(app)
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                41,
+                "/create world Build an all-dragon political gate scenario.",
+            )
+        )
+        response = websocket.receive_json()
+
+    with session_scope(app.state.engine) as session:
+        records = list(
+            session.query(ArtifactRecord)
+            .filter(ArtifactRecord.kind == "scenario-bundle")
+            .all()
+        )
+        artifacts = [
+            {
+                "bundle_manifest": artifact.bundle_manifest,
+                "bundle_status": artifact.bundle_status,
+                "id": artifact.id,
+                "path": artifact.path,
+                "validation_status": artifact.validation_status,
+            }
+            for artifact in records
+        ]
+
+    workspace = app.state.stage_session_service.workspace
+    artifact = artifacts[0]
+    bundle_path = Path(artifact["path"])
+    with ZipFile(bundle_path, "r") as archive:
+        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        sealed_scenario = json.loads(
+            archive.read("dragon-gate.scn.json").decode("utf-8")
+        )
+
+    first_inbound = message_payload(provider.requests[0], "STAGE_INBOUND")
+    tool_result_prompt = provider.requests[3].messages[-1]["content"]
+
+    assert response["action"] == "send_group_msg"
+    assert response["params"]["message"] == (
+        "Dragon Gate has been sealed for prepare-world."
+    )
+    assert [request.purpose for request in provider.requests] == [
+        "build-world",
+        "build-world",
+        "build-world",
+        "build-world",
+    ]
+    assert first_inbound["text"] == "Build an all-dragon political gate scenario."
+    assert len(artifacts) == 1
+    assert artifact["validation_status"] == "valid"
+    assert artifact["bundle_status"] == "valid"
+    assert manifest["bundleType"] == "scenario"
+    assert manifest["primary"] == {"role": "scenario", "file": "dragon-gate.scn.json"}
+    assert sealed_scenario == scenario
+    assert workspace["buildWorkspace"]["sealedScenarioBundle"]["artifactId"] == (
+        artifact["id"]
+    )
+    assert workspace["draftVersions"][0]["validation"]["readiness"]["ok"] is True
+    assert "seal_scenario_bundle" in tool_result_prompt
+    assert artifact["path"] not in tool_result_prompt
 
 
 def test_app_prepare_world_stage_ai_can_save_table_choices_and_safety(tmp_path):
