@@ -3,7 +3,7 @@ import pytest
 from trpg_service.adapters.napcat.onebot_events import normalize_event
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.ai.providers.fake import FakeModelProvider
-from trpg_service.floor.runtime import FloorRuntime, GroupRunStartResult, RuntimeContext
+from trpg_service.floor.runtime import FloorRuntime, RuntimeContext
 from trpg_service.runners.locks import RunLockRegistry
 
 
@@ -65,21 +65,6 @@ class RecordingRunStateStore:
         self.persisted_turns.append((run_id, messages, envelopes, run_state_patch))
 
 
-class RecordingGroupRunStarter:
-    def __init__(self):
-        self.started_runs = []
-
-    def __call__(self, group_id, prepared_bundle_artifact_id):
-        self.started_runs.append((group_id, prepared_bundle_artifact_id))
-        return GroupRunStartResult(
-            ok=True,
-            message=f"enter:{prepared_bundle_artifact_id}",
-            table_id="table_1",
-            run_id="run_1",
-            prepared_bundle_artifact_id=prepared_bundle_artifact_id,
-        )
-
-
 @pytest.mark.asyncio
 async def test_join_binds_user_to_stable_seat_and_confirms_group():
     runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
@@ -120,11 +105,7 @@ async def test_create_world_without_brief_returns_new_usage():
 
 @pytest.mark.asyncio
 async def test_prepare_and_enter_world_require_stage_session_by_default():
-    run_starter = RecordingGroupRunStarter()
-    runtime = FloorRuntime(
-        provider=FakeModelProvider({"run": ""}),
-        group_run_starter=run_starter,
-    )
+    runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
 
     prepared = await runtime.handle_event(
         group_message(
@@ -141,18 +122,13 @@ async def test_prepare_and_enter_world_require_stage_session_by_default():
         )
     )
 
-    assert run_starter.started_runs == []
     assert prepared[0]["params"]["message"] == "阶段会话服务未配置，无法启动入场准备。"
     assert entered[0]["params"]["message"] == "阶段会话服务未配置，无法进入世界。"
 
 
 @pytest.mark.asyncio
 async def test_stage_entry_routes_never_use_group_job_scaffold_without_stage_session():
-    run_starter = RecordingGroupRunStarter()
-    runtime = FloorRuntime(
-        provider=FakeModelProvider({"run": ""}),
-        group_run_starter=run_starter,
-    )
+    runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
 
     create_actions = await runtime.handle_event(
         group_message("/create world dragon courts", user_id=200, message_id=401)
@@ -172,7 +148,6 @@ async def test_stage_entry_routes_never_use_group_job_scaffold_without_stage_ses
         )
     )
 
-    assert run_starter.started_runs == []
     assert create_actions[0]["params"]["message"] == "阶段会话服务未配置，无法启动世界创建。"
     assert prepare_actions[0]["params"]["message"] == "阶段会话服务未配置，无法启动入场准备。"
     assert enter_actions[0]["params"]["message"] == "阶段会话服务未配置，无法进入世界。"
@@ -180,11 +155,7 @@ async def test_stage_entry_routes_never_use_group_job_scaffold_without_stage_ses
 
 @pytest.mark.asyncio
 async def test_removed_trpg_stage_start_commands_are_ignored_without_active_job():
-    run_starter = RecordingGroupRunStarter()
-    runtime = FloorRuntime(
-        provider=FakeModelProvider({"run": ""}),
-        group_run_starter=run_starter,
-    )
+    runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
 
     build = await runtime.handle_event(
         group_message("/trpg build Haunted observatory", user_id=200, message_id=310)
@@ -199,7 +170,6 @@ async def test_removed_trpg_stage_start_commands_are_ignored_without_active_job(
     assert build == []
     assert prepare == []
     assert start == []
-    assert run_starter.started_runs == []
     assert "310" not in runtime.messages
     assert "311" not in runtime.messages
     assert "312" not in runtime.messages
@@ -255,16 +225,11 @@ async def test_malformed_removed_trpg_prefix_is_ignored_without_entering_run_bat
 
 @pytest.mark.asyncio
 async def test_natural_start_words_do_not_auto_enter_latest_prepared_bundle():
-    run_starter = RecordingGroupRunStarter()
-    runtime = FloorRuntime(
-        provider=FakeModelProvider({"run": ""}),
-        group_run_starter=run_starter,
-    )
+    runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
 
     actions = await runtime.handle_event(group_message("start", user_id=200, message_id=313))
 
     assert actions == []
-    assert run_starter.started_runs == []
     assert "313" in runtime.messages
 
 

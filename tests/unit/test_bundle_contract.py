@@ -1,10 +1,9 @@
 from pathlib import Path
 
-from trpg_service.storage.db import create_sqlite_engine, create_tables
-from trpg_service.storage.group_run_starter import DatabaseGroupRunStarter
+from trpg_service.stage_sessions.run_tools import RunStageTools
+from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
-from trpg_service.storage.db import session_scope
 
 
 def add_artifact_record(
@@ -50,12 +49,21 @@ def test_run_start_rejects_prepared_kind_with_scenario_manifest(tmp_path):
             "primary": {"role": "scenario", "file": "observatory.scn.json"},
         },
     )
-    starter = DatabaseGroupRunStarter(engine=engine, artifact_root=tmp_path / "artifacts")
+    workspace = {
+        "_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"},
+        "runWorkspace": {"sourcePreparedBundle": {"artifactId": artifact_id}},
+    }
 
-    result = starter("100", artifact_id)
+    result = RunStageTools(
+        engine,
+        artifact_root=tmp_path / "artifacts",
+    ).start_run_from_prepared_bundle({}, workspace)
 
-    assert result.ok is False
-    assert result.table_id is None
-    assert result.run_id is None
-    assert result.prepared_bundle_artifact_id is None
-    assert "准备" in result.message
+    assert result == {
+        "ok": False,
+        "reason": "invalid_prepared_bundle",
+        "artifactId": artifact_id,
+        "kind": "prepared-bundle",
+        "bundleStatus": "valid",
+    }
+    assert "activeRun" not in workspace["runWorkspace"]

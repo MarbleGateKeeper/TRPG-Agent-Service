@@ -73,20 +73,6 @@ class RuntimeContextResolver(Protocol):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class GroupRunStartResult:
-    ok: bool
-    message: str
-    table_id: str | None = None
-    run_id: str | None = None
-    prepared_bundle_artifact_id: str | None = None
-
-
-class GroupRunStarter(Protocol):
-    def __call__(self, group_id: str, prepared_bundle_artifact_id: str) -> GroupRunStartResult:
-        raise NotImplementedError
-
-
 class SeatBindingStore(Protocol):
     def bind(
         self,
@@ -190,7 +176,6 @@ class FloorRuntime:
     material_reader: Callable[[dict], dict] | None = None
     web_searcher: Callable[[dict], dict] | None = None
     run_state_store: RunStateStore | None = None
-    group_run_starter: GroupRunStarter | None = None
     stage_session_service: StageSessionService | None = None
     stage_route_store: StageRouteStore | None = None
     seat_binding_store: SeatBindingStore | None = None

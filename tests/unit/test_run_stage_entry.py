@@ -37,14 +37,10 @@ async def test_enter_world_routes_tail_text_unchanged_to_stage_session():
 
 
 @pytest.mark.asyncio
-async def test_enter_world_does_not_call_internal_run_starter_when_stage_session_exists():
-    def exploding_run_starter(*args, **kwargs):
-        raise AssertionError("internal group_run_starter scaffold must not be called")
-
+async def test_enter_world_uses_stage_session_as_the_only_run_entry():
     service = ScriptedStageSessionService(replies=["I will find the prepared bundle myself."])
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": ""}),
-        group_run_starter=exploding_run_starter,
         stage_session_service=service,
     )
     event = NormalizedNapCatEvent(

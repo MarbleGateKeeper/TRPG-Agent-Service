@@ -30,7 +30,6 @@ from trpg_service.stage_sessions.validation import StageJsonValidationBridge
 from trpg_service.stage_sessions.workspace_tools import StageWorkspaceTools
 from trpg_service.storage.artifact_paths import DatabaseArtifactPathResolver
 from trpg_service.storage.db import create_sqlite_engine, create_tables
-from trpg_service.storage.group_run_starter import DatabaseGroupRunStarter
 from trpg_service.storage.inbound_events import SqliteInboundEventStore
 from trpg_service.storage.outbox import SqliteOutbox
 from trpg_service.storage.runtime_context import NapCatBindingRuntimeContextResolver
@@ -127,7 +126,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         material_reader=lambda request: stage_material_tools.read_material(request, {}),
         web_searcher=web_searcher.search,
         run_state_store=DatabaseRunStateStore(app.state.engine, settings.trpg_artifact_root),
-        group_run_starter=DatabaseGroupRunStarter(app.state.engine, settings.trpg_artifact_root),
         stage_session_service=app.state.stage_session_service,
         stage_route_store=StageRouteBindingStore(app.state.engine),
         seat_binding_store=SeatBindingStore(app.state.engine),
