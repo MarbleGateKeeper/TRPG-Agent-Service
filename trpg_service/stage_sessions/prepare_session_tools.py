@@ -34,6 +34,13 @@ class StagePrepareSessionTools:
         )
         if selected_difficulty is None and selected_optional_rules is None:
             return {"ok": False, "reason": "missing_table_choice"}
+        choice_error = self._table_choice_membership_error(
+            selected_difficulty,
+            selected_optional_rules,
+            workspace,
+        )
+        if choice_error is not None:
+            return choice_error
         prepare_workspace = workspace.setdefault("prepareWorkspace", {})
         table_choices = prepare_workspace.setdefault("tableChoices", {})
         if selected_difficulty is not None:
@@ -48,6 +55,53 @@ class StagePrepareSessionTools:
             _string_list(request.get("sourceEventIds")),
         )
         return {"ok": True, "tableChoices": dict(table_choices)}
+
+    def _table_choice_membership_error(
+        self,
+        selected_difficulty: str | None,
+        selected_optional_rules: list[str] | None,
+        workspace: dict,
+    ) -> dict | None:
+        lobby = self._source_lobby(workspace)
+        if not isinstance(lobby, dict):
+            return None
+        allowed_difficulties = _lobby_option_ids(lobby.get("difficultyPresets"))
+        if (
+            selected_difficulty is not None
+            and allowed_difficulties
+            and selected_difficulty not in allowed_difficulties
+        ):
+            return {
+                "ok": False,
+                "reason": "unknown_difficulty",
+                "selectedDifficulty": selected_difficulty,
+                "allowedDifficulties": allowed_difficulties,
+            }
+        allowed_optional_rules = _lobby_option_ids(lobby.get("optionalRules"))
+        if selected_optional_rules is not None and allowed_optional_rules:
+            unknown_optional_rules = [
+                rule
+                for rule in selected_optional_rules
+                if rule not in allowed_optional_rules
+            ]
+            if unknown_optional_rules:
+                return {
+                    "ok": False,
+                    "reason": "unknown_optional_rules",
+                    "selectedOptionalRules": unknown_optional_rules,
+                    "allowedOptionalRules": allowed_optional_rules,
+                }
+        return None
+
+    def _source_lobby(self, workspace: dict) -> dict | None:
+        prepare_workspace = workspace.get("prepareWorkspace")
+        if not isinstance(prepare_workspace, dict):
+            return None
+        source_scenario = prepare_workspace.get("sourceScenario")
+        if not isinstance(source_scenario, dict):
+            return None
+        lobby = source_scenario.get("lobby")
+        return lobby if isinstance(lobby, dict) else None
 
     def save_safety_draft(self, request: dict, workspace: dict) -> dict:
         stop_signal = _request_string(request, "stopSignal")
@@ -403,6 +457,20 @@ def _string_list(value) -> list[str]:
     if not isinstance(value, list):
         return []
     return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+
+
+def _lobby_option_ids(value) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    option_ids: list[str] = []
+    for item in value:
+        if isinstance(item, str) and item.strip():
+            option_ids.append(item.strip())
+        elif isinstance(item, dict):
+            option_id = _request_string(item, "id")
+            if option_id is not None:
+                option_ids.append(option_id)
+    return list(dict.fromkeys(option_ids))
 
 
 def _merged_unique(existing: list[str], incoming: list[str]) -> list[str]:

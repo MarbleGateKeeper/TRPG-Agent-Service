@@ -98,6 +98,64 @@ def test_save_table_choices_merges_difficulty_and_optional_rules():
     }
 
 
+def test_save_table_choices_rejects_unknown_difficulty_from_lobby():
+    tools = StagePrepareSessionTools()
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {
+                "lobby": {
+                    "difficultyPresets": [
+                        {"id": "normal", "label": "Normal"},
+                        {"id": "hard", "label": "Hard"},
+                    ]
+                }
+            }
+        }
+    }
+
+    result = tools.save_table_choices(
+        {"selectedDifficulty": "nightmare"},
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "unknown_difficulty",
+        "selectedDifficulty": "nightmare",
+        "allowedDifficulties": ["normal", "hard"],
+    }
+    assert "tableChoices" not in workspace["prepareWorkspace"]
+
+
+def test_save_table_choices_rejects_unknown_optional_rule_from_lobby():
+    tools = StagePrepareSessionTools()
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {
+                "lobby": {
+                    "optionalRules": [
+                        {"id": "sky-duels", "label": "Sky Duels"},
+                        {"id": "wound-clock", "label": "Wound Clock"},
+                    ]
+                }
+            }
+        }
+    }
+
+    result = tools.save_table_choices(
+        {"selectedOptionalRules": ["sky-duels", "secret-rule"]},
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "unknown_optional_rules",
+        "selectedOptionalRules": ["secret-rule"],
+        "allowedOptionalRules": ["sky-duels", "wound-clock"],
+    }
+    assert "tableChoices" not in workspace["prepareWorkspace"]
+
+
 def test_save_safety_draft_merges_stop_signal_lines_and_veils():
     tools = StagePrepareSessionTools()
     workspace = {}
