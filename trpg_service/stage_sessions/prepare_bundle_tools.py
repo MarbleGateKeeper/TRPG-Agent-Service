@@ -43,6 +43,9 @@ class StagePrepareBundleTools:
         session_doc = draft.get("content")
         if not isinstance(session_doc, dict):
             return {"ok": False, "reason": "invalid_session_draft"}
+        readiness_error = self._readiness_error(session_doc)
+        if readiness_error is not None:
+            return {"ok": False, "reason": readiness_error}
         if self.validation_bridge is None or self.bundle_bridge is None:
             return {"ok": False, "reason": "missing_validation_bridge"}
 
@@ -202,6 +205,17 @@ class StagePrepareBundleTools:
             state={"session": session_doc},
         )
         return {"ok": result.ok, "errors": result.errors}
+
+    def _readiness_error(self, session_doc: dict) -> str | None:
+        player_characters = session_doc.get("playerCharacters")
+        if not isinstance(player_characters, list) or not player_characters:
+            return "missing_confirmed_player_characters"
+        if not _request_string(session_doc, "selectedDifficulty"):
+            return "missing_selected_difficulty"
+        safety = session_doc.get("safety")
+        if not isinstance(safety, dict) or not _request_string(safety, "stopSignal"):
+            return "missing_safety"
+        return None
 
     def _session_draft(self, request: dict, workspace: dict) -> dict | None:
         draft_id = _request_string(request, "draftId")

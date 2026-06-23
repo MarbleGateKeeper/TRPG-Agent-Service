@@ -171,6 +171,24 @@ def session_draft() -> dict:
     }
 
 
+def incomplete_session_without_safety() -> dict:
+    draft = session_draft()
+    draft.pop("safety")
+    return draft
+
+
+def incomplete_session_without_difficulty() -> dict:
+    draft = session_draft()
+    draft.pop("selectedDifficulty")
+    return draft
+
+
+def incomplete_session_without_characters() -> dict:
+    draft = session_draft()
+    draft["playerCharacters"] = []
+    return draft
+
+
 def session_draft_with_extension(extension: dict) -> dict:
     draft = session_draft()
     draft["contentExtensions"] = [extension]
@@ -257,6 +275,48 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
     assert carried_scenario["playerSetup"]["briefSpoilerFree"] == "A dragon gate waits."
     assert validator.calls[0]["path"].name == "dragon-gate.session.json"
     assert bundle_bridge.calls == [bundle_path]
+
+
+def test_seal_prepared_bundle_rejects_incomplete_session_readiness(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-incomplete.db'}")
+    create_tables(engine)
+    scenario_path, scenario_manifest = write_scenario_bundle(
+        tmp_path / "dragon-gate.scenario-bundle.zip"
+    )
+    scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
+    tools = StagePrepareBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+
+    cases = [
+        (incomplete_session_without_safety(), "missing_safety"),
+        (incomplete_session_without_difficulty(), "missing_selected_difficulty"),
+        (incomplete_session_without_characters(), "missing_confirmed_player_characters"),
+    ]
+
+    for session_doc, reason in cases:
+        workspace = {
+            "prepareWorkspace": {
+                "sourceScenario": {"artifactId": scenario_artifact_id},
+            },
+            "draftVersions": [
+                {
+                    "id": f"draft_{reason}",
+                    "draftType": "session",
+                    "version": 1,
+                    "content": session_doc,
+                }
+            ],
+        }
+
+        result = tools.seal_prepared_bundle({"draftId": f"draft_{reason}"}, workspace)
+
+        assert result == {"ok": False, "reason": reason}
+        assert prepared_artifacts(engine) == []
+        assert "sealedPreparedBundle" not in workspace["prepareWorkspace"]
 
 
 def test_seal_prepared_bundle_validates_prepare_content_extensions(tmp_path):
