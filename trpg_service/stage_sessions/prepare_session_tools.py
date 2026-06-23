@@ -1,5 +1,7 @@
 from dataclasses import dataclass
+from pathlib import Path
 
+from trpg_service.runners.content_extensions import validate_content_extensions
 from trpg_service.stage_sessions.prepare_character_validation import (
     validate_confirmed_prepare_characters,
 )
@@ -114,10 +116,18 @@ class StagePrepareSessionTools:
         content_extension = dict(content_extension)
         content_extension["id"] = extension_id
         content_extension.setdefault("stage", "prepare")
+        review_status = _request_string(request, "reviewStatus") or "draft"
+        if review_status == "confirmed":
+            validation_error = self._content_extension_validation_error(
+                workspace.get("prepareWorkspace"),
+                [content_extension],
+            )
+            if validation_error is not None:
+                return validation_error
         entry = {
             "extensionId": extension_id,
             "contentExtension": content_extension,
-            "reviewStatus": _request_string(request, "reviewStatus") or "draft",
+            "reviewStatus": review_status,
             "sourceEventIds": _string_list(request.get("sourceEventIds")),
         }
         prepare_workspace = workspace.setdefault("prepareWorkspace", {})
@@ -189,6 +199,16 @@ class StagePrepareSessionTools:
         content_extensions = prepare_workspace.get("contentExtensions")
         if isinstance(content_extensions, list) and content_extensions:
             session["contentExtensions"] = content_extensions
+            validation_error = self._content_extension_validation_error(
+                prepare_workspace,
+                content_extensions,
+                state={
+                    "prepareWorkspace": prepare_workspace,
+                    "session": session,
+                },
+            )
+            if validation_error is not None:
+                return validation_error
         result = StagePrepareDraftTools().save_session_draft(
             {
                 "draftId": request.get("draftId"),
@@ -337,6 +357,38 @@ class StagePrepareSessionTools:
         if not isinstance(lobby, dict):
             return None
         return _request_string(lobby, "briefSpoilerFree")
+
+    def _content_extension_validation_error(
+        self,
+        prepare_workspace: dict | None,
+        content_extensions: list[dict],
+        *,
+        state: dict | None = None,
+    ) -> dict | None:
+        if not isinstance(prepare_workspace, dict):
+            return {"ok": False, "reason": "missing_source_scenario"}
+        source_scenario = prepare_workspace.get("sourceScenario")
+        if not isinstance(source_scenario, dict):
+            return {"ok": False, "reason": "missing_source_scenario"}
+        source_path = _request_string(source_scenario, "path")
+        if source_path is None or source_path.startswith("memory://"):
+            return {"ok": False, "reason": "unreadable_source_scenario"}
+        result = validate_content_extensions(
+            Path(source_path),
+            content_extensions,
+            stage="prepare",
+            state=state or {"prepareWorkspace": prepare_workspace},
+        )
+        if result.ok:
+            return None
+        return {
+            "ok": False,
+            "reason": "content_extension_validation_failed",
+            "contentExtensionValidation": {
+                "ok": False,
+                "errors": result.errors,
+            },
+        }
 
 
 def _request_string(request: dict, key: str) -> str | None:

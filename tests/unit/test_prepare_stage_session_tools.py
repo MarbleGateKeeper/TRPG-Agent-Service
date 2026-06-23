@@ -1,4 +1,72 @@
+import json
+from zipfile import ZipFile
+
 from trpg_service.stage_sessions.prepare_session_tools import StagePrepareSessionTools
+
+
+def write_rule_package_scenario_bundle(path):
+    rule_dir = "deps/obsidian-gate-core@0.1.0.ruleengine"
+    rule_manifest_file = f"{rule_dir}/obsidian-gate-core.ruleengine.json"
+    manifest = {
+        "bundleType": "scenario",
+        "schemaVersion": "0.1",
+        "scenarioId": "dragon-gate",
+        "producedBy": "build",
+        "handoffTo": "prepare",
+        "primary": {"role": "scenario", "file": "dragon-gate.scn.json"},
+        "vendoredDependencies": [
+            {
+                "role": "rule-engine",
+                "package": "obsidian-gate-core",
+                "version": "0.1.0",
+                "file": rule_manifest_file,
+                "members": [
+                    f"{rule_dir}/engine.py",
+                    f"{rule_dir}/content-schema.json",
+                ],
+            }
+        ],
+    }
+    scenario = {
+        "meta": {"scenarioId": "dragon-gate", "contentMode": "authored-scenario"},
+        "playerSetup": {"briefSpoilerFree": "A dragon gate waits."},
+    }
+    rule_manifest = {
+        "meta": {"id": "obsidian-gate-core", "version": "0.1.0"},
+        "entry": "engine.py",
+        "contentSchema": "content-schema.json",
+    }
+    content_schema = {
+        "types": {
+            "background": {
+                "shape": {
+                    "required": ["name", "features"],
+                    "fields": {
+                        "name": {"type": "string"},
+                        "features": {"type": "array", "minItems": 1},
+                    },
+                },
+                "runtimeExtensible": {"stage": "prepare", "createGate": "can_create"},
+            }
+        }
+    }
+    engine = (
+        "def validate_content(content_type, item):\n"
+        "    if item.get('forbidden'):\n"
+        "        return ['forbidden extension']\n"
+        "    return []\n\n"
+        "def can_create(item, state):\n"
+        "    if item.get('name') == 'Banned':\n"
+        "        return ['creation gate blocked']\n"
+        "    return []\n"
+    )
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr("dragon-gate.scn.json", json.dumps(scenario))
+        archive.writestr(rule_manifest_file, json.dumps(rule_manifest))
+        archive.writestr(f"{rule_dir}/engine.py", engine)
+        archive.writestr(f"{rule_dir}/content-schema.json", json.dumps(content_schema))
+    return path
 
 
 def test_save_table_choices_merges_difficulty_and_optional_rules():
@@ -106,9 +174,19 @@ def test_save_private_safety_draft_records_private_terms_by_seat_without_public_
     }
 
 
-def test_save_prepare_content_extension_upserts_draft_and_confirmed_session_extension():
+def test_save_prepare_content_extension_upserts_draft_and_confirmed_session_extension(tmp_path):
     tools = StagePrepareSessionTools()
-    workspace = {}
+    bundle_path = write_rule_package_scenario_bundle(
+        tmp_path / "dragon-gate.scenario-bundle.zip"
+    )
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {
+                "scenarioId": "dragon-gate",
+                "path": str(bundle_path),
+            },
+        }
+    }
     first_extension = {
         "id": "custom.background.clockmaker",
         "type": "background",
@@ -152,6 +230,53 @@ def test_save_prepare_content_extension_upserts_draft_and_confirmed_session_exte
     assert workspace["prepareWorkspace"]["contentExtensions"] == [confirmed_extension]
 
 
+def test_save_prepare_content_extension_rejects_confirmed_extension_that_fails_policy(
+    tmp_path,
+):
+    tools = StagePrepareSessionTools()
+    bundle_path = write_rule_package_scenario_bundle(
+        tmp_path / "dragon-gate.scenario-bundle.zip"
+    )
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {
+                "scenarioId": "dragon-gate",
+                "path": str(bundle_path),
+            },
+        }
+    }
+
+    result = tools.save_prepare_content_extension(
+        {
+            "contentExtension": {
+                "id": "custom.background.banned",
+                "type": "background",
+                "rulePackage": "obsidian-gate-core",
+                "stage": "prepare",
+                "def": {
+                    "name": "Banned",
+                    "features": ["Break gates"],
+                    "forbidden": True,
+                },
+            },
+            "reviewStatus": "confirmed",
+            "sourceEventIds": ["sev_extension"],
+        },
+        workspace,
+    )
+
+    assert result["ok"] is False
+    assert result["reason"] == "content_extension_validation_failed"
+    messages = [
+        error["message"]
+        for error in result["contentExtensionValidation"]["errors"]
+    ]
+    assert any("forbidden extension" in message for message in messages)
+    assert any("creation gate blocked" in message for message in messages)
+    assert "contentExtensionDrafts" not in workspace["prepareWorkspace"]
+    assert "contentExtensions" not in workspace["prepareWorkspace"]
+
+
 def test_save_prepare_content_extension_rejects_mismatched_ids_without_mutation():
     tools = StagePrepareSessionTools()
     workspace = {}
@@ -177,8 +302,11 @@ def test_save_prepare_content_extension_rejects_mismatched_ids_without_mutation(
     assert workspace == {}
 
 
-def test_assemble_session_draft_builds_schema_shaped_session_from_workspace():
+def test_assemble_session_draft_builds_schema_shaped_session_from_workspace(tmp_path):
     tools = StagePrepareSessionTools()
+    bundle_path = write_rule_package_scenario_bundle(
+        tmp_path / "dragon-gate.scenario-bundle.zip"
+    )
     extension = {
         "id": "custom.background.clockmaker",
         "type": "background",
@@ -190,6 +318,7 @@ def test_assemble_session_draft_builds_schema_shaped_session_from_workspace():
         "prepareWorkspace": {
             "sourceScenario": {
                 "scenarioId": "dragon-gate",
+                "path": str(bundle_path),
                 "lobby": {"briefSpoilerFree": "A dragon gate waits."},
             },
             "playerCharacterDrafts": [
@@ -494,6 +623,72 @@ def test_assemble_session_draft_rejects_unresolved_private_safety_terms():
         "reason": "unresolved_private_safety_terms",
         "userId": "201",
     }
+    assert "draftVersions" not in workspace
+
+
+def test_assemble_session_draft_rejects_invalid_confirmed_content_extension(tmp_path):
+    tools = StagePrepareSessionTools()
+    bundle_path = write_rule_package_scenario_bundle(
+        tmp_path / "dragon-gate.scenario-bundle.zip"
+    )
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {
+                "scenarioId": "dragon-gate",
+                "path": str(bundle_path),
+            },
+            "playerCharacterDrafts": [
+                {
+                    "pcId": "pc_drake",
+                    "character": {"id": "pc_drake", "name": "Drake", "stats": {}},
+                    "reviewStatus": "confirmed",
+                    "confirmation": {
+                        "summary": "Drake confirmed.",
+                        "sourceEventIds": ["sev_confirm_pc"],
+                    },
+                }
+            ],
+            "tableChoices": {"selectedDifficulty": "normal"},
+            "safetyDraft": {"stopSignal": "pause"},
+            "contentExtensions": [
+                {
+                    "id": "custom.background.banned",
+                    "type": "background",
+                    "rulePackage": "obsidian-gate-core",
+                    "stage": "prepare",
+                    "def": {
+                        "name": "Banned",
+                        "features": ["Break gates"],
+                        "forbidden": True,
+                    },
+                }
+            ],
+            "confirmationLedger": {
+                "playerCharacters": [
+                    {
+                        "pcId": "pc_drake",
+                        "summary": "Drake confirmed.",
+                        "sourceEventIds": ["sev_confirm_pc"],
+                    }
+                ],
+                "table": {
+                    "summary": "Table confirmed.",
+                    "sourceEventIds": ["sev_confirm_table"],
+                },
+            },
+        }
+    }
+
+    result = tools.assemble_session_draft({}, workspace)
+
+    assert result["ok"] is False
+    assert result["reason"] == "content_extension_validation_failed"
+    messages = [
+        error["message"]
+        for error in result["contentExtensionValidation"]["errors"]
+    ]
+    assert any("forbidden extension" in message for message in messages)
+    assert any("creation gate blocked" in message for message in messages)
     assert "draftVersions" not in workspace
 
 
