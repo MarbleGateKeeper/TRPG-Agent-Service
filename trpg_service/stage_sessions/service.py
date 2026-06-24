@@ -24,6 +24,10 @@ from trpg_service.stage_sessions.types import (
 )
 from trpg_service.stage_sessions.profiles import StageProfileProvider
 from trpg_service.stage_sessions.ledger_prompt import compact_confirmation_ledger
+from trpg_service.stage_sessions.output_safety import (
+    has_control_json_keys,
+    safe_player_text,
+)
 from trpg_service.stage_sessions.prepare_safety import redacted_private_safety_terms
 
 
@@ -712,12 +716,43 @@ class InMemoryStageSessionService:
         text: str,
         state: _StageSessionCallState,
     ) -> StageSessionResult:
+        if has_control_json_keys(text):
+            return self._withheld_model_output_result(stage_session_id, stage, state)
         structured_result = _parse_delivery_result(text, state.workspace)
         if structured_result is None:
-            final_text = text.strip()
-            return StageSessionResult(public_replies=[final_text] if final_text else [])
+            safe_text = safe_player_text(text)
+            if safe_text is None:
+                return self._withheld_model_output_result(stage_session_id, stage, state)
+            return StageSessionResult(public_replies=[safe_text])
         self._record_delivery_plan(stage_session_id, stage, structured_result, state)
         return structured_result
+
+    def _withheld_model_output_result(
+        self,
+        stage_session_id: str | None,
+        stage: str,
+        state: _StageSessionCallState,
+    ) -> StageSessionResult:
+        payload = {
+            "stage": stage,
+            "reason": "unsafe_internal_output",
+        }
+        self.events.append(
+            {
+                "kind": "withheld-model-output",
+                "payload": payload,
+            }
+        )
+        state.recent_events.append(
+            _recent_event_prompt_view("withheld-model-output", payload)
+        )
+        state.recent_events = state.recent_events[-self.recent_event_limit :]
+        self._persist_event(stage_session_id, "withheld-model-output", payload)
+        return StageSessionResult(
+            public_replies=[
+                "我还在整理内部工具结果，这段内容不会直接发送到群里。请稍等我继续处理。"
+            ]
+        )
 
     def _record_delivery_plan(
         self,

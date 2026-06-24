@@ -114,8 +114,8 @@ async def test_create_world_does_not_call_internal_build_scaffold_when_stage_ses
 
 
 @pytest.mark.asyncio
-async def test_empty_create_world_command_returns_usage_without_stage_call():
-    service = ScriptedStageSessionService(replies=["should not be used"])
+async def test_empty_create_world_command_starts_build_stage():
+    service = ScriptedStageSessionService(replies=["你想创造怎样的世界？"])
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": ""}),
         stage_session_service=service,
@@ -132,6 +132,7 @@ async def test_empty_create_world_command_returns_usage_without_stage_call():
 
     actions = await runtime.handle_event(event)
 
-    assert service.inbounds == []
+    assert service.inbounds[0].stage == "build-world"
+    assert service.inbounds[0].text == ""
     assert actions[0]["action"] == "send_group_msg"
-    assert actions[0]["params"]["message"].startswith("用法：/create world")
+    assert actions[0]["params"]["message"] == "你想创造怎样的世界？"

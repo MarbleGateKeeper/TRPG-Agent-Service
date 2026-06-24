@@ -601,8 +601,16 @@ def test_napcat_websocket_ignores_self_messages(tmp_path):
     assert diagnostics["model"]["runtime"]["requests"] == 0
 
 
-def test_napcat_create_world_without_brief_returns_readable_usage(tmp_path):
-    client = TestClient(create_app(settings=make_settings(tmp_path)))
+def test_napcat_create_world_without_tail_routes_to_stage_ai(tmp_path):
+    client = TestClient(
+        create_app(
+            settings=make_settings(
+                tmp_path,
+                model_provider="fake",
+                fake_build_response="你想创造怎样的世界？",
+            )
+        )
+    )
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(
@@ -617,8 +625,8 @@ def test_napcat_create_world_without_brief_returns_readable_usage(tmp_path):
         )
         response = websocket.receive_json()
 
-    assert response["params"]["message"] == "用法：/create world <自然语言创作需求>"
-    assert "trpg build" not in response["params"]["message"]
+    assert response["action"] == "send_group_msg"
+    assert response["params"]["message"] == "你想创造怎样的世界？"
 
 
 def test_napcat_websocket_join_returns_group_action(tmp_path):
