@@ -1,7 +1,7 @@
 import pytest
 import asyncio
 
-from trpg_service.floor.pacing import BUILD_LEAD_IN, BUSY_REPLY
+from trpg_service.floor.pacing import BUILD_LEAD_IN, BUSY_REPLY, PacingDecision
 from trpg_service.floor.worker import ConversationWorker, ConversationWorkerScheduler
 from trpg_service.storage.db import create_sqlite_engine, create_tables
 from trpg_service.storage.inbound_queue import InboundQueueStore
@@ -69,6 +69,27 @@ class FakeDispatcher:
     async def send_action(self, action):
         self.sent.append(action)
         return type("Result", (), {"ok": True, "reason": None})()
+
+
+class RecheckThenProcessArbiter:
+    def __init__(self):
+        self.calls = 0
+
+    def decide(self, *, stage, busy, messages):
+        self.calls += 1
+        if self.calls == 1:
+            return PacingDecision(
+                "wait",
+                "quiet_window",
+                [],
+                recheck_after_sec=0,
+            )
+        return PacingDecision(
+            "process_stage",
+            "rechecked_ready",
+            [messages[0].id],
+            BUILD_LEAD_IN,
+        )
 
 
 @pytest.mark.asyncio
@@ -178,6 +199,29 @@ async def test_scheduler_rechecks_pending_after_processing(tmp_path):
     assert [event.message_id for event in store.pending_for_conversation(first.conversation_key)] == [
         "m2"
     ]
+
+
+@pytest.mark.asyncio
+async def test_scheduler_rechecks_after_quiet_window_delay(tmp_path):
+    store = make_store(tmp_path)
+    created = enqueue(store, "m1", "one more character thought")
+    runtime = FakeRuntime()
+    dispatcher = FakeDispatcher()
+    arbiter = RecheckThenProcessArbiter()
+
+    scheduler = ConversationWorkerScheduler(
+        ConversationWorker(
+            store=store,
+            runtime=runtime,
+            dispatcher=dispatcher,
+            arbiter=arbiter,
+        )
+    )
+    await scheduler.run_until_idle(created.conversation_key, stage="prepare-world")
+
+    assert arbiter.calls == 2
+    assert [event.message_id for event in runtime.stage_calls[0][1]] == ["m1"]
+    assert store.pending_for_conversation(created.conversation_key) == []
 
 
 @pytest.mark.asyncio

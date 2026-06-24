@@ -16,6 +16,7 @@ from trpg_service.diagnostics import (
 from trpg_service.engine_bridge.bundle import BundleBridge
 from trpg_service.engine_bridge.rule_package import RulePackageVerificationBridge
 from trpg_service.engine_bridge.validate import ValidationBridge
+from trpg_service.floor.pacing import GmPacingArbiter
 from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.floor.worker import ConversationWorker, ConversationWorkerScheduler
 from trpg_service.materials import ConfigurableWebSearcher
@@ -158,6 +159,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         store=app.state.inbound_queue,
         runtime=app.state.floor_runtime,
         dispatcher=app.state.napcat_dispatcher,
+        arbiter=GmPacingArbiter(
+            quiet_window_sec=settings.qq_pacing_quiet_window_sec,
+        ),
     )
     app.state.conversation_worker_scheduler = ConversationWorkerScheduler(
         app.state.conversation_worker

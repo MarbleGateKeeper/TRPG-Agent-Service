@@ -3,7 +3,12 @@ from dataclasses import dataclass, field
 from time import monotonic
 
 from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
-from trpg_service.floor.pacing import BUSY_REPLY, GmPacingArbiter, PendingMessage
+from trpg_service.floor.pacing import (
+    BUSY_REPLY,
+    GmPacingArbiter,
+    PacingDecision,
+    PendingMessage,
+)
 
 
 @dataclass
@@ -12,6 +17,7 @@ class ConversationWorker:
     runtime: object
     dispatcher: object
     arbiter: GmPacingArbiter = field(default_factory=GmPacingArbiter)
+    last_decision: PacingDecision | None = None
 
     async def run_once(self, conversation_key: str, *, stage: str) -> bool:
         records = self.store.pending_for_conversation(conversation_key)
@@ -21,6 +27,7 @@ class ConversationWorker:
             busy=False,
             messages=[_pending_message(record) for record in records],
         )
+        self.last_decision = decision
         if decision.decision == "wait":
             return False
         if decision.decision == "respond_light":
@@ -113,6 +120,11 @@ class ConversationWorkerScheduler:
                 for record in self.worker.store.pending_for_conversation(conversation_key)
             ]
             if not progressed or not after or after == before:
+                if not progressed and after:
+                    delay = getattr(self.worker.last_decision, "recheck_after_sec", None)
+                    if delay is not None:
+                        await asyncio.sleep(delay)
+                        continue
                 return
 
     async def maybe_send_busy_reply(
@@ -153,6 +165,7 @@ def _pending_message(record) -> PendingMessage:
         user_id=record.user_id,
         text=record.text,
         at_bot=_contains_at_bot(record.raw or {}),
+        created_at=getattr(record, "created_at", None),
     )
 
 

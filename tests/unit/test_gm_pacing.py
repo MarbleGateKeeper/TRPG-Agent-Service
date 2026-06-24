@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta, timezone
+
 from trpg_service.floor.pacing import GmPacingArbiter, PendingMessage
 
 
@@ -210,3 +212,50 @@ def test_no_messages_waits():
     assert result.decision == "wait"
     assert result.reason == "no_pending_messages"
     assert result.selected_message_ids == []
+
+
+def test_stage_discussion_inside_quiet_window_waits_with_recheck():
+    now = datetime(2026, 6, 24, 12, 0, tzinfo=timezone.utc)
+    result = GmPacingArbiter(quiet_window_sec=5).decide(
+        stage="prepare-world",
+        busy=False,
+        messages=[
+            PendingMessage(
+                id="m1",
+                user_id="200",
+                text="I want to add one more character idea.",
+                at_bot=False,
+                created_at=now,
+            )
+        ],
+        now=now + timedelta(seconds=2),
+    )
+
+    assert result.decision == "wait"
+    assert result.reason == "quiet_window"
+    assert result.selected_message_ids == []
+    assert result.recheck_after_sec == 3
+    assert result.source == "rule"
+
+
+def test_entry_command_bypasses_quiet_window():
+    now = datetime(2026, 6, 24, 12, 0, tzinfo=timezone.utc)
+    result = GmPacingArbiter(quiet_window_sec=5).decide(
+        stage="build-world",
+        busy=False,
+        messages=[
+            PendingMessage(
+                id="m1",
+                user_id="200",
+                text="/create world",
+                at_bot=False,
+                created_at=now,
+            )
+        ],
+        now=now,
+    )
+
+    assert result.decision == "process_stage"
+    assert result.reason == "entry_command"
+    assert result.selected_message_ids == ["m1"]
+    assert result.recheck_after_sec is None

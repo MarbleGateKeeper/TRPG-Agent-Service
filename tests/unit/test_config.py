@@ -35,6 +35,13 @@ def test_settings_do_not_expose_build_or_prepare_model_overrides():
     assert not hasattr(settings, "prepare_openai_timeout_sec")
 
 
+def test_settings_default_pacing_is_conservative_and_model_arbiter_disabled():
+    settings = Settings(_env_file=None)
+
+    assert settings.qq_pacing_quiet_window_sec == 0.0
+    assert settings.qq_pacing_model_enabled is False
+
+
 def test_settings_accept_web_search_configuration():
     settings = Settings(
         web_search_provider="openai-responses",

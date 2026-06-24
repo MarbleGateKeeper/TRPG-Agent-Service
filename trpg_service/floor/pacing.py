@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import re
 
 
@@ -14,6 +15,7 @@ class PendingMessage:
     user_id: str | None
     text: str
     at_bot: bool = False
+    created_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -22,16 +24,25 @@ class PacingDecision:
     reason: str
     selected_message_ids: list[str]
     public_lead_in: str | None = None
+    recheck_after_sec: float | None = None
+    confidence: float = 1.0
+    source: str = "rule"
 
 
 class GmPacingArbiter:
+    def __init__(self, *, quiet_window_sec: float = 0.0, model_arbiter=None) -> None:
+        self.quiet_window_sec = quiet_window_sec
+        self.model_arbiter = model_arbiter
+
     def decide(
         self,
         *,
         stage: str,
         busy: bool,
         messages: list[PendingMessage],
+        now: datetime | None = None,
     ) -> PacingDecision:
+        now = now or datetime.now(timezone.utc)
         if not messages:
             return PacingDecision("wait", "no_pending_messages", [])
         if busy:
@@ -85,6 +96,24 @@ class GmPacingArbiter:
                 _message_ids_through(messages, direct_question_index),
                 _lead_in_for_stage(stage),
             )
+        if self.quiet_window_sec > 0:
+            latest = max(
+                (
+                    message.created_at
+                    for message in messages
+                    if message.created_at is not None
+                ),
+                default=None,
+            )
+            if latest is not None:
+                elapsed = _elapsed_seconds(latest, now)
+                if elapsed < self.quiet_window_sec:
+                    return PacingDecision(
+                        "wait",
+                        "quiet_window",
+                        [],
+                        recheck_after_sec=self.quiet_window_sec - elapsed,
+                    )
         return PacingDecision("wait", "players_still_discussing", [])
 
 
@@ -129,6 +158,14 @@ def _first_index(messages: list[PendingMessage], predicate) -> int | None:
 
 def _message_ids_through(messages: list[PendingMessage], index: int) -> list[str]:
     return [message.id for message in messages[: index + 1]]
+
+
+def _elapsed_seconds(start: datetime, end: datetime) -> float:
+    if start.tzinfo is None and end.tzinfo is not None:
+        start = start.replace(tzinfo=end.tzinfo)
+    if end.tzinfo is None and start.tzinfo is not None:
+        end = end.replace(tzinfo=start.tzinfo)
+    return max(0.0, (end - start).total_seconds())
 
 
 _ENTRY_COMMANDS = {
