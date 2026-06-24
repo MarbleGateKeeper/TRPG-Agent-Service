@@ -40,6 +40,7 @@ def test_settings_default_pacing_is_conservative_and_model_arbiter_disabled():
 
     assert settings.qq_pacing_quiet_window_sec == 0.0
     assert settings.qq_pacing_model_enabled is False
+    assert settings.qq_pacing_model_min_confidence == 0.65
 
 
 def test_settings_accept_web_search_configuration():

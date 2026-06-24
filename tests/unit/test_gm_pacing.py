@@ -1,9 +1,28 @@
 from datetime import datetime, timedelta, timezone
+import json
 
-from trpg_service.floor.pacing import GmPacingArbiter, PendingMessage
+import pytest
+
+from trpg_service.ai.providers.base import ModelResponse
+from trpg_service.floor.pacing import (
+    GmPacingArbiter,
+    ModelPacingArbiter,
+    PacingModelRequest,
+    PendingMessage,
+)
 
 
 BUSY_REPLY = "\u6211\u8fd8\u5728\u5904\u7406\u4e0a\u4e00\u6bb5\u5185\u5bb9\uff0c\u7ed3\u675f\u540e\u4f1a\u7ee7\u7eed\u770b\u540e\u9762\u7684\u6d88\u606f\u3002"
+
+
+class ScriptedPacingProvider:
+    def __init__(self, text: str):
+        self.text = text
+        self.requests = []
+
+    async def complete(self, request):
+        self.requests.append(request)
+        return ModelResponse(text=self.text)
 
 
 def test_entry_command_processes_stage_with_lead_in():
@@ -259,3 +278,160 @@ def test_entry_command_bypasses_quiet_window():
     assert result.reason == "entry_command"
     assert result.selected_message_ids == ["m1"]
     assert result.recheck_after_sec is None
+
+
+@pytest.mark.asyncio
+async def test_model_pacing_arbiter_can_select_stage_batch_after_quiet_window():
+    provider = ScriptedPacingProvider(
+        json.dumps(
+            {
+                "decision": "process_stage",
+                "reason": "players_finished_brief",
+                "selectedMessageIds": ["m1", "m2"],
+                "confidence": 0.82,
+            }
+        )
+    )
+    arbiter = ModelPacingArbiter(provider=provider, min_confidence=0.7)
+
+    result = await arbiter.decide(
+        PacingModelRequest(
+            stage="prepare-world",
+            messages=[
+                PendingMessage(id="m1", user_id="200", text="I am a house medic."),
+                PendingMessage(id="m2", user_id="201", text="I am also ready."),
+            ],
+        )
+    )
+
+    assert result.decision == "process_stage"
+    assert result.reason == "players_finished_brief"
+    assert result.selected_message_ids == ["m1", "m2"]
+    assert result.public_lead_in
+    assert result.source == "model"
+
+
+@pytest.mark.asyncio
+async def test_model_pacing_arbiter_invalid_json_fails_conservative_wait():
+    provider = ScriptedPacingProvider("not json")
+    arbiter = ModelPacingArbiter(provider=provider)
+
+    result = await arbiter.decide(
+        PacingModelRequest(
+            stage="prepare-world",
+            messages=[PendingMessage(id="m1", user_id="200", text="still discussing")],
+        )
+    )
+
+    assert result.decision == "wait"
+    assert result.reason == "model_invalid_json"
+    assert result.selected_message_ids == []
+    assert result.source == "model"
+
+
+@pytest.mark.asyncio
+async def test_model_pacing_arbiter_low_confidence_waits():
+    provider = ScriptedPacingProvider(
+        json.dumps(
+            {
+                "decision": "process_stage",
+                "reason": "maybe_ready",
+                "selectedMessageIds": ["m1"],
+                "confidence": 0.2,
+            }
+        )
+    )
+    arbiter = ModelPacingArbiter(provider=provider, min_confidence=0.7)
+
+    result = await arbiter.decide(
+        PacingModelRequest(
+            stage="prepare-world",
+            messages=[PendingMessage(id="m1", user_id="200", text="maybe ready")],
+        )
+    )
+
+    assert result.decision == "wait"
+    assert result.reason == "model_low_confidence"
+    assert result.selected_message_ids == []
+    assert result.source == "model"
+
+
+@pytest.mark.asyncio
+async def test_model_pacing_arbiter_rejects_process_run_outside_run_world():
+    provider = ScriptedPacingProvider(
+        json.dumps(
+            {
+                "decision": "process_run",
+                "reason": "wrong_stage",
+                "selectedMessageIds": ["m1"],
+                "confidence": 0.9,
+            }
+        )
+    )
+    arbiter = ModelPacingArbiter(provider=provider, min_confidence=0.7)
+
+    result = await arbiter.decide(
+        PacingModelRequest(
+            stage="prepare-world",
+            messages=[PendingMessage(id="m1", user_id="200", text="ready")],
+        )
+    )
+
+    assert result.decision == "wait"
+    assert result.reason == "model_run_decision_outside_run"
+    assert result.selected_message_ids == []
+    assert result.source == "model"
+
+
+@pytest.mark.asyncio
+async def test_gm_pacing_decide_async_uses_model_after_rules_wait():
+    provider = ScriptedPacingProvider(
+        json.dumps(
+            {
+                "decision": "process_stage",
+                "reason": "table_pause_ready",
+                "selectedMessageIds": ["m1"],
+                "confidence": 0.9,
+            }
+        )
+    )
+    arbiter = GmPacingArbiter(
+        quiet_window_sec=0,
+        model_arbiter=ModelPacingArbiter(provider=provider),
+    )
+
+    result = await arbiter.decide_async(
+        stage="prepare-world",
+        busy=False,
+        messages=[
+            PendingMessage(
+                id="m1",
+                user_id="200",
+                text="The character direction is done; I will pause here.",
+            )
+        ],
+    )
+
+    assert result.decision == "process_stage"
+    assert result.reason == "table_pause_ready"
+    assert result.source == "model"
+    assert len(provider.requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_gm_pacing_decide_async_does_not_call_model_for_entry_command():
+    provider = ScriptedPacingProvider("{}")
+    arbiter = GmPacingArbiter(
+        quiet_window_sec=0,
+        model_arbiter=ModelPacingArbiter(provider=provider),
+    )
+
+    result = await arbiter.decide_async(
+        stage="build-world",
+        busy=False,
+        messages=[PendingMessage(id="m1", user_id="200", text="/create world")],
+    )
+
+    assert result.decision == "process_stage"
+    assert result.reason == "entry_command"
+    assert provider.requests == []

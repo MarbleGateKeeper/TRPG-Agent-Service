@@ -1,6 +1,9 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import json
 import re
+
+from trpg_service.ai.providers.base import ModelRequest
 
 
 BUSY_REPLY = "\u6211\u8fd8\u5728\u5904\u7406\u4e0a\u4e00\u6bb5\u5185\u5bb9\uff0c\u7ed3\u675f\u540e\u4f1a\u7ee7\u7eed\u770b\u540e\u9762\u7684\u6d88\u606f\u3002"
@@ -27,6 +30,55 @@ class PacingDecision:
     recheck_after_sec: float | None = None
     confidence: float = 1.0
     source: str = "rule"
+
+
+@dataclass(frozen=True)
+class PacingModelRequest:
+    stage: str
+    messages: list[PendingMessage]
+
+
+@dataclass
+class ModelPacingArbiter:
+    provider: object
+    min_confidence: float = 0.65
+
+    async def decide(self, request: PacingModelRequest) -> PacingDecision:
+        try:
+            response = await self.provider.complete(
+                ModelRequest(
+                    purpose="pacing",
+                    messages=[
+                        {"role": "system", "content": _pacing_system_prompt()},
+                        {
+                            "role": "user",
+                            "content": json.dumps(
+                                _pacing_request_payload(request),
+                                ensure_ascii=False,
+                            ),
+                        },
+                    ],
+                    temperature=0.0,
+                )
+            )
+            payload = json.loads(response.text)
+        except json.JSONDecodeError:
+            return PacingDecision(
+                "wait",
+                "model_invalid_json",
+                [],
+                source="model",
+                confidence=0.0,
+            )
+        except Exception:
+            return PacingDecision(
+                "wait",
+                "model_failed",
+                [],
+                source="model",
+                confidence=0.0,
+            )
+        return _decision_from_model_payload(payload, request, self.min_confidence)
 
 
 class GmPacingArbiter:
@@ -115,6 +167,128 @@ class GmPacingArbiter:
                         recheck_after_sec=self.quiet_window_sec - elapsed,
                     )
         return PacingDecision("wait", "players_still_discussing", [])
+
+    async def decide_async(
+        self,
+        *,
+        stage: str,
+        busy: bool,
+        messages: list[PendingMessage],
+        now: datetime | None = None,
+    ) -> PacingDecision:
+        rule_decision = self.decide(
+            stage=stage,
+            busy=busy,
+            messages=messages,
+            now=now,
+        )
+        if rule_decision.decision != "wait":
+            return rule_decision
+        if rule_decision.reason in {
+            "no_pending_messages",
+            "processing_in_flight",
+            "quiet_window",
+        }:
+            return rule_decision
+        if self.model_arbiter is None:
+            return rule_decision
+        return await self.model_arbiter.decide(
+            PacingModelRequest(stage=stage, messages=messages)
+        )
+
+
+def _pacing_system_prompt() -> str:
+    return (
+        "You decide only whether a QQ TRPG pending message buffer is ready for "
+        "the stage AI/runtime to process. Do not extract character fields, "
+        "difficulty, plot facts, action results, or any business data. Return "
+        "strict JSON only, with decision, reason, selectedMessageIds, and "
+        "confidence. Valid decisions are wait, respond_light, process_stage, "
+        "and process_run. Prefer wait when unsure."
+    )
+
+
+def _pacing_request_payload(request: PacingModelRequest) -> dict:
+    return {
+        "stage": request.stage,
+        "messages": [
+            {
+                "id": message.id,
+                "userId": message.user_id,
+                "text": message.text,
+                "atBot": message.at_bot,
+            }
+            for message in request.messages
+        ],
+    }
+
+
+def _decision_from_model_payload(
+    payload: object,
+    request: PacingModelRequest,
+    min_confidence: float,
+) -> PacingDecision:
+    if not isinstance(payload, dict):
+        return PacingDecision(
+            "wait",
+            "model_invalid_payload",
+            [],
+            source="model",
+            confidence=0.0,
+        )
+    try:
+        confidence = float(payload.get("confidence") or 0.0)
+    except (TypeError, ValueError):
+        confidence = 0.0
+    if confidence < min_confidence:
+        return PacingDecision(
+            "wait",
+            "model_low_confidence",
+            [],
+            source="model",
+            confidence=confidence,
+        )
+    decision = str(payload.get("decision") or "wait")
+    if decision not in {"wait", "respond_light", "process_stage", "process_run"}:
+        return PacingDecision(
+            "wait",
+            "model_invalid_decision",
+            [],
+            source="model",
+            confidence=confidence,
+        )
+    allowed_ids = {message.id for message in request.messages}
+    selected = [
+        str(message_id)
+        for message_id in payload.get("selectedMessageIds") or []
+        if str(message_id) in allowed_ids
+    ]
+    if decision in {"process_stage", "process_run"} and not selected:
+        return PacingDecision(
+            "wait",
+            "model_selected_no_messages",
+            [],
+            source="model",
+            confidence=confidence,
+        )
+    if decision == "process_run" and request.stage != "run-world":
+        return PacingDecision(
+            "wait",
+            "model_run_decision_outside_run",
+            [],
+            source="model",
+            confidence=confidence,
+        )
+    return PacingDecision(
+        decision,
+        str(payload.get("reason") or "model_decision"),
+        selected,
+        _lead_in_for_stage(request.stage)
+        if decision in {"process_stage", "process_run"}
+        else None,
+        confidence=confidence,
+        source="model",
+    )
 
 
 def _is_entry_command(text: str) -> bool:

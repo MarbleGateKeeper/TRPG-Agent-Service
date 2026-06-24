@@ -5,6 +5,7 @@ from starlette.websockets import WebSocketDisconnect
 from trpg_service.config import Settings
 from trpg_service.main import create_app
 from trpg_service.ai.providers.base import ModelResponse
+from trpg_service.floor.pacing import ModelPacingArbiter
 from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.repositories import (
@@ -416,6 +417,24 @@ def test_diagnostics_reports_napcat_runtime_without_raw_message_text(tmp_path):
     assert "delivery" in payload["napcat"]
     assert "scheduler" in payload["napcat"]
     assert "NeverLeak" not in str(payload)
+
+
+def test_app_wires_model_pacing_only_when_explicitly_enabled(tmp_path):
+    enabled_root = tmp_path / "enabled"
+    enabled_root.mkdir()
+    default_app = create_app(settings=make_settings(tmp_path))
+    enabled_app = create_app(
+        settings=make_settings(
+            enabled_root,
+            qq_pacing_model_enabled=True,
+            qq_pacing_model_min_confidence=0.77,
+        )
+    )
+
+    assert default_app.state.conversation_worker.arbiter.model_arbiter is None
+    model_arbiter = enabled_app.state.conversation_worker.arbiter.model_arbiter
+    assert isinstance(model_arbiter, ModelPacingArbiter)
+    assert model_arbiter.min_confidence == 0.77
 
 
 def test_napcat_websocket_accepts_lifecycle_event(tmp_path):

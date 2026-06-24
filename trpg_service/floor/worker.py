@@ -1,5 +1,6 @@
 import asyncio
 from dataclasses import dataclass, field
+import inspect
 from time import monotonic
 
 from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
@@ -22,10 +23,12 @@ class ConversationWorker:
     async def run_once(self, conversation_key: str, *, stage: str) -> bool:
         records = self.store.pending_for_conversation(conversation_key)
         current_stage = _route_stage(records, stage)
-        decision = self.arbiter.decide(
+        messages = [_pending_message(record) for record in records]
+        decision = await _decide_pacing(
+            self.arbiter,
             stage=current_stage,
             busy=False,
-            messages=[_pending_message(record) for record in records],
+            messages=messages,
         )
         self.last_decision = decision
         if decision.decision == "wait":
@@ -157,6 +160,22 @@ def _route_stage(records: list, fallback: str) -> str:
         if isinstance(route_stage, str) and route_stage.strip():
             return route_stage.strip()
     return fallback
+
+
+async def _decide_pacing(
+    arbiter,
+    *,
+    stage: str,
+    busy: bool,
+    messages: list[PendingMessage],
+) -> PacingDecision:
+    decide_async = getattr(arbiter, "decide_async", None)
+    if decide_async is not None:
+        return await decide_async(stage=stage, busy=busy, messages=messages)
+    decision = arbiter.decide(stage=stage, busy=busy, messages=messages)
+    if inspect.isawaitable(decision):
+        return await decision
+    return decision
 
 
 def _pending_message(record) -> PendingMessage:
