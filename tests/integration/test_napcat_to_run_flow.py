@@ -362,7 +362,6 @@ def test_diagnostics_endpoint_reports_stage_route_counts_without_qq_ids(tmp_path
                 "raw_message": "/prepare world keep route diagnostics private",
             }
         )
-        websocket.receive_json()
 
     response = client.get("/diagnostics")
 
@@ -382,10 +381,36 @@ def test_napcat_websocket_accepts_lifecycle_event(tmp_path):
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json({"post_type": "meta_event", "meta_event_type": "lifecycle"})
+
+
+def test_napcat_websocket_does_not_emit_internal_ack_for_lifecycle_event(tmp_path):
+    client = TestClient(
+        create_app(
+            settings=make_settings(
+                tmp_path,
+                model_provider="fake",
+                fake_build_response="The gate opens.",
+            )
+        )
+    )
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json({"post_type": "meta_event", "meta_event_type": "lifecycle"})
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 262,
+                "raw_message": "/create world build a small smoke-test world",
+            }
+        )
         response = websocket.receive_json()
 
-    assert response["ok"] is True
-    assert response["kind"] == "meta_event"
+    assert response["action"] == "send_group_msg"
+    assert response["params"]["group_id"] == 100
+    assert response["params"]["message"] == "The gate opens."
 
 
 def test_napcat_websocket_rejects_missing_configured_access_token(tmp_path):
@@ -407,10 +432,6 @@ def test_napcat_websocket_accepts_query_access_token(tmp_path):
 
     with client.websocket_connect("/ws/napcat?access_token=secret") as websocket:
         websocket.send_json({"post_type": "meta_event", "meta_event_type": "lifecycle"})
-        response = websocket.receive_json()
-
-    assert response["ok"] is True
-    assert response["kind"] == "meta_event"
 
 
 def test_napcat_websocket_accepts_bearer_access_token(tmp_path):
@@ -423,10 +444,6 @@ def test_napcat_websocket_accepts_bearer_access_token(tmp_path):
         headers={"Authorization": "Bearer secret"},
     ) as websocket:
         websocket.send_json({"post_type": "meta_event", "meta_event_type": "lifecycle"})
-        response = websocket.receive_json()
-
-    assert response["ok"] is True
-    assert response["kind"] == "meta_event"
 
 
 def test_napcat_removed_trpg_build_start_command_is_ignored(tmp_path):
@@ -443,9 +460,10 @@ def test_napcat_removed_trpg_build_start_command_is_ignored(tmp_path):
                 "raw_message": "/trpg build",
             }
         )
-        response = websocket.receive_json()
 
-    assert response == {"ok": True, "kind": "message"}
+    diagnostics = client.get("/diagnostics").json()
+
+    assert diagnostics["model"]["runtime"]["requests"] == 0
 
 
 @pytest.mark.parametrize(
@@ -464,7 +482,15 @@ def test_napcat_removed_or_malformed_entry_commands_are_ignored_without_model_ca
     tmp_path,
     command,
 ):
-    client = TestClient(create_app(settings=make_settings(tmp_path)))
+    client = TestClient(
+        create_app(
+            settings=make_settings(
+                tmp_path,
+                model_provider="fake",
+                fake_build_response="Valid entry reached.",
+            )
+        )
+    )
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(
@@ -477,12 +503,23 @@ def test_napcat_removed_or_malformed_entry_commands_are_ignored_without_model_ca
                 "raw_message": command,
             }
         )
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 271,
+                "raw_message": "/create world valid follow-up entry",
+            }
+        )
         response = websocket.receive_json()
 
     diagnostics = client.get("/diagnostics").json()
 
-    assert response == {"ok": True, "kind": "message"}
-    assert diagnostics["model"]["runtime"]["requests"] == 0
+    assert response["action"] == "send_group_msg"
+    assert response["params"]["message"] == "Valid entry reached."
+    assert diagnostics["model"]["runtime"]["requests"] == 1
 
 
 def test_napcat_private_stage_route_is_cleared_after_group_cancel(tmp_path):
@@ -527,7 +564,6 @@ def test_napcat_private_stage_route_is_cleared_after_group_cancel(tmp_path):
                 "raw_message": "My follow-up should not reach prepare.",
             }
         )
-        private_followup = websocket.receive_json()
 
     diagnostics = client.get("/diagnostics").json()
     route_store = app.state.floor_runtime.stage_route_store
@@ -538,7 +574,6 @@ def test_napcat_private_stage_route_is_cleared_after_group_cancel(tmp_path):
         "message": "Tell me privately.",
     }
     assert cancel_reply["action"] == "send_group_msg"
-    assert private_followup == {"ok": True, "kind": "message"}
     assert route_store.active_group_stage("100") is None
     assert route_store.private_stage_context("200") is None
     assert len(service.inbounds) == inbound_count_after_cancel
@@ -560,11 +595,9 @@ def test_napcat_websocket_ignores_self_messages(tmp_path):
                 "raw_message": "/create world this should not start a build",
             }
         )
-        response = websocket.receive_json()
 
     diagnostics = client.get("/diagnostics").json()
 
-    assert response == {"ok": True, "kind": "self-message"}
     assert diagnostics["model"]["runtime"]["requests"] == 0
 
 
@@ -627,7 +660,6 @@ def test_napcat_websocket_go_returns_public_and_private_actions(tmp_path):
         )
         joined = websocket.receive_json()
         websocket.send_json({"status": "ok", "echo": joined["echo"]})
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -638,7 +670,6 @@ def test_napcat_websocket_go_returns_public_and_private_actions(tmp_path):
                 "raw_message": "I listen.",
             }
         )
-        ack = websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -652,8 +683,6 @@ def test_napcat_websocket_go_returns_public_and_private_actions(tmp_path):
         public = websocket.receive_json()
         private = websocket.receive_json()
 
-    assert ack["ok"] is True
-    assert ack["kind"] == "message"
     assert public["action"] == "send_group_msg"
     assert public["params"]["group_id"] == 100
     assert private["action"] == "send_private_msg"
@@ -686,7 +715,6 @@ def test_napcat_websocket_receipt_marks_outbox_sent(tmp_path):
                 "raw_message": "I listen.",
             }
         )
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -700,9 +728,19 @@ def test_napcat_websocket_receipt_marks_outbox_sent(tmp_path):
         public = websocket.receive_json()
         websocket.receive_json()
         websocket.send_json({"status": "ok", "echo": public["echo"]})
-        receipt = websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 353,
+                "raw_message": "/status",
+            }
+        )
+        status = websocket.receive_json()
 
-    assert receipt == {"ok": True, "kind": "receipt", "echo": public["echo"]}
+    assert status["action"] == "send_group_msg"
     assert app.state.floor_runtime.outbox.items[public["echo"]].status == "sent"
 
 
@@ -732,7 +770,6 @@ def test_napcat_websocket_receipt_accepts_onebot_retcode_success(tmp_path):
                 "raw_message": "I listen.",
             }
         )
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -746,9 +783,7 @@ def test_napcat_websocket_receipt_accepts_onebot_retcode_success(tmp_path):
         public = websocket.receive_json()
         websocket.receive_json()
         websocket.send_json({"retcode": 0, "echo": public["echo"]})
-        receipt = websocket.receive_json()
 
-    assert receipt == {"ok": True, "kind": "receipt", "echo": public["echo"]}
     persisted_public = client.get(f"/outbox/{public['echo']}").json()
     assert persisted_public["status"] == "sent"
     assert persisted_public["response"] == {"retcode": 0, "echo": public["echo"]}
@@ -782,7 +817,6 @@ def test_napcat_websocket_persists_outbox_actions_and_receipts(tmp_path):
                 "raw_message": "I listen.",
             }
         )
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -799,9 +833,7 @@ def test_napcat_websocket_persists_outbox_actions_and_receipts(tmp_path):
         outbox_items = client.get("/outbox").json()["items"]
 
         websocket.send_json({"status": "ok", "echo": public["echo"]})
-        receipt = websocket.receive_json()
 
-    assert receipt == {"ok": True, "kind": "receipt", "echo": public["echo"]}
     assert {item["id"] for item in outbox_items} == {public["echo"], private["echo"]}
     assert {item["status"] for item in outbox_items} == {"pending"}
     actions_by_id = {item["id"]: item["action"] for item in outbox_items}
@@ -844,7 +876,6 @@ def test_napcat_websocket_replays_only_pending_outbox_after_restart(tmp_path):
                 "raw_message": "I listen.",
             }
         )
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -858,7 +889,6 @@ def test_napcat_websocket_replays_only_pending_outbox_after_restart(tmp_path):
         public = websocket.receive_json()
         private = websocket.receive_json()
         websocket.send_json({"status": "ok", "echo": public["echo"]})
-        websocket.receive_json()
 
     restarted_app = create_app(settings=make_settings(tmp_path, trpg_db_url=db_url))
     restarted_app.state.floor_runtime.context_resolver = None
@@ -903,9 +933,7 @@ def test_napcat_websocket_deduplicates_replayed_inbound_message_ids(tmp_path):
             "raw_message": "I listen.",
         }
         websocket.send_json(inbound)
-        websocket.receive_json()
         websocket.send_json(inbound)
-        websocket.receive_json()
         settle = {
             "post_type": "message",
             "message_type": "group",
@@ -918,13 +946,11 @@ def test_napcat_websocket_deduplicates_replayed_inbound_message_ids(tmp_path):
         public = websocket.receive_json()
         private = websocket.receive_json()
         websocket.send_json(settle)
-        duplicate_settle = websocket.receive_json()
 
     outbox_items = client.get("/outbox").json()["items"]
     prompt = app.state.floor_runtime.provider.requests[0].messages[2]["content"]
     assert prompt.count("I listen.") == 1
     assert {item["id"] for item in outbox_items} == {public["echo"], private["echo"]}
-    assert duplicate_settle == {"ok": True, "kind": "message", "duplicate": True}
 
 
 def test_napcat_websocket_segment_only_message_reaches_run_prompt(tmp_path):
@@ -959,7 +985,6 @@ def test_napcat_websocket_segment_only_message_reaches_run_prompt(tmp_path):
                 ],
             }
         )
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1004,7 +1029,6 @@ def test_napcat_websocket_blank_segment_message_is_not_batched(tmp_path):
                 "message": [{"type": "text", "data": {"text": "   "}}],
             }
         )
-        blank_ack = websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1018,7 +1042,6 @@ def test_napcat_websocket_blank_segment_message_is_not_batched(tmp_path):
         public = websocket.receive_json()
 
     prompt = app.state.floor_runtime.provider.requests[0].messages[2]["content"]
-    assert blank_ack == {"ok": True, "kind": "message"}
     assert public["params"]["message"] == "Noted."
     assert "387" not in app.state.floor_runtime.messages
     assert "'text': ''" not in prompt
@@ -1043,7 +1066,6 @@ def test_napcat_websocket_deduplicates_replayed_inbound_message_ids_after_restar
         )
         joined = websocket.receive_json()
         websocket.send_json({"status": "ok", "echo": joined["echo"]})
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1054,7 +1076,6 @@ def test_napcat_websocket_deduplicates_replayed_inbound_message_ids_after_restar
                 "raw_message": "I listen.",
             }
         )
-        websocket.receive_json()
 
     restarted_app = create_app(settings=make_settings(tmp_path, trpg_db_url=db_url))
     restarted_app.state.floor_runtime.context_resolver = None
@@ -1072,7 +1093,6 @@ def test_napcat_websocket_deduplicates_replayed_inbound_message_ids_after_restar
                 "raw_message": "I listen.",
             }
         )
-        replayed = websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1092,7 +1112,6 @@ def test_napcat_websocket_deduplicates_replayed_inbound_message_ids_after_restar
         for item in outbox_items
         if item["action"] is not None
     }
-    assert replayed == {"ok": True, "kind": "message", "duplicate": True}
     assert prompt.count("I listen.") == 1
     assert public["action"] == "send_group_msg"
     assert "send_private_msg" in action_names
@@ -1129,7 +1148,6 @@ def test_napcat_websocket_uses_configured_fake_provider_response(tmp_path):
                 "raw_message": "I listen.",
             }
         )
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1174,7 +1192,6 @@ def test_napcat_websocket_provider_failure_returns_group_error_without_losing_ba
                 "raw_message": "I listen.",
             }
         )
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",

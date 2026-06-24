@@ -5,6 +5,20 @@ from trpg_service.adapters.napcat.onebot_events import normalize_event
 router = APIRouter()
 
 
+def _is_onebot_action(action: dict) -> bool:
+    return isinstance(action.get("action"), str)
+
+
+async def _send_onebot_action(websocket: WebSocket, action: dict) -> bool:
+    if not _is_onebot_action(action):
+        return True
+    try:
+        await websocket.send_json(action)
+    except WebSocketDisconnect:
+        return False
+    return True
+
+
 def _authorized(websocket: WebSocket) -> bool:
     expected = websocket.app.state.settings.napcat_access_token
     if not expected:
@@ -25,7 +39,8 @@ async def napcat_websocket(websocket: WebSocket) -> None:
     pending_actions = getattr(websocket.app.state.floor_runtime.outbox, "pending_actions", None)
     if pending_actions is not None:
         for action in pending_actions():
-            await websocket.send_json(action)
+            if not await _send_onebot_action(websocket, action):
+                return
     while True:
         try:
             event = await websocket.receive_json()
@@ -34,12 +49,9 @@ async def napcat_websocket(websocket: WebSocket) -> None:
         runtime = websocket.app.state.floor_runtime
         if "echo" in event and "post_type" not in event:
             runtime.outbox.mark_receipt(str(event["echo"]), event)
-            await websocket.send_json({"ok": True, "kind": "receipt", "echo": event["echo"]})
             continue
         normalized = normalize_event(event)
         actions = await runtime.handle_event(normalized)
-        if actions:
-            for action in actions:
-                await websocket.send_json(action)
-        else:
-            await websocket.send_json({"ok": True, "kind": normalized.kind})
+        for action in actions:
+            if not await _send_onebot_action(websocket, action):
+                return

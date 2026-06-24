@@ -1161,7 +1161,6 @@ def test_app_run_started_by_stage_session_accepts_group_messages_and_go(tmp_path
         )
         opened = websocket.receive_json()
         websocket.send_json(group_message(302, "I inspect the cracked lens."))
-        recorded = websocket.receive_json()
         websocket.send_json(group_message(303, "/go"))
         public = websocket.receive_json()
 
@@ -1174,7 +1173,6 @@ def test_app_run_started_by_stage_session_accepts_group_messages_and_go(tmp_path
 
     assert opened["action"] == "send_group_msg"
     assert opened["params"]["message"] == "The storm gate opens."
-    assert recorded == {"ok": True, "kind": "message"}
     assert public["action"] == "send_group_msg"
     assert public["params"]["message"] == "The lens answers from the rain."
     assert binding["groupId"] == "100"
@@ -1259,7 +1257,6 @@ def test_app_stage_started_run_uses_prepare_seat_binding_for_private_delivery(tm
         )
         websocket.receive_json()
         websocket.send_json(group_message(402, "I inspect the cracked lens."))
-        websocket.receive_json()
         websocket.send_json(group_message(403, "/go"))
         public = websocket.receive_json()
         private = websocket.receive_json()

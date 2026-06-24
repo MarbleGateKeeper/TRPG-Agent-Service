@@ -85,7 +85,6 @@ def script_stage_run_start(app, prepared_bundle_id: str) -> None:
 def receive_action_and_ack(websocket):
     action = websocket.receive_json()
     websocket.send_json({"status": "ok", "echo": action["echo"]})
-    websocket.receive_json()
     return action
 
 
@@ -347,7 +346,6 @@ def test_napcat_runtime_uses_group_binding_for_table_and_run(tmp_path):
                 "raw_message": "I listen.",
             }
         )
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -407,7 +405,6 @@ def test_napcat_leave_releases_joined_seat_and_private_context(tmp_path):
                 "raw_message": "This should not be tied to s1.",
             }
         )
-        private_ack = websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -422,7 +419,6 @@ def test_napcat_leave_releases_joined_seat_and_private_context(tmp_path):
 
     assert left["action"] == "send_group_msg"
     assert "已离开座位 s1" in left["params"]["message"]
-    assert private_ack == {"ok": True, "kind": "message"}
     assert rejoined["params"]["message"].endswith("s1")
     assert app.state.floor_runtime.seats.binding_for_user(table_id, "200") is None
     assert app.state.floor_runtime.seats.binding_for_user(table_id, "201").seat_key == "s1"
@@ -459,7 +455,6 @@ def test_napcat_private_message_uses_joined_group_run_context(tmp_path):
                 "raw_message": "I hide the key in my sleeve.",
             }
         )
-        private_recorded = websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -472,7 +467,6 @@ def test_napcat_private_message_uses_joined_group_run_context(tmp_path):
         )
         public = websocket.receive_json()
 
-    assert private_recorded == {"ok": True, "kind": "message"}
     assert app.state.floor_runtime.messages["521"].table_id == table_id
     assert app.state.floor_runtime.messages["521"].run_id == run_id
     assert app.state.floor_runtime.messages["521"].seat_key == "s1"
@@ -525,7 +519,6 @@ def test_napcat_swap_transfers_joined_seat_to_mentioned_user(tmp_path):
                 "raw_message": "I take over this seat privately.",
             }
         )
-        private_recorded = websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -535,13 +528,10 @@ def test_napcat_swap_transfers_joined_seat_to_mentioned_user(tmp_path):
                 "raw_message": "The former holder should not stay bound.",
             }
         )
-        former_private_ack = websocket.receive_json()
 
     assert swapped["action"] == "send_group_msg"
     assert "s1" in swapped["params"]["message"]
     assert "201" in swapped["params"]["message"]
-    assert private_recorded == {"ok": True, "kind": "message"}
-    assert former_private_ack == {"ok": True, "kind": "message"}
     assert app.state.floor_runtime.seats.binding_for_user(table_id, "200") is None
     assert app.state.floor_runtime.seats.binding_for_user(table_id, "201").seat_key == "s1"
     assert app.state.floor_runtime.messages["525"].table_id == table_id
@@ -639,9 +629,7 @@ def test_napcat_private_message_uses_persisted_seat_binding_after_restart(tmp_pa
                 "raw_message": "I keep this from the others.",
             }
         )
-        private_recorded = websocket.receive_json()
 
-    assert private_recorded == {"ok": True, "kind": "message"}
     assert restarted_app.state.floor_runtime.messages["531"].table_id == table_id
     assert restarted_app.state.floor_runtime.messages["531"].run_id == run_id
     assert restarted_app.state.floor_runtime.messages["531"].seat_key == "s1"
@@ -697,7 +685,6 @@ def test_napcat_swapped_seat_binding_survives_restart(tmp_path):
                 "raw_message": "I continue after reconnect.",
             }
         )
-        new_holder_private = websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -707,10 +694,7 @@ def test_napcat_swapped_seat_binding_survives_restart(tmp_path):
                 "raw_message": "The old holder should not continue after reconnect.",
             }
         )
-        old_holder_private = websocket.receive_json()
 
-    assert new_holder_private == {"ok": True, "kind": "message"}
-    assert old_holder_private == {"ok": True, "kind": "message"}
     assert restarted_app.state.floor_runtime.messages["534"].table_id == table_id
     assert restarted_app.state.floor_runtime.messages["534"].run_id == run_id
     assert restarted_app.state.floor_runtime.messages["534"].seat_key == "s1"
@@ -749,7 +733,6 @@ def test_napcat_status_reports_bound_runtime_context(tmp_path):
                 "raw_message": "I listen.",
             }
         )
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -889,7 +872,6 @@ def test_napcat_go_persists_next_run_artifact(tmp_path):
                 "raw_message": "I inspect the lens.",
             }
         )
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -989,7 +971,6 @@ def test_napcat_go_routes_multi_seat_private_outputs_to_exact_users(tmp_path):
                 "raw_message": "I listen for the clock.",
             }
         )
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1000,7 +981,6 @@ def test_napcat_go_routes_multi_seat_private_outputs_to_exact_users(tmp_path):
                 "raw_message": "I watch the staircase.",
             }
         )
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1100,7 +1080,6 @@ def test_napcat_run_turn_can_resolve_vendored_rule_package(tmp_path):
                 "raw_message": "I test the lock with nerve.",
             }
         )
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1193,7 +1172,6 @@ def test_napcat_rule_engine_edits_and_trace_persist_to_run_state(tmp_path):
                 "raw_message": "I test the lock with nerve.",
             }
         )
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1324,7 +1302,6 @@ def test_napcat_run_turn_chains_search_then_rule_resolution(tmp_path):
                 "raw_message": "I test the lock after recalling the omen.",
             }
         )
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1414,7 +1391,6 @@ def test_napcat_go_applies_run_state_patch_without_sending_patch_text(tmp_path):
                 "raw_message": "I wait for the bell.",
             }
         )
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1489,7 +1465,6 @@ def test_napcat_go_replaces_output_that_hits_session_safety_line(tmp_path):
                 "raw_message": "I inspect the lens.",
             }
         )
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1589,7 +1564,6 @@ def test_napcat_go_ignores_run_state_patch_outside_runtime_paths(tmp_path):
                 "raw_message": "I listen for echoes.",
             }
         )
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1665,7 +1639,6 @@ def test_napcat_go_records_controls_without_sending_control_labels(tmp_path):
                 "raw_message": "I wait.",
             }
         )
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1731,7 +1704,6 @@ def test_napcat_private_safety_signal_interrupts_group_run(tmp_path):
                 "raw_message": "I open the red door.",
             }
         )
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1804,7 +1776,6 @@ def test_napcat_custom_session_stop_signal_interrupts_group_run(tmp_path):
                 "raw_message": "I open the red door.",
             }
         )
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1877,7 +1848,6 @@ def test_napcat_go_is_blocked_while_safety_pause_is_active_until_resume(tmp_path
                 "raw_message": "I open the red door.",
             }
         )
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1921,7 +1891,6 @@ def test_napcat_go_is_blocked_while_safety_pause_is_active_until_resume(tmp_path
                 "raw_message": "I check the window instead.",
             }
         )
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1990,7 +1959,6 @@ def test_napcat_regular_messages_during_safety_pause_are_not_added_to_batch(tmp_
                 "raw_message": "I open the red door.",
             }
         )
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -2065,7 +2033,6 @@ def test_napcat_rewrite_during_safety_pause_records_instruction_without_model_ca
                 "raw_message": "I open the red door.",
             }
         )
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -2147,7 +2114,6 @@ def test_napcat_unsupported_rewind_and_review_during_safety_pause_do_not_enter_b
                 "raw_message": "I open the red door.",
             }
         )
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",
@@ -2240,7 +2206,6 @@ def test_napcat_skip_during_safety_pause_clears_pause_without_model_call(tmp_pat
                 "raw_message": "I open the red door.",
             }
         )
-        websocket.receive_json()
         websocket.send_json(
             {
                 "post_type": "message",

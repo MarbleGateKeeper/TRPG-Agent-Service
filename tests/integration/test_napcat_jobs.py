@@ -246,13 +246,11 @@ def test_napcat_stage_session_actions_are_persisted_to_outbox(tmp_path):
         private = websocket.receive_json()
         outbox_items = client.get("/outbox").json()["items"]
         websocket.send_json({"retcode": 0, "echo": public["echo"]})
-        receipt = websocket.receive_json()
 
     assert public["action"] == "send_group_msg"
     assert public["echo"]
     assert private["action"] == "send_private_msg"
     assert private["echo"]
-    assert receipt == {"ok": True, "kind": "receipt", "echo": public["echo"]}
     assert {item["id"] for item in outbox_items} == {
         public["echo"],
         private["echo"],
@@ -306,7 +304,6 @@ def test_napcat_replays_pending_stage_session_action_after_restart(tmp_path):
         public = websocket.receive_json()
         private = websocket.receive_json()
         websocket.send_json({"retcode": 0, "echo": public["echo"]})
-        websocket.receive_json()
 
     restarted_app = create_app(
         settings=Settings(
@@ -341,12 +338,8 @@ def test_napcat_non_entry_slash_commands_are_ignored(tmp_path):
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(820, "/trpg build draft old fixed command"))
-        removed_build = websocket.receive_json()
         websocket.send_json(group_message(821, "/not-a-stage-command keeper"))
-        unknown_slash = websocket.receive_json()
 
-    assert removed_build == {"ok": True, "kind": "message"}
-    assert unknown_slash == {"ok": True, "kind": "message"}
     assert provider.requests == []
     assert_no_internal_job_binding(app)
 
@@ -404,7 +397,6 @@ def test_napcat_stage_session_can_start_run_and_process_group_turn(tmp_path):
         )
         opened = receive_group_action(websocket)
         websocket.send_json(group_message(831, "I inspect the cracked lens."))
-        recorded = websocket.receive_json()
         websocket.send_json(group_message(832, "/go"))
         public = websocket.receive_json()
         private = websocket.receive_json()
@@ -414,7 +406,6 @@ def test_napcat_stage_session_can_start_run_and_process_group_turn(tmp_path):
     dynamic_context = json.loads(run_request.messages[2]["content"])
 
     assert opened["params"]["message"] == "The observatory doors open."
-    assert recorded == {"ok": True, "kind": "message"}
     assert public["action"] == "send_group_msg"
     assert public["params"]["message"] == "The lens answers from the rain."
     assert private["action"] == "send_private_msg"

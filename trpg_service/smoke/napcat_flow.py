@@ -291,9 +291,7 @@ def _drive_run(client: Any, websocket, prepared_bundle_id: str) -> dict:
     websocket.send_json(_group_message(302, 201, "/join"))
     websocket.receive_json()
     websocket.send_json(_group_message(303, 200, "I listen at the sealed wing."))
-    websocket.receive_json()
     websocket.send_json(_group_message(304, 201, "I watch the telescope stairs."))
-    websocket.receive_json()
     settle_text = "结算这一轮"
     websocket.send_json(_group_message(305, 200, settle_text))
     actions = [websocket.receive_json() for _ in range(5)]

@@ -553,7 +553,6 @@ def test_source_skill_parity_flow_uses_ai_led_stage_sessions_and_real_artifact_h
         )
         entered = websocket.receive_json()
         websocket.send_json(group_message(104, "I inspect the dragon gate."))
-        recorded = websocket.receive_json()
         websocket.send_json(group_message(105, "/go"))
         public = websocket.receive_json()
         private = websocket.receive_json()
@@ -563,7 +562,6 @@ def test_source_skill_parity_flow_uses_ai_led_stage_sessions_and_real_artifact_h
     assert created["action"] == "send_group_msg"
     assert prepared["action"] == "send_group_msg"
     assert entered["action"] == "send_group_msg"
-    assert recorded == {"ok": True, "kind": "message"}
     assert [request.purpose for request in provider.requests] == [
         "build-world",
         "build-world",
