@@ -1284,6 +1284,10 @@ def test_app_stage_session_service_wires_material_tools(tmp_path):
     assert "register_material_ref" in tool_names
     assert "search_web" in tool_names
     assert "read_material" in tool_names
+    assert "fetch_group_file" in tool_names
+    assert "import_message_attachment" in tool_names
+    assert "list_group_files" in tool_names
+    assert "list_message_attachments" in tool_names
 
 
 def test_app_stage_session_service_wires_workspace_tools(tmp_path):

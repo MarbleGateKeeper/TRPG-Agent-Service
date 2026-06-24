@@ -58,6 +58,27 @@ def default_stage_tool_specs() -> dict[str, str]:
             "Use after choosing which source is relevant. Stage-created artifacts "
             "from other groups are hidden."
         ),
+        "list_message_attachments": (
+            "List structured QQ image/file attachments from the current inbound "
+            "stage message. This is an AI tool, not a QQ command. The response "
+            "hides local paths and raw segment data."
+        ),
+        "import_message_attachment": (
+            "Import one current-message QQ image/file attachment as a controlled "
+            "material reference using its attachmentId. Use before reading or "
+            "discussing participant-supplied media/files. The response does not "
+            "expose local cache paths."
+        ),
+        "list_group_files": (
+            "List QQ group files visible to the current group, optionally filtered "
+            "by a natural-language query or folderId, when players ask you to find "
+            "a group file. This is an AI tool, not a QQ command."
+        ),
+        "fetch_group_file": (
+            "Get a QQ group file URL by fileId and busid, then register it as a "
+            "material reference for later read_material. Only works in the current "
+            "group context and does not expose local filesystem paths."
+        ),
         "save_scenario_draft": (
             "Save a build-world scenario draft after the AI has created or "
             "revised scenario JSON content. Payload: scenario."

@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from copy import deepcopy
 import asyncio
+import inspect
 import json
 
 from sqlalchemy.engine import Engine
@@ -34,7 +35,11 @@ from trpg_service.stage_sessions.prepare_safety import redacted_private_safety_t
 SHARED_STAGE_TOOLS = frozenset(
     {
         "inspect_artifact",
+        "fetch_group_file",
+        "import_message_attachment",
         "list_artifact_candidates",
+        "list_group_files",
+        "list_message_attachments",
         "read_conversation_events",
         "read_draft_version",
         "read_material",
@@ -134,6 +139,7 @@ class InMemoryStageSessionService:
             "groupId": inbound.group_id,
             "userId": inbound.user_id,
             "messageId": inbound.message_id,
+            "attachments": deepcopy(inbound.attachments),
         }
         inbound_event = {
             "kind": "inbound",
@@ -222,7 +228,7 @@ class InMemoryStageSessionService:
                     continue
                 break
             for tool_request in tool_requests:
-                tool_result = self._execute_tool_request(
+                tool_result = await self._execute_tool_request(
                     tool_request,
                     state,
                     inbound.stage,
@@ -519,7 +525,7 @@ class InMemoryStageSessionService:
             },
         )
 
-    def _execute_tool_request(
+    async def _execute_tool_request(
         self,
         request: StageToolRequest,
         state: _StageSessionCallState,
@@ -552,6 +558,8 @@ class InMemoryStageSessionService:
             )
         try:
             payload = handler(request.payload, state.workspace)
+            if inspect.isawaitable(payload):
+                payload = await payload
         except Exception as error:
             return StageToolResult(
                 tool=request.tool,

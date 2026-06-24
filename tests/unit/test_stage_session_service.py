@@ -151,6 +151,108 @@ async def test_stage_session_executes_tool_request_and_reprompts_with_result():
 
 
 @pytest.mark.asyncio
+async def test_stage_session_awaits_async_tool_handler():
+    async def fetch_napcat_material(request: dict, workspace: dict) -> dict:
+        workspace.setdefault("materials", []).append(request["name"])
+        return {"ok": True, "name": request["name"]}
+
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "tool_async",
+                            "tool": "fetch_napcat_material",
+                            "name": "group-file.txt",
+                        }
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            "我已经读取了这个群文件。",
+        ]
+    )
+    service = InMemoryStageSessionService(
+        provider=provider,
+        tool_handlers={"fetch_napcat_material": fetch_napcat_material},
+    )
+
+    result = await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="读取群文件里的设定。",
+            group_id="100",
+            user_id="200",
+            message_id="m_async_tool",
+            raw={},
+        )
+    )
+
+    assert result.public_replies == ["我已经读取了这个群文件。"]
+    assert service.workspace["materials"] == ["group-file.txt"]
+    second_prompt = provider.requests[1].messages[-1]["content"]
+    assert '"name":"group-file.txt"' in second_prompt
+    assert "coroutine" not in second_prompt
+
+
+@pytest.mark.asyncio
+async def test_stage_session_runtime_context_includes_current_attachments():
+    seen_contexts = []
+
+    def inspect_context(request: dict, workspace: dict) -> dict:
+        seen_contexts.append(dict(workspace.get("_runtimeContext") or {}))
+        return {"ok": True}
+
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {"id": "inspect", "tool": "inspect_context"}
+                    ]
+                }
+            ),
+            "我看到了附件。",
+        ]
+    )
+    service = InMemoryStageSessionService(
+        provider=provider,
+        tool_handlers={"inspect_context": inspect_context},
+    )
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="看看这张图。",
+            group_id="100",
+            user_id="200",
+            message_id="m_attachment",
+            raw={},
+            attachments=[
+                {
+                    "kind": "image",
+                    "segmentIndex": 1,
+                    "fileName": "map.png",
+                    "url": "https://img.test/map.png",
+                }
+            ],
+        )
+    )
+
+    assert seen_contexts[0]["attachments"] == [
+        {
+            "kind": "image",
+            "segmentIndex": 1,
+            "fileName": "map.png",
+            "url": "https://img.test/map.png",
+        }
+    ]
+
+
+@pytest.mark.asyncio
 async def test_stage_session_returns_unknown_tool_as_controlled_tool_error():
     provider = SequentialProvider(
         [
@@ -646,6 +748,7 @@ async def test_stage_session_injects_runtime_context_for_tools():
             "groupId": "100",
             "userId": "200",
             "messageId": "m4",
+            "attachments": [],
         }
     ]
 
