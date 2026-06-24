@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import re
 
 
@@ -11,6 +11,7 @@ class NormalizedNapCatEvent:
     message_id: str | None
     text: str
     raw: dict
+    attachments: list[dict] = field(default_factory=list)
 
 
 def normalize_event(event: dict) -> NormalizedNapCatEvent:
@@ -28,6 +29,7 @@ def normalize_event(event: dict) -> NormalizedNapCatEvent:
                 message_id=str(event["message_id"]) if event.get("message_id") is not None else None,
                 text="",
                 raw=event,
+                attachments=_message_attachments(event),
             )
         return NormalizedNapCatEvent(
             kind="message",
@@ -37,6 +39,7 @@ def normalize_event(event: dict) -> NormalizedNapCatEvent:
             message_id=str(event["message_id"]) if event.get("message_id") is not None else None,
             text=_message_text(event),
             raw=event,
+            attachments=_message_attachments(event),
         )
     return NormalizedNapCatEvent(
         kind=str(post_type or "unknown"),
@@ -63,6 +66,52 @@ def _message_text(event: dict) -> str:
     if not isinstance(message, list):
         return ""
     return ""
+
+
+def _message_attachments(event: dict) -> list[dict]:
+    message = event.get("message")
+    if not isinstance(message, list):
+        return []
+    attachments: list[dict] = []
+    for index, segment in enumerate(message):
+        attachment = _segment_attachment(index, segment)
+        if attachment is not None:
+            attachments.append(attachment)
+    return attachments
+
+
+def _segment_attachment(index: int, segment: dict) -> dict | None:
+    if not isinstance(segment, dict):
+        return None
+    segment_type = segment.get("type")
+    data = segment.get("data")
+    if segment_type not in {"image", "file"} or not isinstance(data, dict):
+        return None
+    file_value = data.get("file")
+    nested_file = file_value if isinstance(file_value, dict) else {}
+    return {
+        "kind": segment_type,
+        "segmentIndex": index,
+        "fileId": _first_string(
+            data.get("file_id"),
+            data.get("id"),
+            nested_file.get("file_id"),
+            nested_file.get("id"),
+        ),
+        "fileName": _first_string(
+            data.get("file_name"),
+            data.get("filename"),
+            data.get("name"),
+            nested_file.get("file_name"),
+            nested_file.get("filename"),
+            nested_file.get("name"),
+            file_value if isinstance(file_value, str) else None,
+        ),
+        "url": _first_string(data.get("url"), nested_file.get("url"), data.get("file_url")),
+        "path": _first_string(data.get("path"), nested_file.get("path")),
+        "sizeBytes": _first_int(data.get("size"), data.get("file_size"), nested_file.get("size"), nested_file.get("file_size")),
+        "rawData": dict(data),
+    }
 
 
 def _segment_list_text(message: list) -> str:
@@ -117,3 +166,28 @@ def _segment_data_value(data: dict, key_path: tuple[str, ...]) -> object:
             return None
         value = value.get(key)
     return value
+
+
+def _first_string(*values: object) -> str | None:
+    for value in values:
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _first_int(*values: object) -> int | None:
+    for value in values:
+        parsed = _int_value(value)
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def _int_value(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed >= 0 else None

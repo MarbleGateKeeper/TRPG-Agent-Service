@@ -6,6 +6,18 @@ StageKind = str
 
 
 @dataclass(frozen=True)
+class StageAttachment:
+    kind: str
+    segment_index: int
+    file_id: str | None = None
+    file_name: str | None = None
+    url: str | None = None
+    path: str | None = None
+    size_bytes: int | None = None
+    raw_data: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class StageInbound:
     stage: StageKind
     scope: str
@@ -14,6 +26,7 @@ class StageInbound:
     user_id: str | None
     message_id: str | None
     raw: dict = field(default_factory=dict)
+    attachments: list[dict] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

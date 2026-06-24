@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import dataclass, field
 import json
 import logging
@@ -1105,6 +1106,7 @@ class FloorRuntime:
                 user_id=event.user_id,
                 message_id=event.message_id,
                 raw=event.raw,
+                attachments=deepcopy(event.attachments),
             )
         )
         if clear_group_stage:

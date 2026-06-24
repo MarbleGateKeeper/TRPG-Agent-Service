@@ -101,6 +101,95 @@ def test_normalize_attachment_segment_prefers_url_for_material_indexing():
     assert normalized.text == "Use this handout [image:https://example.test/handout.png]"
 
 
+def test_normalize_image_segment_extracts_structured_attachment():
+    event = {
+        "post_type": "message",
+        "message_type": "group",
+        "group_id": 100,
+        "user_id": 200,
+        "message_id": 401,
+        "message": [
+            {"type": "text", "data": {"text": "看这张图"}},
+            {
+                "type": "image",
+                "data": {
+                    "file": "clue.png",
+                    "url": "https://example.test/clue.png",
+                    "summary": "[图片]",
+                },
+            },
+        ],
+    }
+
+    normalized = normalize_event(event)
+
+    assert normalized.text == "看这张图 [image:https://example.test/clue.png]"
+    assert normalized.attachments == [
+        {
+            "kind": "image",
+            "segmentIndex": 1,
+            "fileId": None,
+            "fileName": "clue.png",
+            "url": "https://example.test/clue.png",
+            "path": None,
+            "sizeBytes": None,
+            "rawData": {
+                "file": "clue.png",
+                "url": "https://example.test/clue.png",
+                "summary": "[图片]",
+            },
+        }
+    ]
+
+
+def test_normalize_file_segment_extracts_file_id_and_name():
+    event = {
+        "post_type": "message",
+        "message_type": "group",
+        "group_id": 100,
+        "user_id": 200,
+        "message_id": 402,
+        "message": [
+            {"type": "text", "data": {"text": "角色卡在这里"}},
+            {
+                "type": "file",
+                "data": {
+                    "file_id": "napcat-file-1",
+                    "file_name": "character.pdf",
+                    "size": 1234,
+                },
+            },
+        ],
+    }
+
+    normalized = normalize_event(event)
+
+    assert normalized.text == "角色卡在这里 [file:character.pdf]"
+    assert normalized.attachments[0]["kind"] == "file"
+    assert normalized.attachments[0]["fileId"] == "napcat-file-1"
+    assert normalized.attachments[0]["fileName"] == "character.pdf"
+    assert normalized.attachments[0]["sizeBytes"] == 1234
+
+
+def test_normalize_attachment_size_rejects_bool_and_negative_values():
+    event = {
+        "post_type": "message",
+        "message_type": "group",
+        "group_id": 100,
+        "user_id": 200,
+        "message_id": 403,
+        "message": [
+            {"type": "image", "data": {"file": "flag.png", "size": True}},
+            {"type": "file", "data": {"file_name": "bad.pdf", "file_size": -1}},
+        ],
+    }
+
+    normalized = normalize_event(event)
+
+    assert normalized.attachments[0]["sizeBytes"] is None
+    assert normalized.attachments[1]["sizeBytes"] is None
+
+
 def test_normalize_attachment_segment_reads_nested_file_url_for_material_indexing():
     event = {
         "post_type": "message",
