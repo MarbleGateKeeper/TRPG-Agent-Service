@@ -156,6 +156,57 @@ def test_read_prepared_bundle_context_loads_session_and_live_save(tmp_path):
     }
 
 
+def test_read_prepared_bundle_context_bounds_model_visible_session_and_live_save(
+    tmp_path,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-context.db'}")
+    create_tables(engine)
+    prepared_path = write_large_prepared_bundle(
+        tmp_path / "large.prepared-bundle.zip"
+    )
+    prepared_id = add_prepared_artifact(engine, prepared_path)
+    workspace = {
+        "runWorkspace": {
+            "sourcePreparedBundle": {
+                "artifactId": prepared_id,
+                "path": str(prepared_path),
+            }
+        }
+    }
+
+    result = RunStageTools(engine).read_prepared_bundle_context({}, workspace)
+
+    model_context = result["preparedBundleContext"]
+    internal_context = workspace["runWorkspace"]["preparedBundleContext"]
+    assert result["ok"] is True
+    assert model_context["artifactId"] == prepared_id
+    assert model_context["manifest"]["scenarioId"] == "dragon-gate"
+    assert model_context["session"]["meta"]["scenarioId"] == "dragon-gate"
+    assert model_context["session"]["seatCount"] == 1
+    assert model_context["session"]["playerCharacterCount"] == 1
+    assert model_context["liveSave"]["activeScenario"] == {"scenarioId": "dragon-gate"}
+    assert model_context["liveSave"]["sessionLogCount"] == 30
+    assert model_context["truncated"] is True
+    assert "session.playerCharacters" in model_context["omittedKeys"]
+    assert "liveSave.sessionLog" in model_context["omittedKeys"]
+    assert "VERY_LARGE_SESSION_EXTENSION_SENTINEL" not in json.dumps(
+        model_context,
+        ensure_ascii=False,
+    )
+    assert "VERY_LARGE_LIVE_SAVE_LOG_SENTINEL" not in json.dumps(
+        model_context,
+        ensure_ascii=False,
+    )
+    assert "VERY_LARGE_SESSION_EXTENSION_SENTINEL" in json.dumps(
+        internal_context,
+        ensure_ascii=False,
+    )
+    assert "VERY_LARGE_LIVE_SAVE_LOG_SENTINEL" in json.dumps(
+        internal_context,
+        ensure_ascii=False,
+    )
+
+
 def test_read_prepared_bundle_context_hides_stage_artifact_from_other_group(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-context.db'}")
     create_tables(engine)
@@ -338,6 +389,96 @@ def test_read_relevant_scenario_slice_truncates_large_nested_item(tmp_path):
     assert "too deep" not in json.dumps(item, ensure_ascii=False)
 
 
+def test_read_relevant_scenario_slice_ref_only_for_nested_unrequested_id(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-slice.db'}")
+    create_tables(engine)
+    workspace = {
+        "runWorkspace": {
+            "preparedBundleContext": {
+                "manifest": {"scenarioId": "dragon-gate"},
+                "scenario": {
+                    "scenes": [
+                        {
+                            "id": "scene_gate",
+                            "title": "Storm Gate",
+                            "npc": {
+                                "id": "npc_secret",
+                                "name": "Secret Warden",
+                                "secret": "do not leak",
+                            },
+                        }
+                    ],
+                    "npcs": [
+                        {
+                            "id": "npc_secret",
+                            "name": "Secret Warden",
+                            "secret": "do not leak",
+                        }
+                    ],
+                },
+            }
+        }
+    }
+
+    result = RunStageTools(engine).read_relevant_scenario_slice(
+        {"ids": ["scene_gate"]},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["slice"]["withheldNestedItemIds"] == ["npc_secret"]
+    scene = result["slice"]["items"][0]
+    assert scene["id"] == "scene_gate"
+    assert scene["npc"] == {"id": "npc_secret", "_refOnly": True}
+    assert "do not leak" not in json.dumps(result, ensure_ascii=False)
+
+
+def test_read_relevant_scenario_slice_returns_explicit_nested_id_as_own_item(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-slice.db'}")
+    create_tables(engine)
+    workspace = {
+        "runWorkspace": {
+            "preparedBundleContext": {
+                "manifest": {"scenarioId": "dragon-gate"},
+                "scenario": {
+                    "scenes": [
+                        {
+                            "id": "scene_gate",
+                            "title": "Storm Gate",
+                            "npc": {
+                                "id": "npc_secret",
+                                "name": "Secret Warden",
+                                "secret": "do not leak",
+                            },
+                        }
+                    ],
+                    "npcs": [
+                        {
+                            "id": "npc_secret",
+                            "name": "Secret Warden",
+                            "secret": "do not leak",
+                        }
+                    ],
+                },
+            }
+        }
+    }
+
+    result = RunStageTools(engine).read_relevant_scenario_slice(
+        {"ids": ["scene_gate", "npc_secret"]},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["slice"]["withheldNestedItemIds"] == ["npc_secret"]
+    assert result["slice"]["items"][0]["npc"] == {
+        "id": "npc_secret",
+        "_refOnly": True,
+    }
+    assert result["slice"]["items"][1]["id"] == "npc_secret"
+    assert result["slice"]["items"][1]["secret"] == "do not leak"
+
+
 def write_prepared_bundle(path: Path) -> Path:
     scenario_doc = {
         "meta": {"scenarioId": "dragon-gate", "schemaVersion": "0.1"},
@@ -381,6 +522,59 @@ def write_prepared_bundle(path: Path) -> Path:
                 }
             ),
         )
+        archive.writestr("dragon-gate.scn.json", json.dumps(scenario_doc))
+        archive.writestr("dragon-gate.session.json", json.dumps(session_doc))
+        archive.writestr("dragon-gate.run.json", json.dumps(run_state))
+    return path
+
+
+def write_large_prepared_bundle(path: Path) -> Path:
+    manifest = {
+        "bundleType": PREPARED_TO_RUN.bundle_type,
+        "schemaVersion": "0.1",
+        "scenarioId": "dragon-gate",
+        "producedBy": PREPARED_TO_RUN.produced_by,
+        "handoffTo": PREPARED_TO_RUN.handoff_to,
+        "primary": {
+            "role": PREPARED_TO_RUN.primary_role,
+            "file": "dragon-gate.session.json",
+        },
+        "carriedScenario": {"file": "dragon-gate.scn.json"},
+        "liveSave": {"file": "dragon-gate.run.json"},
+    }
+    scenario_doc = {
+        "meta": {"scenarioId": "dragon-gate", "schemaVersion": "0.1"},
+        "scenes": [{"id": "scene_gate", "title": "Storm Gate"}],
+    }
+    session_doc = {
+        "meta": {"scenarioId": "dragon-gate", "schemaVersion": "0.1"},
+        "playerCharacters": [
+            {
+                "id": "pc_drake",
+                "name": "Drake",
+                "bio": "VERY_LARGE_SESSION_EXTENSION_SENTINEL" * 20,
+            }
+        ],
+        "seats": [{"seatId": "s1", "pcId": "pc_drake"}],
+        "contentExtensions": {
+            "long": "VERY_LARGE_SESSION_EXTENSION_SENTINEL" * 20,
+        },
+    }
+    run_state = {
+        "meta": {"campaignId": "camp_dragon-gate", "schemaVersion": "0.1"},
+        "activeScenario": {"scenarioId": "dragon-gate"},
+        "worldState": {
+            "overlay": {
+                "long": "VERY_LARGE_LIVE_SAVE_LOG_SENTINEL" * 20,
+            }
+        },
+        "sessionLog": [
+            {"recap": f"VERY_LARGE_LIVE_SAVE_LOG_SENTINEL {index}"}
+            for index in range(30)
+        ],
+    }
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
         archive.writestr("dragon-gate.scn.json", json.dumps(scenario_doc))
         archive.writestr("dragon-gate.session.json", json.dumps(session_doc))
         archive.writestr("dragon-gate.run.json", json.dumps(run_state))

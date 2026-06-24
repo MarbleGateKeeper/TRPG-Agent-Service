@@ -152,15 +152,19 @@ class RunStageTools:
         scenario_index = _scenario_items_by_id(scenario)
         items = []
         truncated_item_ids = []
+        withheld_nested_item_ids = []
         for requested_id in ids:
             if requested_id not in scenario_index:
                 continue
-            bounded_item, truncated = _bounded_scenario_item(
+            bounded_item, truncated, withheld_ids = _bounded_scenario_item(
                 scenario_index[requested_id],
             )
             items.append(bounded_item)
             if truncated:
                 truncated_item_ids.append(requested_id)
+            for withheld_id in withheld_ids:
+                if withheld_id not in withheld_nested_item_ids:
+                    withheld_nested_item_ids.append(withheld_id)
         slice_result = {
             "scenarioId": _scenario_id(prepared_context),
             "requestedIds": ids,
@@ -169,6 +173,8 @@ class RunStageTools:
         if truncated_item_ids:
             slice_result["truncated"] = True
             slice_result["truncatedItemIds"] = truncated_item_ids
+        if withheld_nested_item_ids:
+            slice_result["withheldNestedItemIds"] = withheld_nested_item_ids
         return {
             "ok": True,
             "slice": slice_result,
@@ -332,11 +338,152 @@ def _model_visible_source_prepared_bundle(source_prepared_bundle: dict) -> dict:
 
 
 def _model_visible_prepared_bundle_context(prepared_context: dict) -> dict:
-    return {
-        key: value
-        for key, value in prepared_context.items()
-        if key != "scenario"
+    omitted_keys = []
+    visible = {
+        "artifactId": prepared_context.get("artifactId"),
+        "manifest": _compact_manifest(prepared_context.get("manifest")),
+        "session": _compact_session(
+            prepared_context.get("session"),
+            omitted_keys,
+        ),
     }
+    if "liveSave" in prepared_context:
+        visible["liveSave"] = _compact_live_save(
+            prepared_context.get("liveSave"),
+            omitted_keys,
+        )
+    if "scenario" in prepared_context:
+        omitted_keys.append("scenario")
+    if omitted_keys:
+        visible["truncated"] = True
+        visible["omittedKeys"] = omitted_keys
+    return visible
+
+
+def _compact_manifest(value) -> dict:
+    if not isinstance(value, dict):
+        return {}
+    compact = {}
+    for key in (
+        "bundleType",
+        "schemaVersion",
+        "scenarioId",
+        "sessionId",
+        "producedBy",
+        "handoffTo",
+    ):
+        item = value.get(key)
+        if isinstance(item, str):
+            compact[key] = item
+    for key in ("primary", "carriedScenario", "liveSave"):
+        item = value.get(key)
+        if not isinstance(item, dict):
+            continue
+        entry = {}
+        role = item.get("role")
+        file_name = item.get("file")
+        if isinstance(role, str):
+            entry["role"] = role
+        if isinstance(file_name, str):
+            entry["file"] = file_name
+        if entry:
+            compact[key] = entry
+    return compact
+
+
+def _compact_session(value, omitted_keys: list[str]) -> dict:
+    if not isinstance(value, dict):
+        return {}
+    compact = {}
+    meta = value.get("meta")
+    if isinstance(meta, dict):
+        compact["meta"] = {
+            key: item
+            for key, item in meta.items()
+            if key in {"scenarioId", "schemaVersion", "sessionId"}
+            and isinstance(item, str)
+        }
+    seats = value.get("seats")
+    if isinstance(seats, list):
+        compact["seatCount"] = len(seats)
+        compact["seats"] = [
+            {
+                key: seat[key]
+                for key in ("seatId", "pcId")
+                if isinstance(seat, dict) and isinstance(seat.get(key), str)
+            }
+            for seat in seats[:MAX_SCENARIO_SLICE_IDS]
+            if isinstance(seat, dict)
+        ]
+        if len(seats) > MAX_SCENARIO_SLICE_IDS:
+            omitted_keys.append("session.seats")
+    player_characters = value.get("playerCharacters")
+    if isinstance(player_characters, list):
+        compact["playerCharacterCount"] = len(player_characters)
+        omitted_keys.append("session.playerCharacters")
+    safety = value.get("safety")
+    if isinstance(safety, dict):
+        compact["safety"] = {
+            key: safety[key]
+            for key in ("stopSignal",)
+            if isinstance(safety.get(key), str)
+        }
+    selected_difficulty = value.get("selectedDifficulty")
+    if isinstance(selected_difficulty, str):
+        compact["selectedDifficulty"] = selected_difficulty
+    for key in value:
+        if key not in {
+            "meta",
+            "seats",
+            "playerCharacters",
+            "safety",
+            "selectedDifficulty",
+            "selectedOptionalRules",
+        }:
+            omitted_key = f"session.{key}"
+            if omitted_key not in omitted_keys:
+                omitted_keys.append(omitted_key)
+    return compact
+
+
+def _compact_live_save(value, omitted_keys: list[str]) -> dict:
+    if not isinstance(value, dict):
+        return {}
+    compact = {}
+    active_scenario = value.get("activeScenario")
+    if isinstance(active_scenario, dict):
+        compact["activeScenario"] = {
+            key: item
+            for key, item in active_scenario.items()
+            if key in {"scenarioId", "scenarioRef", "sessionRef"}
+            and isinstance(item, str)
+        }
+    position = value.get("position")
+    if isinstance(position, dict):
+        compact["position"] = {
+            key: item
+            for key, item in position.items()
+            if key in {"scene", "location"} and isinstance(item, str)
+        }
+    session_log = value.get("sessionLog")
+    if isinstance(session_log, list):
+        compact["sessionLogCount"] = len(session_log)
+        omitted_keys.append("liveSave.sessionLog")
+    content_extensions = value.get("contentExtensions")
+    if isinstance(content_extensions, (dict, list)):
+        omitted_keys.append("liveSave.contentExtensions")
+    for key in value:
+        if key not in {
+            "activeScenario",
+            "position",
+            "sessionLog",
+            "contentExtensions",
+            "meta",
+        }:
+            omitted_key = f"liveSave.{key}"
+            if omitted_key not in omitted_keys:
+                omitted_keys.append(omitted_key)
+    return compact
 
 
 def _requested_ids(request: dict) -> list[str]:
@@ -377,8 +524,8 @@ def _scenario_items_by_id(value) -> dict[str, dict]:
     return items
 
 
-def _bounded_scenario_item(item: dict) -> tuple[dict, bool]:
-    bounded, truncated = _bounded_json_value(item, depth=0)
+def _bounded_scenario_item(item: dict) -> tuple[dict, bool, list[str]]:
+    bounded, truncated, withheld_ids = _bounded_json_value(item, depth=0)
     if not isinstance(bounded, dict):
         item_id = item.get("id")
         bounded = {"id": item_id} if isinstance(item_id, str) else {}
@@ -388,43 +535,60 @@ def _bounded_scenario_item(item: dict) -> tuple[dict, bool]:
         bounded["id"] = item_id
     if truncated:
         bounded["_truncated"] = True
-    return bounded, truncated
+    return bounded, truncated, withheld_ids
 
 
-def _bounded_json_value(value, depth: int) -> tuple[object, bool]:
+def _bounded_json_value(value, depth: int) -> tuple[object, bool, list[str]]:
     if depth >= _SCENARIO_SLICE_MAX_DEPTH:
         if isinstance(value, dict):
             preserved_id = value.get("id")
             if isinstance(preserved_id, str):
-                return {"id": preserved_id, "_truncated": True}, True
-            return {"_truncated": True}, True
+                return {"id": preserved_id, "_truncated": True}, True, []
+            return {"_truncated": True}, True, []
         if isinstance(value, list):
-            return [], bool(value)
+            return [], bool(value), []
     if isinstance(value, dict):
+        value_id = value.get("id")
+        if depth > 0 and isinstance(value_id, str) and value_id.strip():
+            return {"id": value_id.strip(), "_refOnly": True}, True, [value_id.strip()]
         bounded = {}
         truncated = False
+        withheld_ids = []
         keys = list(value.keys())
         ordered_keys = (
             ["id"] if "id" in value else []
         ) + [key for key in keys if key != "id"]
         for key in ordered_keys[:_SCENARIO_SLICE_MAX_DICT_FIELDS]:
-            child, child_truncated = _bounded_json_value(value[key], depth + 1)
+            child, child_truncated, child_withheld_ids = _bounded_json_value(
+                value[key],
+                depth + 1,
+            )
             bounded[key] = child
             truncated = truncated or child_truncated
+            for withheld_id in child_withheld_ids:
+                if withheld_id not in withheld_ids:
+                    withheld_ids.append(withheld_id)
         if len(ordered_keys) > _SCENARIO_SLICE_MAX_DICT_FIELDS:
             truncated = True
-        return bounded, truncated
+        return bounded, truncated, withheld_ids
     if isinstance(value, list):
         bounded_items = []
         truncated = len(value) > _SCENARIO_SLICE_MAX_LIST_ITEMS
+        withheld_ids = []
         for child in value[:_SCENARIO_SLICE_MAX_LIST_ITEMS]:
-            bounded_child, child_truncated = _bounded_json_value(child, depth + 1)
+            bounded_child, child_truncated, child_withheld_ids = _bounded_json_value(
+                child,
+                depth + 1,
+            )
             bounded_items.append(bounded_child)
             truncated = truncated or child_truncated
-        return bounded_items, truncated
+            for withheld_id in child_withheld_ids:
+                if withheld_id not in withheld_ids:
+                    withheld_ids.append(withheld_id)
+        return bounded_items, truncated, withheld_ids
     if isinstance(value, str) and len(value) > _SCENARIO_SLICE_MAX_STRING_LENGTH:
-        return value[:_SCENARIO_SLICE_MAX_STRING_LENGTH], True
-    return value, False
+        return value[:_SCENARIO_SLICE_MAX_STRING_LENGTH], True, []
+    return value, False, []
 
 
 def _scenario_id(prepared_context: dict) -> str | None:
