@@ -59,6 +59,7 @@ class ArtifactDeliveryTools:
             "sizeBytes": artifact.size_bytes,
             "manifestSummary": _manifest_summary(artifact.bundle_manifest),
             "status": "proposed",
+            "proposedFromEventId": _runtime_event_id(workspace),
             "confirmationEventIds": [],
             "confirmedByUserId": None,
             "uploadResult": None,
@@ -75,15 +76,33 @@ class ArtifactDeliveryTools:
         proposal = _find_proposal(workspace, proposal_id)
         if proposal is None:
             return _missing_proposal(proposal_id)
-        event_id = _clean_string(request.get("eventId")) or _runtime_event_id(workspace)
+        terminal_reason = _terminal_confirmation_error(proposal)
+        if terminal_reason is not None:
+            return {
+                "ok": False,
+                "reason": terminal_reason,
+                "proposalId": proposal_id,
+            }
+        event_id = _runtime_event_id(workspace)
+        if event_id is None:
+            return {
+                "ok": False,
+                "reason": "missing_confirmation_event",
+                "proposalId": proposal_id,
+            }
+        if event_id == _clean_string(proposal.get("proposedFromEventId")):
+            return {
+                "ok": False,
+                "reason": "confirmation_requires_later_event",
+                "proposalId": proposal_id,
+                "eventId": event_id,
+            }
         if event_id is not None and event_id not in proposal["confirmationEventIds"]:
             proposal["confirmationEventIds"].append(event_id)
         decision = _clean_string(request.get("decision"))
         if decision is not None and decision.casefold() in _CONFIRMATION_DECISIONS:
             proposal["status"] = "confirmed"
-            proposal["confirmedByUserId"] = (
-                _clean_string(request.get("userId")) or _runtime_user_id(workspace)
-            )
+            proposal["confirmedByUserId"] = _runtime_user_id(workspace)
         else:
             proposal["status"] = "declined"
             proposal["confirmedByUserId"] = None
@@ -183,6 +202,17 @@ def _missing_proposal(proposal_id: str | None) -> dict:
         "reason": "delivery_proposal_not_found",
         "proposalId": proposal_id,
     }
+
+
+def _terminal_confirmation_error(proposal: dict) -> str | None:
+    status = proposal.get("status")
+    if status == "declined":
+        return "delivery_declined"
+    if status == "stale":
+        return "artifact_snapshot_changed"
+    if status == "uploaded":
+        return "delivery_already_uploaded"
+    return None
 
 
 def _public_proposal(proposal: dict) -> dict:

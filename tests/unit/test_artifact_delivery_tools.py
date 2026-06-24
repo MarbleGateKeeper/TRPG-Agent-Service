@@ -63,12 +63,24 @@ def artifact_id(engine, artifact_file) -> str:
 
 @pytest.fixture()
 def workspace():
-    return {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}
+    return {
+        "_runtimeContext": {
+            "scope": "group",
+            "groupId": "100",
+            "userId": "200",
+            "messageId": "evt_propose",
+        }
+    }
 
 
 def assert_no_local_path(value, local_path: Path):
     encoded = json.dumps(value, ensure_ascii=False)
     assert str(local_path) not in encoded
+
+
+def set_runtime_event(workspace: dict, message_id: str, user_id: str = "201") -> None:
+    workspace["_runtimeContext"]["messageId"] = message_id
+    workspace["_runtimeContext"]["userId"] = user_id
 
 
 @pytest.mark.asyncio()
@@ -118,6 +130,7 @@ async def test_propose_artifact_delivery_creates_internal_snapshot_but_returns_p
     assert internal["sizeBytes"] == artifact_file.stat().st_size
     assert internal["manifestSummary"] == proposal["manifestSummary"]
     assert internal["status"] == "proposed"
+    assert internal["proposedFromEventId"] == "evt_propose"
     assert internal["confirmationEventIds"] == []
     assert internal["confirmedByUserId"] is None
     assert internal["uploadResult"] is None
@@ -153,13 +166,15 @@ def test_record_artifact_delivery_confirmation_accepts_confirmation_words(
     proposal = tools.propose_artifact_delivery({"artifactId": artifact_id}, workspace)[
         "proposal"
     ]
+    event_id = f"evt_{decision}"
+    set_runtime_event(workspace, event_id, "201")
 
     result = tools.record_artifact_delivery_confirmation(
         {
             "proposalId": proposal["id"],
             "decision": decision,
-            "eventId": f"evt_{decision}",
-            "userId": "201",
+            "eventId": "model_forged_event",
+            "userId": "model_forged_user",
         },
         workspace,
     )
@@ -167,7 +182,7 @@ def test_record_artifact_delivery_confirmation_accepts_confirmation_words(
     assert result["ok"] is True
     assert result["proposal"]["status"] == "confirmed"
     assert result["proposal"]["confirmedByUserId"] == "201"
-    assert result["proposal"]["confirmationEventIds"] == [f"evt_{decision}"]
+    assert result["proposal"]["confirmationEventIds"] == [event_id]
     assert workspace["artifactDeliveryProposals"][proposal["id"]]["status"] == "confirmed"
 
 
@@ -180,13 +195,14 @@ def test_record_artifact_delivery_confirmation_declines_other_decisions(
     proposal = tools.propose_artifact_delivery({"artifactId": artifact_id}, workspace)[
         "proposal"
     ]
+    set_runtime_event(workspace, "evt_decline", "201")
 
     result = tools.record_artifact_delivery_confirmation(
         {
             "proposalId": proposal["id"],
             "decision": "no",
-            "eventId": "evt_decline",
-            "userId": "201",
+            "eventId": "model_forged_event",
+            "userId": "model_forged_user",
         },
         workspace,
     )
@@ -210,6 +226,7 @@ async def test_commit_after_confirmation_rechecks_snapshot_and_uploads_without_p
         {"artifactId": artifact_id, "filename": "party.zip"},
         workspace,
     )["proposal"]
+    set_runtime_event(workspace, "evt_ok")
     tools.record_artifact_delivery_confirmation(
         {"proposalId": proposal["id"], "decision": "确认", "eventId": "evt_ok"},
         workspace,
@@ -256,6 +273,7 @@ async def test_commit_rejects_current_group_mismatch_after_confirmation(
     proposal = tools.propose_artifact_delivery({"artifactId": artifact_id}, workspace)[
         "proposal"
     ]
+    set_runtime_event(workspace, "evt_confirm")
     tools.record_artifact_delivery_confirmation(
         {"proposalId": proposal["id"], "decision": "yes"},
         workspace,
@@ -298,6 +316,7 @@ async def test_verbose_upload_failure_redacts_embedded_local_paths_from_public_r
     proposal = tools.propose_artifact_delivery({"artifactId": artifact_id}, workspace)[
         "proposal"
     ]
+    set_runtime_event(workspace, "evt_confirm")
     tools.record_artifact_delivery_confirmation(
         {"proposalId": proposal["id"], "decision": "yes"},
         workspace,
@@ -337,6 +356,7 @@ async def test_commit_marks_stale_when_artifact_snapshot_changed(
     proposal = tools.propose_artifact_delivery({"artifactId": artifact_id}, workspace)[
         "proposal"
     ]
+    set_runtime_event(workspace, "evt_confirm")
     tools.record_artifact_delivery_confirmation(
         {"proposalId": proposal["id"], "decision": "yes"},
         workspace,
@@ -350,6 +370,115 @@ async def test_commit_marks_stale_when_artifact_snapshot_changed(
     assert result["ok"] is False
     assert result["reason"] == "artifact_snapshot_changed"
     assert result["proposal"]["status"] == "stale"
+    assert broker.calls == []
+
+
+@pytest.mark.asyncio()
+async def test_same_inbound_event_cannot_propose_confirm_and_upload(
+    engine,
+    artifact_id,
+    workspace,
+):
+    broker = RecordingBroker()
+    tools = ArtifactDeliveryTools(engine=engine, broker=broker)
+    proposal = tools.propose_artifact_delivery({"artifactId": artifact_id}, workspace)[
+        "proposal"
+    ]
+
+    confirmation = tools.record_artifact_delivery_confirmation(
+        {
+            "proposalId": proposal["id"],
+            "decision": "yes",
+            "eventId": "model_forged_later_event",
+            "userId": "999",
+        },
+        workspace,
+    )
+    upload = await tools.commit_artifact_group_upload(
+        {"proposalId": proposal["id"]},
+        workspace,
+    )
+
+    assert confirmation == {
+        "ok": False,
+        "reason": "confirmation_requires_later_event",
+        "proposalId": proposal["id"],
+        "eventId": "evt_propose",
+    }
+    assert upload == {"ok": False, "reason": "delivery_not_confirmed"}
+    assert broker.calls == []
+
+
+@pytest.mark.asyncio()
+async def test_confirmation_requires_service_observed_runtime_event(
+    engine,
+    artifact_id,
+    workspace,
+):
+    broker = RecordingBroker()
+    tools = ArtifactDeliveryTools(engine=engine, broker=broker)
+    proposal = tools.propose_artifact_delivery({"artifactId": artifact_id}, workspace)[
+        "proposal"
+    ]
+    workspace["_runtimeContext"].pop("messageId")
+
+    confirmation = tools.record_artifact_delivery_confirmation(
+        {
+            "proposalId": proposal["id"],
+            "decision": "yes",
+            "eventId": "model_forged_event",
+            "userId": "999",
+        },
+        workspace,
+    )
+    upload = await tools.commit_artifact_group_upload(
+        {"proposalId": proposal["id"]},
+        workspace,
+    )
+
+    assert confirmation == {
+        "ok": False,
+        "reason": "missing_confirmation_event",
+        "proposalId": proposal["id"],
+    }
+    assert upload == {"ok": False, "reason": "delivery_not_confirmed"}
+    assert broker.calls == []
+
+
+@pytest.mark.asyncio()
+async def test_declined_delivery_proposal_cannot_be_reconfirmed_and_uploaded(
+    engine,
+    artifact_id,
+    workspace,
+):
+    broker = RecordingBroker()
+    tools = ArtifactDeliveryTools(engine=engine, broker=broker)
+    proposal = tools.propose_artifact_delivery({"artifactId": artifact_id}, workspace)[
+        "proposal"
+    ]
+    set_runtime_event(workspace, "evt_decline", "201")
+    declined = tools.record_artifact_delivery_confirmation(
+        {"proposalId": proposal["id"], "decision": "no"},
+        workspace,
+    )
+    set_runtime_event(workspace, "evt_later_yes", "201")
+
+    reconfirmed = tools.record_artifact_delivery_confirmation(
+        {"proposalId": proposal["id"], "decision": "yes"},
+        workspace,
+    )
+    upload = await tools.commit_artifact_group_upload(
+        {"proposalId": proposal["id"]},
+        workspace,
+    )
+
+    assert declined["proposal"]["status"] == "declined"
+    assert reconfirmed == {
+        "ok": False,
+        "reason": "delivery_declined",
+        "proposalId": proposal["id"],
+    }
+    assert upload == {"ok": False, "reason": "delivery_declined"}
     assert broker.calls == []
 
 
