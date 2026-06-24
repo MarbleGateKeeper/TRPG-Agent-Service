@@ -1,6 +1,8 @@
 from fastapi import FastAPI
 
 from trpg_service.api import artifacts, napcat, napcat_bindings, outbox, runs, tables
+from trpg_service.adapters.napcat.broker import NapCatActionBroker
+from trpg_service.adapters.napcat.dispatcher import NapCatActionDispatcher
 from trpg_service.ai.providers.factory import create_model_provider
 from trpg_service.ai.providers.metrics import (
     InstrumentedModelProvider,
@@ -12,6 +14,7 @@ from trpg_service.engine_bridge.bundle import BundleBridge
 from trpg_service.engine_bridge.rule_package import RulePackageVerificationBridge
 from trpg_service.engine_bridge.validate import ValidationBridge
 from trpg_service.floor.runtime import FloorRuntime
+from trpg_service.floor.worker import ConversationWorker, ConversationWorkerScheduler
 from trpg_service.materials import ConfigurableWebSearcher
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
 from trpg_service.stage_sessions.build_ledger_tools import StageBuildLedgerTools
@@ -31,6 +34,7 @@ from trpg_service.stage_sessions.validation import StageJsonValidationBridge
 from trpg_service.stage_sessions.workspace_tools import StageWorkspaceTools
 from trpg_service.storage.artifact_paths import DatabaseArtifactPathResolver
 from trpg_service.storage.db import create_sqlite_engine, create_tables
+from trpg_service.storage.inbound_queue import InboundQueueStore
 from trpg_service.storage.inbound_events import SqliteInboundEventStore
 from trpg_service.storage.outbox import SqliteOutbox
 from trpg_service.storage.runtime_context import NapCatBindingRuntimeContextResolver
@@ -45,6 +49,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.engine = create_sqlite_engine(settings.trpg_db_url)
     create_tables(app.state.engine)
+    app.state.napcat_dispatcher = NapCatActionDispatcher()
+    app.state.napcat_broker = NapCatActionBroker(app.state.napcat_dispatcher)
+    app.state.inbound_queue = InboundQueueStore(app.state.engine)
     model_metrics = ModelProviderMetrics()
     model_provider = InstrumentedModelProvider(
         create_model_provider(settings),
@@ -134,6 +141,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         stage_route_store=StageRouteBindingStore(app.state.engine),
         seat_binding_store=SeatBindingStore(app.state.engine),
         inbound_event_store=SqliteInboundEventStore(app.state.engine),
+    )
+    app.state.conversation_worker = ConversationWorker(
+        store=app.state.inbound_queue,
+        runtime=app.state.floor_runtime,
+        dispatcher=app.state.napcat_dispatcher,
+    )
+    app.state.conversation_worker_scheduler = ConversationWorkerScheduler(
+        app.state.conversation_worker
     )
     app.include_router(artifacts.router)
     app.include_router(tables.router)

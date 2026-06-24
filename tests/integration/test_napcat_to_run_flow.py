@@ -629,6 +629,71 @@ def test_napcat_create_world_without_tail_routes_to_stage_ai(tmp_path):
     assert response["params"]["message"] == "你想创造怎样的世界？"
 
 
+def test_napcat_create_world_empty_command_sends_ack_before_stage_output(tmp_path):
+    app = create_app(
+        settings=make_settings(
+            tmp_path,
+            model_provider="fake",
+            fake_build_response="我会先问你想让这个世界长成什么样。",
+        )
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 5001,
+                "raw_message": "/create world",
+            }
+        )
+        ack = websocket.receive_json()
+        assert ack == {
+            "action": "send_group_msg",
+            "params": {"group_id": 100, "message": "门已打开，我已接住这段内容。"},
+        }
+        lead_in = websocket.receive_json()
+        final = websocket.receive_json()
+
+    assert lead_in["action"] == "send_group_msg"
+    assert "开始" in lead_in["params"]["message"]
+    assert final["params"]["message"] == "我会先问你想让这个世界长成什么样。"
+    assert app.state.model_metrics.snapshot()["requests"] == 1
+
+
+def test_napcat_removed_or_malformed_command_is_ignored_without_ack(tmp_path):
+    app = create_app(settings=make_settings(tmp_path, model_provider="fake"))
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 5002,
+                "raw_message": "/trpg build draft something",
+            }
+        )
+
+    diagnostics = client.get("/diagnostics").json()
+    assert diagnostics["model"]["runtime"]["requests"] == 0
+
+
+def test_napcat_echo_response_routes_to_broker_and_outbox(tmp_path):
+    app = create_app(settings=make_settings(tmp_path))
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json({"status": "ok", "retcode": 0, "data": {}, "echo": "unknown"})
+
+    assert app.state.napcat_broker.pending_count == 0
+
+
 def test_napcat_websocket_join_returns_group_action(tmp_path):
     app = make_memory_runtime_app(tmp_path)
     client = TestClient(app)
