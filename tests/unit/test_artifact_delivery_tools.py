@@ -1,0 +1,353 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
+from trpg_service.storage.models import ArtifactRecord
+from trpg_service.stage_sessions.artifact_delivery_tools import ArtifactDeliveryTools
+
+
+class RecordingBroker:
+    def __init__(self, response: dict | None = None):
+        self.response = response or {"ok": True, "data": {"file_id": "uploaded"}}
+        self.calls: list[tuple[dict, int | None]] = []
+
+    async def call(self, action: dict, timeout_sec: int | None = None) -> dict:
+        self.calls.append((action, timeout_sec))
+        return self.response
+
+
+@pytest.fixture()
+def engine(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'delivery.db'}")
+    create_tables(engine)
+    return engine
+
+
+@pytest.fixture()
+def artifact_file(tmp_path) -> Path:
+    path = tmp_path / "sealed" / "obsidian.prepared-bundle.zip"
+    path.parent.mkdir()
+    path.write_bytes(b"sealed prepared bundle")
+    return path
+
+
+@pytest.fixture()
+def artifact_id(engine, artifact_file) -> str:
+    record = ArtifactRecord(
+        id="art_ready",
+        kind="prepared-bundle",
+        project_id=None,
+        path=str(artifact_file),
+        sha256="a" * 64,
+        size_bytes=artifact_file.stat().st_size,
+        schema_name=None,
+        validation_status="valid",
+        validation_report=None,
+        bundle_status="valid",
+        bundle_manifest={
+            "bundleType": "prepared",
+            "scenarioId": "scn_obsidian",
+            "sessionId": "session_01",
+            "primary": {"role": "session", "file": "session.json"},
+        },
+        source={"type": "prepare-world-stage", "groupId": "100"},
+    )
+    with session_scope(engine) as session:
+        session.add(record)
+    return "art_ready"
+
+
+@pytest.fixture()
+def workspace():
+    return {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}
+
+
+def assert_no_local_path(value, local_path: Path):
+    encoded = json.dumps(value, ensure_ascii=False)
+    assert str(local_path) not in encoded
+
+
+@pytest.mark.asyncio()
+async def test_propose_artifact_delivery_creates_internal_snapshot_but_returns_public_proposal(
+    engine,
+    artifact_id,
+    artifact_file,
+    workspace,
+):
+    tools = ArtifactDeliveryTools(engine=engine, broker=RecordingBroker())
+
+    result = tools.propose_artifact_delivery(
+        {"artifactId": artifact_id, "filename": "table-drop.zip"},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    proposal = result["proposal"]
+    assert proposal == {
+        "id": proposal["id"],
+        "artifactId": "art_ready",
+        "artifactKind": "prepared-bundle",
+        "groupId": "100",
+        "filename": "table-drop.zip",
+        "sha256": "a" * 64,
+        "sizeBytes": artifact_file.stat().st_size,
+        "manifestSummary": {
+            "bundleType": "prepared",
+            "scenarioId": "scn_obsidian",
+            "sessionId": "session_01",
+            "primaryRole": "session",
+        },
+        "status": "proposed",
+        "confirmationEventIds": [],
+        "confirmedByUserId": None,
+        "uploadResult": None,
+    }
+    assert "path" not in proposal
+    internal = workspace["artifactDeliveryProposals"][proposal["id"]]
+    assert internal["id"] == proposal["id"]
+    assert internal["artifactId"] == "art_ready"
+    assert internal["artifactKind"] == "prepared-bundle"
+    assert internal["groupId"] == "100"
+    assert internal["filename"] == "table-drop.zip"
+    assert internal["path"] == str(artifact_file)
+    assert internal["sha256"] == "a" * 64
+    assert internal["sizeBytes"] == artifact_file.stat().st_size
+    assert internal["manifestSummary"] == proposal["manifestSummary"]
+    assert internal["status"] == "proposed"
+    assert internal["confirmationEventIds"] == []
+    assert internal["confirmedByUserId"] is None
+    assert internal["uploadResult"] is None
+    assert_no_local_path(result, artifact_file)
+
+
+@pytest.mark.asyncio()
+async def test_commit_before_confirmation_is_blocked_and_does_not_call_broker(
+    engine,
+    artifact_id,
+    workspace,
+):
+    broker = RecordingBroker()
+    tools = ArtifactDeliveryTools(engine=engine, broker=broker)
+    proposal = tools.propose_artifact_delivery({"artifactId": artifact_id}, workspace)[
+        "proposal"
+    ]
+
+    result = await tools.commit_artifact_group_upload({"proposalId": proposal["id"]}, workspace)
+
+    assert result == {"ok": False, "reason": "delivery_not_confirmed"}
+    assert broker.calls == []
+
+
+@pytest.mark.parametrize("decision", ["accepted", "confirmed", "yes", "y", "确认", "同意", "可以"])
+def test_record_artifact_delivery_confirmation_accepts_confirmation_words(
+    engine,
+    artifact_id,
+    workspace,
+    decision,
+):
+    tools = ArtifactDeliveryTools(engine=engine, broker=RecordingBroker())
+    proposal = tools.propose_artifact_delivery({"artifactId": artifact_id}, workspace)[
+        "proposal"
+    ]
+
+    result = tools.record_artifact_delivery_confirmation(
+        {
+            "proposalId": proposal["id"],
+            "decision": decision,
+            "eventId": f"evt_{decision}",
+            "userId": "201",
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["proposal"]["status"] == "confirmed"
+    assert result["proposal"]["confirmedByUserId"] == "201"
+    assert result["proposal"]["confirmationEventIds"] == [f"evt_{decision}"]
+    assert workspace["artifactDeliveryProposals"][proposal["id"]]["status"] == "confirmed"
+
+
+def test_record_artifact_delivery_confirmation_declines_other_decisions(
+    engine,
+    artifact_id,
+    workspace,
+):
+    tools = ArtifactDeliveryTools(engine=engine, broker=RecordingBroker())
+    proposal = tools.propose_artifact_delivery({"artifactId": artifact_id}, workspace)[
+        "proposal"
+    ]
+
+    result = tools.record_artifact_delivery_confirmation(
+        {
+            "proposalId": proposal["id"],
+            "decision": "no",
+            "eventId": "evt_decline",
+            "userId": "201",
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["proposal"]["status"] == "declined"
+    assert result["proposal"]["confirmedByUserId"] is None
+    assert result["proposal"]["confirmationEventIds"] == ["evt_decline"]
+
+
+@pytest.mark.asyncio()
+async def test_commit_after_confirmation_rechecks_snapshot_and_uploads_without_path_leak(
+    engine,
+    artifact_id,
+    artifact_file,
+    workspace,
+):
+    broker = RecordingBroker({"ok": True, "data": {"file": str(artifact_file), "retcode": 0}})
+    tools = ArtifactDeliveryTools(engine=engine, broker=broker)
+    proposal = tools.propose_artifact_delivery(
+        {"artifactId": artifact_id, "filename": "party.zip"},
+        workspace,
+    )["proposal"]
+    tools.record_artifact_delivery_confirmation(
+        {"proposalId": proposal["id"], "decision": "确认", "eventId": "evt_ok"},
+        workspace,
+    )
+
+    result = await tools.commit_artifact_group_upload(
+        {"proposalId": proposal["id"], "folder": "/黑门"},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["proposal"]["status"] == "uploaded"
+    assert result["proposal"]["uploadResult"] == {
+        "ok": True,
+        "action": "upload_group_file",
+        "data": {"retcode": 0},
+    }
+    assert broker.calls == [
+        (
+            {
+                "action": "upload_group_file",
+                "params": {
+                    "group_id": 100,
+                    "file": str(artifact_file),
+                    "name": "party.zip",
+                    "folder": "/黑门",
+                },
+            },
+            60,
+        )
+    ]
+    assert workspace["artifactDeliveryProposals"][proposal["id"]]["status"] == "uploaded"
+    assert_no_local_path(result, artifact_file)
+
+
+@pytest.mark.asyncio()
+async def test_commit_marks_stale_when_artifact_snapshot_changed(
+    engine,
+    artifact_id,
+    workspace,
+):
+    broker = RecordingBroker()
+    tools = ArtifactDeliveryTools(engine=engine, broker=broker)
+    proposal = tools.propose_artifact_delivery({"artifactId": artifact_id}, workspace)[
+        "proposal"
+    ]
+    tools.record_artifact_delivery_confirmation(
+        {"proposalId": proposal["id"], "decision": "yes"},
+        workspace,
+    )
+    with session_scope(engine) as session:
+        stored = session.get(ArtifactRecord, artifact_id)
+        stored.sha256 = "b" * 64
+
+    result = await tools.commit_artifact_group_upload({"proposalId": proposal["id"]}, workspace)
+
+    assert result["ok"] is False
+    assert result["reason"] == "artifact_snapshot_changed"
+    assert result["proposal"]["status"] == "stale"
+    assert broker.calls == []
+
+
+def test_missing_group_context_and_missing_artifact_return_structured_errors(
+    engine,
+    artifact_id,
+):
+    tools = ArtifactDeliveryTools(engine=engine, broker=RecordingBroker())
+
+    missing_group = tools.propose_artifact_delivery({"artifactId": artifact_id}, {})
+    missing_artifact = tools.propose_artifact_delivery(
+        {"artifactId": "art_missing"},
+        {"_runtimeContext": {"groupId": "100"}},
+    )
+
+    assert missing_group == {"ok": False, "reason": "missing_group_context"}
+    assert missing_artifact == {
+        "ok": False,
+        "reason": "artifact_not_found",
+        "artifactId": "art_missing",
+    }
+
+
+@pytest.mark.asyncio()
+async def test_missing_proposal_returns_structured_errors(engine, workspace):
+    tools = ArtifactDeliveryTools(engine=engine, broker=RecordingBroker())
+
+    status = tools.read_artifact_delivery_status({"proposalId": "del_missing"}, workspace)
+    confirmation = tools.record_artifact_delivery_confirmation(
+        {"proposalId": "del_missing", "decision": "yes"},
+        workspace,
+    )
+    commit = await tools.commit_artifact_group_upload(
+        {"proposalId": "del_missing"},
+        workspace,
+    )
+
+    assert status == {
+        "ok": False,
+        "reason": "delivery_proposal_not_found",
+        "proposalId": "del_missing",
+    }
+    assert confirmation == {
+        "ok": False,
+        "reason": "delivery_proposal_not_found",
+        "proposalId": "del_missing",
+    }
+    assert commit == {
+        "ok": False,
+        "reason": "delivery_proposal_not_found",
+        "proposalId": "del_missing",
+    }
+
+
+def test_read_artifact_delivery_status_returns_public_proposal_without_path(
+    engine,
+    artifact_id,
+    artifact_file,
+    workspace,
+):
+    tools = ArtifactDeliveryTools(engine=engine, broker=RecordingBroker())
+    proposal = tools.propose_artifact_delivery({"artifactId": artifact_id}, workspace)[
+        "proposal"
+    ]
+
+    result = tools.read_artifact_delivery_status({"proposalId": proposal["id"]}, workspace)
+
+    assert result["ok"] is True
+    assert result["proposal"]["id"] == proposal["id"]
+    assert "path" not in result["proposal"]
+    assert_no_local_path(result, artifact_file)
+
+
+def test_tool_handlers_exposes_artifact_delivery_tools(engine):
+    tools = ArtifactDeliveryTools(engine=engine, broker=RecordingBroker())
+
+    assert set(tools.tool_handlers()) == {
+        "propose_artifact_delivery",
+        "record_artifact_delivery_confirmation",
+        "commit_artifact_group_upload",
+        "read_artifact_delivery_status",
+    }

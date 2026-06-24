@@ -1,0 +1,283 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from uuid import uuid4
+
+from sqlalchemy.engine import Engine
+
+from trpg_service.adapters.napcat.onebot_api import upload_group_file_action
+from trpg_service.storage.db import session_scope
+from trpg_service.storage.repositories import get_artifact
+from trpg_service.stage_sessions.artifact_visibility import (
+    artifact_visible_to_workspace,
+    runtime_group_id,
+)
+
+
+_CONFIRMATION_DECISIONS = {"accepted", "confirmed", "yes", "y", "确认", "同意", "可以"}
+
+
+@dataclass
+class ArtifactDeliveryTools:
+    engine: Engine | None
+    broker: object
+
+    def tool_handlers(self) -> dict:
+        return {
+            "propose_artifact_delivery": self.propose_artifact_delivery,
+            "record_artifact_delivery_confirmation": (
+                self.record_artifact_delivery_confirmation
+            ),
+            "commit_artifact_group_upload": self.commit_artifact_group_upload,
+            "read_artifact_delivery_status": self.read_artifact_delivery_status,
+        }
+
+    def propose_artifact_delivery(self, request: dict, workspace: dict) -> dict:
+        group_id = runtime_group_id(workspace)
+        if group_id is None:
+            return {"ok": False, "reason": "missing_group_context"}
+        artifact_id = _clean_string(request.get("artifactId"))
+        if artifact_id is None:
+            return {"ok": False, "reason": "missing_artifact_id"}
+        artifact = self._artifact_lookup(artifact_id, workspace)
+        if artifact is None:
+            return {
+                "ok": False,
+                "reason": "artifact_not_found",
+                "artifactId": artifact_id,
+            }
+        filename = _clean_string(request.get("filename")) or Path(artifact.path).name
+        proposal = {
+            "id": f"del_{uuid4().hex}",
+            "artifactId": artifact.id,
+            "artifactKind": artifact.kind,
+            "groupId": group_id,
+            "filename": filename,
+            "path": artifact.path,
+            "sha256": artifact.sha256,
+            "sizeBytes": artifact.size_bytes,
+            "manifestSummary": _manifest_summary(artifact.bundle_manifest),
+            "status": "proposed",
+            "confirmationEventIds": [],
+            "confirmedByUserId": None,
+            "uploadResult": None,
+        }
+        _proposal_store(workspace)[proposal["id"]] = proposal
+        return {"ok": True, "proposal": _public_proposal(proposal)}
+
+    def record_artifact_delivery_confirmation(
+        self,
+        request: dict,
+        workspace: dict,
+    ) -> dict:
+        proposal_id = _clean_string(request.get("proposalId"))
+        proposal = _find_proposal(workspace, proposal_id)
+        if proposal is None:
+            return _missing_proposal(proposal_id)
+        event_id = _clean_string(request.get("eventId")) or _runtime_event_id(workspace)
+        if event_id is not None and event_id not in proposal["confirmationEventIds"]:
+            proposal["confirmationEventIds"].append(event_id)
+        decision = _clean_string(request.get("decision"))
+        if decision is not None and decision.casefold() in _CONFIRMATION_DECISIONS:
+            proposal["status"] = "confirmed"
+            proposal["confirmedByUserId"] = (
+                _clean_string(request.get("userId")) or _runtime_user_id(workspace)
+            )
+        else:
+            proposal["status"] = "declined"
+            proposal["confirmedByUserId"] = None
+        return {"ok": True, "proposal": _public_proposal(proposal)}
+
+    async def commit_artifact_group_upload(self, request: dict, workspace: dict) -> dict:
+        group_id = runtime_group_id(workspace)
+        if group_id is None:
+            return {"ok": False, "reason": "missing_group_context"}
+        proposal_id = _clean_string(request.get("proposalId"))
+        proposal = _find_proposal(workspace, proposal_id)
+        if proposal is None:
+            return _missing_proposal(proposal_id)
+        if proposal.get("status") == "declined":
+            return {"ok": False, "reason": "delivery_declined"}
+        if proposal.get("status") != "confirmed":
+            return {"ok": False, "reason": "delivery_not_confirmed"}
+        artifact = self._artifact_lookup(proposal["artifactId"], workspace)
+        if artifact is None:
+            return {
+                "ok": False,
+                "reason": "artifact_not_found",
+                "artifactId": proposal["artifactId"],
+            }
+        if _artifact_snapshot_changed(proposal, artifact):
+            proposal["status"] = "stale"
+            return {
+                "ok": False,
+                "reason": "artifact_snapshot_changed",
+                "proposal": _public_proposal(proposal),
+            }
+        folder = _clean_string(request.get("folder")) or "/"
+        action = upload_group_file_action(
+            group_id,
+            artifact.path,
+            proposal["filename"],
+            folder,
+        )
+        response = await self.broker.call(
+            action,
+            timeout_sec=60,
+        )
+        public_upload = _public_upload_result(response, artifact.path, action["action"])
+        proposal["uploadResult"] = public_upload
+        proposal["status"] = "uploaded" if response.get("ok") else "upload_failed"
+        return {"ok": bool(response.get("ok")), "proposal": _public_proposal(proposal)}
+
+    def read_artifact_delivery_status(self, request: dict, workspace: dict) -> dict:
+        proposal_id = _clean_string(request.get("proposalId"))
+        proposal = _find_proposal(workspace, proposal_id)
+        if proposal is None:
+            return _missing_proposal(proposal_id)
+        return {"ok": True, "proposal": _public_proposal(proposal)}
+
+    def _artifact_lookup(self, artifact_id: str, workspace: dict):
+        if self.engine is None:
+            return None
+        with session_scope(self.engine) as session:
+            artifact = get_artifact(session, artifact_id)
+            if artifact is None:
+                return None
+            if not artifact_visible_to_workspace(artifact.source, workspace):
+                return None
+            session.expunge(artifact)
+            return artifact
+
+
+def _proposal_store(workspace: dict) -> dict:
+    store = workspace.setdefault("artifactDeliveryProposals", {})
+    if isinstance(store, dict):
+        return store
+    workspace["artifactDeliveryProposals"] = {}
+    return workspace["artifactDeliveryProposals"]
+
+
+def _find_proposal(workspace: dict, proposal_id: str | None) -> dict | None:
+    if proposal_id is None:
+        return None
+    proposals = workspace.get("artifactDeliveryProposals")
+    if not isinstance(proposals, dict):
+        return None
+    proposal = proposals.get(proposal_id)
+    return proposal if isinstance(proposal, dict) else None
+
+
+def _missing_proposal(proposal_id: str | None) -> dict:
+    return {
+        "ok": False,
+        "reason": "delivery_proposal_not_found",
+        "proposalId": proposal_id,
+    }
+
+
+def _public_proposal(proposal: dict) -> dict:
+    public = {
+        key: proposal.get(key)
+        for key in (
+            "id",
+            "artifactId",
+            "artifactKind",
+            "groupId",
+            "filename",
+            "sha256",
+            "sizeBytes",
+            "manifestSummary",
+            "status",
+            "confirmationEventIds",
+            "confirmedByUserId",
+            "uploadResult",
+        )
+    }
+    public["confirmationEventIds"] = list(proposal.get("confirmationEventIds") or [])
+    return public
+
+
+def _manifest_summary(manifest: dict | None) -> dict | None:
+    if not isinstance(manifest, dict):
+        return None
+    summary = {
+        key: manifest[key]
+        for key in ("bundleType", "scenarioId", "sessionId", "producedBy", "handoffTo")
+        if key in manifest
+    }
+    primary = manifest.get("primary")
+    if isinstance(primary, dict):
+        primary_role = _clean_string(primary.get("role"))
+        if primary_role is not None:
+            summary["primaryRole"] = primary_role
+    return summary or None
+
+
+def _artifact_snapshot_changed(proposal: dict, artifact) -> bool:
+    return any(
+        (
+            proposal.get("artifactKind") != artifact.kind,
+            proposal.get("path") != artifact.path,
+            proposal.get("sha256") != artifact.sha256,
+            proposal.get("sizeBytes") != artifact.size_bytes,
+        ),
+    )
+
+
+def _public_upload_result(response: dict, local_path: str, action_name: str) -> dict:
+    result = {
+        "ok": bool(response.get("ok")),
+        "action": response.get("action") or action_name,
+    }
+    data = _sanitize_local_path(response.get("data"), local_path)
+    if data is not None:
+        result["data"] = data
+    reason = response.get("reason")
+    if isinstance(reason, str) and reason.strip():
+        result["reason"] = reason.strip()
+    error = response.get("error")
+    if isinstance(error, str) and local_path not in error:
+        result["error"] = error
+    return result
+
+
+def _sanitize_local_path(value, local_path: str):
+    if isinstance(value, dict):
+        sanitized = {}
+        for key, item in value.items():
+            cleaned = _sanitize_local_path(item, local_path)
+            if cleaned is not None:
+                sanitized[key] = cleaned
+        return sanitized
+    if isinstance(value, list):
+        return [
+            cleaned
+            for item in value
+            if (cleaned := _sanitize_local_path(item, local_path)) is not None
+        ]
+    if isinstance(value, str) and value == local_path:
+        return None
+    return value
+
+
+def _runtime_event_id(workspace: dict) -> str | None:
+    runtime = workspace.get("_runtimeContext")
+    if not isinstance(runtime, dict):
+        return None
+    return _clean_string(runtime.get("eventId")) or _clean_string(runtime.get("messageId"))
+
+
+def _runtime_user_id(workspace: dict) -> str | None:
+    runtime = workspace.get("_runtimeContext")
+    if not isinstance(runtime, dict):
+        return None
+    return _clean_string(runtime.get("userId"))
+
+
+def _clean_string(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value or None
