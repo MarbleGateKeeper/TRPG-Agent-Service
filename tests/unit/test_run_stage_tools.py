@@ -135,9 +135,25 @@ def test_read_prepared_bundle_context_loads_session_and_live_save(tmp_path):
     assert result["preparedBundleContext"]["liveSave"]["activeScenario"] == {
         "scenarioId": "dragon-gate"
     }
-    assert workspace["runWorkspace"]["preparedBundleContext"] == result[
-        "preparedBundleContext"
+    assert "scenario" not in result["preparedBundleContext"]
+    assert workspace["runWorkspace"]["preparedBundleContext"]["scenario"]["scenes"] == [
+        {"id": "scene_gate", "title": "Storm Gate"},
+        {"id": "scene_tower", "title": "Signal Tower"},
     ]
+
+    slice_result = RunStageTools(engine).read_relevant_scenario_slice(
+        {"ids": ["scene_gate"]},
+        workspace,
+    )
+
+    assert slice_result == {
+        "ok": True,
+        "slice": {
+            "scenarioId": "dragon-gate",
+            "requestedIds": ["scene_gate"],
+            "items": [{"id": "scene_gate", "title": "Storm Gate"}],
+        },
+    }
 
 
 def test_read_prepared_bundle_context_hides_stage_artifact_from_other_group(tmp_path):

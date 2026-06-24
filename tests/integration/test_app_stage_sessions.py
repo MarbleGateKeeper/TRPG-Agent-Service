@@ -1019,11 +1019,24 @@ def test_app_run_world_stage_ai_can_read_prepared_bundle_context(tmp_path):
     context = app.state.stage_session_service.workspace["runWorkspace"][
         "preparedBundleContext"
     ]
+    tool_result_prompt = provider.requests[1].messages[-1]["content"]
+    tool_results = json.loads(tool_result_prompt.removeprefix("STAGE_TOOL_RESULTS\n"))
+    prepared_payload = next(
+        result["payload"]
+        for result in tool_results
+        if result["tool"] == "read_prepared_bundle_context"
+    )
     assert response["params"]["message"] == "I have the prepared table context in view."
     assert context["artifactId"] == prepared_id
     assert context["manifest"]["scenarioId"] == "storm-gate"
     assert context["session"]["meta"]["scenarioId"] == "storm-gate"
     assert context["liveSave"]["activeScenario"]["scenarioId"] == "storm-gate"
+    assert context["scenario"]["scenes"] == [
+        {"id": "scene_gate", "title": "Storm Gate"},
+        {"id": "scene_tower", "title": "Signal Tower"},
+    ]
+    assert "scenario" not in prepared_payload["preparedBundleContext"]
+    assert "scene_tower" not in json.dumps(prepared_payload, ensure_ascii=False)
 
 
 def test_app_run_world_stage_ai_can_read_relevant_scenario_slice(tmp_path):
@@ -1077,8 +1090,14 @@ def test_app_run_world_stage_ai_can_read_relevant_scenario_slice(tmp_path):
         for result in tool_results
         if result["tool"] == "read_relevant_scenario_slice"
     )
+    read_payload = next(
+        result["payload"]
+        for result in tool_results
+        if result["tool"] == "read_prepared_bundle_context"
+    )
     assert response["params"]["message"] == "I have the requested scenario slice."
     assert "read_relevant_scenario_slice" in tool_result_prompt
+    assert "scenario" not in read_payload["preparedBundleContext"]
     assert slice_payload == {
         "ok": True,
         "slice": {

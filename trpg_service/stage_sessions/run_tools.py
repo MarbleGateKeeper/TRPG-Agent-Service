@@ -119,7 +119,12 @@ class RunStageTools:
             }
         run_workspace = workspace.setdefault("runWorkspace", {})
         run_workspace["preparedBundleContext"] = prepared_context
-        return {"ok": True, "preparedBundleContext": prepared_context}
+        return {
+            "ok": True,
+            "preparedBundleContext": _model_visible_prepared_bundle_context(
+                prepared_context,
+            ),
+        }
 
     def read_relevant_scenario_slice(self, request: dict, workspace: dict) -> dict:
         run_workspace = workspace.get("runWorkspace")
@@ -300,6 +305,14 @@ def _model_visible_source_prepared_bundle(source_prepared_bundle: dict) -> dict:
         key: value
         for key, value in source_prepared_bundle.items()
         if key != "path"
+    }
+
+
+def _model_visible_prepared_bundle_context(prepared_context: dict) -> dict:
+    return {
+        key: value
+        for key, value in prepared_context.items()
+        if key != "scenario"
     }
 
 

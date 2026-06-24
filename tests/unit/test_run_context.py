@@ -1030,6 +1030,32 @@ async def test_run_turn_runner_accepts_structured_delivery_envelope():
 
 
 @pytest.mark.asyncio
+async def test_run_turn_runner_maps_structured_audit_audience_to_gm_only():
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "deliveries": [
+                    {
+                        "audience": "audit",
+                        "text": "Audit note for the host.",
+                    }
+                ]
+            }
+        )
+    )
+    runner = RunTurnRunner(provider=provider)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["run_art"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I wait."}],
+    )
+
+    assert output.envelopes[0].kind == "gm-only"
+    assert output.envelopes[0].text == "Audit note for the host."
+
+
+@pytest.mark.asyncio
 async def test_run_turn_runner_accepts_common_structured_private_target_aliases():
     provider = RecordingProvider(
         json.dumps(

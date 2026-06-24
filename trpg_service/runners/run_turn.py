@@ -452,6 +452,7 @@ def _normalized_audience(value) -> str:
         "group": "public",
         "seat-private": "private",
         "private-seat": "private",
+        "audit": "gm-only",
         "audit-only": "gm-only",
         "gm": "gm-only",
         "host": "gm-only",
