@@ -858,6 +858,88 @@ async def test_run_turn_runner_merges_rule_engine_edits_and_trace_into_patch(tmp
 
 
 @pytest.mark.asyncio
+async def test_run_turn_runner_preserves_model_rule_trace_when_merging_rule_engine_trace(
+    tmp_path,
+):
+    bundle = write_rule_package_with_edits_prepared_bundle(
+        tmp_path / "demo.prepared-bundle.zip"
+    )
+    provider = SequencedProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "req_rule",
+                            "tool": "resolve_rule",
+                            "package": "obsidian-d6",
+                            "request": {
+                                "kind": "check",
+                                "actor": "pc1",
+                                "stat": "nerve",
+                                "rollTotal": 12,
+                            },
+                            "state": {
+                                "position": {"scene": "opening"},
+                                "worldState": {"overlay": {}},
+                            },
+                            "reason": "Need the rule package result before narration.",
+                        }
+                    ]
+                }
+            ),
+            json.dumps(
+                {
+                    "deliveries": [
+                        {"audience": "public", "text": "The lock gives way cleanly."}
+                    ],
+                    "runStatePatch": {
+                        "ruleTrace": [
+                            {
+                                "ruleRef": "model.visible-consequence",
+                                "trace": {"narrated": "lock opens"},
+                            }
+                        ]
+                    },
+                },
+                ensure_ascii=False,
+            ),
+        ]
+    )
+    runner = RunTurnRunner(provider=provider)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["art_1"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I test the lock."}],
+        prepared_bundle_paths=[bundle],
+    )
+
+    assert output.envelopes[0].text == "The lock gives way cleanly."
+    assert output.run_state_patch == {
+        "edits": [
+            {
+                "op": "add",
+                "path": "worldState.overlay.clocks",
+                "value": {"id": "rule-clock", "ticks": 1},
+            }
+        ],
+        "ruleTrace": [
+            {
+                "ruleRef": "model.visible-consequence",
+                "trace": {"narrated": "lock opens"},
+            },
+            {
+                "requestId": "req_rule",
+                "rulePackId": "obsidian-d6",
+                "ruleRef": "obsidian-d6.check",
+                "trace": {"total": 12},
+            },
+        ],
+    }
+
+
+@pytest.mark.asyncio
 async def test_run_turn_runner_repairs_malformed_model_patch_even_with_rule_patch(tmp_path):
     bundle = write_rule_package_with_edits_prepared_bundle(
         tmp_path / "demo.prepared-bundle.zip"

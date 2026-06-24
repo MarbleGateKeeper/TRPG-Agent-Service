@@ -126,7 +126,7 @@ def _validate_extension(
             )
         ]
     runtime_extensible = type_def.get("runtimeExtensible")
-    if not _runtime_extensible_allows(runtime_extensible, stage):
+    if not _runtime_extensible_allows_stage(runtime_extensible, stage):
         errors.append(
             _error(
                 extension,
@@ -177,7 +177,7 @@ def _find_rule_dependency(
     return dependencies[0] if len(dependencies) == 1 else None
 
 
-def _runtime_extensible_allows(runtime_extensible, stage: str) -> bool:
+def _runtime_extensible_allows_stage(runtime_extensible, stage: str) -> bool:
     if not isinstance(runtime_extensible, dict):
         return False
     declared_stage = runtime_extensible.get("stage")

@@ -59,6 +59,10 @@ def write_scenario_bundle_with_rule_package(path: Path) -> Path:
                 },
                 "runtimeExtensible": {"stage": "prepare", "createGate": "can_create"},
             },
+            "run_omen": {
+                "shape": {"required": ["name"], "fields": {"name": {"type": "string"}}},
+                "runtimeExtensible": {"stage": "run", "createGate": "can_create"},
+            },
             "artifact": {
                 "shape": {"required": ["name"], "fields": {"name": {"type": "string"}}},
             },
@@ -122,6 +126,49 @@ def test_validate_content_extensions_rejects_type_without_prepare_permission(tmp
             }
         ],
         stage="prepare",
+    )
+
+    assert result.ok is False
+    assert result.errors
+    assert "runtimeExtensible" in result.errors[0]["message"]
+
+
+def test_validate_content_extensions_accepts_run_runtime_extensible_type(tmp_path):
+    bundle = write_scenario_bundle_with_rule_package(tmp_path / "scenario.zip")
+
+    result = validate_content_extensions(
+        bundle,
+        [
+            {
+                "type": "run_omen",
+                "id": "custom.omen.cracked-moon",
+                "def": {"name": "Cracked Moon"},
+                "rulePackage": "obsidian-gate-core",
+                "stage": "run",
+            }
+        ],
+        stage="run",
+    )
+
+    assert result.ok is True
+    assert result.errors == []
+
+
+def test_validate_content_extensions_rejects_prepare_only_type_during_run(tmp_path):
+    bundle = write_scenario_bundle_with_rule_package(tmp_path / "scenario.zip")
+
+    result = validate_content_extensions(
+        bundle,
+        [
+            {
+                "type": "background",
+                "id": "custom.background.clockmaker",
+                "def": {"name": "Clockmaker", "features": ["Repair dome machinery"]},
+                "rulePackage": "obsidian-gate-core",
+                "stage": "run",
+            }
+        ],
+        stage="run",
     )
 
     assert result.ok is False

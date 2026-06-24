@@ -202,6 +202,8 @@ class RunTurnRunner:
                     "edits with op add or set for runtime paths such as worldState.overlay.*, "
                     "position.*, pending, focusMemory, foreshadowState, campaignProgress.*, party.*, "
                     "and contentExtensions, plus ruleTrace entries for ruleTraceLog. "
+                    "Only add run-time contentExtensions whose rule package contentSchema declares "
+                    "runtimeExtensible for stage=run. "
                     "When a resolve_rule tool call returns valid result.edits or result.trace, "
                     "the service persists those machine outputs into the run-state patch; narrate "
                     "their visible consequences, but do not duplicate the same rule edits. "
@@ -548,20 +550,23 @@ def _merge_rule_tool_patch(
     if rule_patch is None:
         return model_patch
     merged: dict = dict(model_patch)
-    merged_edits = []
-    model_edits = model_patch.get("edits")
-    if isinstance(model_edits, list):
-        merged_edits.extend(model_edits)
-    merged_edits.extend(rule_patch.get("edits", []))
+    merged_edits = _merged_patch_list(model_patch, rule_patch, "edits")
     if merged_edits:
         merged["edits"] = merged_edits
-    merged_rule_trace = []
-    model_rule_trace = model_patch.get("ruleTrace")
-    if isinstance(model_rule_trace, list):
-        merged_rule_trace.extend(model_rule_trace)
-    merged_rule_trace.extend(rule_patch.get("ruleTrace", []))
+    merged_rule_trace = _merged_patch_list(model_patch, rule_patch, "ruleTrace")
     if merged_rule_trace:
         merged["ruleTrace"] = merged_rule_trace
+    return merged
+
+
+def _merged_patch_list(model_patch: dict, rule_patch: dict, key: str) -> list:
+    merged = []
+    model_value = model_patch.get(key)
+    if isinstance(model_value, list):
+        merged.extend(model_value)
+    rule_value = rule_patch.get(key)
+    if isinstance(rule_value, list):
+        merged.extend(rule_value)
     return merged
 
 
