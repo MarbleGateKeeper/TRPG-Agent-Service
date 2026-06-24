@@ -90,6 +90,10 @@ class ConversationWorkerScheduler:
         task = self._tasks.get(conversation_key)
         return task is not None and not task.done()
 
+    @property
+    def busy_count(self) -> int:
+        return sum(1 for task in self._tasks.values() if not task.done())
+
     def schedule(self, conversation_key: str, *, stage: str) -> None:
         if self.is_busy(conversation_key):
             return

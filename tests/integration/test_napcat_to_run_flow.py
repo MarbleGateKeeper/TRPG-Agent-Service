@@ -113,7 +113,14 @@ def test_diagnostics_endpoint_reports_runtime_configuration_without_secrets(tmp_
         "openaiApiKeyConfigured": True,
         "usesDedicatedOpenAIConfig": False,
     }
-    assert payload["napcat"] == {"accessTokenConfigured": True}
+    assert payload["napcat"]["accessTokenConfigured"] is True
+    assert payload["napcat"]["connected"] is False
+    assert payload["napcat"]["broker"] == {"pending": 0}
+    assert payload["napcat"]["scheduler"] == {"busyConversations": 0}
+    assert payload["napcat"]["queue"] == {}
+    assert payload["napcat"]["jobs"] == {}
+    assert payload["napcat"]["outbox"] == {}
+    assert payload["napcat"]["delivery"] == {}
     assert payload["storage"]["dbUrl"].startswith("sqlite:///")
     assert payload["storage"]["artifactRoot"].endswith("artifacts")
     assert "secret-key" not in response.text
@@ -375,6 +382,40 @@ def test_diagnostics_endpoint_reports_stage_route_counts_without_qq_ids(tmp_path
     assert "991001" not in response.text
     assert "992001" not in response.text
     assert "keep route diagnostics private" not in response.text
+
+
+def test_diagnostics_reports_napcat_runtime_without_raw_message_text(tmp_path):
+    app = create_app(
+        settings=make_settings(
+            tmp_path,
+            model_provider="fake",
+            fake_build_response="diagnostic response",
+        )
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 7001,
+                "raw_message": "/create world NeverLeak diagnostic world",
+            }
+        )
+        websocket.receive_json()
+
+    payload = client.get("/diagnostics").json()
+
+    assert "queue" in payload["napcat"]
+    assert "jobs" in payload["napcat"]
+    assert "broker" in payload["napcat"]
+    assert "outbox" in payload["napcat"]
+    assert "delivery" in payload["napcat"]
+    assert "scheduler" in payload["napcat"]
+    assert "NeverLeak" not in str(payload)
 
 
 def test_napcat_websocket_accepts_lifecycle_event(tmp_path):

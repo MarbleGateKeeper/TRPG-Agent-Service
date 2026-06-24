@@ -9,7 +9,10 @@ from trpg_service.ai.providers.metrics import (
     ModelProviderMetrics,
 )
 from trpg_service.config import Settings, resolve_web_search_openai_config
-from trpg_service.diagnostics import build_stage_session_diagnostics
+from trpg_service.diagnostics import (
+    build_napcat_runtime_diagnostics,
+    build_stage_session_diagnostics,
+)
 from trpg_service.engine_bridge.bundle import BundleBridge
 from trpg_service.engine_bridge.rule_package import RulePackageVerificationBridge
 from trpg_service.engine_bridge.validate import ValidationBridge
@@ -196,6 +199,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             },
             "napcat": {
                 "accessTokenConfigured": bool(settings.napcat_access_token),
+                **build_napcat_runtime_diagnostics(
+                    app.state.engine,
+                    dispatcher=app.state.napcat_dispatcher,
+                    broker=app.state.napcat_broker,
+                    scheduler=app.state.conversation_worker_scheduler,
+                ),
             },
             "storage": {
                 "dbUrl": settings.trpg_db_url,

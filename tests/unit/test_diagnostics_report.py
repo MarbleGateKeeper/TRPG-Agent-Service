@@ -1,8 +1,12 @@
 from pathlib import Path
 
 from trpg_service.config import Settings
-from trpg_service.diagnostics import build_diagnostics_report
+from trpg_service.diagnostics import (
+    build_diagnostics_report,
+    build_napcat_runtime_diagnostics,
+)
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
+from trpg_service.storage.inbound_queue import InboundQueueStore
 from trpg_service.storage.repositories import (
     append_stage_session_event,
     get_or_create_stage_session,
@@ -10,6 +14,52 @@ from trpg_service.storage.repositories import (
     upsert_group_stage_route,
     upsert_private_stage_route,
 )
+
+
+class FakeNapCatDispatcher:
+    connected = True
+
+
+class FakeNapCatBroker:
+    pending_count = 2
+
+
+class FakeNapCatScheduler:
+    busy_count = 1
+
+
+def test_napcat_runtime_diagnostics_counts_status_without_raw_text(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'diag-runtime.db'}")
+    create_tables(engine)
+    store = InboundQueueStore(engine)
+    store.enqueue_event(
+        platform="napcat",
+        scope="group",
+        group_id="100",
+        user_id="200",
+        message_id="diag_1",
+        text="/create world NeverLeak",
+        raw={"raw_message": "/create world NeverLeak"},
+        attachments=[],
+        route_stage="build-world",
+        route_text="NeverLeak",
+    )
+
+    result = build_napcat_runtime_diagnostics(
+        engine,
+        dispatcher=FakeNapCatDispatcher(),
+        broker=FakeNapCatBroker(),
+        scheduler=FakeNapCatScheduler(),
+    )
+
+    assert result["connected"] is True
+    assert result["broker"] == {"pending": 2}
+    assert result["scheduler"] == {"busyConversations": 1}
+    assert result["queue"]["pending"] == 1
+    assert result["jobs"] == {}
+    assert result["outbox"] == {}
+    assert result["delivery"] == {}
+    assert "NeverLeak" not in str(result)
 
 
 def test_diagnostics_report_marks_local_napcat_without_token_as_warning():

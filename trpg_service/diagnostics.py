@@ -9,6 +9,10 @@ from sqlalchemy.engine import Engine
 from trpg_service.config import Settings, resolve_web_search_openai_config
 from trpg_service.storage.db import create_sqlite_engine, session_scope
 from trpg_service.storage.models import (
+    ArtifactDeliveryRecord,
+    InboundQueueRecord,
+    OutboxRecord,
+    ProcessingJobRecord,
     StageRouteBindingRecord,
     StageSessionEventRecord,
     StageSessionRecord,
@@ -38,6 +42,38 @@ def build_diagnostics_report(settings: Settings) -> dict[str, Any]:
             create_sqlite_engine(settings.trpg_db_url)
         ),
     }
+
+
+def build_napcat_runtime_diagnostics(
+    engine: Engine,
+    dispatcher=None,
+    broker=None,
+    scheduler=None,
+) -> dict[str, Any]:
+    return {
+        "connected": bool(getattr(dispatcher, "connected", False)),
+        "broker": {"pending": int(getattr(broker, "pending_count", 0))},
+        "queue": _count_by_status(engine, InboundQueueRecord),
+        "jobs": _count_by_status(engine, ProcessingJobRecord),
+        "outbox": _count_by_status(engine, OutboxRecord),
+        "delivery": _count_by_status(engine, ArtifactDeliveryRecord),
+        "scheduler": {
+            "busyConversations": int(getattr(scheduler, "busy_count", 0)),
+        },
+    }
+
+
+def _count_by_status(engine: Engine, model) -> dict[str, int]:
+    try:
+        with session_scope(engine) as session:
+            return {
+                str(status): int(count)
+                for status, count in session.execute(
+                    select(model.status, func.count(model.status)).group_by(model.status)
+                )
+            }
+    except OperationalError:
+        return {}
 
 
 def build_stage_session_diagnostics(engine: Engine) -> dict[str, Any]:
