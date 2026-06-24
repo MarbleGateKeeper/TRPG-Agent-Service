@@ -300,12 +300,14 @@ async def test_stage_session_prompt_only_lists_tools_available_to_current_stage(
             "save_scenario_draft": lambda request, workspace: {"ok": True},
             "select_scenario_bundle": lambda request, workspace: {"ok": True},
             "read_prepared_bundle_context": lambda request, workspace: {"ok": True},
+            "read_relevant_scenario_slice": lambda request, workspace: {"ok": True},
             "update_workspace_summary": lambda request, workspace: {"ok": True},
         },
         tool_specs={
             "save_scenario_draft": "Build-only draft tool.",
             "select_scenario_bundle": "Prepare-only scenario selection tool.",
             "read_prepared_bundle_context": "Run-only prepared context tool.",
+            "read_relevant_scenario_slice": "Run-only prepared scenario slice tool.",
             "update_workspace_summary": "Shared long-context memory tool.",
         },
     )
@@ -327,6 +329,7 @@ async def test_stage_session_prompt_only_lists_tools_available_to_current_stage(
     assert "update_workspace_summary" in system_prompt
     assert "select_scenario_bundle" not in system_prompt
     assert "read_prepared_bundle_context" not in system_prompt
+    assert "read_relevant_scenario_slice" not in system_prompt
 
 
 @pytest.mark.asyncio

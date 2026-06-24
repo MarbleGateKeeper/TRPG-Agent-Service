@@ -5,6 +5,18 @@ from zipfile import ZipFile
 
 _TEXT_MEMBER_LIMIT = 20_000
 
+RUN_WORLD_SOURCE_DISCIPLINE = (
+    "Run-world is not a one-message Q&A bot. For meaningful time movement, "
+    "simulate world/NPC/faction clocks before presenting. "
+    "In short: simulate before presenting. "
+    "Use resolve_rule for heavy or vendored rules; do not calculate heavy rule "
+    "outcomes yourself. Do not calculate heavy rule outcomes yourself. "
+    "Persist durable changes through runStatePatch edits, including "
+    "worldState.overlay, contentExtensions, and ruleTrace entries. "
+    "Route output through structured public/private/audit deliveries; "
+    "unroutable private content must be withheld, never downgraded to public. "
+)
+
 
 class RunContextError(RuntimeError):
     pass

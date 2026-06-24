@@ -226,6 +226,10 @@ def write_prepared_bundle(path: Path) -> Path:
     scenario = {
         "meta": {"scenarioId": "storm-gate", "contentMode": "authored-scenario"},
         "playerSetup": {"briefSpoilerFree": "The storm gate waits."},
+        "scenes": [
+            {"id": "scene_gate", "title": "Storm Gate"},
+            {"id": "scene_tower", "title": "Signal Tower"},
+        ],
     }
     session_doc = {
         "meta": {"scenarioId": "storm-gate", "schemaVersion": "0.1"},
@@ -969,6 +973,7 @@ def test_app_stage_session_service_wires_workspace_and_run_tools(tmp_path):
     ]["artifactId"] == prepared_id
     assert provider.requests[0].purpose == "run-world"
     assert "read_prepared_bundle_context" in app.state.stage_session_service.tool_handlers
+    assert "read_relevant_scenario_slice" in app.state.stage_session_service.tool_handlers
     assert "start_run_from_prepared_bundle" in app.state.stage_session_service.tool_handlers
 
 
@@ -1019,6 +1024,69 @@ def test_app_run_world_stage_ai_can_read_prepared_bundle_context(tmp_path):
     assert context["manifest"]["scenarioId"] == "storm-gate"
     assert context["session"]["meta"]["scenarioId"] == "storm-gate"
     assert context["liveSave"]["activeScenario"]["scenarioId"] == "storm-gate"
+
+
+def test_app_run_world_stage_ai_can_read_relevant_scenario_slice(tmp_path):
+    app = make_app(tmp_path)
+    prepared_path = write_prepared_bundle(tmp_path / "storm-gate.prepared-bundle.zip")
+    prepared_id = add_real_prepared_artifact(app, prepared_path)
+    provider = PurposeSequencedProvider(
+        {
+            "run-world": [
+                json.dumps(
+                    {
+                        "toolRequests": [
+                            {
+                                "id": "select_1",
+                                "tool": "select_prepared_bundle",
+                                "artifactId": prepared_id,
+                            },
+                            {
+                                "id": "read_1",
+                                "tool": "read_prepared_bundle_context",
+                            },
+                            {
+                                "id": "slice_1",
+                                "tool": "read_relevant_scenario_slice",
+                                "ids": ["scene_gate"],
+                            },
+                        ]
+                    },
+                    ensure_ascii=False,
+                ),
+                "I have the requested scenario slice.",
+            ],
+        }
+    )
+    app.state.stage_session_service.provider = provider
+
+    client = TestClient(app)
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                1,
+                f"/enter world Read only scene_gate from {prepared_id}.",
+            )
+        )
+        response = websocket.receive_json()
+
+    tool_result_prompt = provider.requests[1].messages[-1]["content"]
+    tool_results = json.loads(tool_result_prompt.removeprefix("STAGE_TOOL_RESULTS\n"))
+    slice_payload = next(
+        result["payload"]
+        for result in tool_results
+        if result["tool"] == "read_relevant_scenario_slice"
+    )
+    assert response["params"]["message"] == "I have the requested scenario slice."
+    assert "read_relevant_scenario_slice" in tool_result_prompt
+    assert slice_payload == {
+        "ok": True,
+        "slice": {
+            "scenarioId": "storm-gate",
+            "requestedIds": ["scene_gate"],
+            "items": [{"id": "scene_gate", "title": "Storm Gate"}],
+        },
+    }
 
 
 def test_app_run_started_by_stage_session_accepts_group_messages_and_go(tmp_path):

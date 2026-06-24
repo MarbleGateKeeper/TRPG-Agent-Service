@@ -186,7 +186,70 @@ def test_read_prepared_bundle_context_rejects_missing_source_without_mutation(tm
     assert workspace == {}
 
 
+def test_read_relevant_scenario_slice_rejects_missing_prepared_context(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-slice.db'}")
+    create_tables(engine)
+    workspace = {"runWorkspace": {}}
+
+    result = RunStageTools(engine).read_relevant_scenario_slice(
+        {"ids": ["scene_gate"]},
+        workspace,
+    )
+
+    assert result == {"ok": False, "reason": "missing_prepared_bundle_context"}
+    assert workspace == {"runWorkspace": {}}
+
+
+def test_read_relevant_scenario_slice_returns_only_requested_ids(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-slice.db'}")
+    create_tables(engine)
+    workspace = {
+        "runWorkspace": {
+            "preparedBundleContext": {
+                "manifest": {"scenarioId": "dragon-gate"},
+                "scenario": {
+                    "scenes": [
+                        {"id": "scene_gate", "title": "Storm Gate"},
+                        {"id": "scene_tower", "title": "Signal Tower"},
+                    ],
+                    "npcs": [
+                        {"id": "npc_warden", "name": "Warden"},
+                    ],
+                },
+                "session": {"playerCharacters": [{"id": "pc_drake", "name": "Drake"}]},
+            }
+        }
+    }
+
+    result = RunStageTools(engine).read_relevant_scenario_slice(
+        {"ids": ["scene_gate", "npc_warden", "missing_id"]},
+        workspace,
+    )
+
+    assert result == {
+        "ok": True,
+        "slice": {
+            "scenarioId": "dragon-gate",
+            "requestedIds": ["scene_gate", "npc_warden", "missing_id"],
+            "items": [
+                {"id": "scene_gate", "title": "Storm Gate"},
+                {"id": "npc_warden", "name": "Warden"},
+            ],
+        },
+    }
+    assert "Signal Tower" not in json.dumps(result, ensure_ascii=False)
+    assert "Drake" not in json.dumps(result, ensure_ascii=False)
+
+
 def write_prepared_bundle(path: Path) -> Path:
+    scenario_doc = {
+        "meta": {"scenarioId": "dragon-gate", "schemaVersion": "0.1"},
+        "scenes": [
+            {"id": "scene_gate", "title": "Storm Gate"},
+            {"id": "scene_tower", "title": "Signal Tower"},
+        ],
+        "npcs": [{"id": "npc_warden", "name": "Warden"}],
+    }
     session_doc = {
         "meta": {"scenarioId": "dragon-gate", "schemaVersion": "0.1"},
         "playerCharacters": [{"id": "pc_drake", "name": "Drake", "stats": {}}],
@@ -216,10 +279,12 @@ def write_prepared_bundle(path: Path) -> Path:
                         "role": PREPARED_TO_RUN.primary_role,
                         "file": "dragon-gate.session.json",
                     },
+                    "carriedScenario": {"file": "dragon-gate.scn.json"},
                     "liveSave": {"file": "dragon-gate.run.json"},
                 }
             ),
         )
+        archive.writestr("dragon-gate.scn.json", json.dumps(scenario_doc))
         archive.writestr("dragon-gate.session.json", json.dumps(session_doc))
         archive.writestr("dragon-gate.run.json", json.dumps(run_state))
     return path

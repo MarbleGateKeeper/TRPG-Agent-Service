@@ -30,6 +30,7 @@ class RunStageTools:
         return {
             "select_prepared_bundle": self.select_prepared_bundle,
             "read_prepared_bundle_context": self.read_prepared_bundle_context,
+            "read_relevant_scenario_slice": self.read_relevant_scenario_slice,
             "start_run_from_prepared_bundle": self.start_run_from_prepared_bundle,
         }
 
@@ -120,6 +121,31 @@ class RunStageTools:
         run_workspace["preparedBundleContext"] = prepared_context
         return {"ok": True, "preparedBundleContext": prepared_context}
 
+    def read_relevant_scenario_slice(self, request: dict, workspace: dict) -> dict:
+        run_workspace = workspace.get("runWorkspace")
+        if not isinstance(run_workspace, dict):
+            return {"ok": False, "reason": "missing_prepared_bundle_context"}
+        prepared_context = run_workspace.get("preparedBundleContext")
+        if not isinstance(prepared_context, dict):
+            return {"ok": False, "reason": "missing_prepared_bundle_context"}
+
+        ids = _requested_ids(request)
+        scenario = prepared_context.get("scenario")
+        scenario_index = _scenario_items_by_id(scenario)
+        items = [
+            scenario_index[requested_id]
+            for requested_id in ids
+            if requested_id in scenario_index
+        ]
+        return {
+            "ok": True,
+            "slice": {
+                "scenarioId": _scenario_id(prepared_context),
+                "requestedIds": ids,
+                "items": items,
+            },
+        }
+
     def start_run_from_prepared_bundle(self, request: dict, workspace: dict) -> dict:
         group_id = self._group_id(workspace)
         if group_id is None:
@@ -203,8 +229,14 @@ class RunStageTools:
         with ZipFile(path, "r") as archive:
             manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
             primary_file = self._manifest_file(manifest, "primary")
+            scenario_file = self._manifest_file(manifest, "carriedScenario")
             live_save_file = self._manifest_file(manifest, "liveSave")
             session_doc = json.loads(archive.read(primary_file).decode("utf-8"))
+            scenario_doc = (
+                json.loads(archive.read(scenario_file).decode("utf-8"))
+                if scenario_file
+                else None
+            )
             live_save = (
                 json.loads(archive.read(live_save_file).decode("utf-8"))
                 if live_save_file
@@ -215,6 +247,8 @@ class RunStageTools:
             "manifest": manifest,
             "session": session_doc,
         }
+        if scenario_doc is not None:
+            context["scenario"] = scenario_doc
         if live_save is not None:
             context["liveSave"] = live_save
         return context
@@ -267,3 +301,53 @@ def _model_visible_source_prepared_bundle(source_prepared_bundle: dict) -> dict:
         for key, value in source_prepared_bundle.items()
         if key != "path"
     }
+
+
+def _requested_ids(request: dict) -> list[str]:
+    raw_ids = request.get("ids")
+    if raw_ids is None:
+        raw_ids = request.get("requestedIds")
+    if not isinstance(raw_ids, list):
+        return []
+    ids: list[str] = []
+    for value in raw_ids:
+        if not isinstance(value, str):
+            continue
+        requested_id = value.strip()
+        if requested_id and requested_id not in ids:
+            ids.append(requested_id)
+    return ids
+
+
+def _scenario_items_by_id(value) -> dict[str, dict]:
+    items: dict[str, dict] = {}
+
+    def visit(candidate) -> None:
+        if isinstance(candidate, dict):
+            candidate_id = candidate.get("id")
+            if (
+                isinstance(candidate_id, str)
+                and candidate_id.strip()
+                and candidate_id.strip() not in items
+            ):
+                items[candidate_id.strip()] = candidate
+            for child in candidate.values():
+                visit(child)
+        elif isinstance(candidate, list):
+            for child in candidate:
+                visit(child)
+
+    visit(value)
+    return items
+
+
+def _scenario_id(prepared_context: dict) -> str | None:
+    manifest = prepared_context.get("manifest")
+    if isinstance(manifest, dict) and isinstance(manifest.get("scenarioId"), str):
+        return manifest["scenarioId"]
+    scenario = prepared_context.get("scenario")
+    if isinstance(scenario, dict):
+        meta = scenario.get("meta")
+        if isinstance(meta, dict) and isinstance(meta.get("scenarioId"), str):
+            return meta["scenarioId"]
+    return None

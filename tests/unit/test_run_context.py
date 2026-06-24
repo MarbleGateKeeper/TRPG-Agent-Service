@@ -458,6 +458,63 @@ async def test_run_turn_runner_prompt_describes_internal_patch_contract(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_run_turn_runner_prompt_includes_source_profile_run_discipline(tmp_path):
+    bundle = write_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    provider = RecordingProvider()
+    runner = RunTurnRunner(provider=provider)
+
+    await runner.run_turn(
+        run_id="run_1",
+        input_artifact_ids=["art_1"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I wait."}],
+        prepared_bundle_paths=[bundle],
+    )
+
+    system_content = provider.requests[0].messages[0]["content"]
+    assert "先模拟，后呈现" in system_content or "simulate before presenting" in system_content
+    assert "resolve_rule" in system_content
+    assert "Do not calculate heavy rule outcomes yourself" in system_content
+    assert "public/private/audit" in system_content
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_persists_world_tick_patch_without_private_leak(tmp_path):
+    bundle = write_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "deliveries": [{"audience": "public", "text": "The clock advances."}],
+                "runStatePatch": {
+                    "edits": [
+                        {
+                            "op": "add",
+                            "path": "worldState.overlay.clocks",
+                            "value": {"id": "storm", "ticks": 1},
+                        },
+                        {
+                            "op": "add",
+                            "path": "sessionLog",
+                            "value": {"recap": "The storm clock advanced."},
+                        },
+                    ]
+                },
+            },
+            ensure_ascii=False,
+        )
+    )
+    output = await RunTurnRunner(provider=provider).run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=[],
+        messages=[{"seat": None, "channel": "public", "text": "I wait."}],
+        prepared_bundle_paths=[bundle],
+    )
+
+    assert output.envelopes[0].kind == "public"
+    assert output.run_state_patch["edits"][0]["path"] == "worldState.overlay.clocks"
+    assert "private" not in output.envelopes[0].text.casefold()
+
+
+@pytest.mark.asyncio
 async def test_run_turn_runner_lets_model_request_material_before_narrating(tmp_path):
     bundle = write_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
     provider = SequencedProvider(

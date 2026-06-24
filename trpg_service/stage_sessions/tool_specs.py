@@ -211,6 +211,10 @@ def default_stage_tool_specs() -> dict[str, str]:
             "Read manifest, session, and initial live-save context from the "
             "selected prepared bundle before starting or explaining the run."
         ),
+        "read_relevant_scenario_slice": (
+            "Read exact scenario items by ids supplied by the run AI from the "
+            "already loaded prepared bundle context."
+        ),
         "start_run_from_prepared_bundle": (
             "Create durable table/run records and the NapCat group binding from "
             "the selected prepared bundle when the run AI decides to enter play."

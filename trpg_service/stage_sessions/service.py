@@ -80,6 +80,7 @@ STAGE_SPECIFIC_TOOLS = {
     "run-world": frozenset(
         {
             "read_prepared_bundle_context",
+            "read_relevant_scenario_slice",
             "select_prepared_bundle",
             "start_run_from_prepared_bundle",
         }

@@ -4,7 +4,11 @@ from pathlib import Path
 
 from trpg_service.ai.providers.base import ModelProvider, ModelRequest
 from trpg_service.floor.audience import AudienceEnvelope, parse_audience_text
-from trpg_service.runners.run_context import load_prepared_bundle_context, load_run_state
+from trpg_service.runners.run_context import (
+    RUN_WORLD_SOURCE_DISCIPLINE,
+    load_prepared_bundle_context,
+    load_run_state,
+)
 from trpg_service.runners.rule_tools import resolve_rule_request
 from trpg_service.runners.run_turn_output import RunTurnOutput, split_run_state_patch
 from trpg_service.runners.tool_loop import has_tool_requests, run_tool_requests, strip_json_fence
@@ -201,6 +205,8 @@ class RunTurnRunner:
                     "When a resolve_rule tool call returns valid result.edits or result.trace, "
                     "the service persists those machine outputs into the run-state patch; narrate "
                     "their visible consequences, but do not duplicate the same rule edits. "
+                    + RUN_WORLD_SOURCE_DISCIPLINE
+                    +
                     "Do not patch activeScenario, meta, manifest, scenario, or session. "
                     "If a player references a material, rule note, artifact, URL, or prior output "
                     "that you need before resolving the turn, first return one JSON object with "
