@@ -47,6 +47,17 @@ def write_rule_package_scenario_bundle(path):
                     },
                 },
                 "runtimeExtensible": {"stage": "prepare", "createGate": "can_create"},
+            },
+            "career": {
+                "shape": {
+                    "required": ["id", "type", "name"],
+                    "fields": {
+                        "id": {"type": "string"},
+                        "type": {"type": "string"},
+                        "name": {"type": "string"},
+                    },
+                },
+                "runtimeExtensible": {"stage": "prepare", "createGate": "can_create"},
             }
         }
     }
@@ -369,6 +380,37 @@ def test_save_prepare_content_extension_rejects_confirmed_extension_that_fails_p
     assert "contentExtensions" not in workspace["prepareWorkspace"]
 
 
+def test_save_prepare_content_extension_rejects_confirmed_extension_without_readable_source():
+    tools = StagePrepareSessionTools()
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {
+                "scenarioId": "dragon-gate",
+            },
+        }
+    }
+
+    result = tools.save_prepare_content_extension(
+        {
+            "contentExtension": {
+                "id": "custom.background.clockmaker",
+                "type": "background",
+                "rulePackage": "obsidian-gate-core",
+                "stage": "prepare",
+                "def": {"name": "Clockmaker", "features": ["Repair old gates"]},
+            },
+            "reviewStatus": "confirmed",
+            "sourceEventIds": ["sev_extension"],
+        },
+        workspace,
+    )
+
+    assert result["ok"] is False
+    assert result["reason"] == "unreadable_source_scenario"
+    assert "contentExtensionDrafts" not in workspace["prepareWorkspace"]
+    assert "contentExtensions" not in workspace["prepareWorkspace"]
+
+
 def test_save_prepare_content_extension_rejects_mismatched_ids_without_mutation():
     tools = StagePrepareSessionTools()
     workspace = {}
@@ -526,6 +568,9 @@ def test_assemble_session_draft_builds_schema_shaped_session_from_workspace(tmp_
 
 def test_assemble_session_draft_preserves_character_refs_to_confirmed_content_extensions(tmp_path):
     tools = StagePrepareSessionTools()
+    bundle_path = write_rule_package_scenario_bundle(
+        tmp_path / "dragon-gate.scenario-bundle.zip"
+    )
     extension = {
         "id": "ext_career_skycartographer",
         "type": "career",
@@ -534,6 +579,7 @@ def test_assemble_session_draft_preserves_character_refs_to_confirmed_content_ex
         "sourceEventIds": ["m_ext"],
     }
     workspace = authored_prepare_workspace_with_confirmed_character()
+    workspace["prepareWorkspace"]["sourceScenario"]["path"] = str(bundle_path)
     workspace["prepareWorkspace"]["contentExtensions"] = [extension]
     workspace["prepareWorkspace"]["playerCharacterDrafts"][0]["character"]["mechanics"] = [
         {"contentRef": "ext_career_skycartographer"}
@@ -546,6 +592,23 @@ def test_assemble_session_draft_preserves_character_refs_to_confirmed_content_ex
     assert result["session"]["playerCharacters"][0]["mechanics"] == [
         {"contentRef": "ext_career_skycartographer"}
     ]
+
+
+def test_assemble_session_draft_ignores_non_mechanics_content_ref_metadata():
+    tools = StagePrepareSessionTools()
+    workspace = authored_prepare_workspace_with_confirmed_character()
+    workspace["prepareWorkspace"]["playerCharacterDrafts"][0]["character"]["profile"] = {
+        "contentRef": "external-note",
+        "summary": "Imported provenance note.",
+    }
+
+    result = tools.assemble_session_draft({"draftId": "draft_profile_ref"}, workspace)
+
+    assert result["ok"] is True
+    assert result["session"]["playerCharacters"][0]["profile"] == {
+        "contentRef": "external-note",
+        "summary": "Imported provenance note.",
+    }
 
 
 def test_assemble_session_draft_rejects_unknown_character_content_ref():

@@ -81,7 +81,7 @@ def test_save_player_character_draft_preserves_material_refs():
             "character": {"id": "pc_imported", "name": "Imported Archivist", "stats": {}},
             "reviewStatus": "draft",
             "sourceEventIds": ["m_character"],
-            "materialRefs": ["mat_1", "mat_2"],
+            "materialRefs": [" mat_1 ", "mat_2"],
         },
         workspace,
     )

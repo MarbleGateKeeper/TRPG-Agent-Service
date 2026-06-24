@@ -195,4 +195,4 @@ def _request_string(request: dict, key: str) -> str | None:
 def _string_list(value) -> list[str]:
     if not isinstance(value, list):
         return []
-    return [item for item in value if isinstance(item, str) and item.strip()]
+    return [item.strip() for item in value if isinstance(item, str) and item.strip()]

@@ -489,7 +489,7 @@ class StagePrepareSessionTools:
             return {"ok": False, "reason": "missing_source_scenario"}
         source_path = _request_string(source_scenario, "path")
         if source_path is None or source_path.startswith("memory://"):
-            return None
+            return {"ok": False, "reason": "unreadable_source_scenario"}
         result = validate_content_extensions(
             Path(source_path),
             content_extensions,
@@ -558,7 +558,7 @@ def _valid_draft_confirmation(value) -> bool:
     )
 
 
-def _character_content_refs(value) -> list[str]:
+def _character_content_refs(character: dict) -> list[str]:
     refs: list[str] = []
 
     def visit(node) -> None:
@@ -573,5 +573,5 @@ def _character_content_refs(value) -> list[str]:
             for item in node:
                 visit(item)
 
-    visit(value)
+    visit(character.get("mechanics"))
     return list(dict.fromkeys(refs))
