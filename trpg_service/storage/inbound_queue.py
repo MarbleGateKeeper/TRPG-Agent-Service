@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from sqlalchemy import select, update
+from sqlalchemy import literal_column, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Engine
 
@@ -84,8 +84,7 @@ class InboundQueueStore:
                         InboundQueueRecord.status == "pending",
                     )
                     .order_by(
-                        InboundQueueRecord.created_at,
-                        InboundQueueRecord.id,
+                        literal_column("inbound_queue.rowid"),
                     )
                 )
             )

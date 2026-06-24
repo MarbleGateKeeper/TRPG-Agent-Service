@@ -128,6 +128,52 @@ def test_inbound_queue_preserves_raw_text_and_attachments(tmp_path):
     assert pending[0].attachments == [attachment]
 
 
+def test_inbound_queue_preserves_insert_order_when_timestamps_tie(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'queue.db'}")
+    create_tables(engine)
+    store = InboundQueueStore(engine)
+
+    first = store.enqueue_event(
+        platform="napcat",
+        scope="group",
+        group_id="100",
+        user_id="200",
+        message_id="m_insert_first",
+        text="I inspect the door",
+        raw={},
+        attachments=[],
+    )
+    second = store.enqueue_event(
+        platform="napcat",
+        scope="group",
+        group_id="100",
+        user_id="201",
+        message_id="m_insert_second",
+        text="/go",
+        raw={},
+        attachments=[],
+    )
+    with session_scope(engine) as session:
+        records = list(
+            session.scalars(
+                select(InboundQueueRecord).where(
+                    InboundQueueRecord.id.in_([first.event.id, second.event.id])
+                )
+            )
+        )
+        tied_timestamp = records[0].created_at
+        for record in records:
+            record.created_at = tied_timestamp
+            record.updated_at = tied_timestamp
+
+    pending = store.pending_for_conversation(first.conversation_key)
+
+    assert [event.message_id for event in pending] == [
+        "m_insert_first",
+        "m_insert_second",
+    ]
+
+
 def test_inbound_queue_persists_across_store_instances(tmp_path):
     db_url = f"sqlite:///{tmp_path / 'queue.db'}"
     engine = create_sqlite_engine(db_url)
