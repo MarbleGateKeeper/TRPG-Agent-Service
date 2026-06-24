@@ -115,8 +115,10 @@ class StageMaterialTools:
 
     def register_material_ref(self, request: dict, workspace: dict) -> dict:
         material = request.get("material")
+        material_from_flat_request = False
         if not isinstance(material, dict):
             material = _material_from_request(request)
+            material_from_flat_request = isinstance(material, dict)
         if not isinstance(material, dict):
             return {"ok": False, "reason": "missing_material"}
         material = dict(material)
@@ -125,7 +127,9 @@ class StageMaterialTools:
             request_id = request.get("id")
             material["id"] = (
                 request_id
-                if isinstance(request_id, str) and request_id.strip()
+                if material_from_flat_request
+                and isinstance(request_id, str)
+                and request_id.strip()
                 else f"mat_{uuid4().hex}"
             )
         workspace.setdefault("materialIndex", []).append(material)

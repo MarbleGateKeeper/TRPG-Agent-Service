@@ -272,12 +272,91 @@ def test_register_material_ref_adds_material_index_entry():
     )
 
     assert result["ok"] is True
+    assert result["material"]["id"].startswith("mat_")
     assert workspace["materialIndex"] == [
         {
             "id": result["material"]["id"],
             "kind": "url",
             "url": "https://example.test/dragons",
             "title": "Dragon article",
+        }
+    ]
+
+
+def test_register_material_ref_uses_request_id_for_flat_material_ref():
+    tools = StageMaterialTools(engine=None)
+    workspace = {}
+
+    result = tools.register_material_ref(
+        {
+            "id": "mat_1",
+            "kind": "url",
+            "url": "https://example.test/dragons",
+            "title": "Dragon article",
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert workspace["materialIndex"] == [
+        {
+            "id": "mat_1",
+            "kind": "url",
+            "url": "https://example.test/dragons",
+            "title": "Dragon article",
+        }
+    ]
+
+
+def test_register_material_ref_generates_id_for_nested_material_ref_with_request_id():
+    tools = StageMaterialTools(engine=None)
+    workspace = {}
+
+    result = tools.register_material_ref(
+        {
+            "id": "req_1",
+            "material": {
+                "kind": "url",
+                "url": "https://example.test/dragons",
+            },
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["material"]["id"].startswith("mat_")
+    assert result["material"]["id"] != "req_1"
+    assert workspace["materialIndex"] == [
+        {
+            "id": result["material"]["id"],
+            "kind": "url",
+            "url": "https://example.test/dragons",
+        }
+    ]
+
+
+def test_register_material_ref_preserves_explicit_nested_material_id():
+    tools = StageMaterialTools(engine=None)
+    workspace = {}
+
+    result = tools.register_material_ref(
+        {
+            "id": "req_1",
+            "material": {
+                "id": "mat_explicit",
+                "kind": "url",
+                "url": "https://example.test/dragons",
+            },
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert workspace["materialIndex"] == [
+        {
+            "id": "mat_explicit",
+            "kind": "url",
+            "url": "https://example.test/dragons",
         }
     ]
 
