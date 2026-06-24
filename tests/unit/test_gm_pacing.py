@@ -112,6 +112,19 @@ def test_go_processes_run():
     assert result.public_lead_in
 
 
+def test_run_management_command_processes_without_long_lead_in():
+    result = GmPacingArbiter().decide(
+        stage="run-world",
+        busy=False,
+        messages=[PendingMessage(id="m1", user_id="200", text="/join", at_bot=False)],
+    )
+
+    assert result.decision == "process_run"
+    assert result.reason == "run_management_command"
+    assert result.selected_message_ids == ["m1"]
+    assert result.public_lead_in is None
+
+
 def test_run_trigger_after_discussion_processes_buffer_through_trigger():
     result = GmPacingArbiter().decide(
         stage="run-world",

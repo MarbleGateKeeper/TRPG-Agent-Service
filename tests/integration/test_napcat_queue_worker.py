@@ -42,6 +42,7 @@ class FakeRuntime:
     def __init__(self):
         self.stage_calls = []
         self.run_calls = []
+        self.handle_calls = []
 
     async def process_stage_events(self, stage, events, **kwargs):
         self.stage_calls.append((stage, list(events), dict(kwargs)))
@@ -58,6 +59,15 @@ class FakeRuntime:
             {
                 "action": "send_group_msg",
                 "params": {"group_id": 100, "message": "run output"},
+            }
+        ]
+
+    async def handle_event(self, event):
+        self.handle_calls.append(event)
+        return [
+            {
+                "action": "send_group_msg",
+                "params": {"group_id": 100, "message": "handled event"},
             }
         ]
 
@@ -161,6 +171,27 @@ async def test_worker_routes_run_decision_to_run_runtime(tmp_path):
     assert [event.message_id for event in runtime.run_calls[0]] == ["m1", "m2"]
     assert runtime.stage_calls == []
     assert store.pending_for_conversation(first.conversation_key) == []
+
+
+@pytest.mark.asyncio
+async def test_worker_routes_run_management_command_to_handle_event(tmp_path):
+    store = make_store(tmp_path)
+    created = enqueue(store, "m_join", "/join")
+    runtime = FakeRuntime()
+    dispatcher = FakeDispatcher()
+
+    worker = ConversationWorker(store=store, runtime=runtime, dispatcher=dispatcher)
+    await worker.run_once(created.conversation_key, stage="run-world")
+
+    assert [event.message_id for event in runtime.handle_calls] == ["m_join"]
+    assert runtime.run_calls == []
+    assert dispatcher.sent == [
+        {
+            "action": "send_group_msg",
+            "params": {"group_id": 100, "message": "handled event"},
+        }
+    ]
+    assert store.pending_for_conversation(created.conversation_key) == []
 
 
 @pytest.mark.asyncio

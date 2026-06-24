@@ -544,6 +544,8 @@ class FloorRuntime:
         if context is None:
             return []
         for event in events:
+            if self._is_run_batch_trigger(event.text):
+                continue
             if event.message_id is not None and event.message_id not in self.messages:
                 self._record_message(event, context)
         if self._safety_pause_active(context.run_id):
@@ -698,6 +700,10 @@ class FloorRuntime:
             "settle turn",
             "resolve turn",
         }
+
+    def _is_run_batch_trigger(self, text: str) -> bool:
+        normalized = text.strip().casefold()
+        return normalized == "/go" or self._is_run_settle_request(text)
 
     def _is_safety_resume_request(self, text: str) -> bool:
         normalized = text.strip().casefold()

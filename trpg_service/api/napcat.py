@@ -1,6 +1,6 @@
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from trpg_service.adapters.napcat.onebot_events import normalize_event
+from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent, normalize_event
 from trpg_service.floor.worker import _contains_at_bot
 
 router = APIRouter()
@@ -49,7 +49,19 @@ def _entry_body(text: str) -> str | None:
 
 
 def _is_unknown_slash(text: str) -> bool:
-    return text.strip().startswith("/") and _entry_stage(text) is None
+    return (
+        text.strip().startswith("/")
+        and _entry_stage(text) is None
+        and not _is_run_command(text)
+    )
+
+
+def _is_run_command(text: str) -> bool:
+    normalized = " ".join(text.strip().casefold().split())
+    return (
+        normalized in {"/join", "/leave", "/status", "/go", "/swap"}
+        or normalized.startswith("/swap ")
+    )
 
 
 def _stage_for_event(runtime, normalized) -> str | None:
@@ -57,11 +69,61 @@ def _stage_for_event(runtime, normalized) -> str | None:
         stage = _entry_stage(normalized.text)
         if stage is not None:
             return stage
-        return _active_group_stage(runtime, normalized.group_id)
+        active_stage = _active_group_stage(runtime, normalized.group_id)
+        if active_stage is not None:
+            return active_stage
+        if _is_run_command(normalized.text) or _has_group_run_context(
+            runtime,
+            normalized.group_id,
+        ):
+            return "run-world"
+        return None
     if normalized.scope == "private" and normalized.user_id is not None:
         context = _private_stage_context(runtime, normalized.user_id)
-        return context[1] if context is not None else None
+        if context is not None:
+            return context[1]
+        if _has_private_run_context(runtime, normalized.user_id):
+            return "run-world"
     return None
+
+
+def _has_group_run_context(runtime, group_id: str) -> bool:
+    if getattr(runtime, "context_resolver", None) is None:
+        return True
+    try:
+        return runtime._context_for(  # noqa: SLF001
+            _context_probe_event(scope="group", group_id=group_id, user_id=None)
+        ) is not None
+    except Exception:
+        return False
+
+
+def _has_private_run_context(runtime, user_id: str) -> bool:
+    if getattr(runtime, "context_resolver", None) is None:
+        return bool(getattr(runtime, "private_contexts_by_user", {}).get(user_id))
+    try:
+        return runtime._context_for(  # noqa: SLF001
+            _context_probe_event(scope="private", group_id=None, user_id=user_id)
+        ) is not None
+    except Exception:
+        return False
+
+
+def _context_probe_event(
+    *,
+    scope: str,
+    group_id: str | None,
+    user_id: str | None,
+):
+    return NormalizedNapCatEvent(
+        kind="message",
+        scope=scope,
+        user_id=user_id,
+        group_id=group_id,
+        message_id=None,
+        text="",
+        raw={},
+    )
 
 
 def _active_group_stage(runtime, group_id: str) -> str | None:

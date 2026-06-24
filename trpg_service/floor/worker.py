@@ -61,6 +61,13 @@ class ConversationWorker:
                     events,
                     **stage_kwargs,
                 )
+            elif decision.reason == "run_management_command" and hasattr(
+                self.runtime,
+                "handle_event",
+            ):
+                actions = []
+                for event in events:
+                    actions.extend(await self.runtime.handle_event(event))
             else:
                 actions = await self.runtime.process_run_events(events)
             for action in actions:

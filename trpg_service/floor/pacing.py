@@ -124,6 +124,17 @@ class GmPacingArbiter:
                 _message_ids_through(messages, run_trigger_index),
                 RUN_LEAD_IN,
             )
+        if stage == "run-world" and (
+            run_management_index := _first_index(
+                messages,
+                lambda message: _is_run_management_command(message.text),
+            )
+        ) is not None:
+            return PacingDecision(
+                "process_run",
+                "run_management_command",
+                _message_ids_through(messages, run_management_index),
+            )
         if stage in {"build-world", "prepare-world"} and (
             stage_trigger_index := _first_index(
                 messages,
@@ -303,6 +314,14 @@ def _is_run_trigger(text: str) -> bool:
     return any(phrase in normalized for phrase in _RUN_TRIGGER_PHRASES)
 
 
+def _is_run_management_command(text: str) -> bool:
+    normalized = re.sub(r"\s+", " ", text.strip().casefold())
+    return (
+        normalized in _RUN_MANAGEMENT_COMMANDS
+        or normalized.startswith("/swap ")
+    )
+
+
 def _is_stage_trigger(text: str) -> bool:
     normalized = text.strip().casefold()
     return any(phrase in normalized for phrase in _STAGE_TRIGGER_PHRASES)
@@ -359,6 +378,13 @@ _RUN_TRIGGER_PHRASES = {
     "\u6211\u4eec\u884c\u52a8\u5b8c\u4e86",
     "\u5c31\u8fd9\u6837\u884c\u52a8",
     "\u8fdb\u5165\u4e0b\u4e00\u8f6e",
+}
+
+_RUN_MANAGEMENT_COMMANDS = {
+    "/join",
+    "/leave",
+    "/status",
+    "/swap",
 }
 
 _STAGE_TRIGGER_PHRASES = {
