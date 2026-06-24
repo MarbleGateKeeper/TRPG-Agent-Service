@@ -225,7 +225,7 @@ async def test_commit_after_confirmation_rechecks_snapshot_and_uploads_without_p
     assert result["proposal"]["uploadResult"] == {
         "ok": True,
         "action": "upload_group_file",
-        "data": {"retcode": 0},
+        "data": {"file": "[redacted-local-path]", "retcode": 0},
     }
     assert broker.calls == [
         (
@@ -243,6 +243,59 @@ async def test_commit_after_confirmation_rechecks_snapshot_and_uploads_without_p
     ]
     assert workspace["artifactDeliveryProposals"][proposal["id"]]["status"] == "uploaded"
     assert_no_local_path(result, artifact_file)
+
+
+@pytest.mark.asyncio()
+async def test_verbose_upload_failure_redacts_embedded_local_paths_from_public_results(
+    engine,
+    artifact_id,
+    artifact_file,
+    workspace,
+):
+    broker = RecordingBroker(
+        {
+            "ok": False,
+            "reason": f"upload failed for {artifact_file}",
+            "error": f"napcat rejected upload from {artifact_file}",
+            "data": {
+                "message": f"could not read {artifact_file}",
+                "nested": [
+                    f"retry source {artifact_file}",
+                    {"detail": f"source path was {artifact_file}"},
+                ],
+            },
+        },
+    )
+    tools = ArtifactDeliveryTools(engine=engine, broker=broker)
+    proposal = tools.propose_artifact_delivery({"artifactId": artifact_id}, workspace)[
+        "proposal"
+    ]
+    tools.record_artifact_delivery_confirmation(
+        {"proposalId": proposal["id"], "decision": "yes"},
+        workspace,
+    )
+
+    result = await tools.commit_artifact_group_upload({"proposalId": proposal["id"]}, workspace)
+    status = tools.read_artifact_delivery_status({"proposalId": proposal["id"]}, workspace)
+
+    expected_upload = {
+        "ok": False,
+        "action": "upload_group_file",
+        "data": {
+            "message": "could not read [redacted-local-path]",
+            "nested": [
+                "retry source [redacted-local-path]",
+                {"detail": "source path was [redacted-local-path]"},
+            ],
+        },
+        "reason": "upload failed for [redacted-local-path]",
+        "error": "napcat rejected upload from [redacted-local-path]",
+    }
+    assert result["proposal"]["status"] == "upload_failed"
+    assert result["proposal"]["uploadResult"] == expected_upload
+    assert status["proposal"]["uploadResult"] == expected_upload
+    assert_no_local_path(result, artifact_file)
+    assert_no_local_path(status, artifact_file)
 
 
 @pytest.mark.asyncio()

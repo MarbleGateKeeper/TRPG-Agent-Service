@@ -236,10 +236,10 @@ def _public_upload_result(response: dict, local_path: str, action_name: str) -> 
         result["data"] = data
     reason = response.get("reason")
     if isinstance(reason, str) and reason.strip():
-        result["reason"] = reason.strip()
+        result["reason"] = _sanitize_local_path(reason.strip(), local_path)
     error = response.get("error")
-    if isinstance(error, str) and local_path not in error:
-        result["error"] = error
+    if isinstance(error, str) and error.strip():
+        result["error"] = _sanitize_local_path(error.strip(), local_path)
     return result
 
 
@@ -257,8 +257,8 @@ def _sanitize_local_path(value, local_path: str):
             for item in value
             if (cleaned := _sanitize_local_path(item, local_path)) is not None
         ]
-    if isinstance(value, str) and value == local_path:
-        return None
+    if isinstance(value, str) and local_path in value:
+        return value.replace(local_path, "[redacted-local-path]")
     return value
 
 
