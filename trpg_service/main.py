@@ -12,6 +12,7 @@ from trpg_service.config import Settings, resolve_web_search_openai_config
 from trpg_service.diagnostics import (
     build_napcat_runtime_diagnostics,
     build_stage_session_diagnostics,
+    storage_diagnostics,
 )
 from trpg_service.engine_bridge.bundle import BundleBridge
 from trpg_service.engine_bridge.rule_package import RulePackageVerificationBridge
@@ -219,10 +220,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     scheduler=app.state.conversation_worker_scheduler,
                 ),
             },
-            "storage": {
-                "dbUrl": settings.trpg_db_url,
-                "artifactRoot": str(settings.trpg_artifact_root),
-            },
+            "storage": storage_diagnostics(settings),
             "stageSessions": build_stage_session_diagnostics(app.state.engine),
         }
 

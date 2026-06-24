@@ -356,9 +356,8 @@ async def test_process_run_events_records_selected_messages_before_settle():
     actions = await runtime.process_run_events(events)
 
     assert "8101" in runtime.messages
-    assert "8102" in runtime.messages
+    assert "8102" not in runtime.messages
     assert runtime.messages["8101"].text == "I inspect the door"
-    assert runtime.messages["8102"].text == "/go"
     assert actions[0]["action"] == "send_group_msg"
     assert actions[0]["params"]["message"] == "settled."
 

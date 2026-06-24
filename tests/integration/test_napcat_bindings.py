@@ -6,7 +6,9 @@ from fastapi.testclient import TestClient
 import pytest
 
 from trpg_service.adapters.napcat.onebot_events import normalize_event
+from trpg_service.api.napcat import ENTRY_ACK
 from trpg_service.ai.providers.base import ModelResponse
+from trpg_service.floor.pacing import RUN_LEAD_IN
 from trpg_service.config import Settings
 from trpg_service.main import create_app
 from trpg_service.storage.db import session_scope
@@ -86,6 +88,39 @@ def receive_action_and_ack(websocket):
     action = websocket.receive_json()
     websocket.send_json({"status": "ok", "echo": action["echo"]})
     return action
+
+
+def receive_stage_entry_outputs(websocket, *, group_id: int | None = None) -> dict:
+    ack = websocket.receive_json()
+    assert ack["action"] == "send_group_msg"
+    assert ack["params"]["message"] == ENTRY_ACK
+    if group_id is not None:
+        assert ack["params"]["group_id"] == group_id
+
+    lead_in = websocket.receive_json()
+    assert lead_in["action"] == "send_group_msg"
+    assert "开始" in lead_in["params"]["message"]
+
+    return websocket.receive_json()
+
+
+def receive_run_public_output(websocket) -> dict:
+    lead_in = websocket.receive_json()
+    assert lead_in["action"] == "send_group_msg"
+    assert lead_in["params"]["message"] == RUN_LEAD_IN
+    return websocket.receive_json()
+
+
+def receive_run_public_private_outputs(websocket) -> tuple[dict, dict]:
+    public, private = receive_run_outputs(websocket, 2)
+    return public, private
+
+
+def receive_run_outputs(websocket, count: int) -> list[dict]:
+    lead_in = websocket.receive_json()
+    assert lead_in["action"] == "send_group_msg"
+    assert lead_in["params"]["message"] == RUN_LEAD_IN
+    return [websocket.receive_json() for _ in range(count)]
 
 
 class SequencedProvider:
@@ -356,7 +391,7 @@ def test_napcat_runtime_uses_group_binding_for_table_and_run(tmp_path):
                 "raw_message": "/go",
             }
         )
-        public = websocket.receive_json()
+        public = receive_run_public_output(websocket)
 
     assert app.state.floor_runtime.seats.binding_for_user(table_id, "200").seat_key == "s1"
     assert app.state.floor_runtime.messages["501"].run_id == run_id
@@ -465,7 +500,7 @@ def test_napcat_private_message_uses_joined_group_run_context(tmp_path):
                 "raw_message": "/go",
             }
         )
-        public = websocket.receive_json()
+        public = receive_run_public_output(websocket)
 
     assert app.state.floor_runtime.messages["521"].table_id == table_id
     assert app.state.floor_runtime.messages["521"].run_id == run_id
@@ -528,6 +563,17 @@ def test_napcat_swap_transfers_joined_seat_to_mentioned_user(tmp_path):
                 "raw_message": "The former holder should not stay bound.",
             }
         )
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 201,
+                "message_id": 5261,
+                "raw_message": "/go",
+            }
+        )
+        receive_run_public_output(websocket)
 
     assert swapped["action"] == "send_group_msg"
     assert "s1" in swapped["params"]["message"]
@@ -629,6 +675,17 @@ def test_napcat_private_message_uses_persisted_seat_binding_after_restart(tmp_pa
                 "raw_message": "I keep this from the others.",
             }
         )
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 5311,
+                "raw_message": "/go",
+            }
+        )
+        receive_run_public_output(websocket)
 
     assert restarted_app.state.floor_runtime.messages["531"].table_id == table_id
     assert restarted_app.state.floor_runtime.messages["531"].run_id == run_id
@@ -694,6 +751,17 @@ def test_napcat_swapped_seat_binding_survives_restart(tmp_path):
                 "raw_message": "The old holder should not continue after reconnect.",
             }
         )
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 201,
+                "message_id": 5351,
+                "raw_message": "/go",
+            }
+        )
+        receive_run_public_output(websocket)
 
     assert restarted_app.state.floor_runtime.messages["534"].table_id == table_id
     assert restarted_app.state.floor_runtime.messages["534"].run_id == run_id
@@ -778,7 +846,7 @@ def test_napcat_enter_world_command_creates_table_run_and_binds_group(tmp_path):
                 "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
-        started = websocket.receive_json()
+        started = receive_stage_entry_outputs(websocket, group_id=100)
         websocket.send_json(
             {
                 "post_type": "message",
@@ -847,7 +915,7 @@ def test_napcat_go_persists_next_run_artifact(tmp_path):
                 "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
-        websocket.receive_json()
+        receive_stage_entry_outputs(websocket, group_id=100)
         binding = client.get("/adapters/napcat/bindings").json()["items"][0]
         initial_run = client.get(f"/runs/{binding['runId']}").json()
 
@@ -882,8 +950,7 @@ def test_napcat_go_persists_next_run_artifact(tmp_path):
                 "raw_message": "/go",
             }
         )
-        public = websocket.receive_json()
-        private = websocket.receive_json()
+        public, private = receive_run_public_private_outputs(websocket)
 
     updated_run = client.get(f"/runs/{binding['runId']}").json()
     next_artifact = client.get(f"/artifacts/{updated_run['currentRunArtifactId']}").json()
@@ -938,7 +1005,7 @@ def test_napcat_go_routes_multi_seat_private_outputs_to_exact_users(tmp_path):
                 "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
-        websocket.receive_json()
+        receive_stage_entry_outputs(websocket, group_id=100)
         websocket.send_json(
             {
                 "post_type": "message",
@@ -991,7 +1058,7 @@ def test_napcat_go_routes_multi_seat_private_outputs_to_exact_users(tmp_path):
                 "raw_message": "/go",
             }
         )
-        actions = [websocket.receive_json() for _ in range(5)]
+        actions = receive_run_outputs(websocket, 5)
 
     assert actions[0]["action"] == "send_group_msg"
     assert actions[0]["params"] == {
@@ -1058,7 +1125,7 @@ def test_napcat_run_turn_can_resolve_vendored_rule_package(tmp_path):
                 "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
-        websocket.receive_json()
+        receive_stage_entry_outputs(websocket, group_id=100)
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1090,7 +1157,7 @@ def test_napcat_run_turn_can_resolve_vendored_rule_package(tmp_path):
                 "raw_message": "/go",
             }
         )
-        public = websocket.receive_json()
+        public = receive_run_public_output(websocket)
 
     provider = app.state.floor_runtime.provider
     assert len(provider.requests) == 2
@@ -1149,7 +1216,7 @@ def test_napcat_rule_engine_edits_and_trace_persist_to_run_state(tmp_path):
                 "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
-        websocket.receive_json()
+        receive_stage_entry_outputs(websocket, group_id=100)
         binding = client.get("/adapters/napcat/bindings").json()["items"][0]
         websocket.send_json(
             {
@@ -1182,7 +1249,7 @@ def test_napcat_rule_engine_edits_and_trace_persist_to_run_state(tmp_path):
                 "raw_message": "/go",
             }
         )
-        public = websocket.receive_json()
+        public = receive_run_public_output(websocket)
 
     updated_run = client.get(f"/runs/{binding['runId']}").json()
     next_artifact = client.get(f"/artifacts/{updated_run['currentRunArtifactId']}").json()
@@ -1279,7 +1346,7 @@ def test_napcat_run_turn_chains_search_then_rule_resolution(tmp_path):
                 "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
-        websocket.receive_json()
+        receive_stage_entry_outputs(websocket, group_id=100)
         binding = client.get("/adapters/napcat/bindings").json()["items"][0]
         websocket.send_json(
             {
@@ -1312,7 +1379,7 @@ def test_napcat_run_turn_chains_search_then_rule_resolution(tmp_path):
                 "raw_message": "/go",
             }
         )
-        public = websocket.receive_json()
+        public = receive_run_public_output(websocket)
 
     provider = app.state.floor_runtime.provider
     updated_run = client.get(f"/runs/{binding['runId']}").json()
@@ -1368,7 +1435,7 @@ def test_napcat_go_applies_run_state_patch_without_sending_patch_text(tmp_path):
                 "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
-        websocket.receive_json()
+        receive_stage_entry_outputs(websocket, group_id=100)
         binding = client.get("/adapters/napcat/bindings").json()["items"][0]
         websocket.send_json(
             {
@@ -1401,7 +1468,7 @@ def test_napcat_go_applies_run_state_patch_without_sending_patch_text(tmp_path):
                 "raw_message": "/go",
             }
         )
-        public = websocket.receive_json()
+        public = receive_run_public_output(websocket)
 
     updated_run = client.get(f"/runs/{binding['runId']}").json()
     next_artifact = client.get(f"/artifacts/{updated_run['currentRunArtifactId']}").json()
@@ -1442,7 +1509,7 @@ def test_napcat_go_replaces_output_that_hits_session_safety_line(tmp_path):
                 "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
-        websocket.receive_json()
+        receive_stage_entry_outputs(websocket, group_id=100)
         binding = client.get("/adapters/napcat/bindings").json()["items"][0]
         websocket.send_json(
             {
@@ -1475,7 +1542,7 @@ def test_napcat_go_replaces_output_that_hits_session_safety_line(tmp_path):
                 "raw_message": "/go",
             }
         )
-        public = websocket.receive_json()
+        public = receive_run_public_output(websocket)
         safety = app.state.floor_runtime.run_controls[binding["runId"]].safety
         assert safety.active is True
         assert safety.signal == "session-safety-line"
@@ -1490,7 +1557,7 @@ def test_napcat_go_replaces_output_that_hits_session_safety_line(tmp_path):
                 "raw_message": "/go",
             }
         )
-        blocked = websocket.receive_json()
+        blocked = receive_run_public_output(websocket)
 
     updated_run = client.get(f"/runs/{binding['runId']}").json()
     next_artifact = client.get(f"/artifacts/{updated_run['currentRunArtifactId']}").json()
@@ -1541,7 +1608,7 @@ def test_napcat_go_ignores_run_state_patch_outside_runtime_paths(tmp_path):
                 "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
-        websocket.receive_json()
+        receive_stage_entry_outputs(websocket, group_id=100)
         binding = client.get("/adapters/napcat/bindings").json()["items"][0]
         websocket.send_json(
             {
@@ -1574,7 +1641,7 @@ def test_napcat_go_ignores_run_state_patch_outside_runtime_paths(tmp_path):
                 "raw_message": "/go",
             }
         )
-        public = websocket.receive_json()
+        public = receive_run_public_output(websocket)
 
     updated_run = client.get(f"/runs/{binding['runId']}").json()
     next_artifact = client.get(f"/artifacts/{updated_run['currentRunArtifactId']}").json()
@@ -1616,7 +1683,7 @@ def test_napcat_go_records_controls_without_sending_control_labels(tmp_path):
                 "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
-        websocket.receive_json()
+        receive_stage_entry_outputs(websocket, group_id=100)
         binding = client.get("/adapters/napcat/bindings").json()["items"][0]
         websocket.send_json(
             {
@@ -1649,7 +1716,7 @@ def test_napcat_go_records_controls_without_sending_control_labels(tmp_path):
                 "raw_message": "/go",
             }
         )
-        public = websocket.receive_json()
+        public = receive_run_public_output(websocket)
 
     assert public["params"]["message"] == "Waiting for Lin."
     assert "待" not in public["params"]["message"]
@@ -1659,11 +1726,12 @@ def test_napcat_go_records_controls_without_sending_control_labels(tmp_path):
     assert control_state.phase_finished is True
 
 
-def test_napcat_private_safety_signal_interrupts_group_run(tmp_path):
+def test_napcat_private_safety_signal_waits_for_run_processing(tmp_path):
     app = create_app(
         settings=Settings(
             trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}",
             trpg_artifact_root=tmp_path / "artifacts",
+            fake_run_response="〔公开〕The room answers without preemptive safety handling.",
         )
     )
     prepared_bundle = write_prepared_bundle(tmp_path / "observatory.prepared-bundle.zip")
@@ -1677,11 +1745,11 @@ def test_napcat_private_safety_signal_interrupts_group_run(tmp_path):
                 "message_type": "group",
                 "group_id": 100,
                 "user_id": 200,
-                "message_id": 750,
+                "message_id": 745,
                 "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
-        websocket.receive_json()
+        receive_stage_entry_outputs(websocket, group_id=100)
         binding = client.get("/adapters/napcat/bindings").json()["items"][0]
         websocket.send_json(
             {
@@ -1689,7 +1757,7 @@ def test_napcat_private_safety_signal_interrupts_group_run(tmp_path):
                 "message_type": "group",
                 "group_id": 100,
                 "user_id": 200,
-                "message_id": 751,
+                "message_id": 746,
                 "raw_message": "/join",
             }
         )
@@ -1700,7 +1768,7 @@ def test_napcat_private_safety_signal_interrupts_group_run(tmp_path):
                 "message_type": "group",
                 "group_id": 100,
                 "user_id": 200,
-                "message_id": 752,
+                "message_id": 747,
                 "raw_message": "I open the red door.",
             }
         )
@@ -1709,30 +1777,36 @@ def test_napcat_private_safety_signal_interrupts_group_run(tmp_path):
                 "post_type": "message",
                 "message_type": "private",
                 "user_id": 200,
-                "message_id": 753,
+                "message_id": 748,
                 "raw_message": "X-card",
             }
         )
-        paused = websocket.receive_json()
+        assert "748" not in app.state.floor_runtime.messages
+        assert app.state.floor_runtime.run_controls.get(binding["runId"]) is None
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 749,
+                "raw_message": "/go",
+            }
+        )
+        public = receive_run_public_output(websocket)
 
-    assert paused["action"] == "send_group_msg"
-    assert paused["params"]["group_id"] == 100
-    assert "暂停" in paused["params"]["message"]
-    assert binding["runId"] not in app.state.floor_runtime.batcher.open_batches
-    assert "753" not in app.state.floor_runtime.messages
-    safety = app.state.floor_runtime.run_controls[binding["runId"]].safety
-    assert safety.active is True
-    assert safety.signal == "X-card"
-    assert safety.seat_key == "s1"
-    assert safety.channel == "private"
+    assert public["params"]["message"] == "The room answers without preemptive safety handling."
+    assert app.state.floor_runtime.messages["747"].channel == "public"
+    assert app.state.floor_runtime.messages["748"].channel == "private"
+    assert app.state.floor_runtime.run_controls.get(binding["runId"]) is None
 
 
-def test_napcat_custom_session_stop_signal_interrupts_group_run(tmp_path):
+def test_napcat_custom_session_stop_signal_waits_for_run_processing(tmp_path):
     app = create_app(
         settings=Settings(
             trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}",
             trpg_artifact_root=tmp_path / "artifacts",
-            fake_run_response="〔公开〕This should not be called.",
+            fake_run_response="〔公开〕The custom stop word is treated as table input.",
         )
     )
     prepared_bundle = write_prepared_bundle(
@@ -1749,11 +1823,11 @@ def test_napcat_custom_session_stop_signal_interrupts_group_run(tmp_path):
                 "message_type": "group",
                 "group_id": 100,
                 "user_id": 200,
-                "message_id": 860,
+                "message_id": 855,
                 "raw_message": f"/enter world {prepared_bundle_id}",
             }
         )
-        receive_action_and_ack(websocket)
+        receive_stage_entry_outputs(websocket, group_id=100)
         binding = client.get("/adapters/napcat/bindings").json()["items"][0]
         websocket.send_json(
             {
@@ -1761,7 +1835,7 @@ def test_napcat_custom_session_stop_signal_interrupts_group_run(tmp_path):
                 "message_type": "group",
                 "group_id": 100,
                 "user_id": 200,
-                "message_id": 861,
+                "message_id": 856,
                 "raw_message": "/join",
             }
         )
@@ -1772,7 +1846,7 @@ def test_napcat_custom_session_stop_signal_interrupts_group_run(tmp_path):
                 "message_type": "group",
                 "group_id": 100,
                 "user_id": 200,
-                "message_id": 862,
+                "message_id": 857,
                 "raw_message": "I open the red door.",
             }
         )
@@ -1782,460 +1856,28 @@ def test_napcat_custom_session_stop_signal_interrupts_group_run(tmp_path):
                 "message_type": "group",
                 "group_id": 100,
                 "user_id": 200,
-                "message_id": 863,
+                "message_id": 858,
                 "raw_message": "brake",
             }
         )
-        paused = websocket.receive_json()
-
-    assert paused["action"] == "send_group_msg"
-    assert paused["params"]["group_id"] == 100
-    assert "暂停" in paused["params"]["message"]
-    assert binding["runId"] not in app.state.floor_runtime.batcher.open_batches
-    assert "863" not in app.state.floor_runtime.messages
-    assert app.state.floor_runtime.outbox.pending_actions() == []
-    safety = app.state.floor_runtime.run_controls[binding["runId"]].safety
-    assert safety.active is True
-    assert safety.signal == "brake"
-    assert safety.seat_key == "s1"
-    assert safety.channel == "public"
-
-
-def test_napcat_go_is_blocked_while_safety_pause_is_active_until_resume(tmp_path):
-    app = create_app(
-        settings=Settings(
-            trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}",
-            trpg_artifact_root=tmp_path / "artifacts",
-            fake_run_response="〔公开〕The room answers after safety is confirmed.",
-        )
-    )
-    prepared_bundle = write_prepared_bundle(tmp_path / "observatory.prepared-bundle.zip")
-    prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
-    client = TestClient(app)
-
-    with client.websocket_connect("/ws/napcat") as websocket:
+        assert "858" not in app.state.floor_runtime.messages
+        assert app.state.floor_runtime.run_controls.get(binding["runId"]) is None
         websocket.send_json(
             {
                 "post_type": "message",
                 "message_type": "group",
                 "group_id": 100,
                 "user_id": 200,
-                "message_id": 870,
-                "raw_message": f"/enter world {prepared_bundle_id}",
-            }
-        )
-        websocket.receive_json()
-        binding = client.get("/adapters/napcat/bindings").json()["items"][0]
-        initial_run = client.get(f"/runs/{binding['runId']}").json()
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 871,
-                "raw_message": "/join",
-            }
-        )
-        websocket.receive_json()
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 872,
-                "raw_message": "I open the red door.",
-            }
-        )
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 873,
-                "raw_message": "X-card",
-            }
-        )
-        websocket.receive_json()
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 874,
+                "message_id": 859,
                 "raw_message": "/go",
             }
         )
-        blocked = websocket.receive_json()
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 875,
-                "raw_message": "继续",
-            }
-        )
-        resumed = websocket.receive_json()
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 876,
-                "raw_message": "I check the window instead.",
-            }
-        )
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 877,
-                "raw_message": "/go",
-            }
-        )
-        settled = websocket.receive_json()
+        public = receive_run_public_output(websocket)
 
-    updated_run = client.get(f"/runs/{binding['runId']}").json()
-
-    assert "安全暂停" in blocked["params"]["message"]
-    assert "The room answers" not in blocked["params"]["message"]
-    assert "恢复" in resumed["params"]["message"]
-    assert settled["params"]["message"] == "The room answers after safety is confirmed."
-    assert updated_run["turnIndex"] == initial_run["turnIndex"] + 1
-    assert app.state.floor_runtime.run_controls[binding["runId"]].safety.active is False
-
-
-def test_napcat_regular_messages_during_safety_pause_are_not_added_to_batch(tmp_path):
-    app = create_app(
-        settings=Settings(
-            trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}",
-            trpg_artifact_root=tmp_path / "artifacts",
-            fake_run_response="〔公开〕This should wait for recovery.",
-        )
-    )
-    prepared_bundle = write_prepared_bundle(tmp_path / "observatory.prepared-bundle.zip")
-    prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
-    client = TestClient(app)
-
-    with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 880,
-                "raw_message": f"/enter world {prepared_bundle_id}",
-            }
-        )
-        websocket.receive_json()
-        binding = client.get("/adapters/napcat/bindings").json()["items"][0]
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 881,
-                "raw_message": "/join",
-            }
-        )
-        websocket.receive_json()
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 882,
-                "raw_message": "I open the red door.",
-            }
-        )
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 883,
-                "raw_message": "X-card",
-            }
-        )
-        websocket.receive_json()
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 884,
-                "raw_message": "Let's rewrite that without the red door.",
-            }
-        )
-        blocked = websocket.receive_json()
-
-    assert "安全暂停" in blocked["params"]["message"]
-    assert "884" not in app.state.floor_runtime.messages
-    assert binding["runId"] not in app.state.floor_runtime.batcher.open_batches
-
-
-def test_napcat_rewrite_during_safety_pause_records_instruction_without_model_call(tmp_path):
-    app = create_app(
-        settings=Settings(
-            trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}",
-            trpg_artifact_root=tmp_path / "artifacts",
-            fake_run_response="〔公开〕This should not run during rewrite.",
-        )
-    )
-    prepared_bundle = write_prepared_bundle(tmp_path / "observatory.prepared-bundle.zip")
-    prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
-    client = TestClient(app)
-
-    with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 900,
-                "raw_message": f"/enter world {prepared_bundle_id}",
-            }
-        )
-        receive_action_and_ack(websocket)
-        binding = client.get("/adapters/napcat/bindings").json()["items"][0]
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 901,
-                "raw_message": "/join",
-            }
-        )
-        websocket.receive_json()
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 902,
-                "raw_message": "I open the red door.",
-            }
-        )
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 903,
-                "raw_message": "X-card",
-            }
-        )
-        websocket.receive_json()
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 904,
-                "raw_message": "改写：不要出现红门，换成窗边的冷风。",
-            }
-        )
-        rewritten = websocket.receive_json()
-
-    safety = app.state.floor_runtime.run_controls[binding["runId"]].safety
-    assert "改写" in rewritten["params"]["message"]
-    assert safety.active is False
-    assert safety.resolution == "rewrite"
-    assert safety.rewrite == "不要出现红门，换成窗边的冷风。"
-    assert "904" not in app.state.floor_runtime.messages
-    assert binding["runId"] not in app.state.floor_runtime.batcher.open_batches
-    assert app.state.floor_runtime.outbox.pending_actions() == []
-
-
-def test_napcat_unsupported_rewind_and_review_during_safety_pause_do_not_enter_batch(
-    tmp_path,
-):
-    app = create_app(
-        settings=Settings(
-            trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}",
-            trpg_artifact_root=tmp_path / "artifacts",
-            fake_run_response="〔公开〕This should not run during safety handling.",
-        )
-    )
-    prepared_bundle = write_prepared_bundle(tmp_path / "observatory.prepared-bundle.zip")
-    prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
-    client = TestClient(app)
-
-    with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 905,
-                "raw_message": f"/enter world {prepared_bundle_id}",
-            }
-        )
-        receive_action_and_ack(websocket)
-        binding = client.get("/adapters/napcat/bindings").json()["items"][0]
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 906,
-                "raw_message": "/join",
-            }
-        )
-        websocket.receive_json()
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 907,
-                "raw_message": "I open the red door.",
-            }
-        )
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 908,
-                "raw_message": "X-card",
-            }
-        )
-        websocket.receive_json()
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 909,
-                "raw_message": "复盘：红门可以有，但不要描写眼睛。",
-            }
-        )
-        reviewed = websocket.receive_json()
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 910,
-                "raw_message": "倒回到开门前。",
-            }
-        )
-        unsupported_rewind = websocket.receive_json()
-
-    safety = app.state.floor_runtime.run_controls[binding["runId"]].safety
-    assert "复盘" in reviewed["params"]["message"]
-    assert "不支持倒回" in unsupported_rewind["params"]["message"]
-    assert safety.active is True
-    assert safety.resolution == "review"
-    assert safety.review_notes == ["红门可以有，但不要描写眼睛。"]
-    assert "909" not in app.state.floor_runtime.messages
-    assert "910" not in app.state.floor_runtime.messages
-    assert binding["runId"] not in app.state.floor_runtime.batcher.open_batches
-    assert app.state.floor_runtime.outbox.pending_actions() == []
-
-
-def test_napcat_skip_during_safety_pause_clears_pause_without_model_call(tmp_path):
-    app = create_app(
-        settings=Settings(
-            trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}",
-            trpg_artifact_root=tmp_path / "artifacts",
-            fake_run_response="〔公开〕This should not run during skip.",
-        )
-    )
-    prepared_bundle = write_prepared_bundle(tmp_path / "observatory.prepared-bundle.zip")
-    prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
-    client = TestClient(app)
-
-    with client.websocket_connect("/ws/napcat") as websocket:
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 890,
-                "raw_message": f"/enter world {prepared_bundle_id}",
-            }
-        )
-        receive_action_and_ack(websocket)
-        binding = client.get("/adapters/napcat/bindings").json()["items"][0]
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 891,
-                "raw_message": "/join",
-            }
-        )
-        websocket.receive_json()
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 892,
-                "raw_message": "I open the red door.",
-            }
-        )
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 893,
-                "raw_message": "X-card",
-            }
-        )
-        websocket.receive_json()
-        websocket.send_json(
-            {
-                "post_type": "message",
-                "message_type": "group",
-                "group_id": 100,
-                "user_id": 200,
-                "message_id": 894,
-                "raw_message": "跳过",
-            }
-        )
-        skipped = websocket.receive_json()
-
-    safety = app.state.floor_runtime.run_controls[binding["runId"]].safety
-    assert "跳过" in skipped["params"]["message"]
-    assert safety.active is False
-    assert safety.resolution == "skip"
-    assert "894" not in app.state.floor_runtime.messages
-    assert binding["runId"] not in app.state.floor_runtime.batcher.open_batches
-    assert app.state.floor_runtime.outbox.pending_actions() == []
+    assert public["params"]["message"] == "The custom stop word is treated as table input."
+    assert app.state.floor_runtime.messages["857"].text == "I open the red door."
+    assert app.state.floor_runtime.messages["858"].text == "brake"
+    assert app.state.floor_runtime.run_controls.get(binding["runId"]) is None
 
 
 def test_napcat_enter_world_command_rejects_non_prepared_bundle(tmp_path):
@@ -2271,7 +1913,7 @@ def test_napcat_enter_world_command_rejects_non_prepared_bundle(tmp_path):
                 "raw_message": f"/enter world {scenario_bundle_id}",
             }
         )
-        response = websocket.receive_json()
+        response = receive_stage_entry_outputs(websocket, group_id=100)
 
     assert response["action"] == "send_group_msg"
     assert response["params"]["group_id"] == 100

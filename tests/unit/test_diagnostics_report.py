@@ -58,7 +58,6 @@ def test_napcat_runtime_diagnostics_counts_status_without_raw_text(tmp_path):
     assert result["queue"]["pending"] == 1
     assert result["jobs"] == {}
     assert result["outbox"] == {}
-    assert result["delivery"] == {}
     assert "NeverLeak" not in str(result)
 
 
@@ -96,7 +95,20 @@ def test_diagnostics_report_marks_local_napcat_without_token_as_warning():
         "and WEB_SEARCH_OPENAI_MODEL for an independent search backend, or set "
         "WEB_SEARCH_ENDPOINT_URL for a custom bridge."
     )
+    assert report["checks"]["storage"] == {
+        "status": "ok",
+        "dbConfigured": True,
+        "dbBackend": "sqlite",
+        "artifactRootConfigured": True,
+        "artifactRootName": "artifacts",
+        "artifactRootExists": False,
+        "message": "Storage paths are configured.",
+    }
     assert "sk-test" not in str(report)
+    assert "D:\\Workspace\\TRPG Service Workspace\\data\\artifacts" not in str(
+        report["checks"]["storage"]
+    )
+    assert "sqlite:///data/trpg-service.db" not in str(report["checks"]["storage"])
 
 
 def test_diagnostics_report_accepts_openai_responses_search_with_openai_credentials():

@@ -91,9 +91,13 @@ def _has_group_run_context(runtime, group_id: str) -> bool:
     if getattr(runtime, "context_resolver", None) is None:
         return True
     try:
-        return runtime._context_for(  # noqa: SLF001
-            _context_probe_event(scope="group", group_id=group_id, user_id=None)
-        ) is not None
+        return (
+            _run_context_for_event(
+                runtime,
+                _context_probe_event(scope="group", group_id=group_id, user_id=None),
+            )
+            is not None
+        )
     except Exception:
         return False
 
@@ -102,11 +106,50 @@ def _has_private_run_context(runtime, user_id: str) -> bool:
     if getattr(runtime, "context_resolver", None) is None:
         return bool(getattr(runtime, "private_contexts_by_user", {}).get(user_id))
     try:
-        return runtime._context_for(  # noqa: SLF001
-            _context_probe_event(scope="private", group_id=None, user_id=user_id)
-        ) is not None
+        return (
+            _run_context_for_event(
+                runtime,
+                _context_probe_event(scope="private", group_id=None, user_id=user_id),
+            )
+            is not None
+        )
     except Exception:
         return False
+
+
+def _run_context_for_event(runtime, event: NormalizedNapCatEvent):
+    resolver = getattr(runtime, "run_context_for_event", None)
+    if callable(resolver):
+        return resolver(event)
+    return runtime._context_for(event)  # noqa: SLF001
+
+
+def _conversation_key_override(
+    runtime,
+    normalized: NormalizedNapCatEvent,
+    stage: str,
+) -> str | None:
+    if (
+        stage != "run-world"
+        or normalized.scope != "private"
+        or normalized.user_id is None
+    ):
+        return None
+    try:
+        context = _run_context_for_event(
+            runtime,
+            _context_probe_event(
+                scope="private",
+                group_id=None,
+                user_id=normalized.user_id,
+            ),
+        )
+    except Exception:
+        return None
+    group_id = getattr(context, "platform_group_id", None)
+    if group_id is None:
+        return None
+    return f"napcat:group:{group_id}"
 
 
 def _context_probe_event(
@@ -205,6 +248,11 @@ async def napcat_websocket(websocket: WebSocket) -> None:
                 route_text=entry_body if entry_body is not None else normalized.text,
                 raw=normalized.raw,
                 attachments=normalized.attachments,
+                conversation_key_override=_conversation_key_override(
+                    runtime,
+                    normalized,
+                    stage,
+                ),
             )
             if not result.is_new:
                 continue

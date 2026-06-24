@@ -1020,6 +1020,12 @@ class FloorRuntime:
             platform_group_id=event.group_id,
         )
 
+    def run_context_for_event(
+        self,
+        event: NormalizedNapCatEvent,
+    ) -> RuntimeContext | None:
+        return self._context_for(event)
+
     def _has_private_run_context(self, user_id: str | None) -> bool:
         if user_id is None:
             return False

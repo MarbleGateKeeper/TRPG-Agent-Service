@@ -146,12 +146,19 @@ def test_diagnostics_endpoint_reports_runtime_configuration_without_secrets(tmp_
     assert payload["napcat"]["queue"] == {}
     assert payload["napcat"]["jobs"] == {}
     assert payload["napcat"]["outbox"] == {}
-    assert payload["napcat"]["delivery"] == {}
-    assert payload["storage"]["dbUrl"].startswith("sqlite:///")
-    assert payload["storage"]["artifactRoot"].endswith("artifacts")
+    assert payload["storage"] == {
+        "status": "ok",
+        "dbConfigured": True,
+        "dbBackend": "sqlite",
+        "artifactRootConfigured": True,
+        "artifactRootName": "artifacts",
+        "artifactRootExists": False,
+        "message": "Storage paths are configured.",
+    }
     assert "secret-key" not in response.text
     assert "search-secret" not in response.text
     assert "napcat-secret" not in response.text
+    assert str(tmp_path) not in response.text
 
 
 def test_diagnostics_endpoint_reports_model_runtime_after_service_model_call(tmp_path):
@@ -439,7 +446,6 @@ def test_diagnostics_reports_napcat_runtime_without_raw_message_text(tmp_path):
     assert "jobs" in payload["napcat"]
     assert "broker" in payload["napcat"]
     assert "outbox" in payload["napcat"]
-    assert "delivery" in payload["napcat"]
     assert "scheduler" in payload["napcat"]
     assert "NeverLeak" not in str(payload)
 

@@ -9,7 +9,6 @@ from sqlalchemy.engine import Engine
 from trpg_service.config import Settings, resolve_web_search_openai_config
 from trpg_service.storage.db import create_sqlite_engine, session_scope
 from trpg_service.storage.models import (
-    ArtifactDeliveryRecord,
     InboundQueueRecord,
     OutboxRecord,
     ProcessingJobRecord,
@@ -32,7 +31,7 @@ def build_diagnostics_report(settings: Settings) -> dict[str, Any]:
         "model": _model_check(settings),
         "webSearch": _web_search_check(settings),
         "napcat": _napcat_check(settings),
-        "storage": _storage_check(settings),
+        "storage": storage_diagnostics(settings),
         "skillSource": _skill_source_check(settings),
     }
     return {
@@ -56,7 +55,6 @@ def build_napcat_runtime_diagnostics(
         "queue": _count_by_status(engine, InboundQueueRecord),
         "jobs": _count_by_status(engine, ProcessingJobRecord),
         "outbox": _count_by_status(engine, OutboxRecord),
-        "delivery": _count_by_status(engine, ArtifactDeliveryRecord),
         "scheduler": {
             "busyConversations": int(getattr(scheduler, "busy_count", 0)),
         },
@@ -500,14 +498,25 @@ def _napcat_check(settings: Settings) -> dict[str, Any]:
     }
 
 
-def _storage_check(settings: Settings) -> dict[str, Any]:
+def storage_diagnostics(settings: Settings) -> dict[str, Any]:
+    db_url = settings.trpg_db_url.strip()
     return {
         "status": "ok",
-        "dbUrl": settings.trpg_db_url,
-        "artifactRoot": str(settings.trpg_artifact_root),
+        "dbConfigured": bool(db_url),
+        "dbBackend": _storage_backend(db_url),
+        "artifactRootConfigured": bool(str(settings.trpg_artifact_root).strip()),
+        "artifactRootName": settings.trpg_artifact_root.name,
         "artifactRootExists": settings.trpg_artifact_root.exists(),
         "message": "Storage paths are configured.",
     }
+
+
+def _storage_backend(db_url: str) -> str:
+    if not db_url:
+        return "unconfigured"
+    if "://" not in db_url:
+        return "unknown"
+    return db_url.split("://", 1)[0] or "unknown"
 
 
 def _skill_source_check(settings: Settings) -> dict[str, Any]:

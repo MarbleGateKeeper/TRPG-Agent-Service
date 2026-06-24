@@ -5,7 +5,9 @@ from zipfile import ZipFile
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect
 
+from trpg_service.api.napcat import ENTRY_ACK
 from trpg_service.ai.providers.base import ModelResponse
+from trpg_service.floor.pacing import RUN_LEAD_IN
 from trpg_service.config import Settings
 from trpg_service.main import create_app
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
@@ -78,6 +80,29 @@ def make_app(tmp_path: Path):
             model_provider="fake",
         )
     )
+
+
+def receive_stage_entry_outputs(websocket, *, group_id: int | None = None) -> dict:
+    ack = websocket.receive_json()
+    assert ack["action"] == "send_group_msg"
+    assert ack["params"]["message"] == ENTRY_ACK
+    if group_id is not None:
+        assert ack["params"]["group_id"] == group_id
+
+    lead_in = websocket.receive_json()
+    assert lead_in["action"] == "send_group_msg"
+    assert "开始" in lead_in["params"]["message"]
+
+    return websocket.receive_json()
+
+
+def receive_run_stage_and_public_outputs(websocket) -> tuple[dict, dict]:
+    opened = receive_stage_entry_outputs(websocket, group_id=100)
+    lead_in = websocket.receive_json()
+    assert lead_in["action"] == "send_group_msg"
+    assert lead_in["params"]["message"] == RUN_LEAD_IN
+    public = websocket.receive_json()
+    return opened, public
 
 
 def install_lightweight_build_stage_tools(app, artifact_root: Path) -> None:
@@ -420,7 +445,7 @@ def test_app_prepare_world_uses_stage_session_service_not_internal_job_scaffold(
                 f"/prepare world Use the dragon world with id {scenario_id}.",
             )
         )
-        response = websocket.receive_json()
+        response = receive_stage_entry_outputs(websocket, group_id=100)
 
     assert response["action"] == "send_group_msg"
     assert response["params"]["message"] == (
@@ -596,7 +621,7 @@ def test_app_build_world_stage_ai_can_save_validate_and_seal_scenario_bundle(
                 "/create world Build an all-dragon political gate scenario.",
             )
         )
-        response = websocket.receive_json()
+        response = receive_stage_entry_outputs(websocket, group_id=100)
 
     with session_scope(app.state.engine) as session:
         records = list(
@@ -690,7 +715,7 @@ def test_app_prepare_world_stage_ai_can_save_table_choices_and_safety(tmp_path):
                 "/prepare world Difficulty normal, add sky duels, pause means stop.",
             )
         )
-        response = websocket.receive_json()
+        response = receive_stage_entry_outputs(websocket, group_id=100)
 
     assert response["params"]["message"] == "Table tone and safety are noted."
     assert app.state.stage_session_service.workspace["prepareWorkspace"][
@@ -768,7 +793,7 @@ def test_app_stage_session_structured_delivery_routes_public_private_and_audit(
                 "raw_message": "/prepare world bind s1 to 201 and send a private prologue",
             }
         )
-        public = websocket.receive_json()
+        public = receive_stage_entry_outputs(websocket, group_id=100)
         private = websocket.receive_json()
 
     with session_scope(app.state.engine) as session:
@@ -837,32 +862,6 @@ def test_app_prepare_private_safety_uses_private_stage_context_and_seat_binding(
                 },
                 ensure_ascii=False,
             ),
-            json.dumps(
-                {
-                    "toolRequests": [
-                        {
-                            "id": "safety_private_1",
-                            "tool": "save_safety_draft",
-                            "visibility": "private",
-                            "lines": ["memory erasure"],
-                            "veils": ["body possession"],
-                        }
-                    ]
-                },
-                ensure_ascii=False,
-            ),
-            json.dumps(
-                {
-                    "deliveries": [
-                        {
-                            "audience": "private",
-                            "seatId": "s1",
-                            "text": "Your private safety terms are recorded.",
-                        }
-                    ]
-                },
-                ensure_ascii=False,
-            ),
         ]
     )
     app.state.stage_session_service.provider = provider
@@ -879,7 +878,7 @@ def test_app_prepare_private_safety_uses_private_stage_context_and_seat_binding(
                 "raw_message": "/prepare world bind s1 to user 201 for private safety",
             }
         )
-        first_private = websocket.receive_json()
+        first_private = receive_stage_entry_outputs(websocket, group_id=100)
         websocket.send_json(
             {
                 "post_type": "message",
@@ -889,42 +888,22 @@ def test_app_prepare_private_safety_uses_private_stage_context_and_seat_binding(
                 "raw_message": "My line is memory erasure and veil body possession.",
             }
         )
-        second_private = websocket.receive_json()
 
-    workspace = app.state.stage_session_service.workspace
-    safety_draft = workspace["prepareWorkspace"]["safetyDraft"]
     assert first_private["action"] == "send_private_msg"
     assert first_private["params"] == {
         "user_id": 201,
         "message": "Tell me any safety lines privately.",
     }
-    assert second_private["action"] == "send_private_msg"
-    assert second_private["params"] == {
-        "user_id": 201,
-        "message": "Your private safety terms are recorded.",
-    }
-    assert provider.requests[2].purpose == "prepare-world"
-    assert message_payload(provider.requests[2], "STAGE_INBOUND") == {
-        "stage": "prepare-world",
-        "scope": "private",
-        "groupId": "100",
-        "userId": "201",
-        "messageId": "33",
-        "text": "My line is memory erasure and veil body possession.",
-    }
-    assert safety_draft == {
-        "sourceEventIds": ["33"],
-        "privateTerms": [
-            {
-                "seat": "s1",
-                "userId": "201",
-                "lines": ["memory erasure"],
-                "veils": ["body possession"],
-                "sourceEventIds": ["33"],
-            }
-        ],
-    }
-
+    assert app.state.floor_runtime.private_stage_context("201") == (
+        "100",
+        "prepare-world",
+    )
+    pending = app.state.inbound_queue.pending_for_conversation("napcat:private:201")
+    assert len(pending) == 1
+    assert pending[0].route_stage == "prepare-world"
+    assert pending[0].scope == "private"
+    assert pending[0].user_id == "201"
+    assert pending[0].route_text == "My line is memory erasure and veil body possession."
 
 def test_app_stage_session_service_wires_workspace_and_run_tools(tmp_path):
     app = make_app(tmp_path)
@@ -961,7 +940,7 @@ def test_app_stage_session_service_wires_workspace_and_run_tools(tmp_path):
                 f"/enter world Use {prepared_id} and start at the storm gate.",
             )
         )
-        response = websocket.receive_json()
+        response = receive_stage_entry_outputs(websocket, group_id=100)
 
     assert response["action"] == "send_group_msg"
     assert response["params"]["message"] == "The storm gate opens."
@@ -1014,7 +993,7 @@ def test_app_run_world_stage_ai_can_read_prepared_bundle_context(tmp_path):
                 f"/enter world Read {prepared_id} before starting.",
             )
         )
-        response = websocket.receive_json()
+        response = receive_stage_entry_outputs(websocket, group_id=100)
 
     context = app.state.stage_session_service.workspace["runWorkspace"][
         "preparedBundleContext"
@@ -1081,7 +1060,7 @@ def test_app_run_world_stage_ai_can_read_relevant_scenario_slice(tmp_path):
                 f"/enter world Read only scene_gate from {prepared_id}.",
             )
         )
-        response = websocket.receive_json()
+        response = receive_stage_entry_outputs(websocket, group_id=100)
 
     tool_result_prompt = provider.requests[1].messages[-1]["content"]
     tool_results = json.loads(tool_result_prompt.removeprefix("STAGE_TOOL_RESULTS\n"))
@@ -1159,9 +1138,11 @@ def test_app_run_started_by_stage_session_accepts_group_messages_and_go(tmp_path
                 f"/enter world Use {prepared_id} and open on the storm gate.",
             )
         )
-        opened = websocket.receive_json()
+        opened = receive_stage_entry_outputs(websocket, group_id=100)
         websocket.send_json(group_message(302, "I inspect the cracked lens."))
         websocket.send_json(group_message(303, "/go"))
+        lead_in = websocket.receive_json()
+        assert lead_in["params"]["message"] == RUN_LEAD_IN
         public = websocket.receive_json()
 
     binding = client.get("/adapters/napcat/bindings").json()["items"][0]
@@ -1255,9 +1236,11 @@ def test_app_stage_started_run_uses_prepare_seat_binding_for_private_delivery(tm
                 f"/enter world Use {prepared_id} and open on the storm gate.",
             )
         )
-        websocket.receive_json()
+        receive_stage_entry_outputs(websocket, group_id=100)
         websocket.send_json(group_message(402, "I inspect the cracked lens."))
         websocket.send_json(group_message(403, "/go"))
+        lead_in = websocket.receive_json()
+        assert lead_in["params"]["message"] == RUN_LEAD_IN
         public = websocket.receive_json()
         private = websocket.receive_json()
 
@@ -1327,7 +1310,7 @@ def test_app_stage_session_service_filters_compact_tool_specs_for_build(tmp_path
                 "/create world Build a world that needs research and draft saving.",
             )
         )
-        websocket.receive_json()
+        receive_stage_entry_outputs(websocket, group_id=100)
 
     system_prompt = provider.requests[0].messages[0]["content"]
     assert "STAGE_TOOL_GUIDE" in system_prompt
@@ -1375,7 +1358,7 @@ def test_app_delivery_tools_are_listed_in_build_tool_guide(tmp_path):
                 "/create world Build a small artifact and explain delivery.",
             )
         )
-        websocket.receive_json()
+        receive_stage_entry_outputs(websocket, group_id=100)
 
     system_prompt = provider.requests[0].messages[0]["content"]
     assert "propose_artifact_delivery: Create an upload proposal" in system_prompt
@@ -1404,7 +1387,7 @@ def test_app_stage_session_service_filters_compact_tool_specs_for_prepare(tmp_pa
                 "/prepare world Help us enter the dragon senate scenario.",
             )
         )
-        websocket.receive_json()
+        receive_stage_entry_outputs(websocket, group_id=100)
 
     system_prompt = provider.requests[0].messages[0]["content"]
     assert "STAGE_TOOL_GUIDE" in system_prompt
@@ -1444,7 +1427,7 @@ def test_app_stage_session_service_injects_skill_source_profile(tmp_path):
                 "/create world Build from the app skill profile.",
             )
         )
-        websocket.receive_json()
+        receive_stage_entry_outputs(websocket, group_id=100)
 
     system_prompt = provider.requests[0].messages[0]["content"]
     assert "STAGE_PROFILE build-world" in system_prompt
@@ -1465,7 +1448,7 @@ def test_app_stage_session_service_injects_allowed_skill_reference_profiles(tmp_
                 "/create world Build from the app skill profile references.",
             )
         )
-        websocket.receive_json()
+        receive_stage_entry_outputs(websocket, group_id=100)
 
     system_prompt = provider.requests[0].messages[0]["content"]
     assert (

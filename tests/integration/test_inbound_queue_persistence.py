@@ -98,6 +98,31 @@ def test_conversation_key_uses_platform_prefix(tmp_path):
     assert created.conversation_key == "other:group:100"
 
 
+def test_private_event_can_share_group_conversation_key(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'queue.db'}")
+    create_tables(engine)
+    store = InboundQueueStore(engine)
+
+    created = store.enqueue_event(
+        platform="napcat",
+        scope="private",
+        group_id=None,
+        user_id="200",
+        message_id="m_private_run",
+        text="I hide the key in my sleeve.",
+        raw={},
+        attachments=[],
+        conversation_key_override="napcat:group:100",
+    )
+
+    assert created.conversation_key == "napcat:group:100"
+    assert store.pending_for_conversation("napcat:private:200") == []
+    pending = store.pending_for_conversation("napcat:group:100")
+    assert [event.id for event in pending] == [created.event.id]
+    assert pending[0].scope == "private"
+    assert pending[0].group_id is None
+
+
 def test_inbound_queue_preserves_raw_text_and_attachments(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'queue.db'}")
     create_tables(engine)

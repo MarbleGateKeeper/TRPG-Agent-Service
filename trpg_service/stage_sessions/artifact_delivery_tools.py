@@ -97,6 +97,14 @@ class ArtifactDeliveryTools:
         proposal = _find_proposal(workspace, proposal_id)
         if proposal is None:
             return _missing_proposal(proposal_id)
+        proposal_group_id = _clean_string(proposal.get("groupId"))
+        if proposal_group_id != group_id:
+            return {
+                "ok": False,
+                "reason": "delivery_group_mismatch",
+                "proposalGroupId": proposal_group_id,
+                "currentGroupId": group_id,
+            }
         if proposal.get("status") == "declined":
             return {"ok": False, "reason": "delivery_declined"}
         if proposal.get("status") != "confirmed":

@@ -246,6 +246,34 @@ async def test_commit_after_confirmation_rechecks_snapshot_and_uploads_without_p
 
 
 @pytest.mark.asyncio()
+async def test_commit_rejects_current_group_mismatch_after_confirmation(
+    engine,
+    artifact_id,
+    workspace,
+):
+    broker = RecordingBroker()
+    tools = ArtifactDeliveryTools(engine=engine, broker=broker)
+    proposal = tools.propose_artifact_delivery({"artifactId": artifact_id}, workspace)[
+        "proposal"
+    ]
+    tools.record_artifact_delivery_confirmation(
+        {"proposalId": proposal["id"], "decision": "yes"},
+        workspace,
+    )
+    workspace["_runtimeContext"]["groupId"] = "101"
+
+    result = await tools.commit_artifact_group_upload({"proposalId": proposal["id"]}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "delivery_group_mismatch",
+        "proposalGroupId": "100",
+        "currentGroupId": "101",
+    }
+    assert broker.calls == []
+
+
+@pytest.mark.asyncio()
 async def test_verbose_upload_failure_redacts_embedded_local_paths_from_public_results(
     engine,
     artifact_id,
