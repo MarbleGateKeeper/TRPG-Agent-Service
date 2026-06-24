@@ -257,6 +257,87 @@ def test_read_relevant_scenario_slice_returns_only_requested_ids(tmp_path):
     assert "Drake" not in json.dumps(result, ensure_ascii=False)
 
 
+def test_read_relevant_scenario_slice_rejects_too_many_requested_ids(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-slice.db'}")
+    create_tables(engine)
+    ids = [f"scene_{index}" for index in range(21)]
+    workspace = {
+        "runWorkspace": {
+            "preparedBundleContext": {
+                "manifest": {"scenarioId": "dragon-gate"},
+                "scenario": {"scenes": [{"id": scene_id} for scene_id in ids]},
+            }
+        }
+    }
+
+    result = RunStageTools(engine).read_relevant_scenario_slice(
+        {"ids": ids},
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "too_many_requested_ids",
+        "requestedIdCount": 21,
+        "maxRequestedIds": 20,
+    }
+
+
+def test_read_relevant_scenario_slice_truncates_large_nested_item(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-slice.db'}")
+    create_tables(engine)
+    workspace = {
+        "runWorkspace": {
+            "preparedBundleContext": {
+                "manifest": {"scenarioId": "dragon-gate"},
+                "scenario": {
+                    "scenes": [
+                        {
+                            "id": "scene_archive",
+                            "title": "Archive",
+                            "summary": "A bounded summary remains useful.",
+                            "chapters": [
+                                {
+                                    "id": f"chapter_{index}",
+                                    "title": f"Chapter {index}",
+                                    "body": "x" * 200,
+                                }
+                                for index in range(12)
+                            ],
+                            "deep": {
+                                "a": {
+                                    "b": {
+                                        "c": {
+                                            "d": "too deep",
+                                        }
+                                    }
+                                }
+                            },
+                        }
+                    ],
+                },
+            }
+        }
+    }
+
+    result = RunStageTools(engine).read_relevant_scenario_slice(
+        {"ids": ["scene_archive"]},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["slice"]["truncated"] is True
+    assert result["slice"]["truncatedItemIds"] == ["scene_archive"]
+    item = result["slice"]["items"][0]
+    assert item["id"] == "scene_archive"
+    assert item["title"] == "Archive"
+    assert item["summary"] == "A bounded summary remains useful."
+    assert item["_truncated"] is True
+    assert len(json.dumps(item, ensure_ascii=False)) < 1200
+    assert "chapter_11" not in json.dumps(item, ensure_ascii=False)
+    assert "too deep" not in json.dumps(item, ensure_ascii=False)
+
+
 def write_prepared_bundle(path: Path) -> Path:
     scenario_doc = {
         "meta": {"scenarioId": "dragon-gate", "schemaVersion": "0.1"},

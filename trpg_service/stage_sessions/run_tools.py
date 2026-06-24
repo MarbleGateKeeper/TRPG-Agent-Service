@@ -20,6 +20,12 @@ from trpg_service.storage.repositories import (
 from trpg_service.storage.run_artifacts import register_initial_run_from_prepared_bundle
 from trpg_service.stage_sessions.artifact_visibility import artifact_visible_to_workspace
 
+MAX_SCENARIO_SLICE_IDS = 20
+_SCENARIO_SLICE_MAX_DEPTH = 4
+_SCENARIO_SLICE_MAX_DICT_FIELDS = 12
+_SCENARIO_SLICE_MAX_LIST_ITEMS = 3
+_SCENARIO_SLICE_MAX_STRING_LENGTH = 120
+
 
 @dataclass
 class RunStageTools:
@@ -135,20 +141,37 @@ class RunStageTools:
             return {"ok": False, "reason": "missing_prepared_bundle_context"}
 
         ids = _requested_ids(request)
+        if len(ids) > MAX_SCENARIO_SLICE_IDS:
+            return {
+                "ok": False,
+                "reason": "too_many_requested_ids",
+                "requestedIdCount": len(ids),
+                "maxRequestedIds": MAX_SCENARIO_SLICE_IDS,
+            }
         scenario = prepared_context.get("scenario")
         scenario_index = _scenario_items_by_id(scenario)
-        items = [
-            scenario_index[requested_id]
-            for requested_id in ids
-            if requested_id in scenario_index
-        ]
+        items = []
+        truncated_item_ids = []
+        for requested_id in ids:
+            if requested_id not in scenario_index:
+                continue
+            bounded_item, truncated = _bounded_scenario_item(
+                scenario_index[requested_id],
+            )
+            items.append(bounded_item)
+            if truncated:
+                truncated_item_ids.append(requested_id)
+        slice_result = {
+            "scenarioId": _scenario_id(prepared_context),
+            "requestedIds": ids,
+            "items": items,
+        }
+        if truncated_item_ids:
+            slice_result["truncated"] = True
+            slice_result["truncatedItemIds"] = truncated_item_ids
         return {
             "ok": True,
-            "slice": {
-                "scenarioId": _scenario_id(prepared_context),
-                "requestedIds": ids,
-                "items": items,
-            },
+            "slice": slice_result,
         }
 
     def start_run_from_prepared_bundle(self, request: dict, workspace: dict) -> dict:
@@ -352,6 +375,56 @@ def _scenario_items_by_id(value) -> dict[str, dict]:
 
     visit(value)
     return items
+
+
+def _bounded_scenario_item(item: dict) -> tuple[dict, bool]:
+    bounded, truncated = _bounded_json_value(item, depth=0)
+    if not isinstance(bounded, dict):
+        item_id = item.get("id")
+        bounded = {"id": item_id} if isinstance(item_id, str) else {}
+        truncated = True
+    item_id = item.get("id")
+    if isinstance(item_id, str):
+        bounded["id"] = item_id
+    if truncated:
+        bounded["_truncated"] = True
+    return bounded, truncated
+
+
+def _bounded_json_value(value, depth: int) -> tuple[object, bool]:
+    if depth >= _SCENARIO_SLICE_MAX_DEPTH:
+        if isinstance(value, dict):
+            preserved_id = value.get("id")
+            if isinstance(preserved_id, str):
+                return {"id": preserved_id, "_truncated": True}, True
+            return {"_truncated": True}, True
+        if isinstance(value, list):
+            return [], bool(value)
+    if isinstance(value, dict):
+        bounded = {}
+        truncated = False
+        keys = list(value.keys())
+        ordered_keys = (
+            ["id"] if "id" in value else []
+        ) + [key for key in keys if key != "id"]
+        for key in ordered_keys[:_SCENARIO_SLICE_MAX_DICT_FIELDS]:
+            child, child_truncated = _bounded_json_value(value[key], depth + 1)
+            bounded[key] = child
+            truncated = truncated or child_truncated
+        if len(ordered_keys) > _SCENARIO_SLICE_MAX_DICT_FIELDS:
+            truncated = True
+        return bounded, truncated
+    if isinstance(value, list):
+        bounded_items = []
+        truncated = len(value) > _SCENARIO_SLICE_MAX_LIST_ITEMS
+        for child in value[:_SCENARIO_SLICE_MAX_LIST_ITEMS]:
+            bounded_child, child_truncated = _bounded_json_value(child, depth + 1)
+            bounded_items.append(bounded_child)
+            truncated = truncated or child_truncated
+        return bounded_items, truncated
+    if isinstance(value, str) and len(value) > _SCENARIO_SLICE_MAX_STRING_LENGTH:
+        return value[:_SCENARIO_SLICE_MAX_STRING_LENGTH], True
+    return value, False
 
 
 def _scenario_id(prepared_context: dict) -> str | None:

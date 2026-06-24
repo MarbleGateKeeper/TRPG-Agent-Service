@@ -213,7 +213,8 @@ def default_stage_tool_specs() -> dict[str, str]:
         ),
         "read_relevant_scenario_slice": (
             "Read exact scenario items by ids supplied by the run AI from the "
-            "already loaded prepared bundle context."
+            "already loaded prepared bundle context. Request small exact id sets; "
+            "service output is bounded and may be truncated."
         ),
         "start_run_from_prepared_bundle": (
             "Create durable table/run records and the NapCat group binding from "
