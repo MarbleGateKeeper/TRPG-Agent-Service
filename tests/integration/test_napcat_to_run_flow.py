@@ -1,9 +1,11 @@
 from fastapi.testclient import TestClient
+import pytest
 from starlette.websockets import WebSocketDisconnect
 
 from trpg_service.config import Settings
 from trpg_service.main import create_app
 from trpg_service.ai.providers.base import ModelResponse
+from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.repositories import (
     append_stage_session_event,
@@ -43,6 +45,16 @@ class RecordingProvider:
 class FailingProvider:
     async def complete(self, request):
         raise RuntimeError("provider unavailable")
+
+
+class RecordingStageSessionService:
+    def __init__(self, result: StageSessionResult | None = None):
+        self.inbounds: list[StageInbound] = []
+        self.result = result or StageSessionResult(public_replies=["stage noted"])
+
+    async def handle_inbound(self, inbound: StageInbound) -> StageSessionResult:
+        self.inbounds.append(inbound)
+        return self.result
 
 
 def test_health_endpoint_still_works(tmp_path):
@@ -434,6 +446,103 @@ def test_napcat_removed_trpg_build_start_command_is_ignored(tmp_path):
         response = websocket.receive_json()
 
     assert response == {"ok": True, "kind": "message"}
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "/trpg build draft something",
+        "/trpg build revise art_1",
+        "/trpg character I am a dragon",
+        "/trpg safety line eyes",
+        "/createworld missing space",
+        "/prepareworld missing space",
+        "/enterworld missing space",
+    ],
+)
+def test_napcat_removed_or_malformed_entry_commands_are_ignored_without_model_call(
+    tmp_path,
+    command,
+):
+    client = TestClient(create_app(settings=make_settings(tmp_path)))
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 270,
+                "raw_message": command,
+            }
+        )
+        response = websocket.receive_json()
+
+    diagnostics = client.get("/diagnostics").json()
+
+    assert response == {"ok": True, "kind": "message"}
+    assert diagnostics["model"]["runtime"]["requests"] == 0
+
+
+def test_napcat_private_stage_route_is_cleared_after_group_cancel(tmp_path):
+    app = create_app(settings=make_settings(tmp_path))
+    service = RecordingStageSessionService(
+        StageSessionResult(private_replies=[("200", "Tell me privately.")])
+    )
+    app.state.stage_session_service = service
+    app.state.floor_runtime.stage_session_service = service
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 280,
+                "raw_message": "/prepare world collect private lines",
+            }
+        )
+        private_prompt = websocket.receive_json()
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 281,
+                "raw_message": "cancel",
+            }
+        )
+        cancel_reply = websocket.receive_json()
+        inbound_count_after_cancel = len(service.inbounds)
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "private",
+                "user_id": 200,
+                "message_id": 282,
+                "raw_message": "My follow-up should not reach prepare.",
+            }
+        )
+        private_followup = websocket.receive_json()
+
+    diagnostics = client.get("/diagnostics").json()
+    route_store = app.state.floor_runtime.stage_route_store
+
+    assert private_prompt["action"] == "send_private_msg"
+    assert private_prompt["params"] == {
+        "user_id": 200,
+        "message": "Tell me privately.",
+    }
+    assert cancel_reply["action"] == "send_group_msg"
+    assert private_followup == {"ok": True, "kind": "message"}
+    assert route_store.active_group_stage("100") is None
+    assert route_store.private_stage_context("200") is None
+    assert len(service.inbounds) == inbound_count_after_cancel
+    assert diagnostics["model"]["runtime"]["requests"] == 0
 
 
 def test_napcat_websocket_ignores_self_messages(tmp_path):
