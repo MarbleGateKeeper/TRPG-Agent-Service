@@ -10,6 +10,7 @@ from trpg_service.storage.db import session_scope
 from trpg_service.storage.repositories import (
     append_stage_session_event,
     get_or_create_stage_session,
+    list_stage_session_events,
     update_stage_session_workspace,
 )
 
@@ -602,15 +603,14 @@ def test_napcat_websocket_ignores_self_messages(tmp_path):
 
 
 def test_napcat_create_world_without_tail_routes_to_stage_ai(tmp_path):
-    client = TestClient(
-        create_app(
+    app = create_app(
             settings=make_settings(
                 tmp_path,
                 model_provider="fake",
                 fake_build_response="你想创造怎样的世界？",
             )
         )
-    )
+    client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(
@@ -623,10 +623,67 @@ def test_napcat_create_world_without_tail_routes_to_stage_ai(tmp_path):
                 "raw_message": "/create world",
             }
         )
+        ack = websocket.receive_json()
+        lead_in = websocket.receive_json()
         response = websocket.receive_json()
 
+    assert ack["params"]["message"] == "门已打开，我已接住这段内容。"
+    assert "开始" in lead_in["params"]["message"]
     assert response["action"] == "send_group_msg"
     assert response["params"]["message"] == "你想创造怎样的世界？"
+    with session_scope(app.state.engine) as session:
+        stage_session = get_or_create_stage_session(
+            session,
+            stage="build-world",
+            scope="group",
+            group_id="100",
+            user_id=None,
+        )
+        events = [
+            {"kind": event.kind, "payload": dict(event.payload)}
+            for event in list_stage_session_events(session, stage_session.id)
+        ]
+    assert events[0]["payload"]["text"] == ""
+
+
+def test_napcat_create_world_tail_routes_only_tail_to_stage_ai(tmp_path):
+    app = create_app(
+        settings=make_settings(
+            tmp_path,
+            model_provider="fake",
+            fake_build_response="我会按这个方向开始。",
+        )
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 100,
+                "user_id": 200,
+                "message_id": 262,
+                "raw_message": "/create world neon city mystery",
+            }
+        )
+        websocket.receive_json()
+        websocket.receive_json()
+        websocket.receive_json()
+
+    with session_scope(app.state.engine) as session:
+        stage_session = get_or_create_stage_session(
+            session,
+            stage="build-world",
+            scope="group",
+            group_id="100",
+            user_id=None,
+        )
+        events = [
+            {"kind": event.kind, "payload": dict(event.payload)}
+            for event in list_stage_session_events(session, stage_session.id)
+        ]
+    assert events[0]["payload"]["text"] == "neon city mystery"
 
 
 def test_napcat_create_world_empty_command_sends_ack_before_stage_output(tmp_path):

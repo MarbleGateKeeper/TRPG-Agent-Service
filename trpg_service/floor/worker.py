@@ -15,8 +15,9 @@ class ConversationWorker:
 
     async def run_once(self, conversation_key: str, *, stage: str) -> bool:
         records = self.store.pending_for_conversation(conversation_key)
+        current_stage = _route_stage(records, stage)
         decision = self.arbiter.decide(
-            stage=stage,
+            stage=current_stage,
             busy=False,
             messages=[_pending_message(record) for record in records],
         )
@@ -41,12 +42,12 @@ class ConversationWorker:
             events = [_event_from_record(record) for record in selected]
             if decision.decision == "process_stage":
                 stage_kwargs = {
-                    "activate_group_stage": stage in {"build-world", "prepare-world"},
+                    "activate_group_stage": current_stage in {"build-world", "prepare-world"},
                 }
-                if stage == "run-world" and decision.reason == "entry_command":
+                if current_stage == "run-world" and decision.reason == "entry_command":
                     stage_kwargs["clear_group_stage"] = True
                 actions = await self.runtime.process_stage_events(
-                    stage,
+                    current_stage,
                     events,
                     **stage_kwargs,
                 )
@@ -133,6 +134,15 @@ class ConversationWorkerScheduler:
         )
         return True
 
+
+def _route_stage(records: list, fallback: str) -> str:
+    for record in records:
+        route_stage = getattr(record, "route_stage", None)
+        if isinstance(route_stage, str) and route_stage.strip():
+            return route_stage.strip()
+    return fallback
+
+
 def _pending_message(record) -> PendingMessage:
     return PendingMessage(
         id=record.id,
@@ -149,7 +159,7 @@ def _event_from_record(record) -> NormalizedNapCatEvent:
         user_id=record.user_id,
         group_id=record.group_id,
         message_id=record.message_id,
-        text=record.text,
+        text=record.route_text if record.route_text is not None else record.text,
         raw=record.raw or {},
         attachments=record.attachments or [],
     )

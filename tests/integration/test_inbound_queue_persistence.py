@@ -119,11 +119,15 @@ def test_inbound_queue_preserves_raw_text_and_attachments(tmp_path):
         text="see attachment",
         raw={"message_id": "m2", "raw_message": "see attachment"},
         attachments=[attachment],
+        route_stage="build-world",
+        route_text="see attachment",
     )
 
     pending = store.pending_for_conversation(created.conversation_key)
 
     assert pending[0].text == "see attachment"
+    assert pending[0].route_stage == "build-world"
+    assert pending[0].route_text == "see attachment"
     assert pending[0].raw["raw_message"] == "see attachment"
     assert pending[0].attachments == [attachment]
 

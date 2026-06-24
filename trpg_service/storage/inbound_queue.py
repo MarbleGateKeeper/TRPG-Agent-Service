@@ -30,6 +30,8 @@ class InboundQueueStore:
         text: str,
         raw: dict,
         attachments: list[dict],
+        route_stage: str | None = None,
+        route_text: str | None = None,
     ) -> EnqueueResult:
         dedupe_key = inbound_queue_key(
             platform=platform,
@@ -55,6 +57,8 @@ class InboundQueueStore:
                     user_id=user_id,
                     message_id=message_id,
                     conversation_key=conversation_key,
+                    route_stage=route_stage,
+                    route_text=route_text,
                     text=text,
                     raw=dict(raw),
                     attachments=[dict(item) for item in attachments],

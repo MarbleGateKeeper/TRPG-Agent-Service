@@ -551,6 +551,8 @@ class FloorRuntime:
         return await self._settle(trigger, context)
 
     def _stage_batch_text(self, events: list[NormalizedNapCatEvent]) -> str:
+        if len(events) == 1:
+            return events[0].text
         lines: list[str] = []
         for event in events:
             speaker = event.user_id or "unknown"

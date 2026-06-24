@@ -36,6 +36,18 @@ def _entry_stage(text: str) -> str | None:
     return None
 
 
+def _entry_body(text: str) -> str | None:
+    stripped = text.strip()
+    lowered = stripped.casefold()
+    for command in ("/create world", "/start world", "/prepare world", "/enter world"):
+        normalized_command = command.casefold()
+        if lowered == normalized_command:
+            return ""
+        if lowered.startswith(normalized_command + " "):
+            return stripped[len(command) :].strip()
+    return None
+
+
 def _is_unknown_slash(text: str) -> bool:
     return text.strip().startswith("/") and _entry_stage(text) is None
 
@@ -119,6 +131,7 @@ async def napcat_websocket(websocket: WebSocket) -> None:
             stage = _stage_for_event(runtime, normalized)
             if stage is None:
                 continue
+            entry_body = _entry_body(text)
             result = queue.enqueue_event(
                 platform="napcat",
                 scope=normalized.scope,
@@ -126,6 +139,8 @@ async def napcat_websocket(websocket: WebSocket) -> None:
                 user_id=normalized.user_id,
                 message_id=normalized.message_id or f"no_id_{id(event)}",
                 text=normalized.text,
+                route_stage=stage,
+                route_text=entry_body if entry_body is not None else normalized.text,
                 raw=normalized.raw,
                 attachments=normalized.attachments,
             )

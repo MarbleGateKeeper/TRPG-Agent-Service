@@ -157,6 +157,8 @@ class InboundQueueRecord(Base):
     user_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     message_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     conversation_key: Mapped[str] = mapped_column(String(256), nullable=False, index=True)
+    route_stage: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    route_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending", index=True)
     processing_job_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     text: Mapped[str] = mapped_column(Text, nullable=False, default="")

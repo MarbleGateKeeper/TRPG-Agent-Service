@@ -21,6 +21,8 @@ def enqueue(
     group_id: str = "100",
     user_id: str = "200",
     raw: dict | None = None,
+    route_stage: str | None = None,
+    route_text: str | None = None,
 ):
     return store.enqueue_event(
         platform="napcat",
@@ -31,6 +33,8 @@ def enqueue(
         text=text,
         raw=raw if raw is not None else {"message_id": message_id},
         attachments=[],
+        route_stage=route_stage,
+        route_text=route_text,
     )
 
 
@@ -174,6 +178,35 @@ async def test_scheduler_rechecks_pending_after_processing(tmp_path):
     assert [event.message_id for event in store.pending_for_conversation(first.conversation_key)] == [
         "m2"
     ]
+
+
+@pytest.mark.asyncio
+async def test_scheduler_rearbitrates_busy_entry_with_its_own_route_stage(tmp_path):
+    store = make_store(tmp_path)
+    first = enqueue(store, "m1", "/create world", route_stage="build-world", route_text="")
+    enqueue(
+        store,
+        "m2",
+        "/enter world use art_prepared",
+        route_stage="run-world",
+        route_text="use art_prepared",
+    )
+    runtime = FakeRuntime()
+    dispatcher = FakeDispatcher()
+
+    scheduler = ConversationWorkerScheduler(
+        ConversationWorker(store=store, runtime=runtime, dispatcher=dispatcher)
+    )
+    await scheduler.run_until_idle(first.conversation_key, stage="build-world")
+
+    assert runtime.stage_calls[0][0] == "build-world"
+    assert runtime.stage_calls[0][1][0].text == ""
+    assert runtime.stage_calls[1][0] == "run-world"
+    assert runtime.stage_calls[1][1][0].text == "use art_prepared"
+    assert runtime.stage_calls[1][2] == {
+        "activate_group_stage": False,
+        "clear_group_stage": True,
+    }
 
 
 @pytest.mark.asyncio
