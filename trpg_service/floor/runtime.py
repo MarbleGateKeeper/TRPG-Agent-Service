@@ -190,6 +190,30 @@ class FloorRuntime:
         default_factory=set
     )
 
+    def active_group_stage(self, group_id: str) -> str | None:
+        event = NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            user_id=None,
+            group_id=group_id,
+            message_id=None,
+            text="",
+            raw={},
+        )
+        return self._active_group_stage(event)
+
+    def private_stage_context(self, user_id: str) -> tuple[str, str] | None:
+        event = NormalizedNapCatEvent(
+            kind="message",
+            scope="private",
+            user_id=user_id,
+            group_id=None,
+            message_id=None,
+            text="",
+            raw={},
+        )
+        return self._private_stage_context(event)
+
     async def handle_event(self, event: NormalizedNapCatEvent) -> list[dict]:
         if event.kind != "message":
             return []

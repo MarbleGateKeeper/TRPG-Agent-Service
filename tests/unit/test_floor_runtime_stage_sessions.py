@@ -42,6 +42,22 @@ def record_workspace_note(request: dict, workspace: dict) -> dict:
     return {"ok": True}
 
 
+def test_runtime_public_stage_route_helpers_read_memory_and_store(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-routes.db'}")
+    create_tables(engine)
+    route_store = StageRouteBindingStore(engine)
+    route_store.activate_group_stage("100", "prepare-world")
+    route_store.bind_private_stage("200", "100", "prepare-world")
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=ScriptedStageSessionService(replies=[]),
+        stage_route_store=route_store,
+    )
+
+    assert runtime.active_group_stage("100") == "prepare-world"
+    assert runtime.private_stage_context("200") == ("100", "prepare-world")
+
+
 @pytest.mark.asyncio
 async def test_prepare_world_routes_tail_text_unchanged_to_stage_session():
     service = ScriptedStageSessionService(

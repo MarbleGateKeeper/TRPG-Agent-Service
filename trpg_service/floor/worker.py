@@ -40,10 +40,15 @@ class ConversationWorker:
                 await self._send_group_text(selected[-1].group_id, decision.public_lead_in)
             events = [_event_from_record(record) for record in selected]
             if decision.decision == "process_stage":
+                stage_kwargs = {
+                    "activate_group_stage": stage in {"build-world", "prepare-world"},
+                }
+                if stage == "run-world" and decision.reason == "entry_command":
+                    stage_kwargs["clear_group_stage"] = True
                 actions = await self.runtime.process_stage_events(
                     stage,
                     events,
-                    activate_group_stage=stage in {"build-world", "prepare-world"},
+                    **stage_kwargs,
                 )
             else:
                 actions = await self.runtime.process_run_events(events)

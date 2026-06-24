@@ -139,6 +139,25 @@ async def test_worker_routes_run_decision_to_run_runtime(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_worker_routes_enter_world_entry_to_run_stage_session(tmp_path):
+    store = make_store(tmp_path)
+    created = enqueue(store, "m_enter", "/enter world use art_prepared")
+    runtime = FakeRuntime()
+    dispatcher = FakeDispatcher()
+
+    worker = ConversationWorker(store=store, runtime=runtime, dispatcher=dispatcher)
+    await worker.run_once(created.conversation_key, stage="run-world")
+
+    assert runtime.stage_calls[0][0] == "run-world"
+    assert runtime.stage_calls[0][1][0].message_id == "m_enter"
+    assert runtime.stage_calls[0][2] == {
+        "activate_group_stage": False,
+        "clear_group_stage": True,
+    }
+    assert runtime.run_calls == []
+
+
+@pytest.mark.asyncio
 async def test_scheduler_rechecks_pending_after_processing(tmp_path):
     store = make_store(tmp_path)
     first = enqueue(store, "m1", "/create world")
@@ -194,4 +213,30 @@ async def test_scheduler_sends_throttled_busy_reply_only_for_direct_at(tmp_path)
             "params": {"group_id": 100, "message": BUSY_REPLY},
         }
     ]
+    blocker.set()
+
+
+@pytest.mark.asyncio
+async def test_busy_cancel_text_is_only_queued_not_preempted(tmp_path):
+    store = make_store(tmp_path)
+    created = enqueue(store, "m1", "cancel this job")
+    runtime = FakeRuntime()
+    dispatcher = FakeDispatcher()
+    scheduler = ConversationWorkerScheduler(
+        ConversationWorker(store=store, runtime=runtime, dispatcher=dispatcher)
+    )
+    blocker = asyncio.Event()
+    scheduler._tasks[created.conversation_key] = asyncio.create_task(blocker.wait())
+
+    replied = await scheduler.maybe_send_busy_reply(
+        created.conversation_key,
+        group_id="100",
+        at_bot=False,
+    )
+
+    assert replied is False
+    assert [
+        record.message_id
+        for record in store.pending_for_conversation(created.conversation_key)
+    ] == ["m1"]
     blocker.set()

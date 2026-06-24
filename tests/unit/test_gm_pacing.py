@@ -43,7 +43,7 @@ def test_entry_command_with_tail_still_processes_only_entry_message():
     assert result.selected_message_ids == ["m1"]
 
 
-def test_enter_world_entry_processes_run_stage():
+def test_enter_world_entry_processes_run_world_as_stage_entry():
     result = GmPacingArbiter().decide(
         stage="run-world",
         busy=False,
@@ -51,13 +51,13 @@ def test_enter_world_entry_processes_run_stage():
             PendingMessage(
                 id="m1",
                 user_id="200",
-                text="/enter world",
+                text="/enter world use the prepared bundle",
                 at_bot=False,
             )
         ],
     )
 
-    assert result.decision == "process_run"
+    assert result.decision == "process_stage"
     assert result.reason == "entry_command"
     assert result.selected_message_ids == ["m1"]
 

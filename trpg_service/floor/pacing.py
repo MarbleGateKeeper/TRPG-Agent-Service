@@ -47,7 +47,7 @@ class GmPacingArbiter:
         first = messages[0]
         if _is_entry_command(first.text):
             return PacingDecision(
-                "process_run" if stage == "run-world" else "process_stage",
+                "process_stage",
                 "entry_command",
                 [first.id],
                 _lead_in_for_stage(stage),
