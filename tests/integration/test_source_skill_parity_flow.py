@@ -1,0 +1,561 @@
+import json
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from trpg_service.ai.providers.base import ModelResponse
+from trpg_service.config import Settings
+from trpg_service.main import create_app
+from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
+from trpg_service.stage_sessions.build_ledger_tools import StageBuildLedgerTools
+from trpg_service.stage_sessions.build_tools import StageBuildTools
+from trpg_service.stage_sessions.prepare_bundle_tools import StagePrepareBundleTools
+from trpg_service.stage_sessions.prepare_draft_tools import StagePrepareDraftTools
+
+
+class PurposeSequencedProvider:
+    def __init__(self, responses_by_purpose: dict[str, list[str]]):
+        self.responses_by_purpose = responses_by_purpose
+        self.requests = []
+        self.counts: dict[str, int] = {}
+
+    async def complete(self, request):
+        self.requests.append(request)
+        responses = self.responses_by_purpose[request.purpose]
+        count = self.counts.get(request.purpose, 0)
+        self.counts[request.purpose] = count + 1
+        index = min(count, len(responses) - 1)
+        return ModelResponse(text=responses[index], raw={"index": index})
+
+
+class BridgeResult:
+    def __init__(self, ok: bool = True):
+        self.ok = ok
+        self.stdout = "ok" if ok else "failed"
+        self.stderr = "" if ok else "failed"
+        self.returncode = 0 if ok else 1
+        self.command = ["test-bridge"]
+
+
+class JsonPayloadValidationBridge:
+    def validate_json_payload(self, payload: dict, schema: str) -> dict:
+        return {"ok": True, "schema": schema, "errors": []}
+
+
+class AlwaysOkValidationBridge:
+    def validate(self, artifact_path: Path, schema=None):
+        return BridgeResult(ok=True)
+
+
+class AlwaysOkBundleBridge:
+    def verify(self, bundle_path: Path):
+        return BridgeResult(ok=True)
+
+
+def make_app(tmp_path: Path):
+    return create_app(
+        settings=Settings(
+            trpg_db_url=f"sqlite:///{tmp_path / 'source-parity.db'}",
+            trpg_artifact_root=tmp_path / "artifacts",
+            model_provider="fake",
+        )
+    )
+
+
+def install_lightweight_stage_tools(app, artifact_root: Path) -> None:
+    build_tools = StageBuildTools(validation_bridge=JsonPayloadValidationBridge())
+    build_bundle_tools = StageBuildBundleTools(
+        engine=app.state.engine,
+        artifact_root=artifact_root,
+        validation_bridge=AlwaysOkValidationBridge(),
+        bundle_bridge=AlwaysOkBundleBridge(),
+    )
+    app.state.stage_session_service.tool_handlers.update(build_tools.tool_handlers())
+    app.state.stage_session_service.tool_handlers.update(
+        build_bundle_tools.tool_handlers()
+    )
+    app.state.stage_session_service.tool_handlers.update(
+        StageBuildLedgerTools().tool_handlers()
+    )
+    app.state.stage_session_service.tool_handlers.update(
+        StagePrepareDraftTools(
+            validation_bridge=JsonPayloadValidationBridge()
+        ).tool_handlers()
+    )
+    app.state.stage_session_service.tool_handlers.update(
+        StagePrepareBundleTools(
+            engine=app.state.engine,
+            artifact_root=artifact_root,
+            validation_bridge=AlwaysOkValidationBridge(),
+            bundle_bridge=AlwaysOkBundleBridge(),
+        ).tool_handlers()
+    )
+
+
+def group_message(message_id: int, text: str, user_id: int = 200) -> dict:
+    return {
+        "post_type": "message",
+        "message_type": "group",
+        "group_id": 100,
+        "user_id": user_id,
+        "message_id": message_id,
+        "raw_message": text,
+    }
+
+
+def stage_build_playable_scenario() -> dict:
+    return {
+        "meta": {
+            "scenarioId": "dragon-gate",
+            "schemaVersion": "0.1",
+            "contentMode": "authored-scenario",
+        },
+        "hardConstraints": ["The gate vote must happen tonight."],
+        "arc": {"summary": "Decide whether the dragon gate opens."},
+        "defaultTimeline": [],
+        "endingConditions": ["The gate's fate is decided."],
+        "playerSetup": {
+            "briefSpoilerFree": "A dragon gate waits under a public vote.",
+            "partySize": {
+                "min": 1,
+                "max": 3,
+                "supportsSolo": True,
+                "supportsMulti": True,
+            },
+            "castingOptions": [
+                {
+                    "id": "envoy",
+                    "name": "Gate Envoy",
+                    "kind": "self-build",
+                    "descriptionSpoilerFree": "An envoy with standing before the gate.",
+                    "characterCreation": {
+                        "hardRequirements": [
+                            "Must have a reason to address the gate council."
+                        ],
+                    },
+                    "entryRefs": ["petition"],
+                    "strongStartRef": "summons",
+                }
+            ],
+        },
+        "accessPoints": [
+            {
+                "id": "petition",
+                "where": "council-door",
+                "bendsToward": "Challenge the gate vote.",
+                "appliesToCasting": ["envoy"],
+            }
+        ],
+        "strongStart": [
+            {
+                "id": "summons",
+                "scene": "The council doors open before the last vote.",
+                "appliesToCasting": ["envoy"],
+            }
+        ],
+        "difficultyPresets": [
+            {"id": "normal", "experienceNote": "Political pressure stays fair."}
+        ],
+        "statSchema": {
+            "dimensions": [{"id": "fire", "name": "Fire"}],
+        },
+    }
+
+
+def build_world_responses() -> list[str]:
+    scenario = stage_build_playable_scenario()
+    return [
+        json.dumps(
+            {
+                "toolRequests": [
+                    {
+                        "id": "save_1",
+                        "tool": "save_scenario_draft",
+                        "draftId": "draft_scn_1",
+                        "title": "Dragon Gate",
+                        "scenario": scenario,
+                    },
+                    {
+                        "id": "validate_1",
+                        "tool": "validate_scenario_draft",
+                        "draftId": "draft_scn_1",
+                    },
+                    {
+                        "id": "confirm_scope",
+                        "tool": "record_build_confirmation",
+                        "category": "milestone",
+                        "kind": "scope_budget",
+                        "status": "confirmed",
+                        "summary": "Author accepted the scope and budget.",
+                        "draftId": "draft_scn_1",
+                        "sourceEventIds": ["101"],
+                    },
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        json.dumps(
+            {
+                "toolRequests": [
+                    {
+                        "id": "confirm_skeleton",
+                        "tool": "record_build_confirmation",
+                        "category": "milestone",
+                        "kind": "diverse_skeleton",
+                        "status": "confirmed",
+                        "summary": "Author accepted the scenario skeleton.",
+                        "draftId": "draft_scn_1",
+                        "sourceEventIds": ["101"],
+                    },
+                    {
+                        "id": "confirm_timeline",
+                        "tool": "record_build_confirmation",
+                        "category": "milestone",
+                        "kind": "default_timeline",
+                        "status": "confirmed",
+                        "summary": "Author accepted the default timeline.",
+                        "draftId": "draft_scn_1",
+                        "sourceEventIds": ["101"],
+                    },
+                    {
+                        "id": "confirm_beats",
+                        "tool": "record_build_confirmation",
+                        "category": "milestone",
+                        "kind": "beats_details_sea",
+                        "status": "confirmed",
+                        "summary": "Author accepted the beats and details.",
+                        "draftId": "draft_scn_1",
+                        "sourceEventIds": ["101"],
+                    },
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        json.dumps(
+            {
+                "toolRequests": [
+                    {
+                        "id": "confirm_packaging",
+                        "tool": "record_build_confirmation",
+                        "category": "milestone",
+                        "kind": "player_packaging",
+                        "status": "confirmed",
+                        "summary": "Author accepted the player-facing packaging.",
+                        "draftId": "draft_scn_1",
+                        "sourceEventIds": ["101"],
+                    },
+                    {
+                        "id": "confirm_difficulty",
+                        "tool": "record_build_confirmation",
+                        "category": "required",
+                        "kind": "difficulty-presets",
+                        "status": "confirmed",
+                        "summary": "Author accepted the difficulty presets.",
+                        "draftId": "draft_scn_1",
+                        "sourceEventIds": ["101"],
+                    },
+                    {
+                        "id": "confirm_rules",
+                        "tool": "record_build_confirmation",
+                        "category": "required",
+                        "kind": "rules-full-mechanics",
+                        "status": "not-applicable",
+                        "summary": "No custom rule package applies to this scenario.",
+                        "draftId": "draft_scn_1",
+                        "sourceEventIds": ["101"],
+                    },
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        json.dumps(
+            {
+                "toolRequests": [
+                    {
+                        "id": "canon_audit",
+                        "tool": "record_canon_fidelity_report",
+                        "productType": "scenario",
+                        "draftId": "draft_scn_1",
+                        "status": "passed",
+                        "summary": "Core facts checked against author request and draft.",
+                        "sourceEventIds": ["101"],
+                        "checks": {
+                            "coreFactsChecklist": "passed",
+                            "sourceRecall": "passed",
+                            "claimPrecision": "passed",
+                            "generatedConfirmedBasis": "passed",
+                            "pendingReview": "passed",
+                        },
+                        "issues": [],
+                    },
+                    {
+                        "id": "seal_1",
+                        "tool": "seal_scenario_bundle",
+                        "draftId": "draft_scn_1",
+                        "bundleId": "dragon-gate",
+                        "sealId": "source-parity-scenario",
+                    },
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        "Dragon Gate has been sealed for prepare-world.",
+    ]
+
+
+def prepare_world_responses(scenario_artifact_id: str) -> list[str]:
+    return [
+        json.dumps(
+            {
+                "toolRequests": [
+                    {
+                        "id": "select_1",
+                        "tool": "select_scenario_bundle",
+                        "artifactId": scenario_artifact_id,
+                    },
+                    {
+                        "id": "read_lobby_1",
+                        "tool": "read_scenario_lobby",
+                        "artifactId": scenario_artifact_id,
+                    },
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        json.dumps(
+            {
+                "toolRequests": [
+                    {
+                        "id": "pc_1",
+                        "tool": "save_player_character_draft",
+                        "pcId": "pc_lan",
+                        "castingOptionRef": "envoy",
+                        "seatId": "s1",
+                        "reviewStatus": "confirmed",
+                        "confirmationSummary": "Lan is confirmed as the gate envoy.",
+                        "confirmationSourceEventIds": ["102"],
+                        "sourceEventIds": ["102"],
+                        "character": {
+                            "id": "pc_lan",
+                            "name": "Lan",
+                            "stats": {"fire": 1},
+                        },
+                    },
+                    {
+                        "id": "seat_1",
+                        "tool": "assign_prepare_seat",
+                        "seatId": "s1",
+                        "pcId": "pc_lan",
+                        "displayName": "Lan",
+                        "platform": "napcat",
+                        "userId": "200",
+                        "sourceEventIds": ["102"],
+                    },
+                    {
+                        "id": "choices_1",
+                        "tool": "save_table_choices",
+                        "selectedDifficulty": "normal",
+                        "selectedOptionalRules": [],
+                        "sourceEventIds": ["102"],
+                    },
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        json.dumps(
+            {
+                "toolRequests": [
+                    {
+                        "id": "safety_1",
+                        "tool": "save_safety_draft",
+                        "stopSignal": "pause",
+                        "lines": [],
+                        "veils": [],
+                        "sourceEventIds": ["102"],
+                    },
+                    {
+                        "id": "table_confirm_1",
+                        "tool": "record_table_confirmation",
+                        "summary": "Table choices, seat, and safety are confirmed.",
+                        "sourceEventIds": ["102"],
+                    },
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        json.dumps(
+            {
+                "toolRequests": [
+                    {
+                        "id": "assemble_1",
+                        "tool": "assemble_session_draft",
+                        "draftId": "draft_session_1",
+                        "title": "Dragon Gate Table",
+                        "sourceEventIds": ["102"],
+                    },
+                    {
+                        "id": "validate_1",
+                        "tool": "validate_session_draft",
+                        "draftId": "draft_session_1",
+                    },
+                    {
+                        "id": "seal_1",
+                        "tool": "seal_prepared_bundle",
+                        "draftId": "draft_session_1",
+                        "bundleId": "dragon-gate-table",
+                        "sealId": "source-parity-prepared",
+                    },
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        "Dragon Gate table is sealed for run-world.",
+    ]
+
+
+def run_world_responses(prepared_artifact_id: str) -> list[str]:
+    return [
+        json.dumps(
+            {
+                "toolRequests": [
+                    {
+                        "id": "select_1",
+                        "tool": "select_prepared_bundle",
+                        "artifactId": prepared_artifact_id,
+                    },
+                    {
+                        "id": "read_1",
+                        "tool": "read_prepared_bundle_context",
+                        "artifactId": prepared_artifact_id,
+                    },
+                    {
+                        "id": "start_1",
+                        "tool": "start_run_from_prepared_bundle",
+                        "artifactId": prepared_artifact_id,
+                    },
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        "The dragon gate opens.",
+    ]
+
+
+def run_responses() -> list[str]:
+    return [
+        json.dumps(
+            {
+                "deliveries": [
+                    {
+                        "audience": "public",
+                        "text": "The council lanterns flare over the gate.",
+                    },
+                    {
+                        "audience": "private",
+                        "seatKeys": ["s1"],
+                        "text": "Only Lan hears the hinge whisper.",
+                    },
+                ]
+            },
+            ensure_ascii=False,
+        )
+    ]
+
+
+def messages_json(provider: PurposeSequencedProvider) -> str:
+    return json.dumps(
+        [request.messages for request in provider.requests],
+        ensure_ascii=False,
+        sort_keys=True,
+        default=str,
+    )
+
+
+def test_source_skill_parity_flow_uses_ai_led_stage_sessions_and_real_artifact_handoff(
+    tmp_path,
+):
+    app = make_app(tmp_path)
+    install_lightweight_stage_tools(app, tmp_path / "artifacts")
+    app.state.stage_session_service.max_tool_rounds = 5
+
+    provider = PurposeSequencedProvider({"build-world": build_world_responses()})
+    app.state.stage_session_service.provider = provider
+    app.state.floor_runtime.provider = provider
+
+    client = TestClient(app)
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                101,
+                "/create world Build a playable dragon gate scenario.",
+            )
+        )
+        created = websocket.receive_json()
+        scenario_artifact_id = app.state.stage_session_service.workspace[
+            "buildWorkspace"
+        ]["sealedScenarioBundle"]["artifactId"]
+
+        provider.responses_by_purpose["prepare-world"] = prepare_world_responses(
+            scenario_artifact_id
+        )
+        websocket.send_json(
+            group_message(
+                102,
+                f"/prepare world Seat Lan and prepare {scenario_artifact_id}.",
+            )
+        )
+        prepared = websocket.receive_json()
+        prepared_artifact_id = app.state.stage_session_service.workspace[
+            "prepareWorkspace"
+        ]["sealedPreparedBundle"]["artifactId"]
+
+        provider.responses_by_purpose["run-world"] = run_world_responses(
+            prepared_artifact_id
+        )
+        provider.responses_by_purpose["run"] = run_responses()
+        websocket.send_json(
+            group_message(
+                103,
+                f"/enter world Start the prepared table {prepared_artifact_id}.",
+            )
+        )
+        entered = websocket.receive_json()
+        websocket.send_json(group_message(104, "I inspect the dragon gate."))
+        recorded = websocket.receive_json()
+        websocket.send_json(group_message(105, "/go"))
+        public = websocket.receive_json()
+        private = websocket.receive_json()
+
+    create_requests = [
+        request for request in provider.requests if request.purpose == "build-world"
+    ]
+    prepare_requests = [
+        request for request in provider.requests if request.purpose == "prepare-world"
+    ]
+    enter_requests = [
+        request for request in provider.requests if request.purpose == "run-world"
+    ]
+    run_requests = [request for request in provider.requests if request.purpose == "run"]
+    bindings = client.get("/adapters/napcat/bindings").json()["items"]
+
+    assert created["action"] == "send_group_msg"
+    assert prepared["action"] == "send_group_msg"
+    assert entered["action"] == "send_group_msg"
+    assert recorded == {"ok": True, "kind": "message"}
+    assert create_requests[0].purpose == "build-world"
+    assert prepare_requests[0].purpose == "prepare-world"
+    assert enter_requests[0].purpose == "run-world"
+    assert run_requests[0].purpose == "run"
+    assert "trpg build draft" not in messages_json(provider)
+    assert scenario_artifact_id.startswith("art_")
+    assert prepared_artifact_id.startswith("art_")
+    assert scenario_artifact_id in messages_json(provider)
+    assert prepared_artifact_id in messages_json(provider)
+    assert bindings[0]["groupId"] == "100"
+    assert public["action"] == "send_group_msg"
+    assert public["params"]["message"] == "The council lanterns flare over the gate."
+    assert private["action"] == "send_private_msg"
+    assert private["params"] == {
+        "user_id": 200,
+        "message": "Only Lan hears the hinge whisper.",
+    }
