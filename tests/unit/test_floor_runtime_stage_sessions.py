@@ -102,6 +102,57 @@ async def test_prepare_world_tail_keeps_artifact_mentions_as_natural_language():
 
 
 @pytest.mark.asyncio
+async def test_process_stage_events_preserves_order_and_attachments():
+    service = ScriptedStageSessionService(replies=["stage batch accepted"])
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=service,
+    )
+    events = [
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            user_id="200",
+            group_id="100",
+            message_id="m_stage_batch_1",
+            text="first build a dragon world",
+            raw={"message_id": "m_stage_batch_1"},
+            attachments=[],
+        ),
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            user_id="201",
+            group_id="100",
+            message_id="m_stage_batch_2",
+            text="add a map",
+            raw={"message_id": "m_stage_batch_2"},
+            attachments=[{"kind": "image", "fileName": "map.png"}],
+        ),
+    ]
+
+    actions = await runtime.process_stage_events(
+        "build-world",
+        events,
+        activate_group_stage=True,
+    )
+
+    assert actions[0]["action"] == "send_group_msg"
+    inbound = service.inbounds[0]
+    assert inbound.stage == "build-world"
+    assert inbound.scope == "group"
+    assert inbound.group_id == "100"
+    assert inbound.user_id == "201"
+    assert inbound.message_id == "m_stage_batch_2"
+    assert "200: first build a dragon world" in inbound.text
+    assert "201: add a map" in inbound.text
+    assert inbound.attachments == [{"kind": "image", "fileName": "map.png"}]
+    assert inbound.raw["batched"] is True
+    assert inbound.raw["sourceMessageIds"] == ["m_stage_batch_1", "m_stage_batch_2"]
+    assert runtime.active_group_stages == {"100": "build-world"}
+
+
+@pytest.mark.asyncio
 async def test_stage_session_result_routes_public_private_and_ignores_audit_for_qq_actions():
     service = DeliveryStageSessionService(
         StageSessionResult(

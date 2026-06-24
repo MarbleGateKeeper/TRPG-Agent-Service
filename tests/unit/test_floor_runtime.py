@@ -344,6 +344,26 @@ async def test_go_settles_batch_and_returns_public_and_private_actions():
 
 
 @pytest.mark.asyncio
+async def test_process_run_events_records_selected_messages_before_settle():
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": "〔公开〕settled."}),
+    )
+    events = [
+        group_message("I inspect the door", user_id=200, message_id=8101),
+        group_message("/go", user_id=200, message_id=8102),
+    ]
+
+    actions = await runtime.process_run_events(events)
+
+    assert "8101" in runtime.messages
+    assert "8102" in runtime.messages
+    assert runtime.messages["8101"].text == "I inspect the door"
+    assert runtime.messages["8102"].text == "/go"
+    assert actions[0]["action"] == "send_group_msg"
+    assert actions[0]["params"]["message"] == "settled."
+
+
+@pytest.mark.asyncio
 async def test_clear_natural_language_settle_request_settles_batch():
     runtime = FloorRuntime(
         provider=FakeModelProvider(

@@ -491,6 +491,72 @@ class FloorRuntime:
     def _is_unknown_slash_command(self, text: str) -> bool:
         return text.strip().startswith("/")
 
+    async def process_stage_events(
+        self,
+        stage: str,
+        events: list[NormalizedNapCatEvent],
+        *,
+        activate_group_stage: bool = False,
+        clear_group_stage: bool = False,
+    ) -> list[dict]:
+        if not events:
+            return []
+        trigger = events[-1]
+        body = self._stage_batch_text(events)
+        merged = self._merged_event_for_batch(trigger, body, events)
+        return await self._handle_stage_command_async(
+            merged,
+            stage,
+            body,
+            activate_group_stage=activate_group_stage,
+            clear_group_stage=clear_group_stage,
+        )
+
+    async def process_run_events(self, events: list[NormalizedNapCatEvent]) -> list[dict]:
+        if not events:
+            return []
+        trigger = events[-1]
+        context = self._context_for(trigger)
+        if context is None:
+            return []
+        for event in events:
+            if event.message_id is not None and event.message_id not in self.messages:
+                self._record_message(event, context)
+        if self._safety_pause_active(context.run_id):
+            return self._safety_pause_message(trigger, context)
+        return await self._settle(trigger, context)
+
+    def _stage_batch_text(self, events: list[NormalizedNapCatEvent]) -> str:
+        lines: list[str] = []
+        for event in events:
+            speaker = event.user_id or "unknown"
+            lines.append(f"{speaker}: {event.text}")
+        return "\n".join(lines)
+
+    def _merged_event_for_batch(
+        self,
+        trigger: NormalizedNapCatEvent,
+        body: str,
+        events: list[NormalizedNapCatEvent],
+    ) -> NormalizedNapCatEvent:
+        attachments: list[dict] = []
+        for event in events:
+            attachments.extend(deepcopy(event.attachments))
+        return NormalizedNapCatEvent(
+            kind=trigger.kind,
+            scope=trigger.scope,
+            user_id=trigger.user_id,
+            group_id=trigger.group_id,
+            message_id=trigger.message_id,
+            text=body,
+            raw={
+                "batched": True,
+                "sourceMessageIds": [event.message_id for event in events],
+                "triggerRaw": trigger.raw,
+            },
+            attachments=attachments,
+        )
+
     def _is_stage_cancel_request(self, text: str) -> bool:
         normalized = re.sub(r"\s+", " ", text.strip().casefold())
         normalized = re.sub(r"[，,。.!！?？；;：:]+", " ", normalized)
