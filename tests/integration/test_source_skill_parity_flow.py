@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 
 from trpg_service.ai.providers.base import ModelResponse
@@ -21,11 +23,41 @@ class PurposeSequencedProvider:
 
     async def complete(self, request):
         self.requests.append(request)
-        responses = self.responses_by_purpose[request.purpose]
+        responses = self.responses_by_purpose.get(request.purpose, [])
         count = self.counts.get(request.purpose, 0)
+        if count >= len(responses):
+            raise AssertionError(
+                f"No scripted response for purpose {request.purpose!r} "
+                f"call {count + 1}; available responses: {len(responses)}"
+            )
         self.counts[request.purpose] = count + 1
-        index = min(count, len(responses) - 1)
-        return ModelResponse(text=responses[index], raw={"index": index})
+        return ModelResponse(text=responses[count], raw={"index": count})
+
+
+@pytest.mark.asyncio
+async def test_purpose_sequenced_provider_fails_when_response_script_is_exhausted():
+    provider = PurposeSequencedProvider({"build-world": ["first response"]})
+    request = SimpleNamespace(purpose="build-world")
+
+    first = await provider.complete(request)
+
+    assert first.text == "first response"
+    with pytest.raises(
+        AssertionError,
+        match="build-world.*call.*2.*available.*1",
+    ):
+        await provider.complete(request)
+
+
+@pytest.mark.asyncio
+async def test_purpose_sequenced_provider_fails_when_purpose_is_unconfigured():
+    provider = PurposeSequencedProvider({"build-world": ["first response"]})
+
+    with pytest.raises(
+        AssertionError,
+        match="prepare-world.*call.*1.*available.*0",
+    ):
+        await provider.complete(SimpleNamespace(purpose="prepare-world"))
 
 
 class BridgeResult:
@@ -526,26 +558,27 @@ def test_source_skill_parity_flow_uses_ai_led_stage_sessions_and_real_artifact_h
         public = websocket.receive_json()
         private = websocket.receive_json()
 
-    create_requests = [
-        request for request in provider.requests if request.purpose == "build-world"
-    ]
-    prepare_requests = [
-        request for request in provider.requests if request.purpose == "prepare-world"
-    ]
-    enter_requests = [
-        request for request in provider.requests if request.purpose == "run-world"
-    ]
-    run_requests = [request for request in provider.requests if request.purpose == "run"]
     bindings = client.get("/adapters/napcat/bindings").json()["items"]
 
     assert created["action"] == "send_group_msg"
     assert prepared["action"] == "send_group_msg"
     assert entered["action"] == "send_group_msg"
     assert recorded == {"ok": True, "kind": "message"}
-    assert create_requests[0].purpose == "build-world"
-    assert prepare_requests[0].purpose == "prepare-world"
-    assert enter_requests[0].purpose == "run-world"
-    assert run_requests[0].purpose == "run"
+    assert [request.purpose for request in provider.requests] == [
+        "build-world",
+        "build-world",
+        "build-world",
+        "build-world",
+        "build-world",
+        "prepare-world",
+        "prepare-world",
+        "prepare-world",
+        "prepare-world",
+        "prepare-world",
+        "run-world",
+        "run-world",
+        "run",
+    ]
     assert "trpg build draft" not in messages_json(provider)
     assert scenario_artifact_id.startswith("art_")
     assert prepared_artifact_id.startswith("art_")
