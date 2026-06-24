@@ -20,6 +20,7 @@ from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
 from trpg_service.stage_sessions.build_ledger_tools import StageBuildLedgerTools
 from trpg_service.stage_sessions.build_tools import StageBuildTools
 from trpg_service.stage_sessions.conversation_tools import StageConversationTools
+from trpg_service.stage_sessions.artifact_delivery_tools import ArtifactDeliveryTools
 from trpg_service.stage_sessions.material_tools import StageMaterialTools
 from trpg_service.stage_sessions.napcat_material_tools import NapCatMaterialTools
 from trpg_service.stage_sessions.prepare_bundle_tools import StagePrepareBundleTools
@@ -74,6 +75,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         web_searcher=web_searcher.search,
     )
     napcat_material_tools = NapCatMaterialTools(app.state.napcat_broker)
+    artifact_delivery_tools = ArtifactDeliveryTools(
+        engine=app.state.engine,
+        broker=app.state.napcat_broker,
+    )
     stage_tool_handlers = StageWorkspaceTools().tool_handlers()
     stage_tool_handlers.update(StageConversationTools(app.state.engine).tool_handlers())
     stage_tool_handlers.update(
@@ -100,6 +105,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         stage_material_tools.tool_handlers()
     )
     stage_tool_handlers.update(napcat_material_tools.tool_handlers())
+    stage_tool_handlers.update(artifact_delivery_tools.tool_handlers())
     stage_tool_handlers.update(
         StagePrepareDraftTools(
             validation_bridge=StageJsonValidationBridge(

@@ -1290,6 +1290,17 @@ def test_app_stage_session_service_wires_material_tools(tmp_path):
     assert "list_message_attachments" in tool_names
 
 
+def test_app_stage_session_service_wires_artifact_delivery_tools(tmp_path):
+    app = make_app(tmp_path)
+
+    tool_names = set(app.state.stage_session_service.tool_handlers)
+
+    assert "propose_artifact_delivery" in tool_names
+    assert "record_artifact_delivery_confirmation" in tool_names
+    assert "commit_artifact_group_upload" in tool_names
+    assert "read_artifact_delivery_status" in tool_names
+
+
 def test_app_stage_session_service_wires_workspace_tools(tmp_path):
     app = make_app(tmp_path)
 
@@ -1347,6 +1358,35 @@ def test_app_stage_session_service_filters_compact_tool_specs_for_build(tmp_path
         system_prompt
     )
     assert "seal_prepared_bundle: Package a validated prepare-world session draft" not in (
+        system_prompt
+    )
+
+
+def test_app_delivery_tools_are_listed_in_build_tool_guide(tmp_path):
+    app = make_app(tmp_path)
+    provider = SequentialProvider(["Delivery tools visible."])
+    app.state.stage_session_service.provider = provider
+
+    client = TestClient(app)
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            group_message(
+                810,
+                "/create world Build a small artifact and explain delivery.",
+            )
+        )
+        websocket.receive_json()
+
+    system_prompt = provider.requests[0].messages[0]["content"]
+    assert "propose_artifact_delivery: Create an upload proposal" in system_prompt
+    assert (
+        "record_artifact_delivery_confirmation: Record natural-language player "
+        "confirmation"
+    ) in system_prompt
+    assert "commit_artifact_group_upload: Upload a confirmed registered artifact" in (
+        system_prompt
+    )
+    assert "These are model-callable service tools, not player QQ commands." in (
         system_prompt
     )
 

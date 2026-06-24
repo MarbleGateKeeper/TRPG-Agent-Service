@@ -34,6 +34,7 @@ from trpg_service.stage_sessions.prepare_safety import redacted_private_safety_t
 
 SHARED_STAGE_TOOLS = frozenset(
     {
+        "commit_artifact_group_upload",
         "inspect_artifact",
         "fetch_group_file",
         "import_message_attachment",
@@ -43,9 +44,12 @@ SHARED_STAGE_TOOLS = frozenset(
         "read_conversation_events",
         "read_draft_version",
         "read_material",
+        "read_artifact_delivery_status",
         "record_workspace_note",
+        "record_artifact_delivery_confirmation",
         "register_authoring_material",
         "register_material_ref",
+        "propose_artifact_delivery",
         "save_draft_version",
         "search_web",
         "update_workspace_index",

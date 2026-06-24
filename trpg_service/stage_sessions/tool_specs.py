@@ -79,6 +79,25 @@ def default_stage_tool_specs() -> dict[str, str]:
             "material reference for later read_material. Only works in the current "
             "group context and does not expose local filesystem paths."
         ),
+        "propose_artifact_delivery": (
+            "Create an upload proposal for a service-registered artifact in the "
+            "current QQ group after sealing a final build, prepare, or run artifact. "
+            "The response hides local paths; ask players in natural language before "
+            "recording confirmation."
+        ),
+        "record_artifact_delivery_confirmation": (
+            "Record natural-language player confirmation or refusal for a proposed "
+            "artifact group-file upload. Call this only after the AI has asked the "
+            "group and a player has answered."
+        ),
+        "commit_artifact_group_upload": (
+            "Upload a confirmed registered artifact to the current QQ group files "
+            "through NapCat upload_group_file. Requires a confirmed proposal and "
+            "rejects changed artifact snapshots."
+        ),
+        "read_artifact_delivery_status": (
+            "Read a delivery proposal status without exposing local artifact paths."
+        ),
         "save_scenario_draft": (
             "Save a build-world scenario draft after the AI has created or "
             "revised scenario JSON content. Payload: scenario."
