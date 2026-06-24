@@ -1,0 +1,160 @@
+import asyncio
+from dataclasses import dataclass, field
+from time import monotonic
+
+from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
+from trpg_service.floor.pacing import BUSY_REPLY, GmPacingArbiter, PendingMessage
+
+
+@dataclass
+class ConversationWorker:
+    store: object
+    runtime: object
+    dispatcher: object
+    arbiter: GmPacingArbiter = field(default_factory=GmPacingArbiter)
+
+    async def run_once(self, conversation_key: str, *, stage: str) -> bool:
+        records = self.store.pending_for_conversation(conversation_key)
+        decision = self.arbiter.decide(
+            stage=stage,
+            busy=False,
+            messages=[_pending_message(record) for record in records],
+        )
+        if decision.decision == "wait":
+            return False
+        if decision.decision == "respond_light":
+            await self._send_light_reply(records, decision.public_lead_in or BUSY_REPLY)
+            return False
+        selected_ids = set(decision.selected_message_ids)
+        selected = [record for record in records if record.id in selected_ids]
+        if not selected:
+            return False
+
+        job = self.store.start_job(
+            conversation_key,
+            [record.id for record in selected],
+            kind=decision.decision,
+        )
+        try:
+            if decision.public_lead_in:
+                await self._send_group_text(selected[-1].group_id, decision.public_lead_in)
+            events = [_event_from_record(record) for record in selected]
+            if decision.decision == "process_stage":
+                actions = await self.runtime.process_stage_events(
+                    stage,
+                    events,
+                    activate_group_stage=stage in {"build-world", "prepare-world"},
+                )
+            else:
+                actions = await self.runtime.process_run_events(events)
+            for action in actions:
+                await self.dispatcher.send_action(action)
+            self.store.finish_job(
+                job.id,
+                consumed_event_ids=[record.id for record in selected],
+                result={"decision": decision.decision, "reason": decision.reason},
+            )
+            return True
+        except Exception as exc:
+            self.store.fail_job(job.id, f"{type(exc).__name__}: {exc}")
+            raise
+
+    async def _send_light_reply(self, records: list, text: str) -> None:
+        group_id = next((record.group_id for record in records if record.group_id), None)
+        await self._send_group_text(group_id, text)
+
+    async def _send_group_text(self, group_id: str | None, text: str) -> None:
+        if group_id is None:
+            return
+        await self.dispatcher.send_action(
+            {
+                "action": "send_group_msg",
+                "params": {"group_id": int(group_id), "message": text},
+            }
+        )
+
+
+class ConversationWorkerScheduler:
+    def __init__(self, worker: ConversationWorker) -> None:
+        self.worker = worker
+        self._tasks: dict[str, asyncio.Task] = {}
+        self._busy_reply_at: dict[str, float] = {}
+
+    def is_busy(self, conversation_key: str) -> bool:
+        task = self._tasks.get(conversation_key)
+        return task is not None and not task.done()
+
+    def schedule(self, conversation_key: str, *, stage: str) -> None:
+        if self.is_busy(conversation_key):
+            return
+        self._tasks[conversation_key] = asyncio.create_task(
+            self.run_until_idle(conversation_key, stage=stage)
+        )
+
+    async def run_until_idle(self, conversation_key: str, *, stage: str) -> None:
+        while True:
+            before = [
+                record.id
+                for record in self.worker.store.pending_for_conversation(conversation_key)
+            ]
+            progressed = await self.worker.run_once(conversation_key, stage=stage)
+            after = [
+                record.id
+                for record in self.worker.store.pending_for_conversation(conversation_key)
+            ]
+            if not progressed or not after or after == before:
+                return
+
+    async def maybe_send_busy_reply(
+        self,
+        conversation_key: str,
+        *,
+        group_id: str | None,
+        at_bot: bool,
+        throttle_sec: float = 30.0,
+    ) -> bool:
+        if not at_bot or not self.is_busy(conversation_key) or group_id is None:
+            return False
+        now = monotonic()
+        last = self._busy_reply_at.get(conversation_key, 0.0)
+        if now - last < throttle_sec:
+            return False
+        self._busy_reply_at[conversation_key] = now
+        await self.worker.dispatcher.send_action(
+            {
+                "action": "send_group_msg",
+                "params": {"group_id": int(group_id), "message": BUSY_REPLY},
+            }
+        )
+        return True
+
+def _pending_message(record) -> PendingMessage:
+    return PendingMessage(
+        id=record.id,
+        user_id=record.user_id,
+        text=record.text,
+        at_bot=_contains_at_bot(record.raw or {}),
+    )
+
+
+def _event_from_record(record) -> NormalizedNapCatEvent:
+    return NormalizedNapCatEvent(
+        kind="message",
+        scope=record.scope,
+        user_id=record.user_id,
+        group_id=record.group_id,
+        message_id=record.message_id,
+        text=record.text,
+        raw=record.raw or {},
+        attachments=record.attachments or [],
+    )
+
+
+def _contains_at_bot(raw: dict) -> bool:
+    message = raw.get("message")
+    if not isinstance(message, list):
+        return False
+    return any(
+        isinstance(segment, dict) and segment.get("type") == "at"
+        for segment in message
+    )

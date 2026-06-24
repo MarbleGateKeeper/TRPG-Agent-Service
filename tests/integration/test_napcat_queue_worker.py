@@ -1,0 +1,197 @@
+import pytest
+import asyncio
+
+from trpg_service.floor.pacing import BUILD_LEAD_IN, BUSY_REPLY
+from trpg_service.floor.worker import ConversationWorker, ConversationWorkerScheduler
+from trpg_service.storage.db import create_sqlite_engine, create_tables
+from trpg_service.storage.inbound_queue import InboundQueueStore
+
+
+def make_store(tmp_path) -> InboundQueueStore:
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'queue-worker.db'}")
+    create_tables(engine)
+    return InboundQueueStore(engine)
+
+
+def enqueue(
+    store: InboundQueueStore,
+    message_id: str,
+    text: str,
+    *,
+    group_id: str = "100",
+    user_id: str = "200",
+    raw: dict | None = None,
+):
+    return store.enqueue_event(
+        platform="napcat",
+        scope="group",
+        group_id=group_id,
+        user_id=user_id,
+        message_id=message_id,
+        text=text,
+        raw=raw if raw is not None else {"message_id": message_id},
+        attachments=[],
+    )
+
+
+class FakeRuntime:
+    def __init__(self):
+        self.stage_calls = []
+        self.run_calls = []
+
+    async def process_stage_events(self, stage, events, **kwargs):
+        self.stage_calls.append((stage, list(events), dict(kwargs)))
+        return [
+            {
+                "action": "send_group_msg",
+                "params": {"group_id": 100, "message": "stage output"},
+            }
+        ]
+
+    async def process_run_events(self, events):
+        self.run_calls.append(list(events))
+        return [
+            {
+                "action": "send_group_msg",
+                "params": {"group_id": 100, "message": "run output"},
+            }
+        ]
+
+
+class FakeDispatcher:
+    def __init__(self):
+        self.sent = []
+
+    async def send_action(self, action):
+        self.sent.append(action)
+        return type("Result", (), {"ok": True, "reason": None})()
+
+
+@pytest.mark.asyncio
+async def test_worker_waits_when_arbiter_waits(tmp_path):
+    store = make_store(tmp_path)
+    created = enqueue(store, "m1", "we are still discussing")
+    runtime = FakeRuntime()
+    dispatcher = FakeDispatcher()
+
+    worker = ConversationWorker(store=store, runtime=runtime, dispatcher=dispatcher)
+    await worker.run_once(created.conversation_key, stage="build-world")
+
+    assert [event.id for event in store.pending_for_conversation(created.conversation_key)] == [
+        created.event.id
+    ]
+    assert runtime.stage_calls == []
+    assert dispatcher.sent == []
+
+
+@pytest.mark.asyncio
+async def test_worker_claims_sends_lead_in_processes_stage_and_consumes(tmp_path):
+    store = make_store(tmp_path)
+    created = enqueue(store, "m1", "/create world")
+    runtime = FakeRuntime()
+    dispatcher = FakeDispatcher()
+
+    worker = ConversationWorker(store=store, runtime=runtime, dispatcher=dispatcher)
+    await worker.run_once(created.conversation_key, stage="build-world")
+
+    assert dispatcher.sent[0]["params"]["message"] == BUILD_LEAD_IN
+    assert dispatcher.sent[1]["params"]["message"] == "stage output"
+    assert runtime.stage_calls[0][0] == "build-world"
+    assert runtime.stage_calls[0][1][0].message_id == "m1"
+    assert runtime.stage_calls[0][2] == {"activate_group_stage": True}
+    assert store.pending_for_conversation(created.conversation_key) == []
+
+
+@pytest.mark.asyncio
+async def test_worker_selects_messages_through_stage_trigger(tmp_path):
+    store = make_store(tmp_path)
+    first = enqueue(store, "m1", "first note")
+    second = enqueue(store, "m2", "please generate a draft")
+    later = enqueue(store, "m3", "late note")
+    runtime = FakeRuntime()
+    dispatcher = FakeDispatcher()
+
+    worker = ConversationWorker(store=store, runtime=runtime, dispatcher=dispatcher)
+    await worker.run_once(first.conversation_key, stage="build-world")
+
+    assert [event.message_id for event in runtime.stage_calls[0][1]] == ["m1", "m2"]
+    assert [event.id for event in store.pending_for_conversation(first.conversation_key)] == [
+        later.event.id
+    ]
+    assert second.conversation_key == first.conversation_key
+
+
+@pytest.mark.asyncio
+async def test_worker_routes_run_decision_to_run_runtime(tmp_path):
+    store = make_store(tmp_path)
+    first = enqueue(store, "m1", "I inspect the door")
+    enqueue(store, "m2", "/go")
+    runtime = FakeRuntime()
+    dispatcher = FakeDispatcher()
+
+    worker = ConversationWorker(store=store, runtime=runtime, dispatcher=dispatcher)
+    await worker.run_once(first.conversation_key, stage="run-world")
+
+    assert dispatcher.sent[0]["params"]["message"] != BUILD_LEAD_IN
+    assert [event.message_id for event in runtime.run_calls[0]] == ["m1", "m2"]
+    assert runtime.stage_calls == []
+    assert store.pending_for_conversation(first.conversation_key) == []
+
+
+@pytest.mark.asyncio
+async def test_scheduler_rechecks_pending_after_processing(tmp_path):
+    store = make_store(tmp_path)
+    first = enqueue(store, "m1", "/create world")
+    enqueue(store, "m2", "followup without trigger")
+    runtime = FakeRuntime()
+    dispatcher = FakeDispatcher()
+
+    scheduler = ConversationWorkerScheduler(
+        ConversationWorker(store=store, runtime=runtime, dispatcher=dispatcher)
+    )
+    await scheduler.run_until_idle(first.conversation_key, stage="build-world")
+
+    assert len(runtime.stage_calls) == 1
+    assert [event.message_id for event in store.pending_for_conversation(first.conversation_key)] == [
+        "m2"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_scheduler_sends_throttled_busy_reply_only_for_direct_at(tmp_path):
+    store = make_store(tmp_path)
+    created = enqueue(store, "m1", "/create world")
+    runtime = FakeRuntime()
+    dispatcher = FakeDispatcher()
+    scheduler = ConversationWorkerScheduler(
+        ConversationWorker(store=store, runtime=runtime, dispatcher=dispatcher)
+    )
+    blocker = asyncio.Event()
+    scheduler._tasks[created.conversation_key] = asyncio.create_task(blocker.wait())
+
+    ordinary = await scheduler.maybe_send_busy_reply(
+        created.conversation_key,
+        group_id="100",
+        at_bot=False,
+    )
+    first_at = await scheduler.maybe_send_busy_reply(
+        created.conversation_key,
+        group_id="100",
+        at_bot=True,
+    )
+    throttled_at = await scheduler.maybe_send_busy_reply(
+        created.conversation_key,
+        group_id="100",
+        at_bot=True,
+    )
+
+    assert ordinary is False
+    assert first_at is True
+    assert throttled_at is False
+    assert dispatcher.sent == [
+        {
+            "action": "send_group_msg",
+            "params": {"group_id": 100, "message": BUSY_REPLY},
+        }
+    ]
+    blocker.set()
