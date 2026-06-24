@@ -37,6 +37,11 @@ class StagePreparePlayerTools:
             "seatId": _request_string(request, "seatId"),
             "reviewStatus": _request_string(request, "reviewStatus") or "draft",
             "sourceEventIds": _string_list(request.get("sourceEventIds")),
+            "materialRefs": (
+                _string_list(request.get("materialRefs"))
+                if isinstance(request.get("materialRefs"), list)
+                else None
+            ),
         }
         prepare_workspace = workspace.setdefault("prepareWorkspace", {})
         existing_drafts = prepare_workspace.get("playerCharacterDrafts")
@@ -50,6 +55,8 @@ class StagePreparePlayerTools:
                 entry["castingOptionRef"] = existing.get("castingOptionRef")
             if entry["seatId"] is None:
                 entry["seatId"] = existing.get("seatId")
+            if entry["materialRefs"] is None:
+                entry["materialRefs"] = existing.get("materialRefs")
         validation_error = validate_prepare_character_entry(
             prepare_workspace=prepare_workspace,
             pc_id=pc_id,

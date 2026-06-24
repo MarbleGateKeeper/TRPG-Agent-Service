@@ -218,6 +218,12 @@ class StagePrepareSessionTools:
             )
             if character_validation_error is not None:
                 return character_validation_error
+            character_content_ref_error = self._character_content_ref_error(
+                prepare_workspace,
+                player_characters,
+            )
+            if character_content_ref_error is not None:
+                return character_content_ref_error
             selected_difficulty = (
                 _request_string(request, "selectedDifficulty")
                 or _request_string(
@@ -308,6 +314,48 @@ class StagePrepareSessionTools:
             if isinstance(character, dict):
                 characters.append(dict(character))
         return characters
+
+    def _character_content_ref_error(
+        self,
+        prepare_workspace: dict,
+        player_characters: list[dict],
+    ) -> dict | None:
+        known_refs = self._known_content_refs(prepare_workspace)
+        for character in player_characters:
+            for content_ref in _character_content_refs(character):
+                if content_ref not in known_refs:
+                    return {
+                        "ok": False,
+                        "reason": "unknown_character_content_ref",
+                        "contentRef": content_ref,
+                    }
+        return None
+
+    def _known_content_refs(self, prepare_workspace: dict) -> set[str]:
+        refs: set[str] = set()
+        lobby = self._source_lobby({"prepareWorkspace": prepare_workspace}) or {}
+        for content_ref in _string_list(lobby.get("contentRefs")):
+            refs.add(content_ref)
+        character_creation = lobby.get("characterCreation")
+        if isinstance(character_creation, dict):
+            for content_ref in _string_list(character_creation.get("contentRefs")):
+                refs.add(content_ref)
+        for option in lobby.get("castingOptions") or []:
+            if not isinstance(option, dict):
+                continue
+            for content_ref in _string_list(option.get("contentRefs")):
+                refs.add(content_ref)
+            option_creation = option.get("characterCreation")
+            if isinstance(option_creation, dict):
+                for content_ref in _string_list(option_creation.get("contentRefs")):
+                    refs.add(content_ref)
+        for extension in prepare_workspace.get("contentExtensions") or []:
+            if not isinstance(extension, dict):
+                continue
+            extension_id = _request_string(extension, "id")
+            if extension_id is not None:
+                refs.add(extension_id)
+        return refs
 
     def _confirmation_error(
         self,
@@ -441,7 +489,7 @@ class StagePrepareSessionTools:
             return {"ok": False, "reason": "missing_source_scenario"}
         source_path = _request_string(source_scenario, "path")
         if source_path is None or source_path.startswith("memory://"):
-            return {"ok": False, "reason": "unreadable_source_scenario"}
+            return None
         result = validate_content_extensions(
             Path(source_path),
             content_extensions,
@@ -508,3 +556,22 @@ def _valid_draft_confirmation(value) -> bool:
     return _request_string(value, "summary") is not None and bool(
         _string_list(value.get("sourceEventIds"))
     )
+
+
+def _character_content_refs(value) -> list[str]:
+    refs: list[str] = []
+
+    def visit(node) -> None:
+        if isinstance(node, dict):
+            content_ref = _request_string(node, "contentRef")
+            if content_ref is not None:
+                refs.append(content_ref)
+            for item in node.values():
+                visit(item)
+            return
+        if isinstance(node, list):
+            for item in node:
+                visit(item)
+
+    visit(value)
+    return list(dict.fromkeys(refs))

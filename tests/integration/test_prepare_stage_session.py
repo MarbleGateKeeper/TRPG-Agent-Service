@@ -1,4 +1,5 @@
 import json
+from zipfile import ZipFile
 
 import pytest
 
@@ -7,6 +8,7 @@ from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.stage_sessions.material_tools import StageMaterialTools
+from trpg_service.stage_sessions.prepare_player_tools import StagePreparePlayerTools
 from trpg_service.stage_sessions.prepare_tools import PrepareStageTools
 from trpg_service.stage_sessions.service import InMemoryStageSessionService
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
@@ -25,11 +27,16 @@ class SequentialProvider:
         return ModelResponse(text=self.responses[index], raw={"index": index})
 
 
-def add_artifact_record(engine, kind: str, bundle_manifest: dict | None) -> str:
+def add_artifact_record(
+    engine,
+    kind: str,
+    bundle_manifest: dict | None,
+    path: str | None = None,
+) -> str:
     artifact = ArtifactRecord(
         kind=kind,
         project_id=None,
-        path=f"memory://{kind}",
+        path=path or f"memory://{kind}",
         sha256="8" * 64,
         size_bytes=1,
         schema_name=None,
@@ -41,6 +48,34 @@ def add_artifact_record(engine, kind: str, bundle_manifest: dict | None) -> str:
     )
     with session_scope(engine) as session:
         return add_artifact(session, artifact).id
+
+
+def write_prepare_scenario_bundle(path) -> tuple[str, dict]:
+    manifest = {
+        "bundleType": "scenario",
+        "schemaVersion": "0.1",
+        "scenarioId": "dragon-gate",
+        "producedBy": "build",
+        "handoffTo": "prepare",
+        "primary": {"role": "scenario", "file": "dragon-gate.scn.json"},
+    }
+    scenario = {
+        "meta": {"scenarioId": "dragon-gate", "contentMode": "authored-scenario"},
+        "playerSetup": {
+            "briefSpoilerFree": "A dragon gate waits.",
+            "characterCreation": {
+                "hardRequirements": ["Bring an external concept into table standards."],
+            },
+        },
+        "difficultyPresets": [{"id": "normal", "experienceNote": "Balanced."}],
+    }
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False))
+        archive.writestr(
+            "dragon-gate.scn.json",
+            json.dumps(scenario, ensure_ascii=False),
+        )
+    return str(path), manifest
 
 
 def message_payload(request, heading: str) -> dict:
@@ -286,3 +321,121 @@ async def test_prepare_runtime_does_not_extract_artifact_id_before_model(tmp_pat
         "scenarioId": "dragon-gate",
         "path": "memory://scenario-bundle",
     }
+
+
+@pytest.mark.asyncio
+async def test_prepare_ai_preserves_external_character_concept_refs(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'prepare-external.db'}")
+    create_tables(engine)
+    bundle_path, manifest = write_prepare_scenario_bundle(
+        tmp_path / "dragon-gate.scenario-bundle.zip"
+    )
+    scenario_id = add_artifact_record(
+        engine,
+        "scenario-bundle",
+        manifest,
+        path=bundle_path,
+    )
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "select_1",
+                            "tool": "select_scenario_bundle",
+                            "artifactId": scenario_id,
+                        }
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps(
+                {"toolRequests": [{"id": "read_1", "tool": "read_scenario_lobby"}]},
+                ensure_ascii=False,
+            ),
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "mat_1",
+                            "tool": "register_material_ref",
+                            "kind": "url",
+                            "url": "https://example.test/character-note",
+                            "title": "player reference",
+                        },
+                        {
+                            "id": "pc_1",
+                            "tool": "save_player_character_draft",
+                            "characterId": "pc_imported",
+                            "reviewStatus": "draft",
+                            "character": {
+                                "id": "pc_imported",
+                                "name": "Imported Archivist",
+                                "stats": {},
+                            },
+                            "sourceEventIds": ["m_character"],
+                            "materialRefs": ["mat_1"],
+                        },
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            "我先把这个外部角色概念作为草稿接住，接下来会按本世界的入场标准和你一起改到能上桌。",
+        ]
+    )
+    prepare_tools = PrepareStageTools(engine=engine)
+    tool_handlers = StageMaterialTools(engine=engine).tool_handlers()
+    tool_handlers.update(prepare_tools.tool_handlers())
+    tool_handlers.update(StagePreparePlayerTools().tool_handlers())
+    stage_service = InMemoryStageSessionService(
+        provider=provider,
+        tool_handlers=tool_handlers,
+    )
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=stage_service,
+    )
+    user_text = (
+        "我想导入这个外部角色概念：https://example.test/character-note，"
+        "不要先把它改写成固定字段。"
+    )
+
+    actions = await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text=f"/prepare world {user_text}",
+            group_id="100",
+            user_id="200",
+            message_id="m_character",
+            raw={},
+        )
+    )
+
+    first_inbound = message_payload(provider.requests[0], "STAGE_INBOUND")
+    assert first_inbound["text"] == user_text
+    assert actions[0]["params"]["message"] == (
+        "我先把这个外部角色概念作为草稿接住，接下来会按本世界的入场标准和你一起改到能上桌。"
+    )
+    assert stage_service.workspace["materialIndex"] == [
+        {
+            "id": "mat_1",
+            "kind": "url",
+            "url": "https://example.test/character-note",
+            "title": "player reference",
+        }
+    ]
+    assert stage_service.workspace["prepareWorkspace"]["playerCharacterDrafts"] == [
+        {
+            "pcId": "pc_imported",
+            "character": {
+                "id": "pc_imported",
+                "name": "Imported Archivist",
+                "stats": {},
+            },
+            "reviewStatus": "draft",
+            "sourceEventIds": ["m_character"],
+            "materialRefs": ["mat_1"],
+        }
+    ]

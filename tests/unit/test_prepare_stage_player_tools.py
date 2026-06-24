@@ -71,6 +71,37 @@ def test_save_player_character_draft_upserts_character_and_casting_pointer():
     ]
 
 
+def test_save_player_character_draft_preserves_material_refs():
+    tools = StagePreparePlayerTools()
+    workspace = {}
+
+    result = tools.save_player_character_draft(
+        {
+            "pcId": "pc_imported",
+            "character": {"id": "pc_imported", "name": "Imported Archivist", "stats": {}},
+            "reviewStatus": "draft",
+            "sourceEventIds": ["m_character"],
+            "materialRefs": ["mat_1", "mat_2"],
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert workspace["prepareWorkspace"]["playerCharacterDrafts"] == [
+        {
+            "pcId": "pc_imported",
+            "character": {
+                "id": "pc_imported",
+                "name": "Imported Archivist",
+                "stats": {},
+            },
+            "reviewStatus": "draft",
+            "sourceEventIds": ["m_character"],
+            "materialRefs": ["mat_1", "mat_2"],
+        }
+    ]
+
+
 def test_confirmed_player_character_requires_confirmation_source_without_mutation():
     tools = StagePreparePlayerTools()
     workspace = {

@@ -116,11 +116,18 @@ class StageMaterialTools:
     def register_material_ref(self, request: dict, workspace: dict) -> dict:
         material = request.get("material")
         if not isinstance(material, dict):
+            material = _material_from_request(request)
+        if not isinstance(material, dict):
             return {"ok": False, "reason": "missing_material"}
         material = dict(material)
         material_id = material.get("id")
         if not isinstance(material_id, str) or not material_id.strip():
-            material["id"] = f"mat_{uuid4().hex}"
+            request_id = request.get("id")
+            material["id"] = (
+                request_id
+                if isinstance(request_id, str) and request_id.strip()
+                else f"mat_{uuid4().hex}"
+            )
         workspace.setdefault("materialIndex", []).append(material)
         return {"ok": True, "material": material}
 
@@ -640,3 +647,24 @@ def _source_summary(source: dict | None) -> dict | None:
 
 def _without_none(value: dict) -> dict:
     return {key: item for key, item in value.items() if item is not None}
+
+
+def _material_from_request(request: dict) -> dict | None:
+    kind = request.get("kind")
+    if not isinstance(kind, str) or not kind.strip():
+        return None
+    material = {"kind": kind.strip()}
+    for field in (
+        "id",
+        "url",
+        "title",
+        "artifactId",
+        "member",
+        "offset",
+        "limit",
+        "summary",
+        "searchQuery",
+    ):
+        if field in request:
+            material[field] = request[field]
+    return material

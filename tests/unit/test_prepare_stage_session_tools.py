@@ -69,6 +69,40 @@ def write_rule_package_scenario_bundle(path):
     return path
 
 
+def authored_prepare_workspace_with_confirmed_character():
+    return {
+        "prepareWorkspace": {
+            "sourceScenario": {"scenarioId": "dragon-gate"},
+            "playerCharacterDrafts": [
+                {
+                    "pcId": "pc_drake",
+                    "character": {"id": "pc_drake", "name": "Drake", "stats": {}},
+                    "reviewStatus": "confirmed",
+                    "confirmation": {
+                        "summary": "Drake confirmed.",
+                        "sourceEventIds": ["m_confirm_pc"],
+                    },
+                }
+            ],
+            "tableChoices": {"selectedDifficulty": "normal"},
+            "safetyDraft": {"stopSignal": "pause"},
+            "confirmationLedger": {
+                "playerCharacters": [
+                    {
+                        "pcId": "pc_drake",
+                        "summary": "Drake confirmed.",
+                        "sourceEventIds": ["m_confirm_pc"],
+                    }
+                ],
+                "table": {
+                    "summary": "Table confirmed.",
+                    "sourceEventIds": ["m_confirm_table"],
+                },
+            },
+        }
+    }
+
+
 def test_save_table_choices_merges_difficulty_and_optional_rules():
     tools = StagePrepareSessionTools()
     workspace = {}
@@ -488,6 +522,47 @@ def test_assemble_session_draft_builds_schema_shaped_session_from_workspace(tmp_
         "title": "Dragon Gate table",
     }
     assert workspace["draftVersions"][0]["content"] == session
+
+
+def test_assemble_session_draft_preserves_character_refs_to_confirmed_content_extensions(tmp_path):
+    tools = StagePrepareSessionTools()
+    extension = {
+        "id": "ext_career_skycartographer",
+        "type": "career",
+        "def": {"id": "skycartographer", "type": "career", "name": "Sky Cartographer"},
+        "reviewStatus": "confirmed",
+        "sourceEventIds": ["m_ext"],
+    }
+    workspace = authored_prepare_workspace_with_confirmed_character()
+    workspace["prepareWorkspace"]["contentExtensions"] = [extension]
+    workspace["prepareWorkspace"]["playerCharacterDrafts"][0]["character"]["mechanics"] = [
+        {"contentRef": "ext_career_skycartographer"}
+    ]
+
+    result = tools.assemble_session_draft({"draftId": "draft_ext"}, workspace)
+
+    assert result["ok"] is True
+    assert result["session"]["contentExtensions"] == [extension]
+    assert result["session"]["playerCharacters"][0]["mechanics"] == [
+        {"contentRef": "ext_career_skycartographer"}
+    ]
+
+
+def test_assemble_session_draft_rejects_unknown_character_content_ref():
+    tools = StagePrepareSessionTools()
+    workspace = authored_prepare_workspace_with_confirmed_character()
+    workspace["prepareWorkspace"]["playerCharacterDrafts"][0]["character"]["mechanics"] = [
+        {"contentRef": "missing_career"}
+    ]
+
+    result = tools.assemble_session_draft({"draftId": "draft_ext"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "unknown_character_content_ref",
+        "contentRef": "missing_career",
+    }
+    assert "draftVersions" not in workspace
 
 
 def test_assemble_session_draft_allows_toolkit_table_generation_without_fixed_characters():
