@@ -66,7 +66,17 @@ def _session_last_activity(stage_session: StageSessionRecord) -> datetime:
 
 def _creative_text(command_text: str) -> str | None:
     text = command_text.strip()
-    if not text or text.startswith("/"):
+    if not text:
+        return None
+    lowered = text.casefold()
+    for command in ("/create world", "/build world", "/start world"):
+        normalized_command = command.casefold()
+        if lowered == normalized_command:
+            return None
+        if lowered.startswith(normalized_command + " "):
+            creative_text = text[len(command) :].strip()
+            return creative_text or None
+    if text.startswith("/"):
         return None
     return text
 

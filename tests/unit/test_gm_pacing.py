@@ -45,6 +45,26 @@ def test_entry_command_processes_stage_with_lead_in():
     assert result.public_lead_in
 
 
+def test_build_world_entry_command_processes_stage_with_lead_in():
+    result = GmPacingArbiter().decide(
+        stage="build-world",
+        busy=False,
+        messages=[
+            PendingMessage(
+                id="m1",
+                user_id="200",
+                text="/build world dragon courts",
+                at_bot=False,
+            )
+        ],
+    )
+
+    assert result.decision == "process_stage"
+    assert result.reason == "entry_command"
+    assert result.selected_message_ids == ["m1"]
+    assert result.public_lead_in
+
+
 def test_entry_command_with_tail_still_processes_only_entry_message():
     result = GmPacingArbiter().decide(
         stage="build-world",

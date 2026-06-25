@@ -363,6 +363,7 @@ def _elapsed_seconds(start: datetime, end: datetime) -> float:
 
 _ENTRY_COMMANDS = {
     "/create world",
+    "/build world",
     "/start world",
     "/prepare world",
     "/enter world",

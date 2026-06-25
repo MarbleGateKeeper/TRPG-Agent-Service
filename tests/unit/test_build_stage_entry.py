@@ -10,6 +10,7 @@ from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.stage_sessions.scripted import ScriptedStageSessionService
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import StageSessionRecord
+from trpg_service.storage.stage_routes import StageRouteBindingStore
 
 
 PUBLIC_BASE_URL = "https://workbench.example.test"
@@ -41,6 +42,7 @@ def make_runtime(tmp_path):
         provider=FakeModelProvider({"run": ""}),
         context_resolver=lambda _event: None,
         stage_session_service=stage_service,
+        stage_route_store=StageRouteBindingStore(engine),
     )
     runtime.build_workbench_session_service = BuildWorkbenchSessionService(engine)
     runtime.public_base_url = PUBLIC_BASE_URL
@@ -119,6 +121,9 @@ async def test_build_world_alias_creates_workbench_and_private_link(tmp_path):
 
     workbenches = active_build_workbenches(engine)
     assert len(workbenches) == 1
+    session_data = workbenches[0].workspace["buildWorkbench"]["session"]
+    assert session_data["createdFromCommand"] == "/build world dragon courts"
+    assert session_data["pendingLaunchIntent"] is None
     assert private_link(actions).startswith(
         f"{PUBLIC_BASE_URL}/build-workbench/{workbenches[0].id}?token=bw_"
     )
@@ -161,6 +166,7 @@ async def test_repeat_create_world_with_new_text_records_pending_intent(tmp_path
 
     [workbench] = active_build_workbenches(engine)
     session_data = workbench.workspace["buildWorkbench"]["session"]
+    assert session_data["createdFromCommand"] == "/create world dragon courts"
     assert session_data["pendingLaunchIntent"]["text"] == (
         "add a glass moon over the capital"
     )
@@ -228,6 +234,87 @@ async def test_private_message_failure_does_not_leak_token_to_group(tmp_path):
     assert any("private" in message.casefold() for message in group_visible)
     assert all("bw_" not in message for message in group_visible)
     assert all("/build-workbench/" not in message for message in group_visible)
+
+
+@pytest.mark.asyncio
+async def test_queue_build_world_entry_preserves_full_command_and_opens_workbench(tmp_path):
+    from trpg_service.floor.worker import ConversationWorker
+    from trpg_service.storage.inbound_queue import InboundQueueStore
+
+    runtime, engine, stage_service = make_runtime(tmp_path)
+    store = InboundQueueStore(engine)
+    result = store.enqueue_event(
+        platform="napcat",
+        scope="group",
+        group_id="100",
+        user_id="200",
+        message_id="m_build_queue",
+        text="/build world dragon courts",
+        route_stage="build-world",
+        route_text="/build world dragon courts",
+        raw={},
+        attachments=[],
+    )
+
+    class RecordingDispatcher:
+        def __init__(self):
+            self.actions = []
+
+        async def send_action(self, action):
+            self.actions.append(action)
+            return type("Result", (), {"ok": True, "reason": None})()
+
+    dispatcher = RecordingDispatcher()
+    worker = ConversationWorker(store=store, runtime=runtime, dispatcher=dispatcher)
+
+    handled = await worker.run_once(result.conversation_key, stage="build-world")
+
+    [workbench] = active_build_workbenches(engine)
+    session_data = workbench.workspace["buildWorkbench"]["session"]
+    assert handled is True
+    assert session_data["createdFromCommand"] == "/build world dragon courts"
+    assert session_data["pendingLaunchIntent"] is None
+    assert stage_service.inbounds == []
+    assert [action["action"] for action in dispatcher.actions] == [
+        "send_group_msg",
+        "send_private_msg",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_create_world_clears_stale_build_stage_routes_before_workbench_entry(tmp_path):
+    runtime, engine, stage_service = make_runtime(tmp_path)
+    route_store = runtime.stage_route_store
+    assert route_store is not None
+
+    route_store.activate_group_stage("100", "build-world")
+    route_store.bind_private_stage("200", "100", "build-world")
+    runtime.active_group_stages["100"] = "build-world"
+    runtime.private_stage_contexts_by_user["200"] = ("100", "build-world")
+
+    await runtime.handle_event(
+        build_entry_event("/create world dragon courts", message_id="m_create")
+    )
+
+    assert route_store.active_group_stage("100") is None
+    assert route_store.private_stage_context("200") is None
+    assert runtime.active_group_stages == {}
+    assert runtime.private_stage_contexts_by_user == {}
+
+    [workbench_before] = active_build_workbenches(engine)
+    workspace_before = workbench_before.workspace
+    actions = await runtime.handle_event(
+        build_entry_event(
+            "add memory politics before drafting",
+            user_id="201",
+            message_id="m_follow",
+        )
+    )
+
+    [workbench_after] = active_build_workbenches(engine)
+    assert actions == []
+    assert stage_service.inbounds == []
+    assert workbench_after.workspace == workspace_before
 
 
 @pytest.mark.asyncio

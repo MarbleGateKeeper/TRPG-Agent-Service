@@ -1,5 +1,6 @@
 from fastapi.testclient import TestClient
 import pytest
+from sqlalchemy import select
 from starlette.websockets import WebSocketDisconnect
 
 from trpg_service.api.napcat import ENTRY_ACK
@@ -9,6 +10,7 @@ from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.floor.pacing import ModelPacingArbiter
 from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
 from trpg_service.storage.db import session_scope
+from trpg_service.storage.models import StageSessionRecord
 from trpg_service.storage.repositories import (
     append_stage_session_event,
     get_or_create_stage_session,
@@ -213,6 +215,39 @@ def test_diagnostics_endpoint_reports_model_runtime_after_service_model_call(tmp
     assert runtime["cache"]["hits"] == 0
     assert runtime["lastRequest"] is None
     assert "雨夜列车" not in response.text
+
+
+def test_napcat_build_world_entry_persists_full_original_command(tmp_path):
+    app = create_app(settings=make_settings(tmp_path))
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat") as websocket:
+        websocket.send_json(
+            {
+                "post_type": "message",
+                "message_type": "group",
+                "group_id": 10001,
+                "user_id": 90001,
+                "message_id": 2,
+                "raw_message": "/build world dragon courts",
+            }
+        )
+        receive_build_workbench_entry_outputs(websocket, group_id=10001)
+
+    with session_scope(app.state.engine) as session:
+        record = session.scalar(
+            select(StageSessionRecord).where(
+                StageSessionRecord.stage == "build-world",
+                StageSessionRecord.group_id == "10001",
+                StageSessionRecord.user_id == "90001",
+                StageSessionRecord.status == "active",
+            )
+        )
+        assert record is not None
+        assert (
+            record.workspace["buildWorkbench"]["session"]["createdFromCommand"]
+            == "/build world dragon courts"
+        )
 
 
 def test_diagnostics_endpoint_reports_run_model_override_without_secrets(tmp_path):

@@ -247,26 +247,12 @@ class FloorRuntime:
                 clear_group_stage=True,
             )
         if (
-            build_workbench_intent := self._command_body(
+            self._command_body(
                 text,
                 ("/create world", "/build world", "/start world"),
             )
         ) is not None:
-            return self._handle_build_workbench_entry(event, build_workbench_intent)
-        if (
-            create_world_brief := self._command_body(
-                text,
-                ("/create world", "/build world", "/start world"),
-            )
-        ) is not None:
-            if self.stage_session_service is None:
-                if not create_world_brief:
-                    return self._group_message(
-                        event.group_id,
-                        "用法：/create world <自然语言创作需求>",
-                    )
-                return self._stage_session_unavailable(event, "启动世界创建")
-            return self._handle_build_workbench_entry(event, create_world_brief)
+            return self._handle_build_workbench_entry(event, text)
         if (
             prepare_world_body := self._command_body(text, ("/prepare world",))
         ) is not None:
@@ -1324,6 +1310,15 @@ class FloorRuntime:
             return self._group_message(
                 event.group_id,
                 "Build workbench service is not configured. Please try again later.",
+            )
+        active_stage = self.active_group_stages.get(event.group_id)
+        if active_stage is None and self.stage_route_store is not None:
+            active_stage = self.stage_route_store.active_group_stage(event.group_id)
+        if active_stage == "build-world":
+            self._clear_group_stage(
+                event.group_id,
+                stage="build-world",
+                cancelled_by=self._stage_cancel_record(event, command_text),
             )
         entry = self.build_workbench_session_service.ensure_workbench(
             event.group_id,
