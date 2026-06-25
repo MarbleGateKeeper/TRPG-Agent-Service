@@ -1,0 +1,198 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import mimetypes
+from pathlib import Path
+
+from sqlalchemy.engine import Engine
+
+from trpg_service.storage.db import session_scope
+from trpg_service.storage.models import utcnow
+from trpg_service.storage.repositories import get_artifact, get_stage_session
+
+
+def _now() -> datetime:
+    return utcnow()
+
+
+def _aware_utc(value: datetime | None) -> datetime:
+    if value is None:
+        return _now()
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _iso(value: datetime) -> str:
+    return _aware_utc(value).isoformat()
+
+
+def _parse_iso(value: str | None) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return _aware_utc(parsed)
+
+
+def _build_workbench(workspace: dict) -> dict:
+    workbench = workspace.get("buildWorkbench")
+    if not isinstance(workbench, dict):
+        return {}
+    return workbench
+
+
+def _workbench_session(workspace: dict) -> dict:
+    session_data = _build_workbench(workspace).get("session")
+    if not isinstance(session_data, dict):
+        return {}
+    return session_data
+
+
+def _owner_user_id(workspace: dict, stage_session) -> str | None:
+    session_data = _workbench_session(workspace)
+    owner_user_id = session_data.get("ownerUserId")
+    if owner_user_id is None:
+        owner_user_id = stage_session.user_id
+    if not isinstance(owner_user_id, str):
+        return None
+    owner_user_id = owner_user_id.strip()
+    return owner_user_id or None
+
+
+def _group_id(workspace: dict, stage_session) -> str | None:
+    session_data = _workbench_session(workspace)
+    group_id = session_data.get("groupId")
+    if group_id is None:
+        group_id = stage_session.group_id
+    if not isinstance(group_id, str):
+        return None
+    group_id = group_id.strip()
+    return group_id or None
+
+
+def _visible_artifact_ids(workspace: dict) -> set[str]:
+    workbench = _build_workbench(workspace)
+    session_data = _workbench_session(workspace)
+    visible: set[str] = set()
+    sealed_artifact_ids = session_data.get("sealedArtifactIds")
+    if isinstance(sealed_artifact_ids, list):
+        visible.update(
+            artifact_id.strip()
+            for artifact_id in sealed_artifact_ids
+            if isinstance(artifact_id, str) and artifact_id.strip()
+        )
+    materials = workbench.get("materials")
+    if isinstance(materials, list):
+        for material in materials:
+            if not isinstance(material, dict):
+                continue
+            artifact_id = material.get("artifactId")
+            if isinstance(artifact_id, str) and artifact_id.strip():
+                visible.add(artifact_id.strip())
+    return visible
+
+
+def _source_value(source: dict, *keys: str) -> str | None:
+    for key in keys:
+        value = source.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _artifact_source_matches_workbench(
+    source: dict,
+    *,
+    stage_session_id: str,
+    owner_user_id: str,
+    group_id: str | None,
+) -> bool:
+    source_type = _source_value(source, "type")
+    if source_type == "build-workbench-upload":
+        return (
+            _source_value(source, "stageSessionId") == stage_session_id
+            and _source_value(source, "ownerUserId", "userId") == owner_user_id
+            and (
+                group_id is None
+                or _source_value(source, "groupId") == group_id
+            )
+        )
+    if source_type == "build-world-stage":
+        source_stage_session_id = _source_value(source, "stageSessionId")
+        if source_stage_session_id is not None:
+            return source_stage_session_id == stage_session_id
+        source_owner_user_id = _source_value(source, "ownerUserId", "userId")
+        source_group_id = _source_value(source, "groupId")
+        return (
+            source_owner_user_id == owner_user_id
+            and (group_id is None or source_group_id == group_id)
+        )
+    return False
+
+
+@dataclass(frozen=True)
+class AuthorizedDownload:
+    artifact_id: str
+    filename: str
+    media_type: str
+    path: Path
+    size_bytes: int
+
+
+class BuildWorkbenchDownloadService:
+    def __init__(self, engine: Engine):
+        self.engine = engine
+
+    def authorize_download(self, stage_session_id, owner_user_id, artifact_id, now=None) -> AuthorizedDownload:
+        timestamp = _aware_utc(now)
+        with session_scope(self.engine) as session:
+            stage_session = get_stage_session(session, stage_session_id)
+            if stage_session is None:
+                raise ValueError("stage_session_not_found")
+            if stage_session.stage != "build-world":
+                raise ValueError("not_build_world_session")
+            workspace = dict(stage_session.workspace or {})
+            authoritative_owner = _owner_user_id(workspace, stage_session)
+            if authoritative_owner != owner_user_id:
+                raise ValueError("owner_user_id_mismatch")
+            expires_at = _parse_iso(_workbench_session(workspace).get("artifactRetentionExpiresAt"))
+            if expires_at is not None and expires_at <= timestamp:
+                raise ValueError("artifact_expired")
+            if artifact_id not in _visible_artifact_ids(workspace):
+                raise ValueError("artifact_not_visible")
+            artifact = get_artifact(session, artifact_id)
+            if artifact is None:
+                raise ValueError("artifact_not_found")
+            if not _artifact_source_matches_workbench(
+                dict(artifact.source or {}),
+                stage_session_id=stage_session.id,
+                owner_user_id=owner_user_id,
+                group_id=_group_id(workspace, stage_session),
+            ):
+                raise ValueError("artifact_not_visible")
+            path = Path(artifact.path)
+            if not path.exists() or not path.is_file():
+                raise ValueError("artifact_file_not_found")
+            media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+            return AuthorizedDownload(
+                artifact_id=artifact.id,
+                filename=path.name,
+                media_type=media_type,
+                path=path,
+                size_bytes=artifact.size_bytes,
+            )
+
+    def record_download(self, workspace, artifact_id, owner_user_id, now=None) -> dict:
+        workbench = workspace.setdefault("buildWorkbench", {})
+        downloads = workbench.setdefault("downloads", [])
+        entry = {
+            "artifactId": artifact_id,
+            "ownerUserId": owner_user_id,
+            "downloadedAt": _iso(_aware_utc(now)),
+        }
+        downloads.append(entry)
+        return entry

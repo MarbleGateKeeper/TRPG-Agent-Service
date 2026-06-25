@@ -1,6 +1,14 @@
 from fastapi import FastAPI
 
-from trpg_service.api import artifacts, napcat, napcat_bindings, outbox, runs, tables
+from trpg_service.api import (
+    artifacts,
+    build_workbench,
+    napcat,
+    napcat_bindings,
+    outbox,
+    runs,
+    tables,
+)
 from trpg_service.adapters.napcat.broker import NapCatActionBroker
 from trpg_service.adapters.napcat.dispatcher import NapCatActionDispatcher
 from trpg_service.ai.providers.factory import create_model_provider
@@ -183,6 +191,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.conversation_worker
     )
     app.include_router(artifacts.router)
+    app.include_router(build_workbench.router)
     app.include_router(tables.router)
     app.include_router(runs.router)
     app.include_router(outbox.router)

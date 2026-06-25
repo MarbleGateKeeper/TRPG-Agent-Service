@@ -1,9 +1,12 @@
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from trpg_service.api.multipart import parse_multipart_request
 from trpg_service.artifacts.registry import ArtifactRegistry
+from trpg_service.artifacts.types import BundleManifestRejected
 from trpg_service.engine_bridge.bundle import BundleBridge
 from trpg_service.engine_bridge.validate import ValidationBridge
 from trpg_service.skill_source.loader import SkillSourceError, SkillSourceLoader
@@ -17,19 +20,49 @@ class ImportArtifactRequest(BaseModel):
     source_path: Path = Field(alias="sourcePath")
 
 
+_UNSAFE_VALIDATION_REPORT_KEYS = {"stdout", "stderr", "command"}
+
+
+def _safe_validation_report(value):
+    if isinstance(value, dict):
+        return {
+            key: _safe_validation_report(item)
+            for key, item in value.items()
+            if key not in _UNSAFE_VALIDATION_REPORT_KEYS
+        }
+    if isinstance(value, list):
+        return [_safe_validation_report(item) for item in value]
+    return value
+
+
 def artifact_payload(artifact) -> dict:
+    source = dict(artifact.source or {})
+    source.pop("sourcePath", None)
     return {
         "id": artifact.id,
         "kind": artifact.kind,
-        "path": artifact.path,
         "sha256": artifact.sha256,
         "sizeBytes": artifact.size_bytes,
         "validationStatus": artifact.validation_status,
-        "validationReport": artifact.validation_report,
+        "validationReport": _safe_validation_report(artifact.validation_report),
         "bundleStatus": artifact.bundle_status,
         "bundleManifest": artifact.bundle_manifest,
-        "source": artifact.source,
+        "source": source,
     }
+
+
+def _safe_artifact_payload(artifact) -> dict:
+    return artifact_payload(artifact)
+
+
+def _write_upload_to_temp_file(filename: str, content: bytes, temp_dir: Path) -> Path:
+    filename = Path(filename or "upload.bin").name.strip() or "upload.bin"
+    target = temp_dir / filename
+    if len(content) > 25 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="upload_too_large")
+    with target.open("wb") as handle:
+        handle.write(content)
+    return target
 
 
 @router.post("/import")
@@ -42,7 +75,7 @@ def import_artifact(payload: ImportArtifactRequest, request: Request) -> dict:
     except SkillSourceError as exc:
         raise HTTPException(
             status_code=400,
-            detail=f"refusing to import source Skill path: {source_path}",
+            detail="refusing to import source Skill path",
         ) from exc
     if not source_path.exists() or not source_path.is_file():
         raise HTTPException(status_code=404, detail="source file not found")
@@ -52,8 +85,38 @@ def import_artifact(payload: ImportArtifactRequest, request: Request) -> dict:
         bundle_bridge=BundleBridge(settings.trpg_skill_source),
     )
     with session_scope(request.app.state.engine) as session:
-        artifact = registry.import_file(session, source_path, source_type="imported-local")
-        return artifact_payload(artifact)
+        try:
+            artifact = registry.import_file(session, source_path, source_type="imported-local")
+        except BundleManifestRejected as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
+        return _safe_artifact_payload(artifact)
+
+
+@router.post("/upload")
+async def upload_artifact(request: Request) -> dict:
+    _, files = await parse_multipart_request(request)
+    file = files.get("file")
+    if file is None:
+        raise HTTPException(status_code=400, detail="missing_file")
+    settings = request.app.state.settings
+    settings.trpg_artifact_root.mkdir(parents=True, exist_ok=True)
+    registry = ArtifactRegistry(
+        artifact_root=settings.trpg_artifact_root,
+        validation_bridge=ValidationBridge(settings.trpg_skill_source),
+        bundle_bridge=BundleBridge(settings.trpg_skill_source),
+    )
+    with TemporaryDirectory(prefix="artifact-upload-", dir=settings.trpg_artifact_root) as temp_dir:
+        source_path = _write_upload_to_temp_file(file.filename, file.content, Path(temp_dir))
+        with session_scope(request.app.state.engine) as session:
+            try:
+                artifact = registry.import_file(
+                    session,
+                    source_path,
+                    source_type="uploaded-multipart",
+                )
+            except BundleManifestRejected as exc:
+                raise HTTPException(status_code=413, detail=str(exc)) from exc
+            return _safe_artifact_payload(artifact)
 
 
 @router.get("/{artifact_id}")
@@ -62,4 +125,4 @@ def read_artifact(artifact_id: str, request: Request) -> dict:
         artifact = get_artifact(session, artifact_id)
         if artifact is None:
             raise HTTPException(status_code=404, detail="artifact not found")
-        return artifact_payload(artifact)
+        return _safe_artifact_payload(artifact)

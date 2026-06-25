@@ -4,6 +4,15 @@ from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
 
+MAX_BUNDLE_MANIFEST_BYTES = 1024 * 1024
+MAX_BUNDLE_MANIFEST_COMPRESSION_RATIO = 200
+_MANIFEST_COMPRESSION_RATIO_MIN_BYTES = 64 * 1024
+
+
+class BundleManifestRejected(ValueError):
+    pass
+
+
 class ArtifactKind(StrEnum):
     SCENARIO_JSON = "scenario-json"
     SCENARIO_BUNDLE = "scenario-bundle"
@@ -48,6 +57,15 @@ def detect_artifact_kind(path_or_name: str | Path) -> ArtifactKind:
 def read_bundle_manifest(path: str | Path) -> dict | None:
     try:
         with ZipFile(path, "r") as archive:
+            info = archive.getinfo("manifest.json")
+            if info.file_size > MAX_BUNDLE_MANIFEST_BYTES:
+                raise BundleManifestRejected("bundle_manifest_too_large")
+            if (
+                info.file_size > _MANIFEST_COMPRESSION_RATIO_MIN_BYTES
+                and info.compress_size > 0
+                and info.file_size / info.compress_size > MAX_BUNDLE_MANIFEST_COMPRESSION_RATIO
+            ):
+                raise BundleManifestRejected("bundle_manifest_compression_ratio_too_high")
             return json.loads(archive.read("manifest.json").decode("utf-8"))
     except (BadZipFile, KeyError, OSError, json.JSONDecodeError):
         return None
