@@ -12,6 +12,7 @@ from zipfile import ZipFile
 from sqlalchemy.engine import Engine
 
 from trpg_service.artifacts.hashing import sha256_file
+from trpg_service.build_workbench.readiness import build_workbench_readiness
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
@@ -137,6 +138,9 @@ class StageBuildBundleTools:
                 "reason": "missing_bundle_bridge",
                 "draftId": draft.get("id"),
             }
+        readiness_error = self._workbench_readiness_error(workspace, "scenario")
+        if readiness_error is not None:
+            return readiness_error
         scenario_id = self._scenario_id(request, scenario)
         safe_id = self._safe_bundle_id(scenario_id)
         scenario_file = f"{safe_id}.scn.json"
@@ -195,6 +199,12 @@ class StageBuildBundleTools:
                 "validationStatus": artifact.validation_status,
             }
             scenario_bundle_workspace = {**scenario_bundle, "path": artifact.path}
+            self._record_sealed_workbench_artifact(
+                workspace,
+                product_type="scenario",
+                artifact=artifact,
+                draft_id=draft["id"],
+            )
         build_workspace = workspace.setdefault("buildWorkspace", {})
         build_workspace["sealedScenarioBundle"] = scenario_bundle_workspace
         draft["sealedScenarioBundle"] = scenario_bundle_workspace
@@ -227,6 +237,12 @@ class StageBuildBundleTools:
         )
         if preseal_error is not None:
             return preseal_error
+        readiness_error = self._workbench_readiness_error(
+            workspace,
+            "background-package",
+        )
+        if readiness_error is not None:
+            return readiness_error
         package_id = self._package_id(request, package, "background-package")
         package_file = f"{package_id}.bgpkg.json"
         manifest = self._build_library_manifest(
@@ -275,6 +291,12 @@ class StageBuildBundleTools:
                 "validationStatus": artifact.validation_status,
             }
             background_package_workspace = {**background_package, "path": artifact.path}
+            self._record_sealed_workbench_artifact(
+                workspace,
+                product_type="background-package",
+                artifact=artifact,
+                draft_id=draft["id"],
+            )
         build_workspace = workspace.setdefault("buildWorkspace", {})
         build_workspace["sealedBackgroundPackage"] = background_package_workspace
         draft["sealedBackgroundPackage"] = background_package_workspace
@@ -322,6 +344,9 @@ class StageBuildBundleTools:
                 "reason": "missing_rule_package_verification_bridge",
                 "draftId": draft.get("id"),
             }
+        readiness_error = self._workbench_readiness_error(workspace, "rule-package")
+        if readiness_error is not None:
+            return readiness_error
         manifest = self._build_library_manifest(
             bundle_type="rule-package",
             package_id=package_id,
@@ -411,6 +436,12 @@ class StageBuildBundleTools:
                 "path": artifact.path,
                 "rulePackageVerification": rule_package_verification,
             }
+            self._record_sealed_workbench_artifact(
+                workspace,
+                product_type="rule-package",
+                artifact=artifact,
+                draft_id=draft["id"],
+            )
         build_workspace = workspace.setdefault("buildWorkspace", {})
         build_workspace["sealedRulePackage"] = rule_package_workspace
         draft["sealedRulePackage"] = rule_package_workspace
@@ -646,6 +677,74 @@ class StageBuildBundleTools:
             "vendoredDependencies": [],
             "mustNotContain": ["*.review.md", "*.camp.json"],
         }
+
+    def _workbench_readiness_error(
+        self,
+        workspace: dict,
+        product_type: str,
+    ) -> dict | None:
+        if not isinstance(workspace.get("buildWorkbench"), dict):
+            return None
+        readiness = build_workbench_readiness(workspace, product_type)
+        if readiness.get("ready") is True:
+            return None
+        return {
+            "ok": False,
+            "reason": "workbench_not_ready",
+            "readiness": readiness,
+        }
+
+    def _record_sealed_workbench_artifact(
+        self,
+        workspace: dict,
+        *,
+        product_type: str,
+        artifact: ArtifactRecord,
+        draft_id: str,
+    ) -> None:
+        workbench = workspace.get("buildWorkbench")
+        if not isinstance(workbench, dict):
+            return
+        session = workbench.setdefault("session", {})
+        if not isinstance(session, dict):
+            session = {}
+            workbench["session"] = session
+        session["status"] = "sealed"
+        sealed_artifacts = session.setdefault("sealedArtifacts", {})
+        if not isinstance(sealed_artifacts, dict):
+            sealed_artifacts = {}
+            session["sealedArtifacts"] = sealed_artifacts
+        metadata = {
+            "artifactId": artifact.id,
+            "kind": artifact.kind,
+            "productType": product_type,
+            "sha256": artifact.sha256,
+            "sizeBytes": artifact.size_bytes,
+            "validationStatus": artifact.validation_status,
+            "bundleStatus": artifact.bundle_status,
+            "draftId": draft_id,
+            "manifestSummary": self._manifest_summary(artifact.bundle_manifest),
+        }
+        retention_expires_at = _request_string(session, "artifactRetentionExpiresAt")
+        if retention_expires_at is not None:
+            metadata["retentionExpiresAt"] = retention_expires_at
+        sealed_artifacts[product_type] = metadata
+
+    def _manifest_summary(self, manifest) -> dict:
+        if not isinstance(manifest, dict):
+            return {}
+        summary = {
+            key: manifest[key]
+            for key in (
+                "bundleType",
+                "schemaVersion",
+                "primary",
+                "scenarioId",
+                "okfVersion",
+            )
+            if key in manifest
+        }
+        return summary
 
     def _build_provenance(
         self,

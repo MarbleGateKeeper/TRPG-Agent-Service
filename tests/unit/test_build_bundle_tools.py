@@ -5,6 +5,11 @@ from zipfile import ZipFile
 from sqlalchemy import select
 
 from trpg_service.artifacts.hashing import sha256_file
+from trpg_service.build_workbench.review_blocks import (
+    derive_review_blocks,
+    record_review_block_decision,
+    record_review_block_shown,
+)
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
@@ -431,6 +436,227 @@ def validated_scenario_workspace(
     if workspace_index is not None:
         workspace["workspaceIndex"] = workspace_index
     return workspace
+
+
+def workbench_scenario_draft() -> dict:
+    draft = scenario_draft()
+    draft.update(
+        {
+            "premise": "A sealed dragon gate is waking under the old city.",
+            "cast": [
+                {
+                    "id": "warden-ash",
+                    "name": "Warden Ash",
+                    "role": "Gate keeper",
+                }
+            ],
+            "locations": [
+                {
+                    "id": "gate-vault",
+                    "name": "Gate Vault",
+                    "summary": "A stone chamber below the seventh arch.",
+                }
+            ],
+            "clues": [
+                {
+                    "id": "clue-ember-key",
+                    "summary": "Warm ash marks the true lock.",
+                }
+            ],
+            "beats": [
+                {
+                    "id": "beat-open",
+                    "summary": "The party chooses whether to open the gate.",
+                }
+            ],
+        }
+    )
+    return draft
+
+
+def workbench_scenario_workspace() -> dict:
+    return {
+        "buildWorkspace": {
+            "confirmationLedger": build_confirmation_ledger(),
+            "canonFidelityReports": {"scenario": [canon_fidelity_report()]},
+        },
+        "buildWorkbench": {
+            "session": {
+                "status": "active",
+                "artifactRetentionExpiresAt": "2026-07-31T00:00:00Z",
+            }
+        },
+        "draftVersions": [
+            {
+                "id": "draft_scn_1",
+                "draftType": "scenario",
+                "version": 1,
+                "title": "Dragon Gate",
+                "content": workbench_scenario_draft(),
+                "validation": validation_ok("scenario"),
+            }
+        ],
+    }
+
+
+def accept_all_workbench_review_blocks(workspace: dict) -> None:
+    for block in derive_review_blocks(workspace):
+        if block.get("productType") != "scenario" or block.get("required") is not True:
+            continue
+        assert record_review_block_shown(
+            workspace,
+            block["id"],
+            f"sev_show_{block['blockType']}",
+        ) == {
+            "ok": True,
+            "reviewBlockId": block["id"],
+            "status": "shown",
+        }
+        assert record_review_block_decision(
+            workspace,
+            block["id"],
+            "accepted",
+            f"Accepted {block['blockType']}.",
+            f"sev_accept_{block['blockType']}",
+            "user_1",
+        ) == {
+            "ok": True,
+            "reviewBlockId": block["id"],
+            "status": "accepted",
+        }
+
+
+def readiness_blocker_reasons(result: dict) -> set[str]:
+    return {
+        blocker.get("reason")
+        for blocker in result["readiness"]["blockers"]
+        if isinstance(blocker, dict)
+    }
+
+
+def test_seal_scenario_rejects_unconfirmed_review_blocks(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = workbench_scenario_workspace()
+    [first_block, *_] = derive_review_blocks(workspace)
+    assert record_review_block_shown(
+        workspace,
+        first_block["id"],
+        "sev_show_premise",
+    ) == {
+        "ok": True,
+        "reviewBlockId": first_block["id"],
+        "status": "shown",
+    }
+
+    result = tools.seal_scenario_bundle({"draftId": "draft_scn_1"}, workspace)
+
+    assert result["ok"] is False
+    assert result["reason"] == "workbench_not_ready"
+    assert result["readiness"]["ready"] is False
+    assert "unconfirmed_required_review_block" in readiness_blocker_reasons(result)
+    assert scenario_artifacts(engine) == []
+    assert not (tmp_path / "artifacts" / "scenario").exists()
+
+
+def test_seal_scenario_rejects_open_patch_proposals(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = workbench_scenario_workspace()
+    accept_all_workbench_review_blocks(workspace)
+    workspace["buildWorkbench"]["patchProposals"] = [
+        {
+            "id": "patch_gate_name",
+            "productType": "scenario",
+            "status": "ready",
+            "summary": "Rename the gate keeper.",
+        }
+    ]
+
+    result = tools.seal_scenario_bundle({"draftId": "draft_scn_1"}, workspace)
+
+    assert result["ok"] is False
+    assert result["reason"] == "workbench_not_ready"
+    assert result["readiness"]["ready"] is False
+    assert "open_patch_proposal" in readiness_blocker_reasons(result)
+    assert scenario_artifacts(engine) == []
+    assert not (tmp_path / "artifacts" / "scenario").exists()
+
+
+def test_seal_scenario_rejects_stale_review_block_hash(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = workbench_scenario_workspace()
+    accept_all_workbench_review_blocks(workspace)
+    draft = workspace["draftVersions"][0]
+    draft["content"]["premise"] = "A changed premise invalidates the shown review hash."
+
+    result = tools.seal_scenario_bundle({"draftId": "draft_scn_1"}, workspace)
+
+    assert result["ok"] is False
+    assert result["reason"] == "workbench_not_ready"
+    assert result["readiness"]["ready"] is False
+    assert "stale_review_block" in readiness_blocker_reasons(result)
+    assert scenario_artifacts(engine) == []
+    assert not (tmp_path / "artifacts" / "scenario").exists()
+
+
+def test_seal_scenario_records_sealed_workbench_metadata(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = workbench_scenario_workspace()
+    accept_all_workbench_review_blocks(workspace)
+
+    result = tools.seal_scenario_bundle(
+        {"draftId": "draft_scn_1", "bundleId": "dragon-gate"},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    workbench = workspace["buildWorkbench"]
+    assert workbench["session"]["status"] == "sealed"
+    sealed = workbench["session"]["sealedArtifacts"]["scenario"]
+    assert sealed["artifactId"] == result["scenarioBundle"]["artifactId"]
+    assert sealed["kind"] == "scenario-bundle"
+    assert sealed["productType"] == "scenario"
+    assert sealed["draftId"] == "draft_scn_1"
+    assert sealed["sha256"]
+    assert sealed["sizeBytes"] > 0
+    assert sealed["validationStatus"] == "valid"
+    assert sealed["bundleStatus"] == "valid"
+    assert sealed["retentionExpiresAt"] == "2026-07-31T00:00:00Z"
+    assert sealed["manifestSummary"] == {
+        "bundleType": "scenario",
+        "schemaVersion": "0.1",
+        "primary": {"role": "scenario", "file": "dragon-gate.scn.json"},
+        "scenarioId": "dragon-gate",
+    }
+    assert "path" not in sealed
+    assert "path" not in result["scenarioBundle"]
 
 
 def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(tmp_path):
