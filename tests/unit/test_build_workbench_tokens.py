@@ -1,10 +1,13 @@
 from datetime import timedelta
 
+import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from trpg_service.build_workbench.tokens import BuildWorkbenchTokenService, hash_workbench_token
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import BuildWorkbenchTokenRecord, StageSessionRecord, utcnow
+from trpg_service.storage.repositories import add_build_workbench_token
 
 
 def _create_engine(tmp_path):
@@ -72,6 +75,28 @@ def test_create_owner_token_stores_hash_only(tmp_path):
     assert record.token_type == "owner"
 
 
+def test_create_owner_token_rejects_mismatched_session_metadata(tmp_path):
+    engine = _create_engine(tmp_path)
+    stage_session_id = _create_stage_session(engine)
+    service = BuildWorkbenchTokenService(engine)
+
+    with pytest.raises(ValueError, match="group_id_mismatch"):
+        service.create_owner_token(
+            stage_session_id=stage_session_id,
+            group_id="other-group",
+            owner_user_id="owner-1",
+            expires_at=utcnow() + timedelta(hours=1),
+        )
+
+    with pytest.raises(ValueError, match="owner_user_id_mismatch"):
+        service.create_owner_token(
+            stage_session_id=stage_session_id,
+            group_id="group-1",
+            owner_user_id="other-owner",
+            expires_at=utcnow() + timedelta(hours=1),
+        )
+
+
 def test_consume_owner_token_sets_last_used_and_returns_session(tmp_path):
     engine = _create_engine(tmp_path)
     stage_session_id = _create_stage_session(engine)
@@ -95,7 +120,21 @@ def test_consume_owner_token_sets_last_used_and_returns_session(tmp_path):
 
 def test_consume_token_rejects_expired_revoked_and_wrong_stage(tmp_path):
     engine = _create_engine(tmp_path)
-    build_stage_session_id = _create_stage_session(engine)
+    expired_stage_session_id = _create_stage_session(
+        engine,
+        group_id="expired-group",
+        user_id="expired-owner",
+    )
+    revoked_stage_session_id = _create_stage_session(
+        engine,
+        group_id="revoked-group",
+        user_id="revoked-owner",
+    )
+    valid_stage_session_id = _create_stage_session(
+        engine,
+        group_id="valid-group",
+        user_id="valid-owner",
+    )
     non_build_stage_session_id = _create_stage_session(
         engine,
         stage="prepare-world",
@@ -106,30 +145,37 @@ def test_consume_token_rejects_expired_revoked_and_wrong_stage(tmp_path):
 
     missing = service.consume_token("bw_missing")
     expired = service.create_owner_token(
-        stage_session_id=build_stage_session_id,
-        group_id="group-1",
-        owner_user_id="owner-1",
+        stage_session_id=expired_stage_session_id,
+        group_id="expired-group",
+        owner_user_id="expired-owner",
         expires_at=utcnow() - timedelta(seconds=1),
         revoke_existing=False,
     )
     revoked = service.create_owner_token(
-        stage_session_id=build_stage_session_id,
-        group_id="group-1",
-        owner_user_id="owner-1",
+        stage_session_id=revoked_stage_session_id,
+        group_id="revoked-group",
+        owner_user_id="revoked-owner",
         expires_at=utcnow() + timedelta(hours=1),
         revoke_existing=False,
     )
     assert service.revoke_token(revoked.token) is True
-    wrong_stage = service.create_owner_token(
-        stage_session_id=non_build_stage_session_id,
-        group_id="group-2",
-        owner_user_id="owner-2",
-        expires_at=utcnow() + timedelta(hours=1),
-    )
+    wrong_stage_token = "bw_wrong_stage"
+    with session_scope(engine) as session:
+        add_build_workbench_token(
+            session,
+            BuildWorkbenchTokenRecord(
+                stage_session_id=non_build_stage_session_id,
+                token_hash=hash_workbench_token(wrong_stage_token),
+                token_type="owner",
+                group_id="group-2",
+                owner_user_id="owner-2",
+                expires_at=utcnow() + timedelta(hours=1),
+            ),
+        )
     valid = service.create_owner_token(
-        stage_session_id=build_stage_session_id,
-        group_id="group-1",
-        owner_user_id="owner-1",
+        stage_session_id=valid_stage_session_id,
+        group_id="valid-group",
+        owner_user_id="valid-owner",
         expires_at=utcnow() + timedelta(hours=1),
         revoke_existing=False,
     )
@@ -137,8 +183,39 @@ def test_consume_token_rejects_expired_revoked_and_wrong_stage(tmp_path):
     assert missing.reason == "token_not_found"
     assert service.consume_token(expired.token).reason == "token_expired"
     assert service.consume_token(revoked.token).reason == "token_revoked"
-    assert service.consume_token(wrong_stage.token).reason == "not_build_world_session"
+    assert service.consume_token(wrong_stage_token).reason == "not_build_world_session"
     assert service.consume_token(valid.token).ok is True
+
+
+def test_active_owner_tokens_are_unique_per_session_and_owner(tmp_path):
+    engine = _create_engine(tmp_path)
+    stage_session_id = _create_stage_session(engine)
+    expires_at = utcnow() + timedelta(hours=1)
+
+    with pytest.raises(IntegrityError):
+        with session_scope(engine) as session:
+            add_build_workbench_token(
+                session,
+                BuildWorkbenchTokenRecord(
+                    stage_session_id=stage_session_id,
+                    token_hash=hash_workbench_token("first"),
+                    token_type="owner",
+                    group_id="group-1",
+                    owner_user_id="owner-1",
+                    expires_at=expires_at,
+                ),
+            )
+            add_build_workbench_token(
+                session,
+                BuildWorkbenchTokenRecord(
+                    stage_session_id=stage_session_id,
+                    token_hash=hash_workbench_token("second"),
+                    token_type="owner",
+                    group_id="group-1",
+                    owner_user_id="owner-1",
+                    expires_at=expires_at,
+                ),
+            )
 
 
 def test_reissue_owner_token_revokes_previous_token(tmp_path):
