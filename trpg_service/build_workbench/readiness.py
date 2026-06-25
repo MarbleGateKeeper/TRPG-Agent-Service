@@ -10,7 +10,7 @@ from trpg_service.build_workbench.review_blocks import (
 )
 
 
-OPEN_PATCH_STATUSES = {"drafted", "mapped", "ready", "validation-failed"}
+OPEN_PATCH_STATUSES = {"drafted", "mapped", "ready", "stale", "validation-failed"}
 VALID_ARTIFACT_STATUSES = {"valid", "skipped"}
 REQUIRED_SCENARIO_BUILD_MILESTONES = (
     "scope_budget",
