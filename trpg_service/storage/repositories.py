@@ -8,6 +8,7 @@ from trpg_service.floor.outbox import receipt_error, receipt_is_success
 from trpg_service.storage.models import (
     ArtifactDeliveryRecord,
     ArtifactRecord,
+    BuildWorkbenchTokenRecord,
     InboundEventRecord,
     NapCatBindingRecord,
     OutboxRecord,
@@ -147,6 +148,48 @@ def update_stage_session_workspace(
     session.flush()
     session.refresh(stage_session)
     return stage_session
+
+
+def get_stage_session(session: Session, stage_session_id: str) -> StageSessionRecord | None:
+    return session.get(StageSessionRecord, stage_session_id)
+
+
+def add_build_workbench_token(
+    session: Session,
+    token: BuildWorkbenchTokenRecord,
+) -> BuildWorkbenchTokenRecord:
+    session.add(token)
+    session.flush()
+    session.refresh(token)
+    return token
+
+
+def get_build_workbench_token_by_hash(
+    session: Session,
+    token_hash: str,
+) -> BuildWorkbenchTokenRecord | None:
+    return session.scalar(
+        select(BuildWorkbenchTokenRecord).where(
+            BuildWorkbenchTokenRecord.token_hash == token_hash
+        )
+    )
+
+
+def list_active_build_workbench_tokens(
+    session: Session,
+    stage_session_id: str,
+    owner_user_id: str,
+) -> list[BuildWorkbenchTokenRecord]:
+    return list(
+        session.scalars(
+            select(BuildWorkbenchTokenRecord).where(
+                BuildWorkbenchTokenRecord.stage_session_id == stage_session_id,
+                BuildWorkbenchTokenRecord.owner_user_id == owner_user_id,
+                BuildWorkbenchTokenRecord.token_type == "owner",
+                BuildWorkbenchTokenRecord.revoked_at.is_(None),
+            )
+        )
+    )
 
 
 def append_stage_session_event(
