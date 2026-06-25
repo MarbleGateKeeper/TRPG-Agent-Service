@@ -1318,7 +1318,6 @@ class FloorRuntime:
             self._clear_group_stage(
                 event.group_id,
                 stage="build-world",
-                cancelled_by=self._stage_cancel_record(event, command_text),
             )
         entry = self.build_workbench_session_service.ensure_workbench(
             event.group_id,

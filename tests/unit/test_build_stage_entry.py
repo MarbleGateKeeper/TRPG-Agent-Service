@@ -318,6 +318,34 @@ async def test_create_world_clears_stale_build_stage_routes_before_workbench_ent
 
 
 @pytest.mark.asyncio
+async def test_repeat_create_world_does_not_cancel_active_workbench_when_clearing_stale_route(tmp_path):
+    runtime, engine, _stage_service = make_runtime(tmp_path)
+    first_actions = await runtime.handle_event(
+        build_entry_event("/create world dragon courts", message_id="m_first")
+    )
+    [first_workbench] = active_build_workbenches(engine)
+    route_store = runtime.stage_route_store
+    assert route_store is not None
+    route_store.activate_group_stage("100", "build-world")
+    runtime.active_group_stages["100"] = "build-world"
+
+    second_actions = await runtime.handle_event(
+        build_entry_event("/create world add glass moon", message_id="m_second")
+    )
+
+    workbenches = active_build_workbenches(engine)
+    assert len(workbenches) == 1
+    assert workbenches[0].id == first_workbench.id
+    assert route_store.active_group_stage("100") is None
+    assert private_link(first_actions).split("?token=")[0] == private_link(
+        second_actions
+    ).split("?token=")[0]
+    assert workbenches[0].workspace["buildWorkbench"]["session"][
+        "pendingLaunchIntent"
+    ]["text"] == "add glass moon"
+
+
+@pytest.mark.asyncio
 async def test_group_messages_after_entry_do_not_continue_build_authoring(tmp_path):
     runtime, engine, stage_service = make_runtime(tmp_path)
     await runtime.handle_event(
