@@ -113,8 +113,23 @@ def _archive_duplicate_active_build_workbench_sessions(engine: Engine) -> None:
             list[StageSessionRecord],
         ] = {}
         for record in records:
+            session_metadata = _build_workbench_session_metadata(record)
+            effective_group_id = (
+                str(session_metadata["groupId"])
+                if session_metadata.get("groupId") is not None
+                else record.group_id
+            )
+            effective_owner_user_id = (
+                str(session_metadata["ownerUserId"])
+                if session_metadata.get("ownerUserId") is not None
+                else record.user_id
+            )
+            if effective_group_id is not None:
+                record.group_id = effective_group_id
+            if effective_owner_user_id is not None:
+                record.user_id = effective_owner_user_id
             records_by_owner.setdefault(
-                (record.scope, record.group_id, record.user_id),
+                (record.scope, effective_group_id, effective_owner_user_id),
                 [],
             ).append(record)
 
@@ -134,6 +149,19 @@ def _archive_duplicate_active_build_workbench_sessions(engine: Engine) -> None:
                 _archive_build_workbench_duplicate(duplicate, timestamp)
 
         session.flush()
+
+
+def _build_workbench_session_metadata(stage_session: StageSessionRecord) -> dict:
+    workspace = stage_session.workspace or {}
+    if not isinstance(workspace, dict):
+        return {}
+    workbench = workspace.get("buildWorkbench")
+    if not isinstance(workbench, dict):
+        return {}
+    session_metadata = workbench.get("session")
+    if not isinstance(session_metadata, dict):
+        return {}
+    return session_metadata
 
 
 def _archive_build_workbench_duplicate(record: StageSessionRecord, timestamp: str) -> None:

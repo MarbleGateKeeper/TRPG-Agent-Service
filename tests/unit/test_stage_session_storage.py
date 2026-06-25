@@ -739,6 +739,190 @@ def test_create_tables_migrates_missing_active_build_workbench_unique_index(tmp_
                 )
             )
             session.flush()
+
+
+def test_create_tables_migrates_workspace_only_active_build_workbench_rows(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'build-workbench-workspace-only-upgrade.db'}")
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                CREATE TABLE stage_sessions (
+                    id VARCHAR(64) NOT NULL,
+                    stage VARCHAR(64) NOT NULL,
+                    scope VARCHAR(32) NOT NULL,
+                    group_id VARCHAR(64),
+                    user_id VARCHAR(64),
+                    status VARCHAR(32) NOT NULL,
+                    workspace JSON NOT NULL,
+                    created_at DATETIME NOT NULL,
+                    updated_at DATETIME NOT NULL,
+                    PRIMARY KEY (id)
+                )
+                """
+            )
+        )
+        rows = [
+            (
+                "stg_workspace_dup_old",
+                None,
+                None,
+                "2024-01-01T00:00:00+00:00",
+                "2024-01-02T00:00:00+00:00",
+                {
+                    "buildWorkbench": {
+                        "session": {
+                            "status": "active",
+                            "groupId": "100",
+                            "ownerUserId": "200",
+                            "lastActivityAt": "2024-01-02T00:00:00+00:00",
+                        }
+                    }
+                },
+            ),
+            (
+                "stg_workspace_dup_newer",
+                None,
+                None,
+                "2024-01-02T00:00:00+00:00",
+                "2024-01-03T00:00:00+00:00",
+                {
+                    "buildWorkbench": {
+                        "session": {
+                            "status": "active",
+                            "groupId": "100",
+                            "ownerUserId": "200",
+                            "lastActivityAt": "2024-01-03T00:00:00+00:00",
+                        }
+                    }
+                },
+            ),
+            (
+                "stg_workspace_other",
+                None,
+                None,
+                "2024-01-01T00:00:00+00:00",
+                "2024-01-04T00:00:00+00:00",
+                {
+                    "buildWorkbench": {
+                        "session": {
+                            "status": "active",
+                            "groupId": "101",
+                            "ownerUserId": "201",
+                            "lastActivityAt": "2024-01-04T00:00:00+00:00",
+                        }
+                    }
+                },
+            ),
+            (
+                "stg_normalized_other",
+                "102",
+                "202",
+                "2024-01-01T00:00:00+00:00",
+                "2024-01-05T00:00:00+00:00",
+                {"buildWorkbench": {"session": {"status": "active"}}},
+            ),
+        ]
+        for row_id, group_id, user_id, created_at, updated_at, workspace in rows:
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO stage_sessions (
+                        id, stage, scope, group_id, user_id, status, workspace,
+                        created_at, updated_at
+                    )
+                    VALUES (
+                        :id, 'build-world', 'group', :group_id, :user_id, 'active',
+                        :workspace, :created_at, :updated_at
+                    )
+                    """
+                ),
+                {
+                    "id": row_id,
+                    "group_id": group_id,
+                    "user_id": user_id,
+                    "workspace": json.dumps(workspace),
+                    "created_at": created_at,
+                    "updated_at": updated_at,
+                },
+            )
+
+    create_tables(engine)
+    create_tables(engine)
+
+    with session_scope(engine) as session:
+        row_snapshots = [
+            {
+                "id": row.id,
+                "group_id": row.group_id,
+                "user_id": row.user_id,
+                "status": row.status,
+                "workspace": row.workspace,
+            }
+            for row in session.scalars(
+                select(StageSessionRecord)
+                .where(
+                    StageSessionRecord.stage == "build-world",
+                    StageSessionRecord.scope == "group",
+                )
+                .order_by(StageSessionRecord.id)
+            )
+        ]
+
+    active_rows = [row for row in row_snapshots if row["status"] == "active"]
+    archived_rows = [row for row in row_snapshots if row["status"] == "archived"]
+
+    assert [row["id"] for row in active_rows] == [
+        "stg_normalized_other",
+        "stg_workspace_dup_newer",
+        "stg_workspace_other",
+    ]
+    assert {row["id"] for row in archived_rows} == {"stg_workspace_dup_old"}
+
+    retained_by_id = {row["id"]: row for row in active_rows}
+    assert retained_by_id["stg_workspace_dup_newer"]["group_id"] == "100"
+    assert retained_by_id["stg_workspace_dup_newer"]["user_id"] == "200"
+    assert retained_by_id["stg_workspace_other"]["group_id"] == "101"
+    assert retained_by_id["stg_workspace_other"]["user_id"] == "201"
+    assert retained_by_id["stg_normalized_other"]["group_id"] == "102"
+    assert retained_by_id["stg_normalized_other"]["user_id"] == "202"
+
+    archived_session_data = archived_rows[0]["workspace"]["buildWorkbench"]["session"]
+    archived_at = datetime.fromisoformat(archived_session_data["archivedAt"])
+    assert archived_session_data["status"] == "archived"
+    assert archived_at.tzinfo is not None
+    assert archived_at.utcoffset() is not None
+    assert archived_session_data["lastActivityAt"] == archived_session_data["archivedAt"]
+
+    with engine.connect() as connection:
+        index_names = {
+            row[0]
+            for row in connection.execute(
+                text(
+                    """
+                    SELECT name
+                    FROM sqlite_master
+                    WHERE type = 'index' AND tbl_name = 'stage_sessions'
+                    """
+                )
+            )
+        }
+
+    assert "uq_active_build_world_session_scope_group_owner" in index_names
+
+    with pytest.raises(IntegrityError):
+        with session_scope(engine) as session:
+            session.add(
+                StageSessionRecord(
+                    stage="build-world",
+                    scope="group",
+                    group_id="100",
+                    user_id="200",
+                    status="active",
+                    workspace={"buildWorkbench": {"session": {"status": "active"}}},
+                )
+            )
+            session.flush()
             session.add(
                 StageSessionRecord(
                     stage="build-world",
