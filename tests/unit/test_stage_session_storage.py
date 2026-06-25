@@ -1,4 +1,6 @@
+import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import StageSessionRecord
@@ -557,3 +559,33 @@ def test_stage_session_service_serializes_concurrent_writes_to_same_session(tmp_
         assert stage_session.workspace["notes"] == ["note-m1", "note-m2"]
         assert provider.second_initial_workspace is not None
         assert provider.second_initial_workspace["notes"] == ["note-m1"]
+
+
+def test_active_build_workbench_session_rows_are_unique_per_scope_group_owner(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'build-workbench-unique.db'}")
+    create_tables(engine)
+
+    with pytest.raises(IntegrityError):
+        with session_scope(engine) as session:
+            session.add(
+                StageSessionRecord(
+                    stage="build-world",
+                    scope="group",
+                    group_id="100",
+                    user_id="200",
+                    status="active",
+                    workspace={"buildWorkbench": {"session": {"status": "active"}}},
+                )
+            )
+            session.flush()
+            session.add(
+                StageSessionRecord(
+                    stage="build-world",
+                    scope="group",
+                    group_id="100",
+                    user_id="200",
+                    status="active",
+                    workspace={"buildWorkbench": {"session": {"status": "active"}}},
+                )
+            )
+            session.flush()

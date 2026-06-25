@@ -1,7 +1,7 @@
 from dataclasses import asdict
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from trpg_service.floor.delivery_plan import Delivery
@@ -171,13 +171,41 @@ def list_build_workbench_stage_sessions(
     group_id: str,
     owner_user_id: str,
 ) -> list[StageSessionRecord]:
-    records = session.scalars(
-        select(StageSessionRecord)
-        .where(StageSessionRecord.stage == "build-world")
-        .order_by(StageSessionRecord.created_at.desc())
+    normalized_records = list(
+        session.scalars(
+            select(StageSessionRecord)
+            .where(
+                StageSessionRecord.stage == "build-world",
+                StageSessionRecord.scope == "group",
+                StageSessionRecord.group_id == group_id,
+                StageSessionRecord.user_id == owner_user_id,
+                StageSessionRecord.status == "active",
+            )
+            .order_by(
+                StageSessionRecord.updated_at.desc(),
+                StageSessionRecord.created_at.desc(),
+            )
+        )
     )
-    matching: list[StageSessionRecord] = []
-    for record in records:
+    fallback_records = session.scalars(
+        select(StageSessionRecord)
+        .where(
+            StageSessionRecord.stage == "build-world",
+            StageSessionRecord.status == "active",
+            StageSessionRecord.scope == "group",
+            or_(
+                StageSessionRecord.group_id.is_(None),
+                StageSessionRecord.user_id.is_(None),
+            ),
+        )
+        .order_by(
+            StageSessionRecord.updated_at.desc(),
+            StageSessionRecord.created_at.desc(),
+        )
+    )
+    matching: list[StageSessionRecord] = list(normalized_records)
+    seen_ids = {record.id for record in normalized_records}
+    for record in fallback_records:
         session_metadata = _build_workbench_session_metadata(record)
         effective_group_id = (
             str(session_metadata["groupId"])
@@ -189,7 +217,11 @@ def list_build_workbench_stage_sessions(
             if session_metadata.get("ownerUserId") is not None
             else record.user_id
         )
-        if effective_group_id == group_id and effective_owner_user_id == owner_user_id:
+        if (
+            record.id not in seen_ids
+            and effective_group_id == group_id
+            and effective_owner_user_id == owner_user_id
+        ):
             matching.append(record)
     return matching
 

@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.engine import Engine
 
 from trpg_service.build_workbench.tokens import (
@@ -56,7 +57,10 @@ def _session_last_activity(stage_session: StageSessionRecord) -> datetime:
     session_data = _workbench_session(stage_session.workspace or {})
     last_activity = session_data.get("lastActivityAt")
     if isinstance(last_activity, str):
-        return _aware_utc(datetime.fromisoformat(last_activity))
+        try:
+            return _aware_utc(datetime.fromisoformat(last_activity))
+        except ValueError:
+            return _aware_utc(stage_session.updated_at)
     return _aware_utc(stage_session.updated_at)
 
 
@@ -91,42 +95,58 @@ class BuildWorkbenchSessionService:
     ) -> BuildWorkbenchEntry:
         timestamp = _aware_utc(now)
         creative_text = _creative_text(command_text)
-        with session_scope(self.engine) as session:
-            active_record: StageSessionRecord | None = None
-            for record in list_build_workbench_stage_sessions(
-                session,
-                group_id=group_id,
-                owner_user_id=owner_user_id,
-            ):
-                if record.status in ACTIVE_STATUSES and self._is_inactive_expired(
-                    record,
-                    timestamp,
-                ):
-                    self._retire_record(
-                        session=session,
-                        stage_session=record,
-                        status="expired",
-                        timestamp=timestamp,
-                    )
-                elif record.status in ACTIVE_STATUSES and active_record is None:
-                    active_record = record
+        stage_session_id: str | None = None
+        for attempt in range(2):
+            try:
+                with session_scope(self.engine) as session:
+                    active_record: StageSessionRecord | None = None
+                    for record in self._active_matching_records(
+                        session,
+                        group_id=group_id,
+                        owner_user_id=owner_user_id,
+                    ):
+                        if record.status in ACTIVE_STATUSES and self._is_inactive_expired(
+                            record,
+                            timestamp,
+                        ):
+                            self._retire_record(
+                                session=session,
+                                stage_session=record,
+                                status="expired",
+                                timestamp=timestamp,
+                            )
+                        elif record.status in ACTIVE_STATUSES and active_record is None:
+                            active_record = record
+                        elif record.status in ACTIVE_STATUSES:
+                            self._retire_record(
+                                session=session,
+                                stage_session=record,
+                                status="archived",
+                                timestamp=timestamp,
+                            )
 
-            if active_record is None:
-                active_record = self._create_active_record(
-                    session=session,
-                    group_id=group_id,
-                    owner_user_id=owner_user_id,
-                    command_text=command_text,
-                    timestamp=timestamp,
-                )
-            else:
-                self._touch_active_record(active_record, timestamp)
-                if creative_text is not None:
-                    self._set_pending_intent(active_record, creative_text, timestamp)
-                session.flush()
-                session.refresh(active_record)
+                    if active_record is None:
+                        active_record = self._create_active_record(
+                            session=session,
+                            group_id=group_id,
+                            owner_user_id=owner_user_id,
+                            command_text=command_text,
+                            timestamp=timestamp,
+                        )
+                    else:
+                        self._touch_active_record(active_record, timestamp)
+                        if creative_text is not None:
+                            self._set_pending_intent(active_record, creative_text, timestamp)
+                        session.flush()
+                        session.refresh(active_record)
 
-            stage_session_id = active_record.id
+                    stage_session_id = active_record.id
+                break
+            except IntegrityError:
+                if attempt == 1:
+                    raise
+        if stage_session_id is None:
+            raise RuntimeError("workbench_session_not_created")
 
         owner_token = self.resend_owner_link(stage_session_id, owner_user_id)
         return BuildWorkbenchEntry(stage_session_id=stage_session_id, owner_token=owner_token)
@@ -140,7 +160,7 @@ class BuildWorkbenchSessionService:
     ) -> BuildWorkbenchEntry:
         timestamp = _aware_utc(now)
         with session_scope(self.engine) as session:
-            for record in list_build_workbench_stage_sessions(
+            for record in self._active_matching_records(
                 session,
                 group_id=group_id,
                 owner_user_id=owner_user_id,
@@ -175,8 +195,11 @@ class BuildWorkbenchSessionService:
             stage_session = get_stage_session(session, stage_session_id)
             if stage_session is None:
                 raise ValueError("stage_session_not_found")
+            normalized_text = text.strip()
+            if not normalized_text:
+                raise ValueError("pending_intent_empty")
             self._require_active_workbench(stage_session)
-            pending = self._set_pending_intent(stage_session, text.strip(), timestamp)
+            pending = self._set_pending_intent(stage_session, normalized_text, timestamp)
             self._touch_active_record(stage_session, timestamp)
             session.flush()
             return pending
@@ -192,6 +215,7 @@ class BuildWorkbenchSessionService:
             stage_session = get_stage_session(session, stage_session_id)
             if stage_session is None:
                 raise ValueError("stage_session_not_found")
+            self._require_active_workbench(stage_session)
             self._retire_record(
                 session=session,
                 stage_session=stage_session,
@@ -201,7 +225,6 @@ class BuildWorkbenchSessionService:
                     "sealedAt": _iso(timestamp),
                     "sealedArtifactIds": list(artifact_ids),
                 },
-                revoke_tokens=False,
             )
 
     def expire_inactive(self, now: datetime | None = None) -> int:
@@ -328,6 +351,28 @@ class BuildWorkbenchSessionService:
         workspace["buildWorkbench"] = workbench
         stage_session.workspace = workspace
         return pending
+
+    def _active_matching_records(
+        self,
+        session,
+        *,
+        group_id: str,
+        owner_user_id: str,
+    ) -> list[StageSessionRecord]:
+        records = list_build_workbench_stage_sessions(
+            session,
+            group_id=group_id,
+            owner_user_id=owner_user_id,
+        )
+        return sorted(
+            records,
+            key=lambda record: (
+                _session_last_activity(record),
+                _aware_utc(record.updated_at),
+                _aware_utc(record.created_at),
+            ),
+            reverse=True,
+        )
 
     def _retire_record(
         self,

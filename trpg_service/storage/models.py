@@ -99,6 +99,16 @@ class StageSessionRecord(Base):
         default=utcnow,
         onupdate=utcnow,
     )
+    __table_args__ = (
+        Index(
+            "uq_active_build_world_session_scope_group_owner",
+            "scope",
+            "group_id",
+            "user_id",
+            unique=True,
+            sqlite_where=(stage == "build-world") & (status == "active"),
+        ),
+    )
 
 
 class BuildWorkbenchTokenRecord(Base):

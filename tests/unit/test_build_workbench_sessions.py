@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from trpg_service.build_workbench.sessions import BuildWorkbenchSessionService
 from trpg_service.build_workbench.tokens import BuildWorkbenchTokenService
@@ -131,6 +131,62 @@ def test_repeat_entry_with_new_text_records_pending_launch_intent(tmp_path):
     assert record.workspace["buildWorkspace"] == {"outline": "do not mutate"}
 
 
+def test_first_entry_integrity_error_reloads_concurrent_active_workbench(tmp_path):
+    engine = _create_engine(tmp_path)
+
+    class ConcurrentCreateService(BuildWorkbenchSessionService):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.create_attempts = 0
+
+        def _create_active_record(self, **kwargs):
+            self.create_attempts += 1
+            if self.create_attempts == 1:
+                with session_scope(engine) as concurrent_session:
+                    concurrent = StageSessionRecord(
+                        stage="build-world",
+                        scope="group",
+                        group_id="100",
+                        user_id="200",
+                        status="active",
+                        workspace={
+                            "buildWorkbench": {
+                                "session": {
+                                    "status": "active",
+                                    "ownerUserId": "200",
+                                    "groupId": "100",
+                                    "createdFromCommand": "concurrent",
+                                    "pendingLaunchIntent": None,
+                                    "lastActivityAt": "2026-06-25T00:00:30+00:00",
+                                }
+                            }
+                        },
+                    )
+                    concurrent_session.add(concurrent)
+                    concurrent_session.flush()
+                    self.concurrent_stage_session_id = concurrent.id
+            return super()._create_active_record(**kwargs)
+
+    service = ConcurrentCreateService(engine)
+
+    entry = service.ensure_workbench(
+        "100",
+        "200",
+        "追加入门时能看到的星门纹样",
+        now=NOW + timedelta(minutes=1),
+    )
+
+    assert entry.stage_session_id == service.concurrent_stage_session_id
+    assert service.create_attempts == 1
+    assert BuildWorkbenchTokenService(engine).consume_token(entry.owner_token.token).ok is True
+    assert len(_active_build_sessions(engine)) == 1
+    record = _stage_session(engine, entry.stage_session_id)
+    session_data = _workbench_session(record)
+    assert session_data["lastActivityAt"] == "2026-06-25T00:01:00+00:00"
+    assert session_data["pendingLaunchIntent"]["text"] == "追加入门时能看到的星门纹样"
+    assert session_data["pendingLaunchIntent"]["receivedAt"] == "2026-06-25T00:01:00+00:00"
+
+
 def test_sealed_workbench_creates_new_session_by_default(tmp_path):
     engine = _create_engine(tmp_path)
     service = BuildWorkbenchSessionService(engine)
@@ -164,8 +220,8 @@ def test_expired_workbench_is_archived_and_replaced(tmp_path):
     assert second.stage_session_id != first.stage_session_id
     old_record = _stage_session(engine, first.stage_session_id)
     new_record = _stage_session(engine, second.stage_session_id)
-    assert old_record.status in {"expired", "archived"}
-    assert _workbench_session(old_record)["status"] in {"expired", "archived"}
+    assert old_record.status == "expired"
+    assert _workbench_session(old_record)["status"] == "expired"
     assert BuildWorkbenchTokenService(engine).consume_token(first.owner_token.token).reason == (
         "token_revoked"
     )
@@ -199,3 +255,231 @@ def test_archive_and_create_marks_old_session_archived(tmp_path):
         )
     assert new_record.status == "active"
     assert _workbench_session(new_record)["status"] == "active"
+
+
+def test_mark_sealed_revokes_pre_seal_owner_token(tmp_path):
+    engine = _create_engine(tmp_path)
+    service = BuildWorkbenchSessionService(engine)
+    entry = service.ensure_workbench("100", "200", COMMAND_TEXT, now=NOW)
+
+    service.mark_sealed(entry.stage_session_id, artifact_ids=["art_1"], now=NOW + timedelta(minutes=1))
+
+    assert BuildWorkbenchTokenService(engine).consume_token(entry.owner_token.token).reason == (
+        "token_revoked"
+    )
+
+
+def test_mark_sealed_rejects_wrong_stage_and_terminal_sessions(tmp_path):
+    engine = _create_engine(tmp_path)
+    service = BuildWorkbenchSessionService(engine)
+
+    with session_scope(engine) as session:
+        wrong_stage = StageSessionRecord(
+            stage="prepare-world",
+            scope="group",
+            group_id="100",
+            user_id="200",
+            status="active",
+            workspace={"buildWorkbench": {"session": {"status": "active"}}},
+        )
+        terminal = StageSessionRecord(
+            stage="build-world",
+            scope="group",
+            group_id="100",
+            user_id="200",
+            status="sealed",
+            workspace={"buildWorkbench": {"session": {"status": "sealed"}}},
+        )
+        session.add_all([wrong_stage, terminal])
+        session.flush()
+        wrong_stage_id = wrong_stage.id
+        terminal_id = terminal.id
+
+    with pytest.raises(ValueError, match="not_build_world_session"):
+        service.mark_sealed(wrong_stage_id, artifact_ids=["art_1"], now=NOW)
+
+    with pytest.raises(ValueError, match="workbench_not_active"):
+        service.mark_sealed(terminal_id, artifact_ids=["art_1"], now=NOW)
+
+
+def test_mark_sealed_rejects_already_expired_workbench(tmp_path):
+    engine = _create_engine(tmp_path)
+    service = BuildWorkbenchSessionService(engine, active_ttl=timedelta(days=14))
+    entry = service.ensure_workbench("100", "200", COMMAND_TEXT, now=NOW - timedelta(days=15))
+
+    service.expire_inactive(now=NOW)
+
+    with pytest.raises(ValueError, match="workbench_not_active"):
+        service.mark_sealed(entry.stage_session_id, artifact_ids=["art_1"], now=NOW)
+
+
+def test_expire_inactive_returns_count_and_revokes_owner_token(tmp_path):
+    engine = _create_engine(tmp_path)
+    service = BuildWorkbenchSessionService(engine, active_ttl=timedelta(days=14))
+    entry = service.ensure_workbench("100", "200", COMMAND_TEXT, now=NOW - timedelta(days=15))
+
+    expired_count = service.expire_inactive(now=NOW)
+
+    assert expired_count == 1
+    record = _stage_session(engine, entry.stage_session_id)
+    assert record.status == "expired"
+    assert _workbench_session(record)["status"] == "expired"
+    assert _workbench_session(record)["expiredAt"] == "2026-06-25T00:00:00+00:00"
+    assert BuildWorkbenchTokenService(engine).consume_token(entry.owner_token.token).reason == (
+        "token_revoked"
+    )
+
+
+def test_resend_owner_link_rejects_wrong_owner(tmp_path):
+    engine = _create_engine(tmp_path)
+    service = BuildWorkbenchSessionService(engine)
+    entry = service.ensure_workbench("100", "200", COMMAND_TEXT, now=NOW)
+
+    with pytest.raises(ValueError, match="owner_user_id_mismatch"):
+        service.resend_owner_link(entry.stage_session_id, "201")
+
+
+def test_ensure_workbench_cleans_duplicate_active_sessions(tmp_path):
+    engine = _create_engine(tmp_path)
+    service = BuildWorkbenchSessionService(engine)
+    with session_scope(engine) as session:
+        session.execute(text("DROP INDEX uq_active_build_world_session_scope_group_owner"))
+    with session_scope(engine) as session:
+        canonical = StageSessionRecord(
+            stage="build-world",
+            scope="group",
+            group_id="100",
+            user_id="200",
+            status="active",
+            workspace={
+                "buildWorkbench": {
+                    "session": {
+                        "status": "active",
+                        "ownerUserId": "200",
+                        "groupId": "100",
+                        "createdFromCommand": "first",
+                        "pendingLaunchIntent": None,
+                        "lastActivityAt": "2026-06-25T00:01:00+00:00",
+                    }
+                }
+            },
+        )
+        duplicate = StageSessionRecord(
+            stage="build-world",
+            scope="group",
+            group_id="100",
+            user_id="200",
+            status="active",
+            workspace={
+                "buildWorkbench": {
+                    "session": {
+                        "status": "active",
+                        "ownerUserId": "200",
+                        "groupId": "100",
+                        "createdFromCommand": "second",
+                        "pendingLaunchIntent": None,
+                        "lastActivityAt": "2026-06-25T00:00:00+00:00",
+                    }
+                }
+            },
+        )
+        session.add_all([canonical, duplicate])
+        session.flush()
+        canonical_id = canonical.id
+        duplicate_id = duplicate.id
+
+    entry = service.ensure_workbench("100", "200", COMMAND_TEXT, now=NOW)
+
+    assert entry.stage_session_id == canonical_id
+    assert _stage_session(engine, canonical_id).status == "active"
+    assert _stage_session(engine, duplicate_id).status == "archived"
+    assert len(_active_build_sessions(engine)) == 1
+
+
+def test_ensure_workbench_ignores_non_matching_build_world_rows(tmp_path):
+    engine = _create_engine(tmp_path)
+    service = BuildWorkbenchSessionService(engine)
+    with session_scope(engine) as session:
+        matching = StageSessionRecord(
+            stage="build-world",
+            scope="group",
+            group_id="100",
+            user_id="200",
+            status="active",
+            workspace={
+                "buildWorkbench": {
+                    "session": {
+                        "status": "active",
+                        "ownerUserId": "200",
+                        "groupId": "100",
+                        "createdFromCommand": "match",
+                        "pendingLaunchIntent": None,
+                        "lastActivityAt": "2026-06-25T00:00:00+00:00",
+                    }
+                }
+            },
+        )
+        wrong_group = StageSessionRecord(
+            stage="build-world",
+            scope="group",
+            group_id="101",
+            user_id="200",
+            status="active",
+            workspace={"buildWorkbench": {"session": {"status": "active"}}},
+        )
+        wrong_stage = StageSessionRecord(
+            stage="prepare-world",
+            scope="group",
+            group_id="100",
+            user_id="200",
+            status="active",
+            workspace={"buildWorkbench": {"session": {"status": "active"}}},
+        )
+        wrong_terminal = StageSessionRecord(
+            stage="build-world",
+            scope="group",
+            group_id="100",
+            user_id="200",
+            status="sealed",
+            workspace={"buildWorkbench": {"session": {"status": "sealed"}}},
+        )
+        session.add_all([matching, wrong_group, wrong_stage, wrong_terminal])
+        session.flush()
+        matching_id = matching.id
+        wrong_group_id = wrong_group.id
+        wrong_stage_id = wrong_stage.id
+        wrong_terminal_id = wrong_terminal.id
+
+    entry = service.ensure_workbench("100", "200", COMMAND_TEXT, now=NOW)
+
+    assert entry.stage_session_id == matching_id
+    assert _stage_session(engine, wrong_group_id).status == "active"
+    assert _stage_session(engine, wrong_stage_id).status == "active"
+    assert _stage_session(engine, wrong_terminal_id).status == "sealed"
+
+
+def test_attach_pending_intent_rejects_empty_text(tmp_path):
+    engine = _create_engine(tmp_path)
+    service = BuildWorkbenchSessionService(engine)
+    entry = service.ensure_workbench("100", "200", COMMAND_TEXT, now=NOW)
+
+    with pytest.raises(ValueError, match="pending_intent_empty"):
+        service.attach_pending_intent(entry.stage_session_id, "   ", now=NOW)
+
+
+def test_session_last_activity_falls_back_to_updated_at_for_malformed_timestamp(tmp_path):
+    engine = _create_engine(tmp_path)
+    service = BuildWorkbenchSessionService(engine, active_ttl=timedelta(days=14))
+    entry = service.ensure_workbench("100", "200", COMMAND_TEXT, now=NOW)
+
+    with session_scope(engine) as session:
+        record = session.get(StageSessionRecord, entry.stage_session_id)
+        workspace = dict(record.workspace)
+        workbench = dict(workspace["buildWorkbench"])
+        session_data = dict(workbench["session"])
+        session_data["lastActivityAt"] = "not-a-timestamp"
+        workbench["session"] = session_data
+        workspace["buildWorkbench"] = workbench
+        record.workspace = workspace
+
+    assert service.expire_inactive(now=NOW + timedelta(days=15)) == 1
