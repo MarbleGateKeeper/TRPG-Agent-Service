@@ -116,7 +116,7 @@ class BuildWorkbenchTokenRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     __table_args__ = (
         Index(
-            "uq_build_workbench_active_owner_token",
+            "uq_build_workbench_unrevoked_owner_token",
             "stage_session_id",
             "owner_user_id",
             "token_type",

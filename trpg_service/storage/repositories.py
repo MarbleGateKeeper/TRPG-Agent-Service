@@ -1,4 +1,5 @@
 from dataclasses import asdict
+from datetime import datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -176,6 +177,25 @@ def get_build_workbench_token_by_hash(
 
 
 def list_active_build_workbench_tokens(
+    session: Session,
+    stage_session_id: str,
+    owner_user_id: str,
+    now: datetime,
+) -> list[BuildWorkbenchTokenRecord]:
+    return list(
+        session.scalars(
+            select(BuildWorkbenchTokenRecord).where(
+                BuildWorkbenchTokenRecord.stage_session_id == stage_session_id,
+                BuildWorkbenchTokenRecord.owner_user_id == owner_user_id,
+                BuildWorkbenchTokenRecord.token_type == "owner",
+                BuildWorkbenchTokenRecord.revoked_at.is_(None),
+                BuildWorkbenchTokenRecord.expires_at > now,
+            )
+        )
+    )
+
+
+def list_unrevoked_build_workbench_tokens(
     session: Session,
     stage_session_id: str,
     owner_user_id: str,

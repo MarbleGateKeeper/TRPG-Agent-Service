@@ -11,7 +11,7 @@ from trpg_service.storage.repositories import (
     add_build_workbench_token,
     get_build_workbench_token_by_hash,
     get_stage_session,
-    list_active_build_workbench_tokens,
+    list_unrevoked_build_workbench_tokens,
 )
 
 
@@ -47,6 +47,16 @@ def _aware_utc(value: datetime) -> datetime:
     return value.astimezone(timezone.utc)
 
 
+def _workbench_session_metadata(workspace: dict) -> dict:
+    workbench = workspace.get("buildWorkbench")
+    if not isinstance(workbench, dict):
+        return {}
+    session = workbench.get("session")
+    if not isinstance(session, dict):
+        return {}
+    return session
+
+
 class BuildWorkbenchTokenService:
     def __init__(self, engine: Engine):
         self.engine = engine
@@ -70,23 +80,33 @@ class BuildWorkbenchTokenService:
                 raise ValueError("stage_session_not_found")
             if stage_session.stage != "build-world":
                 raise ValueError("not_build_world_session")
-            if stage_session.group_id is not None and group_id is not None:
-                if stage_session.group_id != group_id:
-                    raise ValueError("group_id_mismatch")
-            if stage_session.user_id is not None and stage_session.user_id != owner_user_id:
-                raise ValueError("owner_user_id_mismatch")
-            effective_group_id = stage_session.group_id if stage_session.group_id else group_id
-            effective_owner_user_id = (
-                stage_session.user_id if stage_session.user_id else owner_user_id
+            workbench_session = _workbench_session_metadata(stage_session.workspace or {})
+            authoritative_group_id = (
+                str(workbench_session["groupId"])
+                if workbench_session.get("groupId") is not None
+                else stage_session.group_id
             )
-            if revoke_existing:
-                revoked_at = _now()
-                for active_token in list_active_build_workbench_tokens(
-                    session,
-                    stage_session_id=stage_session_id,
-                    owner_user_id=effective_owner_user_id,
-                ):
-                    active_token.revoked_at = revoked_at
+            authoritative_owner_user_id = (
+                str(workbench_session["ownerUserId"])
+                if workbench_session.get("ownerUserId") is not None
+                else stage_session.user_id
+            )
+            if authoritative_owner_user_id is None:
+                raise ValueError("owner_user_id_missing")
+            if authoritative_group_id is not None and group_id is not None:
+                if authoritative_group_id != group_id:
+                    raise ValueError("group_id_mismatch")
+            if authoritative_owner_user_id != owner_user_id:
+                raise ValueError("owner_user_id_mismatch")
+            self._revoke_expired_or_replaced_tokens(
+                session=session,
+                stage_session_id=stage_session_id,
+                owner_user_id=authoritative_owner_user_id,
+                token_expires_at=token_expires_at,
+                revoke_existing=revoke_existing,
+            )
+            effective_group_id = authoritative_group_id
+            effective_owner_user_id = authoritative_owner_user_id
             add_build_workbench_token(
                 session,
                 BuildWorkbenchTokenRecord(
@@ -107,6 +127,26 @@ class BuildWorkbenchTokenService:
             owner_user_id=effective_owner_user_id,
             expires_at=token_expires_at,
         )
+
+    def _revoke_expired_or_replaced_tokens(
+        self,
+        *,
+        session,
+        stage_session_id: str,
+        owner_user_id: str,
+        token_expires_at: datetime,
+        revoke_existing: bool,
+    ) -> None:
+        revoked_at = _now()
+        now = _aware_utc(revoked_at)
+        for active_token in list_unrevoked_build_workbench_tokens(
+            session,
+            stage_session_id=stage_session_id,
+            owner_user_id=owner_user_id,
+        ):
+            if revoke_existing or _aware_utc(active_token.expires_at) <= now:
+                active_token.revoked_at = revoked_at
+        session.flush()
 
     def consume_token(self, token: str) -> ConsumedWorkbenchToken:
         with session_scope(self.engine) as session:
