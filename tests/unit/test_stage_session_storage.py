@@ -1,5 +1,8 @@
+import json
+from datetime import datetime
+
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
@@ -565,6 +568,164 @@ def test_active_build_workbench_session_rows_are_unique_per_scope_group_owner(tm
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'build-workbench-unique.db'}")
     create_tables(engine)
 
+    with session_scope(engine) as session:
+        session.add(
+            StageSessionRecord(
+                stage="build-world",
+                scope="group",
+                group_id="100",
+                user_id="200",
+                status="active",
+                workspace={"buildWorkbench": {"session": {"status": "active"}}},
+            )
+        )
+        session.flush()
+
+    with pytest.raises(IntegrityError):
+        with session_scope(engine) as session:
+            session.add(
+                StageSessionRecord(
+                    stage="build-world",
+                    scope="group",
+                    group_id="100",
+                    user_id="200",
+                    status="active",
+                    workspace={"buildWorkbench": {"session": {"status": "active"}}},
+                )
+            )
+            session.flush()
+
+
+def test_create_tables_migrates_missing_active_build_workbench_unique_index(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'build-workbench-upgrade.db'}")
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                CREATE TABLE stage_sessions (
+                    id VARCHAR(64) NOT NULL,
+                    stage VARCHAR(64) NOT NULL,
+                    scope VARCHAR(32) NOT NULL,
+                    group_id VARCHAR(64),
+                    user_id VARCHAR(64),
+                    status VARCHAR(32) NOT NULL,
+                    workspace JSON NOT NULL,
+                    created_at DATETIME NOT NULL,
+                    updated_at DATETIME NOT NULL,
+                    PRIMARY KEY (id)
+                )
+                """
+            )
+        )
+        duplicate_rows = [
+            (
+                "stg_old_updated",
+                "2024-01-01T00:00:00+00:00",
+                "2024-01-02T00:00:00+00:00",
+            ),
+            (
+                "stg_old_created_high_id",
+                "2024-01-01T00:00:00+00:00",
+                "2024-01-03T00:00:00+00:00",
+            ),
+            (
+                "stg_alpha",
+                "2024-01-02T00:00:00+00:00",
+                "2024-01-03T00:00:00+00:00",
+            ),
+            (
+                "stg_keep",
+                "2024-01-02T00:00:00+00:00",
+                "2024-01-03T00:00:00+00:00",
+            ),
+        ]
+        for row_id, created_at, updated_at in duplicate_rows:
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO stage_sessions (
+                        id, stage, scope, group_id, user_id, status, workspace,
+                        created_at, updated_at
+                    )
+                    VALUES (
+                        :id, 'build-world', 'group', '100', '200', 'active',
+                        :workspace, :created_at, :updated_at
+                    )
+                    """
+                ),
+                {
+                    "id": row_id,
+                    "workspace": json.dumps(
+                        {
+                            "buildWorkbench": {
+                                "session": {
+                                    "status": "active",
+                                    "groupId": "100",
+                                    "ownerUserId": "200",
+                                    "lastActivityAt": updated_at,
+                                }
+                            }
+                        }
+                    ),
+                    "created_at": created_at,
+                    "updated_at": updated_at,
+                },
+            )
+
+    create_tables(engine)
+    create_tables(engine)
+
+    with session_scope(engine) as session:
+        row_snapshots = [
+            {
+                "id": row.id,
+                "status": row.status,
+                "workspace": row.workspace,
+            }
+            for row in session.scalars(
+                select(StageSessionRecord)
+                .where(
+                    StageSessionRecord.stage == "build-world",
+                    StageSessionRecord.scope == "group",
+                    StageSessionRecord.group_id == "100",
+                    StageSessionRecord.user_id == "200",
+                )
+                .order_by(StageSessionRecord.id)
+            )
+        ]
+        active_rows = [row for row in row_snapshots if row["status"] == "active"]
+        archived_rows = [row for row in row_snapshots if row["status"] == "archived"]
+
+    assert [row["id"] for row in active_rows] == ["stg_keep"]
+    assert {row["id"] for row in archived_rows} == {
+        "stg_alpha",
+        "stg_old_created_high_id",
+        "stg_old_updated",
+    }
+    for row in archived_rows:
+        session_data = row["workspace"]["buildWorkbench"]["session"]
+        archived_at = datetime.fromisoformat(session_data["archivedAt"])
+
+        assert session_data["status"] == "archived"
+        assert archived_at.tzinfo is not None
+        assert archived_at.utcoffset() is not None
+        assert session_data["lastActivityAt"] == session_data["archivedAt"]
+
+    with engine.connect() as connection:
+        index_names = {
+            row[0]
+            for row in connection.execute(
+                text(
+                    """
+                    SELECT name
+                    FROM sqlite_master
+                    WHERE type = 'index' AND tbl_name = 'stage_sessions'
+                    """
+                )
+            )
+        }
+
+    assert "uq_active_build_world_session_scope_group_owner" in index_names
     with pytest.raises(IntegrityError):
         with session_scope(engine) as session:
             session.add(

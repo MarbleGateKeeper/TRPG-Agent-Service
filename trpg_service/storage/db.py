@@ -1,12 +1,16 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from trpg_service.storage.models import Base
+from trpg_service.storage.models import Base, StageSessionRecord
+
+
+ACTIVE_BUILD_WORKBENCH_INDEX = "uq_active_build_world_session_scope_group_owner"
 
 
 def create_sqlite_engine(url: str) -> Engine:
@@ -20,6 +24,7 @@ def create_sqlite_engine(url: str) -> Engine:
 
 def create_tables(engine: Engine) -> None:
     Base.metadata.create_all(engine)
+    _migrate_active_build_workbench_index(engine)
 
 
 @contextmanager
@@ -33,3 +38,130 @@ def session_scope(engine: Engine) -> Iterator[Session]:
         raise
     finally:
         session.close()
+
+
+def _migrate_active_build_workbench_index(engine: Engine) -> None:
+    if engine.dialect.name != "sqlite":
+        return
+    if not _sqlite_stage_sessions_exists(engine):
+        return
+    if _sqlite_index_exists(engine, ACTIVE_BUILD_WORKBENCH_INDEX):
+        return
+
+    _archive_duplicate_active_build_workbench_sessions(engine)
+
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                f"""
+                CREATE UNIQUE INDEX IF NOT EXISTS {ACTIVE_BUILD_WORKBENCH_INDEX}
+                ON stage_sessions (scope, group_id, user_id)
+                WHERE stage = 'build-world' AND status = 'active'
+                """
+            )
+        )
+
+
+def _sqlite_stage_sessions_exists(engine: Engine) -> bool:
+    with engine.connect() as connection:
+        return (
+            connection.execute(
+                text(
+                    """
+                    SELECT 1
+                    FROM sqlite_master
+                    WHERE type = 'table' AND name = 'stage_sessions'
+                    LIMIT 1
+                    """
+                )
+            ).scalar_one_or_none()
+            is not None
+        )
+
+
+def _sqlite_index_exists(engine: Engine, index_name: str) -> bool:
+    with engine.connect() as connection:
+        return (
+            connection.execute(
+                text(
+                    """
+                    SELECT 1
+                    FROM sqlite_master
+                    WHERE type = 'index' AND name = :index_name
+                    LIMIT 1
+                    """
+                ),
+                {"index_name": index_name},
+            ).scalar_one_or_none()
+            is not None
+        )
+
+
+def _archive_duplicate_active_build_workbench_sessions(engine: Engine) -> None:
+    timestamp = datetime.now(timezone.utc).isoformat()
+    with session_scope(engine) as session:
+        records = list(
+            session.scalars(
+                select(StageSessionRecord).where(
+                    StageSessionRecord.stage == "build-world",
+                    StageSessionRecord.status == "active",
+                )
+            )
+        )
+        records_by_owner: dict[
+            tuple[str, str | None, str | None],
+            list[StageSessionRecord],
+        ] = {}
+        for record in records:
+            records_by_owner.setdefault(
+                (record.scope, record.group_id, record.user_id),
+                [],
+            ).append(record)
+
+        for owner_records in records_by_owner.values():
+            if len(owner_records) < 2:
+                continue
+            sorted_records = sorted(
+                owner_records,
+                key=lambda record: (
+                    _aware_utc(record.updated_at),
+                    _aware_utc(record.created_at),
+                    record.id,
+                ),
+                reverse=True,
+            )
+            for duplicate in sorted_records[1:]:
+                _archive_build_workbench_duplicate(duplicate, timestamp)
+
+        session.flush()
+
+
+def _archive_build_workbench_duplicate(record: StageSessionRecord, timestamp: str) -> None:
+    record.status = "archived"
+    workspace = record.workspace
+    if not isinstance(workspace, dict):
+        return
+    workbench = workspace.get("buildWorkbench")
+    if not isinstance(workbench, dict):
+        return
+    session_data = workbench.get("session")
+    if not isinstance(session_data, dict):
+        return
+
+    workspace = dict(workspace)
+    workbench = dict(workbench)
+    session_data = dict(session_data)
+    session_data["status"] = "archived"
+    session_data.setdefault("archivedAt", timestamp)
+    session_data["lastActivityAt"] = session_data["archivedAt"]
+    workbench["session"] = session_data
+    workspace["buildWorkbench"] = workbench
+    record.workspace = workspace
+
+
+def _aware_utc(value: datetime | None) -> datetime:
+    if value is None:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
