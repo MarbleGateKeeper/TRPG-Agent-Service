@@ -357,6 +357,9 @@ class InMemoryStageSessionService:
         inbound: StageInbound,
     ) -> tuple[str, str, str | None, str | None]:
         if inbound.stage_session_id is not None:
+            canonical_key = self._persisted_session_lock_key(inbound)
+            if canonical_key is not None:
+                return canonical_key
             return ("stage-session", inbound.stage_session_id, None, None)
         scope, group_id, user_id = _stage_session_storage_key(inbound)
         return (
@@ -365,6 +368,25 @@ class InMemoryStageSessionService:
             group_id,
             user_id,
         )
+
+    def _persisted_session_lock_key(
+        self,
+        inbound: StageInbound,
+    ) -> tuple[str, str, str | None, str | None] | None:
+        if self.engine is None or inbound.stage_session_id is None:
+            return None
+        with session_scope(self.engine) as session:
+            stage_session = get_stage_session(session, inbound.stage_session_id)
+            if stage_session is None:
+                return None
+            if stage_session.stage != inbound.stage:
+                raise ValueError("stage_session_mismatch")
+            return (
+                stage_session.stage,
+                stage_session.scope,
+                stage_session.group_id,
+                stage_session.user_id,
+            )
 
     def _load_persisted_session(
         self,

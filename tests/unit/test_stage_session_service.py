@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import pytest
@@ -34,6 +35,30 @@ class FailingProvider:
     async def complete(self, request):
         self.requests.append(request)
         raise self.error
+
+
+class BlockingProvider:
+    def __init__(self):
+        self.requests = []
+        self.active_calls = 0
+        self.first_call_started = asyncio.Event()
+        self.overlap_detected = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def complete(self, request):
+        self.requests.append(request)
+        self.active_calls += 1
+        if self.active_calls > 1:
+            self.overlap_detected.set()
+        self.first_call_started.set()
+        try:
+            await self.release.wait()
+            return ModelResponse(
+                text=f"response {len(self.requests)}",
+                raw={"index": len(self.requests)},
+            )
+        finally:
+            self.active_calls -= 1
 
 
 @pytest.mark.asyncio
@@ -138,6 +163,70 @@ async def test_stage_session_can_target_existing_session_by_id(tmp_path):
         "ok": True,
         "note": "web workbench note",
     }
+
+
+@pytest.mark.asyncio
+async def test_stage_session_explicit_id_and_legacy_route_share_lock(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'canonical-lock.db'}")
+    create_tables(engine)
+    with session_scope(engine) as session:
+        session.add(
+            StageSessionRecord(
+                id="stg_canonical_lock",
+                stage="build-world",
+                scope="group",
+                group_id="group_lock",
+                user_id=None,
+                status="active",
+                workspace={},
+            )
+        )
+
+    provider = BlockingProvider()
+    service = InMemoryStageSessionService(provider=provider, engine=engine)
+    explicit_task = asyncio.create_task(
+        service.handle_inbound(
+            StageInbound(
+                stage="build-world",
+                scope="web",
+                text="Workbench message",
+                group_id="web_group",
+                user_id="web_user",
+                message_id="m_explicit_lock",
+                raw={},
+                stage_session_id="stg_canonical_lock",
+            )
+        )
+    )
+    await asyncio.wait_for(provider.first_call_started.wait(), timeout=1)
+
+    legacy_task = asyncio.create_task(
+        service.handle_inbound(
+            StageInbound(
+                stage="build-world",
+                scope="group",
+                text="Legacy group message",
+                group_id="group_lock",
+                user_id="owner_lock",
+                message_id="m_legacy_lock",
+                raw={},
+            )
+        )
+    )
+    try:
+        await asyncio.wait_for(provider.overlap_detected.wait(), timeout=0.05)
+    except TimeoutError:
+        pass
+    else:
+        pytest.fail("explicit and legacy routes entered the session concurrently")
+    finally:
+        provider.release.set()
+
+    explicit_result, legacy_result = await asyncio.gather(explicit_task, legacy_task)
+
+    assert explicit_result.public_replies == ["response 1"]
+    assert legacy_result.public_replies == ["response 2"]
+    assert len(provider.requests) == 2
 
 
 @pytest.mark.asyncio
