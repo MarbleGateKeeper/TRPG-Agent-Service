@@ -1,138 +1,254 @@
+import json
+
 import pytest
+from sqlalchemy import select
 
 from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
 from trpg_service.ai.providers.fake import FakeModelProvider
+from trpg_service.build_workbench.sessions import BuildWorkbenchSessionService
 from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.stage_sessions.scripted import ScriptedStageSessionService
+from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
+from trpg_service.storage.models import StageSessionRecord
 
 
-@pytest.mark.asyncio
-async def test_create_world_routes_tail_text_unchanged_to_stage_session():
-    service = ScriptedStageSessionService(replies=["我先接住这个创世方向。"])
-    runtime = FloorRuntime(
-        provider=FakeModelProvider({"run": ""}),
-        stage_session_service=service,
-    )
-    event = NormalizedNapCatEvent(
+PUBLIC_BASE_URL = "https://workbench.example.test"
+
+
+def build_entry_event(
+    text: str,
+    *,
+    group_id: str = "100",
+    user_id: str = "200",
+    message_id: str = "m1",
+) -> NormalizedNapCatEvent:
+    return NormalizedNapCatEvent(
         kind="message",
         scope="group",
-        text="/create world 我想要一个都是龙族的世界，冲突来自血脉记忆",
-        group_id="100",
-        user_id="200",
-        message_id="m1",
+        text=text,
+        group_id=group_id,
+        user_id=user_id,
+        message_id=message_id,
         raw={},
     )
 
-    actions = await runtime.handle_event(event)
 
-    assert service.inbounds[0].stage == "build-world"
-    assert service.inbounds[0].text == "我想要一个都是龙族的世界，冲突来自血脉记忆"
-    assert service.inbounds[0].group_id == "100"
-    assert service.inbounds[0].user_id == "200"
-    assert actions[0]["action"] == "send_group_msg"
-    assert actions[0]["params"] == {
-        "group_id": 100,
-        "message": "我先接住这个创世方向。",
-    }
+def make_runtime(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'build-entry.db'}")
+    create_tables(engine)
+    stage_service = ScriptedStageSessionService(replies=["stage should not be called"])
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        context_resolver=lambda _event: None,
+        stage_session_service=stage_service,
+    )
+    runtime.build_workbench_session_service = BuildWorkbenchSessionService(engine)
+    runtime.public_base_url = PUBLIC_BASE_URL
+    return runtime, engine, stage_service
 
 
-@pytest.mark.asyncio
-async def test_create_world_passes_attachments_to_stage_session():
-    attachments = [
-        {
-            "kind": "image",
-            "segmentIndex": 1,
-            "fileId": None,
-            "fileName": "clue.png",
-            "url": "https://example.test/clue.png",
-            "path": None,
-            "sizeBytes": None,
-            "rawData": {"file": "clue.png", "url": "https://example.test/clue.png"},
-        }
+def active_build_workbenches(engine) -> list[StageSessionRecord]:
+    with session_scope(engine) as session:
+        records = list(
+            session.scalars(
+                select(StageSessionRecord).where(
+                    StageSessionRecord.stage == "build-world",
+                    StageSessionRecord.status == "active",
+                )
+            )
+        )
+        for record in records:
+            session.expunge(record)
+        return records
+
+
+def group_messages(actions: list[dict]) -> list[str]:
+    return [
+        action["params"]["message"]
+        for action in actions
+        if action["action"] == "send_group_msg"
     ]
-    service = ScriptedStageSessionService(replies=["got it"])
-    runtime = FloorRuntime(
-        provider=FakeModelProvider({"run": ""}),
-        stage_session_service=service,
-    )
-    event = NormalizedNapCatEvent(
-        kind="message",
-        scope="group",
-        text="/create world 看图",
-        group_id="100",
-        user_id="200",
-        message_id="m_attach",
-        raw={},
-        attachments=attachments,
-    )
 
-    await runtime.handle_event(event)
 
-    assert service.inbounds[0].attachments == attachments
-    assert service.inbounds[0].attachments is not attachments
-    assert service.inbounds[0].attachments[0] is not attachments[0]
+def private_messages(actions: list[dict]) -> list[str]:
+    return [
+        action["params"]["message"]
+        for action in actions
+        if action["action"] == "send_private_msg"
+    ]
+
+
+def private_link(actions: list[dict]) -> str:
+    messages = private_messages(actions)
+    assert len(messages) == 1
+    message = messages[0]
+    marker = f"{PUBLIC_BASE_URL}/build-workbench/"
+    start = message.index(marker)
+    return message[start:].split()[0]
 
 
 @pytest.mark.asyncio
-async def test_create_world_does_not_call_internal_build_scaffold_when_stage_session_exists():
-    class ExplodingInternalScaffoldManager:
-        def start_build_job(self, *args, **kwargs):
-            raise AssertionError("internal start_build_job scaffold must not be called")
+async def test_create_world_creates_workbench_and_private_link(tmp_path):
+    runtime, engine, stage_service = make_runtime(tmp_path)
 
-        async def start_build_job_async(self, *args, **kwargs):
-            raise AssertionError("internal start_build_job_async scaffold must not be called")
-
-        def record_group_input(self, *args, **kwargs):
-            return None
-
-        async def record_group_input_async(self, *args, **kwargs):
-            return None
-
-        def status_for_group(self, group_id):
-            raise AssertionError("not used")
-
-    service = ScriptedStageSessionService(replies=["我会先把这当作创世会话。"])
-    runtime = FloorRuntime(
-        provider=FakeModelProvider({"run": ""}),
-        stage_session_service=service,
-    )
-    event = NormalizedNapCatEvent(
-        kind="message",
-        scope="group",
-        text="/start world 从昨晚的 run 结局继续创作一个新剧本",
-        group_id="100",
-        user_id="200",
-        message_id="m2",
-        raw={},
+    actions = await runtime.handle_event(
+        build_entry_event("/create world dragon courts", message_id="m_create")
     )
 
-    actions = await runtime.handle_event(event)
-
-    assert service.inbounds[0].stage == "build-world"
-    assert service.inbounds[0].text == "从昨晚的 run 结局继续创作一个新剧本"
-    assert actions[0]["params"]["message"] == "我会先把这当作创世会话。"
+    workbenches = active_build_workbenches(engine)
+    assert len(workbenches) == 1
+    assert workbenches[0].group_id == "100"
+    assert workbenches[0].user_id == "200"
+    link = private_link(actions)
+    assert link.startswith(
+        f"{PUBLIC_BASE_URL}/build-workbench/{workbenches[0].id}?token=bw_"
+    )
+    assert len(group_messages(actions)) == 1
+    assert "private" in group_messages(actions)[0].casefold()
+    assert stage_service.inbounds == []
+    assert runtime.active_group_stages == {}
 
 
 @pytest.mark.asyncio
-async def test_empty_create_world_command_starts_build_stage():
-    service = ScriptedStageSessionService(replies=["你想创造怎样的世界？"])
-    runtime = FloorRuntime(
-        provider=FakeModelProvider({"run": ""}),
-        stage_session_service=service,
+async def test_build_world_alias_creates_workbench_and_private_link(tmp_path):
+    runtime, engine, stage_service = make_runtime(tmp_path)
+
+    actions = await runtime.handle_event(
+        build_entry_event("/build world dragon courts", message_id="m_build")
     )
-    event = NormalizedNapCatEvent(
-        kind="message",
+
+    workbenches = active_build_workbenches(engine)
+    assert len(workbenches) == 1
+    assert private_link(actions).startswith(
+        f"{PUBLIC_BASE_URL}/build-workbench/{workbenches[0].id}?token=bw_"
+    )
+    assert len(group_messages(actions)) == 1
+    assert stage_service.inbounds == []
+
+
+@pytest.mark.asyncio
+async def test_repeat_create_world_reuses_active_workbench(tmp_path):
+    runtime, engine, _stage_service = make_runtime(tmp_path)
+    first_actions = await runtime.handle_event(
+        build_entry_event("/create world dragon courts", message_id="m_first")
+    )
+
+    second_actions = await runtime.handle_event(
+        build_entry_event("/create world", message_id="m_second")
+    )
+
+    workbenches = active_build_workbenches(engine)
+    assert len(workbenches) == 1
+    assert private_link(first_actions).split("?token=")[0] == private_link(
+        second_actions
+    ).split("?token=")[0]
+    assert private_link(first_actions) != private_link(second_actions)
+
+
+@pytest.mark.asyncio
+async def test_repeat_create_world_with_new_text_records_pending_intent(tmp_path):
+    runtime, engine, _stage_service = make_runtime(tmp_path)
+    await runtime.handle_event(
+        build_entry_event("/create world dragon courts", message_id="m_first")
+    )
+
+    await runtime.handle_event(
+        build_entry_event(
+            "/create world add a glass moon over the capital",
+            message_id="m_second",
+        )
+    )
+
+    [workbench] = active_build_workbenches(engine)
+    session_data = workbench.workspace["buildWorkbench"]["session"]
+    assert session_data["pendingLaunchIntent"]["text"] == (
+        "add a glass moon over the capital"
+    )
+    workspace_text = json.dumps(workbench.workspace, ensure_ascii=False)
+    assert "draftVersions" not in workbench.workspace
+    assert "buildWorkspace" not in workbench.workspace
+    assert workspace_text.count("add a glass moon over the capital") == 1
+
+
+@pytest.mark.asyncio
+async def test_group_ack_never_contains_owner_token(tmp_path):
+    runtime, _engine, _stage_service = make_runtime(tmp_path)
+
+    actions = await runtime.handle_event(
+        build_entry_event("/create world dragon courts", message_id="m_create")
+    )
+
+    for message in group_messages(actions):
+        assert "bw_" not in message
+        assert "/build-workbench/" not in message
+        assert PUBLIC_BASE_URL not in message
+
+
+@pytest.mark.asyncio
+async def test_private_message_failure_does_not_leak_token_to_group(tmp_path):
+    from trpg_service.floor.worker import ConversationWorker
+    from trpg_service.storage.inbound_queue import InboundQueueStore
+
+    runtime, engine, _stage_service = make_runtime(tmp_path)
+    store = InboundQueueStore(engine)
+    result = store.enqueue_event(
+        platform="napcat",
         scope="group",
-        text="/create world",
         group_id="100",
         user_id="200",
-        message_id="m3",
+        message_id="m_create",
+        text="/create world dragon courts",
+        route_stage="build-world",
+        route_text="/create world dragon courts",
         raw={},
+        attachments=[],
     )
 
-    actions = await runtime.handle_event(event)
+    class PrivateFailingDispatcher:
+        def __init__(self):
+            self.actions = []
 
-    assert service.inbounds[0].stage == "build-world"
-    assert service.inbounds[0].text == ""
-    assert actions[0]["action"] == "send_group_msg"
-    assert actions[0]["params"]["message"] == "你想创造怎样的世界？"
+        async def send_action(self, action):
+            self.actions.append(action)
+            if action["action"] == "send_private_msg":
+                return type("Result", (), {"ok": False, "reason": "blocked"})()
+            return type("Result", (), {"ok": True, "reason": None})()
+
+    dispatcher = PrivateFailingDispatcher()
+    worker = ConversationWorker(store=store, runtime=runtime, dispatcher=dispatcher)
+
+    await worker.run_once(result.conversation_key, stage="build-world")
+
+    group_visible = [
+        action["params"]["message"]
+        for action in dispatcher.actions
+        if action["action"] == "send_group_msg"
+    ]
+    assert group_visible
+    assert any("private" in message.casefold() for message in group_visible)
+    assert all("bw_" not in message for message in group_visible)
+    assert all("/build-workbench/" not in message for message in group_visible)
+
+
+@pytest.mark.asyncio
+async def test_group_messages_after_entry_do_not_continue_build_authoring(tmp_path):
+    runtime, engine, stage_service = make_runtime(tmp_path)
+    await runtime.handle_event(
+        build_entry_event("/create world dragon courts", message_id="m_create")
+    )
+    [workbench_before] = active_build_workbenches(engine)
+    workspace_before = workbench_before.workspace
+
+    actions = await runtime.handle_event(
+        build_entry_event(
+            "add memory politics before drafting",
+            user_id="201",
+            message_id="m_follow",
+        )
+    )
+
+    [workbench_after] = active_build_workbenches(engine)
+    assert actions == []
+    assert stage_service.inbounds == []
+    assert workbench_after.workspace == workspace_before
+    assert "m_follow" not in runtime.messages

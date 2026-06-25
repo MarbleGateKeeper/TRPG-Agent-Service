@@ -27,6 +27,8 @@ def _entry_stage(text: str) -> str | None:
     normalized = " ".join(text.strip().casefold().split())
     if normalized == "/create world" or normalized.startswith("/create world "):
         return "build-world"
+    if normalized == "/build world" or normalized.startswith("/build world "):
+        return "build-world"
     if normalized == "/start world" or normalized.startswith("/start world "):
         return "build-world"
     if normalized == "/prepare world" or normalized.startswith("/prepare world "):
@@ -39,7 +41,13 @@ def _entry_stage(text: str) -> str | None:
 def _entry_body(text: str) -> str | None:
     stripped = text.strip()
     lowered = stripped.casefold()
-    for command in ("/create world", "/start world", "/prepare world", "/enter world"):
+    for command in (
+        "/create world",
+        "/build world",
+        "/start world",
+        "/prepare world",
+        "/enter world",
+    ):
         normalized_command = command.casefold()
         if lowered == normalized_command:
             return ""
@@ -62,6 +70,28 @@ def _is_run_command(text: str) -> bool:
         normalized in {"/join", "/leave", "/status", "/go", "/swap"}
         or normalized.startswith("/swap ")
     )
+
+
+def _is_build_workbench_entry(text: str) -> bool:
+    normalized = " ".join(text.strip().casefold().split())
+    return (
+        normalized == "/create world"
+        or normalized.startswith("/create world ")
+        or normalized == "/build world"
+        or normalized.startswith("/build world ")
+        or normalized == "/start world"
+        or normalized.startswith("/start world ")
+    )
+
+
+def _queue_text_for_pacing(text: str) -> str:
+    stripped = text.strip()
+    lowered = stripped.casefold()
+    if lowered == "/build world":
+        return "/create world"
+    if lowered.startswith("/build world "):
+        return "/create world " + stripped[len("/build world ") :].strip()
+    return text
 
 
 def _stage_for_event(runtime, normalized) -> str | None:
@@ -243,9 +273,13 @@ async def napcat_websocket(websocket: WebSocket) -> None:
                 group_id=normalized.group_id,
                 user_id=normalized.user_id,
                 message_id=normalized.message_id or f"no_id_{id(event)}",
-                text=normalized.text,
+                text=_queue_text_for_pacing(normalized.text),
                 route_stage=stage,
-                route_text=entry_body if entry_body is not None else normalized.text,
+                route_text=(
+                    normalized.text
+                    if _is_build_workbench_entry(text)
+                    else entry_body if entry_body is not None else normalized.text
+                ),
                 raw=normalized.raw,
                 attachments=normalized.attachments,
                 conversation_key_override=_conversation_key_override(
@@ -258,6 +292,7 @@ async def napcat_websocket(websocket: WebSocket) -> None:
                 continue
             if (
                 _entry_stage(text) is not None
+                and not _is_build_workbench_entry(text)
                 and normalized.scope == "group"
                 and normalized.group_id is not None
             ):

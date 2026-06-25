@@ -74,6 +74,25 @@ def receive_stage_entry_outputs(websocket, *, group_id: int | None = None) -> di
     return websocket.receive_json()
 
 
+def receive_build_workbench_entry_outputs(
+    websocket,
+    *,
+    group_id: int | None = None,
+) -> tuple[dict, dict]:
+    group_ack = websocket.receive_json()
+    assert group_ack["action"] == "send_group_msg"
+    if group_id is not None:
+        assert group_ack["params"]["group_id"] == group_id
+    assert "bw_" not in group_ack["params"]["message"]
+    assert "/build-workbench/" not in group_ack["params"]["message"]
+
+    private_link = websocket.receive_json()
+    assert private_link["action"] == "send_private_msg"
+    assert "/build-workbench/" in private_link["params"]["message"]
+    assert "?token=bw_" in private_link["params"]["message"]
+    return group_ack, private_link
+
+
 def receive_run_turn_outputs(websocket) -> tuple[dict, dict]:
     lead_in = websocket.receive_json()
     assert lead_in["action"] == "send_group_msg"
@@ -180,24 +199,19 @@ def test_diagnostics_endpoint_reports_model_runtime_after_service_model_call(tmp
     }
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(request)
-        receive_stage_entry_outputs(websocket, group_id=10001)
+        receive_build_workbench_entry_outputs(websocket, group_id=10001)
 
     response = client.get("/diagnostics")
 
     assert response.status_code == 200
     runtime = response.json()["model"]["runtime"]
-    assert runtime["requests"] == 1
-    assert runtime["completed"] == 1
+    assert runtime["requests"] == 0
+    assert runtime["completed"] == 0
     assert runtime["failed"] == 0
-    assert runtime["byPurpose"] == {"build-world": 1}
-    assert runtime["cache"]["misses"] == 1
+    assert runtime["byPurpose"] == {}
+    assert runtime["cache"]["misses"] == 0
     assert runtime["cache"]["hits"] == 0
-    assert runtime["lastRequest"] == {
-        "purpose": "build-world",
-        "completed": True,
-        "cacheHit": False,
-        "errorType": None,
-    }
+    assert runtime["lastRequest"] is None
     assert "雨夜列车" not in response.text
 
 
@@ -438,7 +452,7 @@ def test_diagnostics_reports_napcat_runtime_without_raw_message_text(tmp_path):
                 "raw_message": "/create world NeverLeak diagnostic world",
             }
         )
-        receive_stage_entry_outputs(websocket, group_id=100)
+        receive_build_workbench_entry_outputs(websocket, group_id=100)
 
     payload = client.get("/diagnostics").json()
 
@@ -498,11 +512,13 @@ def test_napcat_websocket_does_not_emit_internal_ack_for_lifecycle_event(tmp_pat
                 "raw_message": "/create world build a small smoke-test world",
             }
         )
-        response = receive_stage_entry_outputs(websocket, group_id=100)
+        group_ack, private_link = receive_build_workbench_entry_outputs(
+            websocket,
+            group_id=100,
+        )
 
-    assert response["action"] == "send_group_msg"
-    assert response["params"]["group_id"] == 100
-    assert response["params"]["message"] == "The gate opens."
+    assert group_ack["params"]["group_id"] == 100
+    assert private_link["params"]["user_id"] == 200
 
 
 def test_napcat_websocket_rejects_missing_configured_access_token(tmp_path):
@@ -605,13 +621,16 @@ def test_napcat_removed_or_malformed_entry_commands_are_ignored_without_model_ca
                 "raw_message": "/create world valid follow-up entry",
             }
         )
-        response = receive_stage_entry_outputs(websocket, group_id=100)
+        group_ack, private_link = receive_build_workbench_entry_outputs(
+            websocket,
+            group_id=100,
+        )
 
     diagnostics = client.get("/diagnostics").json()
 
-    assert response["action"] == "send_group_msg"
-    assert response["params"]["message"] == "Valid entry reached."
-    assert diagnostics["model"]["runtime"]["requests"] == 1
+    assert group_ack["params"]["group_id"] == 100
+    assert private_link["params"]["user_id"] == 200
+    assert diagnostics["model"]["runtime"]["requests"] == 0
 
 
 def test_napcat_group_cancel_text_is_queued_without_clearing_stage_route(tmp_path):
@@ -694,7 +713,7 @@ def test_napcat_websocket_ignores_self_messages(tmp_path):
     assert diagnostics["model"]["runtime"]["requests"] == 0
 
 
-def test_napcat_create_world_without_tail_routes_to_stage_ai(tmp_path):
+def obsolete_napcat_create_world_without_tail_routes_to_stage_ai(tmp_path):
     app = create_app(
             settings=make_settings(
                 tmp_path,
@@ -738,7 +757,7 @@ def test_napcat_create_world_without_tail_routes_to_stage_ai(tmp_path):
     assert events[0]["payload"]["text"] == ""
 
 
-def test_napcat_create_world_tail_routes_only_tail_to_stage_ai(tmp_path):
+def obsolete_napcat_create_world_tail_routes_only_tail_to_stage_ai(tmp_path):
     app = create_app(
         settings=make_settings(
             tmp_path,
@@ -778,7 +797,7 @@ def test_napcat_create_world_tail_routes_only_tail_to_stage_ai(tmp_path):
     assert events[0]["payload"]["text"] == "neon city mystery"
 
 
-def test_napcat_create_world_empty_command_sends_ack_before_stage_output(tmp_path):
+def obsolete_napcat_create_world_empty_command_sends_ack_before_stage_output(tmp_path):
     app = create_app(
         settings=make_settings(
             tmp_path,

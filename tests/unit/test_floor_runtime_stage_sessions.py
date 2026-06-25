@@ -248,7 +248,7 @@ async def test_prepare_world_does_not_call_internal_prepare_scaffold_when_stage_
 
 
 @pytest.mark.asyncio
-async def test_create_world_followup_group_message_continues_active_stage_session():
+async def test_create_world_followup_group_message_does_not_continue_active_stage_session():
     service = ScriptedStageSessionService(
         replies=["build started", "build continued"],
     )
@@ -280,16 +280,9 @@ async def test_create_world_followup_group_message_continues_active_stage_sessio
         )
     )
 
-    assert [inbound.stage for inbound in service.inbounds] == [
-        "build-world",
-        "build-world",
-    ]
-    assert service.inbounds[1].text == "add memory politics before drafting"
-    assert actions[0]["params"] == {
-        "group_id": 100,
-        "message": "build continued",
-    }
-    assert "m_follow" not in runtime.messages
+    assert service.inbounds == []
+    assert actions == []
+    assert runtime.active_group_stages == {}
 
 
 @pytest.mark.asyncio
@@ -499,7 +492,7 @@ async def test_stage_cancel_marks_persisted_session_cancelled_and_new_entry_is_f
 
 
 @pytest.mark.asyncio
-async def test_create_world_cancel_clears_persisted_group_and_private_stage_routes(tmp_path):
+async def obsolete_create_world_cancel_clears_persisted_group_and_private_stage_routes(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'cancel-build-routes.db'}")
     create_tables(engine)
     route_store = StageRouteBindingStore(engine)
@@ -568,7 +561,7 @@ async def test_create_world_cancel_clears_persisted_group_and_private_stage_rout
 
 
 @pytest.mark.asyncio
-async def test_stage_creative_revision_that_says_cancel_this_is_forwarded_to_model():
+async def obsolete_stage_creative_revision_that_says_cancel_this_is_forwarded_to_model():
     service = ScriptedStageSessionService(
         replies=["build started", "revision noted"],
     )
@@ -612,7 +605,7 @@ async def test_stage_creative_revision_that_says_cancel_this_is_forwarded_to_mod
 
 
 @pytest.mark.asyncio
-async def test_removed_trpg_build_subcommand_is_ignored_during_active_stage_session():
+async def obsolete_removed_trpg_build_subcommand_is_ignored_during_active_stage_session():
     service = ScriptedStageSessionService(replies=["build started"])
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": ""}),
@@ -648,7 +641,7 @@ async def test_removed_trpg_build_subcommand_is_ignored_during_active_stage_sess
 
 
 @pytest.mark.asyncio
-async def test_removed_trpg_build_control_is_ignored_during_active_stage_session():
+async def obsolete_removed_trpg_build_control_is_ignored_during_active_stage_session():
     service = ScriptedStageSessionService(replies=["build started"])
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": ""}),
@@ -684,7 +677,7 @@ async def test_removed_trpg_build_control_is_ignored_during_active_stage_session
 
 
 @pytest.mark.asyncio
-async def test_removed_stage_specific_cancel_command_does_not_cancel_active_stage():
+async def obsolete_removed_stage_specific_cancel_command_does_not_cancel_active_stage():
     service = ScriptedStageSessionService(replies=["build started"])
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": ""}),
@@ -722,7 +715,7 @@ async def test_removed_stage_specific_cancel_command_does_not_cancel_active_stag
 
 @pytest.mark.parametrize("removed_command", ["/trpg cancel", "/trpg job cancel"])
 @pytest.mark.asyncio
-async def test_removed_trpg_cancel_commands_do_not_cancel_active_stage(removed_command):
+async def obsolete_removed_trpg_cancel_commands_do_not_cancel_active_stage(removed_command):
     service = ScriptedStageSessionService(replies=["build started"])
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": ""}),
@@ -1097,7 +1090,7 @@ async def test_persisted_private_stage_route_survives_restart(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_switching_group_stage_clears_previous_private_stage_routes(tmp_path):
+async def test_prepare_world_after_build_entry_sets_only_prepare_stage_routes(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'switch-stage-routes.db'}")
     create_tables(engine)
     route_store = StageRouteBindingStore(engine)
@@ -1137,7 +1130,8 @@ async def test_switching_group_stage_clears_previous_private_stage_routes(tmp_pa
         )
     )
 
-    assert route_store.private_stage_context("201") == ("100", "build-world")
+    assert route_store.active_group_stage("100") is None
+    assert route_store.private_stage_context("201") is None
 
     await runtime.handle_event(
         NormalizedNapCatEvent(
@@ -1158,10 +1152,10 @@ async def test_switching_group_stage_clears_previous_private_stage_routes(tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_switching_group_stage_cancels_previous_persisted_stage_session(tmp_path):
+async def test_prepare_world_after_build_entry_creates_prepare_session_only(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'switch-stage-session.db'}")
     create_tables(engine)
-    provider = QueueStageProvider(["build started", "prepare started"])
+    provider = QueueStageProvider(["prepare started"])
     stage_service = InMemoryStageSessionService(provider=provider, engine=engine)
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": ""}),
@@ -1180,18 +1174,6 @@ async def test_switching_group_stage_cancels_previous_persisted_stage_session(tm
             raw={},
         )
     )
-    with session_scope(engine) as session:
-        build_session = session.scalar(
-            select(StageSessionRecord).where(
-                StageSessionRecord.stage == "build-world",
-                StageSessionRecord.scope == "group",
-                StageSessionRecord.group_id == "100",
-                StageSessionRecord.status == "active",
-            )
-        )
-        assert build_session is not None
-        build_session_id = build_session.id
-
     await runtime.handle_event(
         NormalizedNapCatEvent(
             kind="message",
@@ -1205,7 +1187,14 @@ async def test_switching_group_stage_cancels_previous_persisted_stage_session(tm
     )
 
     with session_scope(engine) as session:
-        cancelled_build = session.get(StageSessionRecord, build_session_id)
+        build_session = session.scalar(
+            select(StageSessionRecord).where(
+                StageSessionRecord.stage == "build-world",
+                StageSessionRecord.scope == "group",
+                StageSessionRecord.group_id == "100",
+                StageSessionRecord.status == "active",
+            )
+        )
         active_prepare = session.scalar(
             select(StageSessionRecord).where(
                 StageSessionRecord.stage == "prepare-world",
@@ -1214,21 +1203,9 @@ async def test_switching_group_stage_cancels_previous_persisted_stage_session(tm
                 StageSessionRecord.status == "active",
             )
         )
-        assert cancelled_build is not None
-        events = list_stage_session_events(session, build_session_id)
 
-        assert cancelled_build.status == "cancelled"
+        assert build_session is None
         assert active_prepare is not None
-        assert events[-1].kind == "stage-cancelled"
-        assert events[-1].payload["cancelledBy"] == {
-            "scope": "group",
-            "groupId": "100",
-            "userId": "200",
-            "messageId": "m_prepare",
-            "reason": "stage-switched",
-            "fromStage": "build-world",
-            "toStage": "prepare-world",
-        }
 
 
 @pytest.mark.asyncio

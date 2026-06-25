@@ -139,6 +139,16 @@ class StageSessionService(Protocol):
         raise NotImplementedError
 
 
+class BuildWorkbenchSessionService(Protocol):
+    def ensure_workbench(
+        self,
+        group_id: str,
+        owner_user_id: str,
+        command_text: str,
+    ):
+        raise NotImplementedError
+
+
 class StageRouteStore(Protocol):
     def activate_group_stage(self, group_id: str, stage: str) -> None:
         raise NotImplementedError
@@ -178,6 +188,8 @@ class FloorRuntime:
     web_searcher: Callable[[dict], dict] | None = None
     run_state_store: RunStateStore | None = None
     stage_session_service: StageSessionService | None = None
+    build_workbench_session_service: BuildWorkbenchSessionService | None = None
+    public_base_url: str = "http://localhost:8000"
     stage_route_store: StageRouteStore | None = None
     seat_binding_store: SeatBindingStore | None = None
     inbound_event_store: InboundEventStore | None = None
@@ -235,9 +247,16 @@ class FloorRuntime:
                 clear_group_stage=True,
             )
         if (
+            build_workbench_intent := self._command_body(
+                text,
+                ("/create world", "/build world", "/start world"),
+            )
+        ) is not None:
+            return self._handle_build_workbench_entry(event, build_workbench_intent)
+        if (
             create_world_brief := self._command_body(
                 text,
-                ("/create world", "/start world"),
+                ("/create world", "/build world", "/start world"),
             )
         ) is not None:
             if self.stage_session_service is None:
@@ -247,12 +266,7 @@ class FloorRuntime:
                         "用法：/create world <自然语言创作需求>",
                     )
                 return self._stage_session_unavailable(event, "启动世界创建")
-            return await self._handle_stage_command_async(
-                event,
-                "build-world",
-                create_world_brief,
-                activate_group_stage=True,
-            )
+            return self._handle_build_workbench_entry(event, create_world_brief)
         if (
             prepare_world_body := self._command_body(text, ("/prepare world",))
         ) is not None:
@@ -402,7 +416,10 @@ class FloorRuntime:
         )
 
     def _is_create_world_command(self, text: str) -> bool:
-        return self._command_body(text, ("/create world", "/start world")) is not None
+        return self._command_body(
+            text,
+            ("/create world", "/build world", "/start world"),
+        ) is not None
 
     def _is_prepare_world_command(self, text: str) -> bool:
         return self._command_body(text, ("/prepare world",)) is not None
@@ -1295,6 +1312,50 @@ class FloorRuntime:
                 },
             )
         ]
+
+    def _handle_build_workbench_entry(
+        self,
+        event: NormalizedNapCatEvent,
+        command_text: str,
+    ) -> list[dict]:
+        if event.scope != "group" or event.group_id is None or event.user_id is None:
+            return []
+        if self.build_workbench_session_service is None:
+            return self._group_message(
+                event.group_id,
+                "Build workbench service is not configured. Please try again later.",
+            )
+        entry = self.build_workbench_session_service.ensure_workbench(
+            event.group_id,
+            event.user_id,
+            command_text,
+        )
+        owner_url = self._build_workbench_owner_url(
+            entry.stage_session_id,
+            entry.owner_token.token,
+        )
+        return [
+            onebot_action(
+                "send_group_msg",
+                {
+                    "group_id": int(event.group_id),
+                    "message": (
+                        "Build workbench is ready. Check private chat for the owner link."
+                    ),
+                },
+            ),
+            onebot_action(
+                "send_private_msg",
+                {
+                    "user_id": int(event.user_id),
+                    "message": f"Open your build workbench: {owner_url}",
+                },
+            ),
+        ]
+
+    def _build_workbench_owner_url(self, stage_session_id: str, owner_token: str) -> str:
+        base_url = self.public_base_url.rstrip("/") or "http://localhost:8000"
+        return f"{base_url}/build-workbench/{stage_session_id}?token={owner_token}"
 
     def _stage_session_unavailable(
         self,

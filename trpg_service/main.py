@@ -8,6 +8,7 @@ from trpg_service.ai.providers.metrics import (
     InstrumentedModelProvider,
     ModelProviderMetrics,
 )
+from trpg_service.build_workbench.sessions import BuildWorkbenchSessionService
 from trpg_service.config import Settings, resolve_web_search_openai_config
 from trpg_service.diagnostics import (
     build_napcat_runtime_diagnostics,
@@ -143,6 +144,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         tool_specs=default_stage_tool_specs(),
         stage_profiles=StageProfileProvider(settings.trpg_skill_source),
     )
+    app.state.build_workbench_session_service = BuildWorkbenchSessionService(
+        app.state.engine
+    )
     app.state.floor_runtime = FloorRuntime(
         provider=model_provider,
         outbox=SqliteOutbox(app.state.engine),
@@ -152,6 +156,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         web_searcher=web_searcher.search,
         run_state_store=DatabaseRunStateStore(app.state.engine, settings.trpg_artifact_root),
         stage_session_service=app.state.stage_session_service,
+        build_workbench_session_service=app.state.build_workbench_session_service,
+        public_base_url=settings.public_base_url,
         stage_route_store=StageRouteBindingStore(app.state.engine),
         seat_binding_store=SeatBindingStore(app.state.engine),
         inbound_event_store=SqliteInboundEventStore(app.state.engine),

@@ -47,10 +47,17 @@ class ConversationWorker:
             kind=decision.decision,
         )
         try:
-            if decision.public_lead_in:
+            is_build_entry = (
+                current_stage == "build-world" and decision.reason == "entry_command"
+            )
+            if decision.public_lead_in and not is_build_entry:
                 await self._send_group_text(selected[-1].group_id, decision.public_lead_in)
             events = [_event_from_record(record) for record in selected]
-            if decision.decision == "process_stage":
+            if is_build_entry and hasattr(self.runtime, "handle_event"):
+                actions = []
+                for event in events:
+                    actions.extend(await self.runtime.handle_event(event))
+            elif decision.decision == "process_stage":
                 stage_kwargs = {
                     "activate_group_stage": current_stage in {"build-world", "prepare-world"},
                 }
@@ -71,7 +78,20 @@ class ConversationWorker:
             else:
                 actions = await self.runtime.process_run_events(events)
             for action in actions:
-                await self.dispatcher.send_action(action)
+                result = await self.dispatcher.send_action(action)
+                if (
+                    is_build_entry
+                    and action.get("action") == "send_private_msg"
+                    and result is not None
+                    and not getattr(result, "ok", False)
+                ):
+                    await self._send_group_text(
+                        selected[-1].group_id,
+                        (
+                            "I couldn't send the private workbench link. "
+                            "Please check private chat settings and retry /create world."
+                        ),
+                    )
             self.store.finish_job(
                 job.id,
                 consumed_event_ids=[record.id for record in selected],
