@@ -1,12 +1,14 @@
 import json
 
 import pytest
+from sqlalchemy import select
 
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.stage_sessions.service import InMemoryStageSessionService
 from trpg_service.stage_sessions.types import StageInbound
 from trpg_service.stage_sessions.profiles import StageProfileProvider
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
+from trpg_service.storage.models import StageSessionRecord
 from trpg_service.storage.repositories import (
     get_or_create_stage_session,
     list_stage_session_events,
@@ -32,6 +34,153 @@ class FailingProvider:
     async def complete(self, request):
         self.requests.append(request)
         raise self.error
+
+
+@pytest.mark.asyncio
+async def test_stage_session_can_target_existing_session_by_id(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'explicit-stage-session.db'}")
+    create_tables(engine)
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "tool_explicit",
+                            "tool": "record_workspace_note",
+                            "note": "web workbench note",
+                        }
+                    ]
+                }
+            ),
+            "Existing session updated.",
+        ]
+    )
+
+    def record_workspace_note(request: dict, workspace: dict) -> dict:
+        workspace.setdefault("notes", []).append(request["note"])
+        workspace["existing"] = "preserved"
+        return {"ok": True, "note": request["note"]}
+
+    with session_scope(engine) as session:
+        stage_session = StageSessionRecord(
+            id="stg_explicit_build",
+            stage="build-world",
+            scope="group",
+            group_id="group_existing",
+            user_id="owner_existing",
+            status="active",
+            workspace={
+                "existing": "workspace",
+                "buildWorkbench": {
+                    "session": {
+                        "groupId": "group_existing",
+                        "ownerUserId": "owner_existing",
+                    }
+                },
+            },
+        )
+        session.add(stage_session)
+
+    service = InMemoryStageSessionService(
+        provider=provider,
+        engine=engine,
+        tool_handlers={"record_workspace_note": record_workspace_note},
+    )
+
+    result = await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="web",
+            text="Append this to the explicit workbench session.",
+            group_id="group_web_scope_would_create",
+            user_id="owner_web_scope_would_create",
+            message_id="m_explicit_stage_session",
+            raw={"source": "unit-test"},
+            stage_session_id="stg_explicit_build",
+        )
+    )
+
+    assert result.public_replies == ["Existing session updated."]
+    with session_scope(engine) as session:
+        records = list(
+            session.scalars(
+                select(StageSessionRecord).order_by(StageSessionRecord.created_at)
+            )
+        )
+        stage_session = session.get(StageSessionRecord, "stg_explicit_build")
+        record_ids = [record.id for record in records]
+        workspace = dict(stage_session.workspace)
+        events = [
+            {"kind": event.kind, "payload": dict(event.payload)}
+            for event in list_stage_session_events(session, "stg_explicit_build")
+        ]
+
+    assert record_ids == ["stg_explicit_build"]
+    assert workspace["existing"] == "preserved"
+    assert workspace["notes"] == ["web workbench note"]
+    assert workspace["_runtimeContext"] == {
+        "stage": "build-world",
+        "scope": "web",
+        "groupId": "group_web_scope_would_create",
+        "userId": "owner_web_scope_would_create",
+        "messageId": "m_explicit_stage_session",
+        "attachments": [],
+    }
+    assert [event["kind"] for event in events] == [
+        "inbound",
+        "model-response",
+        "tool-result",
+        "model-response",
+    ]
+    assert events[0]["payload"]["raw"] == {"source": "unit-test"}
+    assert events[2]["payload"]["payload"] == {
+        "ok": True,
+        "note": "web workbench note",
+    }
+
+
+@pytest.mark.asyncio
+async def test_stage_session_id_must_match_stage(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'explicit-stage-mismatch.db'}")
+    create_tables(engine)
+    with session_scope(engine) as session:
+        stage_session = StageSessionRecord(
+            id="stg_prepare_existing",
+            stage="prepare-world",
+            scope="group",
+            group_id="group_existing",
+            user_id=None,
+            status="active",
+            workspace={"existing": "workspace"},
+        )
+        session.add(stage_session)
+
+    provider = SequentialProvider(["This should not be called."])
+    service = InMemoryStageSessionService(provider=provider, engine=engine)
+
+    with pytest.raises(ValueError, match="stage_session_mismatch"):
+        await service.handle_inbound(
+            StageInbound(
+                stage="build-world",
+                scope="web",
+                text="This should not mutate the prepare session.",
+                group_id="group_existing",
+                user_id="owner_existing",
+                message_id="m_stage_mismatch",
+                raw={},
+                stage_session_id="stg_prepare_existing",
+            )
+        )
+
+    assert provider.requests == []
+    with session_scope(engine) as session:
+        stage_session = session.get(StageSessionRecord, "stg_prepare_existing")
+        workspace = dict(stage_session.workspace)
+        events = list_stage_session_events(session, "stg_prepare_existing")
+
+    assert workspace == {"existing": "workspace"}
+    assert events == []
 
 
 @pytest.mark.asyncio

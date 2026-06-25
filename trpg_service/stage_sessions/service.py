@@ -13,6 +13,7 @@ from trpg_service.storage.models import StageSessionRecord
 from trpg_service.storage.repositories import (
     append_stage_session_event,
     get_or_create_stage_session,
+    get_stage_session,
     list_stage_session_events,
     update_stage_session_workspace,
 )
@@ -355,6 +356,8 @@ class InMemoryStageSessionService:
         self,
         inbound: StageInbound,
     ) -> tuple[str, str, str | None, str | None]:
+        if inbound.stage_session_id is not None:
+            return ("stage-session", inbound.stage_session_id, None, None)
         scope, group_id, user_id = _stage_session_storage_key(inbound)
         return (
             inbound.stage,
@@ -367,6 +370,8 @@ class InMemoryStageSessionService:
         self,
         inbound: StageInbound,
     ) -> tuple[str | None, _StageSessionCallState]:
+        if self.engine is None and inbound.stage_session_id is not None:
+            raise ValueError("stage_session_not_found")
         if self.engine is None:
             return (
                 None,
@@ -378,13 +383,20 @@ class InMemoryStageSessionService:
             )
         scope, group_id, user_id = _stage_session_storage_key(inbound)
         with session_scope(self.engine) as session:
-            stage_session = get_or_create_stage_session(
-                session,
-                stage=inbound.stage,
-                scope=scope,
-                group_id=group_id,
-                user_id=user_id,
-            )
+            if inbound.stage_session_id is not None:
+                stage_session = get_stage_session(session, inbound.stage_session_id)
+                if stage_session is None:
+                    raise ValueError("stage_session_not_found")
+                if stage_session.stage != inbound.stage:
+                    raise ValueError("stage_session_mismatch")
+            else:
+                stage_session = get_or_create_stage_session(
+                    session,
+                    stage=inbound.stage,
+                    scope=scope,
+                    group_id=group_id,
+                    user_id=user_id,
+                )
             if stage_session.workspace:
                 workspace = dict(stage_session.workspace)
             else:

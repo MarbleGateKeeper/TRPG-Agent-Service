@@ -1,0 +1,98 @@
+import re
+
+import pytest
+from sqlalchemy import select
+
+from trpg_service.ai.providers.base import ModelResponse
+from trpg_service.build_workbench.session_runner import BuildWorkbenchSessionRunner
+from trpg_service.stage_sessions.service import InMemoryStageSessionService
+from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
+from trpg_service.storage.models import StageSessionRecord
+from trpg_service.storage.repositories import list_stage_session_events
+
+
+class StaticProvider:
+    def __init__(self, text: str):
+        self.text = text
+        self.requests = []
+
+    async def complete(self, request):
+        self.requests.append(request)
+        return ModelResponse(text=self.text, raw={})
+
+
+@pytest.mark.asyncio
+async def test_workbench_session_runner_sends_web_inbound_to_existing_session(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'workbench-runner.db'}")
+    create_tables(engine)
+    stage_session_id = "stg_workbench_runner"
+    group_id = "group_100"
+    owner_user_id = "owner_200"
+    selected_review_block_id = "review_block_1"
+    selected_material_ids = ["mat_1", "mat_2"]
+    with session_scope(engine) as session:
+        session.add(
+            StageSessionRecord(
+                id=stage_session_id,
+                stage="build-world",
+                scope="group",
+                group_id=group_id,
+                user_id=owner_user_id,
+                status="active",
+                workspace={
+                    "buildWorkbench": {
+                        "session": {
+                            "groupId": group_id,
+                            "ownerUserId": owner_user_id,
+                        }
+                    }
+                },
+            )
+        )
+
+    provider = StaticProvider("Workbench response.")
+    stage_session_service = InMemoryStageSessionService(provider=provider, engine=engine)
+    runner = BuildWorkbenchSessionRunner(stage_session_service)
+
+    result = await runner.send_message(
+        stage_session_id=stage_session_id,
+        group_id=group_id,
+        owner_user_id=owner_user_id,
+        text="Continue the city draft.",
+        selected_review_block_id=selected_review_block_id,
+        selected_material_ids=selected_material_ids,
+    )
+
+    assert result.public_replies == ["Workbench response."]
+    with session_scope(engine) as session:
+        records = list(session.scalars(select(StageSessionRecord)))
+        stage_session = session.get(StageSessionRecord, stage_session_id)
+        record_ids = [record.id for record in records]
+        workspace = dict(stage_session.workspace)
+        events = [
+            {"kind": event.kind, "payload": dict(event.payload)}
+            for event in list_stage_session_events(session, stage_session_id)
+        ]
+
+    assert record_ids == [stage_session_id]
+    assert workspace["_runtimeContext"] == {
+        "stage": "build-world",
+        "scope": "web",
+        "groupId": group_id,
+        "userId": owner_user_id,
+        "messageId": events[0]["payload"]["messageId"],
+        "attachments": [],
+    }
+    assert [event["kind"] for event in events] == ["inbound", "model-response"]
+    inbound_payload = events[0]["payload"]
+    assert inbound_payload["stage"] == "build-world"
+    assert inbound_payload["scope"] == "web"
+    assert inbound_payload["groupId"] == group_id
+    assert inbound_payload["userId"] == owner_user_id
+    assert inbound_payload["text"] == "Continue the city draft."
+    assert re.fullmatch(r"web_[0-9a-f]{32}", inbound_payload["messageId"])
+    assert inbound_payload["raw"] == {
+        "source": "build-workbench",
+        "selectedReviewBlockId": selected_review_block_id,
+        "selectedMaterialIds": selected_material_ids,
+    }

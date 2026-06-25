@@ -27,6 +27,7 @@ class StageInbound:
     message_id: str | None
     raw: dict = field(default_factory=dict)
     attachments: list[dict] = field(default_factory=list)
+    stage_session_id: str | None = None
 
 
 @dataclass(frozen=True)
