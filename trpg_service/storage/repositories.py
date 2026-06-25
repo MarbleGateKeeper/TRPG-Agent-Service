@@ -155,6 +155,45 @@ def get_stage_session(session: Session, stage_session_id: str) -> StageSessionRe
     return session.get(StageSessionRecord, stage_session_id)
 
 
+def _build_workbench_session_metadata(stage_session: StageSessionRecord) -> dict:
+    workspace = stage_session.workspace or {}
+    workbench = workspace.get("buildWorkbench")
+    if not isinstance(workbench, dict):
+        return {}
+    session_metadata = workbench.get("session")
+    if not isinstance(session_metadata, dict):
+        return {}
+    return session_metadata
+
+
+def list_build_workbench_stage_sessions(
+    session: Session,
+    group_id: str,
+    owner_user_id: str,
+) -> list[StageSessionRecord]:
+    records = session.scalars(
+        select(StageSessionRecord)
+        .where(StageSessionRecord.stage == "build-world")
+        .order_by(StageSessionRecord.created_at.desc())
+    )
+    matching: list[StageSessionRecord] = []
+    for record in records:
+        session_metadata = _build_workbench_session_metadata(record)
+        effective_group_id = (
+            str(session_metadata["groupId"])
+            if session_metadata.get("groupId") is not None
+            else record.group_id
+        )
+        effective_owner_user_id = (
+            str(session_metadata["ownerUserId"])
+            if session_metadata.get("ownerUserId") is not None
+            else record.user_id
+        )
+        if effective_group_id == group_id and effective_owner_user_id == owner_user_id:
+            matching.append(record)
+    return matching
+
+
 def add_build_workbench_token(
     session: Session,
     token: BuildWorkbenchTokenRecord,
@@ -210,6 +249,24 @@ def list_unrevoked_build_workbench_tokens(
             )
         )
     )
+
+
+def revoke_build_workbench_tokens_for_session(
+    session: Session,
+    stage_session_id: str,
+    revoked_at: datetime,
+) -> int:
+    revoked = 0
+    for token in session.scalars(
+        select(BuildWorkbenchTokenRecord).where(
+            BuildWorkbenchTokenRecord.stage_session_id == stage_session_id,
+            BuildWorkbenchTokenRecord.revoked_at.is_(None),
+        )
+    ):
+        token.revoked_at = revoked_at
+        revoked += 1
+    session.flush()
+    return revoked
 
 
 def append_stage_session_event(
