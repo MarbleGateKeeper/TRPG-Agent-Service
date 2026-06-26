@@ -1158,3 +1158,65 @@ def test_workbench_upload_rejects_oversized_bundle_manifest(tmp_path):
 
     assert response.status_code == 413
     assert response.json()["detail"] == "bundle_manifest_too_large"
+
+
+def test_workbench_frontend_wires_mutating_controls_to_api():
+    frontend_root = Path(__file__).resolve().parents[2] / "web" / "build-workbench" / "src"
+    api_source = (frontend_root / "api.ts").read_text(encoding="utf-8")
+    app_source = (frontend_root / "App.tsx").read_text(encoding="utf-8")
+    inspector_source = (frontend_root / "components" / "InspectorPanel.tsx").read_text(
+        encoding="utf-8"
+    )
+    material_source = (frontend_root / "components" / "MaterialPanel.tsx").read_text(
+        encoding="utf-8"
+    )
+    styles_source = (frontend_root / "styles.css").read_text(encoding="utf-8")
+
+    expected_api_exports = [
+        "export async function sendWorkbenchMessage",
+        "export async function uploadWorkbenchMaterial",
+        "export async function recordReviewBlockShown",
+        "export async function recordReviewBlockDecision",
+        "export async function createPatchProposal",
+        "export async function applyPatchProposal",
+        "export async function rejectPatchProposal",
+        "export async function sealWorkbench",
+    ]
+    for export_name in expected_api_exports:
+        assert export_name in api_source
+
+    expected_endpoints = [
+        '"/build-workbench/api/messages"',
+        '"/build-workbench/api/materials/upload"',
+        '`/build-workbench/api/review-blocks/${encodeURIComponent(reviewBlockId)}/shown`',
+        '`/build-workbench/api/review-blocks/${encodeURIComponent(reviewBlockId)}/decision`',
+        '"/build-workbench/api/patch-proposals"',
+        '`/build-workbench/api/patch-proposals/${encodeURIComponent(proposalId)}/apply`',
+        '`/build-workbench/api/patch-proposals/${encodeURIComponent(proposalId)}/reject`',
+        '"/build-workbench/api/seal"',
+    ]
+    for endpoint in expected_endpoints:
+        assert endpoint in api_source
+
+    expected_app_calls = [
+        "sendWorkbenchMessage(",
+        "uploadWorkbenchMaterial(",
+        "recordReviewBlockShown(",
+        "recordReviewBlockDecision(",
+        "createPatchProposal(",
+        "applyPatchProposal(",
+        "rejectPatchProposal(",
+        "sealWorkbench(",
+        "refreshPreview(",
+    ]
+    for call in expected_app_calls:
+        assert call in app_source
+
+    assert '"accepted"' in inspector_source
+    assert '"edited"' in inspector_source
+    assert '"rejected"' in inspector_source
+    assert "onUpload" in material_source
+    assert "grid-auto-rows: minmax(min-content, max-content);" in styles_source
+    assert "flex: 1 1 auto;" in styles_source
+    assert "min-height: 168px;" in styles_source
+    assert "min-height: 164px;" in styles_source

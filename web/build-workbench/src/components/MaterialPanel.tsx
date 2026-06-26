@@ -1,12 +1,14 @@
 import { useRef, useState } from "react";
-import { Archive, File, Image, Upload } from "lucide-react";
+import { Archive, File as FileIcon, Image, Upload } from "lucide-react";
 import type { MaterialItem } from "../types";
 
 interface MaterialPanelProps {
   materials: MaterialItem[];
   selectedMaterialId: string;
   onSelectMaterial: (material: MaterialItem) => void;
+  onUpload: (file: File) => Promise<void>;
   isReadOnly: boolean;
+  isUploading: boolean;
   readOnlyGuidance: string;
 }
 
@@ -14,19 +16,30 @@ export default function MaterialPanel({
   materials,
   selectedMaterialId,
   onSelectMaterial,
+  onUpload,
   isReadOnly,
+  isUploading,
   readOnlyGuidance,
 }: MaterialPanelProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [queuedFile, setQueuedFile] = useState<string>("No local file queued");
+  const uploadsDisabled = isReadOnly || isUploading;
 
-  function handleFiles(files: FileList | null) {
-    if (isReadOnly) {
+  async function handleFiles(files: FileList | null) {
+    if (uploadsDisabled) {
       return;
     }
     const file = files?.[0];
-    if (file) {
-      setQueuedFile(`${file.name} · waiting for ArtifactRegistry import`);
+    if (!file) {
+      return;
+    }
+
+    setQueuedFile(`${file.name} - uploading to ArtifactRegistry`);
+    try {
+      await onUpload(file);
+      setQueuedFile(`${file.name} - imported`);
+    } catch {
+      setQueuedFile(`${file.name} - upload failed`);
     }
   }
 
@@ -43,28 +56,28 @@ export default function MaterialPanel({
       <button
         className="dropzone"
         type="button"
-        disabled={isReadOnly}
+        disabled={uploadsDisabled}
         onClick={() => {
-          if (!isReadOnly) {
+          if (!uploadsDisabled) {
             inputRef.current?.click();
           }
         }}
         onDragOver={(event) => {
           event.preventDefault();
-          if (isReadOnly) {
+          if (uploadsDisabled) {
             event.dataTransfer.dropEffect = "none";
           }
         }}
         onDrop={(event) => {
           event.preventDefault();
-          if (isReadOnly) {
+          if (uploadsDisabled) {
             return;
           }
           handleFiles(event.dataTransfer.files);
         }}
       >
         <Upload size={20} />
-        <span>{isReadOnly ? "Uploads disabled" : "Drop or select upload"}</span>
+        <span>{uploadsDisabled ? "Uploads disabled" : "Drop or select upload"}</span>
         <small>{queuedFile}</small>
       </button>
       {isReadOnly && <p className="terminal-guidance">{readOnlyGuidance}</p>}
@@ -72,13 +85,13 @@ export default function MaterialPanel({
         ref={inputRef}
         className="sr-only"
         type="file"
-        disabled={isReadOnly}
+        disabled={uploadsDisabled}
         onChange={(event) => handleFiles(event.target.files)}
       />
 
       <div className="material-list">
         {materials.map((material) => {
-          const Icon = material.mediaType?.startsWith("image") ? Image : File;
+          const Icon = material.mediaType?.startsWith("image") ? Image : FileIcon;
           return (
             <button
               type="button"

@@ -1,4 +1,5 @@
 export type ProductType = "scenario" | "background-package" | "rule-package" | (string & {});
+export type ReviewDecisionLabel = "accepted" | "edited" | "rejected" | "delegated" | "waived";
 
 export type WorkbenchStatus = "active" | "sealed" | "expired" | "archived" | (string & {});
 export type DraftStatus = "draft" | "review" | "blocked" | "ready" | "sealed" | (string & {});

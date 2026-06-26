@@ -860,6 +860,7 @@ button {
 .command-bar {
   display: flex;
   flex-direction: column;
+  min-height: 0;
 }
 
 .readiness-meter {
@@ -928,12 +929,16 @@ button {
 
 .review-list {
   display: grid;
+  grid-auto-rows: minmax(min-content, max-content);
+  flex: 1 1 auto;
   gap: 10px;
+  min-height: 168px;
   padding: 0 14px 12px;
 }
 
 .review-item {
   min-width: 0;
+  min-height: 164px;
   border: 1px solid var(--line);
   border-radius: 6px;
   overflow: hidden;
@@ -973,7 +978,7 @@ button {
 
 .decision-row {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 1px;
   border-top: 1px solid var(--line);
 }
@@ -1009,6 +1014,83 @@ button {
   display: grid;
   gap: 10px;
   padding: 0 14px 14px;
+}
+
+.seal-action {
+  padding: 0 14px 10px;
+}
+
+.seal-action button,
+.patch-compose button,
+.patch-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 30px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(212, 174, 86, 0.12);
+  color: var(--gold);
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.seal-action button {
+  width: 100%;
+}
+
+.seal-action button:disabled,
+.patch-compose button:disabled,
+.patch-actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.56;
+}
+
+.mutation-message {
+  margin: 0 14px 10px;
+  overflow-wrap: anywhere;
+  color: var(--cyan);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.mutation-message.error {
+  color: var(--rose);
+}
+
+.patch-compose {
+  display: grid;
+  gap: 8px;
+  padding: 9px;
+  border-top: 1px solid var(--line);
+  background: rgba(6, 17, 19, 0.32);
+}
+
+.patch-compose textarea {
+  width: 100%;
+  min-height: 68px;
+  resize: vertical;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(3, 10, 11, 0.78);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  padding: 8px;
+}
+
+.patch-compose textarea:disabled {
+  color: var(--faint);
+}
+
+.patch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
 }
 
 .download-panel .panel-heading,

@@ -1,15 +1,23 @@
-import { AlertTriangle, Check, Edit3, Lock, X } from "lucide-react";
-import type { PatchProposal, Readiness, ReviewBlock } from "../types";
+import { FormEvent, useState } from "react";
+import { AlertTriangle, Check, Edit3, Lock, PackageCheck, X } from "lucide-react";
+import type { PatchProposal, ProductType, Readiness, ReviewBlock, ReviewDecisionLabel } from "../types";
 
 interface InspectorPanelProps {
   readiness: Readiness;
+  productType: ProductType;
   reviewBlocks: ReviewBlock[];
   patchProposals: PatchProposal[];
   selectedReviewBlockId: string;
   reviewDecisions: Record<string, string>;
   onSelectReviewBlock: (reviewBlockId: string) => void;
-  onDecision: (reviewBlockId: string, decision: string) => void;
+  onShowReviewBlock: (reviewBlockId: string) => Promise<void>;
+  onDecision: (reviewBlockId: string, decision: ReviewDecisionLabel) => Promise<void>;
+  onCreatePatchProposal: (reviewBlockId: string, authorEditedMarkdown: string) => Promise<void>;
+  onApplyPatchProposal: (proposalId: string) => Promise<void>;
+  onRejectPatchProposal: (proposalId: string) => Promise<void>;
+  onSeal: () => Promise<void>;
   isReadOnly: boolean;
+  isMutating: boolean;
   readOnlyGuidance: string;
 }
 
@@ -25,26 +33,67 @@ function blockerLabel(blocker: Readiness["blockers"][number]): string {
     blocker.status,
   ]
     .filter(Boolean)
-    .join(" · ");
+    .join(" - ");
 }
 
 function pathLabel(path: Array<string | number>): string {
   return path.map(String).join(".");
 }
 
+function patchTextDefault(reviewBlock: ReviewBlock): string {
+  const rendered = reviewBlock.shownMarkdown ?? reviewBlock.shownJson;
+  if (typeof rendered === "string") {
+    return rendered;
+  }
+  if (rendered === undefined || rendered === null) {
+    return "";
+  }
+  return JSON.stringify(rendered, null, 2);
+}
+
 export default function InspectorPanel({
   readiness,
+  productType,
   reviewBlocks,
   patchProposals,
   selectedReviewBlockId,
   reviewDecisions,
   onSelectReviewBlock,
+  onShowReviewBlock,
   onDecision,
+  onCreatePatchProposal,
+  onApplyPatchProposal,
+  onRejectPatchProposal,
+  onSeal,
   isReadOnly,
+  isMutating,
   readOnlyGuidance,
 }: InspectorPanelProps) {
+  const [patchDrafts, setPatchDrafts] = useState<Record<string, string>>({});
+  const [message, setMessage] = useState("");
+  const disabled = isReadOnly || isMutating;
   const blockerCount = readiness.blockers.filter((blocker) => blocker.severity !== "warning").length;
   const warningCount = readiness.blockers.length - blockerCount;
+
+  async function runAction(action: () => Promise<void>, success: string) {
+    setMessage("");
+    try {
+      await action();
+      setMessage(success);
+    } catch {
+      setMessage("Action failed. The workbench may need refresh or owner re-auth.");
+    }
+  }
+
+  async function submitPatch(event: FormEvent<HTMLFormElement>, reviewBlock: ReviewBlock) {
+    event.preventDefault();
+    const draft = (patchDrafts[reviewBlock.id] ?? patchTextDefault(reviewBlock)).trim();
+    if (!draft) {
+      setMessage("Patch text is empty.");
+      return;
+    }
+    await runAction(() => onCreatePatchProposal(reviewBlock.id, draft), "Patch proposal created.");
+  }
 
   return (
     <section className="inspector-panel panel" aria-label="Review inspector">
@@ -60,11 +109,18 @@ export default function InspectorPanel({
         <div>
           <strong>{readiness.ready ? "Ready" : "Blocked"}</strong>
           <span>
-            {readiness.counts.confirmedReviewBlocks ?? 0}/{readiness.counts.requiredReviewBlocks ?? 0} review ·{" "}
-            {patchProposals.length} patch · {readiness.materials.unverifiedArtifacts ?? 0} material
+            {readiness.counts.confirmedReviewBlocks ?? 0}/{readiness.counts.requiredReviewBlocks ?? 0} review -{" "}
+            {patchProposals.length} patch - {readiness.materials.unverifiedArtifacts ?? 0} material
           </span>
         </div>
         <div className={readiness.ready ? "meter-pass" : "meter-blocked"} />
+      </div>
+
+      <div className="seal-action">
+        <button type="button" disabled={disabled || !readiness.ready} onClick={() => runAction(onSeal, "Seal requested.")}>
+          <PackageCheck size={15} />
+          Seal {productType}
+        </button>
       </div>
 
       <div className="check-list">
@@ -86,10 +142,12 @@ export default function InspectorPanel({
         {!readiness.ready && (
           <p className="check-line pass">
             <Check size={14} />
-            {blockerCount} blocker · {warningCount} warning · {readiness.counts.versions ?? 0} versions tracked
+            {blockerCount} blocker - {warningCount} warning - {readiness.counts.versions ?? 0} versions tracked
           </p>
         )}
       </div>
+
+      {message && <p className={`mutation-message ${message.includes("failed") ? "error" : ""}`}>{message}</p>}
 
       <div className="review-list">
         {isReadOnly && <p className="terminal-guidance">{readOnlyGuidance}</p>}
@@ -106,19 +164,55 @@ export default function InspectorPanel({
               <em>{reviewDecisions[reviewBlock.id] ?? reviewBlock.status}</em>
             </button>
             <div className="decision-row">
-              <button type="button" disabled={isReadOnly} onClick={() => onDecision(reviewBlock.id, "approve")}>
+              <button
+                type="button"
+                disabled={disabled}
+                onClick={() => runAction(() => onShowReviewBlock(reviewBlock.id), "Review block marked shown.")}
+              >
+                <Lock size={14} />
+                shown
+              </button>
+              <button
+                type="button"
+                disabled={disabled}
+                onClick={() => runAction(() => onDecision(reviewBlock.id, "accepted"), "Review block accepted.")}
+              >
                 <Check size={14} />
-                approve
+                accept
               </button>
-              <button type="button" disabled={isReadOnly} onClick={() => onDecision(reviewBlock.id, "needs_patch")}>
+              <button
+                type="button"
+                disabled={disabled}
+                onClick={() => runAction(() => onDecision(reviewBlock.id, "edited"), "Review block accepted with edits.")}
+              >
                 <Edit3 size={14} />
-                patch
+                edited
               </button>
-              <button type="button" disabled={isReadOnly} onClick={() => onDecision(reviewBlock.id, "reject")}>
+              <button
+                type="button"
+                disabled={disabled}
+                onClick={() => runAction(() => onDecision(reviewBlock.id, "rejected"), "Review block rejected.")}
+              >
                 <X size={14} />
                 reject
               </button>
             </div>
+            <form className="patch-compose" onSubmit={(event) => submitPatch(event, reviewBlock)}>
+              <textarea
+                value={patchDrafts[reviewBlock.id] ?? patchTextDefault(reviewBlock)}
+                disabled={disabled}
+                onChange={(event) =>
+                  setPatchDrafts((current) => ({
+                    ...current,
+                    [reviewBlock.id]: event.target.value,
+                  }))
+                }
+              />
+              <button type="submit" disabled={disabled}>
+                <Edit3 size={14} />
+                propose patch
+              </button>
+            </form>
           </article>
         ))}
       </div>
@@ -130,7 +224,23 @@ export default function InspectorPanel({
             <div>
               <strong>{patch.id}</strong>
               <p>{patch.authorEditedMarkdown ?? patch.status}</p>
-              <code>{(patch.structuredPatch ?? []).map((operation) => `${operation.op} ${operation.path}`).join(" · ")}</code>
+              <code>{(patch.structuredPatch ?? []).map((operation) => `${operation.op} ${operation.path}`).join(" - ")}</code>
+              <div className="patch-actions">
+                <button
+                  type="button"
+                  disabled={disabled || !["ready", "mapped", "drafted", "validation-failed"].includes(patch.status)}
+                  onClick={() => runAction(() => onApplyPatchProposal(patch.id), "Patch proposal applied.")}
+                >
+                  apply
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled || ["applied", "rejected"].includes(patch.status)}
+                  onClick={() => runAction(() => onRejectPatchProposal(patch.id), "Patch proposal rejected.")}
+                >
+                  reject
+                </button>
+              </div>
             </div>
           </div>
         ))}

@@ -7,8 +7,9 @@ interface CommandBarProps {
   selectedMaterial: MaterialItem;
   selectedReviewBlock?: ReviewBlock;
   commandHistory: string[];
-  onSubmit: (command: string) => void;
+  onSubmit: (command: string) => Promise<void>;
   isReadOnly: boolean;
+  isSubmitting: boolean;
   readOnlyGuidance: string;
 }
 
@@ -19,21 +20,30 @@ export default function CommandBar({
   commandHistory,
   onSubmit,
   isReadOnly,
+  isSubmitting,
   readOnlyGuidance,
 }: CommandBarProps) {
   const [command, setCommand] = useState("");
+  const [error, setError] = useState("");
+  const disabled = isReadOnly || isSubmitting;
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (isReadOnly) {
+    if (disabled) {
       return;
     }
     const trimmed = command.trim();
     if (!trimmed) {
       return;
     }
-    onSubmit(trimmed);
-    setCommand("");
+
+    setError("");
+    try {
+      await onSubmit(trimmed);
+      setCommand("");
+    } catch {
+      setError("Command failed before it reached the build-world stage session.");
+    }
   }
 
   return (
@@ -48,14 +58,15 @@ export default function CommandBar({
         <input
           value={command}
           onChange={(event) => setCommand(event.target.value)}
-          disabled={isReadOnly}
+          disabled={disabled}
           placeholder="Ask the loom to revise a layer, bind a material, or resolve a review gate"
         />
-        <button type="submit" aria-label="Send command" disabled={isReadOnly}>
+        <button type="submit" aria-label="Send command" disabled={disabled}>
           <Send size={17} />
         </button>
       </form>
       {isReadOnly && <p className="terminal-guidance">{readOnlyGuidance}</p>}
+      {error && <p className="mutation-message error">{error}</p>}
       <div className="command-history" aria-label="Recent commands">
         {commandHistory.map((item) => (
           <p key={item}>{item}</p>

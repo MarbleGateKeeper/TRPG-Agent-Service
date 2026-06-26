@@ -1,5 +1,15 @@
 import { samplePreview } from "./sampleData";
-import type { PatchProposal, ReviewBlock, WorkbenchPreview, WorkbenchPreviewPayload, WorkbenchSession } from "./types";
+import type {
+  DownloadableArtifact,
+  MaterialItem,
+  PatchProposal,
+  ProductType,
+  Readiness,
+  ReviewBlock,
+  WorkbenchPreview,
+  WorkbenchPreviewPayload,
+  WorkbenchSession,
+} from "./types";
 
 function arrayOrEmpty<T>(value: unknown): T[] {
   return Array.isArray(value) ? (value as T[]) : [];
@@ -33,6 +43,21 @@ async function postJson<T>(url: string, payload: unknown): Promise<T> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
+}
+
+async function postForm<T>(url: string, formData: FormData): Promise<T> {
+  const response = await fetch(url, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: jsonHeaders(),
+    body: formData,
+  });
+
+  if (!response.ok) {
+    throw new Error(`${url} failed with ${response.status}`);
+  }
+
+  return (await response.json()) as T;
 }
 
 async function fetchOptionalJson<T>(url: string): Promise<T | null> {
@@ -124,4 +149,83 @@ async function fetchWorkbenchPreview(): Promise<WorkbenchPreview> {
 export async function loadWorkbenchPreview(): Promise<WorkbenchPreview> {
   await consumeOwnerTokenFromUrl();
   return fetchWorkbenchPreview();
+}
+
+export async function sendWorkbenchMessage(payload: {
+  text: string;
+  selectedReviewBlockId?: string;
+  selectedMaterialIds?: string[];
+}): Promise<{ result: unknown }> {
+  return postJson<{ result: unknown }>("/build-workbench/api/messages", payload);
+}
+
+export async function uploadWorkbenchMaterial(file: File): Promise<{
+  material: MaterialItem;
+  artifact?: unknown;
+}> {
+  const formData = new FormData();
+  formData.set("file", file);
+  return postForm<{ material: MaterialItem; artifact?: unknown }>("/build-workbench/api/materials/upload", formData);
+}
+
+export async function recordReviewBlockShown(
+  reviewBlockId: string,
+  productType?: ProductType,
+): Promise<{ eventId: string; reviewBlock: ReviewBlock; readiness: Readiness }> {
+  return postJson<{ eventId: string; reviewBlock: ReviewBlock; readiness: Readiness }>(
+    `/build-workbench/api/review-blocks/${encodeURIComponent(reviewBlockId)}/shown`,
+    { productType },
+  );
+}
+
+export async function recordReviewBlockDecision(payload: {
+  reviewBlockId: string;
+  decision: "accepted" | "edited" | "rejected" | "delegated" | "waived";
+  note?: string;
+  productType?: ProductType;
+}): Promise<{ eventId: string; reviewBlock: ReviewBlock; readiness: Readiness }> {
+  const { reviewBlockId, decision, note, productType } = payload;
+  return postJson<{ eventId: string; reviewBlock: ReviewBlock; readiness: Readiness }>(
+    `/build-workbench/api/review-blocks/${encodeURIComponent(reviewBlockId)}/decision`,
+    { decision, note, productType },
+  );
+}
+
+export async function createPatchProposal(payload: {
+  reviewBlockId: string;
+  authorEditedMarkdown: string;
+  productType?: ProductType;
+}): Promise<{ ok: boolean; proposal: PatchProposal }> {
+  return postJson<{ ok: boolean; proposal: PatchProposal }>("/build-workbench/api/patch-proposals", payload);
+}
+
+export async function applyPatchProposal(
+  proposalId: string,
+  productType?: ProductType,
+): Promise<{ ok: boolean; proposalId: string; draftId?: string; draftVersion?: number }> {
+  return postJson<{ ok: boolean; proposalId: string; draftId?: string; draftVersion?: number }>(
+    `/build-workbench/api/patch-proposals/${encodeURIComponent(proposalId)}/apply`,
+    { productType },
+  );
+}
+
+export async function rejectPatchProposal(
+  proposalId: string,
+  note?: string,
+  productType?: ProductType,
+): Promise<{ ok: boolean; proposalId: string; status: string }> {
+  return postJson<{ ok: boolean; proposalId: string; status: string }>(
+    `/build-workbench/api/patch-proposals/${encodeURIComponent(proposalId)}/reject`,
+    { note, productType },
+  );
+}
+
+export async function sealWorkbench(productType: ProductType): Promise<{
+  ok: boolean;
+  artifactIds?: string[];
+  downloads?: DownloadableArtifact[];
+}> {
+  return postJson<{ ok: boolean; artifactIds?: string[]; downloads?: DownloadableArtifact[] }>("/build-workbench/api/seal", {
+    productType,
+  });
 }
