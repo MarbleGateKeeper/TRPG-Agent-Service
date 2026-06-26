@@ -1,13 +1,23 @@
 import { samplePreview } from "./sampleData";
-import type { PatchProposal, ReviewBlock, WorkbenchPreview, WorkbenchPreviewPayload } from "./types";
+import type { PatchProposal, ReviewBlock, WorkbenchPreview, WorkbenchPreviewPayload, WorkbenchSession } from "./types";
 
 function arrayOrEmpty<T>(value: unknown): T[] {
   return Array.isArray(value) ? (value as T[]) : [];
 }
 
-async function fetchJson<T>(url: string): Promise<T> {
+function jsonHeaders(headers?: HeadersInit): Headers {
+  const merged = new Headers(headers);
+  if (!merged.has("Accept")) {
+    merged.set("Accept", "application/json");
+  }
+  return merged;
+}
+
+async function fetchJson<T>(url: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(url, {
-    headers: { Accept: "application/json" },
+    ...init,
+    credentials: "same-origin",
+    headers: jsonHeaders(init.headers),
   });
 
   if (!response.ok) {
@@ -15,6 +25,14 @@ async function fetchJson<T>(url: string): Promise<T> {
   }
 
   return (await response.json()) as T;
+}
+
+async function postJson<T>(url: string, payload: unknown): Promise<T> {
+  return fetchJson<T>(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
 }
 
 async function fetchOptionalJson<T>(url: string): Promise<T | null> {
@@ -63,10 +81,47 @@ async function normalizePreview(preview: WorkbenchPreviewPayload): Promise<Workb
   };
 }
 
-export async function fetchWorkbenchPreview(): Promise<WorkbenchPreview> {
+function removeTokenQueryParam() {
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has("token")) {
+    return;
+  }
+
+  url.searchParams.delete("token");
+  const query = url.searchParams.toString();
+  window.history.replaceState(window.history.state, "", `${url.pathname}${query ? `?${query}` : ""}${url.hash}`);
+}
+
+async function consumeOwnerTokenFromUrl(): Promise<void> {
+  const url = new URL(window.location.href);
+  const token = url.searchParams.get("token");
+  if (!token) {
+    return;
+  }
+
   try {
-    return await normalizePreview(await fetchJson<WorkbenchPreviewPayload>("/build-workbench/api/preview"));
+    await postJson<{ session?: WorkbenchSession }>("/build-workbench/api/auth/consume-token", { token });
+  } catch {
+    // Session and preview fetches below decide whether to fall back to sample data.
+  } finally {
+    removeTokenQueryParam();
+  }
+}
+
+async function fetchWorkbenchPreview(): Promise<WorkbenchPreview> {
+  try {
+    const sessionResponse = await fetchJson<{ session: WorkbenchSession }>("/build-workbench/api/session");
+    const preview = await normalizePreview(await fetchJson<WorkbenchPreviewPayload>("/build-workbench/api/preview"));
+    return {
+      ...preview,
+      session: sessionResponse.session ?? preview.session,
+    };
   } catch {
     return samplePreview;
   }
+}
+
+export async function loadWorkbenchPreview(): Promise<WorkbenchPreview> {
+  await consumeOwnerTokenFromUrl();
+  return fetchWorkbenchPreview();
 }

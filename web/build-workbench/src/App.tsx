@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { fetchWorkbenchPreview } from "./api";
+import { loadWorkbenchPreview } from "./api";
 import AppShell from "./components/AppShell";
 import CommandBar from "./components/CommandBar";
 import ContentWorkspace from "./components/ContentWorkspace";
@@ -9,6 +9,18 @@ import InspectorPanel from "./components/InspectorPanel";
 import MaterialPanel from "./components/MaterialPanel";
 import WorldLayerTree from "./components/WorldLayerTree";
 import type { MaterialItem, WorkbenchPreview } from "./types";
+
+function isPrivateWorkbenchRoute(pathname: string): boolean {
+  if (pathname.startsWith("/workbench")) {
+    return true;
+  }
+  if (!pathname.startsWith("/build-workbench/")) {
+    return false;
+  }
+
+  const segment = pathname.slice("/build-workbench/".length).split("/")[0];
+  return Boolean(segment) && segment !== "api" && segment !== "assets";
+}
 
 export default function App() {
   const [preview, setPreview] = useState<WorkbenchPreview | null>(null);
@@ -21,10 +33,16 @@ export default function App() {
     "已读取 QQ 群 build-world 启动意图，并复用同 group+owner 活跃阶段。",
   ]);
 
+  const isWorkbenchRoute = isPrivateWorkbenchRoute(window.location.pathname);
+
   useEffect(() => {
+    if (!isWorkbenchRoute) {
+      return;
+    }
+
     let ignore = false;
 
-    fetchWorkbenchPreview().then((data) => {
+    loadWorkbenchPreview().then((data) => {
       if (ignore) {
         return;
       }
@@ -46,9 +64,7 @@ export default function App() {
     return () => {
       ignore = true;
     };
-  }, []);
-
-  const isWorkbenchRoute = window.location.pathname.startsWith("/workbench");
+  }, [isWorkbenchRoute]);
 
   if (!isWorkbenchRoute) {
     return <HomePage />;

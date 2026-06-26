@@ -252,6 +252,102 @@ def make_zip_with_manifest_text(manifest_text: str) -> bytes:
     return output.getvalue()
 
 
+def test_home_page_serves_html(tmp_path):
+    client = make_client(tmp_path)
+
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+    assert 'id="root"' in response.text
+    assert "<title" in response.text
+    assert "Build Workbench" in response.text
+    assert 'name="description"' in response.text
+    assert "TRPG" in response.text
+
+
+def test_workbench_shell_serves_html(tmp_path):
+    client = make_client(tmp_path)
+    create_stage_session(
+        client,
+        workspace={
+            "draftVersions": [
+                {
+                    "id": "draft_secret",
+                    "draftType": "scenario",
+                    "title": "Private Observatory Draft",
+                    "content": {
+                        "secret": "private_workspace_json_marker",
+                    },
+                }
+            ],
+            "buildWorkbench": {
+                "session": {
+                    "status": "active",
+                    "groupId": "group-100",
+                    "ownerUserId": "owner-200",
+                    "ownerToken": "bw_private_token_marker",
+                },
+                "materials": [],
+            },
+        },
+    )
+
+    response = client.get("/build-workbench/stg_workbench_api")
+
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+    assert 'id="root"' in response.text
+    assert "Build Workbench" in response.text
+    assert "private_workspace_json_marker" not in response.text
+    assert "Private Observatory Draft" not in response.text
+    assert "owner-200" not in response.text
+    assert "bw_private_token_marker" not in response.text
+
+
+def test_workbench_static_assets_mount_even_before_build(tmp_path, monkeypatch):
+    from trpg_service.api import home as home_api
+
+    missing_dist = tmp_path / "missing-dist"
+    monkeypatch.setattr(home_api, "FRONTEND_DIST", missing_dist)
+    missing_client = make_client(tmp_path / "missing")
+
+    missing_home = missing_client.get("/")
+    missing_workbench = missing_client.get("/build-workbench/stg_missing_dist")
+
+    assert missing_home.status_code == 200
+    assert missing_workbench.status_code == 200
+    assert 'id="root"' in missing_home.text
+    assert "Build Workbench" in missing_workbench.text
+
+    fake_dist = tmp_path / "fake-dist"
+    assets_dir = fake_dist / "assets"
+    assets_dir.mkdir(parents=True)
+    asset = assets_dir / "index-test.js"
+    asset.write_bytes(b"console.log('build workbench asset');")
+
+    monkeypatch.setattr(home_api, "FRONTEND_DIST", fake_dist)
+    built_client = make_client(tmp_path / "built")
+
+    response = built_client.get(f"/build-workbench/assets/{asset.name}")
+
+    assert response.status_code == 200
+    assert response.content == asset.read_bytes()
+
+
+def test_workbench_shell_does_not_capture_reserved_namespaces(tmp_path, monkeypatch):
+    from trpg_service.api import home as home_api
+
+    monkeypatch.setattr(home_api, "FRONTEND_DIST", tmp_path / "missing-dist")
+    client = make_client(tmp_path)
+
+    api_response = client.get("/build-workbench/api")
+    assets_response = client.get("/build-workbench/assets")
+
+    assert api_response.status_code == 404
+    assert assets_response.status_code == 404
+
+
 def test_auth_consume_token_sets_cookie(tmp_path):
     client = make_client(tmp_path)
     create_stage_session(client)

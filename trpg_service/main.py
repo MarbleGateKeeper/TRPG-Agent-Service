@@ -3,6 +3,7 @@ from fastapi import FastAPI
 from trpg_service.api import (
     artifacts,
     build_workbench,
+    home,
     napcat,
     napcat_bindings,
     outbox,
@@ -192,6 +193,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.include_router(artifacts.router)
     app.include_router(build_workbench.router)
+    home.mount_frontend_assets(app)
+    app.include_router(home.router)
     app.include_router(tables.router)
     app.include_router(runs.router)
     app.include_router(outbox.router)
