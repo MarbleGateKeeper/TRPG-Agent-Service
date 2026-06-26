@@ -62,6 +62,31 @@ class BlockingProvider:
 
 
 @pytest.mark.asyncio
+async def test_stage_session_public_interface_survives_internal_extraction():
+    provider = SequentialProvider(
+        [
+            '{"deliveries":[{"audience":"public","text":"Ready."}]}',
+        ]
+    )
+    service = InMemoryStageSessionService(provider=provider)
+
+    result = await service.handle_inbound(
+        StageInbound(
+            stage="prepare-world",
+            scope="group",
+            text="open lobby",
+            group_id="100",
+            user_id="200",
+            message_id="m_interface",
+        )
+    )
+
+    assert result.public_replies == ["Ready."]
+    assert result.private_replies == []
+    assert result.audit_events == []
+
+
+@pytest.mark.asyncio
 async def test_stage_session_can_target_existing_session_by_id(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'explicit-stage-session.db'}")
     create_tables(engine)

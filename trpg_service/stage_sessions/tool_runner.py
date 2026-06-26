@@ -1,0 +1,129 @@
+from __future__ import annotations
+
+import json
+
+from trpg_service.runners.tool_loop import strip_json_fence
+from trpg_service.stage_sessions.types import StageToolHandler, StageToolRequest
+
+
+SHARED_STAGE_TOOLS = frozenset(
+    {
+        "commit_artifact_group_upload",
+        "inspect_artifact",
+        "fetch_group_file",
+        "import_message_attachment",
+        "list_artifact_candidates",
+        "list_group_files",
+        "list_message_attachments",
+        "read_conversation_events",
+        "read_draft_version",
+        "read_material",
+        "read_artifact_delivery_status",
+        "record_workspace_note",
+        "record_artifact_delivery_confirmation",
+        "register_authoring_material",
+        "register_material_ref",
+        "propose_artifact_delivery",
+        "save_draft_version",
+        "search_web",
+        "update_workspace_index",
+        "update_workspace_summary",
+    }
+)
+
+STAGE_SPECIFIC_TOOLS = {
+    "build-world": frozenset(
+        {
+            "record_build_clearance",
+            "record_build_confirmation",
+            "record_canon_fidelity_report",
+            "save_background_package_draft",
+            "save_rule_package_draft",
+            "save_scenario_draft",
+            "seal_background_package",
+            "seal_rule_package",
+            "seal_scenario_bundle",
+            "validate_background_package_draft",
+            "validate_rule_package_draft",
+            "validate_scenario_draft",
+        }
+    ),
+    "prepare-world": frozenset(
+        {
+            "assemble_session_draft",
+            "assign_prepare_seat",
+            "read_scenario_lobby",
+            "record_table_confirmation",
+            "save_player_character_draft",
+            "save_prepare_content_extension",
+            "save_safety_draft",
+            "save_session_draft",
+            "save_table_choices",
+            "seal_prepared_bundle",
+            "select_scenario_bundle",
+            "validate_session_draft",
+        }
+    ),
+    "run-world": frozenset(
+        {
+            "read_prepared_bundle_context",
+            "read_relevant_scenario_slice",
+            "select_prepared_bundle",
+            "start_run_from_prepared_bundle",
+        }
+    ),
+}
+
+PRODUCT_STAGE_TOOLS = frozenset().union(
+    SHARED_STAGE_TOOLS,
+    *STAGE_SPECIFIC_TOOLS.values(),
+)
+
+
+def parse_stage_tool_requests(text: str) -> list[StageToolRequest]:
+    try:
+        parsed = json.loads(strip_json_fence(text))
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return []
+    if not isinstance(parsed, dict):
+        return []
+    requests = parsed.get("toolRequests")
+    if not isinstance(requests, list):
+        return []
+    tool_requests = []
+    for request in requests:
+        if not isinstance(request, dict):
+            continue
+        tool = request.get("tool")
+        if not isinstance(tool, str) or not tool.strip():
+            continue
+        request_id = request.get("id")
+        tool_requests.append(
+            StageToolRequest(
+                id=request_id if isinstance(request_id, str) else None,
+                tool=tool.strip(),
+                payload=dict(request),
+            )
+        )
+    return tool_requests[:3]
+
+
+def tool_available_for_stage(tool: str, stage: str) -> bool:
+    if tool not in PRODUCT_STAGE_TOOLS:
+        return True
+    if tool in SHARED_STAGE_TOOLS:
+        return True
+    return tool in STAGE_SPECIFIC_TOOLS.get(stage, frozenset())
+
+
+def tool_guide_entries(
+    tool_handlers: dict[str, StageToolHandler],
+    tool_specs: dict[str, str],
+) -> list[tuple[str, str]]:
+    entries = []
+    for name in sorted(tool_handlers):
+        description = tool_specs.get(name)
+        if not isinstance(description, str) or not description.strip():
+            continue
+        entries.append((name, " ".join(description.split())))
+    return entries
