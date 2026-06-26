@@ -3,7 +3,8 @@ from sqlalchemy.engine import Engine
 from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
 from trpg_service.floor.runtime import RuntimeContext
 from trpg_service.storage.db import session_scope
-from trpg_service.storage.repositories import get_napcat_binding_by_group, get_run, get_table
+from trpg_service.storage.napcat_binding_repository import get_napcat_binding_by_group
+from trpg_service.storage.table_run_repository import get_run, get_table
 
 
 class NapCatBindingRuntimeContextResolver:

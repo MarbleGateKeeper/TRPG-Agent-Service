@@ -46,7 +46,7 @@ class RunCommandController:
                 "send_group_msg",
                 {
                     "group_id": int(event.group_id),
-                    "message": f"�Ѱ󶨵���λ {seat.seat_key}",
+                    "message": f"已绑定到座位 {seat.seat_key}",
                 },
             )
         ]
@@ -63,7 +63,7 @@ class RunCommandController:
                 event.user_id,
             )
         if seat_key is None:
-            return _group_message(event.group_id, "��ǰû�а���λ��")
+            return _group_message(event.group_id, "当前没有绑定座位。")
         self.seats.leave(context.table_id, event.user_id)
         self.private_contexts_by_user.pop(event.user_id, None)
         if self.seat_binding_store is not None:
@@ -72,16 +72,16 @@ class RunCommandController:
                 run_id=context.run_id,
                 user_id=event.user_id,
             )
-        return _group_message(event.group_id, f"���뿪��λ {seat_key}")
+        return _group_message(event.group_id, f"已离开座位 {seat_key}")
 
     def swap(self, event, context, text: str) -> list[dict]:
         if event.user_id is None or event.group_id is None:
             return []
         to_user_id = mentioned_user_id_from_text(text)
         if to_user_id is None:
-            return _group_message(event.group_id, "��ʹ�� /swap @Ҫ������λ����")
+            return _group_message(event.group_id, "请使用 /swap @要接收座位的人")
         if to_user_id == event.user_id:
-            return _group_message(event.group_id, "Ŀ���û��Ѿ��ǵ�ǰ��λ�����ˡ�")
+            return _group_message(event.group_id, "目标用户已经是当前座位的持有人。")
         target_seat = self.seats.binding_for_user(context.table_id, to_user_id)
         if target_seat is None and self.seat_binding_store is not None:
             target_seat_key = self.seat_binding_store.seat_key_for_run_user(
@@ -94,7 +94,7 @@ class RunCommandController:
         if target_seat is not None:
             return _group_message(
                 event.group_id,
-                f"Ŀ���û��Ѿ�������λ {target_seat.seat_key}��",
+                f"目标用户已经持有座位 {target_seat.seat_key}。",
             )
         seat = self.seats.binding_for_user(context.table_id, event.user_id)
         if seat is None and self.seat_binding_store is not None:
@@ -106,7 +106,7 @@ class RunCommandController:
             if stored_seat_key is not None:
                 seat = self.seats.bind(context.table_id, event.user_id, stored_seat_key)
         if seat is None:
-            return _group_message(event.group_id, "��ǰû�п�ת������λ��")
+            return _group_message(event.group_id, "当前没有可转交的座位。")
         seat = self.seats.swap(context.table_id, event.user_id, to_user_id)
         self.private_contexts_by_user.pop(event.user_id, None)
         self.private_contexts_by_user[to_user_id] = context
@@ -119,7 +119,7 @@ class RunCommandController:
                 to_user_id=to_user_id,
                 seat_key=seat.seat_key,
             )
-        return _group_message(event.group_id, f"�ѽ���λ {seat.seat_key} ת���� {to_user_id}")
+        return _group_message(event.group_id, f"已将座位 {seat.seat_key} 转交给 {to_user_id}")
 
     def status(self, event, context) -> list[dict]:
         if event.group_id is None:

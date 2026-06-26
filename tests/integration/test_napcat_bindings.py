@@ -40,6 +40,8 @@ def add_artifact_record(app, kind: str, bundle_status: str = "not-bundle") -> st
 
 
 def add_bundle_artifact_record(app, bundle_path: Path, kind: str) -> str:
+    with ZipFile(bundle_path, "r") as archive:
+        bundle_manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
     artifact = ArtifactRecord(
         kind=kind,
         project_id=None,
@@ -50,7 +52,7 @@ def add_bundle_artifact_record(app, bundle_path: Path, kind: str) -> str:
         validation_status="skipped",
         validation_report=None,
         bundle_status="valid",
-        bundle_manifest=None,
+        bundle_manifest=bundle_manifest,
         source={"type": "imported-local", "sourcePath": str(bundle_path)},
     )
     with session_scope(app.state.engine) as session:

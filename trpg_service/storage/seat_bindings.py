@@ -4,14 +4,13 @@ from sqlalchemy.engine import Engine
 
 from trpg_service.floor.runtime import PrivateRuntimeContext
 from trpg_service.storage.db import session_scope
-from trpg_service.storage.repositories import (
+from trpg_service.storage.seat_binding_repository import (
     deactivate_seat_binding_for_run_user,
-    get_run,
     get_seat_binding_by_user,
     get_seat_binding_for_run_user,
-    get_table,
     upsert_seat_binding,
 )
+from trpg_service.storage.table_run_repository import get_run, get_table
 
 
 @dataclass(frozen=True)

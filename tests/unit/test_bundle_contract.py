@@ -1,5 +1,10 @@
 from pathlib import Path
+from types import SimpleNamespace
 
+from trpg_service.artifacts.contracts import (
+    SCENARIO_TO_PREPARE,
+    artifact_satisfies_bundle_contract,
+)
 from trpg_service.stage_sessions.run_tools import RunStageTools
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
@@ -33,6 +38,16 @@ def make_engine(tmp_path: Path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'contracts.db'}")
     create_tables(engine)
     return engine
+
+
+def test_valid_bundle_without_manifest_does_not_satisfy_contract():
+    artifact = SimpleNamespace(
+        kind="scenario-bundle",
+        bundle_status="valid",
+        bundle_manifest=None,
+    )
+
+    assert artifact_satisfies_bundle_contract(artifact, SCENARIO_TO_PREPARE) is False
 
 
 def test_run_start_rejects_prepared_kind_with_scenario_manifest(tmp_path):

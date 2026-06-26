@@ -4,7 +4,7 @@ from sqlalchemy.engine import Engine
 
 from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
 from trpg_service.storage.db import session_scope
-from trpg_service.storage.repositories import (
+from trpg_service.storage.inbound_repository import (
     get_inbound_event,
     record_inbound_event_once,
     set_inbound_event_runtime_message,

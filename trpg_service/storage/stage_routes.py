@@ -1,13 +1,15 @@
 from sqlalchemy.engine import Engine
 
 from trpg_service.storage.db import session_scope
-from trpg_service.storage.repositories import (
-    cancel_active_stage_sessions_for_group,
+from trpg_service.storage.stage_route_repository import (
     clear_stage_routes_for_group,
     get_group_stage_route,
     get_private_stage_route,
     upsert_group_stage_route,
     upsert_private_stage_route,
+)
+from trpg_service.storage.stage_session_repository import (
+    cancel_active_stage_sessions_for_group,
 )
 
 

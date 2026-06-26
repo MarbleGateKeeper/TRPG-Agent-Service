@@ -34,7 +34,7 @@ def artifact_satisfies_bundle_contract(artifact, contract: BundleContract) -> bo
         return False
     manifest = artifact.bundle_manifest
     if manifest is None:
-        return True
+        return False
     if not isinstance(manifest, dict):
         return False
     primary = manifest.get("primary")

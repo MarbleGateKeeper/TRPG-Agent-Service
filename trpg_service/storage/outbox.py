@@ -3,7 +3,7 @@ from sqlalchemy.engine import Engine
 from trpg_service.floor.delivery_plan import Delivery
 from trpg_service.floor.outbox import Outbox, OutboxItem
 from trpg_service.storage.db import session_scope
-from trpg_service.storage.repositories import (
+from trpg_service.storage.outbox_repository import (
     create_outbox_item,
     get_outbox_item,
     list_pending_outbox_items,
