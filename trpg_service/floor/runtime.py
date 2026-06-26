@@ -1,14 +1,10 @@
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, field
-import json
-import logging
 from pathlib import Path
 import re
 from typing import Protocol
-from zipfile import ZipFile
 
-from trpg_service.adapters.napcat.deliveries import action_for_delivery
 from trpg_service.adapters.napcat.onebot_api import onebot_action
 from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
 from trpg_service.ai.providers.base import ModelProvider
@@ -21,16 +17,16 @@ from trpg_service.floor.commands import (
     is_run_management_command,
     is_unknown_slash,
 )
-from trpg_service.floor.delivery_plan import Control, Delivery, create_delivery_plan
+from trpg_service.floor.delivery_plan import Delivery
 from trpg_service.floor.outbox import Outbox
+from trpg_service.floor.run_commands import RunCommandController
+from trpg_service.floor.run_settlement import RunSettlementController
+from trpg_service.floor.safety_pause import RunControlState
+from trpg_service.floor.safety_pause import SafetyPauseController
 from trpg_service.floor.seats import SeatManager
-from trpg_service.runners.locks import RunAlreadyLockedError, RunLockRegistry
-from trpg_service.runners.run_turn import RunTurnRunner
+from trpg_service.floor.stage_routing import StageRoutingController
+from trpg_service.runners.locks import RunLockRegistry
 from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
-
-
-logger = logging.getLogger(__name__)
-
 
 @dataclass
 class RuntimeMessage:
@@ -41,26 +37,6 @@ class RuntimeMessage:
     channel: str
     text: str
     platform_user_id: str | None
-
-
-@dataclass
-class RunControlState:
-    waiting_for: list[str] = field(default_factory=list)
-    turn_finished: bool = False
-    phase_finished: bool = False
-    safety: "SafetyState" = field(default_factory=lambda: SafetyState())
-
-
-@dataclass
-class SafetyState:
-    active: bool = False
-    signal: str | None = None
-    seat_key: str | None = None
-    channel: str | None = None
-    user_id: str | None = None
-    resolution: str | None = None
-    rewrite: str | None = None
-    review_notes: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -208,6 +184,35 @@ class FloorRuntime:
     processed_inbound_event_keys: set[tuple[str | None, str | None, str | None, str]] = field(
         default_factory=set
     )
+
+    @property
+    def _stage_routing_controller(self) -> StageRoutingController:
+        return StageRoutingController(
+            self.stage_route_store,
+            self.active_group_stages,
+            self.private_stage_contexts_by_user,
+        )
+
+    @property
+    def _run_command_controller(self) -> RunCommandController:
+        return RunCommandController(
+            self.seats,
+            self.seat_binding_store,
+            self.private_contexts_by_user,
+            self.provider,
+            self.batcher,
+            self.outbox,
+        )
+
+    @property
+    def _safety_pause_controller(self) -> SafetyPauseController:
+        return SafetyPauseController(
+            self.run_controls,
+            self.artifact_path_resolver,
+            self.seats,
+            self.batcher,
+            self.stop_signals_by_artifact_id,
+        )
 
     def active_group_stage(self, group_id: str) -> str | None:
         event = NormalizedNapCatEvent(
@@ -411,15 +416,7 @@ class FloorRuntime:
             return None
         if event.scope != "group" or event.group_id is None:
             return None
-        stage = self.active_group_stages.get(event.group_id)
-        if stage is not None:
-            return stage
-        if self.stage_route_store is None:
-            return None
-        stage = self.stage_route_store.active_group_stage(event.group_id)
-        if stage is not None:
-            self.active_group_stages[event.group_id] = stage
-        return stage
+        return self._stage_routing_controller.active_group_stage(event.group_id)
 
     def _private_stage_context(
         self,
@@ -429,15 +426,7 @@ class FloorRuntime:
             return None
         if event.scope != "private" or event.user_id is None:
             return None
-        context = self.private_stage_contexts_by_user.get(event.user_id)
-        if context is not None:
-            return context
-        if self.stage_route_store is None:
-            return None
-        context = self.stage_route_store.private_stage_context(event.user_id)
-        if context is not None:
-            self.private_stage_contexts_by_user[event.user_id] = context
-        return context
+        return self._stage_routing_controller.private_stage_context(event.user_id)
 
     def _activate_group_stage(
         self,
@@ -447,23 +436,17 @@ class FloorRuntime:
         switched_by_event: NormalizedNapCatEvent | None = None,
     ) -> None:
         if group_id is not None and stage in {"build-world", "prepare-world"}:
-            active_stage = self.active_group_stages.get(group_id)
-            if active_stage is None and self.stage_route_store is not None:
-                active_stage = self.stage_route_store.active_group_stage(group_id)
+            controller = self._stage_routing_controller
+            active_stage = controller.active_group_stage(group_id)
+            switched_by = None
             if active_stage is not None and active_stage != stage:
-                self._clear_group_stage(
+                switched_by = self._stage_switch_cancel_record(
+                    switched_by_event,
                     group_id,
-                    stage=active_stage,
-                    cancelled_by=self._stage_switch_cancel_record(
-                        switched_by_event,
-                        group_id,
-                        active_stage,
-                        stage,
-                    ),
+                    active_stage,
+                    stage,
                 )
-            self.active_group_stages[group_id] = stage
-            if self.stage_route_store is not None:
-                self.stage_route_store.activate_group_stage(group_id, stage)
+            controller.activate_group_stage(group_id, stage, switched_by=switched_by)
 
     def _bind_private_stage_context(
         self,
@@ -475,9 +458,7 @@ class FloorRuntime:
             "build-world",
             "prepare-world",
         }:
-            self.private_stage_contexts_by_user[user_id] = (group_id, stage)
-            if self.stage_route_store is not None:
-                self.stage_route_store.bind_private_stage(user_id, group_id, stage)
+            self._stage_routing_controller.bind_private_stage(user_id, group_id, stage)
 
     def _clear_group_stage(
         self,
@@ -488,14 +469,11 @@ class FloorRuntime:
     ) -> None:
         if group_id is None:
             return
-        self.active_group_stages.pop(group_id, None)
-        self.private_stage_contexts_by_user = {
-            user_id: context
-            for user_id, context in self.private_stage_contexts_by_user.items()
-            if context[0] != group_id
-        }
-        if self.stage_route_store is not None:
-            self.stage_route_store.clear_group_stage(group_id, stage, cancelled_by)
+        self._stage_routing_controller.clear_group_stage(
+            group_id,
+            stage=stage,
+            cancelled_by=cancelled_by,
+        )
 
     async def process_stage_events(
         self,
@@ -688,181 +666,41 @@ class FloorRuntime:
         return normalized == "/go" or self._is_run_settle_request(text)
 
     def _is_safety_resume_request(self, text: str) -> bool:
-        normalized = text.strip().casefold()
-        return normalized in {
-            "/resume",
-            "/continue",
-            "resume",
-            "continue",
-            "继续",
-            "继续吧",
-            "恢复",
-            "恢复继续",
-            "可以继续",
-            "安全确认",
-        }
+        return self._safety_pause_controller.is_resume_request(text)
 
     def _is_safety_skip_request(self, text: str) -> bool:
-        normalized = text.strip().casefold()
-        return normalized in {
-            "/skip",
-            "skip",
-            "skip it",
-            "跳过",
-            "跳过吧",
-            "略过",
-            "略过这段",
-        }
+        return self._safety_pause_controller.is_skip_request(text)
 
     def _safety_rewrite_instruction(self, text: str) -> str | None:
-        stripped = text.strip()
-        if not stripped:
-            return None
-        normalized = stripped.casefold()
-        for prefix in (
-            "/rewrite",
-            "/改写",
-            "/改寫",
-            "rewrite",
-            "改写",
-            "改寫",
-            "重写",
-            "重寫",
-            "调整",
-            "調整",
-        ):
-            if normalized == prefix.casefold():
-                return None
-            if not normalized.startswith(prefix.casefold()):
-                continue
-            body = stripped[len(prefix) :].lstrip()
-            if body.startswith((":", "：")):
-                body = body[1:].lstrip()
-            return body or None
-        return None
+        return self._safety_pause_controller.rewrite_instruction(text)
 
     def _is_safety_rewind_request(self, text: str) -> bool:
-        stripped = text.strip()
-        if not stripped:
-            return False
-        normalized = stripped.casefold()
-        for prefix in (
-            "/rewind",
-            "/rollback",
-            "/倒回",
-            "/回退",
-            "rewind",
-            "rollback",
-            "倒回",
-            "回退",
-            "倒带",
-            "退回",
-        ):
-            if normalized == prefix.casefold():
-                return True
-            if normalized.startswith(prefix.casefold()):
-                return True
-        return False
+        return self._safety_pause_controller.is_rewind_request(text)
 
     def _safety_review_note(self, text: str) -> str | None:
-        stripped = text.strip()
-        if not stripped:
-            return None
-        normalized = stripped.casefold()
-        for prefix in (
-            "/review",
-            "/复盘",
-            "/复核",
-            "/安全复盘",
-            "review",
-            "复盘",
-            "复核",
-            "安全复盘",
-        ):
-            if normalized == prefix.casefold():
-                return None
-            if not normalized.startswith(prefix.casefold()):
-                continue
-            body = stripped[len(prefix) :].lstrip()
-            if body.startswith((":", "：")):
-                body = body[1:].lstrip()
-            return body or None
-        return None
+        return self._safety_pause_controller.review_note(text)
 
     def _is_safety_signal(self, text: str, context: RuntimeContext) -> bool:
-        normalized = text.strip().lower()
-        if normalized in {
-            "/x-card",
-            "/xcard",
-            "x-card",
-            "xcard",
-            "x",
-            "叫停",
-            "暂停",
-            "暫停",
-        }:
-            return True
-        return normalized in self._session_stop_signals(context)
+        return self._safety_pause_controller.is_signal(text, context)
 
     def _session_stop_signals(self, context: RuntimeContext) -> set[str]:
-        return {
-            stop_signal.strip().lower()
-            for artifact_id in context.input_artifact_ids
-            if (stop_signal := self._prepared_bundle_stop_signal(artifact_id))
-            and stop_signal.strip()
-        }
+        return self._safety_pause_controller._session_stop_signals(context)
 
     def _prepared_bundle_stop_signal(self, artifact_id: str) -> str | None:
-        if artifact_id in self.stop_signals_by_artifact_id:
-            return self.stop_signals_by_artifact_id[artifact_id]
-        stop_signal = self._load_prepared_bundle_stop_signal(artifact_id)
-        self.stop_signals_by_artifact_id[artifact_id] = stop_signal
-        return stop_signal
+        return self._safety_pause_controller._prepared_bundle_stop_signal(artifact_id)
 
     def _load_prepared_bundle_stop_signal(self, artifact_id: str) -> str | None:
-        if self.artifact_path_resolver is None:
-            return None
-        resolved = None
-        if hasattr(self.artifact_path_resolver, "resolve"):
-            resolved = self.artifact_path_resolver.resolve(artifact_id)
-            if resolved is None or resolved.kind != "prepared-bundle":
-                return None
-            path = resolved.path
-        else:
-            path = self.artifact_path_resolver(artifact_id)
-        if path is None:
-            return None
-        try:
-            with ZipFile(path, "r") as archive:
-                manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
-                session_file = (manifest.get("primary") or {}).get("file")
-                if not session_file:
-                    return None
-                session = json.loads(archive.read(session_file).decode("utf-8"))
-        except (OSError, KeyError, json.JSONDecodeError):
-            return None
-        safety = session.get("safety") if isinstance(session, dict) else None
-        if not isinstance(safety, dict):
-            return None
-        stop_signal = safety.get("stopSignal")
-        return stop_signal if isinstance(stop_signal, str) else None
+        return self._safety_pause_controller._load_prepared_bundle_stop_signal(artifact_id)
 
     def _safety_pause_active(self, run_id: str) -> bool:
-        state = self.run_controls.get(run_id)
-        return state is not None and state.safety.active
+        return self._safety_pause_controller.pause_active(run_id)
 
     def _safety_pause_message(
         self,
         event: NormalizedNapCatEvent,
         context: RuntimeContext,
     ) -> list[dict]:
-        target_group_id = event.group_id or context.platform_group_id
-        if target_group_id is None:
-            return []
-        return self._group_message(
-            target_group_id,
-            "安全暂停仍在生效。本轮不会结算；请先确认是否继续、跳过或改写。",
-        )
+        return self._safety_pause_controller.pause_message(event, context)
 
     def _handle_safety_signal(
         self,
@@ -870,28 +708,7 @@ class FloorRuntime:
         context: RuntimeContext,
         signal: str,
     ) -> list[dict]:
-        seat = (
-            self.seats.binding_for_user(context.table_id, event.user_id)
-            if event.user_id is not None
-            else None
-        )
-        channel = "private" if event.scope == "private" else "public"
-        state = self.run_controls.setdefault(context.run_id, RunControlState())
-        state.safety = SafetyState(
-            active=True,
-            signal=signal,
-            seat_key=seat.seat_key if seat else None,
-            channel=channel,
-            user_id=event.user_id,
-            resolution=None,
-            rewrite=None,
-            review_notes=[],
-        )
-        self.batcher.open_batches.pop(context.run_id, None)
-        target_group_id = event.group_id or context.platform_group_id
-        if target_group_id is None:
-            return []
-        return self._group_message(target_group_id, "已暂停。本轮待处理输入已清空，等待安全确认。")
+        return self._safety_pause_controller.handle_signal(event, context, signal)
 
     def _handle_safety_rewrite(
         self,
@@ -899,31 +716,14 @@ class FloorRuntime:
         context: RuntimeContext,
         instruction: str,
     ) -> list[dict]:
-        target_group_id = event.group_id or context.platform_group_id
-        if target_group_id is None:
-            return []
-        if not self._safety_pause_active(context.run_id):
-            return self._group_message(target_group_id, "当前没有安全暂停。")
-        state = self.run_controls.setdefault(context.run_id, RunControlState())
-        state.safety.active = False
-        state.safety.resolution = "rewrite"
-        state.safety.rewrite = instruction
-        return self._group_message(target_group_id, "已记录改写方向，可以继续。")
+        return self._safety_pause_controller.handle_rewrite(event, context, instruction)
 
     def _handle_unsupported_safety_rewind(
         self,
         event: NormalizedNapCatEvent,
         context: RuntimeContext,
     ) -> list[dict]:
-        target_group_id = event.group_id or context.platform_group_id
-        if target_group_id is None:
-            return []
-        if not self._safety_pause_active(context.run_id):
-            return self._group_message(target_group_id, "当前没有安全暂停。")
-        return self._group_message(
-            target_group_id,
-            "不支持倒回。安全暂停仍在生效，请选择继续、跳过、改写或复盘。",
-        )
+        return self._safety_pause_controller.handle_unsupported_rewind(event, context)
 
     def _handle_safety_review(
         self,
@@ -931,48 +731,21 @@ class FloorRuntime:
         context: RuntimeContext,
         note: str,
     ) -> list[dict]:
-        target_group_id = event.group_id or context.platform_group_id
-        if target_group_id is None:
-            return []
-        if not self._safety_pause_active(context.run_id):
-            return self._group_message(target_group_id, "当前没有安全暂停。")
-        state = self.run_controls.setdefault(context.run_id, RunControlState())
-        state.safety.resolution = "review"
-        state.safety.review_notes.append(note)
-        return self._group_message(
-            target_group_id,
-            "已记录安全复盘。安全暂停仍在生效，请继续确认是继续、跳过或改写。",
-        )
+        return self._safety_pause_controller.handle_review(event, context, note)
 
     def _handle_safety_resume(
         self,
         event: NormalizedNapCatEvent,
         context: RuntimeContext,
     ) -> list[dict]:
-        target_group_id = event.group_id or context.platform_group_id
-        if target_group_id is None:
-            return []
-        if not self._safety_pause_active(context.run_id):
-            return self._group_message(target_group_id, "当前没有安全暂停。")
-        state = self.run_controls.setdefault(context.run_id, RunControlState())
-        state.safety.active = False
-        state.safety.resolution = "resume"
-        return self._group_message(target_group_id, "安全暂停已解除，可以恢复继续。")
+        return self._safety_pause_controller.handle_resume(event, context)
 
     def _handle_safety_skip(
         self,
         event: NormalizedNapCatEvent,
         context: RuntimeContext,
     ) -> list[dict]:
-        target_group_id = event.group_id or context.platform_group_id
-        if target_group_id is None:
-            return []
-        if not self._safety_pause_active(context.run_id):
-            return self._group_message(target_group_id, "当前没有安全暂停。")
-        state = self.run_controls.setdefault(context.run_id, RunControlState())
-        state.safety.active = False
-        state.safety.resolution = "skip"
-        return self._group_message(target_group_id, "已跳过刚才触发安全暂停的内容，可以继续。")
+        return self._safety_pause_controller.handle_skip(event, context)
 
     def _context_for(self, event: NormalizedNapCatEvent) -> RuntimeContext | None:
         if event.scope == "private" and event.user_id is not None:
@@ -1014,63 +787,10 @@ class FloorRuntime:
         return user_id in self.private_contexts_by_user
 
     def _join(self, event: NormalizedNapCatEvent, context: RuntimeContext) -> list[dict]:
-        if event.user_id is None or event.group_id is None:
-            return []
-        seat_key = (
-            self.seat_binding_store.seat_key_for_run_user(
-                context.table_id,
-                context.run_id,
-                event.user_id,
-            )
-            if self.seat_binding_store is not None
-            else None
-        )
-        seat = (
-            self.seats.bind(context.table_id, event.user_id, seat_key)
-            if seat_key is not None
-            else self.seats.join(context.table_id, event.user_id)
-        )
-        self.private_contexts_by_user[event.user_id] = context
-        if self.seat_binding_store is not None:
-            self.seat_binding_store.bind(
-                group_id=event.group_id,
-                table_id=context.table_id,
-                run_id=context.run_id,
-                user_id=event.user_id,
-                seat_key=seat.seat_key,
-            )
-        return [
-            onebot_action(
-                "send_group_msg",
-                {
-                    "group_id": int(event.group_id),
-                    "message": f"已绑定到座位 {seat.seat_key}",
-                },
-            )
-        ]
+        return self._run_command_controller.join(event, context)
 
     def _leave(self, event: NormalizedNapCatEvent, context: RuntimeContext) -> list[dict]:
-        if event.user_id is None or event.group_id is None:
-            return []
-        seat = self.seats.binding_for_user(context.table_id, event.user_id)
-        seat_key = seat.seat_key if seat is not None else None
-        if seat_key is None and self.seat_binding_store is not None:
-            seat_key = self.seat_binding_store.seat_key_for_run_user(
-                context.table_id,
-                context.run_id,
-                event.user_id,
-            )
-        if seat_key is None:
-            return self._group_message(event.group_id, "当前没有绑定座位。")
-        self.seats.leave(context.table_id, event.user_id)
-        self.private_contexts_by_user.pop(event.user_id, None)
-        if self.seat_binding_store is not None:
-            self.seat_binding_store.leave(
-                table_id=context.table_id,
-                run_id=context.run_id,
-                user_id=event.user_id,
-            )
-        return self._group_message(event.group_id, f"已离开座位 {seat_key}")
+        return self._run_command_controller.leave(event, context)
 
     def _swap(
         self,
@@ -1078,87 +798,10 @@ class FloorRuntime:
         context: RuntimeContext,
         text: str,
     ) -> list[dict]:
-        if event.user_id is None or event.group_id is None:
-            return []
-        to_user_id = self._mentioned_user_id_from_text(text)
-        if to_user_id is None:
-            return self._group_message(event.group_id, "请使用 /swap @要接手座位的人")
-        if to_user_id == event.user_id:
-            return self._group_message(event.group_id, "目标用户已经是当前座位持有人。")
-        target_seat = self.seats.binding_for_user(context.table_id, to_user_id)
-        if target_seat is None and self.seat_binding_store is not None:
-            target_seat_key = self.seat_binding_store.seat_key_for_run_user(
-                context.table_id,
-                context.run_id,
-                to_user_id,
-            )
-            if target_seat_key is not None:
-                target_seat = self.seats.bind(context.table_id, to_user_id, target_seat_key)
-        if target_seat is not None:
-            return self._group_message(
-                event.group_id,
-                f"目标用户已经持有座位 {target_seat.seat_key}。",
-            )
-        seat = self.seats.binding_for_user(context.table_id, event.user_id)
-        if seat is None and self.seat_binding_store is not None:
-            stored_seat_key = self.seat_binding_store.seat_key_for_run_user(
-                context.table_id,
-                context.run_id,
-                event.user_id,
-            )
-            if stored_seat_key is not None:
-                seat = self.seats.bind(context.table_id, event.user_id, stored_seat_key)
-        if seat is None:
-            return self._group_message(event.group_id, "当前没有可转交的座位。")
-        seat = self.seats.swap(context.table_id, event.user_id, to_user_id)
-        self.private_contexts_by_user.pop(event.user_id, None)
-        self.private_contexts_by_user[to_user_id] = context
-        if self.seat_binding_store is not None:
-            self.seat_binding_store.swap(
-                group_id=event.group_id,
-                table_id=context.table_id,
-                run_id=context.run_id,
-                from_user_id=event.user_id,
-                to_user_id=to_user_id,
-                seat_key=seat.seat_key,
-            )
-        return self._group_message(event.group_id, f"已将座位 {seat.seat_key} 转交给 {to_user_id}")
-
-    def _mentioned_user_id_from_text(self, text: str) -> str | None:
-        match = re.search(r"\[at:([0-9]+)\]", text)
-        if match:
-            return match.group(1)
-        match = re.search(r"@([0-9]+)", text)
-        if match:
-            return match.group(1)
-        return None
+        return self._run_command_controller.swap(event, context, text)
 
     def _status(self, event: NormalizedNapCatEvent, context: RuntimeContext) -> list[dict]:
-        if event.group_id is None:
-            return []
-        open_batch = self.batcher.open_batches.get(context.run_id)
-        open_batch_message_count = len(open_batch.message_ids) if open_batch is not None else 0
-        provider_name = _provider_status_name(self.provider)
-        message = "\n".join(
-            [
-                "TRPG Service Status",
-                f"table={context.table_id}",
-                f"run={context.run_id}",
-                f"seats={len(self.seats.seats.get(context.table_id, []))}",
-                f"openBatchMessages={open_batch_message_count}",
-                f"provider={provider_name}",
-                f"outbox={type(self.outbox).__name__}",
-            ]
-        )
-        return [
-            onebot_action(
-                "send_group_msg",
-                {
-                    "group_id": int(event.group_id),
-                    "message": message,
-                },
-            )
-        ]
+        return self._run_command_controller.status(event, context)
 
     async def _handle_stage_command_async(
         self,
@@ -1392,154 +1035,18 @@ class FloorRuntime:
             )
 
     async def _settle(self, event: NormalizedNapCatEvent, context: RuntimeContext) -> list[dict]:
-        if event.group_id is None:
-            return []
-        try:
-            with self.run_locks.acquire(context.run_id):
-                return await self._settle_locked(event, context)
-        except RunAlreadyLockedError:
-            return []
-
-    async def _settle_locked(
-        self,
-        event: NormalizedNapCatEvent,
-        context: RuntimeContext,
-    ) -> list[dict]:
-        batch = self.batcher.settle(context.run_id, trigger="go")
-        messages = [
-            {
-                "seat": self.messages[message_id].seat_key,
-                "channel": self.messages[message_id].channel,
-                "text": self.messages[message_id].text,
-            }
-            for message_id in batch.message_ids
-            if message_id in self.messages
-        ]
-        try:
-            run_turn_output = await RunTurnRunner(
-                provider=self.provider,
-                material_reader=self.material_reader,
-                web_searcher=self.web_searcher,
-            ).run_turn_output(
-                run_id=context.run_id,
-                input_artifact_ids=context.input_artifact_ids,
-                messages=messages,
-                prepared_bundle_paths=self._prepared_bundle_paths(context.input_artifact_ids),
-                current_run_state_path=self._current_run_state_path(context.input_artifact_ids),
-            )
-        except Exception:
-            logger.exception(
-                "Run turn failed for run_id=%s table_id=%s provider=%s",
-                context.run_id,
-                context.table_id,
-                type(self.provider).__name__,
-            )
-            self.batcher.reopen(batch)
-            return [
-                {
-                    "action": "send_group_msg",
-                    "params": {
-                        "group_id": int(event.group_id),
-                        "message": (
-                            "\u6a21\u578b\u8c03\u7528\u5931\u8d25\uff0c"
-                            "\u672c\u56de\u5408\u672a\u7ed3\u7b97\uff0c"
-                            "\u53ef\u4fee\u590d\u914d\u7f6e\u540e\u91cd\u8bd5 /go\u3002"
-                        ),
-                    },
-                }
-            ]
-        envelopes = run_turn_output.envelopes
-        if run_turn_output.safety_blocked:
-            state = self.run_controls.setdefault(context.run_id, RunControlState())
-            state.safety = SafetyState(
-                active=True,
-                signal=run_turn_output.safety_reason or "session-safety",
-                channel="system",
-                resolution=None,
-                rewrite=None,
-                review_notes=[],
-            )
-        if self.run_state_store is not None:
-            self.run_state_store.persist_turn(
-                context.run_id,
-                messages,
-                envelopes,
-                run_turn_output.run_state_patch,
-            )
-        plan = create_delivery_plan(context.table_id, envelopes)
-        self._record_controls(context.run_id, plan.controls)
-        user_id_by_seat = {
-            seat.seat_key: seat.platform_user_id
-            for seat in self.seats.seats.get(context.table_id, [])
-            if seat.platform_user_id is not None
-        }
-        actions: list[dict] = []
-        for delivery in plan.deliveries:
-            action = action_for_delivery(
-                delivery,
-                group_id=event.group_id,
-                user_id_by_seat=user_id_by_seat,
-            )
-            item = self.outbox.enqueue(delivery, action)
-            if delivery.kind == "audit-only":
-                self.outbox.mark_sent(item.id, {"status": "ok", "auditOnly": True})
-            elif action is not None:
-                action["echo"] = item.id
-                actions.append(action)
-            else:
-                self.outbox.mark_failed(item.id, "missing delivery target")
-        return actions
-
-    def _record_controls(self, run_id: str, controls: list[Control]) -> None:
-        if not controls:
-            return
-        state = self.run_controls.setdefault(run_id, RunControlState())
-        for control in controls:
-            if control.kind == "wait":
-                state.waiting_for = list(control.seat_keys)
-            elif control.kind == "turn-finished":
-                state.turn_finished = True
-            elif control.kind == "phase-finished":
-                state.phase_finished = True
-
-    def _prepared_bundle_paths(self, artifact_ids: list[str]) -> list[Path]:
-        if self.artifact_path_resolver is None:
-            return []
-        if hasattr(self.artifact_path_resolver, "resolve"):
-            return [
-                resolved.path
-                for artifact_id in artifact_ids
-                if (resolved := self.artifact_path_resolver.resolve(artifact_id)) is not None
-                and resolved.kind == "prepared-bundle"
-            ]
-        return [
-            path
-            for artifact_id in artifact_ids
-            if (path := self.artifact_path_resolver(artifact_id)) is not None
-        ]
-
-    def _current_run_state_path(self, artifact_ids: list[str]) -> Path | None:
-        if self.artifact_path_resolver is None:
-            return None
-        if not hasattr(self.artifact_path_resolver, "resolve"):
-            return None
-        for artifact_id in artifact_ids:
-            resolved = self.artifact_path_resolver.resolve(artifact_id)
-            if resolved is not None and resolved.kind == "run-json":
-                return resolved.path
-        return None
-
-
-def _provider_status_name(provider: ModelProvider) -> str:
-    seen: set[int] = set()
-    current = provider
-    while id(current) not in seen:
-        seen.add(id(current))
-        for attr in ("inner", "default_provider"):
-            child = getattr(current, attr, None)
-            if child is not None:
-                current = child
-                break
-        else:
-            return type(current).__name__
-    return type(provider).__name__
+        return await RunSettlementController().settle(
+            event,
+            context,
+            messages=self.messages,
+            batcher=self.batcher,
+            provider=self.provider,
+            outbox=self.outbox,
+            run_locks=self.run_locks,
+            run_state_store=self.run_state_store,
+            material_reader=self.material_reader,
+            web_searcher=self.web_searcher,
+            artifact_path_resolver=self.artifact_path_resolver,
+            seats=self.seats,
+            run_controls=self.run_controls,
+        )

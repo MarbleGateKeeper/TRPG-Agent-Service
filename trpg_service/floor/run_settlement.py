@@ -1,0 +1,209 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+import logging
+from pathlib import Path
+
+from trpg_service.adapters.napcat.deliveries import action_for_delivery
+from trpg_service.floor.delivery_plan import Control, create_delivery_plan
+from trpg_service.runners.locks import RunAlreadyLockedError
+from trpg_service.runners.run_turn import RunTurnRunner
+from trpg_service.floor.safety_pause import RunControlState
+from trpg_service.floor.safety_pause import SafetyState
+
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class RunSettlementController:
+    async def settle(
+        self,
+        trigger,
+        context,
+        *,
+        messages: dict,
+        batcher,
+        provider,
+        outbox,
+        run_locks,
+        run_state_store,
+        material_reader,
+        web_searcher,
+        artifact_path_resolver,
+        seats,
+        run_controls: dict[str, RunControlState],
+    ) -> list[dict]:
+        if trigger.group_id is None:
+            return []
+        try:
+            with run_locks.acquire(context.run_id):
+                return await self._settle_locked(
+                    trigger,
+                    context,
+                    messages=messages,
+                    batcher=batcher,
+                    provider=provider,
+                    outbox=outbox,
+                    run_state_store=run_state_store,
+                    material_reader=material_reader,
+                    web_searcher=web_searcher,
+                    artifact_path_resolver=artifact_path_resolver,
+                    seats=seats,
+                    run_controls=run_controls,
+                )
+        except RunAlreadyLockedError:
+            return []
+
+    async def _settle_locked(
+        self,
+        trigger,
+        context,
+        *,
+        messages: dict,
+        batcher,
+        provider,
+        outbox,
+        run_state_store,
+        material_reader,
+        web_searcher,
+        artifact_path_resolver,
+        seats,
+        run_controls: dict[str, RunControlState],
+    ) -> list[dict]:
+        batch = batcher.settle(context.run_id, trigger="go")
+        turn_messages = [
+            {
+                "seat": messages[message_id].seat_key,
+                "channel": messages[message_id].channel,
+                "text": messages[message_id].text,
+            }
+            for message_id in batch.message_ids
+            if message_id in messages
+        ]
+        try:
+            run_turn_output = await RunTurnRunner(
+                provider=provider,
+                material_reader=material_reader,
+                web_searcher=web_searcher,
+            ).run_turn_output(
+                run_id=context.run_id,
+                input_artifact_ids=context.input_artifact_ids,
+                messages=turn_messages,
+                prepared_bundle_paths=prepared_bundle_paths(
+                    artifact_path_resolver,
+                    context.input_artifact_ids,
+                ),
+                current_run_state_path=current_run_state_path(
+                    artifact_path_resolver,
+                    context.input_artifact_ids,
+                ),
+            )
+        except Exception:
+            logger.exception(
+                "Run turn failed for run_id=%s table_id=%s provider=%s",
+                context.run_id,
+                context.table_id,
+                type(provider).__name__,
+            )
+            batcher.reopen(batch)
+            return [
+                {
+                    "action": "send_group_msg",
+                    "params": {
+                        "group_id": int(trigger.group_id),
+                        "message": (
+                            "\u6a21\u578b\u8c03\u7528\u5931\u8d25\uff0c"
+                            "\u672c\u56de\u5408\u672a\u7ed3\u7b97\uff0c"
+                            "\u53ef\u4fee\u590d\u914d\u7f6e\u540e\u91cd\u8bd5 /go\u3002"
+                        ),
+                    },
+                }
+            ]
+        envelopes = run_turn_output.envelopes
+        if run_turn_output.safety_blocked:
+            state = run_controls.setdefault(context.run_id, RunControlState())
+            state.safety = SafetyState(
+                active=True,
+                signal=run_turn_output.safety_reason or "session-safety",
+                channel="system",
+                resolution=None,
+                rewrite=None,
+                review_notes=[],
+            )
+        if run_state_store is not None:
+            run_state_store.persist_turn(
+                context.run_id,
+                turn_messages,
+                envelopes,
+                run_turn_output.run_state_patch,
+            )
+        plan = create_delivery_plan(context.table_id, envelopes)
+        record_controls(run_controls, context.run_id, plan.controls)
+        user_id_by_seat = {
+            seat.seat_key: seat.platform_user_id
+            for seat in seats.seats.get(context.table_id, [])
+            if seat.platform_user_id is not None
+        }
+        actions: list[dict] = []
+        for delivery in plan.deliveries:
+            action = action_for_delivery(
+                delivery,
+                group_id=trigger.group_id,
+                user_id_by_seat=user_id_by_seat,
+            )
+            item = outbox.enqueue(delivery, action)
+            if delivery.kind == "audit-only":
+                outbox.mark_sent(item.id, {"status": "ok", "auditOnly": True})
+            elif action is not None:
+                action["echo"] = item.id
+                actions.append(action)
+            else:
+                outbox.mark_failed(item.id, "missing delivery target")
+        return actions
+
+
+def record_controls(
+    run_controls: dict[str, RunControlState],
+    run_id: str,
+    controls: list[Control],
+) -> None:
+    if not controls:
+        return
+    state = run_controls.setdefault(run_id, RunControlState())
+    for control in controls:
+        if control.kind == "wait":
+            state.waiting_for = list(control.seat_keys)
+        elif control.kind == "turn-finished":
+            state.turn_finished = True
+        elif control.kind == "phase-finished":
+            state.phase_finished = True
+
+
+def prepared_bundle_paths(artifact_path_resolver, artifact_ids: list[str]) -> list[Path]:
+    if artifact_path_resolver is None:
+        return []
+    if hasattr(artifact_path_resolver, "resolve"):
+        return [
+            resolved.path
+            for artifact_id in artifact_ids
+            if (resolved := artifact_path_resolver.resolve(artifact_id)) is not None
+            and resolved.kind == "prepared-bundle"
+        ]
+    return [
+        path
+        for artifact_id in artifact_ids
+        if (path := artifact_path_resolver(artifact_id)) is not None
+    ]
+
+
+def current_run_state_path(artifact_path_resolver, artifact_ids: list[str]) -> Path | None:
+    if artifact_path_resolver is None:
+        return None
+    if not hasattr(artifact_path_resolver, "resolve"):
+        return None
+    for artifact_id in artifact_ids:
+        resolved = artifact_path_resolver.resolve(artifact_id)
+        if resolved is not None and resolved.kind == "run-json":
+            return resolved.path
+    return None
