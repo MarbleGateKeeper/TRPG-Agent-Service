@@ -534,6 +534,25 @@ def readiness_blocker_reasons(result: dict) -> set[str]:
     }
 
 
+def test_build_preseal_policy_reports_missing_confirmation_ledger():
+    from trpg_service.stage_sessions.build_bundle_preseal import BuildPresealPolicy
+
+    draft = {
+        "id": "draft_scn_1",
+        "draftType": "scenario",
+        "version": 1,
+        "content": workbench_scenario_draft(),
+    }
+
+    result = BuildPresealPolicy().scenario_error({}, {"buildWorkspace": {}}, draft)
+
+    assert result == {
+        "ok": False,
+        "reason": "missing_build_confirmation_ledger",
+        "draftId": "draft_scn_1",
+    }
+
+
 def test_seal_scenario_rejects_unconfirmed_review_blocks(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
     create_tables(engine)
@@ -591,6 +610,7 @@ def test_seal_scenario_rejects_open_patch_proposals(tmp_path):
     assert result["reason"] == "workbench_not_ready"
     assert result["readiness"]["ready"] is False
     assert "open_patch_proposal" in readiness_blocker_reasons(result)
+    assert "sealedScenarioBundle" not in workspace.get("buildWorkspace", {})
     assert scenario_artifacts(engine) == []
     assert not (tmp_path / "artifacts" / "scenario").exists()
 
