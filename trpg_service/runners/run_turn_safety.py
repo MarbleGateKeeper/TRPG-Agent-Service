@@ -1,0 +1,104 @@
+from trpg_service.floor.audience import AudienceEnvelope
+from trpg_service.runners.run_turn_output import RunTurnOutput
+
+
+_LINE_SAFETY_MESSAGE = (
+    "\u5b89\u5168\u7ea6\u5b9a\u6321\u4f4f\u4e86\u8fd9\u6bb5\u5448\u73b0\u3002"
+    "\u6211\u5148\u505c\u5728\u8fd9\u91cc\uff0c\u8bf7\u5927\u5bb6\u786e\u8ba4\u8981"
+    "\u8df3\u8fc7\u3001\u6de1\u51fa\uff0c\u8fd8\u662f\u6539\u5199\u8fd9\u4e00\u6bb5\u3002"
+)
+_VEIL_SAFETY_MESSAGE = (
+    "\u8fd9\u90e8\u5206\u6309\u5b89\u5168\u7ea6\u5b9a\u6de1\u51fa\u5904\u7406\u3002"
+    "\u6211\u4eec\u628a\u955c\u5934\u79fb\u5f00\uff0c\u53ea\u4fdd\u7559\u5fc5\u8981\u540e\u679c\u3002"
+)
+
+
+class SafetyTerms:
+    def __init__(self, lines: list[str] | None = None, veils: list[str] | None = None):
+        self.lines = _normalized_terms(lines or [])
+        self.veils = _normalized_terms(veils or [])
+
+
+def safety_terms_from_contexts(prepared_contexts: list) -> SafetyTerms:
+    lines: list[str] = []
+    veils: list[str] = []
+    for context in prepared_contexts:
+        safety = context.session.get("safety") if isinstance(context.session, dict) else None
+        if not isinstance(safety, dict):
+            continue
+        lines.extend(_string_list(safety.get("lines")))
+        veils.extend(_string_list(safety.get("veils")))
+        per_player = safety.get("perPlayer")
+        if isinstance(per_player, list):
+            for entry in per_player:
+                if not isinstance(entry, dict):
+                    continue
+                lines.extend(_string_list(entry.get("lines")))
+                veils.extend(_string_list(entry.get("veils")))
+    return SafetyTerms(lines=lines, veils=veils)
+
+
+def apply_safety_gate(
+    output: RunTurnOutput,
+    safety_terms: SafetyTerms,
+) -> RunTurnOutput:
+    if not safety_terms.lines and not safety_terms.veils:
+        return output
+    checked_envelopes: list[AudienceEnvelope] = []
+    safety_reason: str | None = None
+    for envelope in output.envelopes:
+        checked, blocked_reason = _safety_checked_envelope(envelope, safety_terms)
+        checked_envelopes.append(checked)
+        safety_reason = safety_reason or blocked_reason
+    return RunTurnOutput(
+        envelopes=checked_envelopes,
+        run_state_patch=None if safety_reason is not None else output.run_state_patch,
+        safety_blocked=safety_reason is not None,
+        safety_reason=safety_reason,
+    )
+
+
+def _safety_checked_envelope(
+    envelope: AudienceEnvelope,
+    safety_terms: SafetyTerms,
+) -> tuple[AudienceEnvelope, str | None]:
+    if envelope.kind not in {"public", "private"}:
+        return envelope, None
+    text = envelope.text.casefold()
+    if any(term in text for term in safety_terms.lines):
+        return (
+            AudienceEnvelope(
+                kind=envelope.kind,
+                text=_LINE_SAFETY_MESSAGE,
+                seat_keys=envelope.seat_keys,
+                control=envelope.control,
+            ),
+            "session-safety-line",
+        )
+    if any(term in text for term in safety_terms.veils):
+        return (
+            AudienceEnvelope(
+                kind=envelope.kind,
+                text=_VEIL_SAFETY_MESSAGE,
+                seat_keys=envelope.seat_keys,
+                control=envelope.control,
+            ),
+            "session-safety-veil",
+        )
+    return envelope, None
+
+
+def _string_list(value) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str)]
+
+
+def _normalized_terms(values: list[str]) -> list[str]:
+    return list(
+        dict.fromkeys(
+            value.strip().casefold()
+            for value in values
+            if isinstance(value, str) and value.strip()
+        )
+    )

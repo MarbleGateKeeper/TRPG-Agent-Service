@@ -3,13 +3,39 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from trpg_service.floor.audience import AudienceEnvelope
-from trpg_service.storage.run_artifacts import _apply_run_state_patch
+from trpg_service.runners.run_state_patch import apply_run_state_patch
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact, create_run, create_table
 from trpg_service.storage.run_artifacts import (
     register_initial_run_from_prepared_bundle,
     register_next_run_after_turn,
 )
+
+
+def test_apply_run_state_patch_allows_overlay_and_rule_trace():
+    state = {
+        "worldState": {"basePins": [], "overlay": {}},
+        "meta": {"campaignId": "camp", "schemaVersion": "0.1"},
+        "activeScenario": {"scenarioId": "scn"},
+    }
+
+    apply_run_state_patch(
+        state,
+        {
+            "edits": [
+                {"op": "set", "path": "worldState.overlay.weather", "value": "rain"},
+                {"op": "add", "path": "pending", "value": {"id": "p1"}},
+                {"op": "set", "path": "meta.schemaVersion", "value": "bad"},
+            ],
+            "ruleTrace": [{"ruleRef": "r1"}],
+        },
+        turn_seq=3,
+    )
+
+    assert state["worldState"]["overlay"]["weather"] == "rain"
+    assert state["pending"] == [{"id": "p1"}]
+    assert state["meta"]["schemaVersion"] == "0.1"
+    assert state["ruleTraceLog"] == [{"ruleRef": "r1", "seq": 3}]
 
 
 def test_apply_run_state_patch_ignores_invalid_shapes():
@@ -19,7 +45,7 @@ def test_apply_run_state_patch_ignores_invalid_shapes():
         "worldState": {"basePins": [], "overlay": {}},
     }
 
-    _apply_run_state_patch(
+    apply_run_state_patch(
         run_state,
         {
             "edits": [
@@ -49,7 +75,7 @@ def test_apply_run_state_patch_updates_existing_party_members_by_index():
         ],
     }
 
-    _apply_run_state_patch(
+    apply_run_state_patch(
         run_state,
         {
             "edits": [
@@ -91,7 +117,7 @@ def test_apply_run_state_patch_ignores_invalid_party_indexes():
         "party": [{"id": "pc1", "name": "Lin"}],
     }
 
-    _apply_run_state_patch(
+    apply_run_state_patch(
         run_state,
         {
             "edits": [

@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from trpg_service.artifacts.hashing import sha256_file
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.runners.content_extensions import validate_content_extensions
+from trpg_service.runners.run_state_patch import apply_run_state_patch
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import (
     add_artifact,
@@ -86,7 +87,7 @@ def register_next_run_after_turn(
     )
     turn_seq = run.turn_index + 1
     if run_state_patch:
-        _apply_run_state_patch(run_state, run_state_patch, turn_seq=turn_seq)
+        apply_run_state_patch(run_state, run_state_patch, turn_seq=turn_seq)
         changed_content_extensions = _changed_content_extensions(
             before_content_extensions,
             run_state.get("contentExtensions"),
@@ -351,149 +352,3 @@ def _content_extension_key(extension) -> tuple[str, str] | None:
 
 def _content_extension_fingerprint(extension: dict) -> str:
     return json.dumps(extension, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
-_ALLOWED_EDIT_PREFIXES = (
-    "worldState.overlay.",
-    "position.",
-    "pending",
-    "focusMemory",
-    "foreshadowState",
-    "campaignProgress.",
-    "party.",
-    "contentExtensions",
-)
-
-
-def _apply_run_state_patch(run_state: dict, patch: dict, turn_seq: int | None = None) -> None:
-    if not isinstance(patch, dict):
-        return
-    edits = patch.get("edits")
-    if not isinstance(edits, list):
-        edits = []
-    for edit in edits:
-        _apply_edit(run_state, edit)
-    rule_trace = patch.get("ruleTrace")
-    if isinstance(rule_trace, list):
-        run_state.setdefault("ruleTraceLog", []).extend(
-            _rule_trace_with_seq(rule_trace, turn_seq)
-        )
-
-
-def _rule_trace_with_seq(rule_trace: list, turn_seq: int | None) -> list:
-    if turn_seq is None:
-        return rule_trace
-    entries = []
-    for entry in rule_trace:
-        if not isinstance(entry, dict):
-            entries.append(entry)
-            continue
-        if isinstance(entry.get("seq"), int):
-            entries.append(entry)
-            continue
-        with_seq = dict(entry)
-        with_seq["seq"] = turn_seq
-        entries.append(with_seq)
-    return entries
-
-
-def _apply_edit(run_state: dict, edit: dict) -> None:
-    if not isinstance(edit, dict):
-        return
-    path = edit.get("path")
-    op = edit.get("op")
-    if not isinstance(path, str) or op not in {"add", "set"}:
-        return
-    if not _path_is_allowed(path):
-        return
-    parent, key = _resolve_parent(run_state, path)
-    if parent is None:
-        return
-    if op == "set":
-        parent[key] = edit.get("value")
-    elif op == "add":
-        existing = parent.setdefault(key, [])
-        if isinstance(existing, list):
-            existing.append(edit.get("value"))
-
-
-def _path_is_allowed(path: str) -> bool:
-    if path.startswith("party["):
-        return True
-    return any(path == prefix or path.startswith(prefix) for prefix in _ALLOWED_EDIT_PREFIXES)
-
-
-def _resolve_parent(root: dict, path: str) -> tuple[dict | None, str]:
-    parts = _parse_patch_path(path)
-    if not parts or not isinstance(parts[-1], str):
-        return None, ""
-
-    current = root
-    for index, part in enumerate(parts[:-1]):
-        if isinstance(current, dict):
-            if not isinstance(part, str) or not part:
-                return None, ""
-            if part not in current:
-                if _path_step_requires_existing_list(parts, index):
-                    return None, ""
-                current[part] = {}
-            current = current[part]
-            continue
-
-        if isinstance(current, list):
-            list_index = _list_index_from_path_part(part)
-            if list_index is None or list_index >= len(current):
-                return None, ""
-            current = current[list_index]
-            continue
-
-        return None, ""
-
-    if not isinstance(current, dict):
-        return None, ""
-    return current, parts[-1]
-
-
-def _parse_patch_path(path: str) -> list[str | int] | None:
-    if not path:
-        return None
-    tokens: list[str | int] = []
-    for segment in path.split("."):
-        if not segment:
-            return None
-        bracket_index = segment.find("[")
-        if bracket_index == -1:
-            tokens.append(segment)
-            continue
-        if bracket_index == 0:
-            return None
-        tokens.append(segment[:bracket_index])
-        cursor = bracket_index
-        while cursor < len(segment):
-            if segment[cursor] != "[":
-                return None
-            close_index = segment.find("]", cursor + 1)
-            if close_index == -1:
-                return None
-            index_text = segment[cursor + 1 : close_index]
-            if not index_text.isdigit():
-                return None
-            tokens.append(int(index_text))
-            cursor = close_index + 1
-    return tokens
-
-
-def _path_step_requires_existing_list(parts: list[str | int], index: int) -> bool:
-    if parts[index] != "party" or index + 1 >= len(parts):
-        return False
-    return _list_index_from_path_part(parts[index + 1]) is not None
-
-
-def _list_index_from_path_part(part: str | int) -> int | None:
-    if isinstance(part, int):
-        if part < 0:
-            return None
-        return part
-    if isinstance(part, str) and part.isdigit():
-        return int(part)
-    return None

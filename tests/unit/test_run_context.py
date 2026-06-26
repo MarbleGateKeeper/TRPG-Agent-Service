@@ -1,15 +1,22 @@
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from zipfile import ZipFile
 
 import pytest
 
 from trpg_service.ai.providers.base import ModelRequest, ModelResponse
 from trpg_service.adapters.napcat.onebot_events import normalize_event
+from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.runners.run_turn import RunTurnRunner
 from trpg_service.runners.run_context import load_prepared_bundle_context
+from trpg_service.runners.run_turn_output import RunTurnOutput
+from trpg_service.runners.run_turn_parser import parse_run_turn_output
+from trpg_service.runners.run_turn_prompt import RunTurnPromptBuilder
+from trpg_service.runners.run_turn_safety import SafetyTerms, apply_safety_gate
 from trpg_service.runners.run_turn_output import split_run_state_patch
+from trpg_service.runners.rule_patch import merge_rule_tool_patch
 
 
 def write_prepared_bundle(path: Path) -> Path:
@@ -288,6 +295,136 @@ def test_load_prepared_bundle_context_indexes_vendored_rule_packages(tmp_path):
             ),
         }
     ]
+
+
+def test_run_turn_prompt_builder_keeps_static_context_separate_from_current_state():
+    builder = RunTurnPromptBuilder()
+    bundle_state = {"position": {"location": "observatory"}}
+    current_state = {"position": {"location": "sealed wing"}}
+    context = SimpleNamespace(
+        manifest={"scenarioId": "demo"},
+        scenario={"playerSetup": {"briefSpoilerFree": "A locked observatory waits."}},
+        session={"playerCharacters": [{"id": "pc1", "name": "Lin"}]},
+        run_state=bundle_state,
+        rule_packages=[],
+    )
+
+    messages = builder.prompt_messages(
+        run_id="run_1",
+        input_artifact_ids=["art_1", "run_art_1"],
+        prepared_contexts=[context],
+        current_run_state=current_state,
+        messages=[{"seat": "s1", "channel": "public", "text": "I listen."}],
+        tool_results=[],
+    )
+
+    static_context = json.loads(messages[1]["content"])
+    dynamic_context = json.loads(messages[2]["content"])
+    assert static_context["preparedBundleStaticContext"][0]["scenario"] == context.scenario
+    assert "sealed wing" not in messages[1]["content"]
+    assert dynamic_context["currentRunStates"] == [current_state]
+    assert dynamic_context["materialToolResults"] == []
+
+
+def test_parse_run_turn_output_maps_structured_pc_targets_to_seats():
+    context = SimpleNamespace(
+        session={"seats": [{"seatId": "s1", "pcId": "pc1"}]},
+    )
+
+    output = parse_run_turn_output(
+        json.dumps(
+            {
+                "deliveries": [
+                    {
+                        "audience": ["pc1"],
+                        "text": "Only Lin sees the keyhole answer.",
+                    }
+                ]
+            }
+        ),
+        prepared_contexts=[context],
+        tool_results=[],
+    )
+
+    assert output.envelopes[0].kind == "private"
+    assert output.envelopes[0].seat_keys == ["s1"]
+    assert output.envelopes[0].text == "Only Lin sees the keyhole answer."
+
+
+def test_apply_safety_gate_drops_patch_when_line_is_hit():
+    output = apply_safety_gate(
+        RunTurnOutput(
+            envelopes=[
+                AudienceEnvelope(
+                    kind="public",
+                    text="The lens shows an eye injury in detail.",
+                )
+            ],
+            run_state_patch={"edits": [{"op": "set", "path": "position.scene"}]},
+        ),
+        SafetyTerms(lines=["eye injury"]),
+    )
+
+    assert output.safety_blocked is True
+    assert output.safety_reason == "session-safety-line"
+    assert output.run_state_patch is None
+    assert "eye injury" not in output.envelopes[0].text.lower()
+
+
+def test_merge_rule_tool_patch_preserves_model_trace_and_rule_outputs():
+    patch = merge_rule_tool_patch(
+        {
+            "ruleTrace": [
+                {
+                    "ruleRef": "model.visible-consequence",
+                    "trace": {"narrated": "lock opens"},
+                }
+            ]
+        },
+        [
+            {
+                "tool": "resolve_rule",
+                "status": "ok",
+                "requestId": "req_rule",
+                "package": "obsidian-d6",
+                "result": {
+                    "edits": [
+                        {
+                            "op": "add",
+                            "path": "worldState.overlay.clocks",
+                            "value": {"id": "rule-clock", "ticks": 1},
+                        }
+                    ],
+                    "trace": {
+                        "ruleRef": "obsidian-d6.check",
+                        "trace": {"total": 12},
+                    },
+                },
+            }
+        ],
+    )
+
+    assert patch == {
+        "ruleTrace": [
+            {
+                "ruleRef": "model.visible-consequence",
+                "trace": {"narrated": "lock opens"},
+            },
+            {
+                "requestId": "req_rule",
+                "rulePackId": "obsidian-d6",
+                "ruleRef": "obsidian-d6.check",
+                "trace": {"total": 12},
+            },
+        ],
+        "edits": [
+            {
+                "op": "add",
+                "path": "worldState.overlay.clocks",
+                "value": {"id": "rule-clock", "ticks": 1},
+            }
+        ],
+    }
 
 
 class RecordingProvider:
