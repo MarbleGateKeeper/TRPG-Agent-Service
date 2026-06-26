@@ -321,6 +321,14 @@ def build_world_responses() -> list[str]:
                         },
                         "issues": [],
                     },
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        "Dragon Gate is ready for owner review.",
+        json.dumps(
+            {
+                "toolRequests": [
                     {
                         "id": "seal_1",
                         "tool": "seal_scenario_bundle",
@@ -519,6 +527,30 @@ def consume_build_workbench_link(client: TestClient, private_link: dict) -> dict
     return {"stageSessionId": stage_session_id, "token": token}
 
 
+def accept_current_review_blocks(client: TestClient, token: str) -> None:
+    headers = {"X-Build-Workbench-Token": token}
+    response = client.get("/build-workbench/api/review-blocks", headers=headers)
+    assert response.status_code == 200
+    for block in response.json()["reviewBlocks"]:
+        block_id = block["id"]
+        shown = client.post(
+            f"/build-workbench/api/review-blocks/{block_id}/shown",
+            json={"eventId": f"evt_show_{block_id}"},
+            headers=headers,
+        )
+        assert shown.status_code == 200
+        accepted = client.post(
+            f"/build-workbench/api/review-blocks/{block_id}/decision",
+            json={
+                "decision": "accepted",
+                "note": "Owner accepted this review block.",
+                "eventId": f"evt_accept_{block_id}",
+            },
+            headers=headers,
+        )
+        assert accepted.status_code == 200
+
+
 def receive_stage_entry_output(websocket) -> dict:
     websocket.receive_json()
     websocket.receive_json()
@@ -556,6 +588,16 @@ def test_source_skill_parity_flow_uses_ai_led_stage_sessions_and_real_artifact_h
             headers={"X-Build-Workbench-Token": workbench_auth["token"]},
         )
         assert build_response.status_code == 200
+        accept_current_review_blocks(client, workbench_auth["token"])
+        seal_response = client.post(
+            "/build-workbench/api/messages",
+            json={
+                "text": "Seal the reviewed Dragon Gate scenario.",
+                "stageSessionId": workbench_auth["stageSessionId"],
+            },
+            headers={"X-Build-Workbench-Token": workbench_auth["token"]},
+        )
+        assert seal_response.status_code == 200
         scenario_artifact_id = app.state.stage_session_service.workspace[
             "buildWorkspace"
         ]["sealedScenarioBundle"]["artifactId"]
@@ -600,6 +642,8 @@ def test_source_skill_parity_flow_uses_ai_led_stage_sessions_and_real_artifact_h
     assert prepared["action"] == "send_group_msg"
     assert entered["action"] == "send_group_msg"
     assert [request.purpose for request in provider.requests] == [
+        "build-world",
+        "build-world",
         "build-world",
         "build-world",
         "build-world",
