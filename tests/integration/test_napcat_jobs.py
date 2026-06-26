@@ -70,6 +70,22 @@ def receive_group_action(websocket) -> dict:
     raise AssertionError("No send_group_msg action received")
 
 
+def receive_stage_entry_action(websocket) -> dict:
+    ack = websocket.receive_json()
+    assert ack["action"] == "send_group_msg"
+    lead_in = websocket.receive_json()
+    assert lead_in["action"] == "send_group_msg"
+    return websocket.receive_json()
+
+
+def receive_stage_entry_actions(websocket, count: int) -> list[dict]:
+    ack = websocket.receive_json()
+    assert ack["action"] == "send_group_msg"
+    lead_in = websocket.receive_json()
+    assert lead_in["action"] == "send_group_msg"
+    return [websocket.receive_json() for _ in range(count)]
+
+
 def message_payload(request, heading: str) -> dict:
     prefix = f"{heading}\n"
     for message in request.messages:
@@ -172,17 +188,19 @@ def test_napcat_create_world_routes_to_stage_session_without_job_scaffold(tmp_pa
                 "/create world I want a world of dragon clans, with conflict from blood memory.",
             )
         )
-        response = receive_group_action(websocket)
+        response = websocket.receive_json()
+        private_link = websocket.receive_json()
 
-    inbound = message_payload(provider.requests[0], "STAGE_INBOUND")
-    assert response["params"] == {
-        "group_id": 100,
-        "message": "Build stage has the whole request.",
-    }
-    assert provider.requests[0].purpose == "build-world"
-    assert inbound["text"] == (
-        "I want a world of dragon clans, with conflict from blood memory."
+    assert response["action"] == "send_group_msg"
+    assert response["params"]["group_id"] == 100
+    assert response["params"]["message"] == (
+        "Build workbench is ready. Check private chat for the owner link."
     )
+    assert "bw_" not in response["params"]["message"]
+    assert private_link["action"] == "send_private_msg"
+    assert "/build-workbench/" in private_link["params"]["message"]
+    assert "?token=bw_" in private_link["params"]["message"]
+    assert provider.requests == []
     assert_no_internal_job_binding(app)
 
 
@@ -201,7 +219,7 @@ def test_napcat_prepare_world_routes_tail_to_stage_ai_without_artifact_extractio
                 "/prepare world use art_deadbeef, but first ask whether dragon self-build is allowed",
             )
         )
-        response = receive_group_action(websocket)
+        response = receive_stage_entry_action(websocket)
 
     inbound = message_payload(provider.requests[0], "STAGE_INBOUND")
     assert response["params"]["message"] == (
@@ -242,8 +260,7 @@ def test_napcat_stage_session_actions_are_persisted_to_outbox(tmp_path):
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(812, "/prepare world open a lobby"))
-        public = websocket.receive_json()
-        private = websocket.receive_json()
+        public, private = receive_stage_entry_actions(websocket, 2)
         outbox_items = client.get("/outbox").json()["items"]
         websocket.send_json({"retcode": 0, "echo": public["echo"]})
 
@@ -301,8 +318,7 @@ def test_napcat_replays_pending_stage_session_action_after_restart(tmp_path):
 
     with client.websocket_connect("/ws/napcat") as websocket:
         websocket.send_json(group_message(813, "/prepare world open a lobby"))
-        public = websocket.receive_json()
-        private = websocket.receive_json()
+        public, private = receive_stage_entry_actions(websocket, 2)
         websocket.send_json({"retcode": 0, "echo": public["echo"]})
 
     restarted_app = create_app(
@@ -395,9 +411,11 @@ def test_napcat_stage_session_can_start_run_and_process_group_turn(tmp_path):
                 f"/enter world Use {prepared_id} and open on the observatory door.",
             )
         )
-        opened = receive_group_action(websocket)
+        opened = receive_stage_entry_action(websocket)
         websocket.send_json(group_message(831, "I inspect the cracked lens."))
         websocket.send_json(group_message(832, "/go"))
+        lead_in = websocket.receive_json()
+        assert lead_in["action"] == "send_group_msg"
         public = websocket.receive_json()
         private = websocket.receive_json()
 

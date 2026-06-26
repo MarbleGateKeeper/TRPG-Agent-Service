@@ -903,6 +903,7 @@ def test_app_prepare_private_safety_uses_private_stage_context_and_seat_binding(
     assert len(pending) == 1
     assert pending[0].route_stage == "prepare-world"
     assert pending[0].scope == "private"
+    assert pending[0].group_id == "100"
     assert pending[0].user_id == "201"
     assert pending[0].route_text == "My line is memory erasure and veil body possession."
 

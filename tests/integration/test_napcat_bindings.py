@@ -13,7 +13,7 @@ from trpg_service.config import Settings
 from trpg_service.main import create_app
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
-from trpg_service.storage.repositories import add_artifact
+from trpg_service.storage.repositories import add_artifact, get_artifact
 
 
 def make_client(tmp_path: Path) -> TestClient:
@@ -58,6 +58,17 @@ def add_bundle_artifact_record(app, bundle_path: Path, kind: str) -> str:
     if kind == "prepared-bundle":
         script_stage_run_start(app, artifact_id)
     return artifact_id
+
+
+def artifact_file_path(app, artifact_id: str) -> Path:
+    with session_scope(app.state.engine) as session:
+        artifact = get_artifact(session, artifact_id)
+        assert artifact is not None
+        return Path(artifact.path)
+
+
+def read_run_state_artifact(app, artifact_id: str) -> dict:
+    return json.loads(artifact_file_path(app, artifact_id).read_text(encoding="utf-8"))
 
 
 def script_stage_run_start(app, prepared_bundle_id: str) -> None:
@@ -873,8 +884,8 @@ def test_napcat_enter_world_command_creates_table_run_and_binds_group(tmp_path):
     assert run["currentRunArtifactId"] != prepared_bundle_id
     assert run_artifact["kind"] == "run-json"
     assert run_artifact["validationStatus"] == "valid"
-    assert Path(run_artifact["path"]).name == "observatory.run.json"
-    assert json.loads(Path(run_artifact["path"]).read_text(encoding="utf-8"))["sessionLog"] == []
+    assert artifact_file_path(app, run["currentRunArtifactId"]).name == "observatory.run.json"
+    assert read_run_state_artifact(app, run["currentRunArtifactId"])["sessionLog"] == []
     context = app.state.floor_runtime.context_resolver(
         normalize_event(
             {
@@ -954,7 +965,7 @@ def test_napcat_go_persists_next_run_artifact(tmp_path):
 
     updated_run = client.get(f"/runs/{binding['runId']}").json()
     next_artifact = client.get(f"/artifacts/{updated_run['currentRunArtifactId']}").json()
-    next_run_state = json.loads(Path(next_artifact["path"]).read_text(encoding="utf-8"))
+    next_run_state = read_run_state_artifact(app, updated_run["currentRunArtifactId"])
 
     assert public["params"]["message"] == "A cold bell rings."
     assert private["action"] == "send_private_msg"
@@ -1252,8 +1263,7 @@ def test_napcat_rule_engine_edits_and_trace_persist_to_run_state(tmp_path):
         public = receive_run_public_output(websocket)
 
     updated_run = client.get(f"/runs/{binding['runId']}").json()
-    next_artifact = client.get(f"/artifacts/{updated_run['currentRunArtifactId']}").json()
-    next_run_state = json.loads(Path(next_artifact["path"]).read_text(encoding="utf-8"))
+    next_run_state = read_run_state_artifact(app, updated_run["currentRunArtifactId"])
 
     assert public["params"]["message"] == "The lock opens after a clean success."
     assert next_run_state["worldState"]["overlay"]["clocks"] == [
@@ -1383,8 +1393,7 @@ def test_napcat_run_turn_chains_search_then_rule_resolution(tmp_path):
 
     provider = app.state.floor_runtime.provider
     updated_run = client.get(f"/runs/{binding['runId']}").json()
-    next_artifact = client.get(f"/artifacts/{updated_run['currentRunArtifactId']}").json()
-    next_run_state = json.loads(Path(next_artifact["path"]).read_text(encoding="utf-8"))
+    next_run_state = read_run_state_artifact(app, updated_run["currentRunArtifactId"])
     third_prompt = provider.requests[2].messages[2]["content"]
 
     assert len(provider.requests) == 3
@@ -1471,8 +1480,7 @@ def test_napcat_go_applies_run_state_patch_without_sending_patch_text(tmp_path):
         public = receive_run_public_output(websocket)
 
     updated_run = client.get(f"/runs/{binding['runId']}").json()
-    next_artifact = client.get(f"/artifacts/{updated_run['currentRunArtifactId']}").json()
-    next_run_state = json.loads(Path(next_artifact["path"]).read_text(encoding="utf-8"))
+    next_run_state = read_run_state_artifact(app, updated_run["currentRunArtifactId"])
 
     assert public["params"]["message"] == "The bell advances."
     assert "trpg-run-state-patch" not in public["params"]["message"]
@@ -1560,8 +1568,7 @@ def test_napcat_go_replaces_output_that_hits_session_safety_line(tmp_path):
         blocked = receive_run_public_output(websocket)
 
     updated_run = client.get(f"/runs/{binding['runId']}").json()
-    next_artifact = client.get(f"/artifacts/{updated_run['currentRunArtifactId']}").json()
-    next_run_state = json.loads(Path(next_artifact["path"]).read_text(encoding="utf-8"))
+    next_run_state = read_run_state_artifact(app, updated_run["currentRunArtifactId"])
 
     assert "eye injury" not in public["params"]["message"].lower()
     assert "安全" in public["params"]["message"]
@@ -1644,8 +1651,7 @@ def test_napcat_go_ignores_run_state_patch_outside_runtime_paths(tmp_path):
         public = receive_run_public_output(websocket)
 
     updated_run = client.get(f"/runs/{binding['runId']}").json()
-    next_artifact = client.get(f"/artifacts/{updated_run['currentRunArtifactId']}").json()
-    next_run_state = json.loads(Path(next_artifact["path"]).read_text(encoding="utf-8"))
+    next_run_state = read_run_state_artifact(app, updated_run["currentRunArtifactId"])
 
     assert public["params"]["message"] == "Only runtime overlay changes persist."
     assert next_run_state["activeScenario"]["scenarioId"] == "observatory"

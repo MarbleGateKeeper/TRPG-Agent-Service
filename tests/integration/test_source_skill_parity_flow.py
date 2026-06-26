@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -503,6 +504,27 @@ def messages_json(provider: PurposeSequencedProvider) -> str:
     )
 
 
+def consume_build_workbench_link(client: TestClient, private_link: dict) -> dict:
+    message = private_link["params"]["message"]
+    match = re.search(r"/build-workbench/([^?\s]+)\?token=(bw_[^\s]+)", message)
+    assert match is not None
+    stage_session_id, token = match.groups()
+    response = client.post(
+        "/build-workbench/api/auth/consume-token",
+        json={"token": token},
+    )
+    assert response.status_code == 200
+    session = response.json()["session"]
+    assert session["stageSessionId"] == stage_session_id
+    return {"stageSessionId": stage_session_id, "token": token}
+
+
+def receive_stage_entry_output(websocket) -> dict:
+    websocket.receive_json()
+    websocket.receive_json()
+    return websocket.receive_json()
+
+
 def test_source_skill_parity_flow_uses_ai_led_stage_sessions_and_real_artifact_handoff(
     tmp_path,
 ):
@@ -523,6 +545,17 @@ def test_source_skill_parity_flow_uses_ai_led_stage_sessions_and_real_artifact_h
             )
         )
         created = websocket.receive_json()
+        private_link = websocket.receive_json()
+        workbench_auth = consume_build_workbench_link(client, private_link)
+        build_response = client.post(
+            "/build-workbench/api/messages",
+            json={
+                "text": "Build a playable dragon gate scenario.",
+                "stageSessionId": workbench_auth["stageSessionId"],
+            },
+            headers={"X-Build-Workbench-Token": workbench_auth["token"]},
+        )
+        assert build_response.status_code == 200
         scenario_artifact_id = app.state.stage_session_service.workspace[
             "buildWorkspace"
         ]["sealedScenarioBundle"]["artifactId"]
@@ -536,7 +569,7 @@ def test_source_skill_parity_flow_uses_ai_led_stage_sessions_and_real_artifact_h
                 f"/prepare world Seat Lan and prepare {scenario_artifact_id}.",
             )
         )
-        prepared = websocket.receive_json()
+        prepared = receive_stage_entry_output(websocket)
         prepared_artifact_id = app.state.stage_session_service.workspace[
             "prepareWorkspace"
         ]["sealedPreparedBundle"]["artifactId"]
@@ -551,15 +584,19 @@ def test_source_skill_parity_flow_uses_ai_led_stage_sessions_and_real_artifact_h
                 f"/enter world Start the prepared table {prepared_artifact_id}.",
             )
         )
-        entered = websocket.receive_json()
+        entered = receive_stage_entry_output(websocket)
         websocket.send_json(group_message(104, "I inspect the dragon gate."))
         websocket.send_json(group_message(105, "/go"))
+        run_lead_in = websocket.receive_json()
         public = websocket.receive_json()
         private = websocket.receive_json()
 
     bindings = client.get("/adapters/napcat/bindings").json()["items"]
 
     assert created["action"] == "send_group_msg"
+    assert "bw_" not in created["params"]["message"]
+    assert private_link["action"] == "send_private_msg"
+    assert "/build-workbench/" in private_link["params"]["message"]
     assert prepared["action"] == "send_group_msg"
     assert entered["action"] == "send_group_msg"
     assert [request.purpose for request in provider.requests] == [
@@ -583,6 +620,7 @@ def test_source_skill_parity_flow_uses_ai_led_stage_sessions_and_real_artifact_h
     assert scenario_artifact_id in messages_json(provider)
     assert prepared_artifact_id in messages_json(provider)
     assert bindings[0]["groupId"] == "100"
+    assert run_lead_in["action"] == "send_group_msg"
     assert public["action"] == "send_group_msg"
     assert public["params"]["message"] == "The council lanterns flare over the gate."
     assert private["action"] == "send_private_msg"

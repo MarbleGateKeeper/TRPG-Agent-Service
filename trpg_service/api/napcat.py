@@ -267,10 +267,19 @@ async def napcat_websocket(websocket: WebSocket) -> None:
             if stage is None:
                 continue
             entry_body = _entry_body(text)
+            route_group_id = normalized.group_id
+            if (
+                route_group_id is None
+                and normalized.scope == "private"
+                and normalized.user_id is not None
+            ):
+                private_stage = _private_stage_context(runtime, normalized.user_id)
+                if private_stage is not None and private_stage[1] == stage:
+                    route_group_id = private_stage[0]
             result = queue.enqueue_event(
                 platform="napcat",
                 scope=normalized.scope,
-                group_id=normalized.group_id,
+                group_id=route_group_id,
                 user_id=normalized.user_id,
                 message_id=normalized.message_id or f"no_id_{id(event)}",
                 text=_queue_text_for_pacing(normalized.text),

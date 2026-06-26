@@ -51,6 +51,10 @@ function patchTextDefault(reviewBlock: ReviewBlock): string {
   return JSON.stringify(rendered, null, 2);
 }
 
+function canApplyPatch(patch: PatchProposal): boolean {
+  return ["mapped", "ready"].includes(patch.status) && Array.isArray(patch.structuredPatch);
+}
+
 export default function InspectorPanel({
   readiness,
   productType,
@@ -228,7 +232,7 @@ export default function InspectorPanel({
               <div className="patch-actions">
                 <button
                   type="button"
-                  disabled={disabled || !["ready", "mapped", "drafted", "validation-failed"].includes(patch.status)}
+                  disabled={disabled || !canApplyPatch(patch)}
                   onClick={() => runAction(() => onApplyPatchProposal(patch.id), "Patch proposal applied.")}
                 >
                   apply

@@ -102,6 +102,24 @@ class RecheckThenProcessArbiter:
         )
 
 
+class SlowFirstWaitArbiter:
+    def __init__(self, release: asyncio.Event):
+        self.release = release
+        self.calls = 0
+
+    async def decide_async(self, *, stage, busy, messages):
+        self.calls += 1
+        if self.calls == 1:
+            await self.release.wait()
+            return PacingDecision("wait", "players_still_discussing", [])
+        return PacingDecision(
+            "process_run",
+            "run_trigger",
+            [message.id for message in messages],
+            None,
+        )
+
+
 @pytest.mark.asyncio
 async def test_worker_waits_when_arbiter_waits(tmp_path):
     store = make_store(tmp_path)
@@ -120,7 +138,7 @@ async def test_worker_waits_when_arbiter_waits(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_worker_claims_sends_lead_in_processes_stage_and_consumes(tmp_path):
+async def test_worker_routes_build_entry_to_workbench_handler_and_consumes(tmp_path):
     store = make_store(tmp_path)
     created = enqueue(store, "m1", "/create world")
     runtime = FakeRuntime()
@@ -129,11 +147,14 @@ async def test_worker_claims_sends_lead_in_processes_stage_and_consumes(tmp_path
     worker = ConversationWorker(store=store, runtime=runtime, dispatcher=dispatcher)
     await worker.run_once(created.conversation_key, stage="build-world")
 
-    assert dispatcher.sent[0]["params"]["message"] == BUILD_LEAD_IN
-    assert dispatcher.sent[1]["params"]["message"] == "stage output"
-    assert runtime.stage_calls[0][0] == "build-world"
-    assert runtime.stage_calls[0][1][0].message_id == "m1"
-    assert runtime.stage_calls[0][2] == {"activate_group_stage": True}
+    assert [event.message_id for event in runtime.handle_calls] == ["m1"]
+    assert runtime.stage_calls == []
+    assert dispatcher.sent == [
+        {
+            "action": "send_group_msg",
+            "params": {"group_id": 100, "message": "handled event"},
+        }
+    ]
     assert store.pending_for_conversation(created.conversation_key) == []
 
 
@@ -226,7 +247,8 @@ async def test_scheduler_rechecks_pending_after_processing(tmp_path):
     )
     await scheduler.run_until_idle(first.conversation_key, stage="build-world")
 
-    assert len(runtime.stage_calls) == 1
+    assert [event.message_id for event in runtime.handle_calls] == ["m1"]
+    assert runtime.stage_calls == []
     assert [event.message_id for event in store.pending_for_conversation(first.conversation_key)] == [
         "m2"
     ]
@@ -274,14 +296,42 @@ async def test_scheduler_rearbitrates_busy_entry_with_its_own_route_stage(tmp_pa
     )
     await scheduler.run_until_idle(first.conversation_key, stage="build-world")
 
-    assert runtime.stage_calls[0][0] == "build-world"
-    assert runtime.stage_calls[0][1][0].text == ""
-    assert runtime.stage_calls[1][0] == "run-world"
-    assert runtime.stage_calls[1][1][0].text == "use art_prepared"
-    assert runtime.stage_calls[1][2] == {
+    assert [event.text for event in runtime.handle_calls] == [""]
+    assert runtime.stage_calls[0][0] == "run-world"
+    assert runtime.stage_calls[0][1][0].text == "use art_prepared"
+    assert runtime.stage_calls[0][2] == {
         "activate_group_stage": False,
         "clear_group_stage": True,
     }
+
+
+@pytest.mark.asyncio
+async def test_scheduler_rechecks_when_message_arrives_while_worker_is_waiting(tmp_path):
+    store = make_store(tmp_path)
+    first = enqueue(store, "m1", "I listen at the sealed wing")
+    runtime = FakeRuntime()
+    dispatcher = FakeDispatcher()
+    release = asyncio.Event()
+    scheduler = ConversationWorkerScheduler(
+        ConversationWorker(
+            store=store,
+            runtime=runtime,
+            dispatcher=dispatcher,
+            arbiter=SlowFirstWaitArbiter(release),
+        )
+    )
+
+    scheduler.schedule(first.conversation_key, stage="run-world")
+    await asyncio.sleep(0)
+    enqueue(store, "m2", "/go")
+    scheduler.schedule(first.conversation_key, stage="run-world")
+    release.set()
+    await scheduler._tasks[first.conversation_key]
+
+    assert [[event.message_id for event in call] for call in runtime.run_calls] == [
+        ["m1", "m2"]
+    ]
+    assert store.pending_for_conversation(first.conversation_key) == []
 
 
 @pytest.mark.asyncio

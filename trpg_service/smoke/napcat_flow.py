@@ -79,7 +79,7 @@ def run_offline_napcat_flow(root: str | Path | None = None) -> dict:
         "buildScenarioBundleCreated": bool(build["scenarioBundleId"]),
         "preparedBundleCreated": bool(prepare["preparedBundleId"]),
         "runStarted": bool(run["runId"]),
-        "naturalLanguageSettle": run["settleText"] == "结算这一轮",
+        "naturalLanguageSettle": run["settleText"] == "settle turn",
         "publicAndPrivateDelivery": run["groupActions"] >= 1 and run["privateActions"] >= 1,
         "multiUserPrivateRouting": run["privateRoutes"] == [
             {"userId": 200, "message": "Only Lin feels the key warm."},
@@ -88,25 +88,20 @@ def run_offline_napcat_flow(root: str | Path | None = None) -> dict:
             {"userId": 201, "message": "Both keys turn in the hidden lock."},
         ],
         "runStatePersisted": bool(run["currentRunArtifactId"]),
-        "stageSessionRoutesNaturalFollowups": stage_sessions[
-            "usesStageSessions"
+        "buildWorkbenchEntryDoesNotRouteGroupFollowups": stage_sessions[
+            "buildWorkbenchGroupAck"
         ]
-        and stage_sessions["buildTexts"]
-        == [
-            "Haunted observatory",
-            "Keep the softer ending and add an old star chart.",
+        == "Build workbench is ready. Check private chat for the owner link."
+        and stage_sessions["buildTexts"] == []
+        and stage_sessions["groupRouteAfterBuildEntry"] is None,
+        "prepareStageSessionRoutesFollowups": stage_sessions[
+            "usesStageSessions"
         ]
         and stage_sessions["prepareTexts"]
         == [
             "Use the observatory scenario.",
-            "My private safety line is eye injury.",
+            "confirm my private safety line is eye injury.",
         ],
-        "stageSessionCancelClearsRoutes": (
-            stage_sessions["cancelMessage"] == "已取消当前准备流程。"
-            and stage_sessions["coauthorPrivateRouteAfterPrepare"] is None
-            and stage_sessions["groupRouteAfterCancel"] is None
-            and stage_sessions["privateRouteAfterCancel"] is None
-        ),
     }
     return {
         "ok": all(checks.values()),
@@ -284,7 +279,7 @@ def _register_artifact(
 
 def _drive_run(client: Any, websocket, prepared_bundle_id: str) -> dict:
     websocket.send_json(_group_message(300, 200, f"/enter world {prepared_bundle_id}"))
-    websocket.receive_json()
+    _receive_stage_entry_outputs(websocket)
     binding = client.get("/adapters/napcat/bindings").json()["items"][0]
     websocket.send_json(_group_message(301, 200, "/join"))
     websocket.receive_json()
@@ -292,9 +287,9 @@ def _drive_run(client: Any, websocket, prepared_bundle_id: str) -> dict:
     websocket.receive_json()
     websocket.send_json(_group_message(303, 200, "I listen at the sealed wing."))
     websocket.send_json(_group_message(304, 201, "I watch the telescope stairs."))
-    settle_text = "结算这一轮"
+    settle_text = "settle turn"
     websocket.send_json(_group_message(305, 200, settle_text))
-    actions = [websocket.receive_json() for _ in range(5)]
+    actions = [websocket.receive_json() for _ in range(6)]
     run = client.get(f"/runs/{binding['runId']}").json()
     return {
         "tableId": binding["tableId"],
@@ -320,44 +315,61 @@ def _drive_stage_session_routes(app: Any, websocket) -> dict:
     app.state.floor_runtime.stage_session_service = service
     app.state.floor_runtime.stage_route_store = StageRouteBindingStore(app.state.engine)
     route_store = app.state.floor_runtime.stage_route_store
-    group_id = "100"
+    group_id = "500"
 
-    websocket.send_json(_group_message(400, 200, "/create world Haunted observatory"))
-    websocket.receive_json()
+    websocket.send_json(
+        _group_message(400, 200, "/create world Haunted observatory", group_id=500)
+    )
+    build_group_ack = websocket.receive_json()
+    build_private_link = websocket.receive_json()
     websocket.send_json(
         _group_message(
             401,
             201,
             "Keep the softer ending and add an old star chart.",
+            group_id=500,
         )
     )
-    websocket.receive_json()
+    group_route_after_build_entry = route_store.active_group_stage(group_id)
 
     websocket.send_json(
-        _group_message(402, 200, "/prepare world Use the observatory scenario.")
+        _group_message(
+            402,
+            200,
+            "/prepare world Use the observatory scenario.",
+            group_id=500,
+        )
     )
-    websocket.receive_json()
+    _receive_stage_entry_outputs(websocket)
     coauthor_private_route_after_prepare = route_store.private_stage_context("201")
     websocket.send_json(
-        _private_message(403, 200, "My private safety line is eye injury.")
+        _private_message(403, 200, "confirm my private safety line is eye injury.")
     )
     websocket.receive_json()
-    websocket.send_json(_group_message(404, 200, "这次准备先取消。"))
-    cancelled = websocket.receive_json()
+    websocket.receive_json()
 
     return {
         "usesStageSessions": bool(service.inbounds),
         "buildTexts": [
             inbound.text for inbound in service.inbounds if inbound.stage == "build-world"
         ],
+        "buildWorkbenchGroupAck": build_group_ack["params"]["message"],
+        "buildWorkbenchPrivateLinkSent": build_private_link["action"] == "send_private_msg"
+        and "/build-workbench/" in build_private_link["params"]["message"],
+        "groupRouteAfterBuildEntry": group_route_after_build_entry,
         "prepareTexts": [
             inbound.text for inbound in service.inbounds if inbound.stage == "prepare-world"
         ],
         "coauthorPrivateRouteAfterPrepare": coauthor_private_route_after_prepare,
-        "cancelMessage": cancelled["params"]["message"],
-        "groupRouteAfterCancel": route_store.active_group_stage(group_id),
-        "privateRouteAfterCancel": route_store.private_stage_context("200"),
+        "groupRouteAfterPrepare": route_store.active_group_stage(group_id),
+        "privateRouteAfterPrepare": list(route_store.private_stage_context("200") or []),
     }
+
+
+def _receive_stage_entry_outputs(websocket) -> dict:
+    websocket.receive_json()
+    websocket.receive_json()
+    return websocket.receive_json()
 
 
 def _make_fake_skill_source(root: Path) -> Path:
@@ -384,11 +396,17 @@ def _make_fake_skill_source(root: Path) -> Path:
     return root
 
 
-def _group_message(message_id: int, user_id: int, raw_message: str) -> dict:
+def _group_message(
+    message_id: int,
+    user_id: int,
+    raw_message: str,
+    *,
+    group_id: int = 100,
+) -> dict:
     return {
         "post_type": "message",
         "message_type": "group",
-        "group_id": 100,
+        "group_id": group_id,
         "user_id": user_id,
         "message_id": message_id,
         "raw_message": raw_message,

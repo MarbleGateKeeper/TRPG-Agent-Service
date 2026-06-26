@@ -121,6 +121,7 @@ class ConversationWorkerScheduler:
     def __init__(self, worker: ConversationWorker) -> None:
         self.worker = worker
         self._tasks: dict[str, asyncio.Task] = {}
+        self._reschedule_requested: dict[str, str] = {}
         self._busy_reply_at: dict[str, float] = {}
 
     def is_busy(self, conversation_key: str) -> bool:
@@ -133,10 +134,20 @@ class ConversationWorkerScheduler:
 
     def schedule(self, conversation_key: str, *, stage: str) -> None:
         if self.is_busy(conversation_key):
+            self._reschedule_requested[conversation_key] = stage
             return
         self._tasks[conversation_key] = asyncio.create_task(
-            self.run_until_idle(conversation_key, stage=stage)
+            self._run_scheduled(conversation_key, stage=stage)
         )
+
+    async def _run_scheduled(self, conversation_key: str, *, stage: str) -> None:
+        current_stage = stage
+        while True:
+            await self.run_until_idle(conversation_key, stage=current_stage)
+            next_stage = self._reschedule_requested.pop(conversation_key, None)
+            if next_stage is None:
+                return
+            current_stage = next_stage
 
     async def run_until_idle(self, conversation_key: str, *, stage: str) -> None:
         while True:

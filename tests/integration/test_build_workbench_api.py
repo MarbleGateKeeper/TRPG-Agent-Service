@@ -1215,6 +1215,10 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
     assert '"accepted"' in inspector_source
     assert '"edited"' in inspector_source
     assert '"rejected"' in inspector_source
+    assert '["mapped", "ready"].includes(patch.status)' in inspector_source
+    assert "Array.isArray(patch.structuredPatch)" in inspector_source
+    assert 'patch.status === "ready"' not in inspector_source
+    assert '["ready", "mapped", "drafted", "validation-failed"]' not in inspector_source
     assert "onUpload" in material_source
     assert "grid-auto-rows: minmax(min-content, max-content);" in styles_source
     assert "flex: 1 1 auto;" in styles_source

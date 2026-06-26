@@ -14,7 +14,7 @@ def test_offline_napcat_flow_smoke_runs_representative_build_prepare_run(tmp_pat
         "scenarioBundleId"
     ]
     assert report["prepare"]["bundleStatus"] == "valid"
-    assert report["run"]["settleText"] == "结算这一轮"
+    assert report["run"]["settleText"] == "settle turn"
     assert report["run"]["groupActions"] >= 1
     assert report["run"]["privateActions"] >= 4
     assert report["run"]["privateRoutes"] == [
@@ -32,21 +32,22 @@ def test_offline_napcat_flow_smoke_runs_representative_build_prepare_run(tmp_pat
         "publicAndPrivateDelivery": True,
         "multiUserPrivateRouting": True,
         "runStatePersisted": True,
-        "stageSessionRoutesNaturalFollowups": True,
-        "stageSessionCancelClearsRoutes": True,
+        "buildWorkbenchEntryDoesNotRouteGroupFollowups": True,
+        "prepareStageSessionRoutesFollowups": True,
     }
     assert report["stageSessions"] == {
         "usesStageSessions": True,
-        "buildTexts": [
-            "Haunted observatory",
-            "Keep the softer ending and add an old star chart.",
-        ],
+        "buildTexts": [],
+        "buildWorkbenchGroupAck": (
+            "Build workbench is ready. Check private chat for the owner link."
+        ),
+        "buildWorkbenchPrivateLinkSent": True,
+        "groupRouteAfterBuildEntry": None,
         "prepareTexts": [
             "Use the observatory scenario.",
-            "My private safety line is eye injury.",
+            "confirm my private safety line is eye injury.",
         ],
         "coauthorPrivateRouteAfterPrepare": None,
-        "cancelMessage": "已取消当前准备流程。",
-        "groupRouteAfterCancel": None,
-        "privateRouteAfterCancel": None,
+        "groupRouteAfterPrepare": "prepare-world",
+        "privateRouteAfterPrepare": ["500", "prepare-world"],
     }
