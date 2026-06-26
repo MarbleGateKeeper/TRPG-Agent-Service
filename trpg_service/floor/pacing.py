@@ -1,9 +1,9 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
-import re
 
 from trpg_service.ai.providers.base import ModelRequest
+from trpg_service.floor.commands import CommandKind, classify_command, is_run_management_command
 
 
 BUSY_REPLY = "\u6211\u8fd8\u5728\u5904\u7406\u4e0a\u4e00\u6bb5\u5185\u5bb9\uff0c\u7ed3\u675f\u540e\u4f1a\u7ee7\u7eed\u770b\u540e\u9762\u7684\u6d88\u606f\u3002"
@@ -108,7 +108,7 @@ class GmPacingArbiter:
             return PacingDecision("wait", "processing_in_flight", [])
 
         first = messages[0]
-        if _is_entry_command(first.text):
+        if classify_command(first.text).kind == CommandKind.ENTRY:
             return PacingDecision(
                 "process_stage",
                 "entry_command",
@@ -127,7 +127,7 @@ class GmPacingArbiter:
         if stage == "run-world" and (
             run_management_index := _first_index(
                 messages,
-                lambda message: _is_run_management_command(message.text),
+                lambda message: is_run_management_command(message.text),
             )
         ) is not None:
             return PacingDecision(
@@ -302,24 +302,11 @@ def _decision_from_model_payload(
     )
 
 
-def _is_entry_command(text: str) -> bool:
-    normalized = re.sub(r"\s+", " ", text.strip().casefold())
-    return normalized in _ENTRY_COMMANDS or normalized.startswith(_ENTRY_COMMAND_PREFIXES)
-
-
 def _is_run_trigger(text: str) -> bool:
     normalized = text.strip().casefold()
     if normalized == "/go":
         return True
     return any(phrase in normalized for phrase in _RUN_TRIGGER_PHRASES)
-
-
-def _is_run_management_command(text: str) -> bool:
-    normalized = re.sub(r"\s+", " ", text.strip().casefold())
-    return (
-        normalized in _RUN_MANAGEMENT_COMMANDS
-        or normalized.startswith("/swap ")
-    )
 
 
 def _is_stage_trigger(text: str) -> bool:
@@ -361,15 +348,6 @@ def _elapsed_seconds(start: datetime, end: datetime) -> float:
     return max(0.0, (end - start).total_seconds())
 
 
-_ENTRY_COMMANDS = {
-    "/create world",
-    "/build world",
-    "/start world",
-    "/prepare world",
-    "/enter world",
-}
-_ENTRY_COMMAND_PREFIXES = tuple(command + " " for command in _ENTRY_COMMANDS)
-
 _RUN_TRIGGER_PHRASES = {
     "settle",
     "resolve this",
@@ -379,13 +357,6 @@ _RUN_TRIGGER_PHRASES = {
     "\u6211\u4eec\u884c\u52a8\u5b8c\u4e86",
     "\u5c31\u8fd9\u6837\u884c\u52a8",
     "\u8fdb\u5165\u4e0b\u4e00\u8f6e",
-}
-
-_RUN_MANAGEMENT_COMMANDS = {
-    "/join",
-    "/leave",
-    "/status",
-    "/swap",
 }
 
 _STAGE_TRIGGER_PHRASES = {

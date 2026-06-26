@@ -14,6 +14,13 @@ from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
 from trpg_service.ai.providers.base import ModelProvider
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.floor.batching import TurnBatcher
+from trpg_service.floor.commands import (
+    entry_body,
+    entry_stage,
+    is_build_workbench_entry,
+    is_run_management_command,
+    is_unknown_slash,
+)
 from trpg_service.floor.delivery_plan import Control, Delivery, create_delivery_plan
 from trpg_service.floor.outbox import Outbox
 from trpg_service.floor.seats import SeatManager
@@ -236,32 +243,26 @@ class FloorRuntime:
         text = event.text.strip()
         if not text:
             return []
-        if (enter_world_body := self._command_body(text, ("/enter world",))) is not None:
+        command_stage = entry_stage(text)
+        if command_stage == "run-world":
             if self.stage_session_service is None:
                 return self._stage_session_unavailable(event, "进入世界")
             return await self._handle_stage_command_async(
                 event,
                 "run-world",
-                enter_world_body,
+                entry_body(text) or "",
                 activate_group_stage=False,
                 clear_group_stage=True,
             )
-        if (
-            self._command_body(
-                text,
-                ("/create world", "/build world", "/start world"),
-            )
-        ) is not None:
+        if is_build_workbench_entry(text):
             return self._handle_build_workbench_entry(event, text)
-        if (
-            prepare_world_body := self._command_body(text, ("/prepare world",))
-        ) is not None:
+        if command_stage == "prepare-world":
             if self.stage_session_service is None:
                 return self._stage_session_unavailable(event, "启动入场准备")
             return await self._handle_stage_command_async(
                 event,
                 "prepare-world",
-                prepare_world_body,
+                entry_body(text) or "",
                 activate_group_stage=True,
             )
         if self._is_removed_trpg_stage_command(text):
@@ -278,7 +279,7 @@ class FloorRuntime:
                     event.group_id,
                     self._stage_cancelled_message(active_stage),
                 )
-            if self._is_unknown_slash_command(text):
+            if is_unknown_slash(text) or is_run_management_command(text):
                 return []
             return await self._handle_stage_command_async(
                 event,
@@ -303,7 +304,7 @@ class FloorRuntime:
                         },
                     )
                 ]
-            if self._is_unknown_slash_command(text):
+            if is_unknown_slash(text) or is_run_management_command(text):
                 return []
             return await self._handle_stage_command_async(
                 event,
@@ -329,13 +330,17 @@ class FloorRuntime:
             return self._handle_safety_resume(event, context)
         if self._is_safety_signal(text, context):
             return self._handle_safety_signal(event, context, text)
-        if text == "/join":
+        if is_run_management_command(text):
+            normalized_run_command = " ".join(text.strip().casefold().split())
+        else:
+            normalized_run_command = ""
+        if normalized_run_command == "/join":
             return self._join(event, context)
-        if text == "/leave":
+        if normalized_run_command == "/leave":
             return self._leave(event, context)
-        if text.startswith("/swap"):
+        if normalized_run_command == "/swap" or normalized_run_command.startswith("/swap "):
             return self._swap(event, context, text)
-        if text == "/go":
+        if normalized_run_command == "/go":
             if self._safety_pause_active(context.run_id):
                 return self._safety_pause_message(event, context)
             return await self._settle(event, context)
@@ -343,11 +348,11 @@ class FloorRuntime:
             if self._safety_pause_active(context.run_id):
                 return self._safety_pause_message(event, context)
             return await self._settle(event, context)
-        if text == "/status":
+        if normalized_run_command == "/status":
             return self._status(event, context)
         if self._safety_pause_active(context.run_id):
             return self._safety_pause_message(event, context)
-        if self._is_unknown_slash_command(text):
+        if is_unknown_slash(text):
             return []
         self._record_message(event, context)
         return []
@@ -400,18 +405,6 @@ class FloorRuntime:
         return normalized.startswith(
             ("/trpg build", "/trpg prepare", "/trpg start")
         )
-
-    def _is_create_world_command(self, text: str) -> bool:
-        return self._command_body(
-            text,
-            ("/create world", "/build world", "/start world"),
-        ) is not None
-
-    def _is_prepare_world_command(self, text: str) -> bool:
-        return self._command_body(text, ("/prepare world",)) is not None
-
-    def _is_enter_world_command(self, text: str) -> bool:
-        return self._command_body(text, ("/enter world",)) is not None
 
     def _active_group_stage(self, event: NormalizedNapCatEvent) -> str | None:
         if self.stage_session_service is None:
@@ -503,20 +496,6 @@ class FloorRuntime:
         }
         if self.stage_route_store is not None:
             self.stage_route_store.clear_group_stage(group_id, stage, cancelled_by)
-
-    def _command_body(self, text: str, prefixes: tuple[str, ...]) -> str | None:
-        stripped = text.strip()
-        lowered = stripped.casefold()
-        for prefix in prefixes:
-            normalized_prefix = prefix.casefold()
-            if lowered == normalized_prefix:
-                return ""
-            if lowered.startswith(normalized_prefix + " "):
-                return stripped[len(prefix) :].strip()
-        return None
-
-    def _is_unknown_slash_command(self, text: str) -> bool:
-        return text.strip().startswith("/")
 
     async def process_stage_events(
         self,

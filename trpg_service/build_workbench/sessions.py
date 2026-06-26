@@ -8,6 +8,7 @@ from trpg_service.build_workbench.tokens import (
     BuildWorkbenchTokenService,
     IssuedWorkbenchToken,
 )
+from trpg_service.floor.commands import build_workbench_body
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import StageSessionRecord, utcnow
 from trpg_service.storage.repositories import (
@@ -68,20 +69,7 @@ def _session_last_activity(stage_session: StageSessionRecord) -> datetime:
 
 
 def _creative_text(command_text: str) -> str | None:
-    text = command_text.strip()
-    if not text:
-        return None
-    lowered = text.casefold()
-    for command in ("/create world", "/build world", "/start world"):
-        normalized_command = command.casefold()
-        if lowered == normalized_command:
-            return None
-        if lowered.startswith(normalized_command + " "):
-            creative_text = text[len(command) :].strip()
-            return creative_text or None
-    if text.startswith("/"):
-        return None
-    return text
+    return build_workbench_body(command_text)
 
 
 class BuildWorkbenchSessionService:

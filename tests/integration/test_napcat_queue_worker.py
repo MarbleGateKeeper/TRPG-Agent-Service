@@ -178,6 +178,22 @@ async def test_worker_selects_messages_through_stage_trigger(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_worker_filters_run_management_from_non_run_stage_batch(tmp_path):
+    store = make_store(tmp_path)
+    first = enqueue(store, "m_join", "/join", route_stage="prepare-world")
+    second = enqueue(store, "m_generate", "please generate a version", route_stage="prepare-world")
+    runtime = FakeRuntime()
+    dispatcher = FakeDispatcher()
+
+    worker = ConversationWorker(store=store, runtime=runtime, dispatcher=dispatcher)
+    await worker.run_once(first.conversation_key, stage="prepare-world")
+
+    assert [event.message_id for event in runtime.stage_calls[0][1]] == ["m_generate"]
+    assert store.pending_for_conversation(first.conversation_key) == []
+    assert second.conversation_key == first.conversation_key
+
+
+@pytest.mark.asyncio
 async def test_worker_routes_run_decision_to_run_runtime(tmp_path):
     store = make_store(tmp_path)
     first = enqueue(store, "m1", "I inspect the door")

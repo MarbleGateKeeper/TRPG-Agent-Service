@@ -1,0 +1,111 @@
+from dataclasses import dataclass
+from enum import StrEnum
+import re
+
+
+class CommandKind(StrEnum):
+    ENTRY = "entry"
+    RUN_MANAGEMENT = "run-management"
+    UNKNOWN_SLASH = "unknown-slash"
+    ORDINARY = "ordinary"
+
+
+@dataclass(frozen=True)
+class CommandDecision:
+    kind: CommandKind
+    stage: str | None = None
+    body: str | None = None
+    normalized: str = ""
+
+
+_ENTRY_STAGES = {
+    "/create world": "build-world",
+    "/build world": "build-world",
+    "/start world": "build-world",
+    "/prepare world": "prepare-world",
+    "/enter world": "run-world",
+}
+_BUILD_WORKBENCH_COMMANDS = {"/create world", "/build world", "/start world"}
+_RUN_MANAGEMENT_COMMANDS = {"/join", "/leave", "/status", "/go", "/swap"}
+_ENTRY_RE = re.compile(r"^\s*(?P<first>\S+)\s+(?P<second>\S+)(?P<body>.*)$")
+
+
+def classify_command(text: str) -> CommandDecision:
+    stripped = text.strip()
+    normalized = _normalize_command(stripped)
+    entry = _entry_match(text)
+    if entry is not None:
+        command, body = entry
+        return CommandDecision(
+            CommandKind.ENTRY,
+            stage=_ENTRY_STAGES[command],
+            body=body,
+            normalized=normalized,
+        )
+    if normalized in _RUN_MANAGEMENT_COMMANDS or normalized.startswith("/swap "):
+        return CommandDecision(CommandKind.RUN_MANAGEMENT, normalized=normalized)
+    if stripped.startswith("/"):
+        return CommandDecision(CommandKind.UNKNOWN_SLASH, normalized=normalized)
+    return CommandDecision(CommandKind.ORDINARY, normalized=normalized)
+
+
+def entry_stage(text: str) -> str | None:
+    decision = classify_command(text)
+    return decision.stage if decision.kind == CommandKind.ENTRY else None
+
+
+def entry_body(text: str) -> str | None:
+    decision = classify_command(text)
+    return decision.body if decision.kind == CommandKind.ENTRY else None
+
+
+def is_unknown_slash(text: str) -> bool:
+    return classify_command(text).kind == CommandKind.UNKNOWN_SLASH
+
+
+def is_run_management_command(text: str) -> bool:
+    return classify_command(text).kind == CommandKind.RUN_MANAGEMENT
+
+
+def is_build_workbench_entry(text: str) -> bool:
+    decision = classify_command(text)
+    if decision.kind != CommandKind.ENTRY or decision.stage != "build-world":
+        return False
+    return any(
+        decision.normalized == command or decision.normalized.startswith(command + " ")
+        for command in _BUILD_WORKBENCH_COMMANDS
+    )
+
+
+def build_workbench_body(text: str) -> str | None:
+    if is_build_workbench_entry(text):
+        body = entry_body(text)
+        return body or None
+    stripped = text.strip()
+    if stripped.startswith("/") or not stripped:
+        return None
+    return stripped
+
+
+def queue_text_for_pacing(text: str) -> str:
+    entry = _entry_match(text)
+    if entry is None:
+        return text
+    command, body = entry
+    if command != "/build world":
+        return text
+    return "/create world" if not body else f"/create world {body}"
+
+
+def _entry_match(text: str) -> tuple[str, str] | None:
+    match = _ENTRY_RE.match(text)
+    if match is None:
+        return None
+    command = f"{match.group('first').casefold()} {match.group('second').casefold()}"
+    if command not in _ENTRY_STAGES:
+        return None
+    return command, match.group("body").strip()
+
+
+def _normalize_command(text: str) -> str:
+    return re.sub(r"\s+", " ", text.strip().casefold())

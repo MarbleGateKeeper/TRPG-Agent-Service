@@ -4,6 +4,7 @@ import inspect
 from time import monotonic
 
 from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
+from trpg_service.floor.commands import is_run_management_command
 from trpg_service.floor.pacing import (
     BUSY_REPLY,
     GmPacingArbiter,
@@ -63,6 +64,10 @@ class ConversationWorker:
                 }
                 if current_stage == "run-world" and decision.reason == "entry_command":
                     stage_kwargs["clear_group_stage"] = True
+                events = [
+                    _event_from_record(record)
+                    for record in _stage_forward_records(current_stage, selected)
+                ]
                 actions = await self.runtime.process_stage_events(
                     current_stage,
                     events,
@@ -198,6 +203,16 @@ def _route_stage(records: list, fallback: str) -> str:
         if isinstance(route_stage, str) and route_stage.strip():
             return route_stage.strip()
     return fallback
+
+
+def _stage_forward_records(stage: str, records: list) -> list:
+    if stage == "run-world":
+        return records
+    return [
+        record
+        for record in records
+        if not is_run_management_command(record.route_text or record.text)
+    ]
 
 
 async def _decide_pacing(

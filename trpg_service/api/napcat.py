@@ -1,6 +1,14 @@
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent, normalize_event
+from trpg_service.floor.commands import (
+    entry_body,
+    entry_stage,
+    is_build_workbench_entry,
+    is_run_management_command,
+    is_unknown_slash,
+    queue_text_for_pacing,
+)
 from trpg_service.floor.worker import _contains_at_bot
 
 router = APIRouter()
@@ -23,86 +31,15 @@ def _is_onebot_response(event: dict) -> bool:
     return "echo" in event and "post_type" not in event
 
 
-def _entry_stage(text: str) -> str | None:
-    normalized = " ".join(text.strip().casefold().split())
-    if normalized == "/create world" or normalized.startswith("/create world "):
-        return "build-world"
-    if normalized == "/build world" or normalized.startswith("/build world "):
-        return "build-world"
-    if normalized == "/start world" or normalized.startswith("/start world "):
-        return "build-world"
-    if normalized == "/prepare world" or normalized.startswith("/prepare world "):
-        return "prepare-world"
-    if normalized == "/enter world" or normalized.startswith("/enter world "):
-        return "run-world"
-    return None
-
-
-def _entry_body(text: str) -> str | None:
-    stripped = text.strip()
-    lowered = stripped.casefold()
-    for command in (
-        "/create world",
-        "/build world",
-        "/start world",
-        "/prepare world",
-        "/enter world",
-    ):
-        normalized_command = command.casefold()
-        if lowered == normalized_command:
-            return ""
-        if lowered.startswith(normalized_command + " "):
-            return stripped[len(command) :].strip()
-    return None
-
-
-def _is_unknown_slash(text: str) -> bool:
-    return (
-        text.strip().startswith("/")
-        and _entry_stage(text) is None
-        and not _is_run_command(text)
-    )
-
-
-def _is_run_command(text: str) -> bool:
-    normalized = " ".join(text.strip().casefold().split())
-    return (
-        normalized in {"/join", "/leave", "/status", "/go", "/swap"}
-        or normalized.startswith("/swap ")
-    )
-
-
-def _is_build_workbench_entry(text: str) -> bool:
-    normalized = " ".join(text.strip().casefold().split())
-    return (
-        normalized == "/create world"
-        or normalized.startswith("/create world ")
-        or normalized == "/build world"
-        or normalized.startswith("/build world ")
-        or normalized == "/start world"
-        or normalized.startswith("/start world ")
-    )
-
-
-def _queue_text_for_pacing(text: str) -> str:
-    stripped = text.strip()
-    lowered = stripped.casefold()
-    if lowered == "/build world":
-        return "/create world"
-    if lowered.startswith("/build world "):
-        return "/create world " + stripped[len("/build world ") :].strip()
-    return text
-
-
 def _stage_for_event(runtime, normalized) -> str | None:
     if normalized.scope == "group" and normalized.group_id is not None:
-        stage = _entry_stage(normalized.text)
+        stage = entry_stage(normalized.text)
         if stage is not None:
             return stage
         active_stage = _active_group_stage(runtime, normalized.group_id)
         if active_stage is not None:
             return active_stage
-        if _is_run_command(normalized.text) or _has_group_run_context(
+        if is_run_management_command(normalized.text) or _has_group_run_context(
             runtime,
             normalized.group_id,
         ):
@@ -261,12 +198,12 @@ async def napcat_websocket(websocket: WebSocket) -> None:
             text = normalized.text.strip()
             if not text:
                 continue
-            if _is_unknown_slash(text):
+            if is_unknown_slash(text):
                 continue
             stage = _stage_for_event(runtime, normalized)
             if stage is None:
                 continue
-            entry_body = _entry_body(text)
+            entry_text_body = entry_body(text)
             route_group_id = normalized.group_id
             if (
                 route_group_id is None
@@ -282,12 +219,12 @@ async def napcat_websocket(websocket: WebSocket) -> None:
                 group_id=route_group_id,
                 user_id=normalized.user_id,
                 message_id=normalized.message_id or f"no_id_{id(event)}",
-                text=_queue_text_for_pacing(normalized.text),
+                text=queue_text_for_pacing(normalized.text),
                 route_stage=stage,
                 route_text=(
                     normalized.text
-                    if _is_build_workbench_entry(text)
-                    else entry_body if entry_body is not None else normalized.text
+                    if is_build_workbench_entry(text)
+                    else entry_text_body if entry_text_body is not None else normalized.text
                 ),
                 raw=normalized.raw,
                 attachments=normalized.attachments,
@@ -300,8 +237,8 @@ async def napcat_websocket(websocket: WebSocket) -> None:
             if not result.is_new:
                 continue
             if (
-                _entry_stage(text) is not None
-                and not _is_build_workbench_entry(text)
+                entry_stage(text) is not None
+                and not is_build_workbench_entry(text)
                 and normalized.scope == "group"
                 and normalized.group_id is not None
             ):
