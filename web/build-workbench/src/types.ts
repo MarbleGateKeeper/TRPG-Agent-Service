@@ -1,0 +1,221 @@
+export type ProductType = "scenario" | "background-package" | "rule-package" | (string & {});
+
+export type WorkbenchStatus = "active" | "sealed" | "expired" | "archived" | (string & {});
+export type DraftStatus = "draft" | "review" | "blocked" | "ready" | "sealed" | (string & {});
+
+export interface MaterialItem {
+  id: string;
+  stageSessionId?: string;
+  ownerUserId?: string;
+  groupId?: string;
+  title: string;
+  fileName?: string;
+  mediaType?: string;
+  sizeBytes?: number;
+  status: "uploaded" | "importing" | "validated" | "attached" | "rejected" | "expired" | (string & {});
+  sha256?: string;
+  sourceEventIds?: string[];
+  validation?: Record<string, unknown>;
+  artifactId?: string;
+  createdAt?: string;
+  retentionExpiresAt?: string;
+}
+
+export interface DraftRef {
+  draftId?: string | null;
+  draftType?: ProductType | null;
+  version?: number;
+}
+
+export interface DownloadableArtifact {
+  artifactId: string;
+  manifestSummary: Record<string, unknown>;
+  sha256?: string;
+  sizeBytes?: number;
+  retentionExpiresAt?: string;
+}
+
+export interface WorkbenchSession {
+  stageSessionId: string;
+  ownerUserId: string;
+  groupId: string;
+  status: WorkbenchStatus;
+  artifactRetentionExpiresAt?: string;
+  materialRetentionExpiresAt?: string;
+  pendingLaunchIntent?: string;
+  sealedArtifactIds?: string[];
+  sealedAt?: string;
+  archivedAt?: string;
+  expiredAt?: string;
+  lastActivityAt?: string;
+}
+
+export interface WorldLayer {
+  id: string;
+  kind: string;
+  materialId?: string;
+  artifactId?: string;
+  title: string;
+  status: DraftStatus;
+  sha256?: string;
+  sourceRefs?: Record<string, unknown>;
+}
+
+export interface TreeNode {
+  id: string;
+  kind: string;
+  productType: ProductType;
+  title: string;
+  draftRef: DraftRef;
+  children?: string[];
+  parentId?: string;
+  section?: string;
+  contentBlockId?: string;
+}
+
+export interface ContentBlock {
+  id: string;
+  productType: ProductType;
+  section: string;
+  title: string;
+  content: unknown;
+  draftRef: DraftRef;
+  sourceEventIds: string[];
+  validation?: Record<string, unknown>;
+}
+
+export interface ReviewDecision {
+  decision?: string;
+  label?: string;
+  note?: string | null;
+  eventId?: string | null;
+  userId?: string | null;
+  status?: string;
+  decidedBy?: string;
+  decidedAt?: string;
+}
+
+export interface ReviewBlock {
+  id: string;
+  productType: ProductType;
+  blockType: string;
+  required: boolean;
+  status: string;
+  draftId: string;
+  draftVersion: number;
+  draftPath: Array<string | number>;
+  contentHash: string;
+  title: string;
+  shownEventIds: string[];
+  decisionEventIds: string[];
+  decisions: ReviewDecision[];
+  shownDraftId?: string;
+  shownDraftVersion?: number;
+  shownContentHash?: string;
+  shownMarkdown?: string;
+  shownJson?: unknown;
+}
+
+export interface JsonPatchOperation {
+  op: "add" | "remove" | "replace";
+  path: string;
+  value?: unknown;
+}
+
+export interface PatchProposal {
+  id: string;
+  reviewBlockId: string;
+  productType: ProductType;
+  blockType: string;
+  baseDraftId: string;
+  baseDraftVersion: number;
+  baseDraftPath: Array<string | number>;
+  baseContentHash: string;
+  originalRenderedContent: unknown;
+  originalMarkdown?: string | null;
+  authorEditedMarkdown?: string | null;
+  authorId?: string | null;
+  status: string;
+  structuredPatch?: JsonPatchOperation[];
+  validation?: Record<string, unknown>;
+  mappingError?: Record<string, unknown>;
+  history: Array<Record<string, unknown>>;
+}
+
+export interface ReadinessBlocker {
+  reason: string;
+  id?: string;
+  kind?: string;
+  message?: string;
+  severity?: "warning" | "blocker" | "info" | (string & {});
+  reviewBlockId?: string;
+  patchProposalId?: string;
+  productType?: ProductType;
+  blockType?: string;
+  status?: string;
+  materialId?: string;
+  artifactId?: string;
+  [key: string]: unknown;
+}
+
+export interface Readiness {
+  ready: boolean;
+  productType: ProductType;
+  blockers: ReadinessBlocker[];
+  counts: Record<string, number>;
+  materials: Record<string, number>;
+}
+
+export interface WorkbenchVersion {
+  draftId?: string | null;
+  draftType?: ProductType | null;
+  version?: number;
+}
+
+export interface WorkbenchLedgersPayload {
+  reviewBlocks?: ReviewBlock[];
+  patchProposals?: PatchProposal[];
+  events?: Array<Record<string, unknown>>;
+  confirmationLedger?: Record<string, unknown>;
+  confirmationLedgers?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface WorkbenchLedgers extends WorkbenchLedgersPayload {
+  reviewBlocks: ReviewBlock[];
+  patchProposals: PatchProposal[];
+}
+
+export interface WorkbenchPreview {
+  stageSessionId: string;
+  stage: string;
+  title: string;
+  session: WorkbenchSession;
+  activeProductTypes: ProductType[];
+  worldLayers: WorldLayer[];
+  structureTree: TreeNode[];
+  contentBlocks: ContentBlock[];
+  sourceMaterials: MaterialItem[];
+  materials: MaterialItem[];
+  downloads: DownloadableArtifact[];
+  versions: WorkbenchVersion[];
+  ledgers: WorkbenchLedgers;
+  readiness: Readiness;
+}
+
+export type WorkbenchPreviewPayload = Omit<
+  WorkbenchPreview,
+  "title" | "sourceMaterials" | "materials" | "downloads" | "versions" | "ledgers" | "readiness"
+> & {
+  title?: string | null;
+  sourceMaterials?: MaterialItem[];
+  materials?: MaterialItem[];
+  downloads?: DownloadableArtifact[];
+  versions?: WorkbenchVersion[];
+  ledgers?: WorkbenchLedgersPayload;
+  readiness?: Partial<Readiness> & {
+    blockers?: ReadinessBlocker[];
+    counts?: Record<string, number>;
+    materials?: Record<string, number>;
+  };
+};
