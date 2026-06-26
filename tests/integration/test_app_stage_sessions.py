@@ -17,6 +17,7 @@ from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import (
     add_artifact,
+    get_artifact,
     get_or_create_stage_session,
     list_stage_session_events,
 )
@@ -1147,8 +1148,11 @@ def test_app_run_started_by_stage_session_accepts_group_messages_and_go(tmp_path
 
     binding = client.get("/adapters/napcat/bindings").json()["items"][0]
     run = client.get(f"/runs/{binding['runId']}").json()
-    run_artifact = client.get(f"/artifacts/{run['currentRunArtifactId']}").json()
-    run_state = json.loads(Path(run_artifact["path"]).read_text(encoding="utf-8"))
+    with session_scope(app.state.engine) as session:
+        run_artifact = get_artifact(session, run["currentRunArtifactId"])
+        assert run_artifact is not None
+        run_artifact_path = run_artifact.path
+    run_state = json.loads(Path(run_artifact_path).read_text(encoding="utf-8"))
     run_request = [request for request in provider.requests if request.purpose == "run"][0]
     dynamic_context = json.loads(run_request.messages[2]["content"])
 

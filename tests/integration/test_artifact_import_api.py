@@ -6,6 +6,8 @@ from fastapi.testclient import TestClient
 
 from trpg_service.config import Settings
 from trpg_service.main import create_app
+from trpg_service.stage_sessions.prepare_tools import PrepareStageTools
+from trpg_service.stage_sessions.run_tools import RunStageTools
 
 
 def make_source_root(root: Path) -> Path:
@@ -32,6 +34,66 @@ def make_client(tmp_path: Path) -> TestClient:
         )
     )
     return TestClient(app)
+
+
+def write_scenario_bundle(path: Path) -> Path:
+    manifest = {
+        "bundleType": "scenario",
+        "schemaVersion": "0.1",
+        "scenarioId": "observatory",
+        "producedBy": "build",
+        "handoffTo": "prepare",
+        "primary": {"role": "scenario", "file": "observatory.scn.json"},
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr(
+            "observatory.scn.json",
+            json.dumps({"meta": {"scenarioId": "observatory"}}),
+        )
+    return path
+
+
+def write_prepared_bundle(path: Path) -> Path:
+    manifest = {
+        "bundleType": "prepared",
+        "schemaVersion": "0.1",
+        "scenarioId": "observatory",
+        "sessionId": "observatory-table",
+        "producedBy": "prepare",
+        "handoffTo": "run",
+        "primary": {"role": "session", "file": "observatory.session.json"},
+        "carriedScenario": {"file": "observatory.scn.json"},
+        "liveSave": {"file": "observatory.run.json"},
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr(
+            "observatory.session.json",
+            json.dumps({"meta": {"sessionId": "observatory-table"}}),
+        )
+        archive.writestr(
+            "observatory.scn.json",
+            json.dumps({"meta": {"scenarioId": "observatory"}}),
+        )
+        archive.writestr(
+            "observatory.run.json",
+            json.dumps({"activeScenario": {"scenarioId": "observatory"}}),
+        )
+    return path
+
+
+def group_workspace(group_id: str = "100", stage: str = "prepare-world") -> dict:
+    return {
+        "_runtimeContext": {
+            "scope": "group",
+            "stage": stage,
+            "groupId": group_id,
+            "userId": "200",
+        }
+    }
 
 
 def test_import_local_prepared_bundle_api_registers_artifact(tmp_path):
@@ -177,3 +239,142 @@ def test_artifact_multipart_upload_rejects_oversized_bundle_manifest(tmp_path):
 
     assert response.status_code == 413
     assert response.json()["detail"] == "bundle_manifest_too_large"
+
+
+def test_upload_scenario_bundle_can_be_selected_by_prepare(tmp_path):
+    client = make_client(tmp_path)
+    source = write_scenario_bundle(tmp_path / "incoming" / "restore.scenario-bundle.zip")
+
+    response = client.post(
+        "/artifacts/upload",
+        data={
+            "sourceType": "build-world-stage",
+            "stage": "build-world",
+            "groupId": "100",
+        },
+        files={"file": ("restore.scenario-bundle.zip", source.read_bytes(), "application/zip")},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["id"].startswith("art_")
+    assert payload["kind"] == "scenario-bundle"
+    assert payload["bundleManifest"]["bundleType"] == "scenario"
+    assert payload["bundleManifest"]["producedBy"] == "build"
+    assert payload["bundleManifest"]["handoffTo"] == "prepare"
+    assert payload["bundleManifest"]["primary"]["role"] == "scenario"
+    assert payload["source"]["type"] == "build-world-stage"
+    assert payload["source"]["groupId"] == "100"
+    assert "sourcePath" not in payload["source"]
+
+    result = PrepareStageTools(client.app.state.engine).select_scenario_bundle(
+        {"artifactId": payload["id"]},
+        group_workspace("100", stage="prepare-world"),
+    )
+
+    assert result["ok"] is True
+    assert result["sourceScenario"] == {
+        "artifactId": payload["id"],
+        "scenarioId": "observatory",
+    }
+
+
+def test_upload_prepared_bundle_can_be_selected_by_run(tmp_path):
+    client = make_client(tmp_path)
+    source = write_prepared_bundle(tmp_path / "incoming" / "restore.prepared-bundle.zip")
+
+    response = client.post(
+        "/artifacts/upload",
+        data={
+            "sourceType": "prepare-world-stage",
+            "stage": "prepare-world",
+            "groupId": "100",
+        },
+        files={"file": ("restore.prepared-bundle.zip", source.read_bytes(), "application/zip")},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["id"].startswith("art_")
+    assert payload["kind"] == "prepared-bundle"
+    assert payload["bundleManifest"]["bundleType"] == "prepared"
+    assert payload["bundleManifest"]["producedBy"] == "prepare"
+    assert payload["bundleManifest"]["handoffTo"] == "run"
+    assert payload["bundleManifest"]["primary"]["role"] == "session"
+    assert payload["source"]["type"] == "prepare-world-stage"
+    assert payload["source"]["groupId"] == "100"
+    assert "sourcePath" not in payload["source"]
+
+    result = RunStageTools(client.app.state.engine).select_prepared_bundle(
+        {"artifactId": payload["id"]},
+        group_workspace("100", stage="run-world"),
+    )
+
+    assert result["ok"] is True
+    assert result["sourcePreparedBundle"] == {
+        "artifactId": payload["id"],
+        "sessionId": "observatory-table",
+    }
+
+
+def test_prepare_rejects_unregistered_upload_temp_path(tmp_path):
+    client = make_client(tmp_path)
+    raw_temp_path = tmp_path / "artifacts" / "artifact-upload-x" / "restore.scenario-bundle.zip"
+
+    result = PrepareStageTools(client.app.state.engine).select_scenario_bundle(
+        {"artifactId": str(raw_temp_path)},
+        group_workspace("100", stage="prepare-world"),
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "artifact_not_found",
+        "artifactId": str(raw_temp_path),
+    }
+
+
+def test_run_rejects_unregistered_upload_temp_path(tmp_path):
+    client = make_client(tmp_path)
+    raw_temp_path = tmp_path / "artifacts" / "artifact-upload-x" / "restore.prepared-bundle.zip"
+
+    result = RunStageTools(client.app.state.engine).select_prepared_bundle(
+        {"artifactId": str(raw_temp_path)},
+        group_workspace("100", stage="run-world"),
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "artifact_not_found",
+        "artifactId": str(raw_temp_path),
+    }
+
+
+def test_cross_group_stage_artifact_visibility_still_applies(tmp_path):
+    client = make_client(tmp_path)
+    source = write_scenario_bundle(tmp_path / "incoming" / "restore.scenario-bundle.zip")
+    response = client.post(
+        "/artifacts/upload",
+        data={
+            "sourceType": "build-world-stage",
+            "stage": "build-world",
+            "groupId": "100",
+        },
+        files={"file": ("restore.scenario-bundle.zip", source.read_bytes(), "application/zip")},
+    )
+    artifact_id = response.json()["id"]
+
+    same_group = PrepareStageTools(client.app.state.engine).select_scenario_bundle(
+        {"artifactId": artifact_id},
+        group_workspace("100", stage="prepare-world"),
+    )
+    other_group = PrepareStageTools(client.app.state.engine).select_scenario_bundle(
+        {"artifactId": artifact_id},
+        group_workspace("101", stage="prepare-world"),
+    )
+
+    assert same_group["ok"] is True
+    assert other_group == {
+        "ok": False,
+        "reason": "artifact_not_found",
+        "artifactId": artifact_id,
+    }

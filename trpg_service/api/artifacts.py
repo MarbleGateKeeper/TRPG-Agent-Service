@@ -65,6 +65,30 @@ def _write_upload_to_temp_file(filename: str, content: bytes, temp_dir: Path) ->
     return target
 
 
+def _upload_source_context(fields: dict[str, str]) -> dict:
+    source_type = _clean_field(fields, "sourceType")
+    source = {
+        "type": (
+            source_type
+            if source_type in {"build-world-stage", "prepare-world-stage"}
+            else "uploaded-multipart"
+        )
+    }
+    for field in ("stage", "groupId", "userId", "messageId"):
+        value = _clean_field(fields, field)
+        if value is not None:
+            source[field] = value
+    return source
+
+
+def _clean_field(fields: dict[str, str], key: str) -> str | None:
+    value = fields.get(key)
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value or None
+
+
 @router.post("/import")
 def import_artifact(payload: ImportArtifactRequest, request: Request) -> dict:
     settings = request.app.state.settings
@@ -94,10 +118,11 @@ def import_artifact(payload: ImportArtifactRequest, request: Request) -> dict:
 
 @router.post("/upload")
 async def upload_artifact(request: Request) -> dict:
-    _, files = await parse_multipart_request(request)
+    fields, files = await parse_multipart_request(request)
     file = files.get("file")
     if file is None:
         raise HTTPException(status_code=400, detail="missing_file")
+    source_context = _upload_source_context(fields)
     settings = request.app.state.settings
     settings.trpg_artifact_root.mkdir(parents=True, exist_ok=True)
     registry = ArtifactRegistry(
@@ -114,6 +139,11 @@ async def upload_artifact(request: Request) -> dict:
                     source_path,
                     source_type="uploaded-multipart",
                 )
+                artifact.source = {
+                    **dict(artifact.source or {}),
+                    **source_context,
+                }
+                session.add(artifact)
             except BundleManifestRejected as exc:
                 raise HTTPException(status_code=413, detail=str(exc)) from exc
             return _safe_artifact_payload(artifact)
