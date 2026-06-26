@@ -7,13 +7,20 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
+from trpg_service.build_workbench.review_blocks import (
+    derive_review_blocks,
+    record_review_block_decision,
+    record_review_block_shown,
+)
 from trpg_service.build_workbench.tokens import BuildWorkbenchTokenService
 from trpg_service.config import Settings
 from trpg_service.main import create_app
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord, StageSessionRecord
 from trpg_service.storage.repositories import add_artifact
+from trpg_service.stage_sessions.types import StageSessionResult
 
 
 NOW = datetime(2026, 6, 26, 9, 0, tzinfo=timezone.utc)
@@ -54,7 +61,22 @@ def create_stage_session(
     artifact_retention_expires_at: str = "2026-07-26T09:00:00+00:00",
     material_retention_expires_at: str = "2026-07-26T09:00:00+00:00",
     sealed_artifact_ids: list[str] | None = None,
+    workspace: dict | None = None,
 ) -> str:
+    if workspace is None:
+        workspace = {
+            "buildWorkbench": {
+                "session": {
+                    "status": "active",
+                    "groupId": group_id,
+                    "ownerUserId": owner_user_id,
+                    "artifactRetentionExpiresAt": artifact_retention_expires_at,
+                    "materialRetentionExpiresAt": material_retention_expires_at,
+                    "sealedArtifactIds": sealed_artifact_ids or [],
+                },
+                "materials": [],
+            }
+        }
     with session_scope(client.app.state.engine) as session:
         session.add(
             StageSessionRecord(
@@ -64,19 +86,7 @@ def create_stage_session(
                 group_id=group_id,
                 user_id=owner_user_id,
                 status="active",
-                workspace={
-                    "buildWorkbench": {
-                        "session": {
-                            "status": "active",
-                            "groupId": group_id,
-                            "ownerUserId": owner_user_id,
-                            "artifactRetentionExpiresAt": artifact_retention_expires_at,
-                            "materialRetentionExpiresAt": material_retention_expires_at,
-                            "sealedArtifactIds": sealed_artifact_ids or [],
-                        },
-                        "materials": [],
-                    }
-                },
+                workspace=workspace,
             )
         )
     return stage_session_id
@@ -100,6 +110,128 @@ def owner_headers(token: str) -> dict[str, str]:
     return {"X-Build-Workbench-Token": token}
 
 
+def authenticate_owner(client: TestClient, token: str) -> dict:
+    response = client.post(
+        "/build-workbench/api/auth/consume-token",
+        json={"token": token},
+    )
+    assert response.status_code == 200
+    return response.json()
+
+
+def scenario_content(**overrides) -> dict:
+    content = {
+        "premise": "A comet opens the observatory vault.",
+        "cast": [{"id": "warden", "name": "The Warden"}],
+        "locations": [{"id": "dome", "name": "Glass Dome"}],
+        "clues": [{"id": "star-map", "text": "The map has one fresh burn."}],
+        "beats": [{"id": "arrival", "summary": "The party arrives at dusk."}],
+    }
+    content.update(overrides)
+    return content
+
+
+def scenario_workspace(
+    *,
+    group_id: str = "group-100",
+    owner_user_id: str = "owner-200",
+    version: int = 1,
+    materials: list[dict] | None = None,
+) -> dict:
+    draft_id = f"draft_scn_{version}"
+    return {
+        "draftVersions": [
+            {
+                "id": draft_id,
+                "draftType": "scenario",
+                "version": version,
+                "title": "Cobalt Observatory",
+                "content": scenario_content(),
+                "sourceEventIds": [f"evt_{draft_id}"],
+                "validation": {"ok": True},
+            }
+        ],
+        "buildWorkbench": {
+            "session": {
+                "status": "active",
+                "groupId": group_id,
+                "ownerUserId": owner_user_id,
+                "artifactRetentionExpiresAt": "2026-07-26T09:00:00+00:00",
+                "materialRetentionExpiresAt": "2026-07-26T09:00:00+00:00",
+                "sealedArtifactIds": [],
+            },
+            "materials": list(materials or []),
+        },
+    }
+
+
+def ready_scenario_workspace() -> dict:
+    workspace = scenario_workspace()
+    for block in derive_review_blocks(workspace):
+        record_review_block_shown(workspace, block["id"], f"evt_show_{block['blockType']}")
+        record_review_block_decision(
+            workspace,
+            block["id"],
+            "accepted",
+            "Ready.",
+            f"evt_accept_{block['blockType']}",
+            "owner-200",
+        )
+    confirmation = {
+        "status": "accepted",
+        "summary": "Confirmed.",
+        "sourceEventIds": ["evt_confirm"],
+        "appliesToDraftId": "draft_scn_1",
+        "appliesToDraftVersion": 1,
+    }
+    workspace["buildWorkspace"] = {
+        "confirmationLedgers": {
+            "scenario": {
+                "productType": "scenario",
+                "milestones": {
+                    milestone: dict(confirmation)
+                    for milestone in (
+                        "scope_budget",
+                        "diverse_skeleton",
+                        "default_timeline",
+                        "beats_details_sea",
+                        "player_packaging",
+                    )
+                },
+                "requiredConfirmations": [
+                    dict(confirmation, kind="difficulty-presets"),
+                    dict(confirmation, kind="rules-full-mechanics"),
+                ],
+                "clearanceItems": [],
+            }
+        },
+        "canonFidelityReports": {
+            "scenario": [
+                {
+                    "draftId": "draft_scn_1",
+                    "draftVersion": 1,
+                    "status": "passed",
+                    "issues": [],
+                }
+            ]
+        },
+    }
+    return workspace
+
+
+def owner_cookie_client(tmp_path: Path, *, workspace: dict | None = None) -> TestClient:
+    client = make_client(tmp_path)
+    create_stage_session(client, workspace=workspace)
+    token = issue_owner_token(client)
+    authenticate_owner(client, token)
+    return client
+
+
+def stage_session_count(client: TestClient) -> int:
+    with session_scope(client.app.state.engine) as session:
+        return len(list(session.scalars(select(StageSessionRecord))))
+
+
 def make_bundle_bytes(manifest: dict) -> bytes:
     buffer = json.dumps(manifest).encode("utf-8")
     from io import BytesIO
@@ -118,6 +250,476 @@ def make_zip_with_manifest_text(manifest_text: str) -> bytes:
     with ZipFile(output, "w") as archive:
         archive.writestr("manifest.json", manifest_text)
     return output.getvalue()
+
+
+def test_auth_consume_token_sets_cookie(tmp_path):
+    client = make_client(tmp_path)
+    create_stage_session(client)
+    token = issue_owner_token(client)
+
+    response = client.post(
+        "/build-workbench/api/auth/consume-token",
+        json={"token": token},
+    )
+
+    assert response.status_code in {200, 204}
+    cookie = response.headers["set-cookie"]
+    assert "build_workbench_owner_token=" in cookie
+    assert "HttpOnly" in cookie
+    assert "SameSite=lax" in cookie
+    assert token not in response.text
+    if response.status_code != 204:
+        payload = response.json()
+        assert payload["session"]["stageSessionId"] == "stg_workbench_api"
+        assert payload["session"]["ownerUserId"] == "owner-200"
+        assert "token" not in json.dumps(payload).casefold()
+
+
+def test_auth_consume_token_uses_body_token_when_stale_cookie_exists(tmp_path):
+    client = make_client(tmp_path)
+    create_stage_session(client)
+    stale_token = issue_owner_token(client)
+    create_stage_session(
+        client,
+        stage_session_id="stg_workbench_new",
+        group_id="group-new",
+        owner_user_id="owner-new",
+    )
+    body_token = issue_owner_token(
+        client,
+        stage_session_id="stg_workbench_new",
+        group_id="group-new",
+        owner_user_id="owner-new",
+    )
+    client.cookies.set("build_workbench_owner_token", stale_token)
+
+    response = client.post(
+        "/build-workbench/api/auth/consume-token",
+        json={"token": body_token},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["session"]["stageSessionId"] == "stg_workbench_new"
+    assert payload["session"]["ownerUserId"] == "owner-new"
+    assert body_token not in response.text
+
+
+def test_session_endpoint_requires_cookie(tmp_path):
+    client = make_client(tmp_path)
+    create_stage_session(client)
+    token = issue_owner_token(client)
+
+    missing = client.get("/build-workbench/api/session")
+    assert missing.status_code == 401
+
+    invalid = client.get(
+        "/build-workbench/api/session",
+        cookies={"build_workbench_owner_token": "not-a-valid-token"},
+    )
+    assert invalid.status_code == 401
+
+    authenticate_owner(client, token)
+    response = client.get("/build-workbench/api/session")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["session"]["stageSessionId"] == "stg_workbench_api"
+    assert payload["session"]["ownerUserId"] == "owner-200"
+    assert payload["session"]["groupId"] == "group-100"
+    assert payload["session"]["status"] == "active"
+    assert "token" not in json.dumps(payload).casefold()
+
+
+def test_preview_endpoint_returns_world_layers(tmp_path):
+    client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
+
+    response = client.get("/build-workbench/api/preview")
+
+    assert response.status_code == 200
+    payload = response.json()
+    for key in (
+        "worldLayers",
+        "structureTree",
+        "contentBlocks",
+        "materials",
+        "downloads",
+        "readiness",
+    ):
+        assert key in payload
+    assert payload["stageSessionId"] == "stg_workbench_api"
+    assert payload["materials"] == payload["sourceMaterials"]
+    assert payload["structureTree"][0]["productType"] == "scenario"
+    assert isinstance(payload["readiness"]["blockers"], list)
+    assert str(tmp_path) not in json.dumps(payload)
+
+
+def test_material_upload_endpoint_records_material(tmp_path):
+    client = owner_cookie_client(tmp_path)
+    content = b"reference upload text"
+
+    response = client.post(
+        "/build-workbench/api/materials/upload",
+        files={"file": ("notes.txt", content, "text/plain")},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["material"]["fileName"] == "notes.txt"
+    assert payload["material"]["sha256"] == hashlib.sha256(content).hexdigest()
+    assert str(tmp_path) not in json.dumps(payload)
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        assert record.workspace["buildWorkbench"]["materials"][0]["id"] == (
+            payload["material"]["id"]
+        )
+
+
+def test_review_block_shown_and_decision_endpoints(tmp_path):
+    client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
+    blocks_response = client.get("/build-workbench/api/review-blocks")
+    assert blocks_response.status_code == 200
+    block_ids = [block["id"] for block in blocks_response.json()["reviewBlocks"]]
+
+    shown = client.post(
+        f"/build-workbench/api/review-blocks/{block_ids[0]}/shown",
+        json={"eventId": "evt_show_premise"},
+    )
+    accepted = client.post(
+        f"/build-workbench/api/review-blocks/{block_ids[0]}/decision",
+        json={
+            "decision": "accepted",
+            "note": "Ready.",
+            "eventId": "evt_accept_premise",
+            "userId": "attacker",
+        },
+    )
+    rejected = client.post(
+        f"/build-workbench/api/review-blocks/{block_ids[1]}/decision",
+        json={"decision": "rejected", "note": "Needs changes."},
+    )
+    delegated = client.post(
+        f"/build-workbench/api/review-blocks/{block_ids[2]}/decision",
+        json={"decision": "delegated", "note": "Ask table."},
+    )
+
+    assert shown.status_code == 200
+    assert accepted.status_code == 200
+    assert rejected.status_code == 200
+    assert delegated.status_code == 200
+    assert accepted.json()["reviewBlock"]["status"] == "accepted"
+    assert rejected.json()["reviewBlock"]["status"] == "rejected"
+    assert delegated.json()["reviewBlock"]["status"] == "delegated"
+    assert accepted.json()["readiness"]["counts"]["confirmedReviewBlocks"] == 1
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        persisted = record.workspace["buildWorkbench"]["reviewBlocks"]
+        assert persisted[0]["shownEventIds"] == ["evt_show_premise"]
+        assert persisted[0]["decisions"][-1]["userId"] == "owner-200"
+        assert record.workspace["buildWorkbench"]["readiness"]["productType"] == "scenario"
+
+
+def test_message_endpoint_targets_existing_stage_session(tmp_path, monkeypatch):
+    client = owner_cookie_client(tmp_path)
+    calls: list[dict] = []
+
+    class FakeRunner:
+        def __init__(self, stage_session_service):
+            self.stage_session_service = stage_session_service
+
+        async def send_message(self, **kwargs):
+            calls.append(kwargs)
+            return StageSessionResult(
+                public_replies=["Queued."],
+                audit_events=[{"kind": "test"}],
+            )
+
+    monkeypatch.setattr(
+        "trpg_service.api.build_workbench.BuildWorkbenchSessionRunner",
+        FakeRunner,
+    )
+    before_count = stage_session_count(client)
+
+    response = client.post(
+        "/build-workbench/api/messages",
+        json={
+            "text": "Please revise the premise.",
+            "selectedReviewBlockId": "rb:scenario:premise",
+            "selectedMaterialIds": ["mat_1"],
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["result"]["publicReplies"] == ["Queued."]
+    assert stage_session_count(client) == before_count
+    assert calls == [
+        {
+            "stage_session_id": "stg_workbench_api",
+            "group_id": "group-100",
+            "owner_user_id": "owner-200",
+            "text": "Please revise the premise.",
+            "selected_review_block_id": "rb:scenario:premise",
+            "selected_material_ids": ["mat_1"],
+        }
+    ]
+
+
+def test_patch_endpoints_create_validate_apply(tmp_path):
+    client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
+
+    created = client.post(
+        "/build-workbench/api/patch-proposals",
+        json={
+            "reviewBlockId": "rb:scenario:premise",
+            "authorEditedMarkdown": "A meteor opens the observatory vault.",
+        },
+    )
+    assert created.status_code == 200
+    proposal = created.json()["proposal"]
+    assert proposal["status"] == "drafted"
+
+    mapped = client.post(
+        f"/build-workbench/api/patch-proposals/{proposal['id']}/map",
+        json={"ops": [{"op": "replace", "path": "/premise", "value": "A meteor opens the observatory vault."}]},
+    )
+    assert mapped.status_code == 200
+    assert mapped.json()["proposal"]["status"] == "mapped"
+    assert mapped.json()["proposal"]["structuredPatch"][0]["path"] == "/premise"
+    assert str(tmp_path) not in json.dumps(mapped.json())
+
+    validated = client.post(
+        f"/build-workbench/api/patch-proposals/{proposal['id']}/validate",
+    )
+    assert validated.status_code == 200
+    assert validated.json()["status"] == "ready"
+
+    applied = client.post(
+        f"/build-workbench/api/patch-proposals/{proposal['id']}/apply",
+    )
+    assert applied.status_code == 200
+    assert applied.json()["draftVersion"] == 2
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        assert record.workspace["draftVersions"][-1]["content"]["premise"] == (
+            "A meteor opens the observatory vault."
+        )
+        review_block = record.workspace["buildWorkbench"]["reviewBlocks"][0]
+        assert review_block["status"] == "edited"
+
+
+def test_patch_malformed_map_persists_validation_failure(tmp_path):
+    client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
+    created = client.post(
+        "/build-workbench/api/patch-proposals",
+        json={
+            "reviewBlockId": "rb:scenario:premise",
+            "authorEditedMarkdown": "A meteor opens the observatory vault.",
+        },
+    )
+    proposal_id = created.json()["proposal"]["id"]
+
+    response = client.post(
+        f"/build-workbench/api/patch-proposals/{proposal_id}/map",
+        json={"patches": "not-a-list"},
+    )
+
+    assert response.status_code == 400
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        proposal = record.workspace["buildWorkbench"]["patchProposals"][0]
+        assert proposal["id"] == proposal_id
+        assert proposal["status"] == "validation-failed"
+        assert proposal["mappingError"] == {"reason": "malformed_patch_payload"}
+
+
+def test_patch_stale_validate_persists_stale_status(tmp_path):
+    client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
+    created = client.post(
+        "/build-workbench/api/patch-proposals",
+        json={
+            "reviewBlockId": "rb:scenario:premise",
+            "authorEditedMarkdown": "A meteor opens the observatory vault.",
+        },
+    )
+    proposal_id = created.json()["proposal"]["id"]
+    mapped = client.post(
+        f"/build-workbench/api/patch-proposals/{proposal_id}/map",
+        json={
+            "ops": [
+                {
+                    "op": "replace",
+                    "path": "/premise",
+                    "value": "A meteor opens the observatory vault.",
+                }
+            ]
+        },
+    )
+    assert mapped.status_code == 200
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        stale_draft = dict(record.workspace["draftVersions"][0])
+        stale_draft["id"] = "draft_scn_2"
+        stale_draft["version"] = 2
+        workspace = dict(record.workspace)
+        workspace["draftVersions"] = [*workspace["draftVersions"], stale_draft]
+        record.workspace = workspace
+        session.flush()
+
+    response = client.post(
+        f"/build-workbench/api/patch-proposals/{proposal_id}/validate",
+    )
+
+    assert response.status_code == 400
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        proposal = record.workspace["buildWorkbench"]["patchProposals"][0]
+        assert proposal["status"] == "stale"
+        assert proposal["validation"]["reason"] == "stale_patch_base"
+
+
+def test_seal_endpoint_returns_readiness_blockers_when_not_ready(tmp_path):
+    client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
+
+    response = client.post("/build-workbench/api/seal", json={"productType": "scenario"})
+
+    assert response.status_code == 409
+    payload = response.json()
+    assert payload["detail"]["reason"] == "workbench_not_ready"
+    assert payload["detail"]["readiness"]["ready"] is False
+    assert any(
+        blocker["reason"] == "missing_required_review_block"
+        for blocker in payload["detail"]["readiness"]["blockers"]
+    )
+
+
+def test_seal_success_marks_session_sealed_and_revokes_owner_token(tmp_path, monkeypatch):
+    client = make_client(tmp_path)
+    create_stage_session(client, workspace=ready_scenario_workspace())
+    token = issue_owner_token(client)
+    authenticate_owner(client, token)
+    artifact_id = "art_sealed_success"
+    sealed_path = tmp_path / "artifacts" / "sealed.scenario-bundle.zip"
+
+    class FakeBundleTools:
+        def seal_scenario_bundle(self, request, workspace):
+            workspace.setdefault("buildWorkspace", {})["sealedScenarioBundle"] = {
+                "artifactId": artifact_id,
+                "draftId": "draft_scn_1",
+                "path": str(sealed_path),
+            }
+            workbench = workspace.setdefault("buildWorkbench", {})
+            session_data = workbench.setdefault("session", {})
+            session_data["sealedArtifacts"] = {
+                "scenario": {
+                    "artifactId": artifact_id,
+                    "path": str(sealed_path),
+                }
+            }
+            session_data["status"] = "sealed"
+            return {
+                "ok": True,
+                "scenarioBundle": {
+                    "artifactId": artifact_id,
+                    "draftId": "draft_scn_1",
+                    "path": str(sealed_path),
+                },
+            }
+
+    monkeypatch.setattr(
+        "trpg_service.api.build_workbench._bundle_tools",
+        lambda request: FakeBundleTools(),
+    )
+
+    response = client.post("/build-workbench/api/seal", json={"productType": "scenario"})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["scenarioBundle"]["artifactId"] == artifact_id
+    assert str(tmp_path) not in json.dumps(payload)
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        session_data = record.workspace["buildWorkbench"]["session"]
+        assert record.status == "sealed"
+        assert session_data["status"] == "sealed"
+        assert session_data["sealedArtifactIds"] == [artifact_id]
+        assert record.workspace["buildWorkspace"]["sealedScenarioBundle"]["artifactId"] == (
+            artifact_id
+        )
+
+    expired = client.get("/build-workbench/api/session")
+    assert expired.status_code == 401
+
+
+def test_download_endpoint_requires_owner_cookie(tmp_path):
+    client = make_client(tmp_path)
+    artifact_file = tmp_path / "downloads" / "safe-name.prepared-bundle.zip"
+    artifact_file.parent.mkdir()
+    artifact_file.write_bytes(b"downloadable bytes")
+    with session_scope(client.app.state.engine) as session:
+        artifact = add_artifact(
+            session,
+            ArtifactRecord(
+                kind="prepared-bundle",
+                project_id=None,
+                path=str(artifact_file),
+                sha256="2" * 64,
+                size_bytes=len(b"downloadable bytes"),
+                schema_name=None,
+                validation_status="skipped",
+                validation_report=None,
+                bundle_status="valid",
+                bundle_manifest={"bundleType": "prepared", "producedBy": "prepare"},
+                source={
+                    "type": "build-world-stage",
+                    "stageSessionId": "stg_workbench_api",
+                    "userId": "owner-200",
+                    "groupId": "group-100",
+                },
+            ),
+        )
+        artifact_id = artifact.id
+    create_stage_session(client, sealed_artifact_ids=[artifact_id])
+    token = issue_owner_token(client)
+
+    missing = client.get(f"/build-workbench/api/artifacts/{artifact_id}/download")
+    assert missing.status_code == 401
+
+    authenticate_owner(client, token)
+    response = client.get(f"/build-workbench/api/artifacts/{artifact_id}/download")
+
+    assert response.status_code == 200
+    assert response.content == b"downloadable bytes"
+    assert "safe-name.prepared-bundle.zip" in response.headers["content-disposition"]
+    assert str(tmp_path) not in response.headers["content-disposition"]
+    assert str(tmp_path) not in json.dumps(dict(response.headers))
+
+
+def test_session_actions_attach_pending_intent_and_archive_create(tmp_path):
+    client = owner_cookie_client(tmp_path)
+
+    attached = client.post(
+        "/build-workbench/api/sessions/attach-pending-intent",
+        json={"text": "Add a launch scene under the comet."},
+    )
+    assert attached.status_code == 200
+    assert attached.json()["pendingLaunchIntent"]["text"] == (
+        "Add a launch scene under the comet."
+    )
+
+    archived = client.post(
+        "/build-workbench/api/sessions/archive-and-create",
+        json={"commandText": "/build world a colder observatory"},
+    )
+    assert archived.status_code == 200
+    payload = archived.json()
+    assert payload["session"]["stageSessionId"] != "stg_workbench_api"
+    assert "token" not in json.dumps(payload).casefold()
+    assert client.cookies.get("build_workbench_owner_token")
+    with session_scope(client.app.state.engine) as session:
+        original = session.get(StageSessionRecord, "stg_workbench_api")
+        created = session.get(StageSessionRecord, payload["session"]["stageSessionId"])
+        assert original.status == "archived"
+        assert created.status == "active"
 
 
 def test_workbench_upload_reference_file(tmp_path):
