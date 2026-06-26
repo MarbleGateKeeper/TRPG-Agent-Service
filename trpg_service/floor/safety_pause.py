@@ -376,4 +376,3 @@ class SafetyPauseController:
         state.safety.active = False
         state.safety.resolution = "skip"
         return self._group_message(target_group_id, "已跳过刚才触发安全暂停的内容，可以继续。")
-
