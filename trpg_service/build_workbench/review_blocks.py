@@ -4,6 +4,11 @@ from copy import deepcopy
 import hashlib
 import json
 
+from trpg_service.stage_sessions.workspace_state import (
+    build_workbench,
+    draft_versions,
+)
+
 
 PRODUCT_TYPES = ("scenario", "background-package", "rule-package")
 CONFIRMED_STATUSES = {"accepted", "edited"}
@@ -201,9 +206,7 @@ def _persisted_or_derived_blocks(workspace) -> list[dict]:
 def _persisted_review_blocks(workspace) -> list[dict]:
     if not isinstance(workspace, dict):
         return []
-    workbench = workspace.get("buildWorkbench")
-    if not isinstance(workbench, dict):
-        return []
+    workbench = build_workbench(workspace)
     blocks = workbench.get("reviewBlocks")
     if not isinstance(blocks, list):
         return []
@@ -257,10 +260,9 @@ def _is_current_confirmed(stored: dict | None, current: dict) -> bool:
 
 def _latest_product_drafts(workspace: dict) -> dict[str, dict]:
     latest: dict[str, dict] = {}
-    drafts = workspace.get("draftVersions") if isinstance(workspace, dict) else None
-    if not isinstance(drafts, list):
+    if not isinstance(workspace, dict):
         return latest
-    for draft in drafts:
+    for draft in draft_versions(workspace):
         if not isinstance(draft, dict):
             continue
         draft_type = draft.get("draftType")
@@ -283,11 +285,7 @@ def _content_hash(value) -> str:
 
 
 def _build_workbench(workspace: dict) -> dict:
-    workbench = workspace.get("buildWorkbench")
-    if not isinstance(workbench, dict):
-        workbench = {}
-        workspace["buildWorkbench"] = workbench
-    return workbench
+    return build_workbench(workspace)
 
 
 def _version(draft: dict) -> int:

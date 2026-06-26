@@ -1,6 +1,13 @@
 from dataclasses import dataclass
 from uuid import uuid4
 
+from trpg_service.stage_sessions.workspace_state import (
+    append_draft,
+    draft_versions,
+    material_index,
+    workspace_index,
+)
+
 INDEX_KINDS = {
     "decisions": "decision",
     "pendingFacts": "fact",
@@ -33,13 +40,13 @@ class StageWorkspaceTools:
         return {"ok": True, "summary": entry}
 
     def update_workspace_index(self, request: dict, workspace: dict) -> dict:
-        workspace_index = workspace.setdefault("workspaceIndex", {})
+        index = workspace_index(workspace)
         changed: dict[str, list[dict]] = {}
         for index_key, id_prefix in INDEX_KINDS.items():
             entries = _index_entries(request.get(index_key), id_prefix)
             if not entries:
                 continue
-            target = workspace_index.setdefault(index_key, [])
+            target = index.setdefault(index_key, [])
             _upsert_index_entries(target, entries)
             changed[index_key] = entries
         if not changed:
@@ -48,9 +55,9 @@ class StageWorkspaceTools:
             "ok": True,
             "updated": changed,
             "workspaceIndex": {
-                key: list(workspace_index.get(key) or [])
+                key: list(index.get(key) or [])
                 for key in INDEX_KINDS
-                if workspace_index.get(key)
+                if index.get(key)
             },
         }
 
@@ -60,7 +67,7 @@ class StageWorkspaceTools:
             return {"ok": False, "reason": "missing_draft_type"}
         if "content" not in request:
             return {"ok": False, "reason": "missing_content"}
-        drafts = workspace.setdefault("draftVersions", [])
+        drafts = draft_versions(workspace)
         version = (
             max(
                 (
@@ -85,14 +92,14 @@ class StageWorkspaceTools:
                 else None
             ),
         }
-        drafts.append(entry)
-        return {"ok": True, "draft": entry}
+        stored = append_draft(workspace, entry)
+        return {"ok": True, "draft": stored}
 
     def read_draft_version(self, request: dict, workspace: dict) -> dict:
         draft_id = _request_string(request, "draftId")
         if draft_id is None:
             return {"ok": False, "reason": "missing_draft_id"}
-        for draft in workspace.get("draftVersions") or []:
+        for draft in draft_versions(workspace):
             if not isinstance(draft, dict):
                 continue
             if draft.get("id") == draft_id:
@@ -107,8 +114,7 @@ class StageWorkspaceTools:
         if not isinstance(material_id, str) or not material_id.strip():
             material = dict(material)
             material["id"] = f"mat_{uuid4().hex}"
-        material_index = workspace.setdefault("materialIndex", [])
-        material_index.append(material)
+        material_index(workspace).append(material)
         return {"ok": True, "material": material}
 
     def record_workspace_note(self, request: dict, workspace: dict) -> dict:

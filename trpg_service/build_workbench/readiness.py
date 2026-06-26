@@ -8,6 +8,7 @@ from trpg_service.build_workbench.review_blocks import (
     _current_review_blocks,
     _latest_product_drafts,
 )
+from trpg_service.stage_sessions.workspace_state import build_workbench, build_workspace
 
 
 OPEN_PATCH_STATUSES = {"drafted", "mapped", "ready", "stale", "validation-failed"}
@@ -317,15 +318,13 @@ def _library_confirmation_blockers(
 
 
 def _confirmation_ledger(workspace: dict, product_type: str) -> dict | None:
-    build_workspace = workspace.get("buildWorkspace")
-    if not isinstance(build_workspace, dict):
-        return None
-    ledgers = build_workspace.get("confirmationLedgers")
+    workspace_build = build_workspace(workspace)
+    ledgers = workspace_build.get("confirmationLedgers")
     if isinstance(ledgers, dict):
         ledger = ledgers.get(product_type)
         if isinstance(ledger, dict):
             return ledger
-    ledger = build_workspace.get("confirmationLedger")
+    ledger = workspace_build.get("confirmationLedger")
     return ledger if isinstance(ledger, dict) else None
 
 
@@ -514,10 +513,8 @@ def _canon_fidelity_report(
     draft: dict,
     product_type: str,
 ) -> dict | None:
-    build_workspace = workspace.get("buildWorkspace")
-    if not isinstance(build_workspace, dict):
-        return None
-    reports_by_product = build_workspace.get("canonFidelityReports")
+    workspace_build = build_workspace(workspace)
+    reports_by_product = workspace_build.get("canonFidelityReports")
     if not isinstance(reports_by_product, dict):
         return None
     reports = reports_by_product.get(product_type)
@@ -697,8 +694,7 @@ def _artifact_verified(material: dict) -> bool:
 
 
 def _workbench(workspace: dict) -> dict:
-    workbench = workspace.get("buildWorkbench")
-    return workbench if isinstance(workbench, dict) else {}
+    return build_workbench(workspace)
 
 
 def _text(value) -> str | None:

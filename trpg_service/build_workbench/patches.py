@@ -10,6 +10,12 @@ from trpg_service.build_workbench.review_blocks import (
     record_review_block_decision,
     record_review_block_shown,
 )
+from trpg_service.stage_sessions.workspace_state import (
+    append_draft,
+    build_workbench,
+    draft_versions,
+    runtime_context,
+)
 
 
 PATCH_OPERATIONS = {"add", "remove", "replace"}
@@ -189,8 +195,7 @@ def apply_patch_proposal(workspace, proposal_id) -> dict:
         apply_error = _try_apply_operation(content, op)
         if apply_error is not None:
             return _validation_failed(proposal, **apply_error)
-    new_draft = _new_draft(draft, content)
-    workspace.setdefault("draftVersions", []).append(new_draft)
+    new_draft = append_draft(workspace, _new_draft(draft, content))
     event_id = _new_id("evt_patch_applied")
     proposal["status"] = "applied"
     proposal["appliedDraftId"] = new_draft["id"]
@@ -254,10 +259,7 @@ def _current_review_block(workspace: dict, review_block_id) -> dict | None:
 
 
 def _patch_proposals(workspace: dict) -> list:
-    workbench = workspace.get("buildWorkbench")
-    if not isinstance(workbench, dict):
-        workbench = {}
-        workspace["buildWorkbench"] = workbench
+    workbench = build_workbench(workspace)
     proposals = workbench.get("patchProposals")
     if not isinstance(proposals, list):
         proposals = []
@@ -483,10 +485,7 @@ def _current_draft(workspace: dict, proposal: dict) -> dict | None:
 
 
 def _draft_by_id(workspace: dict, draft_id) -> dict | None:
-    drafts = workspace.get("draftVersions")
-    if not isinstance(drafts, list):
-        return None
-    for draft in drafts:
+    for draft in draft_versions(workspace):
         if isinstance(draft, dict) and draft.get("id") == draft_id:
             return draft
     return None
@@ -533,18 +532,17 @@ def _value_at_path(value, path):
 def _author_id(workspace: dict, explicit) -> str | None:
     if isinstance(explicit, str) and explicit.strip():
         return explicit.strip()
-    runtime = workspace.get("_runtimeContext")
+    runtime = runtime_context(workspace)
     if isinstance(runtime, dict):
         user_id = runtime.get("userId")
         if isinstance(user_id, str) and user_id.strip():
             return user_id.strip()
-    workbench = workspace.get("buildWorkbench")
-    if isinstance(workbench, dict):
-        session = workbench.get("session")
-        if isinstance(session, dict):
-            owner_id = session.get("ownerUserId")
-            if isinstance(owner_id, str) and owner_id.strip():
-                return owner_id.strip()
+    workbench = build_workbench(workspace)
+    session = workbench.get("session")
+    if isinstance(session, dict):
+        owner_id = session.get("ownerUserId")
+        if isinstance(owner_id, str) and owner_id.strip():
+            return owner_id.strip()
     return None
 
 

@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 import json
 
+from trpg_service.stage_sessions.workspace_state import build_workspace
+
 
 @dataclass
 class StageBuildLedgerTools:
@@ -197,17 +199,17 @@ def _build_confirmation_ledger(
     *,
     product_type: str | None = None,
 ) -> dict:
-    build_workspace = workspace.setdefault("buildWorkspace", {})
+    workspace_build = build_workspace(workspace)
     product_type = product_type or "scenario"
-    ledger = build_workspace.get("confirmationLedger")
+    ledger = workspace_build.get("confirmationLedger")
     if not isinstance(ledger, dict):
         ledger = _new_confirmation_ledger(product_type)
-        build_workspace["confirmationLedger"] = ledger
+        workspace_build["confirmationLedger"] = ledger
     elif _request_string(ledger, "productType") not in {None, product_type}:
-        ledgers = build_workspace.setdefault("confirmationLedgers", {})
+        ledgers = workspace_build.setdefault("confirmationLedgers", {})
         if not isinstance(ledgers, dict):
             ledgers = {}
-            build_workspace["confirmationLedgers"] = ledgers
+            workspace_build["confirmationLedgers"] = ledgers
         product_ledger = ledgers.get(product_type)
         if not isinstance(product_ledger, dict):
             product_ledger = _new_confirmation_ledger(product_type)
@@ -236,11 +238,11 @@ def _new_confirmation_ledger(product_type: str) -> dict:
 
 
 def _canon_fidelity_reports(workspace: dict, *, product_type: str) -> list:
-    build_workspace = workspace.setdefault("buildWorkspace", {})
-    reports_by_product = build_workspace.get("canonFidelityReports")
+    workspace_build = build_workspace(workspace)
+    reports_by_product = workspace_build.get("canonFidelityReports")
     if not isinstance(reports_by_product, dict):
         reports_by_product = {}
-        build_workspace["canonFidelityReports"] = reports_by_product
+        workspace_build["canonFidelityReports"] = reports_by_product
     reports = reports_by_product.get(product_type)
     if not isinstance(reports, list):
         reports = []
@@ -249,11 +251,11 @@ def _canon_fidelity_reports(workspace: dict, *, product_type: str) -> list:
 
 
 def _rule_package_verification_reports(workspace: dict) -> dict:
-    build_workspace = workspace.setdefault("buildWorkspace", {})
-    reports = build_workspace.get("rulePackageVerificationReports")
+    workspace_build = build_workspace(workspace)
+    reports = workspace_build.get("rulePackageVerificationReports")
     if not isinstance(reports, dict):
         reports = {}
-        build_workspace["rulePackageVerificationReports"] = reports
+        workspace_build["rulePackageVerificationReports"] = reports
     return reports
 
 
