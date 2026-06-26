@@ -9,6 +9,8 @@ interface InspectorPanelProps {
   reviewDecisions: Record<string, string>;
   onSelectReviewBlock: (reviewBlockId: string) => void;
   onDecision: (reviewBlockId: string, decision: string) => void;
+  isReadOnly: boolean;
+  readOnlyGuidance: string;
 }
 
 function blockerLabel(blocker: Readiness["blockers"][number]): string {
@@ -38,6 +40,8 @@ export default function InspectorPanel({
   reviewDecisions,
   onSelectReviewBlock,
   onDecision,
+  isReadOnly,
+  readOnlyGuidance,
 }: InspectorPanelProps) {
   const blockerCount = readiness.blockers.filter((blocker) => blocker.severity !== "warning").length;
   const warningCount = readiness.blockers.length - blockerCount;
@@ -88,6 +92,7 @@ export default function InspectorPanel({
       </div>
 
       <div className="review-list">
+        {isReadOnly && <p className="terminal-guidance">{readOnlyGuidance}</p>}
         {reviewBlocks.map((reviewBlock) => (
           <article
             className={`review-item ${reviewBlock.id === selectedReviewBlockId ? "selected" : ""} severity-${reviewBlock.required ? "blocker" : "warning"}`}
@@ -101,15 +106,15 @@ export default function InspectorPanel({
               <em>{reviewDecisions[reviewBlock.id] ?? reviewBlock.status}</em>
             </button>
             <div className="decision-row">
-              <button type="button" onClick={() => onDecision(reviewBlock.id, "approve")}>
+              <button type="button" disabled={isReadOnly} onClick={() => onDecision(reviewBlock.id, "approve")}>
                 <Check size={14} />
                 approve
               </button>
-              <button type="button" onClick={() => onDecision(reviewBlock.id, "needs_patch")}>
+              <button type="button" disabled={isReadOnly} onClick={() => onDecision(reviewBlock.id, "needs_patch")}>
                 <Edit3 size={14} />
                 patch
               </button>
-              <button type="button" onClick={() => onDecision(reviewBlock.id, "reject")}>
+              <button type="button" disabled={isReadOnly} onClick={() => onDecision(reviewBlock.id, "reject")}>
                 <X size={14} />
                 reject
               </button>

@@ -6,13 +6,24 @@ interface MaterialPanelProps {
   materials: MaterialItem[];
   selectedMaterialId: string;
   onSelectMaterial: (material: MaterialItem) => void;
+  isReadOnly: boolean;
+  readOnlyGuidance: string;
 }
 
-export default function MaterialPanel({ materials, selectedMaterialId, onSelectMaterial }: MaterialPanelProps) {
+export default function MaterialPanel({
+  materials,
+  selectedMaterialId,
+  onSelectMaterial,
+  isReadOnly,
+  readOnlyGuidance,
+}: MaterialPanelProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [queuedFile, setQueuedFile] = useState<string>("No local file queued");
 
   function handleFiles(files: FileList | null) {
+    if (isReadOnly) {
+      return;
+    }
     const file = files?.[0];
     if (file) {
       setQueuedFile(`${file.name} · waiting for ArtifactRegistry import`);
@@ -32,21 +43,36 @@ export default function MaterialPanel({ materials, selectedMaterialId, onSelectM
       <button
         className="dropzone"
         type="button"
-        onClick={() => inputRef.current?.click()}
-        onDragOver={(event) => event.preventDefault()}
+        disabled={isReadOnly}
+        onClick={() => {
+          if (!isReadOnly) {
+            inputRef.current?.click();
+          }
+        }}
+        onDragOver={(event) => {
+          event.preventDefault();
+          if (isReadOnly) {
+            event.dataTransfer.dropEffect = "none";
+          }
+        }}
         onDrop={(event) => {
           event.preventDefault();
+          if (isReadOnly) {
+            return;
+          }
           handleFiles(event.dataTransfer.files);
         }}
       >
         <Upload size={20} />
-        <span>Drop or select upload</span>
+        <span>{isReadOnly ? "Uploads disabled" : "Drop or select upload"}</span>
         <small>{queuedFile}</small>
       </button>
+      {isReadOnly && <p className="terminal-guidance">{readOnlyGuidance}</p>}
       <input
         ref={inputRef}
         className="sr-only"
         type="file"
+        disabled={isReadOnly}
         onChange={(event) => handleFiles(event.target.files)}
       />
 

@@ -758,6 +758,7 @@ button {
 .material-reference,
 .patch-row,
 .retention-warning,
+.terminal-notice,
 .custody-note {
   display: flex;
   align-items: flex-start;
@@ -791,6 +792,7 @@ button {
 .version-row p,
 .patch-row p,
 .retention-warning p,
+.terminal-notice p,
 .custody-note p,
 .retention-copy {
   margin: 4px 0 0;
@@ -989,6 +991,20 @@ button {
   cursor: pointer;
 }
 
+.decision-row button:disabled,
+.dropzone:disabled,
+.command-bar input:disabled,
+.command-bar button[type="submit"]:disabled {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+
+.decision-row button:disabled,
+.command-bar button[type="submit"]:disabled {
+  background: rgba(6, 17, 19, 0.52);
+  color: var(--faint);
+}
+
 .patch-list {
   display: grid;
   gap: 10px;
@@ -1003,6 +1019,19 @@ button {
 .retention-warning {
   margin: 12px;
   color: var(--rose);
+}
+
+.terminal-notice {
+  margin: 12px;
+  color: var(--gold);
+}
+
+.terminal-guidance {
+  margin: 0 12px 10px;
+  overflow-wrap: anywhere;
+  color: var(--gold);
+  font-size: 12px;
+  line-height: 1.45;
 }
 
 .download-list {
@@ -1041,6 +1070,12 @@ button {
   background: rgba(64, 224, 208, 0.06);
   color: var(--cyan);
   cursor: pointer;
+}
+
+.dropzone:disabled {
+  border-style: solid;
+  background: rgba(96, 119, 117, 0.08);
+  color: var(--faint);
 }
 
 .dropzone span {
@@ -1125,6 +1160,11 @@ button {
   color: var(--text);
   font-size: 13px;
   padding: 0 12px;
+}
+
+.command-bar input:disabled {
+  border-color: var(--line);
+  background: rgba(6, 17, 19, 0.54);
 }
 
 .command-bar button[type="submit"] {

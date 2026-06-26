@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from zipfile import ZipFile
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -227,6 +228,26 @@ def owner_cookie_client(tmp_path: Path, *, workspace: dict | None = None) -> Tes
     return client
 
 
+def terminal_owner_cookie_client(
+    tmp_path: Path,
+    *,
+    status: str = "sealed",
+    workbench_status: str | None = None,
+    workspace: dict | None = None,
+) -> TestClient:
+    client = make_client(tmp_path)
+    workspace = workspace or scenario_workspace()
+    workspace["buildWorkbench"]["session"]["status"] = workbench_status or status
+    create_stage_session(client, workspace=workspace)
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        record.status = status
+        session.flush()
+    token = issue_owner_token(client)
+    authenticate_owner(client, token)
+    return client
+
+
 def stage_session_count(client: TestClient) -> int:
     with session_scope(client.app.state.engine) as session:
         return len(list(session.scalars(select(StageSessionRecord))))
@@ -303,6 +324,17 @@ def test_workbench_shell_serves_html(tmp_path):
     assert "Private Observatory Draft" not in response.text
     assert "owner-200" not in response.text
     assert "bw_private_token_marker" not in response.text
+
+
+def test_workbench_shortcut_serves_shell_for_home_cta(tmp_path):
+    client = make_client(tmp_path)
+
+    response = client.get("/workbench")
+
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+    assert 'id="root"' in response.text
+    assert "Build Workbench" in response.text
 
 
 def test_workbench_static_assets_mount_even_before_build(tmp_path, monkeypatch):
@@ -558,6 +590,128 @@ def test_message_endpoint_targets_existing_stage_session(tmp_path, monkeypatch):
             "selected_material_ids": ["mat_1"],
         }
     ]
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "kwargs"),
+    [
+        ("post", "/build-workbench/api/messages", {"json": {"text": "Revise this."}}),
+        (
+            "post",
+            "/build-workbench/api/materials/upload",
+            {"files": {"file": ("notes.txt", b"reference upload text", "text/plain")}},
+        ),
+        (
+            "post",
+            "/build-workbench/api/review-blocks/rb:scenario:premise/decision",
+            {"json": {"decision": "accepted", "note": "Ready."}},
+        ),
+        (
+            "post",
+            "/build-workbench/api/patch-proposals",
+            {
+                "json": {
+                    "reviewBlockId": "rb:scenario:premise",
+                    "authorEditedMarkdown": "A meteor opens the observatory vault.",
+                }
+            },
+        ),
+        ("post", "/build-workbench/api/seal", {"json": {"productType": "scenario"}}),
+        (
+            "post",
+            "/build-workbench/api/delivery/notify-qq",
+            {"json": {"artifactIds": ["art_terminal"]}},
+        ),
+    ],
+)
+def test_terminal_workbench_token_cannot_write(tmp_path, method, path, kwargs):
+    client = terminal_owner_cookie_client(tmp_path, workspace=ready_scenario_workspace())
+
+    response = getattr(client, method)(path, **kwargs)
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "workbench_not_active"
+
+
+@pytest.mark.parametrize("status", ["sealed", "expired", "archived"])
+def test_terminal_workbench_statuses_cannot_send_messages(tmp_path, status):
+    client = terminal_owner_cookie_client(
+        tmp_path,
+        status=status,
+        workspace=ready_scenario_workspace(),
+    )
+
+    response = client.post(
+        "/build-workbench/api/messages",
+        json={"text": "Revise this."},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "workbench_not_active"
+
+
+@pytest.mark.parametrize(
+    ("stage_status", "workbench_status"),
+    [("active", "sealed"), ("sealed", "active")],
+)
+def test_mismatched_terminal_status_source_cannot_write(
+    tmp_path,
+    stage_status,
+    workbench_status,
+):
+    workspace = ready_scenario_workspace()
+    workspace["buildWorkbench"]["session"]["status"] = workbench_status
+    client = terminal_owner_cookie_client(
+        tmp_path,
+        status=stage_status,
+        workbench_status=workbench_status,
+        workspace=workspace,
+    )
+
+    response = client.post(
+        "/build-workbench/api/messages",
+        json={"text": "Revise this."},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "workbench_not_active"
+
+
+@pytest.mark.parametrize(
+    ("stage_status", "workbench_status", "expected_status"),
+    [("active", "sealed", "sealed"), ("sealed", "active", "sealed")],
+)
+def test_mismatched_terminal_status_source_reads_as_terminal(
+    tmp_path,
+    stage_status,
+    workbench_status,
+    expected_status,
+):
+    workspace = ready_scenario_workspace()
+    workspace["buildWorkbench"]["session"]["status"] = workbench_status
+    client = terminal_owner_cookie_client(
+        tmp_path,
+        status=stage_status,
+        workbench_status=workbench_status,
+        workspace=workspace,
+    )
+
+    response = client.get("/build-workbench/api/session")
+
+    assert response.status_code == 200
+    assert response.json()["session"]["status"] == expected_status
+
+
+def test_terminal_workbench_token_can_read_session_and_preview(tmp_path):
+    client = terminal_owner_cookie_client(tmp_path, workspace=scenario_workspace())
+
+    session_response = client.get("/build-workbench/api/session")
+    preview_response = client.get("/build-workbench/api/preview")
+
+    assert session_response.status_code == 200
+    assert session_response.json()["session"]["status"] == "sealed"
+    assert preview_response.status_code == 200
+    assert preview_response.json()["stageSessionId"] == "stg_workbench_api"
 
 
 def test_patch_endpoints_create_validate_apply(tmp_path):

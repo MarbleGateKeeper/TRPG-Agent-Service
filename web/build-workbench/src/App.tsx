@@ -8,7 +8,22 @@ import HomePage from "./components/HomePage";
 import InspectorPanel from "./components/InspectorPanel";
 import MaterialPanel from "./components/MaterialPanel";
 import WorldLayerTree from "./components/WorldLayerTree";
-import type { MaterialItem, WorkbenchPreview } from "./types";
+import type { MaterialItem, WorkbenchPreview, WorkbenchStatus } from "./types";
+
+const terminalWorkbenchStatuses = new Set<WorkbenchStatus>(["sealed", "expired", "archived"]);
+
+function terminalStatusGuidance(status: WorkbenchStatus): string {
+  switch (status) {
+    case "sealed":
+      return "This workbench is sealed. Download sealed artifacts or restore/archive-create a new workbench before writing.";
+    case "expired":
+      return "This workbench is expired. Download retained artifacts if available, then restore/archive-create before writing.";
+    case "archived":
+      return "This workbench is archived. Download retained artifacts or archive-create a new workbench before writing.";
+    default:
+      return "";
+  }
+}
 
 function isPrivateWorkbenchRoute(pathname: string): boolean {
   if (pathname.startsWith("/workbench")) {
@@ -83,6 +98,9 @@ export default function App() {
   const sourceMaterials = currentPreview.materials?.length ? currentPreview.materials : currentPreview.sourceMaterials;
   const reviewBlocks = currentPreview.ledgers.reviewBlocks;
   const patchProposals = currentPreview.ledgers.patchProposals;
+  const sessionStatus = currentPreview.session.status;
+  const isReadOnlySession = terminalWorkbenchStatuses.has(sessionStatus);
+  const readOnlyGuidance = terminalStatusGuidance(sessionStatus);
 
   const selectedLayer =
     currentPreview.worldLayers.find((layer) => layer.id === selectedLayerId) ?? currentPreview.worldLayers[0];
@@ -135,11 +153,17 @@ export default function App() {
   }
 
   function updateReviewDecision(reviewBlockId: string, decision: string) {
+    if (isReadOnlySession) {
+      return;
+    }
     setReviewDecisions((current) => ({ ...current, [reviewBlockId]: decision }));
     setSelectedReviewBlockId(reviewBlockId);
   }
 
   function submitCommand(command: string) {
+    if (isReadOnlySession) {
+      return;
+    }
     const context = [
       selectedBlock ? `block=${selectedBlock.id}` : "",
       selectedMaterial ? `material=${selectedMaterial.id}` : "",
@@ -194,17 +218,22 @@ export default function App() {
           reviewDecisions={reviewDecisions}
           onSelectReviewBlock={setSelectedReviewBlockId}
           onDecision={updateReviewDecision}
+          isReadOnly={isReadOnlySession}
+          readOnlyGuidance={readOnlyGuidance}
         />
         <DownloadPanel
           downloads={currentPreview.downloads}
           readiness={currentPreview.readiness}
           session={currentPreview.session}
+          readOnlyGuidance={readOnlyGuidance}
         />
       </aside>
       <MaterialPanel
         materials={sourceMaterials}
         selectedMaterialId={selectedMaterial.id}
         onSelectMaterial={selectMaterial}
+        isReadOnly={isReadOnlySession}
+        readOnlyGuidance={readOnlyGuidance}
       />
       <CommandBar
         selectedBlock={selectedBlock}
@@ -212,6 +241,8 @@ export default function App() {
         selectedReviewBlock={selectedReviewBlock}
         commandHistory={commandHistory}
         onSubmit={submitCommand}
+        isReadOnly={isReadOnlySession}
+        readOnlyGuidance={readOnlyGuidance}
       />
     </AppShell>
   );

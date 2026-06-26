@@ -42,6 +42,7 @@ from trpg_service.storage.repositories import get_stage_session, list_stage_sess
 
 router = APIRouter(prefix="/build-workbench/api", tags=["build-workbench"])
 OWNER_TOKEN_COOKIE = "build_workbench_owner_token"
+TERMINAL_WORKBENCH_STATUSES = {"sealed", "archived", "expired"}
 
 
 def _material_service(request: Request) -> BuildWorkbenchMaterialService:
@@ -200,6 +201,52 @@ def _stage_session_context_from_consumed(request: Request, consumed, token: str)
         }
 
 
+def _context_is_active_writable_workbench(context: dict) -> bool:
+    statuses: list[str] = []
+    stage_status = context.get("stage_session_status")
+    if isinstance(stage_status, str) and stage_status.strip():
+        statuses.append(stage_status.strip().casefold())
+
+    workspace = context.get("workspace")
+    workspace = workspace if isinstance(workspace, dict) else {}
+    workbench = workspace.get("buildWorkbench")
+    workbench = workbench if isinstance(workbench, dict) else {}
+    session_data = workbench.get("session")
+    session_data = session_data if isinstance(session_data, dict) else {}
+    session_status = session_data.get("status")
+    if isinstance(session_status, str) and session_status.strip():
+        statuses.append(session_status.strip().casefold())
+
+    return all(status == "active" for status in statuses)
+
+
+def _require_active_writable_workbench(context: dict) -> None:
+    if not _context_is_active_writable_workbench(context):
+        raise HTTPException(status_code=409, detail="workbench_not_active")
+
+
+def _normalized_status(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    status = value.strip().casefold()
+    return status or None
+
+
+def _session_status(context: dict, session_data: dict) -> str | None:
+    stage_status = _normalized_status(context.get("stage_session_status"))
+    workspace_status = _normalized_status(session_data.get("status"))
+    statuses = [status for status in (stage_status, workspace_status) if status]
+    for status in statuses:
+        if status in TERMINAL_WORKBENCH_STATUSES:
+            return status
+    for status in statuses:
+        if status != "active":
+            return status
+    if workspace_status is not None:
+        return workspace_status
+    return stage_status
+
+
 def _save_workspace(request: Request, stage_session_id: str, workspace: dict) -> None:
     with session_scope(request.app.state.engine) as session:
         stage_session = get_stage_session(session, stage_session_id)
@@ -219,7 +266,7 @@ def _session_payload(context: dict) -> dict:
         "stageSessionId": context["stage_session_id"],
         "ownerUserId": context["owner_user_id"],
         "groupId": context["group_id"],
-        "status": session_data.get("status") or context.get("stage_session_status"),
+        "status": _session_status(context, session_data),
     }
     for source_key, target_key in (
         ("artifactRetentionExpiresAt", "artifactRetentionExpiresAt"),
@@ -511,6 +558,7 @@ async def archive_and_create_session(request: Request):
 async def attach_pending_intent(request: Request) -> dict:
     payload = await _request_payload(request)
     context = _stage_session_context(request, fields=payload)
+    _require_active_writable_workbench(context)
     text = _text(payload.get("text")) or _text(payload.get("pendingLaunchIntent"))
     if text is None:
         raise HTTPException(status_code=400, detail="pending_intent_empty")
@@ -568,6 +616,7 @@ async def upload_material(request: Request) -> dict:
     if file is None:
         raise HTTPException(status_code=400, detail="missing_file")
     context = _stage_session_context(request, fields=fields)
+    _require_active_writable_workbench(context)
     try:
         material = _material_service(request).store_upload(
             stage_session_id=context["stage_session_id"],
@@ -601,6 +650,7 @@ async def upload_material(request: Request) -> dict:
 async def attach_material_to_message(materialId: str, request: Request) -> dict:
     fields = await parse_request_fields(request)
     context = _stage_session_context(request, fields=fields)
+    _require_active_writable_workbench(context)
     stage_session_id = context["stage_session_id"]
     workspace = context["workspace"]
     result = _material_service(request).attach_to_message(workspace, materialId)
@@ -614,6 +664,7 @@ async def attach_material_to_message(materialId: str, request: Request) -> dict:
 async def import_material_artifact(materialId: str, request: Request) -> dict:
     fields = await parse_request_fields(request)
     context = _stage_session_context(request, fields=fields)
+    _require_active_writable_workbench(context)
     try:
         material = _material_service(request).import_material_as_artifact(
             stage_session_id=context["stage_session_id"],
@@ -635,7 +686,6 @@ def review_blocks(request: Request) -> dict:
     blocks = derive_review_blocks(workspace)
     workspace.setdefault("buildWorkbench", {})["reviewBlocks"] = blocks
     _workbench_readiness(workspace, "scenario")
-    _save_workspace(request, context["stage_session_id"], workspace)
     return {"reviewBlocks": _redact_paths(blocks)}
 
 
@@ -643,6 +693,7 @@ def review_blocks(request: Request) -> dict:
 async def review_block_shown(blockId: str, request: Request) -> dict:
     payload = await _request_payload(request)
     context = _stage_session_context(request, fields=payload)
+    _require_active_writable_workbench(context)
     workspace = context["workspace"]
     event_id = _text(payload.get("eventId")) or f"evt_bw_show_{uuid4().hex}"
     result = record_review_block_shown(workspace, blockId, event_id)
@@ -662,6 +713,7 @@ async def review_block_shown(blockId: str, request: Request) -> dict:
 async def review_block_decision(blockId: str, request: Request) -> dict:
     payload = await _request_payload(request)
     context = _stage_session_context(request, fields=payload)
+    _require_active_writable_workbench(context)
     workspace = context["workspace"]
     event_id = _text(payload.get("eventId")) or f"evt_bw_decision_{uuid4().hex}"
     result = record_review_block_decision(
@@ -688,6 +740,7 @@ async def review_block_decision(blockId: str, request: Request) -> dict:
 async def send_message(request: Request) -> dict:
     payload = await _request_payload(request)
     context = _stage_session_context(request, fields=payload)
+    _require_active_writable_workbench(context)
     text = _text(payload.get("text")) or _text(payload.get("message"))
     if text is None:
         raise HTTPException(status_code=400, detail="message_text_empty")
@@ -717,6 +770,7 @@ def patch_proposals(request: Request) -> dict:
 async def create_patch(request: Request) -> dict:
     payload = await _request_payload(request)
     context = _stage_session_context(request, fields=payload)
+    _require_active_writable_workbench(context)
     result = create_patch_proposal(
         context["workspace"],
         payload.get("reviewBlockId"),
@@ -734,6 +788,7 @@ async def create_patch(request: Request) -> dict:
 async def map_patch(proposalId: str, request: Request) -> dict:
     payload = await _request_payload(request)
     context = _stage_session_context(request, fields=payload)
+    _require_active_writable_workbench(context)
     structured_patch = payload.get("structuredPatch")
     if structured_patch is None:
         structured_patch = payload
@@ -754,6 +809,7 @@ async def map_patch(proposalId: str, request: Request) -> dict:
 async def validate_patch(proposalId: str, request: Request) -> dict:
     payload = await _request_payload(request)
     context = _stage_session_context(request, fields=payload)
+    _require_active_writable_workbench(context)
     result = validate_patch_proposal(context["workspace"], proposalId)
     if result.get("ok") is not True:
         _save_then_raise_service_error(
@@ -771,6 +827,7 @@ async def validate_patch(proposalId: str, request: Request) -> dict:
 async def apply_patch(proposalId: str, request: Request) -> dict:
     payload = await _request_payload(request)
     context = _stage_session_context(request, fields=payload)
+    _require_active_writable_workbench(context)
     result = apply_patch_proposal(context["workspace"], proposalId)
     if result.get("ok") is not True:
         _save_then_raise_service_error(
@@ -788,6 +845,7 @@ async def apply_patch(proposalId: str, request: Request) -> dict:
 async def reject_patch(proposalId: str, request: Request) -> dict:
     payload = await _request_payload(request)
     context = _stage_session_context(request, fields=payload)
+    _require_active_writable_workbench(context)
     result = reject_patch_proposal(context["workspace"], proposalId, note=payload.get("note"))
     if result.get("ok") is not True:
         _save_then_raise_service_error(
@@ -808,7 +866,6 @@ def readiness(
 ) -> dict:
     context = _stage_session_context(request)
     readiness_payload = _workbench_readiness(context["workspace"], productType)
-    _save_workspace(request, context["stage_session_id"], context["workspace"])
     return {"readiness": _redact_paths(readiness_payload)}
 
 
@@ -816,6 +873,7 @@ def readiness(
 async def seal(request: Request):
     payload = await _request_payload(request)
     context = _stage_session_context(request, fields=payload)
+    _require_active_writable_workbench(context)
     product_type = _text(payload.get("productType")) or "scenario"
     readiness_payload = _workbench_readiness(context["workspace"], product_type)
     if readiness_payload.get("ready") is not True:
@@ -849,6 +907,7 @@ async def seal(request: Request):
 async def notify_qq(request: Request) -> dict:
     payload = await _request_payload(request)
     context = _stage_session_context(request, fields=payload)
+    _require_active_writable_workbench(context)
     workspace = context["workspace"]
     workbench = workspace.setdefault("buildWorkbench", {})
     notifications = workbench.setdefault("deliveryNotifications", [])

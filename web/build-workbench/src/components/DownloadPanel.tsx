@@ -5,6 +5,7 @@ interface DownloadPanelProps {
   downloads: DownloadableArtifact[];
   readiness: Readiness;
   session: WorkbenchSession;
+  readOnlyGuidance: string;
 }
 
 function downloadHref(artifactId: string): string {
@@ -23,7 +24,7 @@ function manifestLabel(artifact: DownloadableArtifact): string {
   return artifact.artifactId;
 }
 
-export default function DownloadPanel({ downloads, readiness, session }: DownloadPanelProps) {
+export default function DownloadPanel({ downloads, readiness, session, readOnlyGuidance }: DownloadPanelProps) {
   return (
     <section className="download-panel panel" aria-label="Downloadable artifacts">
       <div className="panel-heading">
@@ -38,6 +39,13 @@ export default function DownloadPanel({ downloads, readiness, session }: Downloa
         <div className="retention-warning">
           <AlertTriangle size={16} />
           <p>Review block / patch proposal gates still block seal. Current files are preview/runtime contracts only.</p>
+        </div>
+      )}
+
+      {readOnlyGuidance && (
+        <div className="terminal-notice">
+          <PackageCheck size={16} />
+          <p>{readOnlyGuidance}</p>
         </div>
       )}
 

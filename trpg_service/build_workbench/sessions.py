@@ -60,7 +60,10 @@ def _session_last_activity(stage_session: StageSessionRecord) -> datetime:
         try:
             return _aware_utc(datetime.fromisoformat(last_activity))
         except ValueError:
-            return _aware_utc(stage_session.updated_at)
+            return min(
+                _aware_utc(stage_session.updated_at),
+                _aware_utc(stage_session.created_at),
+            )
     return _aware_utc(stage_session.updated_at)
 
 
@@ -300,6 +303,8 @@ class BuildWorkbenchSessionService:
             group_id=group_id,
             user_id=owner_user_id,
             status="active",
+            created_at=timestamp,
+            updated_at=timestamp,
             workspace={
                 "buildWorkbench": {
                     "session": {
@@ -337,6 +342,7 @@ class BuildWorkbenchSessionService:
         workbench["session"] = session_data
         workspace["buildWorkbench"] = workbench
         stage_session.workspace = workspace
+        stage_session.updated_at = timestamp
 
     def _set_pending_intent(
         self,
@@ -360,6 +366,7 @@ class BuildWorkbenchSessionService:
         workbench["session"] = session_data
         workspace["buildWorkbench"] = workbench
         stage_session.workspace = workspace
+        stage_session.updated_at = timestamp
         return pending
 
     def _active_matching_records(
@@ -411,6 +418,7 @@ class BuildWorkbenchSessionService:
         workspace["buildWorkbench"] = workbench
         stage_session.status = status
         stage_session.workspace = workspace
+        stage_session.updated_at = timestamp
         if revoke_tokens:
             revoke_build_workbench_tokens_for_session(
                 session,

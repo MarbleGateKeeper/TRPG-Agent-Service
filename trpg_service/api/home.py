@@ -52,6 +52,11 @@ def home_page():
     return _frontend_shell()
 
 
+@router.get("/workbench", include_in_schema=False)
+def workbench_shortcut_shell():
+    return _frontend_shell()
+
+
 @router.get("/build-workbench/{stage_session_id}", include_in_schema=False)
 def workbench_shell(stage_session_id: str):
     if stage_session_id in RESERVED_WORKBENCH_PATHS:
