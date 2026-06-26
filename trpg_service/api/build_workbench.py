@@ -11,6 +11,13 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from trpg_service.api.multipart import parse_multipart_request, parse_request_fields
 from trpg_service.build_workbench.downloads import BuildWorkbenchDownloadService
+from trpg_service.build_workbench.facade import (
+    WorkbenchContext,
+    require_active_writable,
+    sealed_artifact_ids,
+    service_error,
+    session_payload,
+)
 from trpg_service.build_workbench.materials import (
     BuildWorkbenchMaterialService,
     safe_artifact_summary,
@@ -32,6 +39,9 @@ from trpg_service.build_workbench.review_blocks import (
 from trpg_service.build_workbench.session_runner import BuildWorkbenchSessionRunner
 from trpg_service.build_workbench.sessions import BuildWorkbenchSessionService
 from trpg_service.build_workbench.tokens import BuildWorkbenchTokenService
+from trpg_service.build_workbench.workspace_view import (
+    patch_proposals as workspace_patch_proposals,
+)
 from trpg_service.engine_bridge.bundle import BundleBridge
 from trpg_service.engine_bridge.rule_package import RulePackageVerificationBridge
 from trpg_service.engine_bridge.validate import ValidationBridge
@@ -42,7 +52,6 @@ from trpg_service.storage.repositories import get_stage_session, list_stage_sess
 
 router = APIRouter(prefix="/build-workbench/api", tags=["build-workbench"])
 OWNER_TOKEN_COOKIE = "build_workbench_owner_token"
-TERMINAL_WORKBENCH_STATUSES = {"sealed", "archived", "expired"}
 
 
 def _material_service(request: Request) -> BuildWorkbenchMaterialService:
@@ -155,7 +164,7 @@ def _stage_session_context(
     fields: dict | None = None,
     stage_session_id: str | None = None,
     owner_user_id: str | None = None,
-) -> dict:
+) -> WorkbenchContext:
     token = _owner_token_from_request(request, fields)
     if token is None:
         raise HTTPException(status_code=401, detail="missing_owner_token")
@@ -181,7 +190,7 @@ def _stage_session_context(
     return _stage_session_context_from_consumed(request, consumed, token)
 
 
-def _stage_session_context_from_consumed(request: Request, consumed, token: str) -> dict:
+def _stage_session_context_from_consumed(request: Request, consumed, token: str) -> WorkbenchContext:
     with session_scope(request.app.state.engine) as session:
         stage_session = get_stage_session(session, consumed.stage_session_id)
         if stage_session is None:
@@ -191,60 +200,23 @@ def _stage_session_context_from_consumed(request: Request, consumed, token: str)
         if not _workbench_owner_matches(stage_session, consumed.owner_user_id):
             raise HTTPException(status_code=403, detail="owner mismatch")
         workspace = deepcopy(stage_session.workspace or {})
-        return {
-            "stage_session_id": stage_session.id,
-            "owner_user_id": consumed.owner_user_id,
-            "group_id": consumed.group_id or stage_session.group_id,
-            "workspace": workspace,
-            "stage_session_status": stage_session.status,
-            "token": token,
-        }
+        return WorkbenchContext(
+            stage_session_id=stage_session.id,
+            owner_user_id=consumed.owner_user_id,
+            group_id=consumed.group_id or stage_session.group_id,
+            workspace=workspace,
+            stage_session_status=stage_session.status,
+            token=token,
+        )
 
 
-def _context_is_active_writable_workbench(context: dict) -> bool:
-    statuses: list[str] = []
-    stage_status = context.get("stage_session_status")
-    if isinstance(stage_status, str) and stage_status.strip():
-        statuses.append(stage_status.strip().casefold())
-
-    workspace = context.get("workspace")
-    workspace = workspace if isinstance(workspace, dict) else {}
-    workbench = workspace.get("buildWorkbench")
-    workbench = workbench if isinstance(workbench, dict) else {}
-    session_data = workbench.get("session")
-    session_data = session_data if isinstance(session_data, dict) else {}
-    session_status = session_data.get("status")
-    if isinstance(session_status, str) and session_status.strip():
-        statuses.append(session_status.strip().casefold())
-
-    return all(status == "active" for status in statuses)
-
-
-def _require_active_writable_workbench(context: dict) -> None:
-    if not _context_is_active_writable_workbench(context):
-        raise HTTPException(status_code=409, detail="workbench_not_active")
-
-
-def _normalized_status(value) -> str | None:
-    if not isinstance(value, str):
-        return None
-    status = value.strip().casefold()
-    return status or None
-
-
-def _session_status(context: dict, session_data: dict) -> str | None:
-    stage_status = _normalized_status(context.get("stage_session_status"))
-    workspace_status = _normalized_status(session_data.get("status"))
-    statuses = [status for status in (stage_status, workspace_status) if status]
-    for status in statuses:
-        if status in TERMINAL_WORKBENCH_STATUSES:
-            return status
-    for status in statuses:
-        if status != "active":
-            return status
-    if workspace_status is not None:
-        return workspace_status
-    return stage_status
+def _require_active_writable_workbench(context: WorkbenchContext) -> None:
+    try:
+        require_active_writable(context)
+    except ValueError as exc:
+        if str(exc) != "workbench_not_active":
+            raise
+        raise HTTPException(status_code=409, detail="workbench_not_active") from exc
 
 
 def _save_workspace(request: Request, stage_session_id: str, workspace: dict) -> None:
@@ -256,31 +228,8 @@ def _save_workspace(request: Request, stage_session_id: str, workspace: dict) ->
         session.flush()
 
 
-def _session_payload(context: dict) -> dict:
-    workspace = context["workspace"]
-    workbench = workspace.get("buildWorkbench")
-    workbench = workbench if isinstance(workbench, dict) else {}
-    session_data = workbench.get("session")
-    session_data = session_data if isinstance(session_data, dict) else {}
-    payload = {
-        "stageSessionId": context["stage_session_id"],
-        "ownerUserId": context["owner_user_id"],
-        "groupId": context["group_id"],
-        "status": _session_status(context, session_data),
-    }
-    for source_key, target_key in (
-        ("artifactRetentionExpiresAt", "artifactRetentionExpiresAt"),
-        ("materialRetentionExpiresAt", "materialRetentionExpiresAt"),
-        ("pendingLaunchIntent", "pendingLaunchIntent"),
-        ("sealedArtifactIds", "sealedArtifactIds"),
-        ("sealedAt", "sealedAt"),
-        ("archivedAt", "archivedAt"),
-        ("expiredAt", "expiredAt"),
-        ("lastActivityAt", "lastActivityAt"),
-    ):
-        if source_key in session_data:
-            payload[target_key] = deepcopy(session_data[source_key])
-    return _redact_paths(payload)
+def _session_payload(context: WorkbenchContext) -> dict:
+    return _redact_paths(session_payload(context))
 
 
 def _entry_session_payload(request: Request, entry) -> dict:
@@ -288,13 +237,14 @@ def _entry_session_payload(request: Request, entry) -> dict:
         stage_session = get_stage_session(session, entry.stage_session_id)
         if stage_session is None:
             raise HTTPException(status_code=404, detail="stage session not found")
-        context = {
-            "stage_session_id": stage_session.id,
-            "owner_user_id": entry.owner_token.owner_user_id,
-            "group_id": entry.owner_token.group_id or stage_session.group_id,
-            "workspace": deepcopy(stage_session.workspace or {}),
-            "stage_session_status": stage_session.status,
-        }
+        context = WorkbenchContext(
+            stage_session_id=stage_session.id,
+            owner_user_id=entry.owner_token.owner_user_id,
+            group_id=entry.owner_token.group_id or stage_session.group_id,
+            workspace=deepcopy(stage_session.workspace or {}),
+            stage_session_status=stage_session.status,
+            token=entry.owner_token.token,
+        )
     return _session_payload(context)
 
 
@@ -314,49 +264,29 @@ def _review_block_by_id(workspace: dict, block_id: str) -> dict | None:
 
 
 def _raise_service_error(result: dict) -> None:
-    reason = result.get("reason")
-    status_code = 404 if reason in {
-        "review_block_not_found",
-        "patch_proposal_not_found",
-        "base_draft_not_found",
-        "current_draft_not_found",
-    } else 400
-    raise HTTPException(status_code=status_code, detail=reason or result)
+    error = service_error(result)
+    raise HTTPException(status_code=error.status_code, detail=error.reason or error.payload)
 
 
 def _save_then_raise_service_error(
     request: Request,
-    context: dict,
+    context: WorkbenchContext,
     result: dict,
     product_type: str,
 ) -> None:
-    _workbench_readiness(context["workspace"], product_type)
-    _save_workspace(request, context["stage_session_id"], context["workspace"])
+    _workbench_readiness(context.workspace, product_type)
+    _save_workspace(request, context.stage_session_id, context.workspace)
     _raise_service_error(result)
-
-
-def _sealed_artifact_ids(result: dict) -> list[str]:
-    artifact_ids: list[str] = []
-    for key in ("scenarioBundle", "backgroundPackage", "rulePackage"):
-        bundle = result.get(key)
-        if isinstance(bundle, dict):
-            artifact_id = _text(bundle.get("artifactId"))
-            if artifact_id is not None:
-                artifact_ids.append(artifact_id)
-    artifact_id = _text(result.get("artifactId"))
-    if artifact_id is not None:
-        artifact_ids.append(artifact_id)
-    return list(dict.fromkeys(artifact_ids))
 
 
 def _finalize_sealed_session(
     request: Request,
-    context: dict,
+    context: WorkbenchContext,
     artifact_ids: list[str],
 ) -> None:
-    _session_service(request).mark_sealed(context["stage_session_id"], artifact_ids)
+    _session_service(request).mark_sealed(context.stage_session_id, artifact_ids)
     with session_scope(request.app.state.engine) as session:
-        stage_session = get_stage_session(session, context["stage_session_id"])
+        stage_session = get_stage_session(session, context.stage_session_id)
         if stage_session is None:
             raise HTTPException(status_code=404, detail="stage session not found")
         sealed_workspace = deepcopy(stage_session.workspace or {})
@@ -365,7 +295,7 @@ def _finalize_sealed_session(
     sealed_session = sealed_workbench.get("session")
     sealed_session = sealed_session if isinstance(sealed_session, dict) else {}
 
-    workspace = context["workspace"]
+    workspace = context.workspace
     workbench = workspace.setdefault("buildWorkbench", {})
     if not isinstance(workbench, dict):
         workbench = {}
@@ -377,7 +307,7 @@ def _finalize_sealed_session(
     for key in ("status", "lastActivityAt", "sealedAt", "sealedArtifactIds"):
         if key in sealed_session:
             session_data[key] = deepcopy(sealed_session[key])
-    _save_workspace(request, context["stage_session_id"], workspace)
+    _save_workspace(request, context.stage_session_id, workspace)
 
 
 def _serialize_stage_result(result) -> dict:
@@ -503,8 +433,8 @@ async def resend_session_link(request: Request):
     context = _stage_session_context(request, fields=await _request_payload(request))
     try:
         token = _session_service(request).resend_owner_link(
-            context["stage_session_id"],
-            context["owner_user_id"],
+            context.stage_session_id,
+            context.owner_user_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -512,13 +442,14 @@ async def resend_session_link(request: Request):
         stage_session = get_stage_session(session, token.stage_session_id)
         if stage_session is None:
             raise HTTPException(status_code=404, detail="stage session not found")
-        new_context = {
-            "stage_session_id": stage_session.id,
-            "owner_user_id": token.owner_user_id,
-            "group_id": token.group_id or stage_session.group_id,
-            "workspace": deepcopy(stage_session.workspace or {}),
-            "stage_session_status": stage_session.status,
-        }
+        new_context = WorkbenchContext(
+            stage_session_id=stage_session.id,
+            owner_user_id=token.owner_user_id,
+            group_id=token.group_id or stage_session.group_id,
+            workspace=deepcopy(stage_session.workspace or {}),
+            stage_session_status=stage_session.status,
+            token=token.token,
+        )
     response = JSONResponse({"session": _session_payload(new_context)})
     response.set_cookie(
         OWNER_TOKEN_COOKIE,
@@ -537,8 +468,8 @@ async def archive_and_create_session(request: Request):
     command_text = _text(payload.get("commandText")) or _text(payload.get("text")) or ""
     try:
         entry = _session_service(request).archive_and_create(
-            context["group_id"],
-            context["owner_user_id"],
+            context.group_id,
+            context.owner_user_id,
             command_text,
         )
     except ValueError as exc:
@@ -564,7 +495,7 @@ async def attach_pending_intent(request: Request) -> dict:
         raise HTTPException(status_code=400, detail="pending_intent_empty")
     try:
         pending = _session_service(request).attach_pending_intent(
-            context["stage_session_id"],
+            context.stage_session_id,
             text,
         )
     except ValueError as exc:
@@ -581,14 +512,14 @@ async def attach_pending_intent(request: Request) -> dict:
 def preview(request: Request) -> dict:
     context = _stage_session_context(request)
     with session_scope(request.app.state.engine) as session:
-        events = list_stage_session_events(session, context["stage_session_id"])
+        events = list_stage_session_events(session, context.stage_session_id)
     payload = build_workbench_preview(
-        context["stage_session_id"],
-        context["workspace"],
+        context.stage_session_id,
+        context.workspace,
         events,
     )
     if not isinstance(payload.get("readiness"), dict) or not payload["readiness"]:
-        payload["readiness"] = _workbench_readiness(context["workspace"], "scenario")
+        payload["readiness"] = _workbench_readiness(context.workspace, "scenario")
     payload["materials"] = deepcopy(payload.get("sourceMaterials", []))
     return _redact_paths(payload)
 
@@ -604,7 +535,7 @@ def list_materials(
         stage_session_id=stageSessionId,
         owner_user_id=ownerUserId,
     )
-    workspace = context["workspace"]
+    workspace = context.workspace
     materials = _material_service(request).list_materials(workspace)
     return {"materials": materials}
 
@@ -619,9 +550,9 @@ async def upload_material(request: Request) -> dict:
     _require_active_writable_workbench(context)
     try:
         material = _material_service(request).store_upload(
-            stage_session_id=context["stage_session_id"],
-            owner_user_id=context["owner_user_id"],
-            group_id=context["group_id"],
+            stage_session_id=context.stage_session_id,
+            owner_user_id=context.owner_user_id,
+            group_id=context.group_id,
             filename=file.filename,
             content_type=file.content_type,
             stream=BytesIO(file.content),
@@ -651,8 +582,8 @@ async def attach_material_to_message(materialId: str, request: Request) -> dict:
     fields = await parse_request_fields(request)
     context = _stage_session_context(request, fields=fields)
     _require_active_writable_workbench(context)
-    stage_session_id = context["stage_session_id"]
-    workspace = context["workspace"]
+    stage_session_id = context.stage_session_id
+    workspace = context.workspace
     result = _material_service(request).attach_to_message(workspace, materialId)
     if result.get("ok") is False:
         raise HTTPException(status_code=400, detail=result["reason"])
@@ -667,7 +598,7 @@ async def import_material_artifact(materialId: str, request: Request) -> dict:
     _require_active_writable_workbench(context)
     try:
         material = _material_service(request).import_material_as_artifact(
-            stage_session_id=context["stage_session_id"],
+            stage_session_id=context.stage_session_id,
             material_id=materialId,
         )
     except ValueError as exc:
@@ -682,7 +613,7 @@ async def import_material_artifact(materialId: str, request: Request) -> dict:
 @router.get("/review-blocks")
 def review_blocks(request: Request) -> dict:
     context = _stage_session_context(request)
-    workspace = context["workspace"]
+    workspace = context.workspace
     blocks = derive_review_blocks(workspace)
     workspace.setdefault("buildWorkbench", {})["reviewBlocks"] = blocks
     _workbench_readiness(workspace, "scenario")
@@ -694,13 +625,13 @@ async def review_block_shown(blockId: str, request: Request) -> dict:
     payload = await _request_payload(request)
     context = _stage_session_context(request, fields=payload)
     _require_active_writable_workbench(context)
-    workspace = context["workspace"]
+    workspace = context.workspace
     event_id = _text(payload.get("eventId")) or f"evt_bw_show_{uuid4().hex}"
     result = record_review_block_shown(workspace, blockId, event_id)
     if result.get("ok") is not True:
         _raise_service_error(result)
     readiness = _workbench_readiness(workspace, _text(payload.get("productType")) or "scenario")
-    _save_workspace(request, context["stage_session_id"], workspace)
+    _save_workspace(request, context.stage_session_id, workspace)
     return {
         **result,
         "eventId": event_id,
@@ -714,7 +645,7 @@ async def review_block_decision(blockId: str, request: Request) -> dict:
     payload = await _request_payload(request)
     context = _stage_session_context(request, fields=payload)
     _require_active_writable_workbench(context)
-    workspace = context["workspace"]
+    workspace = context.workspace
     event_id = _text(payload.get("eventId")) or f"evt_bw_decision_{uuid4().hex}"
     result = record_review_block_decision(
         workspace,
@@ -722,12 +653,12 @@ async def review_block_decision(blockId: str, request: Request) -> dict:
         payload.get("decision"),
         payload.get("note"),
         event_id,
-        context["owner_user_id"],
+        context.owner_user_id,
     )
     if result.get("ok") is not True:
         _raise_service_error(result)
     readiness = _workbench_readiness(workspace, _text(payload.get("productType")) or "scenario")
-    _save_workspace(request, context["stage_session_id"], workspace)
+    _save_workspace(request, context.stage_session_id, workspace)
     return {
         **result,
         "eventId": event_id,
@@ -746,9 +677,9 @@ async def send_message(request: Request) -> dict:
         raise HTTPException(status_code=400, detail="message_text_empty")
     runner = BuildWorkbenchSessionRunner(request.app.state.stage_session_service)
     result = await runner.send_message(
-        stage_session_id=context["stage_session_id"],
-        group_id=context["group_id"],
-        owner_user_id=context["owner_user_id"],
+        stage_session_id=context.stage_session_id,
+        group_id=context.group_id,
+        owner_user_id=context.owner_user_id,
         text=text,
         selected_review_block_id=_text(payload.get("selectedReviewBlockId")),
         selected_material_ids=[
@@ -761,9 +692,7 @@ async def send_message(request: Request) -> dict:
 @router.get("/patch-proposals")
 def patch_proposals(request: Request) -> dict:
     context = _stage_session_context(request)
-    workbench = context["workspace"].get("buildWorkbench")
-    workbench = workbench if isinstance(workbench, dict) else {}
-    return {"patchProposals": _redact_paths(_list(workbench.get("patchProposals")))}
+    return {"patchProposals": _redact_paths(_list(workspace_patch_proposals(context.workspace)))}
 
 
 @router.post("/patch-proposals")
@@ -772,15 +701,15 @@ async def create_patch(request: Request) -> dict:
     context = _stage_session_context(request, fields=payload)
     _require_active_writable_workbench(context)
     result = create_patch_proposal(
-        context["workspace"],
+        context.workspace,
         payload.get("reviewBlockId"),
         payload.get("authorEditedMarkdown"),
-        author_id=_text(payload.get("authorId")) or context["owner_user_id"],
+        author_id=_text(payload.get("authorId")) or context.owner_user_id,
     )
     if result.get("ok") is not True:
         _raise_service_error(result)
-    _workbench_readiness(context["workspace"], _text(payload.get("productType")) or "scenario")
-    _save_workspace(request, context["stage_session_id"], context["workspace"])
+    _workbench_readiness(context.workspace, _text(payload.get("productType")) or "scenario")
+    _save_workspace(request, context.stage_session_id, context.workspace)
     return _redact_paths(result)
 
 
@@ -792,7 +721,7 @@ async def map_patch(proposalId: str, request: Request) -> dict:
     structured_patch = payload.get("structuredPatch")
     if structured_patch is None:
         structured_patch = payload
-    result = map_patch_proposal(context["workspace"], proposalId, structured_patch)
+    result = map_patch_proposal(context.workspace, proposalId, structured_patch)
     if result.get("ok") is not True:
         _save_then_raise_service_error(
             request,
@@ -800,8 +729,8 @@ async def map_patch(proposalId: str, request: Request) -> dict:
             result,
             _text(payload.get("productType")) or "scenario",
         )
-    _workbench_readiness(context["workspace"], _text(payload.get("productType")) or "scenario")
-    _save_workspace(request, context["stage_session_id"], context["workspace"])
+    _workbench_readiness(context.workspace, _text(payload.get("productType")) or "scenario")
+    _save_workspace(request, context.stage_session_id, context.workspace)
     return _redact_paths(result)
 
 
@@ -810,7 +739,7 @@ async def validate_patch(proposalId: str, request: Request) -> dict:
     payload = await _request_payload(request)
     context = _stage_session_context(request, fields=payload)
     _require_active_writable_workbench(context)
-    result = validate_patch_proposal(context["workspace"], proposalId)
+    result = validate_patch_proposal(context.workspace, proposalId)
     if result.get("ok") is not True:
         _save_then_raise_service_error(
             request,
@@ -818,8 +747,8 @@ async def validate_patch(proposalId: str, request: Request) -> dict:
             result,
             _text(payload.get("productType")) or "scenario",
         )
-    _workbench_readiness(context["workspace"], _text(payload.get("productType")) or "scenario")
-    _save_workspace(request, context["stage_session_id"], context["workspace"])
+    _workbench_readiness(context.workspace, _text(payload.get("productType")) or "scenario")
+    _save_workspace(request, context.stage_session_id, context.workspace)
     return _redact_paths(result)
 
 
@@ -828,7 +757,7 @@ async def apply_patch(proposalId: str, request: Request) -> dict:
     payload = await _request_payload(request)
     context = _stage_session_context(request, fields=payload)
     _require_active_writable_workbench(context)
-    result = apply_patch_proposal(context["workspace"], proposalId)
+    result = apply_patch_proposal(context.workspace, proposalId)
     if result.get("ok") is not True:
         _save_then_raise_service_error(
             request,
@@ -836,8 +765,8 @@ async def apply_patch(proposalId: str, request: Request) -> dict:
             result,
             _text(payload.get("productType")) or "scenario",
         )
-    _workbench_readiness(context["workspace"], _text(payload.get("productType")) or "scenario")
-    _save_workspace(request, context["stage_session_id"], context["workspace"])
+    _workbench_readiness(context.workspace, _text(payload.get("productType")) or "scenario")
+    _save_workspace(request, context.stage_session_id, context.workspace)
     return _redact_paths(result)
 
 
@@ -846,7 +775,7 @@ async def reject_patch(proposalId: str, request: Request) -> dict:
     payload = await _request_payload(request)
     context = _stage_session_context(request, fields=payload)
     _require_active_writable_workbench(context)
-    result = reject_patch_proposal(context["workspace"], proposalId, note=payload.get("note"))
+    result = reject_patch_proposal(context.workspace, proposalId, note=payload.get("note"))
     if result.get("ok") is not True:
         _save_then_raise_service_error(
             request,
@@ -854,8 +783,8 @@ async def reject_patch(proposalId: str, request: Request) -> dict:
             result,
             _text(payload.get("productType")) or "scenario",
         )
-    _workbench_readiness(context["workspace"], _text(payload.get("productType")) or "scenario")
-    _save_workspace(request, context["stage_session_id"], context["workspace"])
+    _workbench_readiness(context.workspace, _text(payload.get("productType")) or "scenario")
+    _save_workspace(request, context.stage_session_id, context.workspace)
     return _redact_paths(result)
 
 
@@ -865,7 +794,7 @@ def readiness(
     productType: str = Query("scenario"),
 ) -> dict:
     context = _stage_session_context(request)
-    readiness_payload = _workbench_readiness(context["workspace"], productType)
+    readiness_payload = _workbench_readiness(context.workspace, productType)
     return {"readiness": _redact_paths(readiness_payload)}
 
 
@@ -875,9 +804,9 @@ async def seal(request: Request):
     context = _stage_session_context(request, fields=payload)
     _require_active_writable_workbench(context)
     product_type = _text(payload.get("productType")) or "scenario"
-    readiness_payload = _workbench_readiness(context["workspace"], product_type)
+    readiness_payload = _workbench_readiness(context.workspace, product_type)
     if readiness_payload.get("ready") is not True:
-        _save_workspace(request, context["stage_session_id"], context["workspace"])
+        _save_workspace(request, context.stage_session_id, context.workspace)
         raise HTTPException(
             status_code=409,
             detail={
@@ -888,18 +817,18 @@ async def seal(request: Request):
         )
     tools = _bundle_tools(request)
     if product_type == "scenario":
-        result = tools.seal_scenario_bundle(payload, context["workspace"])
+        result = tools.seal_scenario_bundle(payload, context.workspace)
     elif product_type == "background-package":
-        result = tools.seal_background_package(payload, context["workspace"])
+        result = tools.seal_background_package(payload, context.workspace)
     elif product_type == "rule-package":
-        result = tools.seal_rule_package(payload, context["workspace"])
+        result = tools.seal_rule_package(payload, context.workspace)
     else:
         raise HTTPException(status_code=400, detail="invalid_product_type")
     if result.get("ok") is not True:
         if result.get("reason") == "workbench_not_ready":
             raise HTTPException(status_code=409, detail=_redact_paths(result))
         raise HTTPException(status_code=400, detail=_redact_paths(result))
-    _finalize_sealed_session(request, context, _sealed_artifact_ids(result))
+    _finalize_sealed_session(request, context, sealed_artifact_ids(result))
     return _redact_paths(result)
 
 
@@ -908,7 +837,7 @@ async def notify_qq(request: Request) -> dict:
     payload = await _request_payload(request)
     context = _stage_session_context(request, fields=payload)
     _require_active_writable_workbench(context)
-    workspace = context["workspace"]
+    workspace = context.workspace
     workbench = workspace.setdefault("buildWorkbench", {})
     notifications = workbench.setdefault("deliveryNotifications", [])
     if not isinstance(notifications, list):
@@ -917,13 +846,13 @@ async def notify_qq(request: Request) -> dict:
     notification = {
         "id": f"delivery_{uuid4().hex}",
         "channel": "qq",
-        "stageSessionId": context["stage_session_id"],
-        "ownerUserId": context["owner_user_id"],
+        "stageSessionId": context.stage_session_id,
+        "ownerUserId": context.owner_user_id,
         "artifactIds": _list(payload.get("artifactIds")),
         "status": "recorded",
     }
     notifications.append(notification)
-    _save_workspace(request, context["stage_session_id"], workspace)
+    _save_workspace(request, context.stage_session_id, workspace)
     return {"ok": True, "notification": notification}
 
 
@@ -940,8 +869,8 @@ def download_artifact(
             stage_session_id=stageSessionId,
             owner_user_id=ownerUserId,
         )
-        stage_session_id = context["stage_session_id"]
-        owner_user_id = context["owner_user_id"]
+        stage_session_id = context.stage_session_id
+        owner_user_id = context.owner_user_id
         authorized = _download_service(request).authorize_download(
             stage_session_id=stage_session_id,
             owner_user_id=owner_user_id,

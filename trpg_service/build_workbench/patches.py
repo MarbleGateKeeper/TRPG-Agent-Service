@@ -5,10 +5,13 @@ from datetime import datetime, timezone
 import uuid
 
 from trpg_service.build_workbench.review_blocks import (
-    _current_review_blocks,
-    _latest_product_drafts,
     record_review_block_decision,
     record_review_block_shown,
+)
+from trpg_service.build_workbench.workspace_view import (
+    current_review_blocks,
+    latest_product_drafts,
+    patch_proposals,
 )
 from trpg_service.stage_sessions.workspace_state import (
     append_draft,
@@ -75,7 +78,7 @@ def create_patch_proposal(
             }
         ],
     }
-    _patch_proposals(workspace).append(proposal)
+    patch_proposals(workspace).append(proposal)
     return {"ok": True, "proposal": proposal}
 
 
@@ -252,25 +255,16 @@ def _terminal_status_error(proposal: dict) -> dict | None:
 
 
 def _current_review_block(workspace: dict, review_block_id) -> dict | None:
-    for block in _current_review_blocks(workspace):
+    for block in current_review_blocks(workspace):
         if block.get("id") == review_block_id:
             return block
     return None
 
 
-def _patch_proposals(workspace: dict) -> list:
-    workbench = build_workbench(workspace)
-    proposals = workbench.get("patchProposals")
-    if not isinstance(proposals, list):
-        proposals = []
-        workbench["patchProposals"] = proposals
-    return proposals
-
-
 def _find_proposal(workspace, proposal_id) -> dict | None:
     if not isinstance(workspace, dict):
         return None
-    for proposal in _patch_proposals(workspace):
+    for proposal in patch_proposals(workspace):
         if isinstance(proposal, dict) and proposal.get("id") == proposal_id:
             return proposal
     return None
@@ -481,7 +475,7 @@ def _current_draft(workspace: dict, proposal: dict) -> dict | None:
     product_type = proposal.get("productType")
     if not isinstance(product_type, str):
         return None
-    return _latest_product_drafts(workspace).get(product_type)
+    return latest_product_drafts(workspace).get(product_type)
 
 
 def _draft_by_id(workspace: dict, draft_id) -> dict | None:

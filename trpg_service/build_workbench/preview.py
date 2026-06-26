@@ -2,8 +2,11 @@ from __future__ import annotations
 
 from copy import deepcopy
 
+from trpg_service.build_workbench.workspace_view import (
+    PRODUCT_TYPES,
+    latest_product_drafts,
+)
 
-PRODUCT_TYPES = ("scenario", "background-package", "rule-package")
 
 KNOWN_SECTIONS = {
     "scenario": (
@@ -56,10 +59,10 @@ MANIFEST_SUMMARY_KEYS = ("bundleType", "producedBy", "handoffTo", "primary")
 def build_workbench_preview(stage_session_id, workspace, events) -> dict:
     del events
     workspace = workspace if isinstance(workspace, dict) else {}
-    build_workbench = _dict_value(workspace.get("buildWorkbench"))
-    build_workspace = _dict_value(workspace.get("buildWorkspace"))
-    latest_drafts = _latest_product_drafts(workspace)
-    session = _session(build_workbench, workspace)
+    workbench = _dict_value(workspace.get("buildWorkbench"))
+    workspace_build = _dict_value(workspace.get("buildWorkspace"))
+    latest_drafts = latest_product_drafts(workspace)
+    session = _session(workbench, workspace)
 
     structure_tree: list[dict] = []
     content_blocks: list[dict] = []
@@ -78,16 +81,16 @@ def build_workbench_preview(stage_session_id, workspace, events) -> dict:
             draft_ref=draft_ref,
     )
 
-    source_materials = _source_materials(build_workbench)
+    source_materials = _source_materials(workbench)
     metadata_by_id = _artifact_metadata_by_id(
-        build_workbench=build_workbench,
-        build_workspace=build_workspace,
+        build_workbench=workbench,
+        build_workspace=workspace_build,
         source_materials=source_materials,
     )
     return {
         "stageSessionId": stage_session_id,
         "stage": "build-world",
-        "title": _title(workspace, build_workbench, latest_drafts),
+        "title": _title(workspace, workbench, latest_drafts),
         "session": session,
         "activeProductTypes": [
             product_type
@@ -99,32 +102,15 @@ def build_workbench_preview(stage_session_id, workspace, events) -> dict:
         "contentBlocks": content_blocks,
         "sourceMaterials": source_materials,
         "downloads": _downloads(
-            build_workbench=build_workbench,
-            build_workspace=build_workspace,
+            build_workbench=workbench,
+            build_workspace=workspace_build,
             source_materials=source_materials,
             metadata_by_id=metadata_by_id,
         ),
         "versions": versions,
-        "ledgers": _redact_internal_paths(_ledgers(build_workbench, build_workspace)),
-        "readiness": _redact_internal_paths(_readiness(build_workbench, build_workspace)),
+        "ledgers": _redact_internal_paths(_ledgers(workbench, workspace_build)),
+        "readiness": _redact_internal_paths(_readiness(workbench, workspace_build)),
     }
-
-
-def _latest_product_drafts(workspace: dict) -> dict[str, dict]:
-    latest: dict[str, dict] = {}
-    drafts = workspace.get("draftVersions")
-    if not isinstance(drafts, list):
-        return latest
-    for draft in drafts:
-        if not isinstance(draft, dict):
-            continue
-        draft_type = draft.get("draftType")
-        if draft_type not in PRODUCT_TYPES:
-            continue
-        current = latest.get(draft_type)
-        if current is None or _version(draft) >= _version(current):
-            latest[draft_type] = draft
-    return latest
 
 
 def _append_draft_projection(

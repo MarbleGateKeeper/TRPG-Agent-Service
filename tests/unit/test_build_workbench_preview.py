@@ -151,6 +151,34 @@ def test_preview_projects_scenario_background_rule_drafts():
     ]
 
 
+def test_preview_keeps_last_same_version_draft_projection():
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_scn_first",
+                "draftType": "scenario",
+                "version": 2,
+                "title": "First Draft",
+                "content": {"meta": {"title": "First Draft"}},
+            },
+            {
+                "id": "draft_scn_second",
+                "draftType": "scenario",
+                "version": 2,
+                "title": "Second Draft",
+                "content": {"meta": {"title": "Second Draft"}},
+            },
+        ]
+    }
+
+    preview = build_workbench_preview("stg_sample", workspace, [])
+
+    assert preview["title"] == "Second Draft"
+    assert preview["versions"] == [
+        {"draftId": "draft_scn_second", "draftType": "scenario", "version": 2}
+    ]
+
+
 def test_preview_includes_world_layers_and_uploaded_materials():
     workspace = {
         "buildWorkbench": {

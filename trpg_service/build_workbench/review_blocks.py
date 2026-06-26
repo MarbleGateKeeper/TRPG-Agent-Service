@@ -1,16 +1,15 @@
 from __future__ import annotations
 
 from copy import deepcopy
-import hashlib
-import json
 
 from trpg_service.stage_sessions.workspace_state import (
     build_workbench,
-    draft_versions,
+)
+from trpg_service.build_workbench.workspace_view import (
+    current_review_blocks as _current_review_blocks,
 )
 
 
-PRODUCT_TYPES = ("scenario", "background-package", "rule-package")
 CONFIRMED_STATUSES = {"accepted", "edited"}
 REVIEW_BLOCK_STATUSES = {
     "drafted",
@@ -22,15 +21,6 @@ REVIEW_BLOCK_STATUSES = {
     "waived",
 }
 DECISION_STATUSES = REVIEW_BLOCK_STATUSES - {"drafted", "shown"}
-
-SCENARIO_REQUIRED_BLOCKS = (
-    ("premise", ("premise",)),
-    ("cast", ("cast", "characters")),
-    ("locations", ("locations",)),
-    ("clues", ("clues",)),
-    ("beats", ("beats", "scenes")),
-)
-
 
 def derive_review_blocks(workspace: dict) -> list[dict]:
     """Return persisted review blocks plus any current required blocks not yet stored."""
@@ -126,45 +116,6 @@ def review_block_coverage(workspace, product_type) -> dict:
     }
 
 
-def _current_review_blocks(workspace: dict) -> list[dict]:
-    latest_drafts = _latest_product_drafts(workspace)
-    blocks: list[dict] = []
-    scenario = latest_drafts.get("scenario")
-    if scenario is not None:
-        blocks.extend(_scenario_review_blocks(scenario))
-    return blocks
-
-
-def _scenario_review_blocks(draft: dict) -> list[dict]:
-    content = draft.get("content")
-    if not isinstance(content, dict):
-        return []
-    blocks: list[dict] = []
-    for block_type, aliases in SCENARIO_REQUIRED_BLOCKS:
-        path = next((alias for alias in aliases if alias in content), None)
-        if path is None:
-            continue
-        value = content[path]
-        blocks.append(
-            {
-                "id": f"rb:scenario:{block_type}",
-                "productType": "scenario",
-                "blockType": block_type,
-                "required": True,
-                "status": "drafted",
-                "draftId": draft.get("id"),
-                "draftVersion": _version(draft),
-                "draftPath": [path],
-                "contentHash": _content_hash(value),
-                "title": _title(block_type),
-                "shownEventIds": [],
-                "decisionEventIds": [],
-                "decisions": [],
-            }
-        )
-    return blocks
-
-
 def _ensure_stored_review_block(
     workspace,
     block_id,
@@ -258,32 +209,6 @@ def _is_current_confirmed(stored: dict | None, current: dict) -> bool:
     )
 
 
-def _latest_product_drafts(workspace: dict) -> dict[str, dict]:
-    latest: dict[str, dict] = {}
-    if not isinstance(workspace, dict):
-        return latest
-    for draft in draft_versions(workspace):
-        if not isinstance(draft, dict):
-            continue
-        draft_type = draft.get("draftType")
-        if draft_type not in PRODUCT_TYPES:
-            continue
-        current = latest.get(draft_type)
-        if current is None or _version(draft) > _version(current):
-            latest[draft_type] = draft
-    return latest
-
-
-def _content_hash(value) -> str:
-    encoded = json.dumps(
-        value,
-        sort_keys=True,
-        ensure_ascii=False,
-        separators=(",", ":"),
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
-
-
 def _build_workbench(workspace: dict) -> dict:
     return build_workbench(workspace)
 
@@ -297,10 +222,6 @@ def _version(draft: dict) -> int:
     if isinstance(value, str) and value.strip().isdigit():
         return int(value.strip())
     return 0
-
-
-def _title(value: str) -> str:
-    return value.replace("-", " ").replace("_", " ").title()
 
 
 def _text(value) -> str | None:

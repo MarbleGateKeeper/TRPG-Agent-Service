@@ -390,6 +390,24 @@ def test_readiness_blocks_unshown_unconfirmed_stale_and_open_patch():
     }
 
 
+def test_readiness_normalizes_patch_proposal_container():
+    workspace = {
+        "draftVersions": [
+            _scenario_draft(
+                {"premise": "The vault is awake."},
+                draft_id="draft_scn_1",
+                version=1,
+            )
+        ],
+        "buildWorkbench": {"patchProposals": "bad"},
+        "buildWorkspace": _passing_scenario_build_workspace("draft_scn_1", 1),
+    }
+
+    build_workbench_readiness(workspace, "scenario")
+
+    assert workspace["buildWorkbench"]["patchProposals"] == []
+
+
 def test_readiness_includes_material_and_artifact_blockers():
     workspace = {
         "draftVersions": [

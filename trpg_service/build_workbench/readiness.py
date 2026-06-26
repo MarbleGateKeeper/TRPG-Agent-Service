@@ -4,9 +4,12 @@ from datetime import datetime, timezone
 
 from trpg_service.build_workbench.review_blocks import (
     CONFIRMED_STATUSES,
+)
+from trpg_service.build_workbench.workspace_view import (
     PRODUCT_TYPES,
-    _current_review_blocks,
-    _latest_product_drafts,
+    current_review_blocks,
+    latest_product_drafts,
+    patch_proposals,
 )
 from trpg_service.stage_sessions.workspace_state import build_workbench, build_workspace
 
@@ -80,7 +83,7 @@ def build_workbench_readiness(workspace, product_type) -> dict:
     workspace = workspace if isinstance(workspace, dict) else {}
     product_type = product_type if isinstance(product_type, str) else ""
     blockers: list[dict] = []
-    draft = _latest_product_drafts(workspace).get(product_type)
+    draft = latest_product_drafts(workspace).get(product_type)
 
     if product_type in PRODUCT_TYPES and draft is None:
         blockers.append(
@@ -92,7 +95,7 @@ def build_workbench_readiness(workspace, product_type) -> dict:
 
     current_blocks = [
         block
-        for block in _current_review_blocks(workspace)
+        for block in current_review_blocks(workspace)
         if block.get("productType") == product_type and block.get("required") is True
     ]
     stored_blocks = {
@@ -561,11 +564,8 @@ def _is_open_build_status(status) -> bool:
 
 
 def _patch_blockers(workspace: dict, product_type: str) -> list[dict]:
-    proposals = _workbench(workspace).get("patchProposals")
-    if not isinstance(proposals, list):
-        return []
     blockers: list[dict] = []
-    for proposal in proposals:
+    for proposal in patch_proposals(workspace):
         if not isinstance(proposal, dict):
             continue
         proposal_product_type = proposal.get("productType")
