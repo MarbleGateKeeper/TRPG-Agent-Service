@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import select
@@ -84,6 +84,54 @@ def test_create_owner_token_stores_hash_only(tmp_path):
     assert record.owner_user_id == "owner-1"
     assert record.expires_at == expires_at.replace(tzinfo=None)
     assert record.token_type == "owner"
+
+
+def test_create_owner_token_defaults_to_active_workbench_idle_expiry(tmp_path):
+    engine = _create_engine(tmp_path)
+    stage_session_id = _create_stage_session(
+        engine,
+        workspace={
+            "buildWorkbench": {
+                "session": {
+                    "status": "active",
+                    "groupId": "group-1",
+                    "ownerUserId": "owner-1",
+                    "activeIdleExpiresAt": "2026-07-11T12:00:00+00:00",
+                }
+            }
+        },
+    )
+    service = BuildWorkbenchTokenService(engine)
+
+    issued = service.create_owner_token(
+        stage_session_id=stage_session_id,
+        group_id="group-1",
+        owner_user_id="owner-1",
+    )
+
+    assert issued.expires_at == datetime(2026, 7, 11, 12, 0, tzinfo=timezone.utc)
+
+
+def test_extend_session_tokens_updates_existing_query_link_expiry(tmp_path):
+    engine = _create_engine(tmp_path)
+    stage_session_id = _create_stage_session(engine)
+    service = BuildWorkbenchTokenService(engine)
+    issued = service.create_owner_token(
+        stage_session_id=stage_session_id,
+        group_id="group-1",
+        owner_user_id="owner-1",
+        expires_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+    )
+
+    service.extend_session_tokens(
+        stage_session_id=stage_session_id,
+        owner_user_id="owner-1",
+        expires_at=datetime(2026, 7, 11, 12, 0, tzinfo=timezone.utc),
+    )
+
+    assert service.consume_token(issued.token).ok is True
+    records = _token_records(engine)
+    assert records[0].expires_at == datetime(2026, 7, 11, 12, 0)
 
 
 def test_create_owner_token_rejects_mismatched_session_metadata(tmp_path):

@@ -53,6 +53,7 @@ def session_payload(context: WorkbenchContext) -> dict:
     for source_key, target_key in (
         ("artifactRetentionExpiresAt", "artifactRetentionExpiresAt"),
         ("materialRetentionExpiresAt", "materialRetentionExpiresAt"),
+        ("activeIdleExpiresAt", "activeIdleExpiresAt"),
         ("pendingLaunchIntent", "pendingLaunchIntent"),
         ("sealedArtifactIds", "sealedArtifactIds"),
         ("sealedAt", "sealedAt"),

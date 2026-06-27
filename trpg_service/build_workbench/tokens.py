@@ -1,10 +1,14 @@
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 import hashlib
 import secrets
 
 from sqlalchemy.engine import Engine
 
+from trpg_service.build_workbench.lifecycle import (
+    aware_utc as _aware_utc,
+    token_expires_at_for_session,
+)
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import BuildWorkbenchTokenRecord, utcnow
 from trpg_service.storage.repositories import (
@@ -41,12 +45,6 @@ def _now() -> datetime:
     return utcnow()
 
 
-def _aware_utc(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
-
-
 def _workbench_session_metadata(workspace: dict) -> dict:
     workbench = workspace.get("buildWorkbench")
     if not isinstance(workbench, dict):
@@ -70,9 +68,6 @@ class BuildWorkbenchTokenService:
         revoke_existing: bool = True,
     ) -> IssuedWorkbenchToken:
         token = f"bw_{secrets.token_urlsafe(32)}"
-        token_expires_at = _aware_utc(expires_at) if expires_at is not None else (
-            _now() + timedelta(hours=24)
-        )
 
         with session_scope(self.engine) as session:
             stage_session = get_stage_session(session, stage_session_id)
@@ -81,6 +76,11 @@ class BuildWorkbenchTokenService:
             if stage_session.stage != "build-world":
                 raise ValueError("not_build_world_session")
             workbench_session = _workbench_session_metadata(stage_session.workspace or {})
+            token_expires_at = (
+                _aware_utc(expires_at)
+                if expires_at is not None
+                else token_expires_at_for_session(workbench_session)
+            )
             authoritative_group_id = (
                 str(workbench_session["groupId"])
                 if workbench_session.get("groupId") is not None
@@ -180,5 +180,26 @@ class BuildWorkbenchTokenService:
             if record.revoked_at is None:
                 record.revoked_at = _now()
                 session.flush()
-                session.refresh(record)
+            session.refresh(record)
             return True
+
+    def extend_session_tokens(
+        self,
+        *,
+        stage_session_id: str,
+        owner_user_id: str,
+        expires_at: datetime,
+    ) -> int:
+        extended = 0
+        target = _aware_utc(expires_at)
+        with session_scope(self.engine) as session:
+            for token in list_unrevoked_build_workbench_tokens(
+                session,
+                stage_session_id=stage_session_id,
+                owner_user_id=owner_user_id,
+            ):
+                if _aware_utc(token.expires_at) < target:
+                    token.expires_at = target
+                    extended += 1
+            session.flush()
+        return extended

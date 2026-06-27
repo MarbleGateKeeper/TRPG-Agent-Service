@@ -5,6 +5,7 @@ from sqlalchemy import select, text
 
 from trpg_service.build_workbench.sessions import BuildWorkbenchSessionService
 from trpg_service.build_workbench.tokens import BuildWorkbenchTokenService
+from trpg_service.floor.commands import build_workbench_body
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import StageSessionRecord
 from trpg_service.storage.repositories import update_stage_session_workspace
@@ -73,8 +74,11 @@ def test_first_entry_creates_active_workbench_session(tmp_path):
     assert session_data["groupId"] == "100"
     assert session_data["ownerUserId"] == "200"
     assert session_data["createdFromCommand"] == COMMAND_TEXT
-    assert session_data["pendingLaunchIntent"] is None
+    pending = session_data["pendingLaunchIntent"]
+    assert pending["text"] == build_workbench_body(COMMAND_TEXT)
+    assert pending["receivedAt"] == "2026-06-25T00:00:00+00:00"
     assert session_data["lastActivityAt"] == "2026-06-25T00:00:00+00:00"
+    assert session_data["activeIdleExpiresAt"] == "2026-07-09T00:00:00+00:00"
     assert session_data["artifactRetentionExpiresAt"] == "2026-07-25T00:00:00+00:00"
     assert session_data["materialRetentionExpiresAt"] == "2026-07-25T00:00:00+00:00"
     assert entry.owner_token.token.startswith("bw_")
@@ -257,16 +261,20 @@ def test_archive_and_create_marks_old_session_archived(tmp_path):
     assert _workbench_session(new_record)["status"] == "active"
 
 
-def test_mark_sealed_revokes_pre_seal_owner_token(tmp_path):
+def test_mark_sealed_keeps_owner_token_readable_until_artifact_retention(tmp_path):
     engine = _create_engine(tmp_path)
     service = BuildWorkbenchSessionService(engine)
     entry = service.ensure_workbench("100", "200", COMMAND_TEXT, now=NOW)
 
     service.mark_sealed(entry.stage_session_id, artifact_ids=["art_1"], now=NOW + timedelta(minutes=1))
 
-    assert BuildWorkbenchTokenService(engine).consume_token(entry.owner_token.token).reason == (
-        "token_revoked"
-    )
+    consumed = BuildWorkbenchTokenService(engine).consume_token(entry.owner_token.token)
+    assert consumed.ok is True
+    record = _stage_session(engine, entry.stage_session_id)
+    session_data = _workbench_session(record)
+    assert record.status == "sealed"
+    assert session_data["status"] == "sealed"
+    assert session_data["artifactRetentionExpiresAt"] == "2026-07-25T00:01:00+00:00"
 
 
 def test_mark_sealed_rejects_wrong_stage_and_terminal_sessions(tmp_path):
