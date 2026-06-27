@@ -3,6 +3,7 @@ from copy import deepcopy
 import asyncio
 import inspect
 import json
+import logging
 
 from sqlalchemy.engine import Engine
 
@@ -34,6 +35,8 @@ from trpg_service.stage_sessions.output_safety import (
     safe_player_text,
 )
 
+logger = logging.getLogger(__name__)
+
 
 @dataclass
 class StageSessionService:
@@ -59,6 +62,17 @@ class StageSessionService:
 
     async def _handle_inbound_locked(self, inbound: StageInbound) -> StageSessionResult:
         stage_session_id, state = self._load_persisted_session(inbound)
+        logger.info(
+            "stage_session_inbound_start stage=%s stageSessionId=%s scope=%s "
+            "groupId=%s userId=%s messageId=%s textChars=%s",
+            inbound.stage,
+            stage_session_id,
+            inbound.scope,
+            inbound.group_id,
+            inbound.user_id,
+            inbound.message_id,
+            len(inbound.text),
+        )
         state.workspace["_runtimeContext"] = {
             "stage": inbound.stage,
             "scope": inbound.scope,
@@ -189,6 +203,16 @@ class StageSessionService:
             response.text,
             state,
         )
+        logger.info(
+            "stage_session_inbound_completed stage=%s stageSessionId=%s messageId=%s "
+            "publicReplies=%s privateReplies=%s auditEvents=%s",
+            inbound.stage,
+            stage_session_id,
+            inbound.message_id,
+            len(result.public_replies),
+            len(result.private_replies),
+            len(result.audit_events),
+        )
         self._store_debug_snapshot(state)
         return result
 
@@ -199,10 +223,31 @@ class StageSessionService:
         messages: list[dict],
     ) -> object | None:
         try:
-            return await self.provider.complete(
+            logger.info(
+                "stage_session_model_request stage=%s stageSessionId=%s messageId=%s messages=%s",
+                inbound.stage,
+                stage_session_id,
+                inbound.message_id,
+                len(messages),
+            )
+            response = await self.provider.complete(
                 ModelRequest(purpose=inbound.stage, messages=messages)
             )
+            logger.info(
+                "stage_session_model_response stage=%s stageSessionId=%s messageId=%s textChars=%s",
+                inbound.stage,
+                stage_session_id,
+                inbound.message_id,
+                len(getattr(response, "text", "") or ""),
+            )
+            return response
         except Exception as error:
+            logger.exception(
+                "stage_session_model_error stage=%s stageSessionId=%s messageId=%s",
+                inbound.stage,
+                stage_session_id,
+                inbound.message_id,
+            )
             self._record_model_error(stage_session_id, inbound, error)
             return None
 
@@ -353,6 +398,14 @@ class StageSessionService:
         result: StageToolResult,
         state: StageSessionCallState,
     ) -> None:
+        logger.info(
+            "stage_session_tool_result stage=%s stageSessionId=%s tool=%s requestId=%s status=%s",
+            stage,
+            stage_session_id,
+            result.tool,
+            result.request_id,
+            result.status,
+        )
         event = {
             "kind": "tool-result",
             "stage": stage,

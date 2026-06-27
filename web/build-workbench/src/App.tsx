@@ -44,9 +44,6 @@ function terminalStatusGuidance(status: WorkbenchStatus): string {
 }
 
 function isPrivateWorkbenchRoute(pathname: string): boolean {
-  if (pathname.startsWith("/workbench")) {
-    return true;
-  }
   if (!pathname.startsWith("/build-workbench/")) {
     return false;
   }
@@ -79,8 +76,17 @@ function pendingLaunchIntentText(preview: WorkbenchPreview): string {
   return "";
 }
 
+function publicReplies(result: unknown): string[] {
+  if (!result || typeof result !== "object") {
+    return [];
+  }
+  const replies = (result as { publicReplies?: unknown }).publicReplies;
+  return Array.isArray(replies) ? replies.filter((item): item is string => typeof item === "string") : [];
+}
+
 export default function App() {
   const [preview, setPreview] = useState<WorkbenchPreview | null>(null);
+  const [loadError, setLoadError] = useState<string>("");
   const [selectedLayerId, setSelectedLayerId] = useState<string>("");
   const [selectedBlockId, setSelectedBlockId] = useState<string>("");
   const [selectedMaterialId, setSelectedMaterialId] = useState<string>("");
@@ -132,11 +138,18 @@ export default function App() {
 
     let ignore = false;
 
-    loadWorkbenchPreview().then((data) => {
-      if (!ignore) {
-        applyPreview(data);
-      }
-    });
+    loadWorkbenchPreview()
+      .then((data) => {
+        if (!ignore) {
+          setLoadError("");
+          applyPreview(data);
+        }
+      })
+      .catch((error) => {
+        if (!ignore) {
+          setLoadError(errorMessage(error));
+        }
+      });
 
     return () => {
       ignore = true;
@@ -145,6 +158,16 @@ export default function App() {
 
   if (!isWorkbenchRoute) {
     return <HomePage />;
+  }
+
+  if (loadError) {
+    return (
+      <main className="loading-screen">
+        <div className="loom-mark" aria-hidden="true" />
+        <h1>无法进入创世织机</h1>
+        <p>请从机器人发送到私聊的作者专属链接进入。这个页面不能从公开入口直接打开。</p>
+      </main>
+    );
   }
 
   if (!preview) {
@@ -191,7 +214,7 @@ export default function App() {
           </p>
           {pendingLaunchIntentText(currentPreview) && (
             <p className="empty-workbench-intent">
-              群里带来的创作请求：{pendingLaunchIntentText(currentPreview)}
+              当前创作请求：{pendingLaunchIntentText(currentPreview)}
             </p>
           )}
         </section>
@@ -289,14 +312,19 @@ export default function App() {
     setIsSendingCommand(true);
     setOperationStatus("正在交给创世织机处理...");
     try {
-      await sendWorkbenchMessage({
+      const response = await sendWorkbenchMessage({
         text: command,
         selectedReviewBlockId: selectedReviewBlock?.id,
         selectedMaterialIds: selectedMaterial ? [selectedMaterial.id] : [],
       });
       setCommandHistory((history) => [`${command}${context ? ` - ${context}` : ""}`, ...history].slice(0, 4));
-      await refreshPreview();
-      setOperationStatus("创世织机已收到，页面已更新。");
+      if (response.preview) {
+        applyPreview(response.preview);
+      } else {
+        await refreshPreview();
+      }
+      const replies = publicReplies(response.result);
+      setOperationStatus(replies[0] ?? "创世织机已记录这次创作请求。");
     } catch (error) {
       setOperationStatus(errorMessage(error));
       throw error;

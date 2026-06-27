@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.build_workbench.review_blocks import (
     derive_review_blocks,
     record_review_block_decision,
@@ -331,10 +332,8 @@ def test_workbench_shortcut_serves_shell_for_home_cta(tmp_path):
 
     response = client.get("/workbench")
 
-    assert response.status_code == 200
-    assert "text/html" in response.headers["content-type"]
-    assert 'id="root"' in response.text
-    assert "Build Workbench" in response.text
+    assert response.status_code == 404
+    assert response.json()["detail"] == "not found"
 
 
 def test_workbench_static_assets_mount_even_before_build(tmp_path, monkeypatch):
@@ -590,6 +589,41 @@ def test_message_endpoint_targets_existing_stage_session(tmp_path, monkeypatch):
             "selected_material_ids": ["mat_1"],
         }
     ]
+
+
+def test_message_endpoint_records_author_request_and_logs_processing(tmp_path, caplog):
+    client = owner_cookie_client(tmp_path)
+    author_request = "我想玩一个失落雪国边境团，角色要在旧神遗迹里修复法则。"
+
+    class StaticProvider:
+        async def complete(self, request):
+            return ModelResponse(text="我先记录你的创作方向。", raw={})
+
+    client.app.state.stage_session_service.provider = StaticProvider()
+    caplog.set_level("INFO", logger="trpg_service.api.build_workbench")
+    caplog.set_level("INFO", logger="trpg_service.stage_sessions.service")
+
+    response = client.post(
+        "/build-workbench/api/messages",
+        json={"text": author_request},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["pendingLaunchIntent"]["text"] == author_request
+    assert payload["preview"]["session"]["pendingLaunchIntent"]["text"] == author_request
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        pending = record.workspace["buildWorkbench"]["session"]["pendingLaunchIntent"]
+    assert pending["text"] == author_request
+    assert any(
+        "build_workbench_message_received" in record.message
+        for record in caplog.records
+    )
+    assert any(
+        "stage_session_inbound_start" in record.message
+        for record in caplog.records
+    )
 
 
 @pytest.mark.parametrize(
@@ -1228,6 +1262,7 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
 
 def test_workbench_frontend_keeps_empty_active_workbench_writable():
     frontend_root = Path(__file__).resolve().parents[2] / "web" / "build-workbench" / "src"
+    api_source = (frontend_root / "api.ts").read_text(encoding="utf-8")
     app_source = (frontend_root / "App.tsx").read_text(encoding="utf-8")
     content_source = (frontend_root / "components" / "ContentWorkspace.tsx").read_text(
         encoding="utf-8"
@@ -1235,15 +1270,21 @@ def test_workbench_frontend_keeps_empty_active_workbench_writable():
     command_source = (frontend_root / "components" / "CommandBar.tsx").read_text(
         encoding="utf-8"
     )
+    home_source = (frontend_root / "components" / "HomePage.tsx").read_text(
+        encoding="utf-8"
+    )
     inspector_source = (frontend_root / "components" / "InspectorPanel.tsx").read_text(
         encoding="utf-8"
     )
 
+    assert "samplePreview" not in api_source
     assert "开始创作" in app_source
     assert "先把你想创作的世界、剧本或规则写在下方输入框里" in app_source
     assert "当前阶段还没有足够的 worldLayers" not in app_source
+    assert 'pathname.startsWith("/workbench")' not in app_source
     assert "if (!selectedLayer || !selectedBlock || !selectedMaterial)" not in app_source
     assert "if (!selectedLayer || !selectedBlock)" in app_source
+    assert 'href="/workbench"' not in home_source
     assert "selectedBlock?: ContentBlock" in command_source
     assert "selectedMaterial?: MaterialItem" in command_source
     assert "把想法交给创世织机" in command_source

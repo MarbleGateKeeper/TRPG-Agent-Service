@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict, is_dataclass
 from copy import deepcopy
 from io import BytesIO
+import logging
 from pathlib import Path
 from uuid import uuid4
 
@@ -52,6 +53,7 @@ from trpg_service.storage.repositories import get_stage_session, list_stage_sess
 
 router = APIRouter(prefix="/build-workbench/api", tags=["build-workbench"])
 OWNER_TOKEN_COOKIE = "build_workbench_owner_token"
+logger = logging.getLogger(__name__)
 
 
 def _material_service(request: Request) -> BuildWorkbenchMaterialService:
@@ -675,18 +677,59 @@ async def send_message(request: Request) -> dict:
     text = _text(payload.get("text")) or _text(payload.get("message"))
     if text is None:
         raise HTTPException(status_code=400, detail="message_text_empty")
+    selected_review_block_id = _text(payload.get("selectedReviewBlockId"))
+    selected_material_ids = [
+        item for item in _list(payload.get("selectedMaterialIds")) if isinstance(item, str)
+    ]
+    logger.info(
+        "build_workbench_message_received stageSessionId=%s groupId=%s ownerUserId=%s "
+        "textChars=%s selectedReviewBlockId=%s selectedMaterialCount=%s",
+        context.stage_session_id,
+        context.group_id,
+        context.owner_user_id,
+        len(text),
+        selected_review_block_id,
+        len(selected_material_ids),
+    )
+    pending = _session_service(request).attach_pending_intent(
+        context.stage_session_id,
+        text,
+    )
     runner = BuildWorkbenchSessionRunner(request.app.state.stage_session_service)
     result = await runner.send_message(
         stage_session_id=context.stage_session_id,
         group_id=context.group_id,
         owner_user_id=context.owner_user_id,
         text=text,
-        selected_review_block_id=_text(payload.get("selectedReviewBlockId")),
-        selected_material_ids=[
-            item for item in _list(payload.get("selectedMaterialIds")) if isinstance(item, str)
-        ],
+        selected_review_block_id=selected_review_block_id,
+        selected_material_ids=selected_material_ids,
     )
-    return {"result": _serialize_stage_result(result)}
+    refreshed = _stage_session_context(request)
+    with session_scope(request.app.state.engine) as session:
+        events = list_stage_session_events(session, refreshed.stage_session_id)
+    preview_payload = build_workbench_preview(
+        refreshed.stage_session_id,
+        refreshed.workspace,
+        events,
+    )
+    if not isinstance(preview_payload.get("readiness"), dict) or not preview_payload["readiness"]:
+        preview_payload["readiness"] = _workbench_readiness(refreshed.workspace, "scenario")
+    preview_payload["materials"] = deepcopy(preview_payload.get("sourceMaterials", []))
+    serialized_result = _serialize_stage_result(result)
+    logger.info(
+        "build_workbench_message_completed stageSessionId=%s publicReplies=%s "
+        "privateReplies=%s auditEvents=%s pendingIntentChars=%s",
+        context.stage_session_id,
+        len(serialized_result["publicReplies"]),
+        len(serialized_result["privateReplies"]),
+        len(serialized_result["auditEvents"]),
+        len(text),
+    )
+    return {
+        "result": serialized_result,
+        "pendingLaunchIntent": _redact_paths(pending),
+        "preview": _redact_paths(preview_payload),
+    }
 
 
 @router.get("/patch-proposals")

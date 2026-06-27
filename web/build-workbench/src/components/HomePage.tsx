@@ -1,6 +1,5 @@
 import {
   Archive,
-  ArrowRight,
   Download,
   FileText,
   Lock,
@@ -43,10 +42,10 @@ export default function HomePage() {
             <small>跑团世界创作工作台</small>
           </span>
         </a>
-        <a className="nav-action" href="/workbench">
-          进入工作台
-          <ArrowRight size={16} />
-        </a>
+        <span className="nav-action">
+          私聊链接进入
+          <Lock size={16} />
+        </span>
       </nav>
 
       <section className="home-hero">
@@ -57,10 +56,10 @@ export default function HomePage() {
             作者在这里完成创作和确认，玩家只接收适合跑团阅读的通知与成果。
           </p>
           <div className="hero-actions">
-            <a className="primary-action" href="/workbench">
-              进入工作台
-              <ArrowRight size={17} />
-            </a>
+            <span className="primary-action">
+              从 QQ 群发送指令获取私聊链接
+              <Lock size={17} />
+            </span>
             <code>/create world 诸神失声后的北境长团</code>
             <code>/build world 继续修补金梭教团</code>
           </div>

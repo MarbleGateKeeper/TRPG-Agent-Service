@@ -1,4 +1,3 @@
-import { samplePreview } from "./sampleData";
 import type {
   DownloadableArtifact,
   MaterialItem,
@@ -126,24 +125,18 @@ async function consumeOwnerTokenFromUrl(): Promise<void> {
 
   try {
     await postJson<{ session?: WorkbenchSession }>("/build-workbench/api/auth/consume-token", { token });
-  } catch {
-    // Session and preview fetches below decide whether to fall back to sample data.
   } finally {
     removeTokenQueryParam();
   }
 }
 
 async function fetchWorkbenchPreview(): Promise<WorkbenchPreview> {
-  try {
-    const sessionResponse = await fetchJson<{ session: WorkbenchSession }>("/build-workbench/api/session");
-    const preview = await normalizePreview(await fetchJson<WorkbenchPreviewPayload>("/build-workbench/api/preview"));
-    return {
-      ...preview,
-      session: sessionResponse.session ?? preview.session,
-    };
-  } catch {
-    return samplePreview;
-  }
+  const sessionResponse = await fetchJson<{ session: WorkbenchSession }>("/build-workbench/api/session");
+  const preview = await normalizePreview(await fetchJson<WorkbenchPreviewPayload>("/build-workbench/api/preview"));
+  return {
+    ...preview,
+    session: sessionResponse.session ?? preview.session,
+  };
 }
 
 export async function loadWorkbenchPreview(): Promise<WorkbenchPreview> {
@@ -155,8 +148,20 @@ export async function sendWorkbenchMessage(payload: {
   text: string;
   selectedReviewBlockId?: string;
   selectedMaterialIds?: string[];
-}): Promise<{ result: unknown }> {
-  return postJson<{ result: unknown }>("/build-workbench/api/messages", payload);
+}): Promise<{
+  result: unknown;
+  pendingLaunchIntent?: WorkbenchSession["pendingLaunchIntent"];
+  preview?: WorkbenchPreview;
+}> {
+  const response = await postJson<{
+    result: unknown;
+    pendingLaunchIntent?: WorkbenchSession["pendingLaunchIntent"];
+    preview?: WorkbenchPreviewPayload;
+  }>("/build-workbench/api/messages", payload);
+  return {
+    ...response,
+    preview: response.preview ? await normalizePreview(response.preview) : undefined,
+  };
 }
 
 export async function uploadWorkbenchMaterial(file: File): Promise<{

@@ -54,7 +54,7 @@ def home_page():
 
 @router.get("/workbench", include_in_schema=False)
 def workbench_shortcut_shell():
-    return _frontend_shell()
+    raise HTTPException(status_code=404, detail="not found")
 
 
 @router.get("/build-workbench/{stage_session_id}", include_in_schema=False)
