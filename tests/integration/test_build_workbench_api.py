@@ -16,6 +16,7 @@ from trpg_service.build_workbench.review_blocks import (
     record_review_block_decision,
     record_review_block_shown,
 )
+from trpg_service.build_workbench.sessions import BuildWorkbenchSessionService
 from trpg_service.build_workbench.tokens import BuildWorkbenchTokenService
 from trpg_service.config import Settings
 from trpg_service.main import create_app
@@ -259,7 +260,10 @@ def terminal_owner_cookie_client(
         client,
         expires_at=datetime(2026, 8, 1, tzinfo=timezone.utc),
     )
-    authenticate_owner(client, token)
+    if status == "sealed":
+        authenticate_owner(client, token)
+    else:
+        client.cookies.set("build_workbench_owner_token", token)
     return client
 
 
@@ -446,6 +450,27 @@ def test_auth_consume_token_uses_body_token_when_stale_cookie_exists(tmp_path):
     assert body_token not in response.text
 
 
+def test_auth_consume_token_rejects_lifecycle_expired_session(tmp_path):
+    client = make_client(tmp_path)
+    workspace = scenario_workspace()
+    session_data = workspace["buildWorkbench"]["session"]
+    session_data["lastActivityAt"] = "2026-05-18T00:00:00+00:00"
+    session_data["activeIdleExpiresAt"] = "2026-06-01T00:00:00+00:00"
+    create_stage_session(client, workspace=workspace)
+    token = issue_owner_token(
+        client,
+        expires_at=datetime(2026, 8, 1, tzinfo=timezone.utc),
+    )
+
+    response = client.post(
+        "/build-workbench/api/auth/consume-token",
+        json={"token": token},
+    )
+
+    assert response.status_code == 410
+    assert response.json()["detail"] == "active_idle_expired"
+
+
 def test_session_endpoint_requires_cookie(tmp_path):
     client = make_client(tmp_path)
     create_stage_session(client)
@@ -614,6 +639,34 @@ def test_review_block_decision_refreshes_idle_expiry_and_owner_token(
         assert persisted_session["lastActivityAt"] == "2026-06-27T12:00:00+00:00"
         assert persisted_session["activeIdleExpiresAt"] == expected_expiry
         assert token_record.expires_at == datetime(2026, 7, 11, 12, 0)
+
+
+def test_review_block_decision_rolls_back_workspace_when_lifecycle_touch_fails(
+    tmp_path,
+    monkeypatch,
+):
+    client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
+
+    def fail_token_extension(self, **kwargs):
+        raise RuntimeError("token extension failed")
+
+    monkeypatch.setattr(
+        BuildWorkbenchSessionService,
+        "_extend_session_tokens_in_session",
+        fail_token_extension,
+        raising=False,
+    )
+
+    with pytest.raises(RuntimeError, match="token extension failed"):
+        client.post(
+            "/build-workbench/api/review-blocks/rb:scenario:premise/decision",
+            json={"decision": "accepted", "note": "Ready."},
+        )
+
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        workbench = record.workspace["buildWorkbench"]
+        assert "reviewBlocks" not in workbench
 
 
 def test_message_endpoint_targets_existing_stage_session(tmp_path, monkeypatch):
@@ -1062,6 +1115,54 @@ def test_download_endpoint_requires_owner_cookie(tmp_path):
     assert "safe-name.prepared-bundle.zip" in response.headers["content-disposition"]
     assert str(tmp_path) not in response.headers["content-disposition"]
     assert str(tmp_path) not in json.dumps(dict(response.headers))
+
+
+def test_download_endpoint_maps_lifecycle_expiry_to_gone(tmp_path):
+    client = make_client(tmp_path)
+    artifact_file = tmp_path / "downloads" / "expired.prepared-bundle.zip"
+    artifact_file.parent.mkdir()
+    artifact_file.write_bytes(b"downloadable bytes")
+    with session_scope(client.app.state.engine) as session:
+        artifact = add_artifact(
+            session,
+            ArtifactRecord(
+                kind="prepared-bundle",
+                project_id=None,
+                path=str(artifact_file),
+                sha256="3" * 64,
+                size_bytes=len(b"downloadable bytes"),
+                schema_name=None,
+                validation_status="skipped",
+                validation_report=None,
+                bundle_status="valid",
+                bundle_manifest={"bundleType": "prepared", "producedBy": "prepare"},
+                source={
+                    "type": "build-world-stage",
+                    "stageSessionId": "stg_workbench_api",
+                    "userId": "owner-200",
+                    "groupId": "group-100",
+                },
+            ),
+        )
+        artifact_id = artifact.id
+    create_stage_session(
+        client,
+        status="sealed",
+        artifact_retention_expires_at="2026-06-01T00:00:00+00:00",
+        sealed_artifact_ids=[artifact_id],
+    )
+    token = issue_owner_token(
+        client,
+        expires_at=datetime(2026, 8, 1, tzinfo=timezone.utc),
+    )
+
+    response = client.get(
+        f"/build-workbench/api/artifacts/{artifact_id}/download",
+        headers=owner_headers(token),
+    )
+
+    assert response.status_code == 410
+    assert response.json()["detail"] == "sealed_retention_expired"
 
 
 def test_session_actions_attach_pending_intent_and_archive_create(tmp_path):

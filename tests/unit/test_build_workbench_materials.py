@@ -74,6 +74,7 @@ def _create_stage_session(
                             "status": "active",
                             "groupId": group_id,
                             "ownerUserId": owner_user_id,
+                            "activeIdleExpiresAt": "2026-07-10T09:00:00+00:00",
                             "artifactRetentionExpiresAt": artifact_retention_expires_at,
                             "materialRetentionExpiresAt": material_retention_expires_at,
                         },

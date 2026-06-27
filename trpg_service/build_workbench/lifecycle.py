@@ -77,7 +77,7 @@ def workbench_permissions(
     status = _status(session_data)
     if status == "sealed":
         retention_expires_at = parse_iso_utc(session_data.get("artifactRetentionExpiresAt"))
-        if retention_expires_at is not None and retention_expires_at <= timestamp:
+        if retention_expires_at is None or retention_expires_at <= timestamp:
             return WorkbenchPermissions(
                 status="expired",
                 can_read=False,
@@ -93,7 +93,7 @@ def workbench_permissions(
         )
     if status == "active":
         idle_expires_at = parse_iso_utc(session_data.get("activeIdleExpiresAt"))
-        if idle_expires_at is not None and idle_expires_at <= timestamp:
+        if idle_expires_at is None or idle_expires_at <= timestamp:
             return WorkbenchPermissions(
                 status="expired",
                 can_read=False,

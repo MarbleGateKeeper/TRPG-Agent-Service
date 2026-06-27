@@ -102,7 +102,6 @@ class BuildWorkbenchTokenService:
                 session=session,
                 stage_session_id=stage_session_id,
                 owner_user_id=authoritative_owner_user_id,
-                token_expires_at=token_expires_at,
                 revoke_existing=revoke_existing,
             )
             effective_group_id = authoritative_group_id
@@ -134,7 +133,6 @@ class BuildWorkbenchTokenService:
         session,
         stage_session_id: str,
         owner_user_id: str,
-        token_expires_at: datetime,
         revoke_existing: bool,
     ) -> None:
         revoked_at = _now()

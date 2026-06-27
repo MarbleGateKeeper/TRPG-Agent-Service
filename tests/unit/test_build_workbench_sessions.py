@@ -52,6 +52,19 @@ def _workbench_session(record):
     return record.workspace["buildWorkbench"]["session"]
 
 
+def _update_workbench_session(engine, stage_session_id, **updates):
+    with session_scope(engine) as session:
+        record = session.get(StageSessionRecord, stage_session_id)
+        workspace = dict(record.workspace)
+        workbench = dict(workspace["buildWorkbench"])
+        session_data = dict(workbench["session"])
+        session_data.update(updates)
+        workbench["session"] = session_data
+        workspace["buildWorkbench"] = workbench
+        record.workspace = workspace
+        session.flush()
+
+
 def test_first_entry_creates_active_workbench_session(tmp_path):
     engine = _create_engine(tmp_path)
     service = BuildWorkbenchSessionService(engine)
@@ -162,6 +175,7 @@ def test_first_entry_integrity_error_reloads_concurrent_active_workbench(tmp_pat
                                     "createdFromCommand": "concurrent",
                                     "pendingLaunchIntent": None,
                                     "lastActivityAt": "2026-06-25T00:00:30+00:00",
+                                    "activeIdleExpiresAt": "2026-07-09T00:00:30+00:00",
                                 }
                             }
                         },
@@ -368,6 +382,7 @@ def test_ensure_workbench_cleans_duplicate_active_sessions(tmp_path):
                         "createdFromCommand": "first",
                         "pendingLaunchIntent": None,
                         "lastActivityAt": "2026-06-25T00:01:00+00:00",
+                        "activeIdleExpiresAt": "2026-07-09T00:01:00+00:00",
                     }
                 }
             },
@@ -387,6 +402,7 @@ def test_ensure_workbench_cleans_duplicate_active_sessions(tmp_path):
                         "createdFromCommand": "second",
                         "pendingLaunchIntent": None,
                         "lastActivityAt": "2026-06-25T00:00:00+00:00",
+                        "activeIdleExpiresAt": "2026-07-09T00:00:00+00:00",
                     }
                 }
             },
@@ -423,6 +439,7 @@ def test_ensure_workbench_ignores_non_matching_build_world_rows(tmp_path):
                         "createdFromCommand": "match",
                         "pendingLaunchIntent": None,
                         "lastActivityAt": "2026-06-25T00:00:00+00:00",
+                        "activeIdleExpiresAt": "2026-07-09T00:00:00+00:00",
                     }
                 }
             },
@@ -473,6 +490,48 @@ def test_attach_pending_intent_rejects_empty_text(tmp_path):
 
     with pytest.raises(ValueError, match="pending_intent_empty"):
         service.attach_pending_intent(entry.stage_session_id, "   ", now=NOW)
+
+
+def test_direct_active_mutators_reject_idle_expired_workbench(tmp_path):
+    engine = _create_engine(tmp_path)
+    service = BuildWorkbenchSessionService(engine)
+    entry = service.ensure_workbench("100", "200", COMMAND_TEXT, now=NOW)
+    _update_workbench_session(
+        engine,
+        entry.stage_session_id,
+        activeIdleExpiresAt="2026-06-24T23:59:59+00:00",
+    )
+
+    with pytest.raises(ValueError, match="active_idle_expired"):
+        service.attach_pending_intent(
+            entry.stage_session_id,
+            "should not write",
+            now=NOW,
+        )
+
+    with pytest.raises(ValueError, match="active_idle_expired"):
+        service.mark_sealed(entry.stage_session_id, artifact_ids=["art_1"], now=NOW)
+
+    with pytest.raises(ValueError, match="active_idle_expired"):
+        service.touch_active(entry.stage_session_id, now=NOW)
+
+
+def test_expire_inactive_uses_stored_active_idle_expiry(tmp_path):
+    engine = _create_engine(tmp_path)
+    service = BuildWorkbenchSessionService(engine, active_ttl=timedelta(days=14))
+    entry = service.ensure_workbench("100", "200", COMMAND_TEXT, now=NOW)
+    _update_workbench_session(
+        engine,
+        entry.stage_session_id,
+        lastActivityAt="2026-06-25T00:00:00+00:00",
+        activeIdleExpiresAt="2026-06-24T23:59:59+00:00",
+    )
+
+    assert service.expire_inactive(now=NOW) == 1
+
+    record = _stage_session(engine, entry.stage_session_id)
+    assert record.status == "expired"
+    assert _workbench_session(record)["status"] == "expired"
 
 
 def test_session_last_activity_falls_back_to_updated_at_for_malformed_timestamp(tmp_path):

@@ -4,6 +4,7 @@ from trpg_service.build_workbench.lifecycle import (
     WorkbenchLifecyclePolicy,
     active_idle_expires_at,
     sealed_retention_expires_at,
+    token_expires_at_for_session,
     workbench_permissions,
 )
 
@@ -57,6 +58,33 @@ def test_active_after_idle_expiry_is_expired():
     assert permissions.expired_reason == "active_idle_expired"
 
 
+def test_active_missing_idle_expiry_fails_closed():
+    permissions = workbench_permissions({"status": "active"}, now=NOW)
+
+    assert permissions.status == "expired"
+    assert permissions.can_read is False
+    assert permissions.can_write is False
+    assert permissions.can_download is False
+    assert permissions.expired_reason == "active_idle_expired"
+    assert token_expires_at_for_session({"status": "active"}, now=NOW) == NOW
+
+
+def test_active_malformed_idle_expiry_fails_closed():
+    session_data = {
+        "status": "active",
+        "activeIdleExpiresAt": "not-a-timestamp",
+    }
+
+    permissions = workbench_permissions(session_data, now=NOW)
+
+    assert permissions.status == "expired"
+    assert permissions.can_read is False
+    assert permissions.can_write is False
+    assert permissions.can_download is False
+    assert permissions.expired_reason == "active_idle_expired"
+    assert token_expires_at_for_session(session_data, now=NOW) == NOW
+
+
 def test_sealed_before_retention_expiry_is_readable_downloadable_not_writable():
     session_data = {
         "status": "sealed",
@@ -85,3 +113,30 @@ def test_sealed_after_retention_expiry_is_expired():
     assert permissions.can_write is False
     assert permissions.can_download is False
     assert permissions.expired_reason == "sealed_retention_expired"
+
+
+def test_sealed_missing_retention_expiry_fails_closed():
+    permissions = workbench_permissions({"status": "sealed"}, now=NOW)
+
+    assert permissions.status == "expired"
+    assert permissions.can_read is False
+    assert permissions.can_write is False
+    assert permissions.can_download is False
+    assert permissions.expired_reason == "sealed_retention_expired"
+    assert token_expires_at_for_session({"status": "sealed"}, now=NOW) == NOW
+
+
+def test_sealed_malformed_retention_expiry_fails_closed():
+    session_data = {
+        "status": "sealed",
+        "artifactRetentionExpiresAt": "not-a-timestamp",
+    }
+
+    permissions = workbench_permissions(session_data, now=NOW)
+
+    assert permissions.status == "expired"
+    assert permissions.can_read is False
+    assert permissions.can_write is False
+    assert permissions.can_download is False
+    assert permissions.expired_reason == "sealed_retention_expired"
+    assert token_expires_at_for_session(session_data, now=NOW) == NOW

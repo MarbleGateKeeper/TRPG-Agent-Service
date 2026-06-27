@@ -9,6 +9,11 @@ from uuid import uuid4
 
 from sqlalchemy.engine import Engine
 
+from trpg_service.build_workbench.lifecycle import (
+    WorkbenchLifecyclePolicy,
+    active_idle_expires_at,
+    workbench_permissions,
+)
 from trpg_service.artifacts.registry import ArtifactRegistry
 from trpg_service.artifacts.store import ArtifactStore
 from trpg_service.artifacts.types import (
@@ -20,7 +25,11 @@ from trpg_service.artifacts.types import (
 )
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import utcnow
-from trpg_service.storage.repositories import get_artifact, get_stage_session
+from trpg_service.storage.repositories import (
+    get_artifact,
+    get_stage_session,
+    list_unrevoked_build_workbench_tokens,
+)
 
 
 _BUNDLE_CANDIDATE_KINDS = {
@@ -157,9 +166,11 @@ class BuildWorkbenchMaterialService:
         artifact_root: str | Path,
         validation_bridge,
         bundle_bridge,
+        lifecycle: WorkbenchLifecyclePolicy | None = None,
     ):
         self.engine = engine
         self.artifact_root = Path(artifact_root)
+        self.lifecycle = lifecycle or WorkbenchLifecyclePolicy()
         self.artifact_root.mkdir(parents=True, exist_ok=True)
         self.material_store = ArtifactStore(self.artifact_root / "materials")
         self.registry = ArtifactRegistry(
@@ -178,6 +189,7 @@ class BuildWorkbenchMaterialService:
         stream,
         now=None,
     ) -> dict:
+        timestamp = _aware_utc(now)
         safe_filename = _safe_filename(filename)
         mime_type = _mime_type(content_type, safe_filename)
         with TemporaryDirectory(prefix="workbench-upload-", dir=self.artifact_root) as temp_dir:
@@ -212,6 +224,11 @@ class BuildWorkbenchMaterialService:
                 if stage_session.stage != "build-world":
                     raise ValueError("not_build_world_session")
                 workspace = deepcopy(stage_session.workspace or {})
+                self._require_active_writable(
+                    stage_session,
+                    workspace,
+                    timestamp=timestamp,
+                )
                 self._require_owner_and_group(
                     workspace,
                     stage_session,
@@ -230,7 +247,17 @@ class BuildWorkbenchMaterialService:
                     material=material,
                     source_path=temp_path,
                 )
+                self._touch_active_workspace(workspace, timestamp)
                 stage_session.workspace = workspace
+                stage_session.updated_at = timestamp
+                authoritative_owner_user_id = _owner_user_id(workspace, stage_session)
+                if authoritative_owner_user_id is not None:
+                    self._extend_session_tokens_in_session(
+                        session=session,
+                        stage_session_id=stage_session.id,
+                        owner_user_id=authoritative_owner_user_id,
+                        expires_at=active_idle_expires_at(timestamp, self.lifecycle),
+                    )
                 session.flush()
                 session.refresh(stage_session)
                 return dict(material)
@@ -240,12 +267,21 @@ class BuildWorkbenchMaterialService:
         stage_session_id,
         material_id,
         source_type="build-workbench-upload",
+        now=None,
     ) -> dict:
+        timestamp = _aware_utc(now)
         with session_scope(self.engine) as session:
             stage_session = get_stage_session(session, stage_session_id)
             if stage_session is None:
                 raise ValueError("stage_session_not_found")
+            if stage_session.stage != "build-world":
+                raise ValueError("not_build_world_session")
             workspace = deepcopy(stage_session.workspace or {})
+            self._require_active_writable(
+                stage_session,
+                workspace,
+                timestamp=timestamp,
+            )
             material = self._find_material(workspace, material_id)
             if material is None:
                 raise ValueError("material_not_found")
@@ -259,7 +295,17 @@ class BuildWorkbenchMaterialService:
             )
             self._apply_source_provenance(artifact, material)
             self._apply_import_result(material, artifact)
+            self._touch_active_workspace(workspace, timestamp)
             stage_session.workspace = workspace
+            stage_session.updated_at = timestamp
+            owner_user_id = _owner_user_id(workspace, stage_session)
+            if owner_user_id is not None:
+                self._extend_session_tokens_in_session(
+                    session=session,
+                    stage_session_id=stage_session.id,
+                    owner_user_id=owner_user_id,
+                    expires_at=active_idle_expires_at(timestamp, self.lifecycle),
+                )
             session.flush()
             session.refresh(stage_session)
             return dict(material)
@@ -314,6 +360,47 @@ class BuildWorkbenchMaterialService:
             raise ValueError("owner_user_id_mismatch")
         if group_id is not None and authoritative_group is not None and authoritative_group != group_id:
             raise ValueError("group_id_mismatch")
+
+    def _require_active_writable(
+        self,
+        stage_session,
+        workspace: dict,
+        *,
+        timestamp: datetime,
+    ) -> None:
+        if stage_session.status != "active":
+            raise ValueError("workbench_not_active")
+        permissions = workbench_permissions(_workbench_session(workspace), now=timestamp)
+        if not permissions.can_write:
+            raise ValueError(permissions.expired_reason or "workbench_not_active")
+
+    def _touch_active_workspace(self, workspace: dict, timestamp: datetime) -> None:
+        session_data = _workbench_session(workspace)
+        session_data["status"] = "active"
+        session_data["lastActivityAt"] = _iso(timestamp)
+        session_data["activeIdleExpiresAt"] = _iso(
+            active_idle_expires_at(timestamp, self.lifecycle)
+        )
+
+    def _extend_session_tokens_in_session(
+        self,
+        *,
+        session,
+        stage_session_id: str,
+        owner_user_id: str,
+        expires_at: datetime,
+    ) -> int:
+        extended = 0
+        target = _aware_utc(expires_at)
+        for token in list_unrevoked_build_workbench_tokens(
+            session,
+            stage_session_id=stage_session_id,
+            owner_user_id=owner_user_id,
+        ):
+            if _aware_utc(token.expires_at) < target:
+                token.expires_at = target
+                extended += 1
+        return extended
 
     def _find_material(self, workspace: dict, material_id: str) -> dict | None:
         for material in _workbench_materials(workspace):

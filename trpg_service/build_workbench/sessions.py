@@ -1,3 +1,4 @@
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -21,6 +22,7 @@ from trpg_service.storage.models import StageSessionRecord, utcnow
 from trpg_service.storage.repositories import (
     get_stage_session,
     list_build_workbench_stage_sessions,
+    list_unrevoked_build_workbench_tokens,
     revoke_build_workbench_tokens_for_session,
 )
 
@@ -109,7 +111,6 @@ class BuildWorkbenchSessionService:
         timestamp = _aware_utc(now)
         creative_text = _creative_text(command_text)
         stage_session_id: str | None = None
-        token_extension: tuple[str, str, datetime] | None = None
         for attempt in range(2):
             try:
                 with session_scope(self.engine) as session:
@@ -150,10 +151,13 @@ class BuildWorkbenchSessionService:
                     else:
                         self._touch_active_record(active_record, timestamp)
                         session_data = _workbench_session(active_record.workspace or {})
-                        token_extension = (
-                            active_record.id,
-                            str(session_data.get("ownerUserId") or active_record.user_id),
-                            active_idle_expires_at(timestamp, self.lifecycle),
+                        self._extend_session_tokens_in_session(
+                            session=session,
+                            stage_session_id=active_record.id,
+                            owner_user_id=str(
+                                session_data.get("ownerUserId") or active_record.user_id
+                            ),
+                            expires_at=active_idle_expires_at(timestamp, self.lifecycle),
                         )
                         if creative_text is not None:
                             self._set_pending_intent(active_record, creative_text, timestamp)
@@ -168,17 +172,7 @@ class BuildWorkbenchSessionService:
         if stage_session_id is None:
             raise RuntimeError("workbench_session_not_created")
 
-        if token_extension is not None:
-            extension_stage_session_id, extension_owner_user_id, extension_expires_at = (
-                token_extension
-            )
-            self.tokens.extend_session_tokens(
-                stage_session_id=extension_stage_session_id,
-                owner_user_id=extension_owner_user_id,
-                expires_at=extension_expires_at,
-            )
-
-        owner_token = self.resend_owner_link(stage_session_id, owner_user_id)
+        owner_token = self.resend_owner_link(stage_session_id, owner_user_id, now=timestamp)
         return BuildWorkbenchEntry(stage_session_id=stage_session_id, owner_token=owner_token)
 
     def archive_and_create(
@@ -211,7 +205,7 @@ class BuildWorkbenchSessionService:
             )
             stage_session_id = new_record.id
 
-        owner_token = self.resend_owner_link(stage_session_id, owner_user_id)
+        owner_token = self.resend_owner_link(stage_session_id, owner_user_id, now=timestamp)
         return BuildWorkbenchEntry(stage_session_id=stage_session_id, owner_token=owner_token)
 
     def attach_pending_intent(
@@ -221,7 +215,6 @@ class BuildWorkbenchSessionService:
         now: datetime | None = None,
     ) -> dict:
         timestamp = _aware_utc(now)
-        token_extension: tuple[str, str, datetime] | None = None
         with session_scope(self.engine) as session:
             stage_session = get_stage_session(session, stage_session_id)
             if stage_session is None:
@@ -229,25 +222,17 @@ class BuildWorkbenchSessionService:
             normalized_text = text.strip()
             if not normalized_text:
                 raise ValueError("pending_intent_empty")
-            self._require_active_workbench(stage_session)
+            self._require_active_writable_workbench(stage_session, timestamp)
             pending = self._set_pending_intent(stage_session, normalized_text, timestamp)
             self._touch_active_record(stage_session, timestamp)
             session_data = _workbench_session(stage_session.workspace or {})
-            token_extension = (
-                stage_session.id,
-                str(session_data.get("ownerUserId") or stage_session.user_id),
-                active_idle_expires_at(timestamp, self.lifecycle),
+            self._extend_session_tokens_in_session(
+                session=session,
+                stage_session_id=stage_session.id,
+                owner_user_id=str(session_data.get("ownerUserId") or stage_session.user_id),
+                expires_at=active_idle_expires_at(timestamp, self.lifecycle),
             )
             session.flush()
-        if token_extension is not None:
-            extension_stage_session_id, extension_owner_user_id, extension_expires_at = (
-                token_extension
-            )
-            self.tokens.extend_session_tokens(
-                stage_session_id=extension_stage_session_id,
-                owner_user_id=extension_owner_user_id,
-                expires_at=extension_expires_at,
-            )
         return pending
 
     def mark_sealed(
@@ -258,12 +243,11 @@ class BuildWorkbenchSessionService:
     ) -> None:
         timestamp = _aware_utc(now)
         sealed_expires_at = sealed_retention_expires_at(timestamp, self.lifecycle)
-        token_extension: tuple[str, str, datetime] | None = None
         with session_scope(self.engine) as session:
             stage_session = get_stage_session(session, stage_session_id)
             if stage_session is None:
                 raise ValueError("stage_session_not_found")
-            self._require_active_workbench(stage_session)
+            self._require_active_writable_workbench(stage_session, timestamp)
             owner_user_id = str(
                 _workbench_session(stage_session.workspace or {}).get("ownerUserId")
                 or stage_session.user_id
@@ -280,19 +264,11 @@ class BuildWorkbenchSessionService:
                 },
                 revoke_tokens=False,
             )
-            token_extension = (
-                stage_session.id,
-                owner_user_id,
-                sealed_expires_at,
-            )
-        if token_extension is not None:
-            extension_stage_session_id, extension_owner_user_id, extension_expires_at = (
-                token_extension
-            )
-            self.tokens.extend_session_tokens(
-                stage_session_id=extension_stage_session_id,
-                owner_user_id=extension_owner_user_id,
-                expires_at=extension_expires_at,
+            self._extend_session_tokens_in_session(
+                session=session,
+                stage_session_id=stage_session.id,
+                owner_user_id=owner_user_id,
+                expires_at=sealed_expires_at,
             )
 
     def touch_active(
@@ -301,35 +277,53 @@ class BuildWorkbenchSessionService:
         now: datetime | None = None,
     ) -> None:
         timestamp = _aware_utc(now)
-        token_extension: tuple[str, str, datetime] | None = None
         with session_scope(self.engine) as session:
             stage_session = get_stage_session(session, stage_session_id)
             if stage_session is None:
                 raise ValueError("stage_session_not_found")
-            self._require_active_workbench(stage_session)
-            permissions = workbench_permissions(
-                _workbench_session(stage_session.workspace or {}),
-                now=timestamp,
-            )
-            if not permissions.can_write:
-                raise ValueError(permissions.expired_reason or "workbench_not_active")
+            self._require_active_writable_workbench(stage_session, timestamp)
             self._touch_active_record(stage_session, timestamp)
             session_data = _workbench_session(stage_session.workspace or {})
-            token_extension = (
-                stage_session.id,
-                str(session_data.get("ownerUserId") or stage_session.user_id),
-                active_idle_expires_at(timestamp, self.lifecycle),
+            self._extend_session_tokens_in_session(
+                session=session,
+                stage_session_id=stage_session.id,
+                owner_user_id=str(session_data.get("ownerUserId") or stage_session.user_id),
+                expires_at=active_idle_expires_at(timestamp, self.lifecycle),
             )
             session.flush()
-        if token_extension is not None:
-            extension_stage_session_id, extension_owner_user_id, extension_expires_at = (
-                token_extension
+
+    def save_active_workspace(
+        self,
+        stage_session_id: str,
+        workspace: dict,
+        now: datetime | None = None,
+    ) -> None:
+        timestamp = _aware_utc(now)
+        workspace_copy = deepcopy(workspace)
+        expires_at = active_idle_expires_at(timestamp, self.lifecycle)
+        with session_scope(self.engine) as session:
+            stage_session = get_stage_session(session, stage_session_id)
+            if stage_session is None:
+                raise ValueError("stage_session_not_found")
+            current_session_data = self._require_active_writable_workbench(
+                stage_session,
+                timestamp,
             )
-            self.tokens.extend_session_tokens(
-                stage_session_id=extension_stage_session_id,
-                owner_user_id=extension_owner_user_id,
-                expires_at=extension_expires_at,
+            workspace_copy = self._workspace_with_touched_session(
+                workspace_copy,
+                current_session_data=current_session_data,
+                timestamp=timestamp,
             )
+            stage_session.workspace = workspace_copy
+            stage_session.updated_at = timestamp
+            session_data = _workbench_session(stage_session.workspace or {})
+            self._extend_session_tokens_in_session(
+                session=session,
+                stage_session_id=stage_session.id,
+                owner_user_id=str(session_data.get("ownerUserId") or stage_session.user_id),
+                expires_at=expires_at,
+            )
+            session.flush()
 
     def expire_inactive(self, now: datetime | None = None) -> int:
         timestamp = _aware_utc(now)
@@ -353,12 +347,14 @@ class BuildWorkbenchSessionService:
         self,
         stage_session_id: str,
         owner_user_id: str,
+        now: datetime | None = None,
     ) -> IssuedWorkbenchToken:
+        timestamp = _aware_utc(now)
         with session_scope(self.engine) as session:
             stage_session = get_stage_session(session, stage_session_id)
             if stage_session is None:
                 raise ValueError("stage_session_not_found")
-            self._require_active_workbench(stage_session)
+            self._require_active_writable_workbench(stage_session, timestamp)
             session_data = _workbench_session(stage_session.workspace or {})
             group_id = (
                 str(session_data["groupId"])
@@ -455,6 +451,28 @@ class BuildWorkbenchSessionService:
         stage_session.workspace = workspace
         stage_session.updated_at = timestamp
 
+    def _workspace_with_touched_session(
+        self,
+        workspace: dict,
+        *,
+        current_session_data: dict,
+        timestamp: datetime,
+    ) -> dict:
+        workspace = dict(workspace or {})
+        workbench = dict(workspace.get("buildWorkbench") or {})
+        session_data = dict(workbench.get("session") or {})
+        for key in ("ownerUserId", "groupId", "createdFromCommand"):
+            if key not in session_data and key in current_session_data:
+                session_data[key] = deepcopy(current_session_data[key])
+        session_data["lastActivityAt"] = _iso(timestamp)
+        session_data["activeIdleExpiresAt"] = _iso(
+            active_idle_expires_at(timestamp, self.lifecycle)
+        )
+        session_data["status"] = "active"
+        workbench["session"] = session_data
+        workspace["buildWorkbench"] = workbench
+        return workspace
+
     def _set_pending_intent(
         self,
         stage_session: StageSessionRecord,
@@ -544,7 +562,9 @@ class BuildWorkbenchSessionService:
         stage_session: StageSessionRecord,
         timestamp: datetime,
     ) -> bool:
-        return _session_last_activity(stage_session) + self.active_ttl <= timestamp
+        session_data = _workbench_session(stage_session.workspace or {})
+        permissions = workbench_permissions(session_data, now=timestamp)
+        return permissions.expired_reason == "active_idle_expired"
 
     def _require_active_workbench(self, stage_session: StageSessionRecord) -> None:
         if stage_session.stage != "build-world":
@@ -555,3 +575,35 @@ class BuildWorkbenchSessionService:
             or session_data.get("status") not in ACTIVE_STATUSES
         ):
             raise ValueError("workbench_not_active")
+
+    def _require_active_writable_workbench(
+        self,
+        stage_session: StageSessionRecord,
+        timestamp: datetime,
+    ) -> dict:
+        self._require_active_workbench(stage_session)
+        session_data = _workbench_session(stage_session.workspace or {})
+        permissions = workbench_permissions(session_data, now=timestamp)
+        if not permissions.can_write:
+            raise ValueError(permissions.expired_reason or "workbench_not_active")
+        return session_data
+
+    def _extend_session_tokens_in_session(
+        self,
+        *,
+        session,
+        stage_session_id: str,
+        owner_user_id: str,
+        expires_at: datetime,
+    ) -> int:
+        extended = 0
+        target = _aware_utc(expires_at)
+        for token in list_unrevoked_build_workbench_tokens(
+            session,
+            stage_session_id=stage_session_id,
+            owner_user_id=owner_user_id,
+        ):
+            if _aware_utc(token.expires_at) < target:
+                token.expires_at = target
+                extended += 1
+        return extended

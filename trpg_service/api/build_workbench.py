@@ -59,11 +59,13 @@ logger = logging.getLogger(__name__)
 
 def _material_service(request: Request) -> BuildWorkbenchMaterialService:
     settings = request.app.state.settings
+    session_service = _session_service(request)
     return BuildWorkbenchMaterialService(
         request.app.state.engine,
         artifact_root=settings.trpg_artifact_root,
         validation_bridge=ValidationBridge(settings.trpg_skill_source),
         bundle_bridge=BundleBridge(settings.trpg_skill_source),
+        lifecycle=getattr(session_service, "lifecycle", None),
     )
 
 
@@ -263,8 +265,12 @@ def _save_workspace_and_touch(
     stage_session_id: str,
     workspace: dict,
 ) -> None:
-    _save_workspace(request, stage_session_id, workspace)
-    _touch_active_workbench(request, stage_session_id)
+    try:
+        _session_service(request).save_active_workspace(stage_session_id, workspace)
+    except ValueError as exc:
+        detail = str(exc)
+        status_code = 404 if detail == "stage_session_not_found" else 409
+        raise HTTPException(status_code=status_code, detail=detail) from exc
 
 
 def _session_payload(context: WorkbenchContext) -> dict:
@@ -445,6 +451,7 @@ async def consume_owner_token(request: Request):
     if not consumed.ok:
         raise HTTPException(status_code=401, detail=consumed.reason or "invalid_owner_token")
     context = _stage_session_context_from_consumed(request, consumed, token)
+    _require_readable_workbench(context)
     response = JSONResponse({"session": _session_payload(context)})
     response.set_cookie(
         OWNER_TOKEN_COOKIE,
@@ -622,7 +629,6 @@ async def upload_material(request: Request) -> dict:
     artifact = safe_artifact_summary(request.app.state.engine, material.get("artifactId"))
     if artifact is not None:
         payload["artifact"] = artifact
-    _touch_active_workbench(request, context.stage_session_id)
     return payload
 
 
@@ -656,7 +662,6 @@ async def import_material_artifact(materialId: str, request: Request) -> dict:
     artifact = safe_artifact_summary(request.app.state.engine, material.get("artifactId"))
     if artifact is not None:
         payload["artifact"] = artifact
-    _touch_active_workbench(request, context.stage_session_id)
     return payload
 
 
@@ -972,7 +977,17 @@ def download_artifact(
         )
     except ValueError as exc:
         detail = str(exc)
-        status_code = 410 if detail == "artifact_expired" else 403
+        status_code = (
+            410
+            if detail
+            in {
+                "artifact_expired",
+                "sealed_retention_expired",
+                "active_idle_expired",
+                "workbench_expired",
+            }
+            else 403
+        )
         if detail in {"stage_session_not_found", "artifact_not_found", "artifact_file_not_found"}:
             status_code = 404
         raise HTTPException(status_code=status_code, detail=detail) from exc
