@@ -11,6 +11,7 @@ from trpg_service.storage.models import Base, StageSessionRecord
 
 
 ACTIVE_BUILD_WORKBENCH_INDEX = "uq_active_build_world_session_scope_group_owner"
+UNIQUE_WORKBENCH_TOKEN_INDEX = "uq_build_workbench_unrevoked_owner_token"
 
 
 def create_sqlite_engine(url: str) -> Engine:
@@ -25,6 +26,7 @@ def create_sqlite_engine(url: str) -> Engine:
 def create_tables(engine: Engine) -> None:
     Base.metadata.create_all(engine)
     _migrate_active_build_workbench_index(engine)
+    _migrate_build_workbench_token_indexes(engine)
 
 
 @contextmanager
@@ -60,6 +62,14 @@ def _migrate_active_build_workbench_index(engine: Engine) -> None:
                 """
             )
         )
+
+
+def _migrate_build_workbench_token_indexes(engine: Engine) -> None:
+    if engine.dialect.name != "sqlite":
+        return
+    if _sqlite_index_exists(engine, UNIQUE_WORKBENCH_TOKEN_INDEX):
+        with engine.begin() as connection:
+            connection.execute(text(f"DROP INDEX {UNIQUE_WORKBENCH_TOKEN_INDEX}"))
 
 
 def _sqlite_stage_sessions_exists(engine: Engine) -> bool:

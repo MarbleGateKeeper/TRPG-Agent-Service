@@ -154,7 +154,13 @@ class BuildWorkbenchTokenService:
             if record.revoked_at is not None:
                 return ConsumedWorkbenchToken(ok=False, reason="token_revoked")
             if _aware_utc(record.expires_at) <= _now():
-                return ConsumedWorkbenchToken(ok=False, reason="token_expired")
+                return ConsumedWorkbenchToken(
+                    ok=False,
+                    reason="token_expired",
+                    stage_session_id=record.stage_session_id,
+                    group_id=record.group_id,
+                    owner_user_id=record.owner_user_id,
+                )
 
             stage_session = get_stage_session(session, record.stage_session_id)
             if stage_session is None or stage_session.stage != "build-world":

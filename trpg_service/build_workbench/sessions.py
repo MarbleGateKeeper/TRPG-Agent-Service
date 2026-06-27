@@ -372,7 +372,7 @@ class BuildWorkbenchSessionService:
             stage_session_id=stage_session_id,
             group_id=group_id,
             owner_user_id=owner_user_id,
-            revoke_existing=True,
+            revoke_existing=False,
         )
 
     def _create_active_record(

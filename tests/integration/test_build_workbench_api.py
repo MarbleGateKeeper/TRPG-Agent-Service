@@ -779,6 +779,11 @@ def test_message_endpoint_records_author_request_and_logs_processing(tmp_path, c
             "/build-workbench/api/delivery/notify-qq",
             {"json": {"artifactIds": ["art_terminal"]}},
         ),
+        (
+            "post",
+            "/build-workbench/api/sessions/archive-and-create",
+            {"json": {"commandText": "/build world blocked"}},
+        ),
     ],
 )
 def test_terminal_workbench_token_cannot_write(tmp_path, method, path, kwargs):
@@ -788,6 +793,24 @@ def test_terminal_workbench_token_cannot_write(tmp_path, method, path, kwargs):
 
     assert response.status_code == 409
     assert response.json()["detail"] == "workbench_not_active"
+
+
+@pytest.mark.parametrize("status", ["sealed", "expired", "archived"])
+def test_terminal_workbench_statuses_cannot_archive_and_create(tmp_path, status):
+    client = terminal_owner_cookie_client(
+        tmp_path,
+        status=status,
+        workspace=ready_scenario_workspace(),
+    )
+
+    response = client.post(
+        "/build-workbench/api/sessions/archive-and-create",
+        json={"commandText": "/build world should not open"},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "workbench_not_active"
+    assert stage_session_count(client) == 1
 
 
 @pytest.mark.parametrize("status", ["sealed", "expired", "archived"])
@@ -1151,10 +1174,19 @@ def test_download_endpoint_maps_lifecycle_expiry_to_gone(tmp_path):
         artifact_retention_expires_at="2026-06-01T00:00:00+00:00",
         sealed_artifact_ids=[artifact_id],
     )
-    token = issue_owner_token(
-        client,
-        expires_at=datetime(2026, 8, 1, tzinfo=timezone.utc),
+    token = issue_owner_token(client)
+
+    consume_response = client.post(
+        "/build-workbench/api/auth/consume-token",
+        json={"token": token},
     )
+    assert consume_response.status_code == 410
+    assert consume_response.json()["detail"] == "sealed_retention_expired"
+
+    client.cookies.set("build_workbench_owner_token", token)
+    session_response = client.get("/build-workbench/api/session")
+    assert session_response.status_code == 410
+    assert session_response.json()["detail"] == "sealed_retention_expired"
 
     response = client.get(
         f"/build-workbench/api/artifacts/{artifact_id}/download",

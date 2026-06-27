@@ -124,16 +124,6 @@ class BuildWorkbenchTokenRecord(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    __table_args__ = (
-        Index(
-            "uq_build_workbench_unrevoked_owner_token",
-            "stage_session_id",
-            "owner_user_id",
-            "token_type",
-            unique=True,
-            sqlite_where=revoked_at.is_(None),
-        ),
-    )
 
 
 class StageSessionEventRecord(Base):

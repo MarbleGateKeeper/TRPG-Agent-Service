@@ -7,7 +7,7 @@ from trpg_service.build_workbench.sessions import BuildWorkbenchSessionService
 from trpg_service.build_workbench.tokens import BuildWorkbenchTokenService
 from trpg_service.floor.commands import build_workbench_body
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
-from trpg_service.storage.models import StageSessionRecord
+from trpg_service.storage.models import BuildWorkbenchTokenRecord, StageSessionRecord
 from trpg_service.storage.repositories import update_stage_session_workspace
 
 
@@ -38,6 +38,21 @@ def _stage_session(engine, stage_session_id):
         record = session.get(StageSessionRecord, stage_session_id)
         session.expunge(record)
         return record
+
+
+def _token_records(engine):
+    with session_scope(engine) as session:
+        records = list(
+            session.scalars(
+                select(BuildWorkbenchTokenRecord).order_by(
+                    BuildWorkbenchTokenRecord.created_at,
+                    BuildWorkbenchTokenRecord.id,
+                )
+            )
+        )
+        for record in records:
+            session.expunge(record)
+        return records
 
 
 def _active_build_sessions(engine):
@@ -111,11 +126,34 @@ def test_repeat_entry_reuses_active_workbench_and_resends_token(tmp_path):
     assert second.stage_session_id == first.stage_session_id
     assert second.owner_token.token.startswith("bw_")
     assert second.owner_token.token != first.owner_token.token
-    assert BuildWorkbenchTokenService(engine).consume_token(first.owner_token.token).reason == (
-        "token_revoked"
-    )
+    assert BuildWorkbenchTokenService(engine).consume_token(first.owner_token.token).ok is True
     assert BuildWorkbenchTokenService(engine).consume_token(second.owner_token.token).ok is True
+    records = _token_records(engine)
+    assert len(records) == 2
+    assert {record.revoked_at for record in records} == {None}
+    assert {record.expires_at for record in records} == {
+        datetime(2026, 7, 9, 0, 1)
+    }
     assert len(_active_build_sessions(engine)) == 1
+
+
+def test_resend_owner_link_keeps_existing_active_token(tmp_path):
+    engine = _create_engine(tmp_path)
+    service = BuildWorkbenchSessionService(engine)
+    entry = service.ensure_workbench("100", "200", COMMAND_TEXT, now=NOW)
+
+    resent = service.resend_owner_link(
+        entry.stage_session_id,
+        "200",
+        now=NOW + timedelta(minutes=1),
+    )
+
+    token_service = BuildWorkbenchTokenService(engine)
+    assert token_service.consume_token(entry.owner_token.token).ok is True
+    assert token_service.consume_token(resent.token).ok is True
+    records = _token_records(engine)
+    assert len(records) == 2
+    assert {record.revoked_at for record in records} == {None}
 
 
 def test_repeat_entry_with_new_text_records_pending_launch_intent(tmp_path):

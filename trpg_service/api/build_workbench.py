@@ -173,9 +173,6 @@ def _stage_session_context(
     token = _owner_token_from_request(request, fields)
     if token is None:
         raise HTTPException(status_code=401, detail="missing_owner_token")
-    consumed = _token_service(request).consume_token(token)
-    if not consumed.ok:
-        raise HTTPException(status_code=401, detail=consumed.reason or "invalid_owner_token")
 
     explicit_stage_session_id = _text(stage_session_id)
     if explicit_stage_session_id is None and fields is not None:
@@ -183,6 +180,16 @@ def _stage_session_context(
     explicit_owner_user_id = _text(owner_user_id)
     if explicit_owner_user_id is None and fields is not None:
         explicit_owner_user_id = _text(fields.get("ownerUserId"))
+
+    consumed = _token_service(request).consume_token(token)
+    if not consumed.ok:
+        _raise_token_failure(
+            request,
+            consumed,
+            token,
+            explicit_stage_session_id=explicit_stage_session_id,
+            explicit_owner_user_id=explicit_owner_user_id,
+        )
 
     if (
         explicit_stage_session_id is not None
@@ -193,6 +200,38 @@ def _stage_session_context(
         raise HTTPException(status_code=403, detail="token_owner_mismatch")
 
     return _stage_session_context_from_consumed(request, consumed, token)
+
+
+def _raise_token_failure(
+    request: Request,
+    consumed,
+    token: str,
+    *,
+    explicit_stage_session_id: str | None = None,
+    explicit_owner_user_id: str | None = None,
+) -> None:
+    if (
+        consumed.reason == "token_expired"
+        and consumed.stage_session_id is not None
+        and consumed.owner_user_id is not None
+    ):
+        if (
+            explicit_stage_session_id is not None
+            and explicit_stage_session_id != consumed.stage_session_id
+        ):
+            raise HTTPException(status_code=403, detail="token_stage_session_mismatch")
+        if (
+            explicit_owner_user_id is not None
+            and explicit_owner_user_id != consumed.owner_user_id
+        ):
+            raise HTTPException(status_code=403, detail="token_owner_mismatch")
+        try:
+            context = _stage_session_context_from_consumed(request, consumed, token)
+            _require_readable_workbench(context)
+        except HTTPException as exc:
+            if exc.status_code == 410:
+                raise
+    raise HTTPException(status_code=401, detail=consumed.reason or "invalid_owner_token")
 
 
 def _stage_session_context_from_consumed(request: Request, consumed, token: str) -> WorkbenchContext:
@@ -449,7 +488,7 @@ async def consume_owner_token(request: Request):
         raise HTTPException(status_code=401, detail="missing_owner_token")
     consumed = _token_service(request).consume_token(token)
     if not consumed.ok:
-        raise HTTPException(status_code=401, detail=consumed.reason or "invalid_owner_token")
+        _raise_token_failure(request, consumed, token)
     context = _stage_session_context_from_consumed(request, consumed, token)
     _require_readable_workbench(context)
     response = JSONResponse({"session": _session_payload(context)})
@@ -518,6 +557,7 @@ async def resend_session_link(request: Request):
 async def archive_and_create_session(request: Request):
     payload = await _request_payload(request)
     context = _stage_session_context(request, fields=payload)
+    _require_active_writable_workbench(context)
     command_text = _text(payload.get("commandText")) or _text(payload.get("text")) or ""
     try:
         entry = _session_service(request).archive_and_create(

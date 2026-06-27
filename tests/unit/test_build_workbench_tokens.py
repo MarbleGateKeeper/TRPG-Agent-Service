@@ -2,7 +2,6 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 
 from trpg_service.build_workbench.tokens import BuildWorkbenchTokenService, hash_workbench_token
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
@@ -288,35 +287,39 @@ def test_consume_token_rejects_expired_revoked_and_wrong_stage(tmp_path):
     assert service.consume_token(valid.token).ok is True
 
 
-def test_unrevoked_owner_tokens_are_unique_per_session_and_owner(tmp_path):
+def test_multiple_unrevoked_owner_tokens_are_allowed_per_session_and_owner(tmp_path):
     engine = _create_engine(tmp_path)
     stage_session_id = _create_stage_session(engine)
     expires_at = utcnow() + timedelta(hours=1)
 
-    with pytest.raises(IntegrityError):
-        with session_scope(engine) as session:
-            add_build_workbench_token(
-                session,
-                BuildWorkbenchTokenRecord(
-                    stage_session_id=stage_session_id,
-                    token_hash=hash_workbench_token("first"),
-                    token_type="owner",
-                    group_id="group-1",
-                    owner_user_id="owner-1",
-                    expires_at=expires_at,
-                ),
-            )
-            add_build_workbench_token(
-                session,
-                BuildWorkbenchTokenRecord(
-                    stage_session_id=stage_session_id,
-                    token_hash=hash_workbench_token("second"),
-                    token_type="owner",
-                    group_id="group-1",
-                    owner_user_id="owner-1",
-                    expires_at=expires_at,
-                ),
-            )
+    with session_scope(engine) as session:
+        add_build_workbench_token(
+            session,
+            BuildWorkbenchTokenRecord(
+                stage_session_id=stage_session_id,
+                token_hash=hash_workbench_token("first"),
+                token_type="owner",
+                group_id="group-1",
+                owner_user_id="owner-1",
+                expires_at=expires_at,
+            ),
+        )
+        add_build_workbench_token(
+            session,
+            BuildWorkbenchTokenRecord(
+                stage_session_id=stage_session_id,
+                token_hash=hash_workbench_token("second"),
+                token_type="owner",
+                group_id="group-1",
+                owner_user_id="owner-1",
+                expires_at=expires_at,
+            ),
+        )
+
+    with session_scope(engine) as session:
+        assert len(
+            list_unrevoked_build_workbench_tokens(session, stage_session_id, "owner-1")
+        ) == 2
 
 
 def test_reissue_after_expiry_with_revoke_existing_false_revokes_expired_token(tmp_path):
