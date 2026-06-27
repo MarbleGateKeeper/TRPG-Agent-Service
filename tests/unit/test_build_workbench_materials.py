@@ -182,6 +182,62 @@ def test_bundle_upload_imports_artifact_and_records_verified_material(tmp_path):
     assert material["parseStatus"] == "recognized"
 
 
+def test_later_material_import_refreshes_build_workbench_material_index(tmp_path):
+    engine = _create_engine(tmp_path)
+    stage_session_id = _create_stage_session(engine)
+    artifact_root = tmp_path / "artifacts"
+    service = BuildWorkbenchMaterialService(
+        engine,
+        artifact_root=artifact_root,
+        validation_bridge=FakeValidationBridge(),
+        bundle_bridge=FakeBundleBridge(),
+    )
+    material = service.store_upload(
+        stage_session_id=stage_session_id,
+        owner_user_id="owner-200",
+        group_id="group-100",
+        filename="observatory.ruleengine.json",
+        content_type="application/json",
+        stream=BytesIO(b'{"rules":["lantern"]}'),
+        now=NOW,
+    )
+    with session_scope(engine) as session:
+        record = session.get(StageSessionRecord, stage_session_id)
+        workspace = dict(record.workspace)
+        workspace["materialIndex"] = [
+            {
+                "id": material["id"],
+                "kind": "build-workbench-upload",
+                "title": "old.txt",
+                "summary": "old summary",
+                "source": "build-workbench",
+                "status": "stored",
+            }
+        ]
+        record.workspace = workspace
+
+    refreshed = service.import_material_as_artifact(
+        stage_session_id=stage_session_id,
+        material_id=material["id"],
+        now=NOW,
+    )
+
+    workspace = _load_workspace(engine, stage_session_id)
+    assert refreshed["status"] == "verified"
+    assert refreshed["artifactId"].startswith("art_")
+    assert workspace["materialIndex"] == [
+        {
+            "id": material["id"],
+            "kind": "build-workbench-upload",
+            "title": "observatory.ruleengine.json",
+            "summary": "作者上传的参考材料：observatory.ruleengine.json",
+            "artifactId": refreshed["artifactId"],
+            "source": "build-workbench",
+            "status": "verified",
+        }
+    ]
+
+
 def test_invalid_bundle_stays_as_material_but_is_not_selectable_artifact(tmp_path):
     engine = _create_engine(tmp_path)
     stage_session_id = _create_stage_session(engine)

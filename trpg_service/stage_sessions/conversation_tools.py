@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from sqlalchemy.engine import Engine
 from sqlalchemy import select
 
+from trpg_service.stage_sessions.prompting import safe_inbound_text_for_prompt
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import (
     StageSessionEventRecord,
@@ -91,11 +92,12 @@ def _include_event(payload: dict, covered_ids: set[str]) -> bool:
 
 
 def _inbound_event_view(payload: dict) -> dict:
+    text = _string_value(payload.get("text"))
     return _without_none(
         {
             "messageId": _string_value(payload.get("messageId")),
             "userId": _string_value(payload.get("userId")),
-            "text": _string_value(payload.get("text")),
+            "text": safe_inbound_text_for_prompt(text) if text is not None else None,
         }
     )
 

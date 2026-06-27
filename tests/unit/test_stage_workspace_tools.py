@@ -507,6 +507,96 @@ async def test_update_workspace_index_persists_and_replaces_model_led_indexes():
 
 
 @pytest.mark.asyncio
+async def test_workspace_mutation_tool_results_are_prompt_sanitized():
+    copied_content = "COPIED_CONTENT_" + ("x" * 4000)
+    unsafe_summary = (
+        "Safe summary about dragon court. C:/secret/file.txt "
+        "owner token is bw_secret private/notes.md " + copied_content
+    )
+    unsafe_note = (
+        "Safe note about factions. token=bw_secret private/notes.md "
+        + copied_content
+    )
+    unsafe_index_summary = (
+        "Safe index summary. C:/secret/file.txt owner token is bw_secret "
+        "private/notes.md " + copied_content
+    )
+    provider = QueueProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "summary_1",
+                            "tool": "update_workspace_summary",
+                            "summary": unsafe_summary,
+                            "sourceEventIds": ["m1"],
+                        },
+                        {
+                            "id": "note_1",
+                            "tool": "record_workspace_note",
+                            "note": unsafe_note,
+                            "sourceEventIds": ["m1"],
+                        },
+                        {
+                            "id": "index_1",
+                            "tool": "update_workspace_index",
+                            "decisions": [
+                                {
+                                    "id": "dec_safe",
+                                    "stage": "build-world",
+                                    "title": "Safe decision",
+                                    "status": "open",
+                                    "summary": unsafe_index_summary,
+                                    "sourceEventIds": ["m1"],
+                                }
+                            ],
+                        },
+                    ]
+                }
+            ),
+            "Workspace memory is updated.",
+        ]
+    )
+    service = InMemoryStageSessionService(
+        provider=provider,
+        tool_handlers=StageWorkspaceTools().tool_handlers(),
+    )
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="Preserve this memory.",
+            group_id="100",
+            user_id="200",
+            message_id="m1",
+            raw={},
+        )
+    )
+
+    tool_result_prompt = next(
+        message["content"]
+        for message in provider.requests[1].messages
+        if message["content"].startswith("STAGE_TOOL_RESULTS\n")
+    )
+
+    assert "update_workspace_summary" in tool_result_prompt
+    assert "record_workspace_note" in tool_result_prompt
+    assert "update_workspace_index" in tool_result_prompt
+    assert "Safe summary about dragon court." in tool_result_prompt
+    assert "Safe note about factions." in tool_result_prompt
+    assert "Safe index summary." in tool_result_prompt
+    assert "Safe decision" in tool_result_prompt
+    assert "C:/secret/file.txt" not in tool_result_prompt
+    assert "token=bw_secret" not in tool_result_prompt
+    assert "owner token is bw_secret" not in tool_result_prompt
+    assert "bw_secret" not in tool_result_prompt
+    assert "private/notes.md" not in tool_result_prompt
+    assert copied_content not in tool_result_prompt
+
+
+@pytest.mark.asyncio
 async def test_read_draft_version_tool_returns_full_draft_on_demand():
     provider = QueueProvider(
         [
@@ -1125,6 +1215,20 @@ async def test_stage_ai_can_read_unsummarized_inbound_events_for_recovery(tmp_pa
                 "text": "Make the star chart a faction treaty.",
             },
         )
+        append_stage_session_event(
+            session,
+            stage_session.id,
+            "inbound",
+            {
+                "messageId": "old_3",
+                "userId": "203",
+                "text": (
+                    "see [image:https://secret.example/file.png?token=hidden-token] "
+                    + ("dragon oath " * 400)
+                    + "NeverPrompt tool tail"
+                ),
+            },
+        )
         other_session = get_or_create_stage_session(
             session,
             stage="build-world",
@@ -1186,6 +1290,11 @@ async def test_stage_ai_can_read_unsummarized_inbound_events_for_recovery(tmp_pa
     assert "Keep the lost city under the dragon senate." in tool_result_prompt
     assert "Make the star chart a faction treaty." in tool_result_prompt
     assert "Now recover anything that fell out of the short prompt." in tool_result_prompt
+    assert "[image]" in tool_result_prompt
+    assert "https://secret.example/file.png" not in tool_result_prompt
+    assert "hidden-token" not in tool_result_prompt
+    assert "NeverPrompt tool tail" not in tool_result_prompt
+    assert "[truncated]" in tool_result_prompt
     assert "NeverPrompt covered detail" not in tool_result_prompt
     assert "NeverLeak other group text" not in tool_result_prompt
 

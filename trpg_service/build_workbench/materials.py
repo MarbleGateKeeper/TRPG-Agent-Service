@@ -14,6 +14,9 @@ from trpg_service.build_workbench.lifecycle import (
     active_idle_expires_at,
     workbench_permissions,
 )
+from trpg_service.build_workbench.material_registry import (
+    sync_workbench_materials_to_material_index,
+)
 from trpg_service.artifacts.registry import ArtifactRegistry
 from trpg_service.artifacts.store import ArtifactStore
 from trpg_service.artifacts.types import (
@@ -247,6 +250,7 @@ class BuildWorkbenchMaterialService:
                     material=material,
                     source_path=temp_path,
                 )
+                sync_workbench_materials_to_material_index(workspace)
                 self._touch_active_workspace(workspace, timestamp)
                 stage_session.workspace = workspace
                 stage_session.updated_at = timestamp
@@ -295,6 +299,7 @@ class BuildWorkbenchMaterialService:
             )
             self._apply_source_provenance(artifact, material)
             self._apply_import_result(material, artifact)
+            sync_workbench_materials_to_material_index(workspace)
             self._touch_active_workspace(workspace, timestamp)
             stage_session.workspace = workspace
             stage_session.updated_at = timestamp
@@ -320,6 +325,9 @@ class BuildWorkbenchMaterialService:
         attachments = _workbench_attachments(workspace)
         if material_id not in attachments:
             attachments.append(material_id)
+        sync_workbench_materials_to_material_index(workspace)
+        workbench = _build_workbench(workspace)
+        workbench["selectedMaterialIds"] = list(dict.fromkeys(attachments))
         return {
             "ok": True,
             "materialId": material_id,

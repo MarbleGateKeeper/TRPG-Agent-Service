@@ -4,16 +4,24 @@ import asyncio
 import inspect
 import json
 import logging
+import re
 
 from sqlalchemy.engine import Engine
 
 from trpg_service.ai.providers.base import ModelProvider, ModelRequest
+from trpg_service.build_workbench.material_registry import selected_material_prompt_view
+from trpg_service.prompt_safety import (
+    contains_secret_like_prompt_string,
+    contains_unsafe_prompt_string,
+)
 from trpg_service.stage_sessions.conversation_health import (
     conversation_health_with_current_inbound,
 )
 from trpg_service.stage_sessions.delivery import parse_delivery_result
 from trpg_service.stage_sessions.prompting import (
     recent_event_prompt_view,
+    safe_inbound_text_for_prompt,
+    tool_result_payload_prompt_view,
     workspace_prompt_view,
 )
 from trpg_service.stage_sessions.store import StageSessionCallState, StageSessionStore
@@ -36,6 +44,19 @@ from trpg_service.stage_sessions.output_safety import (
 )
 
 logger = logging.getLogger(__name__)
+
+_MAX_SAFE_ATTACHMENT_TEXT = 160
+_MAX_SELECTED_MATERIAL_IDS = 4
+_MAX_SELECTED_ID_LENGTH = 96
+_MAX_REVIEW_BLOCK_ID_LENGTH = 120
+_SAFE_MATERIAL_ID_RE = re.compile(r"^mat_[A-Za-z0-9_-]{1,80}$")
+_SAFE_REVIEW_BLOCK_ID_RE = re.compile(
+    r"^rb:[A-Za-z0-9_-]{1,32}:[A-Za-z0-9_-]{1,64}$"
+)
+_SAFE_ATTACHMENT_KINDS = {"image", "file"}
+_SAFE_MIME_TYPE_RE = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9.+-]{0,63}/[A-Za-z0-9][A-Za-z0-9.+-]{0,63}$"
+)
 
 
 @dataclass
@@ -73,14 +94,18 @@ class StageSessionService:
             inbound.message_id,
             len(inbound.text),
         )
-        state.workspace["_runtimeContext"] = {
+        runtime_context = {
             "stage": inbound.stage,
             "scope": inbound.scope,
             "groupId": inbound.group_id,
             "userId": inbound.user_id,
             "messageId": inbound.message_id,
-            "attachments": deepcopy(inbound.attachments),
+            "attachments": _safe_runtime_attachments(inbound.attachments),
         }
+        safe_raw = _safe_inbound_raw_for_prompt(inbound)
+        if safe_raw:
+            runtime_context["raw"] = safe_raw
+        state.workspace["_runtimeContext"] = runtime_context
         inbound_event = {
             "kind": "inbound",
             "inbound": inbound,
@@ -539,6 +564,17 @@ class StageSessionService:
                         f"referenceSha256={reference.sha256}\n"
                         f"{reference.content}"
                     )
+        inbound_prompt = {
+            "stage": inbound.stage,
+            "scope": inbound.scope,
+            "groupId": inbound.group_id,
+            "userId": inbound.user_id,
+            "messageId": inbound.message_id,
+            "text": safe_inbound_text_for_prompt(inbound.text),
+        }
+        safe_raw = _safe_inbound_raw_for_prompt(inbound)
+        if safe_raw:
+            inbound_prompt["raw"] = safe_raw
         messages = [
             {
                 "role": "system",
@@ -547,16 +583,7 @@ class StageSessionService:
             {
                 "role": "user",
                 "content": "STAGE_INBOUND\n"
-                + _stable_json(
-                    {
-                        "stage": inbound.stage,
-                        "scope": inbound.scope,
-                        "groupId": inbound.group_id,
-                        "userId": inbound.user_id,
-                        "messageId": inbound.message_id,
-                        "text": inbound.text,
-                    }
-                ),
+                + _stable_json(inbound_prompt),
             },
         ]
         if state.workspace:
@@ -567,6 +594,20 @@ class StageSessionService:
                     + _stable_json(workspace_prompt_view(state.workspace)),
                 }
             )
+        if _is_build_workbench_inbound(inbound):
+            selected_ids = safe_raw.get("selectedMaterialIds") or []
+            selected_materials = selected_material_prompt_view(
+                state.workspace,
+                selected_ids,
+            )
+            if selected_materials:
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": "BUILD_WORKBENCH_SELECTED_MATERIALS\n"
+                        + _stable_json(selected_materials),
+                    }
+                )
         if state.recent_events:
             messages.append(
                 {
@@ -594,7 +635,10 @@ class StageSessionService:
                                 "tool": result.tool,
                                 "requestId": result.request_id,
                                 "status": result.status,
-                                "payload": result.payload,
+                                "payload": tool_result_payload_prompt_view(
+                                    result.tool,
+                                    result.payload,
+                                ),
                             }
                             for result in tool_results
                         ]
@@ -719,3 +763,145 @@ def _model_error_result() -> StageSessionResult:
 
 def _stable_json(value) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _is_build_workbench_inbound(inbound: StageInbound) -> bool:
+    if inbound.stage != "build-world":
+        return False
+    if not isinstance(inbound.raw, dict):
+        return False
+    return inbound.raw.get("source") == "build-workbench"
+
+
+def _safe_inbound_raw_for_prompt(inbound: StageInbound) -> dict:
+    if not _is_build_workbench_inbound(inbound):
+        return {}
+    raw = inbound.raw
+    safe_raw = {"source": "build-workbench"}
+    selected_review_block_id = raw.get("selectedReviewBlockId")
+    safe_review_block_id = _safe_review_block_id(selected_review_block_id)
+    if safe_review_block_id is not None:
+        safe_raw["selectedReviewBlockId"] = safe_review_block_id
+    selected_material_ids = raw.get("selectedMaterialIds")
+    if isinstance(selected_material_ids, list):
+        safe_selected = _safe_selected_material_ids(selected_material_ids)
+        if safe_selected:
+            safe_raw["selectedMaterialIds"] = safe_selected
+    return safe_raw
+
+
+def _safe_runtime_attachments(attachments: list[dict]) -> list[dict]:
+    safe = []
+    for attachment in attachments:
+        if not isinstance(attachment, dict):
+            continue
+        safe_attachment = {}
+        kind = _safe_attachment_kind(attachment.get("kind") or attachment.get("type"))
+        if kind is not None:
+            safe_attachment["kind"] = kind
+        segment_index = _safe_attachment_int(
+            attachment.get("segmentIndex", attachment.get("segment_index"))
+        )
+        if segment_index is not None:
+            safe_attachment["segmentIndex"] = segment_index
+        file_id = _safe_attachment_text(attachment.get("fileId") or attachment.get("file_id"))
+        if file_id is not None:
+            safe_attachment["fileId"] = file_id
+        file_name = _safe_attachment_text(
+            attachment.get("fileName")
+            or attachment.get("file_name")
+            or attachment.get("name")
+        )
+        if file_name is not None:
+            safe_attachment["fileName"] = file_name
+        mime_type = _safe_attachment_mime_type(
+            attachment.get("mimeType") or attachment.get("mime_type")
+        )
+        if mime_type is not None:
+            safe_attachment["mimeType"] = mime_type
+        size_bytes = _safe_attachment_int(attachment.get("sizeBytes", attachment.get("size")))
+        if size_bytes is not None:
+            safe_attachment["sizeBytes"] = size_bytes
+        if safe_attachment:
+            safe.append(safe_attachment)
+    return safe
+
+
+def _safe_attachment_text(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not value or len(value) > _MAX_SAFE_ATTACHMENT_TEXT:
+        return None
+    if _unsafe_prompt_string(value):
+        return None
+    return value
+
+
+def _safe_attachment_kind(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value if value in _SAFE_ATTACHMENT_KINDS else None
+
+
+def _safe_attachment_mime_type(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not value or len(value) > _MAX_SAFE_ATTACHMENT_TEXT:
+        return None
+    if not _SAFE_MIME_TYPE_RE.fullmatch(value):
+        return None
+    if contains_secret_like_prompt_string(value):
+        return None
+    return value
+
+
+def _safe_attachment_int(value) -> int | None:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    if parsed < 0:
+        return None
+    return parsed
+
+
+def _safe_review_block_id(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if len(value) > _MAX_REVIEW_BLOCK_ID_LENGTH:
+        return None
+    if not _SAFE_REVIEW_BLOCK_ID_RE.fullmatch(value):
+        return None
+    if contains_unsafe_prompt_string(value):
+        return None
+    return value
+
+
+def _safe_selected_material_ids(values: list) -> list[str]:
+    selected = []
+    seen = set()
+    for value in values:
+        if not isinstance(value, str):
+            continue
+        value = value.strip()
+        if len(value) > _MAX_SELECTED_ID_LENGTH:
+            continue
+        if not _SAFE_MATERIAL_ID_RE.fullmatch(value):
+            continue
+        if contains_unsafe_prompt_string(value):
+            continue
+        if value in seen:
+            continue
+        selected.append(value)
+        seen.add(value)
+        if len(selected) >= _MAX_SELECTED_MATERIAL_IDS:
+            break
+    return selected
+
+
+def _unsafe_prompt_string(value: str) -> bool:
+    return contains_unsafe_prompt_string(value)

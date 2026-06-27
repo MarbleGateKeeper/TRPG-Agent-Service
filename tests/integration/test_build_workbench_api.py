@@ -728,6 +728,7 @@ def test_message_endpoint_targets_existing_stage_session(tmp_path, monkeypatch):
     assert payload["processing"]["workspaceChanged"] is False
     assert payload["processing"]["noopReason"] == "no_workspace_change"
     assert stage_session_count(client) == before_count
+    assert calls[0]["selected_material_ids"] == ["mat_1"]
     assert calls == [
         {
             "stage_session_id": "stg_workbench_api",
@@ -1513,6 +1514,7 @@ def test_workbench_attach_reference_material_from_json_records_selection(tmp_pat
     with session_scope(client.app.state.engine) as session:
         record = session.get(StageSessionRecord, "stg_workbench_api")
         assert record.workspace["buildWorkbench"]["messageAttachments"] == [material_id]
+        assert record.workspace["buildWorkbench"]["selectedMaterialIds"] == [material_id]
 
 
 def test_workbench_upload_scenario_bundle_registers_artifact(tmp_path):

@@ -1,10 +1,12 @@
 import asyncio
 import json
+import re
 
 import pytest
 from sqlalchemy import select
 
 from trpg_service.ai.providers.base import ModelResponse
+from trpg_service.adapters.napcat.onebot_events import normalize_event
 from trpg_service.stage_sessions.service import InMemoryStageSessionService
 from trpg_service.stage_sessions.types import StageInbound
 from trpg_service.stage_sessions.profiles import StageProfileProvider
@@ -500,6 +502,8 @@ async def test_stage_session_runtime_context_includes_current_attachments():
                     "segmentIndex": 1,
                     "fileName": "map.png",
                     "url": "https://img.test/map.png",
+                    "path": "C:/secret/map.png",
+                    "rawData": {"token": "hidden-token"},
                 }
             ],
         )
@@ -510,9 +514,669 @@ async def test_stage_session_runtime_context_includes_current_attachments():
             "kind": "image",
             "segmentIndex": 1,
             "fileName": "map.png",
-            "url": "https://img.test/map.png",
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_stage_session_prompt_omits_unsafe_attachment_payload():
+    provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
+    service = InMemoryStageSessionService(provider=provider)
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            group_id="100",
+            user_id="200",
+            message_id="napcat_attachment_1",
+            text="use the uploaded image",
+            raw={},
+            attachments=[
+                {
+                    "kind": "image",
+                    "segmentIndex": 1,
+                    "fileId": "img_1",
+                    "fileName": "map.png",
+                    "url": "https://secret.example/file?token=hidden-token",
+                    "path": "C:/secret/map.png",
+                    "sizeBytes": 42,
+                    "rawData": {
+                        "file": "raw-segment-file",
+                        "path": "C:/secret/map.png",
+                        "url": "https://secret.example/file?token=hidden-token",
+                        "token": "hidden-token",
+                    },
+                },
+                {
+                    "kind": "raw-platform-event",
+                    "segmentIndex": 2,
+                    "fileId": "https://secret.example/file?token=hidden-token",
+                    "fileName": "C:/secret/allowed-field.png",
+                    "mimeType": "application/rawData-hidden-token",
+                    "sizeBytes": 7,
+                },
+            ],
+        )
+    )
+
+    prompt = "\n".join(message["content"] for message in provider.requests[0].messages)
+    assert "map.png" in prompt
+    assert "img_1" in prompt
+    assert "C:/secret/map.png" not in prompt
+    assert "https://secret.example/file" not in prompt
+    assert "hidden-token" not in prompt
+    assert "raw-segment-file" not in prompt
+    assert "raw-platform-event" not in prompt
+    assert "C:/secret/allowed-field.png" not in prompt
+    assert "application/rawData-hidden-token" not in prompt
+    assert "rawData" not in prompt
+    assert '"path"' not in prompt
+
+
+@pytest.mark.asyncio
+async def test_stage_session_prompt_sanitizes_normalized_attachment_text():
+    provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
+    service = InMemoryStageSessionService(provider=provider)
+    normalized = normalize_event(
+        {
+            "post_type": "message",
+            "message_type": "group",
+            "group_id": 100,
+            "user_id": 200,
+            "message_id": "napcat_text_1",
+            "message": [
+                {"type": "text", "data": {"text": "请看这些附件 "}},
+                {
+                    "type": "image",
+                    "data": {
+                        "url": "https://secret.example/file.png?token=hidden-token",
+                        "file_name": "clue.png",
+                    },
+                },
+                {
+                    "type": "file",
+                    "data": {
+                        "file": "C:/secret/character.pdf",
+                        "name": "character.pdf",
+                    },
+                },
+                {
+                    "type": "image",
+                    "data": {"summary": "authorization=Bearer sk-hidden"},
+                },
+            ],
+        }
+    )
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope=normalized.scope or "group",
+            group_id=normalized.group_id,
+            user_id=normalized.user_id,
+            message_id=normalized.message_id or "napcat_text_1",
+            text=normalized.text,
+            raw=normalized.raw,
+            attachments=normalized.attachments,
+        )
+    )
+
+    prompt = "\n".join(message["content"] for message in provider.requests[0].messages)
+    inbound_prompt = next(
+        message["content"]
+        for message in provider.requests[0].messages
+        if message["content"].startswith("STAGE_INBOUND\n")
+    )
+    inbound_payload = json.loads(inbound_prompt.removeprefix("STAGE_INBOUND\n"))
+
+    assert "请看这些附件" in inbound_payload["text"]
+    assert "[image]" in inbound_payload["text"]
+    assert "[file]" in inbound_payload["text"]
+    assert "https://secret.example/file.png" not in prompt
+    assert "hidden-token" not in prompt
+    assert "C:/secret/character.pdf" not in prompt
+    assert "authorization=Bearer sk-hidden" not in prompt
+    assert "Bearer" not in prompt
+    assert "sk-hidden" not in prompt
+    assert "token=" not in prompt
+
+
+@pytest.mark.asyncio
+async def test_stage_session_prompt_redacts_plain_www_urls_in_text():
+    provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
+    service = InMemoryStageSessionService(provider=provider)
+    text = (
+        "Please inspect the clue, then see www.secret.example/private "
+        "and www.secret.example/path?token=hidden plus "
+        "[image:www.secret.example/path?token=hidden]."
+    )
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            group_id="100",
+            user_id="200",
+            message_id="www_url_text_1",
+            text=text,
+            raw={},
+        )
+    )
+
+    prompt = "\n".join(message["content"] for message in provider.requests[0].messages)
+    inbound_prompt = next(
+        message["content"]
+        for message in provider.requests[0].messages
+        if message["content"].startswith("STAGE_INBOUND\n")
+    )
+    inbound_payload = json.loads(inbound_prompt.removeprefix("STAGE_INBOUND\n"))
+
+    assert "Please inspect the clue" in inbound_payload["text"]
+    assert "[link]" in inbound_payload["text"]
+    assert "[image]" in inbound_payload["text"]
+    assert "www.secret.example/private" not in prompt
+    assert "www.secret.example/path" not in prompt
+    assert "secret.example" not in prompt
+    assert "token=hidden" not in prompt
+    assert "hidden" not in prompt
+
+
+@pytest.mark.asyncio
+async def test_stage_session_prompt_bounds_inbound_text_and_recent_event_text():
+    provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
+    service = InMemoryStageSessionService(provider=provider)
+    long_text = "开场设定 " + ("龙庭誓约" * 900) + " 结尾不应出现"
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            group_id="100",
+            user_id="200",
+            message_id="long_text_1",
+            text=long_text,
+            raw={},
+        )
+    )
+
+    inbound_prompt = next(
+        message["content"]
+        for message in provider.requests[0].messages
+        if message["content"].startswith("STAGE_INBOUND\n")
+    )
+    recent_events_prompt = next(
+        message["content"]
+        for message in provider.requests[0].messages
+        if message["content"].startswith("STAGE_RECENT_EVENTS\n")
+    )
+    inbound_payload = json.loads(inbound_prompt.removeprefix("STAGE_INBOUND\n"))
+    recent_events = json.loads(
+        recent_events_prompt.removeprefix("STAGE_RECENT_EVENTS\n")
+    )
+    recent_inbound_text = recent_events[-1]["payload"]["text"]
+
+    assert inbound_payload["text"].startswith("开场设定")
+    assert recent_inbound_text.startswith("开场设定")
+    assert len(inbound_payload["text"]) <= 2048
+    assert len(recent_inbound_text) <= 2048
+    assert inbound_payload["text"].endswith("[truncated]")
+    assert recent_inbound_text.endswith("[truncated]")
+    assert "结尾不应出现" not in inbound_payload["text"]
+    assert "结尾不应出现" not in recent_inbound_text
+
+
+@pytest.mark.asyncio
+async def test_stage_session_prompt_redacts_non_windows_local_paths_in_text():
+    provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
+    service = InMemoryStageSessionService(provider=provider)
+    text = (
+        "Please use the map from /tmp/secret-map.png and notes at "
+        "../private/notes.md plus \\\\server\\share\\token.txt for reference. "
+        "Also path=/tmp/secret-map.png notes:../private/notes.md "
+        "file=\\\\server\\share\\token.txt path=C:/secret/file.png "
+        "and (/tmp/secret-map.png)."
+    )
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            group_id="100",
+            user_id="200",
+            message_id="path_text_1",
+            text=text,
+            raw={},
+        )
+    )
+
+    prompt = "\n".join(message["content"] for message in provider.requests[0].messages)
+    inbound_prompt = next(
+        message["content"]
+        for message in provider.requests[0].messages
+        if message["content"].startswith("STAGE_INBOUND\n")
+    )
+    inbound_payload = json.loads(inbound_prompt.removeprefix("STAGE_INBOUND\n"))
+
+    assert "Please use the map from" in inbound_payload["text"]
+    assert "[file]" in inbound_payload["text"]
+    assert "/tmp/secret-map.png" not in prompt
+    assert "../private/notes.md" not in prompt
+    assert "\\\\server\\share\\token.txt" not in prompt
+    assert "path=/tmp/secret-map.png" not in prompt
+    assert "notes:../private/notes.md" not in prompt
+    assert "file=\\\\server\\share\\token.txt" not in prompt
+    assert "path=C:/secret/file.png" not in prompt
+    assert "(/tmp/secret-map.png)" not in prompt
+
+
+@pytest.mark.asyncio
+async def test_stage_session_prompt_redacts_natural_language_secrets_and_relative_files():
+    provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
+    service = InMemoryStageSessionService(provider=provider)
+    text = (
+        "Keep the dragon court tone. owner token is bw_secret "
+        "token is hidden-secret api key is hidden-secret "
+        "api key: hidden-secret api key abc123 "
+        "access key: abc123 session key: abc123 owner token abc123 "
+        "use bw_standalone and private/notes.md for clues."
+    )
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            group_id="100",
+            user_id="200",
+            message_id="secret_text_1",
+            text=text,
+            raw={},
+        )
+    )
+
+    prompt = "\n".join(message["content"] for message in provider.requests[0].messages)
+    inbound_prompt = next(
+        message["content"]
+        for message in provider.requests[0].messages
+        if message["content"].startswith("STAGE_INBOUND\n")
+    )
+    inbound_payload = json.loads(inbound_prompt.removeprefix("STAGE_INBOUND\n"))
+
+    assert "Keep the dragon court tone." in inbound_payload["text"]
+    assert "[secret]" in inbound_payload["text"]
+    assert "[file]" in inbound_payload["text"]
+    assert "bw_secret" not in prompt
+    assert "hidden-secret" not in prompt
+    assert "abc123" not in prompt
+    assert "bw_standalone" not in prompt
+    assert "private/notes.md" not in prompt
+
+
+@pytest.mark.asyncio
+async def test_stage_session_prompt_redacts_standalone_secret_phrases():
+    provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
+    service = InMemoryStageSessionService(provider=provider)
+    text = (
+        "Keep the ritual notes. owner token; api key; token; password; "
+        "authorization; cookie; session key; access key. "
+        "Keep tokenizer and passwordless as ordinary words."
+    )
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            group_id="100",
+            user_id="200",
+            message_id="standalone_secret_phrase_1",
+            text=text,
+            raw={},
+        )
+    )
+
+    inbound_prompt = next(
+        message["content"]
+        for message in provider.requests[0].messages
+        if message["content"].startswith("STAGE_INBOUND\n")
+    )
+    inbound_payload = json.loads(inbound_prompt.removeprefix("STAGE_INBOUND\n"))
+    prompt_text = inbound_payload["text"]
+
+    assert "Keep the ritual notes." in prompt_text
+    assert "[secret]" in prompt_text
+    for phrase in (
+        "owner token",
+        "api key",
+        "token",
+        "password",
+        "authorization",
+        "cookie",
+        "session key",
+        "access key",
+    ):
+        assert re.search(rf"\b{re.escape(phrase)}\b", prompt_text, re.IGNORECASE) is None
+    assert "tokenizer" in prompt_text
+    assert "passwordless" in prompt_text
+
+
+@pytest.mark.asyncio
+async def test_stage_session_prompt_redacts_spaced_secret_assignments():
+    provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
+    service = InMemoryStageSessionService(provider=provider)
+    text = (
+        "Keep normal prose. api key=abc123; api key = abc123; "
+        "session key=abc123; authorization: Bearer abc123; "
+        "authorization=Bearer abc123. Continue with normal notes."
+    )
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            group_id="100",
+            user_id="200",
+            message_id="spaced_secret_assignment_1",
+            text=text,
+            raw={},
+        )
+    )
+
+    inbound_prompt = next(
+        message["content"]
+        for message in provider.requests[0].messages
+        if message["content"].startswith("STAGE_INBOUND\n")
+    )
+    inbound_payload = json.loads(inbound_prompt.removeprefix("STAGE_INBOUND\n"))
+    prompt_text = inbound_payload["text"]
+
+    assert "Keep normal prose." in prompt_text
+    assert "Continue with normal notes." in prompt_text
+    assert "[secret]" in prompt_text
+    assert "abc123" not in prompt_text
+    assert "api key=abc123" not in prompt_text
+    assert "api key = abc123" not in prompt_text
+    assert "session key=abc123" not in prompt_text
+    assert "authorization: Bearer abc123" not in prompt_text
+    assert "authorization=Bearer abc123" not in prompt_text
+
+
+@pytest.mark.asyncio
+async def test_stage_session_prompt_redacts_hyphen_and_underscore_api_key_phrases():
+    provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
+    service = InMemoryStageSessionService(provider=provider)
+    text = (
+        "Keep normal prose. api-key abc123; api_key abc123. "
+        "Keep tokenizer and passwordless as ordinary words."
+    )
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            group_id="100",
+            user_id="200",
+            message_id="api_key_phrase_1",
+            text=text,
+            raw={},
+        )
+    )
+
+    inbound_prompt = next(
+        message["content"]
+        for message in provider.requests[0].messages
+        if message["content"].startswith("STAGE_INBOUND\n")
+    )
+    inbound_payload = json.loads(inbound_prompt.removeprefix("STAGE_INBOUND\n"))
+    prompt_text = inbound_payload["text"]
+
+    assert "Keep normal prose." in prompt_text
+    assert "Keep tokenizer and passwordless as ordinary words." in prompt_text
+    assert "[secret]" in prompt_text
+    assert "abc123" not in prompt_text
+    assert "api-key" not in prompt_text
+    assert "api_key" not in prompt_text
+    assert "tokenizer" in prompt_text
+    assert "passwordless" in prompt_text
+
+
+@pytest.mark.asyncio
+async def test_build_workbench_selected_materials_enter_prompt():
+    provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
+    service = InMemoryStageSessionService(provider=provider)
+    service.workspace = {
+        "buildWorkbench": {
+            "materials": [
+                {"id": "mat_1", "fileName": "notes.txt", "status": "verified"}
+            ]
+        }
+    }
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+            message_id="web_1",
+            text="use the notes",
+            raw={"source": "build-workbench", "selectedMaterialIds": ["mat_1"]},
+        )
+    )
+
+    prompt = "\n".join(message["content"] for message in provider.requests[0].messages)
+    assert "BUILD_WORKBENCH_SELECTED_MATERIALS" in prompt
+    assert "notes.txt" in prompt
+    assert '"selectedMaterialIds":["mat_1"]' in prompt
+
+
+@pytest.mark.asyncio
+async def test_build_workbench_prompt_bounds_selected_metadata():
+    provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
+    service = InMemoryStageSessionService(provider=provider)
+    service.workspace = {
+        "buildWorkbench": {
+            "materials": [
+                {"id": "mat_1", "fileName": "one.txt", "status": "verified"},
+                {"id": "mat_2", "fileName": "two.txt", "status": "verified"},
+                {"id": "mat_3", "fileName": "three.txt", "status": "verified"},
+                {"id": "mat_4", "fileName": "four.txt", "status": "verified"},
+                {"id": "mat_5", "fileName": "five.txt", "status": "verified"},
+            ]
+        }
+    }
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+            message_id="web_bounded",
+            text="use selected notes",
+            raw={
+                "source": "build-workbench",
+                "selectedReviewBlockId": "rb:scenario:premise",
+                "selectedMaterialIds": [
+                    "mat_1",
+                    "mat_1",
+                    "mat_2",
+                    "../secret",
+                    "mat_" + "x" * 200,
+                    "mat_3",
+                    "mat_4",
+                    "mat_5",
+                ],
+            },
+        )
+    )
+
+    messages = provider.requests[0].messages
+    inbound_prompt = next(
+        message["content"]
+        for message in messages
+        if message["content"].startswith("STAGE_INBOUND\n")
+    )
+    prompt = "\n".join(message["content"] for message in messages)
+    assert '"selectedReviewBlockId":"rb:scenario:premise"' in inbound_prompt
+    assert '"selectedMaterialIds":["mat_1","mat_2","mat_3","mat_4"]' in inbound_prompt
+    assert inbound_prompt.count('"mat_1"') == 1
+    assert "../secret" not in prompt
+    assert "x" * 80 not in prompt
+    assert "five.txt" not in prompt
+
+
+@pytest.mark.asyncio
+async def test_build_workbench_prompt_drops_secret_like_selected_ids():
+    provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
+    service = InMemoryStageSessionService(provider=provider)
+    service.workspace = {
+        "buildWorkbench": {
+            "materials": [
+                {"id": "mat_secret", "fileName": "secret-notes.txt", "status": "verified"},
+                {
+                    "id": "mat_owner_token_abc",
+                    "fileName": "owner-token-notes.txt",
+                    "status": "verified",
+                },
+                {
+                    "id": "mat_api_key_abc",
+                    "fileName": "api-key-notes.txt",
+                    "status": "verified",
+                },
+                {"id": "mat_safe", "fileName": "safe-notes.txt", "status": "verified"},
+                {
+                    "id": "mat_safe-ref_2",
+                    "fileName": "safe-ref.txt",
+                    "status": "verified",
+                },
+            ]
+        }
+    }
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+            message_id="web_secret_ids",
+            text="use selected notes",
+            raw={
+                "source": "build-workbench",
+                "selectedReviewBlockId": "rb:owner_token:abc123",
+                "selectedMaterialIds": [
+                    "mat_secret",
+                    "mat_owner_token_abc",
+                    "mat_api_key_abc",
+                    "mat_safe",
+                    "mat_safe-ref_2",
+                ],
+            },
+        )
+    )
+
+    messages = provider.requests[0].messages
+    prompt = "\n".join(message["content"] for message in messages)
+    inbound_prompt = next(
+        message["content"]
+        for message in messages
+        if message["content"].startswith("STAGE_INBOUND\n")
+    )
+    workspace_prompt = next(
+        message["content"]
+        for message in messages
+        if message["content"].startswith("STAGE_WORKSPACE\n")
+    )
+
+    assert '"selectedMaterialIds":["mat_safe","mat_safe-ref_2"]' in inbound_prompt
+    assert "mat_secret" not in prompt
+    assert "mat_owner_token_abc" not in prompt
+    assert "mat_api_key_abc" not in prompt
+    assert "secret-notes.txt" not in prompt
+    assert "owner-token-notes.txt" not in prompt
+    assert "api-key-notes.txt" not in prompt
+    assert "rb:owner_token:abc123" not in prompt
+    assert "mat_safe" in prompt
+    assert "mat_safe-ref_2" in prompt
+    assert "safe-notes.txt" in prompt
+    assert '"selectedMaterialIds":["mat_safe","mat_safe-ref_2"]' in workspace_prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "review_block_id",
+    ["rb:owner_token:abc123", "rb:api_key:abc123"],
+)
+async def test_build_workbench_prompt_drops_secret_like_review_block_id(
+    review_block_id,
+):
+    provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
+    service = InMemoryStageSessionService(provider=provider)
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+            message_id="web_secret_review_id",
+            text="review selected block",
+            raw={
+                "source": "build-workbench",
+                "selectedReviewBlockId": review_block_id,
+                "selectedMaterialIds": ["mat_safe"],
+            },
+        )
+    )
+
+    prompt = "\n".join(message["content"] for message in provider.requests[0].messages)
+    inbound_prompt = next(
+        message["content"]
+        for message in provider.requests[0].messages
+        if message["content"].startswith("STAGE_INBOUND\n")
+    )
+
+    assert "selectedReviewBlockId" not in inbound_prompt
+    assert review_block_id not in prompt
+    assert '"selectedMaterialIds":["mat_safe"]' in inbound_prompt
+
+
+@pytest.mark.asyncio
+async def test_stage_session_prompt_omits_unsafe_raw_payload():
+    provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
+    service = InMemoryStageSessionService(provider=provider)
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            group_id="100",
+            user_id="200",
+            message_id="napcat_1",
+            text="use the uploaded image",
+            raw={
+                "source": "napcat",
+                "raw_message": "secret raw text",
+                "message": [
+                    {
+                        "type": "image",
+                        "data": {
+                            "path": "C:/secret/map.png",
+                            "url": "https://secret.example/file",
+                        },
+                    }
+                ],
+                "ownerToken": "bw_secret",
+            },
+        )
+    )
+
+    prompt = "\n".join(message["content"] for message in provider.requests[0].messages)
+    assert "secret raw text" not in prompt
+    assert "C:/secret/map.png" not in prompt
+    assert "https://secret.example/file" not in prompt
+    assert "bw_secret" not in prompt
+    assert "ownerToken" not in prompt
 
 
 @pytest.mark.asyncio
@@ -861,6 +1525,190 @@ async def test_stage_session_workspace_prompt_redacts_private_safety_terms():
     }
     assert "memory erasure" not in workspace_prompt
     assert "body possession" not in workspace_prompt
+
+
+@pytest.mark.asyncio
+async def test_stage_session_workspace_prompt_sanitizes_material_index_entries():
+    provider = SequentialProvider(["Material index checked."])
+    service = InMemoryStageSessionService(provider=provider)
+    service.workspace["materialIndex"] = [
+        {
+            "id": "mat_safe",
+            "kind": "url",
+            "title": "Public Note",
+            "summary": "Short useful summary.",
+            "artifactId": "art_123",
+            "url": "https://safe.example/reference",
+            "status": "read",
+            "source": "search_web",
+            "sourceEventIds": ["evt_public"],
+            "lastRead": {
+                "requestId": "read_lore",
+                "status": "readable",
+                "kind": "url",
+                "truncated": False,
+                "artifactId": "art_read_1",
+            },
+        },
+        {
+            "id": "mat_unsafe",
+            "kind": "url",
+            "title": "C:/secret/map.png",
+            "summary": "api_key=hidden",
+            "artifactId": "F:/private/art.zip",
+            "url": "https://secret.example/file?token=hidden-token",
+            "status": "raw-status<script>",
+            "sourceEventIds": ["raw-platform-id-hidden-token"],
+            "lastRead": {
+                "requestId": "read_hidden-token",
+                "status": "rawData=hidden",
+                "kind": "https://secret.example/kind",
+                "artifactId": "F:/private/read.zip",
+                "member": "C:/secret/member.txt",
+            },
+        },
+    ]
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="Use the indexed materials safely.",
+            group_id="100",
+            user_id="200",
+            message_id="m_material_index_prompt",
+            raw={},
+        )
+    )
+
+    workspace_prompt = next(
+        message["content"]
+        for message in provider.requests[0].messages
+        if message["content"].startswith("STAGE_WORKSPACE\n")
+    )
+    workspace_payload = json.loads(workspace_prompt.removeprefix("STAGE_WORKSPACE\n"))
+
+    assert workspace_payload["materialIndex"] == [
+        {
+            "id": "mat_safe",
+            "kind": "url",
+            "title": "Public Note",
+            "summary": "Short useful summary.",
+            "artifactId": "art_123",
+            "status": "read",
+            "source": "search_web",
+            "lastRead": {
+                "requestId": "read_lore",
+                "status": "readable",
+                "kind": "url",
+                "truncated": False,
+                "artifactId": "art_read_1",
+            },
+        },
+        {
+            "id": "mat_unsafe",
+            "kind": "url",
+            "title": "mat_unsafe",
+        },
+    ]
+    assert "https://safe.example/reference" not in workspace_prompt
+    assert "https://secret.example/file" not in workspace_prompt
+    assert "hidden-token" not in workspace_prompt
+    assert "C:/secret/map.png" not in workspace_prompt
+    assert "F:/private/art.zip" not in workspace_prompt
+    assert "F:/private/read.zip" not in workspace_prompt
+    assert "api_key=hidden" not in workspace_prompt
+    assert "rawData=hidden" not in workspace_prompt
+    assert "https://secret.example/kind" not in workspace_prompt
+    assert "C:/secret/member.txt" not in workspace_prompt
+    assert "raw-platform-id-hidden-token" not in workspace_prompt
+    assert "sourceEventIds" not in workspace_prompt
+
+
+@pytest.mark.asyncio
+async def test_stage_session_workspace_prompt_sanitizes_memory_text_lanes():
+    provider = SequentialProvider(["Workspace memory checked."])
+    service = InMemoryStageSessionService(provider=provider)
+    copied_content = "COPIED_CONTENT_" + ("x" * 4000)
+    service.workspace.update(
+        {
+            "summaries": [
+                {
+                    "summary": (
+                        "Safe summary about dragon court. "
+                        "owner token is bw_secret C:/secret/file.txt "
+                        "private/notes.md " + copied_content
+                    ),
+                    "sourceEventIds": ["sev_summary"],
+                }
+            ],
+            "notes": [
+                (
+                    "Safe note about factions. token=bw_secret "
+                    "private/notes.md " + copied_content
+                )
+            ],
+            "workspaceIndex": {
+                "decisions": [
+                    {
+                        "id": "dec_safe",
+                        "stage": "build-world",
+                        "title": "Safe decision",
+                        "summary": (
+                            "Keep the moon oath. owner token is bw_secret "
+                            "private/notes.md " + copied_content
+                        ),
+                        "status": "open",
+                        "owner": "writer",
+                        "sourceEventIds": ["sev_decision"],
+                    }
+                ],
+                "openThreads": [
+                    {
+                        "id": "thread_safe",
+                        "title": "Safe thread",
+                        "summary": "Ask about the old gate. C:/secret/file.txt",
+                        "details": copied_content,
+                    }
+                ],
+            },
+        }
+    )
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="Check workspace memory.",
+            group_id="100",
+            user_id="200",
+            message_id="m_workspace_memory_prompt",
+            raw={},
+        )
+    )
+
+    workspace_prompt = next(
+        message["content"]
+        for message in provider.requests[0].messages
+        if message["content"].startswith("STAGE_WORKSPACE\n")
+    )
+    workspace_payload = json.loads(workspace_prompt.removeprefix("STAGE_WORKSPACE\n"))
+
+    assert "Safe summary about dragon court." in workspace_prompt
+    assert "Safe note about factions." in workspace_prompt
+    assert "Keep the moon oath." in workspace_prompt
+    assert "Safe decision" in workspace_prompt
+    assert "Safe thread" in workspace_prompt
+    assert "bw_secret" not in workspace_prompt
+    assert "token=bw_secret" not in workspace_prompt
+    assert "owner token is bw_secret" not in workspace_prompt
+    assert "C:/secret/file.txt" not in workspace_prompt
+    assert "private/notes.md" not in workspace_prompt
+    assert copied_content not in workspace_prompt
+    assert "details" not in workspace_prompt
+    assert len(workspace_payload["summaries"][0]["summary"]) <= 2048
+    assert len(workspace_payload["notes"][0]) <= 2048
+    assert len(workspace_payload["workspaceIndex"]["decisions"][0]["summary"]) <= 2048
 
 
 @pytest.mark.asyncio

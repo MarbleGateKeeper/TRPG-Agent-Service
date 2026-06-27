@@ -28,7 +28,7 @@ async def test_workbench_session_runner_sends_web_inbound_to_existing_session(tm
     stage_session_id = "stg_workbench_runner"
     group_id = "group_100"
     owner_user_id = "owner_200"
-    selected_review_block_id = "review_block_1"
+    selected_review_block_id = "rb:scenario:premise"
     selected_material_ids = ["mat_1", "mat_2"]
     with session_scope(engine) as session:
         session.add(
@@ -82,6 +82,11 @@ async def test_workbench_session_runner_sends_web_inbound_to_existing_session(tm
         "userId": owner_user_id,
         "messageId": events[0]["payload"]["messageId"],
         "attachments": [],
+        "raw": {
+            "source": "build-workbench",
+            "selectedReviewBlockId": selected_review_block_id,
+            "selectedMaterialIds": selected_material_ids,
+        },
     }
     assert [event["kind"] for event in events] == ["inbound", "model-response"]
     inbound_payload = events[0]["payload"]
