@@ -540,6 +540,7 @@ def get_session(request: Request) -> dict:
 @router.post("/sessions/resend-link")
 async def resend_session_link(request: Request):
     context = _stage_session_context(request, fields=await _request_payload(request))
+    _require_active_writable_workbench(context)
     try:
         token = _session_service(request).resend_owner_link(
             context.stage_session_id,

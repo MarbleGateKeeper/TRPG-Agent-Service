@@ -806,6 +806,7 @@ def test_message_endpoint_records_author_request_and_logs_processing(tmp_path, c
             "/build-workbench/api/sessions/archive-and-create",
             {"json": {"commandText": "/build world blocked"}},
         ),
+        ("post", "/build-workbench/api/sessions/resend-link", {}),
     ],
 )
 def test_terminal_workbench_token_cannot_write(tmp_path, method, path, kwargs):
