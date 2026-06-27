@@ -11,7 +11,14 @@ def test_require_active_writable_accepts_active_stage_and_session():
         owner_user_id="200",
         group_id="100",
         stage_session_status="active",
-        workspace={"buildWorkbench": {"session": {"status": "active"}}},
+        workspace={
+            "buildWorkbench": {
+                "session": {
+                    "status": "active",
+                    "activeIdleExpiresAt": "2099-01-01T00:00:00+00:00",
+                }
+            }
+        },
         token="bw_token",
     )
 
@@ -24,7 +31,14 @@ def test_require_active_writable_rejects_terminal_session():
         owner_user_id="200",
         group_id="100",
         stage_session_status="active",
-        workspace={"buildWorkbench": {"session": {"status": "sealed"}}},
+        workspace={
+            "buildWorkbench": {
+                "session": {
+                    "status": "sealed",
+                    "artifactRetentionExpiresAt": "2099-01-01T00:00:00+00:00",
+                }
+            }
+        },
         token="bw_token",
     )
 
