@@ -1,6 +1,10 @@
 from dataclasses import dataclass
 from copy import deepcopy
 
+from trpg_service.build_workbench.lifecycle import (
+    WorkbenchPermissions,
+    workbench_permissions,
+)
 from trpg_service.build_workbench.workspace_view import workbench_session
 
 
@@ -26,9 +30,25 @@ class WorkbenchServiceError(ValueError):
 
 
 def require_active_writable(context: WorkbenchContext) -> None:
-    statuses = _context_statuses(context)
-    if not statuses or any(status != "active" for status in statuses):
+    stage_status = _normalized_status(context.stage_session_status)
+    if stage_status != "active":
         raise ValueError("workbench_not_active")
+    permissions = lifecycle_permissions(context)
+    if not permissions.can_write:
+        raise ValueError(permissions.expired_reason or "workbench_not_active")
+
+
+def require_readable(context: WorkbenchContext) -> None:
+    stage_status = _normalized_status(context.stage_session_status)
+    if stage_status in {"archived", "expired"}:
+        raise ValueError(f"workbench_{stage_status}")
+    permissions = lifecycle_permissions(context)
+    if not permissions.can_read:
+        raise ValueError(permissions.expired_reason or "workbench_unavailable")
+
+
+def lifecycle_permissions(context: WorkbenchContext) -> WorkbenchPermissions:
+    return workbench_permissions(workbench_session(context.workspace))
 
 
 def session_status(context: WorkbenchContext) -> str | None:

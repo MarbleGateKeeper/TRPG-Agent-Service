@@ -20,7 +20,11 @@ from trpg_service.build_workbench.tokens import BuildWorkbenchTokenService
 from trpg_service.config import Settings
 from trpg_service.main import create_app
 from trpg_service.storage.db import session_scope
-from trpg_service.storage.models import ArtifactRecord, StageSessionRecord
+from trpg_service.storage.models import (
+    ArtifactRecord,
+    BuildWorkbenchTokenRecord,
+    StageSessionRecord,
+)
 from trpg_service.storage.repositories import add_artifact
 from trpg_service.stage_sessions.types import StageSessionResult
 
@@ -60,6 +64,7 @@ def create_stage_session(
     stage_session_id: str = "stg_workbench_api",
     group_id: str = "group-100",
     owner_user_id: str = "owner-200",
+    status: str = "active",
     artifact_retention_expires_at: str = "2026-07-26T09:00:00+00:00",
     material_retention_expires_at: str = "2026-07-26T09:00:00+00:00",
     sealed_artifact_ids: list[str] | None = None,
@@ -69,9 +74,11 @@ def create_stage_session(
         workspace = {
             "buildWorkbench": {
                 "session": {
-                    "status": "active",
+                    "status": status,
                     "groupId": group_id,
                     "ownerUserId": owner_user_id,
+                    "lastActivityAt": "2026-06-26T09:00:00+00:00",
+                    "activeIdleExpiresAt": "2026-07-10T09:00:00+00:00",
                     "artifactRetentionExpiresAt": artifact_retention_expires_at,
                     "materialRetentionExpiresAt": material_retention_expires_at,
                     "sealedArtifactIds": sealed_artifact_ids or [],
@@ -87,7 +94,7 @@ def create_stage_session(
                 scope="group",
                 group_id=group_id,
                 user_id=owner_user_id,
-                status="active",
+                status=status,
                 workspace=workspace,
             )
         )
@@ -100,11 +107,13 @@ def issue_owner_token(
     stage_session_id: str = "stg_workbench_api",
     group_id: str = "group-100",
     owner_user_id: str = "owner-200",
+    expires_at: datetime | None = None,
 ) -> str:
     return BuildWorkbenchTokenService(client.app.state.engine).create_owner_token(
         stage_session_id=stage_session_id,
         group_id=group_id,
         owner_user_id=owner_user_id,
+        expires_at=expires_at,
     ).token
 
 
@@ -158,6 +167,8 @@ def scenario_workspace(
                 "status": "active",
                 "groupId": group_id,
                 "ownerUserId": owner_user_id,
+                "lastActivityAt": "2026-06-26T09:00:00+00:00",
+                "activeIdleExpiresAt": "2026-07-10T09:00:00+00:00",
                 "artifactRetentionExpiresAt": "2026-07-26T09:00:00+00:00",
                 "materialRetentionExpiresAt": "2026-07-26T09:00:00+00:00",
                 "sealedArtifactIds": [],
@@ -244,7 +255,10 @@ def terminal_owner_cookie_client(
         record = session.get(StageSessionRecord, "stg_workbench_api")
         record.status = status
         session.flush()
-    token = issue_owner_token(client)
+    token = issue_owner_token(
+        client,
+        expires_at=datetime(2026, 8, 1, tzinfo=timezone.utc),
+    )
     authenticate_owner(client, token)
     return client
 
@@ -544,6 +558,62 @@ def test_review_block_shown_and_decision_endpoints(tmp_path):
         assert persisted[0]["shownEventIds"] == ["evt_show_premise"]
         assert persisted[0]["decisions"][-1]["userId"] == "owner-200"
         assert record.workspace["buildWorkbench"]["readiness"]["productType"] == "scenario"
+
+
+def test_expired_active_workbench_cannot_write_even_with_valid_token(tmp_path):
+    client = make_client(tmp_path)
+    workspace = scenario_workspace()
+    session_data = workspace["buildWorkbench"]["session"]
+    session_data["lastActivityAt"] = "2026-05-18T00:00:00+00:00"
+    session_data["activeIdleExpiresAt"] = "2026-06-01T00:00:00+00:00"
+    create_stage_session(client, workspace=workspace)
+    token = issue_owner_token(
+        client,
+        expires_at=datetime(2026, 8, 1, tzinfo=timezone.utc),
+    )
+
+    response = client.post(
+        "/build-workbench/api/review-blocks/rb:scenario:premise/decision",
+        headers=owner_headers(token),
+        json={"decision": "accepted", "note": "Ready."},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "active_idle_expired"
+
+
+def test_review_block_decision_refreshes_idle_expiry_and_owner_token(
+    tmp_path,
+    monkeypatch,
+):
+    client = make_client(tmp_path)
+    workspace = scenario_workspace()
+    session_data = workspace["buildWorkbench"]["session"]
+    session_data["lastActivityAt"] = "2026-06-17T00:00:00+00:00"
+    session_data["activeIdleExpiresAt"] = "2026-07-01T00:00:00+00:00"
+    create_stage_session(client, workspace=workspace)
+    token = issue_owner_token(client)
+    authenticate_owner(client, token)
+    touch_time = datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc)
+    expected_expiry = "2026-07-11T12:00:00+00:00"
+    monkeypatch.setattr(
+        "trpg_service.build_workbench.sessions.utcnow",
+        lambda: touch_time,
+    )
+
+    response = client.post(
+        "/build-workbench/api/review-blocks/rb:scenario:premise/decision",
+        json={"decision": "accepted", "note": "Ready."},
+    )
+
+    assert response.status_code == 200
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        persisted_session = record.workspace["buildWorkbench"]["session"]
+        token_record = session.scalar(select(BuildWorkbenchTokenRecord))
+        assert persisted_session["lastActivityAt"] == "2026-06-27T12:00:00+00:00"
+        assert persisted_session["activeIdleExpiresAt"] == expected_expiry
+        assert token_record.expires_at == datetime(2026, 7, 11, 12, 0)
 
 
 def test_message_endpoint_targets_existing_stage_session(tmp_path, monkeypatch):
@@ -978,7 +1048,7 @@ def test_download_endpoint_requires_owner_cookie(tmp_path):
             ),
         )
         artifact_id = artifact.id
-    create_stage_session(client, sealed_artifact_ids=[artifact_id])
+    create_stage_session(client, status="sealed", sealed_artifact_ids=[artifact_id])
     token = issue_owner_token(client)
 
     missing = client.get(f"/build-workbench/api/artifacts/{artifact_id}/download")
@@ -1141,7 +1211,7 @@ def test_download_endpoint_streams_file_without_local_path_leak(tmp_path):
             ),
         )
         artifact_id = artifact.id
-    create_stage_session(client, sealed_artifact_ids=[artifact_id])
+    create_stage_session(client, status="sealed", sealed_artifact_ids=[artifact_id])
     token = issue_owner_token(client)
 
     response = client.get(

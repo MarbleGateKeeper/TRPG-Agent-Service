@@ -127,7 +127,7 @@ async def test_build_world_alias_creates_workbench_and_private_link(tmp_path):
     assert len(workbenches) == 1
     session_data = workbenches[0].workspace["buildWorkbench"]["session"]
     assert session_data["createdFromCommand"] == "/build world dragon courts"
-    assert session_data["pendingLaunchIntent"] is None
+    assert session_data["pendingLaunchIntent"]["text"] == "dragon courts"
     assert private_link(actions).startswith(
         f"{PUBLIC_BASE_URL}/build-workbench/{workbenches[0].id}?token=bw_"
     )
@@ -280,7 +280,7 @@ async def test_queue_build_world_entry_preserves_full_command_and_opens_workbenc
     session_data = workbench.workspace["buildWorkbench"]["session"]
     assert handled is True
     assert session_data["createdFromCommand"] == "/build world dragon courts"
-    assert session_data["pendingLaunchIntent"] is None
+    assert session_data["pendingLaunchIntent"]["text"] == "dragon courts"
     assert stage_service.inbounds == []
     assert [action["action"] for action in dispatcher.actions] == [
         "send_group_msg",

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from sqlalchemy.engine import Engine
 
+from trpg_service.build_workbench.lifecycle import workbench_permissions
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import utcnow
 from trpg_service.storage.repositories import get_artifact, get_stage_session
@@ -159,7 +160,11 @@ class BuildWorkbenchDownloadService:
             authoritative_owner = _owner_user_id(workspace, stage_session)
             if authoritative_owner != owner_user_id:
                 raise ValueError("owner_user_id_mismatch")
-            expires_at = _parse_iso(_workbench_session(workspace).get("artifactRetentionExpiresAt"))
+            session_data = _workbench_session(workspace)
+            permissions = workbench_permissions(session_data, now=timestamp)
+            if not permissions.can_download:
+                raise ValueError(permissions.expired_reason or "workbench_not_downloadable")
+            expires_at = _parse_iso(session_data.get("artifactRetentionExpiresAt"))
             if expires_at is not None and expires_at <= timestamp:
                 raise ValueError("artifact_expired")
             if artifact_id not in _visible_artifact_ids(workspace):

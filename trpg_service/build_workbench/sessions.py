@@ -9,6 +9,7 @@ from trpg_service.build_workbench.lifecycle import (
     active_idle_expires_at,
     iso_utc,
     sealed_retention_expires_at,
+    workbench_permissions,
 )
 from trpg_service.build_workbench.tokens import (
     BuildWorkbenchTokenService,
@@ -284,6 +285,42 @@ class BuildWorkbenchSessionService:
                 owner_user_id,
                 sealed_expires_at,
             )
+        if token_extension is not None:
+            extension_stage_session_id, extension_owner_user_id, extension_expires_at = (
+                token_extension
+            )
+            self.tokens.extend_session_tokens(
+                stage_session_id=extension_stage_session_id,
+                owner_user_id=extension_owner_user_id,
+                expires_at=extension_expires_at,
+            )
+
+    def touch_active(
+        self,
+        stage_session_id: str,
+        now: datetime | None = None,
+    ) -> None:
+        timestamp = _aware_utc(now)
+        token_extension: tuple[str, str, datetime] | None = None
+        with session_scope(self.engine) as session:
+            stage_session = get_stage_session(session, stage_session_id)
+            if stage_session is None:
+                raise ValueError("stage_session_not_found")
+            self._require_active_workbench(stage_session)
+            permissions = workbench_permissions(
+                _workbench_session(stage_session.workspace or {}),
+                now=timestamp,
+            )
+            if not permissions.can_write:
+                raise ValueError(permissions.expired_reason or "workbench_not_active")
+            self._touch_active_record(stage_session, timestamp)
+            session_data = _workbench_session(stage_session.workspace or {})
+            token_extension = (
+                stage_session.id,
+                str(session_data.get("ownerUserId") or stage_session.user_id),
+                active_idle_expires_at(timestamp, self.lifecycle),
+            )
+            session.flush()
         if token_extension is not None:
             extension_stage_session_id, extension_owner_user_id, extension_expires_at = (
                 token_extension

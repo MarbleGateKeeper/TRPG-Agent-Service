@@ -15,6 +15,7 @@ from trpg_service.build_workbench.downloads import BuildWorkbenchDownloadService
 from trpg_service.build_workbench.facade import (
     WorkbenchContext,
     require_active_writable,
+    require_readable,
     sealed_artifact_ids,
     service_error,
     session_payload,
@@ -216,9 +217,29 @@ def _require_active_writable_workbench(context: WorkbenchContext) -> None:
     try:
         require_active_writable(context)
     except ValueError as exc:
-        if str(exc) != "workbench_not_active":
-            raise
-        raise HTTPException(status_code=409, detail="workbench_not_active") from exc
+        raise HTTPException(
+            status_code=409,
+            detail=str(exc) or "workbench_not_active",
+        ) from exc
+
+
+def _require_readable_workbench(context: WorkbenchContext) -> None:
+    try:
+        require_readable(context)
+    except ValueError as exc:
+        detail = str(exc) or "workbench_unavailable"
+        status_code = (
+            410
+            if detail
+            in {
+                "active_idle_expired",
+                "sealed_retention_expired",
+                "workbench_expired",
+                "workbench_archived",
+            }
+            else 409
+        )
+        raise HTTPException(status_code=status_code, detail=detail) from exc
 
 
 def _save_workspace(request: Request, stage_session_id: str, workspace: dict) -> None:
@@ -228,6 +249,22 @@ def _save_workspace(request: Request, stage_session_id: str, workspace: dict) ->
             raise HTTPException(status_code=404, detail="stage session not found")
         stage_session.workspace = workspace
         session.flush()
+
+
+def _touch_active_workbench(request: Request, stage_session_id: str) -> None:
+    try:
+        _session_service(request).touch_active(stage_session_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+def _save_workspace_and_touch(
+    request: Request,
+    stage_session_id: str,
+    workspace: dict,
+) -> None:
+    _save_workspace(request, stage_session_id, workspace)
+    _touch_active_workbench(request, stage_session_id)
 
 
 def _session_payload(context: WorkbenchContext) -> dict:
@@ -433,6 +470,7 @@ async def logout_owner_token(request: Request) -> dict:
 @router.get("/session")
 def get_session(request: Request) -> dict:
     context = _stage_session_context(request)
+    _require_readable_workbench(context)
     return {"session": _session_payload(context)}
 
 
@@ -519,6 +557,7 @@ async def attach_pending_intent(request: Request) -> dict:
 @router.get("/preview")
 def preview(request: Request) -> dict:
     context = _stage_session_context(request)
+    _require_readable_workbench(context)
     with session_scope(request.app.state.engine) as session:
         events = list_stage_session_events(session, context.stage_session_id)
     payload = build_workbench_preview(
@@ -543,6 +582,7 @@ def list_materials(
         stage_session_id=stageSessionId,
         owner_user_id=ownerUserId,
     )
+    _require_readable_workbench(context)
     workspace = context.workspace
     materials = _material_service(request).list_materials(workspace)
     return {"materials": materials}
@@ -582,6 +622,7 @@ async def upload_material(request: Request) -> dict:
     artifact = safe_artifact_summary(request.app.state.engine, material.get("artifactId"))
     if artifact is not None:
         payload["artifact"] = artifact
+    _touch_active_workbench(request, context.stage_session_id)
     return payload
 
 
@@ -595,7 +636,7 @@ async def attach_material_to_message(materialId: str, request: Request) -> dict:
     result = _material_service(request).attach_to_message(workspace, materialId)
     if result.get("ok") is False:
         raise HTTPException(status_code=400, detail=result["reason"])
-    _save_workspace(request, stage_session_id, workspace)
+    _save_workspace_and_touch(request, stage_session_id, workspace)
     return result
 
 
@@ -615,12 +656,14 @@ async def import_material_artifact(materialId: str, request: Request) -> dict:
     artifact = safe_artifact_summary(request.app.state.engine, material.get("artifactId"))
     if artifact is not None:
         payload["artifact"] = artifact
+    _touch_active_workbench(request, context.stage_session_id)
     return payload
 
 
 @router.get("/review-blocks")
 def review_blocks(request: Request) -> dict:
     context = _stage_session_context(request)
+    _require_readable_workbench(context)
     workspace = context.workspace
     blocks = derive_review_blocks(workspace)
     workspace.setdefault("buildWorkbench", {})["reviewBlocks"] = blocks
@@ -639,7 +682,7 @@ async def review_block_shown(blockId: str, request: Request) -> dict:
     if result.get("ok") is not True:
         _raise_service_error(result)
     readiness = _workbench_readiness(workspace, _text(payload.get("productType")) or "scenario")
-    _save_workspace(request, context.stage_session_id, workspace)
+    _save_workspace_and_touch(request, context.stage_session_id, workspace)
     return {
         **result,
         "eventId": event_id,
@@ -666,7 +709,7 @@ async def review_block_decision(blockId: str, request: Request) -> dict:
     if result.get("ok") is not True:
         _raise_service_error(result)
     readiness = _workbench_readiness(workspace, _text(payload.get("productType")) or "scenario")
-    _save_workspace(request, context.stage_session_id, workspace)
+    _save_workspace_and_touch(request, context.stage_session_id, workspace)
     return {
         **result,
         "eventId": event_id,
@@ -741,6 +784,7 @@ async def send_message(request: Request) -> dict:
 @router.get("/patch-proposals")
 def patch_proposals(request: Request) -> dict:
     context = _stage_session_context(request)
+    _require_readable_workbench(context)
     return {"patchProposals": _redact_paths(_list(workspace_patch_proposals(context.workspace)))}
 
 
@@ -758,7 +802,7 @@ async def create_patch(request: Request) -> dict:
     if result.get("ok") is not True:
         _raise_service_error(result)
     _workbench_readiness(context.workspace, _text(payload.get("productType")) or "scenario")
-    _save_workspace(request, context.stage_session_id, context.workspace)
+    _save_workspace_and_touch(request, context.stage_session_id, context.workspace)
     return _redact_paths(result)
 
 
@@ -779,7 +823,7 @@ async def map_patch(proposalId: str, request: Request) -> dict:
             _text(payload.get("productType")) or "scenario",
         )
     _workbench_readiness(context.workspace, _text(payload.get("productType")) or "scenario")
-    _save_workspace(request, context.stage_session_id, context.workspace)
+    _save_workspace_and_touch(request, context.stage_session_id, context.workspace)
     return _redact_paths(result)
 
 
@@ -797,7 +841,7 @@ async def validate_patch(proposalId: str, request: Request) -> dict:
             _text(payload.get("productType")) or "scenario",
         )
     _workbench_readiness(context.workspace, _text(payload.get("productType")) or "scenario")
-    _save_workspace(request, context.stage_session_id, context.workspace)
+    _save_workspace_and_touch(request, context.stage_session_id, context.workspace)
     return _redact_paths(result)
 
 
@@ -815,7 +859,7 @@ async def apply_patch(proposalId: str, request: Request) -> dict:
             _text(payload.get("productType")) or "scenario",
         )
     _workbench_readiness(context.workspace, _text(payload.get("productType")) or "scenario")
-    _save_workspace(request, context.stage_session_id, context.workspace)
+    _save_workspace_and_touch(request, context.stage_session_id, context.workspace)
     return _redact_paths(result)
 
 
@@ -833,7 +877,7 @@ async def reject_patch(proposalId: str, request: Request) -> dict:
             _text(payload.get("productType")) or "scenario",
         )
     _workbench_readiness(context.workspace, _text(payload.get("productType")) or "scenario")
-    _save_workspace(request, context.stage_session_id, context.workspace)
+    _save_workspace_and_touch(request, context.stage_session_id, context.workspace)
     return _redact_paths(result)
 
 
@@ -843,6 +887,7 @@ def readiness(
     productType: str = Query("scenario"),
 ) -> dict:
     context = _stage_session_context(request)
+    _require_readable_workbench(context)
     readiness_payload = _workbench_readiness(context.workspace, productType)
     return {"readiness": _redact_paths(readiness_payload)}
 
@@ -901,7 +946,7 @@ async def notify_qq(request: Request) -> dict:
         "status": "recorded",
     }
     notifications.append(notification)
-    _save_workspace(request, context.stage_session_id, workspace)
+    _save_workspace_and_touch(request, context.stage_session_id, workspace)
     return {"ok": True, "notification": notification}
 
 

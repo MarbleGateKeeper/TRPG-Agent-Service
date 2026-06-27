@@ -99,7 +99,7 @@ def _create_stage_session(
     return stage_session_id
 
 
-def test_download_authorizes_visible_workbench_artifact(tmp_path):
+def test_download_rejects_active_and_authorizes_sealed_workbench_artifact(tmp_path):
     engine = _create_engine(tmp_path)
     artifact_id = _create_artifact(
         engine,
@@ -136,12 +136,13 @@ def test_download_authorizes_visible_workbench_artifact(tmp_path):
     )
     service = BuildWorkbenchDownloadService(engine)
 
-    active_download = service.authorize_download(
-        stage_session_id=stage_session_id,
-        owner_user_id="owner-200",
-        artifact_id=artifact_id,
-        now=NOW,
-    )
+    with pytest.raises(ValueError, match="workbench_not_downloadable"):
+        service.authorize_download(
+            stage_session_id=stage_session_id,
+            owner_user_id="owner-200",
+            artifact_id=artifact_id,
+            now=NOW,
+        )
     sealed_download = service.authorize_download(
         stage_session_id=sealed_stage_session_id,
         owner_user_id="owner-200",
@@ -149,8 +150,6 @@ def test_download_authorizes_visible_workbench_artifact(tmp_path):
         now=NOW,
     )
 
-    assert asdict(active_download)["artifact_id"] == artifact_id
-    assert active_download.filename == "observatory.prepared-bundle.zip"
     assert asdict(sealed_download)["artifact_id"] == sealed_artifact_id
     assert sealed_download.filename == "observatory-sealed.scenario-bundle.zip"
 
@@ -186,11 +185,13 @@ def test_download_rejects_expired_or_cross_session_artifact(tmp_path):
         owner_user_id="owner-200",
         group_id="group-expired",
         artifact_retention_expires_at="2026-06-01T00:00:00+00:00",
+        sealed=True,
     )
     current_session_id = _create_stage_session(
         engine,
         stage_session_id="stg_downloads_current",
         artifact_id=other_artifact_id,
+        sealed=True,
     )
     _create_stage_session(
         engine,
@@ -201,7 +202,7 @@ def test_download_rejects_expired_or_cross_session_artifact(tmp_path):
     )
     service = BuildWorkbenchDownloadService(engine)
 
-    with pytest.raises(ValueError, match="artifact_expired"):
+    with pytest.raises(ValueError, match="sealed_retention_expired"):
         service.authorize_download(
             stage_session_id=expired_session_id,
             owner_user_id="owner-200",
