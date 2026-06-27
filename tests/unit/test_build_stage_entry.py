@@ -106,10 +106,10 @@ async def test_create_world_creates_workbench_and_private_link(tmp_path):
         f"{PUBLIC_BASE_URL}/build-workbench/{workbenches[0].id}?token=bw_"
     )
     assert private_messages(actions)[0].startswith("这是你的创世织机作者链接：")
-    assert "请不要转发给其他人" in private_messages(actions)[0]
+    assert "不要转发" in private_messages(actions)[0]
     assert len(group_messages(actions)) == 1
     assert group_messages(actions)[0] == (
-        "创世织机已打开。我已把作者专属链接发到你的私聊，请在私聊中进入工作台继续创作。"
+        "创世织机已打开。我已把作者专属链接发到你的私聊，请从私聊进入创作台继续。"
     )
     assert stage_service.inbounds == []
     assert runtime.active_group_stages == {}
@@ -133,9 +133,24 @@ async def test_build_world_alias_creates_workbench_and_private_link(tmp_path):
     )
     assert len(group_messages(actions)) == 1
     assert group_messages(actions)[0] == (
-        "创世织机已打开。我已把作者专属链接发到你的私聊，请在私聊中进入工作台继续创作。"
+        "创世织机已打开。我已把作者专属链接发到你的私聊，请从私聊进入创作台继续。"
     )
     assert stage_service.inbounds == []
+
+
+@pytest.mark.asyncio
+async def test_private_workbench_link_explains_expiry_and_cross_device_restore(tmp_path):
+    runtime, _engine, _stage_service = make_runtime(tmp_path)
+
+    actions = await runtime.handle_event(
+        build_entry_event("/build world dragon courts", message_id="m_build")
+    )
+
+    private = private_messages(actions)[0]
+    assert "这条链接可以在其他设备打开同一个创作台" in private
+    assert "长时间没有操作会自动关闭" in private
+    assert "封包完成后会保留一段时间供你下载" in private
+    assert "不要转发" in private
 
 
 @pytest.mark.asyncio
