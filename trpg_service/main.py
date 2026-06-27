@@ -66,6 +66,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.engine = create_sqlite_engine(settings.trpg_db_url)
     create_tables(app.state.engine)
+
+    @app.middleware("http")
+    async def security_headers(request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        return response
+
     app.state.napcat_dispatcher = NapCatActionDispatcher()
     app.state.napcat_broker = NapCatActionBroker(app.state.napcat_dispatcher)
     app.state.inbound_queue = InboundQueueStore(app.state.engine)

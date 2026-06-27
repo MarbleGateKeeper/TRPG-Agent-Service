@@ -47,13 +47,14 @@ def make_source_root(root: Path) -> Path:
     return root
 
 
-def make_client(tmp_path: Path) -> TestClient:
+def make_client(tmp_path: Path, *, public_base_url: str = "http://localhost:8000") -> TestClient:
     source_root = make_source_root(tmp_path / "skill-source")
     app = create_app(
         settings=Settings(
             trpg_skill_source=source_root,
             trpg_artifact_root=tmp_path / "artifacts",
             trpg_db_url=f"sqlite:///{tmp_path / 'workbench-api.db'}",
+            public_base_url=public_base_url,
         )
     )
     return TestClient(app)
@@ -813,11 +814,22 @@ def test_terminal_workbench_token_cannot_write(tmp_path, method, path, kwargs):
     response = getattr(client, method)(path, **kwargs)
 
     assert response.status_code == 409
-    assert response.json()["detail"] == "workbench_not_active"
+    assert response.json()["detail"] == "workbench_read_only"
 
 
-@pytest.mark.parametrize("status", ["sealed", "expired", "archived"])
-def test_terminal_workbench_statuses_cannot_archive_and_create(tmp_path, status):
+@pytest.mark.parametrize(
+    ("status", "expected_detail"),
+    [
+        ("sealed", "workbench_read_only"),
+        ("expired", "workbench_not_active"),
+        ("archived", "workbench_not_active"),
+    ],
+)
+def test_terminal_workbench_statuses_cannot_archive_and_create(
+    tmp_path,
+    status,
+    expected_detail,
+):
     client = terminal_owner_cookie_client(
         tmp_path,
         status=status,
@@ -830,12 +842,23 @@ def test_terminal_workbench_statuses_cannot_archive_and_create(tmp_path, status)
     )
 
     assert response.status_code == 409
-    assert response.json()["detail"] == "workbench_not_active"
+    assert response.json()["detail"] == expected_detail
     assert stage_session_count(client) == 1
 
 
-@pytest.mark.parametrize("status", ["sealed", "expired", "archived"])
-def test_terminal_workbench_statuses_cannot_send_messages(tmp_path, status):
+@pytest.mark.parametrize(
+    ("status", "expected_detail"),
+    [
+        ("sealed", "workbench_read_only"),
+        ("expired", "workbench_not_active"),
+        ("archived", "workbench_not_active"),
+    ],
+)
+def test_terminal_workbench_statuses_cannot_send_messages(
+    tmp_path,
+    status,
+    expected_detail,
+):
     client = terminal_owner_cookie_client(
         tmp_path,
         status=status,
@@ -848,17 +871,21 @@ def test_terminal_workbench_statuses_cannot_send_messages(tmp_path, status):
     )
 
     assert response.status_code == 409
-    assert response.json()["detail"] == "workbench_not_active"
+    assert response.json()["detail"] == expected_detail
 
 
 @pytest.mark.parametrize(
-    ("stage_status", "workbench_status"),
-    [("active", "sealed"), ("sealed", "active")],
+    ("stage_status", "workbench_status", "expected_detail"),
+    [
+        ("active", "sealed", "workbench_read_only"),
+        ("sealed", "active", "workbench_read_only"),
+    ],
 )
 def test_mismatched_terminal_status_source_cannot_write(
     tmp_path,
     stage_status,
     workbench_status,
+    expected_detail,
 ):
     workspace = ready_scenario_workspace()
     workspace["buildWorkbench"]["session"]["status"] = workbench_status
@@ -875,7 +902,7 @@ def test_mismatched_terminal_status_source_cannot_write(
     )
 
     assert response.status_code == 409
-    assert response.json()["detail"] == "workbench_not_active"
+    assert response.json()["detail"] == expected_detail
 
 
 @pytest.mark.parametrize(
@@ -913,6 +940,54 @@ def test_terminal_workbench_token_can_read_session_and_preview(tmp_path):
     assert session_response.json()["session"]["status"] == "sealed"
     assert preview_response.status_code == 200
     assert preview_response.json()["stageSessionId"] == "stg_workbench_api"
+
+
+def test_sealed_workbench_allows_preview_and_blocks_writes(tmp_path):
+    client = terminal_owner_cookie_client(
+        tmp_path,
+        status="sealed",
+        workspace=scenario_workspace(),
+    )
+
+    session_response = client.get("/build-workbench/api/session")
+    preview_response = client.get("/build-workbench/api/preview")
+    write_response = client.post(
+        "/build-workbench/api/messages",
+        json={"text": "continue writing"},
+    )
+
+    assert session_response.status_code == 200
+    assert preview_response.status_code == 200
+    assert write_response.status_code == 409
+    assert write_response.json()["detail"] == "workbench_read_only"
+
+
+def test_workbench_responses_set_referrer_policy(tmp_path):
+    client = make_client(tmp_path)
+    create_stage_session(client)
+    token = issue_owner_token(client)
+
+    response = client.post(
+        "/build-workbench/api/auth/consume-token",
+        json={"token": token},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["referrer-policy"] == "no-referrer"
+
+
+def test_owner_cookie_is_secure_when_public_base_url_is_https(tmp_path):
+    client = make_client(tmp_path, public_base_url="https://trpg.example.test")
+    create_stage_session(client)
+    token = issue_owner_token(client)
+
+    response = client.post(
+        "/build-workbench/api/auth/consume-token",
+        json={"token": token},
+    )
+
+    assert response.status_code == 200
+    assert "Secure" in response.headers["set-cookie"]
 
 
 def test_patch_endpoints_create_validate_apply(tmp_path):
@@ -1137,6 +1212,7 @@ def test_seal_success_keeps_seal_time_artifact_retention(tmp_path, monkeypatch):
 
     session_response = client.get("/build-workbench/api/session")
     assert session_response.status_code == 200
+    assert session_response.json()["session"]["status"] == "sealed"
     assert (
         session_response.json()["session"]["artifactRetentionExpiresAt"]
         == expected_retention

@@ -19,6 +19,7 @@ from trpg_service.build_workbench.facade import (
     sealed_artifact_ids,
     service_error,
     session_payload,
+    session_status,
 )
 from trpg_service.build_workbench.materials import (
     BuildWorkbenchMaterialService,
@@ -82,6 +83,12 @@ def _download_service(request: Request) -> BuildWorkbenchDownloadService:
 
 def _token_service(request: Request) -> BuildWorkbenchTokenService:
     return BuildWorkbenchTokenService(request.app.state.engine)
+
+
+def _secure_cookie(request: Request) -> bool:
+    settings = request.app.state.settings
+    public_base_url = getattr(settings, "public_base_url", "")
+    return isinstance(public_base_url, str) and public_base_url.casefold().startswith("https://")
 
 
 def _session_service(request: Request) -> BuildWorkbenchSessionService:
@@ -265,9 +272,12 @@ def _require_active_writable_workbench(context: WorkbenchContext) -> None:
     try:
         require_active_writable(context)
     except ValueError as exc:
+        detail = str(exc) or "workbench_not_active"
+        if _is_retained_read_only_workbench(context):
+            detail = "workbench_read_only"
         raise HTTPException(
             status_code=409,
-            detail=str(exc) or "workbench_not_active",
+            detail=detail,
         ) from exc
 
 
@@ -278,6 +288,16 @@ def _require_readable_workbench(context: WorkbenchContext) -> None:
         detail = str(exc) or "workbench_unavailable"
         status_code = 410 if detail in _LIFECYCLE_GONE_REASONS else 409
         raise HTTPException(status_code=status_code, detail=detail) from exc
+
+
+def _is_retained_read_only_workbench(context: WorkbenchContext) -> bool:
+    if session_status(context) != "sealed":
+        return False
+    try:
+        require_readable(context)
+    except ValueError:
+        return False
+    return True
 
 
 def _save_workspace(request: Request, stage_session_id: str, workspace: dict) -> None:
@@ -494,7 +514,7 @@ async def consume_owner_token(request: Request):
         token,
         httponly=True,
         samesite="lax",
-        secure=False,
+        secure=_secure_cookie(request),
     )
     return response
 
@@ -545,7 +565,7 @@ async def resend_session_link(request: Request):
         token.token,
         httponly=True,
         samesite="lax",
-        secure=False,
+        secure=_secure_cookie(request),
     )
     return response
 
@@ -570,7 +590,7 @@ async def archive_and_create_session(request: Request):
         entry.owner_token.token,
         httponly=True,
         samesite="lax",
-        secure=False,
+        secure=_secure_cookie(request),
     )
     return response
 
