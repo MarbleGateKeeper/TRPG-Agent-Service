@@ -5,6 +5,7 @@ import type {
   ProductType,
   Readiness,
   ReviewBlock,
+  WorkbenchProcessingSummary,
   WorkbenchPreview,
   WorkbenchPreviewPayload,
   WorkbenchSession,
@@ -150,16 +151,24 @@ export async function sendWorkbenchMessage(payload: {
   selectedMaterialIds?: string[];
 }): Promise<{
   result: unknown;
+  processing: WorkbenchProcessingSummary;
   pendingLaunchIntent?: WorkbenchSession["pendingLaunchIntent"];
   preview?: WorkbenchPreview;
 }> {
   const response = await postJson<{
     result: unknown;
+    processing?: WorkbenchProcessingSummary;
     pendingLaunchIntent?: WorkbenchSession["pendingLaunchIntent"];
     preview?: WorkbenchPreviewPayload;
   }>("/build-workbench/api/messages", payload);
   return {
     ...response,
+    processing: response.processing ?? {
+      accepted: true,
+      workspaceChanged: Boolean(response.preview),
+      changedPaths: [],
+      noopReason: response.preview ? undefined : "no_workspace_change",
+    },
     preview: response.preview ? await normalizePreview(response.preview) : undefined,
   };
 }

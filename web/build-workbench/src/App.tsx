@@ -324,7 +324,15 @@ export default function App() {
         await refreshPreview();
       }
       const replies = publicReplies(response.result);
-      setOperationStatus(replies[0] ?? "创世织机已记录这次创作请求。");
+      if (response.processing?.workspaceChanged) {
+        setOperationStatus(response.processing.authorMessage ?? replies[0] ?? "我已经把这次想法整理进创作台。");
+      } else {
+        setOperationStatus(
+          response.processing?.authorMessage ??
+            replies[0] ??
+            "我已经收到这次想法，但暂时没有生成新的草稿。你可以补充更多设定、目标或参考材料。",
+        );
+      }
     } catch (error) {
       setOperationStatus(errorMessage(error));
       throw error;

@@ -722,7 +722,11 @@ def test_message_endpoint_targets_existing_stage_session(tmp_path, monkeypatch):
     )
 
     assert response.status_code == 200
-    assert response.json()["result"]["publicReplies"] == ["Queued."]
+    payload = response.json()
+    assert payload["result"]["publicReplies"] == ["Queued."]
+    assert payload["processing"]["accepted"] is True
+    assert payload["processing"]["workspaceChanged"] is False
+    assert payload["processing"]["noopReason"] == "no_workspace_change"
     assert stage_session_count(client) == before_count
     assert calls == [
         {
@@ -734,6 +738,74 @@ def test_message_endpoint_targets_existing_stage_session(tmp_path, monkeypatch):
             "selected_material_ids": ["mat_1"],
         }
     ]
+
+
+def test_message_endpoint_reports_workspace_changed_when_stage_creates_draft(
+    tmp_path,
+    monkeypatch,
+):
+    client = owner_cookie_client(tmp_path)
+
+    class FakeRunner:
+        def __init__(self, stage_session_service):
+            self.stage_session_service = stage_session_service
+
+        async def send_message(self, **kwargs):
+            with session_scope(client.app.state.engine) as session:
+                record = session.get(StageSessionRecord, kwargs["stage_session_id"])
+                workspace = dict(record.workspace or {})
+                workspace["draftVersions"] = [
+                    {"id": "draft_scn_1", "draftType": "scenario", "version": 1}
+                ]
+                record.workspace = workspace
+                session.flush()
+            return StageSessionResult(public_replies=["已整理出第一版草稿。"])
+
+    monkeypatch.setattr(
+        "trpg_service.api.build_workbench.BuildWorkbenchSessionRunner",
+        FakeRunner,
+    )
+
+    response = client.post("/build-workbench/api/messages", json={"text": "make a ghost city"})
+
+    assert response.status_code == 200
+    processing = response.json()["processing"]
+    assert processing["workspaceChanged"] is True
+    assert processing["changedPaths"] == ["draftVersions"]
+    assert processing["createdDraftId"] == "draft_scn_1"
+
+
+def test_message_endpoint_reports_workspace_changed_when_stage_records_note(
+    tmp_path,
+    monkeypatch,
+):
+    client = owner_cookie_client(tmp_path)
+
+    class FakeRunner:
+        def __init__(self, stage_session_service):
+            self.stage_session_service = stage_session_service
+
+        async def send_message(self, **kwargs):
+            with session_scope(client.app.state.engine) as session:
+                record = session.get(StageSessionRecord, kwargs["stage_session_id"])
+                workspace = dict(record.workspace or {})
+                workspace["notes"] = [{"id": "note_1", "text": "Saved note."}]
+                record.workspace = workspace
+                session.flush()
+            return StageSessionResult(public_replies=["Noted."])
+
+    monkeypatch.setattr(
+        "trpg_service.api.build_workbench.BuildWorkbenchSessionRunner",
+        FakeRunner,
+    )
+
+    response = client.post("/build-workbench/api/messages", json={"text": "save this note"})
+
+    assert response.status_code == 200
+    processing = response.json()["processing"]
+    assert processing["workspaceChanged"] is True
+    assert processing["changedPaths"] == ["notes"]
+    assert "noopReason" not in processing
 
 
 def test_message_endpoint_records_author_request_and_logs_processing(tmp_path, caplog):

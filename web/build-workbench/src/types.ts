@@ -51,6 +51,15 @@ export interface WorkbenchSession {
   lastActivityAt?: string;
 }
 
+export interface WorkbenchProcessingSummary {
+  accepted: boolean;
+  workspaceChanged: boolean;
+  changedPaths: string[];
+  createdDraftId?: string;
+  noopReason?: "no_workspace_change" | "tool_parse_failed" | "tool_failed" | string;
+  authorMessage?: string;
+}
+
 export interface WorldLayer {
   id: string;
   kind: string;

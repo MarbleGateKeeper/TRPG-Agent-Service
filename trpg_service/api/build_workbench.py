@@ -33,6 +33,7 @@ from trpg_service.build_workbench.patches import (
     validate_patch_proposal,
 )
 from trpg_service.build_workbench.preview import build_workbench_preview
+from trpg_service.build_workbench.processing_summary import build_processing_summary
 from trpg_service.build_workbench.readiness import build_workbench_readiness
 from trpg_service.build_workbench.review_blocks import (
     derive_review_blocks,
@@ -807,6 +808,7 @@ async def send_message(request: Request) -> dict:
         context.stage_session_id,
         text,
     )
+    before_workspace = deepcopy(context.workspace)
     runner = BuildWorkbenchSessionRunner(request.app.state.stage_session_service)
     result = await runner.send_message(
         stage_session_id=context.stage_session_id,
@@ -817,6 +819,13 @@ async def send_message(request: Request) -> dict:
         selected_material_ids=selected_material_ids,
     )
     refreshed = _stage_session_context(request)
+    after_workspace = deepcopy(refreshed.workspace)
+    serialized_result = _serialize_stage_result(result)
+    processing = build_processing_summary(
+        before_workspace,
+        after_workspace,
+        stage_result=serialized_result,
+    )
     with session_scope(request.app.state.engine) as session:
         events = list_stage_session_events(session, refreshed.stage_session_id)
     preview_payload = build_workbench_preview(
@@ -827,18 +836,22 @@ async def send_message(request: Request) -> dict:
     if not isinstance(preview_payload.get("readiness"), dict) or not preview_payload["readiness"]:
         preview_payload["readiness"] = _workbench_readiness(refreshed.workspace, "scenario")
     preview_payload["materials"] = deepcopy(preview_payload.get("sourceMaterials", []))
-    serialized_result = _serialize_stage_result(result)
     logger.info(
         "build_workbench_message_completed stageSessionId=%s publicReplies=%s "
-        "privateReplies=%s auditEvents=%s pendingIntentChars=%s",
+        "privateReplies=%s auditEvents=%s pendingIntentChars=%s "
+        "workspaceChanged=%s changedPaths=%s noopReason=%s",
         context.stage_session_id,
         len(serialized_result["publicReplies"]),
         len(serialized_result["privateReplies"]),
         len(serialized_result["auditEvents"]),
         len(text),
+        processing["workspaceChanged"],
+        len(processing["changedPaths"]),
+        processing.get("noopReason"),
     )
     return {
         "result": serialized_result,
+        "processing": _redact_paths(processing),
         "pendingLaunchIntent": _redact_paths(pending),
         "preview": _redact_paths(preview_payload),
     }
