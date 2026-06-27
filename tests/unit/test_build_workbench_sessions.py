@@ -156,6 +156,60 @@ def test_resend_owner_link_keeps_existing_active_token(tmp_path):
     assert {record.revoked_at for record in records} == {None}
 
 
+@pytest.mark.parametrize(
+    "session_override",
+    [
+        {
+            "status": "sealed",
+            "artifactRetentionExpiresAt": "2026-07-25T00:00:00+00:00",
+            "sealedAt": "2026-06-25T00:00:00+00:00",
+            "sealedArtifactIds": ["art_1"],
+        },
+        {"status": "archived", "archivedAt": "2026-06-25T00:00:00+00:00"},
+        {"status": "expired", "expiredAt": "2026-06-25T00:00:00+00:00"},
+        {
+            "status": "mystery",
+            "activeIdleExpiresAt": "2026-07-09T00:00:00+00:00",
+        },
+        None,
+    ],
+)
+def test_ensure_workbench_replaces_active_row_with_non_writable_metadata(
+    tmp_path,
+    session_override,
+):
+    engine = _create_engine(tmp_path)
+    service = BuildWorkbenchSessionService(engine)
+    first = service.ensure_workbench("100", "200", COMMAND_TEXT, now=NOW)
+    with session_scope(engine) as session:
+        record = session.get(StageSessionRecord, first.stage_session_id)
+        workspace = dict(record.workspace or {})
+        workbench = dict(workspace.get("buildWorkbench") or {})
+        if session_override is None:
+            workbench.pop("session", None)
+        else:
+            session_data = dict(workbench.get("session") or {})
+            session_data.update(session_override)
+            workbench["session"] = session_data
+        workspace["buildWorkbench"] = workbench
+        record.status = "active"
+        record.workspace = workspace
+        session.flush()
+
+    second = service.ensure_workbench("100", "200", COMMAND_TEXT, now=NOW + timedelta(minutes=5))
+
+    assert second.stage_session_id != first.stage_session_id
+    old_record = _stage_session(engine, first.stage_session_id)
+    new_record = _stage_session(engine, second.stage_session_id)
+    assert old_record.status != "active"
+    old_session = (old_record.workspace.get("buildWorkbench") or {}).get("session")
+    if isinstance(old_session, dict):
+        assert old_session.get("status") != "active"
+    assert new_record.status == "active"
+    assert _workbench_session(new_record)["status"] == "active"
+    assert len(_active_build_sessions(engine)) == 1
+
+
 def test_repeat_entry_with_new_text_records_pending_launch_intent(tmp_path):
     engine = _create_engine(tmp_path)
     service = BuildWorkbenchSessionService(engine)
@@ -278,9 +332,9 @@ def test_expired_workbench_is_archived_and_replaced(tmp_path):
     new_record = _stage_session(engine, second.stage_session_id)
     assert old_record.status == "expired"
     assert _workbench_session(old_record)["status"] == "expired"
-    assert BuildWorkbenchTokenService(engine).consume_token(first.owner_token.token).reason == (
-        "token_revoked"
-    )
+    consumed = BuildWorkbenchTokenService(engine).consume_token(first.owner_token.token)
+    assert consumed.reason == "token_expired"
+    assert consumed.stage_session_id == first.stage_session_id
     assert new_record.status == "active"
     assert BuildWorkbenchTokenService(engine).consume_token(second.owner_token.token).ok is True
 
@@ -373,7 +427,7 @@ def test_mark_sealed_rejects_already_expired_workbench(tmp_path):
         service.mark_sealed(entry.stage_session_id, artifact_ids=["art_1"], now=NOW)
 
 
-def test_expire_inactive_returns_count_and_revokes_owner_token(tmp_path):
+def test_expire_inactive_returns_count_and_keeps_lifecycle_expired_token_metadata(tmp_path):
     engine = _create_engine(tmp_path)
     service = BuildWorkbenchSessionService(engine, active_ttl=timedelta(days=14))
     entry = service.ensure_workbench("100", "200", COMMAND_TEXT, now=NOW - timedelta(days=15))
@@ -385,9 +439,9 @@ def test_expire_inactive_returns_count_and_revokes_owner_token(tmp_path):
     assert record.status == "expired"
     assert _workbench_session(record)["status"] == "expired"
     assert _workbench_session(record)["expiredAt"] == "2026-06-25T00:00:00+00:00"
-    assert BuildWorkbenchTokenService(engine).consume_token(entry.owner_token.token).reason == (
-        "token_revoked"
-    )
+    consumed = BuildWorkbenchTokenService(engine).consume_token(entry.owner_token.token)
+    assert consumed.reason == "token_expired"
+    assert consumed.stage_session_id == entry.stage_session_id
 
 
 def test_resend_owner_link_rejects_wrong_owner(tmp_path):

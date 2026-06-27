@@ -156,6 +156,11 @@ class BuildWorkbenchDownloadService:
                 raise ValueError("stage_session_not_found")
             if stage_session.stage != "build-world":
                 raise ValueError("not_build_world_session")
+            row_status = _normalized_status(stage_session.status)
+            if row_status in {"archived", "expired"}:
+                raise ValueError(f"workbench_{row_status}")
+            if row_status not in {"active", "sealed"}:
+                raise ValueError("workbench_unavailable")
             workspace = dict(stage_session.workspace or {})
             authoritative_owner = _owner_user_id(workspace, stage_session)
             if authoritative_owner != owner_user_id:
@@ -201,3 +206,10 @@ class BuildWorkbenchDownloadService:
         }
         downloads.append(entry)
         return entry
+
+
+def _normalized_status(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip().casefold()
+    return value or None

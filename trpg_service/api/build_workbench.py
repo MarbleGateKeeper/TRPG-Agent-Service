@@ -55,6 +55,13 @@ from trpg_service.storage.repositories import get_stage_session, list_stage_sess
 router = APIRouter(prefix="/build-workbench/api", tags=["build-workbench"])
 OWNER_TOKEN_COOKIE = "build_workbench_owner_token"
 logger = logging.getLogger(__name__)
+_LIFECYCLE_GONE_REASONS = {
+    "active_idle_expired",
+    "artifact_expired",
+    "sealed_retention_expired",
+    "workbench_archived",
+    "workbench_expired",
+}
 
 
 def _material_service(request: Request) -> BuildWorkbenchMaterialService:
@@ -269,17 +276,7 @@ def _require_readable_workbench(context: WorkbenchContext) -> None:
         require_readable(context)
     except ValueError as exc:
         detail = str(exc) or "workbench_unavailable"
-        status_code = (
-            410
-            if detail
-            in {
-                "active_idle_expired",
-                "sealed_retention_expired",
-                "workbench_expired",
-                "workbench_archived",
-            }
-            else 409
-        )
+        status_code = 410 if detail in _LIFECYCLE_GONE_REASONS else 409
         raise HTTPException(status_code=status_code, detail=detail) from exc
 
 
@@ -359,7 +356,7 @@ def _save_then_raise_service_error(
     product_type: str,
 ) -> None:
     _workbench_readiness(context.workspace, product_type)
-    _save_workspace(request, context.stage_session_id, context.workspace)
+    _save_workspace_and_touch(request, context.stage_session_id, context.workspace)
     _raise_service_error(result)
 
 
@@ -945,7 +942,7 @@ async def seal(request: Request):
     product_type = _text(payload.get("productType")) or "scenario"
     readiness_payload = _workbench_readiness(context.workspace, product_type)
     if readiness_payload.get("ready") is not True:
-        _save_workspace(request, context.stage_session_id, context.workspace)
+        _save_workspace_and_touch(request, context.stage_session_id, context.workspace)
         raise HTTPException(
             status_code=409,
             detail={
@@ -1017,17 +1014,7 @@ def download_artifact(
         )
     except ValueError as exc:
         detail = str(exc)
-        status_code = (
-            410
-            if detail
-            in {
-                "artifact_expired",
-                "sealed_retention_expired",
-                "active_idle_expired",
-                "workbench_expired",
-            }
-            else 403
-        )
+        status_code = 410 if detail in _LIFECYCLE_GONE_REASONS else 403
         if detail in {"stage_session_not_found", "artifact_not_found", "artifact_file_not_found"}:
             status_code = 404
         raise HTTPException(status_code=status_code, detail=detail) from exc

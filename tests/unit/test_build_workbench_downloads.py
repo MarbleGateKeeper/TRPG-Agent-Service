@@ -155,6 +155,47 @@ def test_download_rejects_active_and_authorizes_sealed_workbench_artifact(tmp_pa
     assert sealed_download.filename == "observatory-sealed.scenario-bundle.zip"
 
 
+@pytest.mark.parametrize(
+    ("row_status", "expected_reason"),
+    [("archived", "workbench_archived"), ("expired", "workbench_expired")],
+)
+def test_download_rejects_terminal_row_with_stale_sealed_workspace(
+    tmp_path,
+    row_status,
+    expected_reason,
+):
+    engine = _create_engine(tmp_path)
+    artifact_id = _create_artifact(
+        engine,
+        tmp_path,
+        source={
+            "type": "build-world-stage",
+            "stageSessionId": "stg_downloads_terminal_row",
+            "userId": "owner-200",
+            "groupId": "group-100",
+        },
+    )
+    stage_session_id = _create_stage_session(
+        engine,
+        stage_session_id="stg_downloads_terminal_row",
+        artifact_id=artifact_id,
+        sealed=True,
+    )
+    with session_scope(engine) as session:
+        record = session.get(StageSessionRecord, stage_session_id)
+        record.status = row_status
+        session.flush()
+    service = BuildWorkbenchDownloadService(engine)
+
+    with pytest.raises(ValueError, match=expected_reason):
+        service.authorize_download(
+            stage_session_id=stage_session_id,
+            owner_user_id="owner-200",
+            artifact_id=artifact_id,
+            now=NOW,
+        )
+
+
 def test_download_rejects_expired_or_cross_session_artifact(tmp_path):
     engine = _create_engine(tmp_path)
     artifact_id = _create_artifact(

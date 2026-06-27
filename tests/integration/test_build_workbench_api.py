@@ -471,6 +471,27 @@ def test_auth_consume_token_rejects_lifecycle_expired_session(tmp_path):
     assert response.json()["detail"] == "active_idle_expired"
 
 
+def test_auth_consume_token_maps_expired_session_after_expiry_job_to_gone(tmp_path):
+    client = make_client(tmp_path)
+    workspace = scenario_workspace()
+    session_data = workspace["buildWorkbench"]["session"]
+    session_data["lastActivityAt"] = "2026-05-18T00:00:00+00:00"
+    session_data["activeIdleExpiresAt"] = "2026-06-01T00:00:00+00:00"
+    create_stage_session(client, workspace=workspace)
+    token = issue_owner_token(client)
+
+    expired_count = BuildWorkbenchSessionService(client.app.state.engine).expire_inactive(now=NOW)
+    response = client.post(
+        "/build-workbench/api/auth/consume-token",
+        json={"token": token},
+    )
+
+    assert expired_count == 1
+    assert response.status_code == 410
+    assert response.json()["detail"] == "workbench_expired"
+    assert "session" not in response.json()
+
+
 def test_session_endpoint_requires_cookie(tmp_path):
     client = make_client(tmp_path)
     create_stage_session(client)
@@ -937,8 +958,16 @@ def test_patch_endpoints_create_validate_apply(tmp_path):
         assert review_block["status"] == "edited"
 
 
-def test_patch_malformed_map_persists_validation_failure(tmp_path):
+def test_patch_malformed_map_persists_validation_failure_and_refreshes_lifecycle(
+    tmp_path,
+    monkeypatch,
+):
     client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
+    touch_time = datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(
+        "trpg_service.build_workbench.sessions.utcnow",
+        lambda: touch_time,
+    )
     created = client.post(
         "/build-workbench/api/patch-proposals",
         json={
@@ -947,6 +976,8 @@ def test_patch_malformed_map_persists_validation_failure(tmp_path):
         },
     )
     proposal_id = created.json()["proposal"]["id"]
+    touch_time = datetime(2026, 6, 27, 12, 5, tzinfo=timezone.utc)
+    expected_expiry = "2026-07-11T12:05:00+00:00"
 
     response = client.post(
         f"/build-workbench/api/patch-proposals/{proposal_id}/map",
@@ -960,6 +991,10 @@ def test_patch_malformed_map_persists_validation_failure(tmp_path):
         assert proposal["id"] == proposal_id
         assert proposal["status"] == "validation-failed"
         assert proposal["mappingError"] == {"reason": "malformed_patch_payload"}
+        session_data = record.workspace["buildWorkbench"]["session"]
+        token_record = session.scalar(select(BuildWorkbenchTokenRecord))
+        assert session_data["activeIdleExpiresAt"] == expected_expiry
+        assert token_record.expires_at == datetime(2026, 7, 11, 12, 5)
 
 
 def test_patch_stale_validate_persists_stale_status(tmp_path):
@@ -1007,8 +1042,14 @@ def test_patch_stale_validate_persists_stale_status(tmp_path):
         assert proposal["validation"]["reason"] == "stale_patch_base"
 
 
-def test_seal_endpoint_returns_readiness_blockers_when_not_ready(tmp_path):
+def test_seal_endpoint_returns_readiness_blockers_when_not_ready(tmp_path, monkeypatch):
     client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
+    touch_time = datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc)
+    expected_expiry = "2026-07-11T12:00:00+00:00"
+    monkeypatch.setattr(
+        "trpg_service.build_workbench.sessions.utcnow",
+        lambda: touch_time,
+    )
 
     response = client.post("/build-workbench/api/seal", json={"productType": "scenario"})
 
@@ -1020,6 +1061,12 @@ def test_seal_endpoint_returns_readiness_blockers_when_not_ready(tmp_path):
         blocker["reason"] == "missing_required_review_block"
         for blocker in payload["detail"]["readiness"]["blockers"]
     )
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        session_data = record.workspace["buildWorkbench"]["session"]
+        token_record = session.scalar(select(BuildWorkbenchTokenRecord))
+        assert session_data["activeIdleExpiresAt"] == expected_expiry
+        assert token_record.expires_at == datetime(2026, 7, 11, 12, 0)
 
 
 def test_seal_success_keeps_seal_time_artifact_retention(tmp_path, monkeypatch):
@@ -1195,6 +1242,53 @@ def test_download_endpoint_maps_lifecycle_expiry_to_gone(tmp_path):
 
     assert response.status_code == 410
     assert response.json()["detail"] == "sealed_retention_expired"
+
+
+def test_download_endpoint_maps_archived_workbench_to_gone(tmp_path):
+    client = make_client(tmp_path)
+    artifact_file = tmp_path / "downloads" / "archived.prepared-bundle.zip"
+    artifact_file.parent.mkdir()
+    artifact_file.write_bytes(b"downloadable bytes")
+    with session_scope(client.app.state.engine) as session:
+        artifact = add_artifact(
+            session,
+            ArtifactRecord(
+                kind="prepared-bundle",
+                project_id=None,
+                path=str(artifact_file),
+                sha256="4" * 64,
+                size_bytes=len(b"downloadable bytes"),
+                schema_name=None,
+                validation_status="skipped",
+                validation_report=None,
+                bundle_status="valid",
+                bundle_manifest={"bundleType": "prepared", "producedBy": "prepare"},
+                source={
+                    "type": "build-world-stage",
+                    "stageSessionId": "stg_workbench_api",
+                    "userId": "owner-200",
+                    "groupId": "group-100",
+                },
+            ),
+        )
+        artifact_id = artifact.id
+    workspace = scenario_workspace()
+    session_data = workspace["buildWorkbench"]["session"]
+    session_data["status"] = "sealed"
+    session_data["sealedArtifactIds"] = [artifact_id]
+    create_stage_session(client, status="archived", workspace=workspace)
+    token = issue_owner_token(
+        client,
+        expires_at=datetime(2026, 8, 1, tzinfo=timezone.utc),
+    )
+
+    response = client.get(
+        f"/build-workbench/api/artifacts/{artifact_id}/download",
+        headers=owner_headers(token),
+    )
+
+    assert response.status_code == 410
+    assert response.json()["detail"] == "workbench_archived"
 
 
 def test_session_actions_attach_pending_intent_and_archive_create(tmp_path):

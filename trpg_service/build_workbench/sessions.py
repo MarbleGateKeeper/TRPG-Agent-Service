@@ -120,24 +120,27 @@ class BuildWorkbenchSessionService:
                         group_id=group_id,
                         owner_user_id=owner_user_id,
                     ):
-                        if record.status in ACTIVE_STATUSES and self._is_inactive_expired(
-                            record,
-                            timestamp,
-                        ):
-                            self._retire_record(
-                                session=session,
-                                stage_session=record,
-                                status="expired",
-                                timestamp=timestamp,
-                            )
-                        elif record.status in ACTIVE_STATUSES and active_record is None:
+                        if record.status not in ACTIVE_STATUSES:
+                            continue
+                        permissions = workbench_permissions(
+                            _workbench_session(record.workspace or {}),
+                            now=timestamp,
+                        )
+                        if permissions.can_write and active_record is None:
                             active_record = record
-                        elif record.status in ACTIVE_STATUSES:
+                        elif permissions.can_write:
                             self._retire_record(
                                 session=session,
                                 stage_session=record,
                                 status="archived",
                                 timestamp=timestamp,
+                            )
+                        else:
+                            self._retire_non_writable_active_record(
+                                session=session,
+                                stage_session=record,
+                                timestamp=timestamp,
+                                expired_reason=permissions.expired_reason,
                             )
 
                     if active_record is None:
@@ -339,6 +342,7 @@ class BuildWorkbenchSessionService:
                         stage_session=record,
                         status="expired",
                         timestamp=timestamp,
+                        revoke_tokens=False,
                     )
                     expired_count += 1
         return expired_count
@@ -557,6 +561,42 @@ class BuildWorkbenchSessionService:
         session.flush()
         session.refresh(stage_session)
 
+    def _retire_non_writable_active_record(
+        self,
+        *,
+        session,
+        stage_session: StageSessionRecord,
+        timestamp: datetime,
+        expired_reason: str | None,
+    ) -> None:
+        session_status = _normalized_status(
+            _workbench_session(stage_session.workspace or {}).get("status")
+        )
+        if expired_reason == "active_idle_expired" or session_status == "expired":
+            self._retire_record(
+                session=session,
+                stage_session=stage_session,
+                status="expired",
+                timestamp=timestamp,
+                revoke_tokens=False,
+            )
+            return
+        if session_status == "sealed":
+            self._retire_record(
+                session=session,
+                stage_session=stage_session,
+                status="sealed",
+                timestamp=timestamp,
+                revoke_tokens=False,
+            )
+            return
+        self._retire_record(
+            session=session,
+            stage_session=stage_session,
+            status="archived",
+            timestamp=timestamp,
+        )
+
     def _is_inactive_expired(
         self,
         stage_session: StageSessionRecord,
@@ -607,3 +647,10 @@ class BuildWorkbenchSessionService:
                 token.expires_at = target
                 extended += 1
         return extended
+
+
+def _normalized_status(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip().casefold()
+    return value or None
