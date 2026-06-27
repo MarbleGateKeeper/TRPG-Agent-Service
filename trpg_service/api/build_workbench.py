@@ -306,7 +306,13 @@ def _finalize_sealed_session(
     if not isinstance(session_data, dict):
         session_data = {}
         workbench["session"] = session_data
-    for key in ("status", "lastActivityAt", "sealedAt", "sealedArtifactIds"):
+    for key in (
+        "status",
+        "lastActivityAt",
+        "sealedAt",
+        "sealedArtifactIds",
+        "artifactRetentionExpiresAt",
+    ):
         if key in sealed_session:
             session_data[key] = deepcopy(sealed_session[key])
     _save_workspace(request, context.stage_session_id, workspace)

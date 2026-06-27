@@ -876,13 +876,24 @@ def test_seal_endpoint_returns_readiness_blockers_when_not_ready(tmp_path):
     )
 
 
-def test_seal_success_marks_session_sealed_and_revokes_owner_token(tmp_path, monkeypatch):
+def test_seal_success_keeps_seal_time_artifact_retention(tmp_path, monkeypatch):
     client = make_client(tmp_path)
-    create_stage_session(client, workspace=ready_scenario_workspace())
+    workspace = ready_scenario_workspace()
+    active_session = workspace["buildWorkbench"]["session"]
+    active_session["activeIdleExpiresAt"] = "2026-07-01T00:00:00+00:00"
+    active_session["artifactRetentionExpiresAt"] = "2026-07-01T00:00:00+00:00"
+    create_stage_session(client, workspace=workspace)
     token = issue_owner_token(client)
     authenticate_owner(client, token)
     artifact_id = "art_sealed_success"
     sealed_path = tmp_path / "artifacts" / "sealed.scenario-bundle.zip"
+    seal_time = datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc)
+    expected_retention = "2026-07-27T12:00:00+00:00"
+
+    monkeypatch.setattr(
+        "trpg_service.build_workbench.sessions.utcnow",
+        lambda: seal_time,
+    )
 
     class FakeBundleTools:
         def seal_scenario_bundle(self, request, workspace):
@@ -926,12 +937,17 @@ def test_seal_success_marks_session_sealed_and_revokes_owner_token(tmp_path, mon
         assert record.status == "sealed"
         assert session_data["status"] == "sealed"
         assert session_data["sealedArtifactIds"] == [artifact_id]
+        assert session_data["artifactRetentionExpiresAt"] == expected_retention
         assert record.workspace["buildWorkspace"]["sealedScenarioBundle"]["artifactId"] == (
             artifact_id
         )
 
-    expired = client.get("/build-workbench/api/session")
-    assert expired.status_code == 401
+    session_response = client.get("/build-workbench/api/session")
+    assert session_response.status_code == 200
+    assert (
+        session_response.json()["session"]["artifactRetentionExpiresAt"]
+        == expected_retention
+    )
 
 
 def test_download_endpoint_requires_owner_cookie(tmp_path):
