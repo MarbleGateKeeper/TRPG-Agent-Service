@@ -93,8 +93,8 @@ class ConversationWorker:
                     await self._send_group_text(
                         selected[-1].group_id,
                         (
-                            "I couldn't send the private workbench link. "
-                            "Please check private chat settings and retry /create world."
+                            "我没能把创世织机链接发到你的私聊。请确认允许机器人私聊后，"
+                            "再在群里发送 /create world 或 /build world。"
                         ),
                     )
             self.store.finish_job(

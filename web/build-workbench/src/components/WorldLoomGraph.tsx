@@ -1,3 +1,4 @@
+import { productTypeLabel } from "../copy";
 import type { ContentBlock, MaterialItem, PatchProposal, ReviewBlock, WorldLayer } from "../types";
 
 interface WorldLoomGraphProps {
@@ -26,9 +27,9 @@ export default function WorldLoomGraph({
   const blockVersion = block.draftRef.version ?? linkedReviewBlocks[0]?.draftVersion ?? 1;
 
   return (
-    <div className="loom-graph" aria-label="Selected world loom graph">
+    <div className="loom-graph" aria-label="当前内容关系图">
       <svg viewBox="0 0 760 260" role="img" aria-labelledby="loomGraphTitle">
-        <title id="loomGraphTitle">Selected block, material, source, review, and patch relationships</title>
+        <title id="loomGraphTitle">当前内容、材料、确认项和修改建议的关系</title>
         <defs>
           <linearGradient id="lineFlow" x1="0" y1="0" x2="1" y2="0">
             <stop offset="0%" stopColor="#2dd4bf" />
@@ -43,25 +44,25 @@ export default function WorldLoomGraph({
         <g className="graph-node node-layer" transform="translate(62 102)">
           <circle cx="32" cy="32" r="31" />
           <text x="32" y="28" textAnchor="middle">
-            Layer
+            层
           </text>
           <text x="32" y="44" textAnchor="middle">
-            {layer.kind.slice(0, 6)}
+            {productTypeLabel(layer.kind)}
           </text>
         </g>
         <g className="graph-node node-block selected" transform="translate(318 72)">
           <circle cx="70" cy="54" r="52" />
           <text x="70" y="48" textAnchor="middle">
-            {block.productType}
+            {productTypeLabel(block.productType)}
           </text>
           <text x="70" y="68" textAnchor="middle">
-            v{blockVersion}
+            第 {blockVersion} 版
           </text>
         </g>
         <g className="graph-node node-material" transform="translate(594 56)">
           <circle cx="32" cy="32" r="31" />
           <text x="32" y="29" textAnchor="middle">
-            Mat
+            材料
           </text>
           <text x="32" y="45" textAnchor="middle">
             {materials.length}
@@ -70,7 +71,7 @@ export default function WorldLoomGraph({
         <g className="graph-node node-review" transform="translate(594 134)">
           <circle cx="32" cy="32" r="31" />
           <text x="32" y="29" textAnchor="middle">
-            Gate
+            确认
           </text>
           <text x="32" y="45" textAnchor="middle">
             {linkedReviewBlocks.length}
@@ -86,8 +87,8 @@ export default function WorldLoomGraph({
       <div className="graph-caption">
         <strong>{block.title}</strong>
         <span>
-          {materials.map((material) => material.title).join(" · ") || "No linked materials"} ·{" "}
-          {block.sourceEventIds.length} source events · {linkedReviewBlocks.length} review gates
+          {materials.map((material) => material.title).join(" - ") || "暂无关联材料"} -{" "}
+          {block.sourceEventIds.length} 条来源记录 - {linkedReviewBlocks.length} 个确认项
         </span>
       </div>
     </div>

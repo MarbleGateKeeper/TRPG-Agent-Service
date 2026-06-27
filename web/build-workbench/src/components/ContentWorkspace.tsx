@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { AlertTriangle, Check, FileText, GitPullRequest, History } from "lucide-react";
+import { productTypeLabel, sectionLabel, statusLabel } from "../copy";
 import WorldLoomGraph from "./WorldLoomGraph";
 import type {
   ContentBlock,
@@ -23,6 +24,14 @@ interface ContentWorkspaceProps {
 const tabs = ["body", "structured", "diff", "versions", "sources"] as const;
 type WorkspaceTab = (typeof tabs)[number];
 
+const tabLabels: Record<WorkspaceTab, string> = {
+  body: "正文",
+  structured: "检查",
+  diff: "修改建议",
+  versions: "版本",
+  sources: "来源",
+};
+
 function stringifyContent(value: unknown): string {
   if (Array.isArray(value)) {
     return value.map((item) => stringifyContent(item)).join("\n\n");
@@ -32,20 +41,37 @@ function stringifyContent(value: unknown): string {
     return value;
   }
 
-  return JSON.stringify(value, null, 2);
-}
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>);
+    return entries
+      .map(([key, item]) => `${sectionLabel(key)}：${stringifyContent(item)}`)
+      .join("\n\n");
+  }
 
-function formatJson(value: unknown): string {
-  return JSON.stringify(value, null, 2);
-}
-
-function pathLabel(path: Array<string | number>): string {
-  return path.map(String).join(".");
+  return String(value ?? "");
 }
 
 function draftRefLabel(block: ContentBlock): string {
-  const { draftId, draftType, version } = block.draftRef;
-  return [draftType, draftId, version === undefined ? undefined : `v${version}`].filter(Boolean).join(" · ");
+  const { draftType, version } = block.draftRef;
+  return [productTypeLabel(draftType), version === undefined ? undefined : `第 ${version} 版`]
+    .filter(Boolean)
+    .join(" - ") || "作品版本";
+}
+
+function validationSummary(validation: ContentBlock["validation"], status: string): string {
+  if (!validation) {
+    return "这段内容还没有检查记录。";
+  }
+  const ok = validation.ok === false ? "检查发现问题" : validation.ok === true ? "检查通过" : "等待检查";
+  return `${ok}，当前状态：${statusLabel(String(validation.status ?? status))}。`;
+}
+
+function patchSummary(patch: PatchProposal): string {
+  const changeCount = patch.structuredPatch?.length ?? 0;
+  if (changeCount > 0 && ["mapped", "ready"].includes(patch.status)) {
+    return `这条建议会更新 ${changeCount} 处内容。`;
+  }
+  return statusLabel(patch.status);
 }
 
 export default function ContentWorkspace({
@@ -84,15 +110,15 @@ export default function ContentWorkspace({
   const body = stringifyContent(block.content);
 
   return (
-    <section className="content-workspace panel" aria-label="Content workspace">
+    <section className="content-workspace panel" aria-label="创作正文">
       <div className="workspace-title">
         <div>
-          <span className="eyebrow">{layer.title} · {block.section}</span>
+          <span className="eyebrow">{layer.title} - {sectionLabel(block.section)}</span>
           <h1>{block.title}</h1>
         </div>
         <div className={`status-chip status-${status}`}>
           {status === "blocked" ? <AlertTriangle size={15} /> : <Check size={15} />}
-          {status}
+          {statusLabel(status)}
         </div>
       </div>
 
@@ -104,7 +130,7 @@ export default function ContentWorkspace({
         patchProposals={patchProposals}
       />
 
-      <div className="tab-strip" role="tablist" aria-label="Content detail tabs">
+      <div className="tab-strip" role="tablist" aria-label="内容详情">
         {tabs.map((tab) => (
           <button
             key={tab}
@@ -112,7 +138,7 @@ export default function ContentWorkspace({
             type="button"
             onClick={() => setActiveTab(tab)}
           >
-            {tab}
+            {tabLabels[tab]}
           </button>
         ))}
       </div>
@@ -131,19 +157,19 @@ export default function ContentWorkspace({
             <div className="source-row">
               <FileText size={16} />
               <div>
-                <strong>ContentBlock JSON</strong>
-                <pre>{formatJson(block)}</pre>
+                <strong>内容信息</strong>
+                <p>
+                  {productTypeLabel(block.productType)} - {sectionLabel(block.section)} - {draftRefLabel(block)}
+                </p>
               </div>
             </div>
-            {block.validation && (
-              <div className="source-row">
-                <FileText size={16} />
-                <div>
-                  <strong>validation</strong>
-                  <pre>{formatJson(block.validation)}</pre>
-                </div>
+            <div className="source-row">
+              <FileText size={16} />
+              <div>
+                <strong>检查结果</strong>
+                <p>{validationSummary(block.validation, status)}</p>
               </div>
-            )}
+            </div>
           </div>
         )}
 
@@ -151,14 +177,12 @@ export default function ContentWorkspace({
           <div className="diff-panel">
             <GitPullRequest size={18} />
             <div>
-              <strong>{linkedPatches.length ? "PatchProposal structuredPatch" : "No patch proposal targets this block."}</strong>
+              <strong>{linkedPatches.length ? "关联的修改建议" : "没有修改建议指向这段内容。"}</strong>
               {linkedPatches.map((patch) => (
-                <code key={patch.id}>
-                  {(patch.structuredPatch ?? []).map((operation) => `${operation.op} ${operation.path}`).join(" · ")}
-                </code>
+                <p key={patch.id}>{patchSummary(patch)}</p>
               ))}
               {linkedPatches.map((patch) => (
-                <p key={`${patch.id}-edit`}>{patch.authorEditedMarkdown ?? patch.status}</p>
+                <p key={`${patch.id}-edit`}>{patch.authorEditedMarkdown ?? statusLabel(patch.status)}</p>
               ))}
             </div>
           </div>
@@ -169,17 +193,17 @@ export default function ContentWorkspace({
             {blockVersions.map((version) => (
               <div className="version-row current" key={`${version.draftId}-${version.version}`}>
                 <History size={16} />
-                <span>v{version.version ?? "?"}</span>
-                <strong>{version.draftType ?? block.productType}</strong>
-                <p>{version.draftId ?? "No draft id returned."}</p>
+                <span>第 {version.version ?? "?"} 版</span>
+                <strong>{productTypeLabel(version.draftType ?? block.productType)}</strong>
+                <p>当前保存的版本记录。</p>
               </div>
             ))}
             {blockVersions.length === 0 && (
               <div className="version-row">
                 <History size={16} />
-                <span>v?</span>
+                <span>版本</span>
                 <strong>{draftRefLabel(block)}</strong>
-                <p>No version row was returned for this draft.</p>
+                <p>这段内容还没有单独的版本记录。</p>
               </div>
             )}
           </div>
@@ -190,19 +214,19 @@ export default function ContentWorkspace({
             {block.sourceEventIds.map((sourceEventId) => {
               const material = allMaterials.find((item) => item.id === sourceEventId || item.sourceEventIds?.includes(sourceEventId));
 
-              return (
-                <div className="material-reference" key={sourceEventId}>
-                  <span>{material?.title ?? sourceEventId}</span>
-                  <small>{material?.fileName ?? "sourceEventId"}</small>
-                  <strong>{material?.status ?? "event"}</strong>
+                return (
+                  <div className="material-reference" key={sourceEventId}>
+                  <span>{material?.title ?? "来源记录"}</span>
+                  <small>{material?.fileName ?? "来源记录"}</small>
+                  <strong>{statusLabel(material?.status ?? "event")}</strong>
                 </div>
               );
             })}
             {linkedReviews.map((review) => (
               <div className="material-reference review-ref" key={review.id}>
                 <span>{review.title}</span>
-                <small>{review.shownMarkdown ?? pathLabel(review.draftPath)}</small>
-                <strong>{review.required ? "required" : review.status}</strong>
+                <small>{review.shownMarkdown ?? sectionLabel(review.draftPath.map(String).join("."))}</small>
+                <strong>{review.required ? "必须确认" : statusLabel(review.status)}</strong>
               </div>
             ))}
           </div>

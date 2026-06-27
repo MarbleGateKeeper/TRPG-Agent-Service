@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { Archive, File as FileIcon, Image, Upload } from "lucide-react";
+import { statusLabel } from "../copy";
 import type { MaterialItem } from "../types";
 
 interface MaterialPanelProps {
@@ -22,7 +23,7 @@ export default function MaterialPanel({
   readOnlyGuidance,
 }: MaterialPanelProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const [queuedFile, setQueuedFile] = useState<string>("No local file queued");
+  const [queuedFile, setQueuedFile] = useState<string>("还没有选择文件");
   const uploadsDisabled = isReadOnly || isUploading;
 
   async function handleFiles(files: FileList | null) {
@@ -34,21 +35,21 @@ export default function MaterialPanel({
       return;
     }
 
-    setQueuedFile(`${file.name} - uploading to ArtifactRegistry`);
+    setQueuedFile(`${file.name} 正在上传`);
     try {
       await onUpload(file);
-      setQueuedFile(`${file.name} - imported`);
+      setQueuedFile(`${file.name} 已加入材料区`);
     } catch {
-      setQueuedFile(`${file.name} - upload failed`);
+      setQueuedFile(`${file.name} 上传失败`);
     }
   }
 
   return (
-    <aside className="material-panel panel" aria-label="Material upload and state">
+    <aside className="material-panel panel" aria-label="材料上传和列表">
       <div className="panel-heading">
         <div>
-          <span className="eyebrow">ArtifactRegistry</span>
-          <h2>材料入机</h2>
+          <span className="eyebrow">参考材料</span>
+          <h2>材料区</h2>
         </div>
         <Upload size={18} />
       </div>
@@ -77,7 +78,7 @@ export default function MaterialPanel({
         }}
       >
         <Upload size={20} />
-        <span>{uploadsDisabled ? "Uploads disabled" : "Drop or select upload"}</span>
+        <span>{uploadsDisabled ? "暂不能上传" : "拖入或选择文件"}</span>
         <small>{queuedFile}</small>
       </button>
       {isReadOnly && <p className="terminal-guidance">{readOnlyGuidance}</p>}
@@ -104,7 +105,7 @@ export default function MaterialPanel({
                 <strong>{material.title}</strong>
                 <small>{material.fileName ?? material.id}</small>
               </span>
-              <em>{material.status}</em>
+              <em>{statusLabel(material.status)}</em>
             </button>
           );
         })}
@@ -112,7 +113,7 @@ export default function MaterialPanel({
 
       <div className="custody-note">
         <Archive size={16} />
-        <p>Service cache expires with the stage. Author keeps long-term custody after download.</p>
+        <p>材料只在当前创作期内临时保存。重要文件请在本地长期保管。</p>
       </div>
     </aside>
   );

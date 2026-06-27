@@ -18,6 +18,7 @@ import HomePage from "./components/HomePage";
 import InspectorPanel from "./components/InspectorPanel";
 import MaterialPanel from "./components/MaterialPanel";
 import WorldLayerTree from "./components/WorldLayerTree";
+import { productTypeLabel } from "./copy";
 import type {
   MaterialItem,
   ProductType,
@@ -32,11 +33,11 @@ const terminalWorkbenchStatuses = new Set<WorkbenchStatus>(["sealed", "expired",
 function terminalStatusGuidance(status: WorkbenchStatus): string {
   switch (status) {
     case "sealed":
-      return "This workbench is sealed. Download sealed artifacts or restore/archive-create a new workbench before writing.";
+      return "这个工作台已经封包。你可以下载成果；如果要继续写新版本，请重新创建工作台。";
     case "expired":
-      return "This workbench is expired. Download retained artifacts if available, then restore/archive-create before writing.";
+      return "这个工作台已经过期。还能下载的成果请先下载；如果要继续创作，请重新创建工作台。";
     case "archived":
-      return "This workbench is archived. Download retained artifacts or archive-create a new workbench before writing.";
+      return "这个工作台已经归档。你可以下载保留的成果；如果要继续创作，请重新创建工作台。";
     default:
       return "";
   }
@@ -64,7 +65,18 @@ function latestReviewDecision(reviewBlock: ReviewBlock): string {
 }
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : "Workbench action failed.";
+  return error instanceof Error ? error.message : "操作失败，请刷新页面后再试。";
+}
+
+function pendingLaunchIntentText(preview: WorkbenchPreview): string {
+  const intent = preview.session.pendingLaunchIntent;
+  if (typeof intent === "string") {
+    return intent;
+  }
+  if (intent && typeof intent === "object" && typeof intent.text === "string") {
+    return intent.text;
+  }
+  return "";
 }
 
 export default function App() {
@@ -75,7 +87,7 @@ export default function App() {
   const [selectedReviewBlockId, setSelectedReviewBlockId] = useState<string>("");
   const [reviewDecisions, setReviewDecisions] = useState<Record<string, string>>({});
   const [commandHistory, setCommandHistory] = useState<string[]>([
-    "已读取 QQ 群 build-world 启动意图，并复用同 group+owner 活跃阶段。",
+    "已读取 QQ 群里的创作请求，并为发起者打开作者工作台。",
   ]);
   const [operationStatus, setOperationStatus] = useState<string>("");
   const [isSendingCommand, setIsSendingCommand] = useState(false);
@@ -139,7 +151,7 @@ export default function App() {
     return (
       <main className="loading-screen">
         <div className="loom-mark" aria-hidden="true" />
-        <p>创世织机正在接线...</p>
+        <p>创世织机正在打开...</p>
       </main>
     );
   }
@@ -152,6 +164,7 @@ export default function App() {
   const isReadOnlySession = terminalWorkbenchStatuses.has(sessionStatus);
   const readOnlyGuidance = terminalStatusGuidance(sessionStatus);
   const productType: ProductType = currentPreview.readiness.productType ?? currentPreview.activeProductTypes[0] ?? "scenario";
+  const productLabel = productTypeLabel(productType);
 
   const selectedLayer =
     currentPreview.worldLayers.find((layer) => layer.id === selectedLayerId) ?? currentPreview.worldLayers[0];
@@ -162,7 +175,7 @@ export default function App() {
   const selectedReviewBlock =
     reviewBlocks.find((reviewBlock) => reviewBlock.id === selectedReviewBlockId) ?? reviewBlocks[0];
 
-  if (!selectedLayer || !selectedBlock || !selectedMaterial) {
+  if (!selectedLayer || !selectedBlock) {
     return (
       <AppShell
         session={currentPreview.session}
@@ -172,9 +185,62 @@ export default function App() {
       >
         <section className="empty-workbench panel">
           <div className="loom-mark" aria-hidden="true" />
-          <h1>创世织机等待材料</h1>
-          <p>当前阶段还没有足够的 worldLayers、contentBlocks 或 materials 来打开完整工作台。</p>
+          <h1>开始创作</h1>
+          <p>
+            先把你想创作的世界、剧本或规则写在下方输入框里。你也可以先上传设定、地图、笔记或参考文件，创世织机会根据这些材料继续整理。
+          </p>
+          {pendingLaunchIntentText(currentPreview) && (
+            <p className="empty-workbench-intent">
+              群里带来的创作请求：{pendingLaunchIntentText(currentPreview)}
+            </p>
+          )}
         </section>
+        <aside className="right-rail" aria-label="确认和下载">
+          {operationStatus && <p className="mutation-message">{operationStatus}</p>}
+          <InspectorPanel
+            readiness={currentPreview.readiness}
+            productType={productType}
+            reviewBlocks={reviewBlocks}
+            patchProposals={patchProposals}
+            selectedReviewBlockId={selectedReviewBlock?.id ?? ""}
+            reviewDecisions={reviewDecisions}
+            onSelectReviewBlock={setSelectedReviewBlockId}
+            onShowReviewBlock={showReviewBlock}
+            onDecision={updateReviewDecision}
+            onCreatePatchProposal={createReviewPatch}
+            onApplyPatchProposal={applyExistingPatch}
+            onRejectPatchProposal={rejectExistingPatch}
+            onSeal={sealCurrentWorkbench}
+            isReadOnly={isReadOnlySession}
+            isMutating={isReviewMutating}
+            readOnlyGuidance={readOnlyGuidance}
+          />
+          <DownloadPanel
+            downloads={currentPreview.downloads}
+            readiness={currentPreview.readiness}
+            session={currentPreview.session}
+            readOnlyGuidance={readOnlyGuidance}
+          />
+        </aside>
+        <MaterialPanel
+          materials={sourceMaterials}
+          selectedMaterialId={selectedMaterial?.id ?? ""}
+          onSelectMaterial={selectMaterial}
+          onUpload={uploadMaterial}
+          isReadOnly={isReadOnlySession}
+          isUploading={isUploadingMaterial}
+          readOnlyGuidance={readOnlyGuidance}
+        />
+        <CommandBar
+          selectedBlock={selectedBlock}
+          selectedMaterial={selectedMaterial}
+          selectedReviewBlock={selectedReviewBlock}
+          commandHistory={commandHistory}
+          onSubmit={submitCommand}
+          isReadOnly={isReadOnlySession}
+          isSubmitting={isSendingCommand}
+          readOnlyGuidance={readOnlyGuidance}
+        />
       </AppShell>
     );
   }
@@ -213,24 +279,24 @@ export default function App() {
     }
 
     const context = [
-      selectedBlock ? `block=${selectedBlock.id}` : "",
-      selectedMaterial ? `material=${selectedMaterial.id}` : "",
-      selectedReviewBlock ? `review=${selectedReviewBlock.id}` : "",
+      selectedBlock ? `正在查看：${selectedBlock.title}` : "",
+      selectedMaterial ? `材料：${selectedMaterial.title}` : "",
+      selectedReviewBlock ? `确认项：${selectedReviewBlock.title}` : "",
     ]
       .filter(Boolean)
-      .join(" ");
+      .join(" / ");
 
     setIsSendingCommand(true);
-    setOperationStatus("Sending command to build-world stage session...");
+    setOperationStatus("正在交给创世织机处理...");
     try {
       await sendWorkbenchMessage({
         text: command,
         selectedReviewBlockId: selectedReviewBlock?.id,
         selectedMaterialIds: selectedMaterial ? [selectedMaterial.id] : [],
       });
-      setCommandHistory((history) => [`${command} - ${context}`, ...history].slice(0, 4));
+      setCommandHistory((history) => [`${command}${context ? ` - ${context}` : ""}`, ...history].slice(0, 4));
       await refreshPreview();
-      setOperationStatus("Command sent and preview refreshed.");
+      setOperationStatus("创世织机已收到，页面已更新。");
     } catch (error) {
       setOperationStatus(errorMessage(error));
       throw error;
@@ -245,7 +311,7 @@ export default function App() {
     }
 
     setIsUploadingMaterial(true);
-    setOperationStatus(`Uploading ${file.name}...`);
+    setOperationStatus(`正在上传 ${file.name}...`);
     try {
       const upload = await uploadWorkbenchMaterial(file);
       const refreshed = await refreshPreview();
@@ -253,7 +319,7 @@ export default function App() {
       if (refreshedMaterials.some((material) => material.id === upload.material.id)) {
         setSelectedMaterialId(upload.material.id);
       }
-      setOperationStatus(`${upload.material.title} uploaded and registered.`);
+      setOperationStatus(`${upload.material.title} 已上传并加入材料区。`);
     } catch (error) {
       setOperationStatus(errorMessage(error));
       throw error;
@@ -269,11 +335,11 @@ export default function App() {
 
     setIsReviewMutating(true);
     setSelectedReviewBlockId(reviewBlockId);
-    setOperationStatus("Recording shown review block...");
+    setOperationStatus("正在记录这条确认项已查看...");
     try {
       await recordReviewBlockShown(reviewBlockId, reviewBlockProductType(reviewBlockId));
       await refreshPreview();
-      setOperationStatus("Review block shown state recorded.");
+      setOperationStatus("已记录为看过。");
     } catch (error) {
       setOperationStatus(errorMessage(error));
       throw error;
@@ -289,18 +355,18 @@ export default function App() {
 
     setIsReviewMutating(true);
     setSelectedReviewBlockId(reviewBlockId);
-    setOperationStatus(`Recording review decision: ${decision}...`);
+    setOperationStatus("正在记录你的确认结果...");
     try {
       await recordReviewBlockShown(reviewBlockId, reviewBlockProductType(reviewBlockId));
       const result = await recordReviewBlockDecision({
         reviewBlockId,
         decision,
-        note: `Author marked ${decision} in the build workbench.`,
+        note: `作者在创世织机中选择：${decision}`,
         productType: reviewBlockProductType(reviewBlockId),
       });
       setReviewDecisions((current) => ({ ...current, [reviewBlockId]: result.reviewBlock.status }));
       await refreshPreview();
-      setOperationStatus(`Review block ${decision}.`);
+      setOperationStatus("确认结果已记录。");
     } catch (error) {
       setOperationStatus(errorMessage(error));
       throw error;
@@ -316,7 +382,7 @@ export default function App() {
 
     setIsReviewMutating(true);
     setSelectedReviewBlockId(reviewBlockId);
-    setOperationStatus("Creating patch proposal...");
+    setOperationStatus("正在生成修改建议...");
     try {
       await recordReviewBlockShown(reviewBlockId, reviewBlockProductType(reviewBlockId));
       await createPatchProposal({
@@ -325,7 +391,7 @@ export default function App() {
         productType: reviewBlockProductType(reviewBlockId),
       });
       await refreshPreview();
-      setOperationStatus("Patch proposal created.");
+      setOperationStatus("修改建议已生成。");
     } catch (error) {
       setOperationStatus(errorMessage(error));
       throw error;
@@ -340,11 +406,11 @@ export default function App() {
     }
 
     setIsReviewMutating(true);
-    setOperationStatus("Applying patch proposal...");
+    setOperationStatus("正在应用修改建议...");
     try {
       await applyPatchProposal(proposalId, productType);
       await refreshPreview();
-      setOperationStatus("Patch proposal applied.");
+      setOperationStatus("修改建议已应用。");
     } catch (error) {
       setOperationStatus(errorMessage(error));
       throw error;
@@ -359,11 +425,11 @@ export default function App() {
     }
 
     setIsReviewMutating(true);
-    setOperationStatus("Rejecting patch proposal...");
+    setOperationStatus("正在拒绝修改建议...");
     try {
-      await rejectPatchProposal(proposalId, "Rejected from build workbench.", productType);
+      await rejectPatchProposal(proposalId, "作者在创世织机中拒绝这条修改建议。", productType);
       await refreshPreview();
-      setOperationStatus("Patch proposal rejected.");
+      setOperationStatus("修改建议已拒绝。");
     } catch (error) {
       setOperationStatus(errorMessage(error));
       throw error;
@@ -378,11 +444,11 @@ export default function App() {
     }
 
     setIsReviewMutating(true);
-    setOperationStatus("Sealing workbench artifacts...");
+    setOperationStatus(`正在封包${productLabel}...`);
     try {
       await sealWorkbench(productType);
       await refreshPreview();
-      setOperationStatus("Workbench sealed. Downloads are ready when artifacts are present.");
+      setOperationStatus("封包完成。生成的成果会出现在下载区。");
     } catch (error) {
       setOperationStatus(errorMessage(error));
       throw error;
@@ -406,7 +472,7 @@ export default function App() {
         activeProductTypes={currentPreview.activeProductTypes}
         selectedLayerId={selectedLayer.id}
         selectedBlockId={selectedBlock.id}
-        selectedMaterialId={selectedMaterial.id}
+        selectedMaterialId={selectedMaterial?.id ?? ""}
         onSelectLayer={setSelectedLayerId}
         onSelectBlock={setSelectedBlockId}
         onSelectMaterial={(materialId) => {
@@ -425,7 +491,7 @@ export default function App() {
         patchProposals={patchProposals}
         versions={currentPreview.versions}
       />
-      <aside className="right-rail" aria-label="Inspector and artifacts">
+      <aside className="right-rail" aria-label="确认和下载">
         {operationStatus && <p className="mutation-message">{operationStatus}</p>}
         <InspectorPanel
           readiness={currentPreview.readiness}
@@ -454,7 +520,7 @@ export default function App() {
       </aside>
       <MaterialPanel
         materials={sourceMaterials}
-        selectedMaterialId={selectedMaterial.id}
+        selectedMaterialId={selectedMaterial?.id ?? ""}
         onSelectMaterial={selectMaterial}
         onUpload={uploadMaterial}
         isReadOnly={isReadOnlySession}

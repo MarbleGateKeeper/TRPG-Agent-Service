@@ -91,9 +91,7 @@ async def test_create_world_requires_stage_session_by_default():
         )
     )
 
-    assert actions[0]["params"]["message"] == (
-        "Build workbench service is not configured. Please try again later."
-    )
+    assert actions[0]["params"]["message"] == "创世织机暂时不可用，请稍后再试。"
 
 
 @pytest.mark.asyncio
@@ -102,9 +100,7 @@ async def test_create_world_without_brief_returns_new_usage():
 
     actions = await runtime.handle_event(group_message("/create world", user_id=200, message_id=301))
 
-    assert actions[0]["params"]["message"] == (
-        "Build workbench service is not configured. Please try again later."
-    )
+    assert actions[0]["params"]["message"] == "创世织机暂时不可用，请稍后再试。"
 
 
 @pytest.mark.asyncio
@@ -152,9 +148,7 @@ async def test_stage_entry_routes_never_use_group_job_scaffold_without_stage_ses
         )
     )
 
-    assert create_actions[0]["params"]["message"] == (
-        "Build workbench service is not configured. Please try again later."
-    )
+    assert create_actions[0]["params"]["message"] == "创世织机暂时不可用，请稍后再试。"
     assert prepare_actions[0]["params"]["message"] == "阶段会话服务未配置，无法启动入场准备。"
     assert enter_actions[0]["params"]["message"] == "阶段会话服务未配置，无法进入世界。"
 

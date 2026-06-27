@@ -194,7 +194,7 @@ def test_napcat_create_world_routes_to_stage_session_without_job_scaffold(tmp_pa
     assert response["action"] == "send_group_msg"
     assert response["params"]["group_id"] == 100
     assert response["params"]["message"] == (
-        "Build workbench is ready. Check private chat for the owner link."
+        "创世织机已打开。我已把作者专属链接发到你的私聊，请在私聊中进入工作台继续创作。"
     )
     assert "bw_" not in response["params"]["message"]
     assert private_link["action"] == "send_private_msg"

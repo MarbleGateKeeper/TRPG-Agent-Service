@@ -105,8 +105,12 @@ async def test_create_world_creates_workbench_and_private_link(tmp_path):
     assert link.startswith(
         f"{PUBLIC_BASE_URL}/build-workbench/{workbenches[0].id}?token=bw_"
     )
+    assert private_messages(actions)[0].startswith("这是你的创世织机作者链接：")
+    assert "请不要转发给其他人" in private_messages(actions)[0]
     assert len(group_messages(actions)) == 1
-    assert "private" in group_messages(actions)[0].casefold()
+    assert group_messages(actions)[0] == (
+        "创世织机已打开。我已把作者专属链接发到你的私聊，请在私聊中进入工作台继续创作。"
+    )
     assert stage_service.inbounds == []
     assert runtime.active_group_stages == {}
 
@@ -128,6 +132,9 @@ async def test_build_world_alias_creates_workbench_and_private_link(tmp_path):
         f"{PUBLIC_BASE_URL}/build-workbench/{workbenches[0].id}?token=bw_"
     )
     assert len(group_messages(actions)) == 1
+    assert group_messages(actions)[0] == (
+        "创世织机已打开。我已把作者专属链接发到你的私聊，请在私聊中进入工作台继续创作。"
+    )
     assert stage_service.inbounds == []
 
 
@@ -231,7 +238,7 @@ async def test_private_message_failure_does_not_leak_token_to_group(tmp_path):
         if action["action"] == "send_group_msg"
     ]
     assert group_visible
-    assert any("private" in message.casefold() for message in group_visible)
+    assert any("私聊" in message for message in group_visible)
     assert all("bw_" not in message for message in group_visible)
     assert all("/build-workbench/" not in message for message in group_visible)
 

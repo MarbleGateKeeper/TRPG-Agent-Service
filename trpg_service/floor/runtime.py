@@ -931,7 +931,7 @@ class FloorRuntime:
         if self.build_workbench_session_service is None:
             return self._group_message(
                 event.group_id,
-                "Build workbench service is not configured. Please try again later.",
+                "创世织机暂时不可用，请稍后再试。",
             )
         active_stage = self.active_group_stages.get(event.group_id)
         if active_stage is None and self.stage_route_store is not None:
@@ -956,7 +956,7 @@ class FloorRuntime:
                 {
                     "group_id": int(event.group_id),
                     "message": (
-                        "Build workbench is ready. Check private chat for the owner link."
+                        "创世织机已打开。我已把作者专属链接发到你的私聊，请在私聊中进入工作台继续创作。"
                     ),
                 },
             ),
@@ -964,7 +964,10 @@ class FloorRuntime:
                 "send_private_msg",
                 {
                     "user_id": int(event.user_id),
-                    "message": f"Open your build workbench: {owner_url}",
+                    "message": (
+                        f"这是你的创世织机作者链接：{owner_url}\n"
+                        "请不要转发给其他人。后续创作、上传材料、确认封包都在这个页面完成。"
+                    ),
                 },
             ),
         ]

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Archive, Lock, PackageCheck } from "lucide-react";
+import { statusLabel } from "../copy";
 import type { Readiness, WorkbenchSession } from "../types";
 
 interface AppShellProps {
@@ -14,29 +15,30 @@ export default function AppShell({ session, readiness, stage, title, children }:
   return (
     <div className="workbench-shell">
       <header className="workbench-header">
-        <a className="brand-lockup" href="/" aria-label="Back to public home">
+        <a className="brand-lockup" href="/" aria-label="返回首页">
           <span className="loom-sigil" aria-hidden="true" />
           <span>
             <strong>创世织机</strong>
             <small>{title}</small>
           </span>
         </a>
-        <div className="session-strip" aria-label="Active session">
+        <div className="session-strip" aria-label="当前工作台状态">
           <span>
             <PackageCheck size={15} />
-            {stage}
+            {stage === "build-world" ? "创作工作台" : stage}
           </span>
           <span>
             <Lock size={15} />
-            owner {session.ownerUserId}
+            作者 {session.ownerUserId}
           </span>
           <span>
             <Archive size={15} />
-            group {session.groupId}
+            QQ 群 {session.groupId}
           </span>
           <span className={readiness.ready ? "status-pass" : "status-blocked"}>
-            {readiness.ready ? "Ready to seal" : `${readiness.blockers.length} seal blockers`}
+            {readiness.ready ? "可以封包" : `${readiness.blockers.length} 项待处理`}
           </span>
+          <span>{statusLabel(session.status)}</span>
         </div>
       </header>
       <main className="workbench-grid">{children}</main>

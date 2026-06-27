@@ -1,5 +1,6 @@
 import { Check, FileText, Filter, Image, Package, X } from "lucide-react";
 import { useMemo, useState } from "react";
+import { productTypeLabel, sectionLabel, statusLabel } from "../copy";
 import type { ContentBlock, MaterialItem, ProductType, TreeNode, WorldLayer } from "../types";
 
 interface WorldLayerTreeProps {
@@ -30,8 +31,10 @@ function statusForNode(node: TreeNode, blockById: Map<string, ContentBlock>): st
 }
 
 function draftRefLabel(node: TreeNode): string {
-  const { draftId, draftType, version } = node.draftRef;
-  return [draftType, draftId, version === undefined ? undefined : `v${version}`].filter(Boolean).join(" · ");
+  const { draftType, version } = node.draftRef;
+  return [productTypeLabel(draftType), version === undefined ? undefined : `第 ${version} 版`]
+    .filter(Boolean)
+    .join(" - ") || "作品版本";
 }
 
 function nodeMatchesLayer(node: TreeNode, layer: WorldLayer, materialById: Map<string, MaterialItem>): boolean {
@@ -63,7 +66,7 @@ export default function WorldLayerTree({
   onSelectMaterial,
 }: WorldLayerTreeProps) {
   const [filter, setFilter] = useState("");
-  const [product, setProduct] = useState<ProductType>(activeProductTypes[0] ?? "build-world");
+  const [product, setProduct] = useState<ProductType>(activeProductTypes[0] ?? "scenario");
   const materialById = useMemo(() => new Map(materials.map((material) => [material.id, material])), [materials]);
   const blockById = useMemo(() => new Map(contentBlocks.map((block) => [block.id, block])), [contentBlocks]);
   const normalizedFilter = filter.trim().toLowerCase();
@@ -80,16 +83,16 @@ export default function WorldLayerTree({
   });
 
   return (
-    <aside className="layer-tree panel" aria-label="World layer tree">
+    <aside className="layer-tree panel" aria-label="作品结构">
       <div className="panel-heading">
         <div>
-          <span className="eyebrow">Product</span>
-          <h2>世界织层</h2>
+          <span className="eyebrow">作品结构</span>
+          <h2>创作内容</h2>
         </div>
         <Package size={18} />
       </div>
 
-      <div className="segmented-control" role="tablist" aria-label="Product switch">
+      <div className="segmented-control" role="tablist" aria-label="切换作品类型">
         {activeProductTypes.map((item) => (
           <button
             key={item}
@@ -97,7 +100,7 @@ export default function WorldLayerTree({
             type="button"
             onClick={() => setProduct(item)}
           >
-            {item}
+            {productTypeLabel(item)}
           </button>
         ))}
       </div>
@@ -107,7 +110,7 @@ export default function WorldLayerTree({
         <input
           value={filter}
           onChange={(event) => setFilter(event.target.value)}
-          placeholder="Filter layers, draftRef, section"
+          placeholder="搜索标题、章节或版本"
         />
       </label>
 
@@ -125,7 +128,7 @@ export default function WorldLayerTree({
                 onClick={() => onSelectLayer(layer.id)}
               >
                 <span>{layer.title}</span>
-                <small>{layer.kind} · {layer.status}</small>
+                <small>{productTypeLabel(layer.kind)} - {statusLabel(layer.status)}</small>
               </button>
               <div className="tree-node-list">
                 {layerNodes
@@ -148,7 +151,7 @@ export default function WorldLayerTree({
                       >
                         <Icon size={15} />
                         <span>{node.title}</span>
-                        <small>{node.section ?? draftRefLabel(node)}</small>
+                        <small>{node.section ? sectionLabel(node.section) : draftRefLabel(node)}</small>
                       </button>
                     );
                   })}
@@ -160,7 +163,7 @@ export default function WorldLayerTree({
                   >
                     <Image size={15} />
                     <span>{material.title}</span>
-                    <small>{material.id}</small>
+                    <small>{statusLabel(material.status)}</small>
                   </button>
                 )}
               </div>

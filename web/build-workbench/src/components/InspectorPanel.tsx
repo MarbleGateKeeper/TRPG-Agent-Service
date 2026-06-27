@@ -1,5 +1,12 @@
 import { FormEvent, useState } from "react";
 import { AlertTriangle, Check, Edit3, Lock, PackageCheck, X } from "lucide-react";
+import {
+  blockerLabel as readableBlockerLabel,
+  productTypeLabel,
+  reviewBlockLabel,
+  sectionLabel,
+  statusLabel,
+} from "../copy";
 import type { PatchProposal, ProductType, Readiness, ReviewBlock, ReviewDecisionLabel } from "../types";
 
 interface InspectorPanelProps {
@@ -21,38 +28,39 @@ interface InspectorPanelProps {
   readOnlyGuidance: string;
 }
 
-function blockerLabel(blocker: Readiness["blockers"][number]): string {
-  if (typeof blocker.message === "string") {
-    return blocker.message;
+function readableValue(value: unknown): string {
+  if (typeof value === "string") {
+    return value;
   }
-  return [
-    blocker.reason,
-    blocker.reviewBlockId,
-    blocker.patchProposalId,
-    blocker.materialId,
-    blocker.status,
-  ]
-    .filter(Boolean)
-    .join(" - ");
-}
-
-function pathLabel(path: Array<string | number>): string {
-  return path.map(String).join(".");
+  if (Array.isArray(value)) {
+    return value.map((item) => readableValue(item)).join("\n\n");
+  }
+  if (value && typeof value === "object") {
+    return Object.entries(value as Record<string, unknown>)
+      .map(([key, item]) => `${sectionLabel(key)}：${readableValue(item)}`)
+      .join("\n\n");
+  }
+  return String(value ?? "");
 }
 
 function patchTextDefault(reviewBlock: ReviewBlock): string {
   const rendered = reviewBlock.shownMarkdown ?? reviewBlock.shownJson;
-  if (typeof rendered === "string") {
-    return rendered;
-  }
   if (rendered === undefined || rendered === null) {
     return "";
   }
-  return JSON.stringify(rendered, null, 2);
+  return readableValue(rendered);
 }
 
 function canApplyPatch(patch: PatchProposal): boolean {
   return ["mapped", "ready"].includes(patch.status) && Array.isArray(patch.structuredPatch);
+}
+
+function patchSummary(patch: PatchProposal): string {
+  const changeCount = patch.structuredPatch?.length ?? 0;
+  if (changeCount > 0 && ["mapped", "ready"].includes(patch.status)) {
+    return `这条建议会更新 ${changeCount} 处内容。`;
+  }
+  return statusLabel(patch.status);
 }
 
 export default function InspectorPanel({
@@ -85,7 +93,7 @@ export default function InspectorPanel({
       await action();
       setMessage(success);
     } catch {
-      setMessage("Action failed. The workbench may need refresh or owner re-auth.");
+      setMessage("操作失败。请刷新页面，或重新从私聊链接进入。");
     }
   }
 
@@ -93,37 +101,38 @@ export default function InspectorPanel({
     event.preventDefault();
     const draft = (patchDrafts[reviewBlock.id] ?? patchTextDefault(reviewBlock)).trim();
     if (!draft) {
-      setMessage("Patch text is empty.");
+      setMessage("请先写下要修改的内容。");
       return;
     }
-    await runAction(() => onCreatePatchProposal(reviewBlock.id, draft), "Patch proposal created.");
+    await runAction(() => onCreatePatchProposal(reviewBlock.id, draft), "修改建议已生成。");
   }
 
   return (
-    <section className="inspector-panel panel" aria-label="Review inspector">
+    <section className="inspector-panel panel" aria-label="封包前确认">
       <div className="panel-heading">
         <div>
-          <span className="eyebrow">Seal gates</span>
-          <h2>审阅闸门</h2>
+          <span className="eyebrow">封包前确认</span>
+          <h2>确认事项</h2>
         </div>
         <Lock size={18} />
       </div>
 
       <div className="readiness-meter">
         <div>
-          <strong>{readiness.ready ? "Ready" : "Blocked"}</strong>
+          <strong>{readiness.ready ? "可以封包" : "还有待处理"}</strong>
           <span>
-            {readiness.counts.confirmedReviewBlocks ?? 0}/{readiness.counts.requiredReviewBlocks ?? 0} review -{" "}
-            {patchProposals.length} patch - {readiness.materials.unverifiedArtifacts ?? 0} material
+            已确认 {readiness.counts.confirmedReviewBlocks ?? 0}/
+            {readiness.counts.requiredReviewBlocks ?? 0} 项 - 修改建议 {patchProposals.length} 条 - 待检查材料{" "}
+            {readiness.materials.unverifiedArtifacts ?? 0} 个
           </span>
         </div>
         <div className={readiness.ready ? "meter-pass" : "meter-blocked"} />
       </div>
 
       <div className="seal-action">
-        <button type="button" disabled={disabled || !readiness.ready} onClick={() => runAction(onSeal, "Seal requested.")}>
+        <button type="button" disabled={disabled || !readiness.ready} onClick={() => runAction(onSeal, "已请求封包。")}>
           <PackageCheck size={15} />
-          Seal {productType}
+          封包{productTypeLabel(productType)}
         </button>
       </div>
 
@@ -134,24 +143,24 @@ export default function InspectorPanel({
             key={`${blocker.reason}-${blocker.reviewBlockId ?? blocker.patchProposalId ?? blocker.materialId ?? blocker.status ?? "blocker"}`}
           >
             <AlertTriangle size={14} />
-            {blockerLabel(blocker)}
+            {readableBlockerLabel(blocker)}
           </p>
         ))}
         {readiness.ready && (
           <p className="check-line pass">
             <Check size={14} />
-            All required blockers are closed.
+            封包前必须处理的事项都已完成。
           </p>
         )}
         {!readiness.ready && (
           <p className="check-line pass">
             <Check size={14} />
-            {blockerCount} blocker - {warningCount} warning - {readiness.counts.versions ?? 0} versions tracked
+            还剩 {blockerCount} 项必须处理，{warningCount} 项提醒。
           </p>
         )}
       </div>
 
-      {message && <p className={`mutation-message ${message.includes("failed") ? "error" : ""}`}>{message}</p>}
+      {message && <p className={`mutation-message ${message.includes("失败") ? "error" : ""}`}>{message}</p>}
 
       <div className="review-list">
         {isReadOnly && <p className="terminal-guidance">{readOnlyGuidance}</p>}
@@ -162,43 +171,43 @@ export default function InspectorPanel({
           >
             <button type="button" onClick={() => onSelectReviewBlock(reviewBlock.id)}>
               <span>
-                <strong>{reviewBlock.title}</strong>
-                <small>{reviewBlock.shownMarkdown ?? pathLabel(reviewBlock.draftPath)}</small>
+                <strong>{reviewBlockLabel(reviewBlock)}</strong>
+                <small>{reviewBlock.shownMarkdown ?? sectionLabel(reviewBlock.draftPath.map(String).join("."))}</small>
               </span>
-              <em>{reviewDecisions[reviewBlock.id] ?? reviewBlock.status}</em>
+              <em>{statusLabel(reviewDecisions[reviewBlock.id] ?? reviewBlock.status)}</em>
             </button>
             <div className="decision-row">
               <button
                 type="button"
                 disabled={disabled}
-                onClick={() => runAction(() => onShowReviewBlock(reviewBlock.id), "Review block marked shown.")}
+                onClick={() => runAction(() => onShowReviewBlock(reviewBlock.id), "已标记为看过。")}
               >
                 <Lock size={14} />
-                shown
+                看过
               </button>
               <button
                 type="button"
                 disabled={disabled}
-                onClick={() => runAction(() => onDecision(reviewBlock.id, "accepted"), "Review block accepted.")}
+                onClick={() => runAction(() => onDecision(reviewBlock.id, "accepted"), "已接受。")}
               >
                 <Check size={14} />
-                accept
+                接受
               </button>
               <button
                 type="button"
                 disabled={disabled}
-                onClick={() => runAction(() => onDecision(reviewBlock.id, "edited"), "Review block accepted with edits.")}
+                onClick={() => runAction(() => onDecision(reviewBlock.id, "edited"), "已按修改接受。")}
               >
                 <Edit3 size={14} />
-                edited
+                已修改
               </button>
               <button
                 type="button"
                 disabled={disabled}
-                onClick={() => runAction(() => onDecision(reviewBlock.id, "rejected"), "Review block rejected.")}
+                onClick={() => runAction(() => onDecision(reviewBlock.id, "rejected"), "已拒绝。")}
               >
                 <X size={14} />
-                reject
+                拒绝
               </button>
             </div>
             <form className="patch-compose" onSubmit={(event) => submitPatch(event, reviewBlock)}>
@@ -214,7 +223,7 @@ export default function InspectorPanel({
               />
               <button type="submit" disabled={disabled}>
                 <Edit3 size={14} />
-                propose patch
+                生成修改建议
               </button>
             </form>
           </article>
@@ -226,23 +235,23 @@ export default function InspectorPanel({
           <div className="patch-row" key={patch.id}>
             <Edit3 size={15} />
             <div>
-              <strong>{patch.id}</strong>
-              <p>{patch.authorEditedMarkdown ?? patch.status}</p>
-              <code>{(patch.structuredPatch ?? []).map((operation) => `${operation.op} ${operation.path}`).join(" - ")}</code>
+              <strong>修改建议</strong>
+              <p>{patch.authorEditedMarkdown ?? statusLabel(patch.status)}</p>
+              <p className="patch-summary">{patchSummary(patch)}</p>
               <div className="patch-actions">
                 <button
                   type="button"
                   disabled={disabled || !canApplyPatch(patch)}
-                  onClick={() => runAction(() => onApplyPatchProposal(patch.id), "Patch proposal applied.")}
+                  onClick={() => runAction(() => onApplyPatchProposal(patch.id), "修改建议已应用。")}
                 >
-                  apply
+                  应用
                 </button>
                 <button
                   type="button"
                   disabled={disabled || ["applied", "rejected"].includes(patch.status)}
-                  onClick={() => runAction(() => onRejectPatchProposal(patch.id), "Patch proposal rejected.")}
+                  onClick={() => runAction(() => onRejectPatchProposal(patch.id), "修改建议已拒绝。")}
                 >
-                  reject
+                  拒绝
                 </button>
               </div>
             </div>

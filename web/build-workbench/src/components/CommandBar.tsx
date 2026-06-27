@@ -1,10 +1,11 @@
 import { FormEvent, useState } from "react";
 import { Edit3, Send } from "lucide-react";
+import { reviewBlockLabel } from "../copy";
 import type { ContentBlock, MaterialItem, ReviewBlock } from "../types";
 
 interface CommandBarProps {
-  selectedBlock: ContentBlock;
-  selectedMaterial: MaterialItem;
+  selectedBlock?: ContentBlock;
+  selectedMaterial?: MaterialItem;
   selectedReviewBlock?: ReviewBlock;
   commandHistory: string[];
   onSubmit: (command: string) => Promise<void>;
@@ -42,32 +43,32 @@ export default function CommandBar({
       await onSubmit(trimmed);
       setCommand("");
     } catch {
-      setError("Command failed before it reached the build-world stage session.");
+      setError("发送失败。请刷新页面后再试一次。");
     }
   }
 
   return (
-    <section className="command-bar panel" aria-label="Natural language command bar">
+    <section className="command-bar panel" aria-label="创作输入栏">
       <div className="command-context">
         <Edit3 size={16} />
-        <span>{selectedBlock.id}</span>
-        <span>{selectedMaterial.id}</span>
-        <span>{selectedReviewBlock?.id ?? "review:none"}</span>
+        <span>{selectedBlock?.title ?? "新的创作起点"}</span>
+        <span>{selectedMaterial?.title ?? "暂无选中材料"}</span>
+        <span>{selectedReviewBlock ? reviewBlockLabel(selectedReviewBlock) : "暂无确认项"}</span>
       </div>
       <form onSubmit={handleSubmit}>
         <input
           value={command}
           onChange={(event) => setCommand(event.target.value)}
           disabled={disabled}
-          placeholder="Ask the loom to revise a layer, bind a material, or resolve a review gate"
+          placeholder="把想法交给创世织机，例如：写一个雪国边境的开场，或根据我上传的地图整理地点。"
         />
-        <button type="submit" aria-label="Send command" disabled={disabled}>
+        <button type="submit" aria-label="发送给创世织机" disabled={disabled}>
           <Send size={17} />
         </button>
       </form>
       {isReadOnly && <p className="terminal-guidance">{readOnlyGuidance}</p>}
       {error && <p className="mutation-message error">{error}</p>}
-      <div className="command-history" aria-label="Recent commands">
+      <div className="command-history" aria-label="最近发送的创作要求">
         {commandHistory.map((item) => (
           <p key={item}>{item}</p>
         ))}

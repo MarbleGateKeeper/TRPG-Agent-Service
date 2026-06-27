@@ -1224,3 +1224,30 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
     assert "flex: 1 1 auto;" in styles_source
     assert "min-height: 168px;" in styles_source
     assert "min-height: 164px;" in styles_source
+
+
+def test_workbench_frontend_keeps_empty_active_workbench_writable():
+    frontend_root = Path(__file__).resolve().parents[2] / "web" / "build-workbench" / "src"
+    app_source = (frontend_root / "App.tsx").read_text(encoding="utf-8")
+    content_source = (frontend_root / "components" / "ContentWorkspace.tsx").read_text(
+        encoding="utf-8"
+    )
+    command_source = (frontend_root / "components" / "CommandBar.tsx").read_text(
+        encoding="utf-8"
+    )
+    inspector_source = (frontend_root / "components" / "InspectorPanel.tsx").read_text(
+        encoding="utf-8"
+    )
+
+    assert "开始创作" in app_source
+    assert "先把你想创作的世界、剧本或规则写在下方输入框里" in app_source
+    assert "当前阶段还没有足够的 worldLayers" not in app_source
+    assert "if (!selectedLayer || !selectedBlock || !selectedMaterial)" not in app_source
+    assert "if (!selectedLayer || !selectedBlock)" in app_source
+    assert "selectedBlock?: ContentBlock" in command_source
+    assert "selectedMaterial?: MaterialItem" in command_source
+    assert "把想法交给创世织机" in command_source
+    assert "详细数据" not in content_source
+    assert "<pre>" not in content_source
+    assert "<code key={patch.id}" not in content_source
+    assert "<code>{(patch.structuredPatch" not in inspector_source

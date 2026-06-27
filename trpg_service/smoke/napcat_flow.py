@@ -91,7 +91,7 @@ def run_offline_napcat_flow(root: str | Path | None = None) -> dict:
         "buildWorkbenchEntryDoesNotRouteGroupFollowups": stage_sessions[
             "buildWorkbenchGroupAck"
         ]
-        == "Build workbench is ready. Check private chat for the owner link."
+        == "创世织机已打开。我已把作者专属链接发到你的私聊，请在私聊中进入工作台继续创作。"
         and stage_sessions["buildTexts"] == []
         and stage_sessions["groupRouteAfterBuildEntry"] is None,
         "prepareStageSessionRoutesFollowups": stage_sessions[

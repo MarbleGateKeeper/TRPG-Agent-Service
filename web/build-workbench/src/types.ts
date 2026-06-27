@@ -43,7 +43,7 @@ export interface WorkbenchSession {
   status: WorkbenchStatus;
   artifactRetentionExpiresAt?: string;
   materialRetentionExpiresAt?: string;
-  pendingLaunchIntent?: string;
+  pendingLaunchIntent?: string | { text?: string; receivedAt?: string };
   sealedArtifactIds?: string[];
   sealedAt?: string;
   archivedAt?: string;

@@ -1,0 +1,111 @@
+import type { ProductType, Readiness, ReviewBlock } from "./types";
+
+const productLabels: Record<string, string> = {
+  scenario: "剧本",
+  "background-package": "背景资料包",
+  "rule-package": "规则包",
+};
+
+const statusLabels: Record<string, string> = {
+  active: "创作中",
+  sealed: "已封包",
+  expired: "已过期",
+  archived: "已归档",
+  draft: "草稿",
+  drafted: "待查看",
+  review: "待确认",
+  shown: "已查看",
+  accepted: "已接受",
+  edited: "已按修改接受",
+  rejected: "已拒绝",
+  delegated: "交给织机处理",
+  waived: "本次跳过",
+  blocked: "需要处理",
+  ready: "可以封包",
+  mapped: "已生成改法",
+  stale: "需要重新生成",
+  "validation-failed": "检查未通过",
+  validated: "已检查",
+  verified: "已检查",
+  uploaded: "已上传",
+  importing: "导入中",
+  attached: "已加入",
+  applied: "已应用",
+  event: "来源记录",
+};
+
+const sectionLabels: Record<string, string> = {
+  premise: "世界基调",
+  characters: "角色和势力",
+  cast: "角色和势力",
+  locations: "地点",
+  clues: "线索",
+  beats: "剧情推进",
+  scenes: "场景",
+  canon: "设定一致性",
+  rules: "规则说明",
+  meta: "基础信息",
+};
+
+const reviewBlockLabels: Record<string, string> = {
+  premise: "世界基调",
+  cast: "角色和势力",
+  locations: "地点",
+  clues: "线索",
+  beats: "剧情推进",
+  scenes: "场景",
+  canon: "设定一致性",
+  rules: "规则说明",
+};
+
+const blockerLabels: Record<string, string> = {
+  missing_product_draft: "还没有生成这类作品的草稿。",
+  missing_required_review_block: "有必看的确认项还没有列出来，请让创世织机继续整理。",
+  stale_review_block: "有确认项来自旧版本草稿，需要重新查看。",
+  unshown_required_review_block: "有确认项还没有打开查看。",
+  unconfirmed_required_review_block: "有确认项还没有接受、修改或拒绝。",
+  draft_not_validated: "草稿还没有通过检查。",
+  draft_validation_failed: "草稿检查未通过，需要先修改。",
+  open_patch_proposal: "还有修改建议没有应用或拒绝。",
+  material_expired: "有材料已过期，需要重新上传或登记。",
+  unverified_selected_artifact: "有材料还没有通过检查。",
+};
+
+export function productTypeLabel(productType?: ProductType | string | null): string {
+  if (!productType) {
+    return "作品";
+  }
+  return productLabels[productType] ?? "作品";
+}
+
+export function statusLabel(status?: string | null): string {
+  if (!status) {
+    return "未开始";
+  }
+  return statusLabels[status] ?? status;
+}
+
+export function reviewBlockLabel(reviewBlock: Pick<ReviewBlock, "title" | "blockType">): string {
+  return reviewBlock.title || reviewBlockLabels[reviewBlock.blockType] || "确认项";
+}
+
+export function sectionLabel(section?: string | null): string {
+  if (!section) {
+    return "正文段落";
+  }
+  const parts = section.split(/[./]/).filter(Boolean);
+  const labels = parts.map((part) => sectionLabels[part] ?? reviewBlockLabels[part]);
+  const knownLabels = labels.filter((label): label is string => Boolean(label));
+  return knownLabels.length ? knownLabels.join(" - ") : "正文段落";
+}
+
+export function blockerLabel(blocker: Readiness["blockers"][number]): string {
+  if (typeof blocker.message === "string" && blocker.message.trim()) {
+    return blocker.message;
+  }
+  const base = blockerLabels[String(blocker.reason)] ?? "有一项内容还需要处理。";
+  const blockType = typeof blocker.blockType === "string" ? reviewBlockLabels[blocker.blockType] : undefined;
+  const status = typeof blocker.status === "string" ? statusLabel(blocker.status) : undefined;
+  const suffix = [blockType, status].filter(Boolean).join("，");
+  return suffix ? `${base}（${suffix}）` : base;
+}

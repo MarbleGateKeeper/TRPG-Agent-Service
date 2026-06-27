@@ -12,39 +12,39 @@ import {
 const flow = [
   {
     icon: Send,
-    title: "QQ 发起",
-    text: "在群里发送 /create world 或 /build world。相同 group+owner 的活跃阶段会被复用，新的创意文本进入 pendingLaunchIntent。",
+    title: "从 QQ 群开始",
+    text: "在群里发送 /create world 或 /build world。机器人会在群里确认入口，并把作者专属链接发到你的私聊。",
   },
   {
     icon: Upload,
-    title: "材料入机",
-    text: "上传设定、地图和笔记。ArtifactRegistry 负责短期缓存、导入、校验与 prepare/run 恢复契约。",
+    title: "整理参考材料",
+    text: "你可以上传设定、地图、笔记或已有资料。创世织机会把它们作为创作参考，而不是让群聊继续承担创作过程。",
   },
   {
     icon: FileText,
-    title: "审阅织层",
-    text: "在 web workbench 里处理世界层、内容块、ReviewBlock 和 PatchProposal；阻断项关闭前不能封存。",
+    title: "确认重要内容",
+    text: "创作过程中需要你确认世界基调、角色势力、地点线索和修改建议。没有确认前，最终成果不会封包。",
   },
   {
     icon: Download,
-    title: "封存下载",
-    text: "作者保管长期文件。服务只提供短期下载、运行契约和校验后的缓存，不提供独立 summary Markdown 导出界面。",
+    title: "下载最终成果",
+    text: "封包后请下载并自行保管长期文件。服务只负责当前创作期内的临时保存和交付。",
   },
 ];
 
 export default function HomePage() {
   return (
     <main className="home-page">
-      <nav className="home-nav" aria-label="Public navigation">
+      <nav className="home-nav" aria-label="公开导航">
         <a className="brand-lockup" href="/">
           <span className="loom-sigil" aria-hidden="true" />
           <span>
             <strong>创世织机</strong>
-            <small>TRPG Service</small>
+            <small>跑团世界创作工作台</small>
           </span>
         </a>
         <a className="nav-action" href="/workbench">
-          Open workbench
+          进入工作台
           <ArrowRight size={16} />
         </a>
       </nav>
@@ -53,7 +53,8 @@ export default function HomePage() {
         <div className="hero-copy">
           <h1>创世织机</h1>
           <p>
-            把 QQ 群里的世界创意、上传材料、审阅阻断和运行契约织成一个可封存、可下载、可进入跑团准备流程的世界。
+            把 QQ 群里的世界创意、参考材料、内容确认和最终封包整理成一条清晰的创作流程。
+            作者在这里完成创作和确认，玩家只接收适合跑团阅读的通知与成果。
           </p>
           <div className="hero-actions">
             <a className="primary-action" href="/workbench">
@@ -64,23 +65,23 @@ export default function HomePage() {
             <code>/build world 继续修补金梭教团</code>
           </div>
         </div>
-        <div className="hero-loom" aria-label="World loom workflow preview">
+        <div className="hero-loom" aria-label="创世织机流程预览">
           <div className="loom-thread thread-a" />
           <div className="loom-thread thread-b" />
           <div className="loom-thread thread-c" />
-          <div className="loom-node node-gold">Intent</div>
-          <div className="loom-node node-cyan">Materials</div>
-          <div className="loom-node node-rose">Review</div>
-          <div className="loom-node node-green">Artifacts</div>
+          <div className="loom-node node-gold">创意</div>
+          <div className="loom-node node-cyan">材料</div>
+          <div className="loom-node node-rose">确认</div>
+          <div className="loom-node node-green">成果</div>
           <div className="loom-panel-preview">
-            <span>stageSessionId</span>
-            <strong>stage_bw_7b61</strong>
-            <small>single owner token · no OAuth · no multiplayer</small>
+            <span>当前创作</span>
+            <strong>作者工作台</strong>
+            <small>私聊链接进入 - 群聊只做入口和通知</small>
           </div>
         </div>
       </section>
 
-      <section className="public-flow" aria-label="Build world flow">
+      <section className="public-flow" aria-label="创作流程">
         {flow.map((item) => (
           <article className="flow-item" key={item.title}>
             <item.icon size={22} />
@@ -90,26 +91,26 @@ export default function HomePage() {
         ))}
       </section>
 
-      <section className="custody-band" aria-label="Custody model">
+      <section className="custody-band" aria-label="文件和权限说明">
         <div>
           <Package size={22} />
-          <h2>Service 是短期织机，不是长期仓库</h2>
+          <h2>服务只临时保存文件</h2>
           <p>
-            上传物用于导入、校验、运行恢复和下载交付。长期文件由作者自行保管；过期阶段归档或替换，已封存阶段默认新开。
+            上传材料和封包成果用于本次创作、检查和下载交付。长期保存由作者自己负责。
           </p>
         </div>
         <div>
           <Lock size={22} />
-          <h2>单 owner token</h2>
+          <h2>只有发起者能操作</h2>
           <p>
-            build-world 没有协作者、观察者、多人编辑、OAuth 或账号系统。QQ/NapCat 只负责入口和通知，真正的创作在 web workbench 完成。
+            创作页面通过私聊链接打开。不要把链接转发给别人；QQ 群里不会暴露作者链接。
           </p>
         </div>
         <div>
           <Archive size={22} />
-          <h2>Review gates block seal</h2>
+          <h2>确认完成后才能封包</h2>
           <p>
-            ReviewBlock 和 PatchProposal 是封存闸门。阻断项未处理时，系统只能生成预览包与运行契约，不能把世界标记为可封存。
+            重要内容、修改建议和材料检查都处理完后，创世织机才会生成可下载的最终成果。
           </p>
         </div>
       </section>
