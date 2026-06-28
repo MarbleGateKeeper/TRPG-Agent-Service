@@ -418,6 +418,28 @@ def _finalize_sealed_session(
     _save_workspace(request, context.stage_session_id, workspace)
 
 
+_MISSING_RUNTIME_CONTEXT = object()
+
+
+def _stamp_runtime_context_for_registration(context: WorkbenchContext):
+    previous = context.workspace.get("_runtimeContext", _MISSING_RUNTIME_CONTEXT)
+    runtime_context = deepcopy(previous) if isinstance(previous, dict) else {}
+    runtime_context["stageSessionId"] = context.stage_session_id
+    runtime_context["ownerUserId"] = context.owner_user_id
+    runtime_context["userId"] = context.owner_user_id
+    if context.group_id is not None:
+        runtime_context["groupId"] = context.group_id
+    context.workspace["_runtimeContext"] = runtime_context
+    return previous
+
+
+def _restore_runtime_context(context: WorkbenchContext, previous) -> None:
+    if previous is _MISSING_RUNTIME_CONTEXT:
+        context.workspace.pop("_runtimeContext", None)
+        return
+    context.workspace["_runtimeContext"] = previous
+
+
 def _serialize_stage_result(result) -> dict:
     if is_dataclass(result):
         value = asdict(result)
@@ -995,7 +1017,11 @@ async def seal(request: Request):
             },
         )
     tools = _bundle_tools(request)
-    result = tools.seal_scenario_bundle(payload, context.workspace)
+    previous_runtime_context = _stamp_runtime_context_for_registration(context)
+    try:
+        result = tools.seal_scenario_bundle(payload, context.workspace)
+    finally:
+        _restore_runtime_context(context, previous_runtime_context)
     if result.get("ok") is not True:
         if result.get("reason") == "workbench_not_ready":
             raise HTTPException(status_code=409, detail=_redact_paths(result))

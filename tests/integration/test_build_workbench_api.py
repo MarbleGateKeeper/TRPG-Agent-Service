@@ -1326,6 +1326,34 @@ def test_seal_success_keeps_seal_time_artifact_retention(tmp_path, monkeypatch):
     )
 
 
+def test_seal_endpoint_stamps_registered_artifact_source_context(tmp_path):
+    client = make_client(tmp_path)
+    create_stage_session(client, workspace=ready_scenario_workspace())
+    token = issue_owner_token(client)
+    authenticate_owner(client, token)
+
+    response = client.post(
+        "/build-workbench/api/seal",
+        json={
+            "productType": "scenario",
+            "draftId": "draft_scn_1",
+            "bundleId": "cobalt-observatory",
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    artifact_id = payload["scenarioBundle"]["artifactId"]
+    assert str(tmp_path) not in json.dumps(payload)
+    with session_scope(client.app.state.engine) as session:
+        artifact = session.get(ArtifactRecord, artifact_id)
+        assert artifact is not None
+        source = artifact.source
+    assert source["stageSessionId"] == "stg_workbench_api"
+    assert source["ownerUserId"] == "owner-200"
+    assert source["groupId"] == "group-100"
+
+
 def test_sealed_token_can_download_until_retention_expires(tmp_path):
     client = make_client(tmp_path)
     artifact_file = tmp_path / "downloads" / "sealed.scenario-bundle.zip"
