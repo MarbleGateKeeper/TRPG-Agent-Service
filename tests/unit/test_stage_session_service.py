@@ -656,6 +656,101 @@ async def test_tool_exception_message_is_not_persisted_or_prompted():
 
 
 @pytest.mark.asyncio
+async def test_fallback_tool_request_id_is_sanitized_before_errors_are_recorded(
+    tmp_path,
+    caplog,
+):
+    unsafe_request_id = "call token=bw_secret_fallback"
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": unsafe_request_id,
+                            "tool": "explode",
+                        }
+                    ]
+                }
+            ),
+            "Tool failure handled.",
+        ]
+    )
+
+    seen_payloads = []
+
+    def explode(payload, workspace):
+        seen_payloads.append(dict(payload))
+        raise RuntimeError("secret api key sk-live-123")
+
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'fallback-safe-id.db'}")
+    create_tables(engine)
+    service = InMemoryStageSessionService(
+        provider=provider,
+        engine=engine,
+        tool_handlers={"explode": explode},
+        max_tool_rounds=1,
+    )
+    caplog.set_level("WARNING", logger="trpg_service.stage_sessions.service")
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+            message_id="web_fallback_secret_id",
+            text="explode",
+            raw={},
+        )
+    )
+
+    with session_scope(engine) as session:
+        stage_session = get_or_create_stage_session(
+            session,
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+        )
+        persisted_events = [
+            {"kind": event.kind, "payload": dict(event.payload)}
+            for event in list_stage_session_events(session, stage_session.id)
+        ]
+
+    tool_result_events = [
+        event for event in service.events if event["kind"] == "tool-result"
+    ]
+    assert len(tool_result_events) == 1
+    tool_result_event = tool_result_events[0]
+    assert tool_result_event["requestId"] is None
+    assert tool_result_event["requestId"] != unsafe_request_id
+    assert seen_payloads == [{"id": None, "tool": "explode"}]
+    assert tool_result_event["payload"]["code"] == "tool_failed"
+    assert tool_result_event["payload"]["errorType"] == "RuntimeError"
+    assert tool_result_event["payload"]["retryable"] is True
+    assert "message" not in tool_result_event["payload"]
+
+    rendered_service_events = str(service.events)
+    rendered_persisted_events = json.dumps(persisted_events, ensure_ascii=False)
+    rendered_recent_events = json.dumps(service.recent_events, ensure_ascii=False)
+    rendered_follow_up_prompt = json.dumps(
+        provider.requests[1].messages,
+        ensure_ascii=False,
+    )
+    rendered_logs = "\n".join(record.getMessage() for record in caplog.records)
+    for rendered in (
+        rendered_service_events,
+        rendered_persisted_events,
+        rendered_recent_events,
+        rendered_follow_up_prompt,
+        rendered_logs,
+    ):
+        assert "bw_secret_fallback" not in rendered
+        assert "sk-live-123" not in rendered
+
+
+@pytest.mark.asyncio
 async def test_stage_service_rejects_malformed_native_tool_call_without_exposing_raw_arguments(
     tmp_path,
 ):

@@ -109,12 +109,14 @@ def parse_stage_tool_requests(text: str) -> list[StageToolRequest]:
         tool = request.get("tool")
         if not isinstance(tool, str) or not tool.strip():
             continue
-        request_id = request.get("id")
+        request_id = _safe_tool_parse_metadata(request.get("id"))
+        payload = dict(request)
+        payload["id"] = request_id
         tool_requests.append(
             StageToolRequest(
-                id=request_id if isinstance(request_id, str) else None,
+                id=request_id,
                 tool=tool.strip(),
-                payload=dict(request),
+                payload=payload,
             )
         )
     return tool_requests[:3]
