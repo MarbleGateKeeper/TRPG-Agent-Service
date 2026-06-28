@@ -1351,6 +1351,82 @@ def test_seal_scenario_bundle_accepts_v1_background_package_dependency(tmp_path)
     assert payload == background_package_draft()
 
 
+def test_seal_scenario_bundle_rejects_duplicate_v1_background_dependency_targets(
+    tmp_path,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    first_workspace = {
+        "buildWorkspace": {"confirmationLedger": background_confirmation_ledger()},
+        "draftVersions": [
+            {
+                "id": "draft_bg_1",
+                "draftType": "background-package",
+                "version": 1,
+                "title": "Old City",
+                "content": background_package_draft(),
+                "validation": validation_ok("background-package"),
+            }
+        ],
+    }
+    second_package = background_package_draft()
+    second_package["canon"]["summaries"][0]["summary"] = "A different copy."
+    second_workspace = {
+        "buildWorkspace": {
+            "confirmationLedger": background_confirmation_ledger("draft_bg_2")
+        },
+        "draftVersions": [
+            {
+                "id": "draft_bg_2",
+                "draftType": "background-package",
+                "version": 1,
+                "title": "Old City Alternate",
+                "content": second_package,
+                "validation": validation_ok("background-package"),
+            }
+        ],
+    }
+    first_result = tools.seal_background_package(
+        {"draftId": "draft_bg_1", "bundleId": "old-city-a"},
+        first_workspace,
+    )
+    second_result = tools.seal_background_package(
+        {"draftId": "draft_bg_2", "bundleId": "old-city-b"},
+        second_workspace,
+    )
+    assert first_result["ok"] is True
+    assert second_result["ok"] is True
+    scenario_workspace = validated_scenario_workspace(
+        ledger=build_confirmation_ledger(),
+        canon_report=canon_fidelity_report(),
+    )
+
+    result = tools.seal_scenario_bundle(
+        {
+            "draftId": "draft_scn_1",
+            "bundleId": "dragon-gate",
+            "dependencyArtifactIds": [
+                first_result["backgroundPackage"]["artifactId"],
+                second_result["backgroundPackage"]["artifactId"],
+            ],
+        },
+        scenario_workspace,
+    )
+
+    assert result["ok"] is False
+    assert result["reason"] == "dependency_member_target_collision"
+    assert result["target"] == "deps/old-city@0.1.0.bgpkg.json"
+    assert result["artifactId"] == second_result["backgroundPackage"]["artifactId"]
+    assert scenario_artifacts(engine) == []
+    assert not (tmp_path / "artifacts" / "scenario").exists()
+
+
 def test_seal_scenario_bundle_rejects_tampered_v1_background_dependency_member(
     tmp_path,
 ):

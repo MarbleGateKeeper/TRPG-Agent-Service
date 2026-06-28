@@ -468,6 +468,7 @@ class StageBuildBundleTools:
             return {"ok": False, "reason": "invalid_dependency_artifact_ids"}
         dependencies: list[dict] = []
         seen: set[str] = set()
+        seen_targets: set[str] = set()
         with session_scope(self.engine) as session:
             for raw_id in raw_ids:
                 if not isinstance(raw_id, str) or not raw_id.strip():
@@ -487,6 +488,15 @@ class StageBuildBundleTools:
                 if "reason" in dependency:
                     dependency["artifactId"] = artifact_id
                     return dependency
+                for target in _dependency_member_targets(dependency):
+                    if target in seen_targets:
+                        return {
+                            "ok": False,
+                            "reason": "dependency_member_target_collision",
+                            "target": target,
+                            "artifactId": artifact_id,
+                        }
+                    seen_targets.add(target)
                 dependencies.append(dependency)
         return dependencies
 
@@ -933,3 +943,14 @@ def _verified_v1_member_payload(
             "member": member_id,
         }
     return payload
+
+
+def _dependency_member_targets(dependency: dict) -> list[str]:
+    targets: list[str] = []
+    for member in dependency.get("members") or []:
+        if not isinstance(member, dict):
+            continue
+        target = member.get("target")
+        if isinstance(target, str):
+            targets.append(target)
+    return targets
