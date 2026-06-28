@@ -17,10 +17,12 @@ from trpg_service.artifact_packages.models import (
     VisibilityPolicy,
     VisibilityRule,
 )
+from trpg_service.artifact_packages.ai_index import read_plan_for_profile
 from trpg_service.artifact_packages.paths import (
     ensure_resolved_under_package_root,
     validate_member_path,
 )
+from trpg_service.artifact_packages.visibility import member_visible
 
 
 REQUIRED_ROOT_FILES = (
@@ -97,25 +99,6 @@ def _wrap_parse_error(reason: str, root_file: str, error: Exception) -> Artifact
     )
 
 
-def _audience_allowed(rule: VisibilityRule, audience: AudienceContext) -> bool:
-    if rule.audience == "public":
-        return True
-    if rule.audience == "group":
-        return "group" in audience.roles and audience.group_id is not None
-    if rule.audience == "seat":
-        return (
-            "seat" in audience.roles
-            and (rule.seat_id is None or rule.seat_id == audience.seat_id)
-        )
-    return rule.audience in audience.roles
-
-
-def _visibility_rule_matches_member(rule_member: str, member_id: str) -> bool:
-    if rule_member.endswith("*"):
-        return member_id.startswith(rule_member[:-1])
-    return rule_member == member_id
-
-
 class ArtifactPackageReader:
     def __init__(self, path: str | Path):
         self.path = Path(path)
@@ -147,6 +130,14 @@ class ArtifactPackageReader:
             raise
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
             raise _wrap_parse_error("artifact_members_invalid", "members.json", error) from error
+
+    def members(self, audience: AudienceContext) -> tuple[ArtifactMember, ...]:
+        policy = self._visibility_policy()
+        return tuple(
+            member
+            for member in self.all_members()
+            if member_visible(member, policy, audience)
+        )
 
     def read_member(
         self,
@@ -197,26 +188,39 @@ class ArtifactPackageReader:
             ) from error
         return MemberReadResult(member=member, bytes=sliced)
 
-    def _ensure_visible(self, member: ArtifactMember, audience: AudienceContext) -> None:
+    def ai_index(self, audience: AudienceContext, profile: str) -> dict[str, Any]:
+        self._ensure_root_files()
         try:
-            policy = _visibility_from_json(
+            ai_index = self._read_json_root("ai-index.json", reason="artifact_ai_index_invalid")
+        except ArtifactPackageError:
+            raise
+        except (TypeError, ValueError, json.JSONDecodeError) as error:
+            raise _wrap_parse_error("artifact_ai_index_invalid", "ai-index.json", error) from error
+        return read_plan_for_profile(
+            ai_index,
+            self.all_members(),
+            audience,
+            profile,
+            visibility_policy=self._visibility_policy(),
+        )
+
+    def _ensure_visible(self, member: ArtifactMember, audience: AudienceContext) -> None:
+        if member_visible(member, self._visibility_policy(), audience):
+            return
+        raise ArtifactPackageError(
+            reason="artifact_member_not_visible",
+            detail=f"member {member.id!r} is not visible to the requested audience",
+        )
+
+    def _visibility_policy(self) -> VisibilityPolicy:
+        try:
+            return _visibility_from_json(
                 self._read_json_root("visibility.json", reason="artifact_visibility_invalid")
             )
         except ArtifactPackageError:
             raise
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
             raise _wrap_parse_error("artifact_visibility_invalid", "visibility.json", error) from error
-        matching_rules = [
-            rule for rule in policy.rules if _visibility_rule_matches_member(rule.member, member.id)
-        ]
-        allowed = policy.default == "allow"
-        if matching_rules:
-            allowed = any(_audience_allowed(rule, audience) for rule in matching_rules)
-        if not allowed:
-            raise ArtifactPackageError(
-                reason="artifact_member_not_visible",
-                detail=f"member {member.id!r} is not visible to the requested audience",
-            )
 
     def _ensure_root_files(self) -> None:
         names = self._names()

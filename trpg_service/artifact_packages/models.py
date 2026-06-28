@@ -86,9 +86,9 @@ def _require_allowed(
 
 
 def _member_ref_matches(rule_member: str, member_id: str) -> bool:
-    if rule_member.endswith("*"):
-        return member_id.startswith(rule_member[:-1])
-    return rule_member == member_id
+    from trpg_service.artifact_packages.paths import member_ref_matches
+
+    return member_ref_matches(rule_member, member_id)
 
 
 @dataclass(frozen=True)

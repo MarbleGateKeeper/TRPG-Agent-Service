@@ -17,6 +17,7 @@ from trpg_service.artifact_packages.models import (
     VisibilityRule,
 )
 from trpg_service.artifact_packages.reader import ArtifactPackageReader, MemberReadResult
+from trpg_service.artifact_packages.visibility import member_visible
 from trpg_service.artifact_packages.writer import ArtifactPackageWriter, WrittenArtifactPackage
 
 __all__ = [
@@ -40,4 +41,5 @@ __all__ = [
     "VisibilityPolicy",
     "VisibilityRule",
     "WrittenArtifactPackage",
+    "member_visible",
 ]

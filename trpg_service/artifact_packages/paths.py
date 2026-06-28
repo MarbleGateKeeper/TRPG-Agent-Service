@@ -5,6 +5,12 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from trpg_service.artifact_packages.models import ArtifactPackageError
 
 
+def member_ref_matches(member_ref: str, member_id: str) -> bool:
+    if member_ref.endswith("*"):
+        return member_id.startswith(member_ref[:-1])
+    return member_ref == member_id
+
+
 def validate_file_name(file_name: str) -> str:
     if not file_name or "/" in file_name or "\\" in file_name or ":" in file_name:
         raise ArtifactPackageError(
