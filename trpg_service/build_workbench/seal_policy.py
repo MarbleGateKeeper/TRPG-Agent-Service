@@ -59,22 +59,24 @@ class BuildSealPolicy:
     def review_block_status(self, workspace, product_type) -> dict:
         workspace = workspace if isinstance(workspace, dict) else {}
         product_type = product_type if isinstance(product_type, str) else ""
-        current_blocks = [
-            block
-            for block in current_review_blocks(workspace)
-            if block.get("productType") == product_type and _required(block)
-        ]
-        if not current_blocks:
-            current_blocks = [
-                block
-                for block in self._stored_review_blocks(workspace)
-                if block.get("productType") == product_type and _required(block)
-            ]
         stored_blocks = {
             block["id"]: block
             for block in self._stored_review_blocks(workspace)
             if isinstance(block.get("id"), str)
         }
+        current_blocks = [
+            block
+            for block in current_review_blocks(workspace)
+            if block.get("productType") == product_type
+            and _effective_required(block, stored_blocks.get(block["id"]))
+        ]
+        if not current_blocks:
+            current_blocks = [
+                block
+                for block in self._stored_review_blocks(workspace)
+                if block.get("productType") == product_type
+                and _effective_required(block, stored_blocks.get(block.get("id")))
+            ]
 
         blockers: list[dict] = []
         confirmed = 0
@@ -90,7 +92,6 @@ class BuildSealPolicy:
                     }
                 )
                 continue
-            current = _comparison_block(stored, current)
             stale = self._is_stale(stored, current)
             if stale:
                 blockers.append(
@@ -243,10 +244,10 @@ def _required(block: dict) -> bool:
     return block.get("required") is True
 
 
-def _comparison_block(stored: dict, current: dict) -> dict:
-    if isinstance(stored.get("blockingLevel"), str):
-        return stored
-    return current
+def _effective_required(current: dict, stored: dict | None) -> bool:
+    if isinstance(stored, dict) and isinstance(stored.get("blockingLevel"), str):
+        return stored["blockingLevel"] == "required"
+    return _required(current)
 
 
 def _blocker_from_error(error: dict, product_type: str) -> dict:

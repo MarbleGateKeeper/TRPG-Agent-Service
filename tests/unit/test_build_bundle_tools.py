@@ -1119,6 +1119,45 @@ def test_seal_background_package_bundle_verifies_registers_and_updates_workspace
     assert bundle_bridge.calls == [bundle_path]
 
 
+def test_seal_background_package_allows_workbench_side_product(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = {
+        "buildWorkbench": {"session": {"status": "active"}, "reviewBlocks": []},
+        "buildWorkspace": {
+            "draftArtifacts": {
+                "background-package": {
+                    "draftId": "draft_bg_1",
+                    "version": 1,
+                    "title": "Old City",
+                }
+            },
+            "confirmationLedger": background_confirmation_ledger(),
+        },
+        "draftVersions": [
+            {
+                "id": "draft_bg_1",
+                "draftType": "background-package",
+                "version": 1,
+                "title": "Old City",
+                "content": background_package_draft(),
+                "validation": validation_ok("background-package"),
+            }
+        ],
+    }
+
+    result = tools.seal_background_package({"draftId": "draft_bg_1"}, workspace)
+
+    assert result["ok"] is True
+    assert artifacts_of_kind(engine, "background-package")
+
+
 def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_registers(
     tmp_path,
 ):
@@ -1230,6 +1269,46 @@ def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_regis
         "exampleCount": 1,
         "contentExampleCount": 1,
     }
+
+
+def test_seal_rule_package_allows_workbench_side_product(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+        rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
+    )
+    workspace = {
+        "buildWorkbench": {"session": {"status": "active"}, "reviewBlocks": []},
+        "buildWorkspace": {
+            "draftArtifacts": {
+                "rule-package": {
+                    "draftId": "draft_rule_1",
+                    "version": 1,
+                    "title": "Risk Die",
+                }
+            },
+            "confirmationLedger": rule_confirmation_ledger(),
+        },
+        "draftVersions": [
+            {
+                "id": "draft_rule_1",
+                "draftType": "rule-package",
+                "version": 1,
+                "title": "Risk Die",
+                "content": rule_package_draft_with_bodies(),
+                "validation": validation_ok("rule-package"),
+            }
+        ],
+    }
+
+    result = tools.seal_rule_package({"draftId": "draft_rule_1"}, workspace)
+
+    assert result["ok"] is True
+    assert artifacts_of_kind(engine, "rule-package")
 
 
 def test_seal_rule_package_request_bodies_do_not_override_validated_draft(tmp_path):

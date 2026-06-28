@@ -604,7 +604,7 @@ class StageBuildBundleTools:
         workspace: dict,
         product_type: str,
     ) -> dict | None:
-        if not isinstance(workspace.get("buildWorkbench"), dict):
+        if product_type != "scenario" or not isinstance(workspace.get("buildWorkbench"), dict):
             return None
         readiness = build_workbench_readiness(workspace, product_type)
         if readiness.get("ready") is True:
