@@ -167,7 +167,12 @@ class ArtifactPackageReader:
         return MemberReadResult(member=member, bytes=sliced)
 
     def _ensure_visible(self, member: ArtifactMember, audience: AudienceContext) -> None:
-        policy = _visibility_from_json(self._read_json_root("visibility.json"))
+        try:
+            policy = _visibility_from_json(self._read_json_root("visibility.json"))
+        except ArtifactPackageError:
+            raise
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
+            raise _wrap_parse_error("artifact_visibility_invalid", "visibility.json", error) from error
         matching_rules = [rule for rule in policy.rules if rule.member == member.id]
         allowed = policy.default == "allow"
         if matching_rules:

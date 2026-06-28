@@ -107,6 +107,20 @@ def test_writer_creates_required_root_files_and_member_hashes(tmp_path):
     assert scenario_member["sizeBytes"] > 0
 
 
+def test_writer_rejects_file_name_that_escapes_root(tmp_path):
+    root = tmp_path / "root"
+    escaped = tmp_path / "escape.artifact-package.zip"
+
+    with pytest.raises(ArtifactPackageError) as error:
+        ArtifactPackageWriter(root).write(
+            scenario_spec(),
+            file_name="../escape.artifact-package.zip",
+        )
+
+    assert error.value.reason == "artifact_package_path_unsafe"
+    assert not escaped.exists()
+
+
 def test_reader_reads_member_by_id_not_path(tmp_path):
     written = ArtifactPackageWriter(tmp_path).write(
         scenario_spec(),
@@ -275,3 +289,25 @@ def test_reader_wraps_malformed_members_root_as_artifact_error(tmp_path):
         ArtifactPackageReader(package).all_members()
 
     assert error.value.reason == "artifact_members_invalid"
+
+
+def test_reader_wraps_malformed_visibility_root_as_artifact_error(tmp_path):
+    written = ArtifactPackageWriter(tmp_path).write(
+        scenario_spec(),
+        file_name="dragon-gate.artifact-package.zip",
+    )
+    package = tmp_path / "bad-visibility.artifact-package.zip"
+    with ZipFile(written.path, "r") as source, ZipFile(package, "w") as target:
+        for name in source.namelist():
+            if name == "visibility.json":
+                target.writestr(name, "{}")
+            else:
+                target.writestr(name, source.read(name))
+
+    with pytest.raises(ArtifactPackageError) as error:
+        ArtifactPackageReader(package).read_member(
+            "scenario.main",
+            AudienceContext(group_id="100", roles=frozenset({"group"})),
+        )
+
+    assert error.value.reason == "artifact_visibility_invalid"

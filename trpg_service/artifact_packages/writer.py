@@ -37,6 +37,21 @@ def _safe_file_name(manifest_id: str) -> str:
     return f"{safe or 'artifact'}.artifact-package.zip"
 
 
+def _validate_file_name(file_name: str) -> str:
+    if not file_name or "/" in file_name or "\\" in file_name:
+        raise ArtifactPackageError(
+            reason="artifact_package_path_unsafe",
+            detail=f"package file name must be a plain file name; got {file_name!r}",
+        )
+    segments = file_name.split("/")
+    if any(segment in {"", ".", ".."} for segment in segments) or Path(file_name).is_absolute():
+        raise ArtifactPackageError(
+            reason="artifact_package_path_unsafe",
+            detail=f"package file name must not be absolute or contain unsafe segments; got {file_name!r}",
+        )
+    return file_name
+
+
 def _validate_member_path(path: str) -> PurePosixPath:
     if not path or "\\" in path:
         raise ArtifactPackageError(
@@ -84,7 +99,8 @@ class ArtifactPackageWriter:
         file_name: str | None = None,
     ) -> WrittenArtifactPackage:
         self.root.mkdir(parents=True, exist_ok=True)
-        package_path = self.root / (file_name or _safe_file_name(spec.manifest.id))
+        package_name = _validate_file_name(file_name or _safe_file_name(spec.manifest.id))
+        package_path = self.root / package_name
 
         member_payloads: dict[str, bytes] = {}
         written_members: list[ArtifactMember] = []
