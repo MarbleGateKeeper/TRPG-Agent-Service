@@ -2101,3 +2101,55 @@ def test_workbench_frontend_does_not_render_raw_author_visible_labels():
     assert "artifact.sha256 ??" not in download_source
     assert "return artifact.artifactId;" not in download_source
     assert "<small>{material.fileName ?? material.id}</small>" not in material_source
+
+
+def test_workbench_frontend_labels_every_known_preview_section():
+    frontend_root = Path(__file__).resolve().parents[2] / "web" / "build-workbench" / "src"
+    copy_source = (frontend_root / "copy.ts").read_text(encoding="utf-8")
+    known_section_keys = {
+        "meta",
+        "playerSetup",
+        "accessPoints",
+        "strongStart",
+        "difficultyPresets",
+        "statSchema",
+        "scenes",
+        "locations",
+        "characters",
+        "factions",
+        "clues",
+        "timeline",
+        "safety",
+        "canon",
+        "glossary",
+        "sources",
+        "entry",
+        "rulesDoc",
+        "rules",
+        "modules",
+        "mechanics",
+        "tables",
+        "examples",
+    }
+    section_labels_match = re.search(
+        r"const sectionLabels: Record<string, string> = \{(?P<body>.*?)\};",
+        copy_source,
+        flags=re.DOTALL,
+    )
+    assert section_labels_match is not None
+    section_labels = {
+        key or quoted_key: value
+        for quoted_key, key, value in re.findall(
+            r'(?:"([^"]+)"|([A-Za-z][A-Za-z0-9_-]*)):\s*"([^"]+)"',
+            section_labels_match.group("body"),
+        )
+    }
+
+    missing_labels = known_section_keys - section_labels.keys()
+    assert missing_labels == set()
+    for key in known_section_keys:
+        assert section_labels[key]
+        assert section_labels[key] != "正文段落"
+
+    assert section_labels["uncategorized"] == "正文段落"
+    assert 'return knownLabels.length ? knownLabels.join(" - ") : "正文段落";' in copy_source
