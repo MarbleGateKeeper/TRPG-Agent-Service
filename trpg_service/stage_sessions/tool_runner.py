@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 
+from trpg_service.ai.providers.base import ModelToolCall, ModelToolSpec
 from trpg_service.runners.tool_loop import strip_json_fence
 from trpg_service.stage_sessions.types import StageToolHandler, StageToolRequest
 
@@ -106,6 +107,49 @@ def parse_stage_tool_requests(text: str) -> list[StageToolRequest]:
             )
         )
     return tool_requests[:3]
+
+
+def stage_tool_specs_for_model(
+    tool_handlers: dict[str, StageToolHandler],
+    tool_specs: dict[str, str],
+) -> list[ModelToolSpec]:
+    return [
+        ModelToolSpec(
+            name=name,
+            description=tool_specs.get(name, f"Call stage tool {name}."),
+            input_schema={
+                "type": "object",
+                "additionalProperties": True,
+            },
+        )
+        for name in sorted(tool_handlers)
+    ]
+
+
+def tool_requests_from_model_tool_calls(
+    calls: list[ModelToolCall],
+) -> list[StageToolRequest]:
+    return [
+        StageToolRequest(
+            id=call.id,
+            tool=call.name,
+            payload=dict(call.arguments),
+        )
+        for call in calls
+    ][:3]
+
+
+def stage_tool_parse_failure(text: str) -> dict | None:
+    stripped = strip_json_fence(text)
+    if "toolRequests" not in stripped:
+        return None
+    try:
+        parsed = json.loads(stripped)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return {"code": "tool_request_json_invalid"}
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("toolRequests"), list):
+        return {"code": "tool_requests_not_list"}
+    return None
 
 
 def tool_available_for_stage(tool: str, stage: str) -> bool:

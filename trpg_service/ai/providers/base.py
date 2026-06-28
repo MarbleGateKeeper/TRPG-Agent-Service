@@ -3,17 +3,35 @@ from typing import Protocol
 
 
 @dataclass(frozen=True)
+class ModelToolSpec:
+    name: str
+    description: str
+    input_schema: dict
+
+
+@dataclass(frozen=True)
+class ModelToolCall:
+    id: str
+    name: str
+    arguments: dict
+
+
+@dataclass(frozen=True)
 class ModelRequest:
     purpose: str
     messages: list[dict]
     temperature: float | None = None
     metadata: dict = field(default_factory=dict)
+    tools: list[ModelToolSpec] = field(default_factory=list)
+    tool_choice: str | None = None
+    response_format: dict | None = None
 
 
 @dataclass(frozen=True)
 class ModelResponse:
     text: str
     raw: dict | None = None
+    tool_calls: list[ModelToolCall] = field(default_factory=list)
 
 
 class ModelProvider(Protocol):

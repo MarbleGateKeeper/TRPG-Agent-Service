@@ -27,8 +27,11 @@ from trpg_service.stage_sessions.prompting import (
 from trpg_service.stage_sessions.store import StageSessionCallState, StageSessionStore
 from trpg_service.stage_sessions.tool_runner import (
     parse_stage_tool_requests,
+    stage_tool_parse_failure,
+    stage_tool_specs_for_model,
     tool_available_for_stage,
     tool_guide_entries,
+    tool_requests_from_model_tool_calls,
 )
 from trpg_service.stage_sessions.types import (
     StageInbound,
@@ -156,8 +159,20 @@ class StageSessionService:
         tool_results: list[StageToolResult] = []
         memory_guard_sent = False
         for _tool_round in range(self.max_tool_rounds):
-            tool_requests = parse_stage_tool_requests(response.text)
+            tool_requests = tool_requests_from_model_tool_calls(
+                getattr(response, "tool_calls", [])
+            )
             if not tool_requests:
+                tool_requests = parse_stage_tool_requests(response.text)
+            if not tool_requests:
+                parse_failure = stage_tool_parse_failure(response.text)
+                if parse_failure is not None:
+                    self._record_tool_parse_failure(
+                        stage_session_id,
+                        inbound.stage,
+                        parse_failure,
+                        state,
+                    )
                 if (
                     not memory_guard_sent
                     and self._summary_required_guard_needed(inbound.stage, state)
@@ -255,8 +270,17 @@ class StageSessionService:
                 inbound.message_id,
                 len(messages),
             )
+            available_tools = self._tool_handlers_for_stage(inbound.stage)
             response = await self.provider.complete(
-                ModelRequest(purpose=inbound.stage, messages=messages)
+                ModelRequest(
+                    purpose=inbound.stage,
+                    messages=messages,
+                    tools=stage_tool_specs_for_model(
+                        available_tools,
+                        self.tool_specs,
+                    ),
+                    tool_choice="auto" if available_tools else None,
+                )
             )
             logger.info(
                 "stage_session_model_response stage=%s stageSessionId=%s messageId=%s textChars=%s",
@@ -391,10 +415,11 @@ class StageSessionService:
         text: str,
         state: StageSessionCallState,
     ) -> None:
+        event_text = _model_response_event_text(text)
         event = {
             "kind": "model-response",
             "stage": stage,
-            "text": text,
+            "text": event_text,
         }
         self.events.append(event)
         state.recent_events.append(
@@ -402,7 +427,7 @@ class StageSessionService:
                 "model-response",
                 {
                     "stage": stage,
-                    "text": text,
+                    "text": event_text,
                 },
             )
         )
@@ -412,7 +437,7 @@ class StageSessionService:
             "model-response",
             {
                 "stage": stage,
-                "text": text,
+                "text": event_text,
             },
         )
 
@@ -463,6 +488,24 @@ class StageSessionService:
                 "payload": result.payload,
             },
         )
+
+    def _record_tool_parse_failure(
+        self,
+        stage_session_id: str | None,
+        stage: str,
+        failure: dict,
+        state: StageSessionCallState,
+    ) -> None:
+        payload = {
+            "stage": stage,
+            "code": failure.get("code"),
+        }
+        self.events.append({"kind": "tool-parse-failure", "payload": payload})
+        state.recent_events.append(
+            recent_event_prompt_view("tool-parse-failure", payload)
+        )
+        state.recent_events = state.recent_events[-self.recent_event_limit :]
+        self._persist_event(stage_session_id, "tool-parse-failure", payload)
 
     async def _execute_tool_request(
         self,
@@ -682,6 +725,8 @@ class StageSessionService:
         text: str,
         state: StageSessionCallState,
     ) -> StageSessionResult:
+        if stage_tool_parse_failure(text) is not None:
+            return self._withheld_model_output_result(stage_session_id, stage, state)
         if has_control_json_keys(text):
             return self._withheld_model_output_result(stage_session_id, stage, state)
         structured_result = parse_delivery_result(text, state.workspace)
@@ -753,12 +798,19 @@ class StageSessionService:
 
 InMemoryStageSessionService = StageSessionService
 
+
 def _model_error_result() -> StageSessionResult:
     return StageSessionResult(
         public_replies=[
             "阶段 AI 调用失败，本次消息没有完成处理。请稍后重新发送这句话。"
         ]
     )
+
+
+def _model_response_event_text(text: str) -> str:
+    if stage_tool_parse_failure(text) is not None or has_control_json_keys(text):
+        return "[withheld_internal_output]"
+    return text
 
 
 def _stable_json(value) -> str:

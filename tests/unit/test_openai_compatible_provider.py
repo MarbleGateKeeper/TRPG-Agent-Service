@@ -1,7 +1,7 @@
 import pytest
 import httpx
 
-from trpg_service.ai.providers.base import ModelRequest
+from trpg_service.ai.providers.base import ModelRequest, ModelToolCall, ModelToolSpec
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.ai.providers.openai_compatible import (
     ModelProviderError,
@@ -36,6 +36,96 @@ def test_openai_provider_builds_chat_completions_payload():
     assert payload["model"] == "model-a"
     assert payload["messages"] == [{"role": "user", "content": "hello"}]
     assert payload["temperature"] == 0.2
+
+
+def test_openai_provider_builds_native_tool_payload():
+    provider = OpenAICompatibleProvider(
+        base_url="https://api.example.test/v1",
+        api_key="key",
+        model="model-a",
+    )
+
+    payload = provider.build_payload(
+        ModelRequest(
+            purpose="build-world",
+            messages=[{"role": "user", "content": "hello"}],
+            tools=[
+                ModelToolSpec(
+                    name="save_scenario_draft",
+                    description="Save a scenario draft.",
+                    input_schema={
+                        "type": "object",
+                        "properties": {"title": {"type": "string"}},
+                        "additionalProperties": True,
+                    },
+                )
+            ],
+            tool_choice="auto",
+        )
+    )
+
+    assert payload["tools"] == [
+        {
+            "type": "function",
+            "function": {
+                "name": "save_scenario_draft",
+                "description": "Save a scenario draft.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"title": {"type": "string"}},
+                    "additionalProperties": True,
+                },
+            },
+        }
+    ]
+    assert payload["tool_choice"] == "auto"
+
+
+@pytest.mark.asyncio
+async def test_openai_provider_extracts_native_tool_calls():
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [
+                                {
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "save_scenario_draft",
+                                        "arguments": '{"title":"Ghost City"}',
+                                    },
+                                }
+                            ],
+                        }
+                    }
+                ]
+            },
+            request=request,
+        )
+    )
+    provider = OpenAICompatibleProvider(
+        base_url="https://api.example.test/v1",
+        api_key="key",
+        model="model-a",
+        transport=transport,
+    )
+
+    response = await provider.complete(ModelRequest(purpose="build-world", messages=[]))
+
+    assert response.text == ""
+    assert response.tool_calls == [
+        ModelToolCall(
+            id="call_1",
+            name="save_scenario_draft",
+            arguments={"title": "Ghost City"},
+        )
+    ]
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,8 @@
+import json
+
 import httpx
 
-from trpg_service.ai.providers.base import ModelRequest, ModelResponse
+from trpg_service.ai.providers.base import ModelRequest, ModelResponse, ModelToolCall
 
 
 class ModelProviderError(RuntimeError):
@@ -29,6 +31,21 @@ class OpenAICompatibleProvider:
         }
         if request.temperature is not None:
             payload["temperature"] = request.temperature
+        if request.tools:
+            payload["tools"] = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": tool.name,
+                        "description": tool.description,
+                        "parameters": tool.input_schema,
+                    },
+                }
+                for tool in request.tools
+            ]
+            payload["tool_choice"] = request.tool_choice or "auto"
+        if request.response_format is not None:
+            payload["response_format"] = request.response_format
         return payload
 
     async def complete(self, request: ModelRequest) -> ModelResponse:
@@ -53,22 +70,60 @@ class OpenAICompatibleProvider:
             data = response.json()
         except ValueError as exc:
             raise ModelProviderError("OpenAI-compatible provider returned non-JSON response") from exc
-        text = _extract_assistant_content(data)
-        return ModelResponse(text=text, raw=data)
+        message = _extract_assistant_message(data)
+        text = message.get("content") if isinstance(message.get("content"), str) else ""
+        tool_calls = _extract_tool_calls(message)
+        if not text and not tool_calls:
+            raise ModelProviderError(
+                "OpenAI-compatible provider response is missing assistant message content"
+            )
+        return ModelResponse(text=text, tool_calls=tool_calls, raw=data)
 
 
-def _extract_assistant_content(data: dict) -> str:
+def _extract_assistant_message(data: dict) -> dict:
     try:
-        text = data["choices"][0]["message"]["content"]
+        message = data["choices"][0]["message"]
     except (KeyError, IndexError, TypeError) as exc:
         raise ModelProviderError(
             "OpenAI-compatible provider response is missing assistant message content"
         ) from exc
-    if not isinstance(text, str) or not text:
+    if not isinstance(message, dict):
         raise ModelProviderError(
             "OpenAI-compatible provider response is missing assistant message content"
         )
-    return text
+    return message
+
+
+def _extract_tool_calls(message: dict) -> list[ModelToolCall]:
+    calls = message.get("tool_calls")
+    if not isinstance(calls, list):
+        return []
+    parsed: list[ModelToolCall] = []
+    for call in calls:
+        if not isinstance(call, dict):
+            continue
+        function = call.get("function")
+        if not isinstance(function, dict):
+            continue
+        name = function.get("name")
+        arguments_text = function.get("arguments")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        try:
+            arguments = json.loads(arguments_text or "{}")
+        except json.JSONDecodeError:
+            arguments = {
+                "_rawArguments": arguments_text,
+                "_parseError": "invalid_json_arguments",
+            }
+        parsed.append(
+            ModelToolCall(
+                id=str(call.get("id") or name),
+                name=name.strip(),
+                arguments=arguments if isinstance(arguments, dict) else {},
+            )
+        )
+    return parsed
 
 
 def _response_error_summary(response: httpx.Response) -> str:

@@ -5,7 +5,8 @@ import re
 import pytest
 from sqlalchemy import select
 
-from trpg_service.ai.providers.base import ModelResponse
+from trpg_service.ai.providers.base import ModelResponse, ModelToolCall
+from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.adapters.napcat.onebot_events import normalize_event
 from trpg_service.stage_sessions.service import InMemoryStageSessionService
 from trpg_service.stage_sessions.types import StageInbound
@@ -413,6 +414,53 @@ async def test_stage_session_executes_tool_request_and_reprompts_with_result():
         "tool-result",
         "model-response",
     ]
+
+
+@pytest.mark.asyncio
+async def test_stage_service_executes_native_tool_calls_before_fallback_json():
+    provider = FakeModelProvider(
+        {
+            "build-world": ModelResponse(
+                text="",
+                tool_calls=[
+                    ModelToolCall(
+                        id="call_1",
+                        name="record_workspace_note",
+                        arguments={"note": "save this"},
+                    )
+                ],
+            )
+        }
+    )
+    calls = []
+
+    def record_note(payload, workspace):
+        calls.append(payload)
+        workspace.setdefault("notes", []).append(payload["note"])
+        return {"ok": True}
+
+    service = InMemoryStageSessionService(
+        provider=provider,
+        tool_handlers={"record_workspace_note": record_note},
+        tool_specs={"record_workspace_note": "Record a note."},
+        max_tool_rounds=1,
+    )
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+            message_id="web_1",
+            text="save note",
+            raw={},
+        )
+    )
+
+    assert calls == [{"note": "save this"}]
+    assert service.workspace["notes"] == ["save this"]
+    assert provider.requests[0].tools[0].name == "record_workspace_note"
 
 
 @pytest.mark.asyncio

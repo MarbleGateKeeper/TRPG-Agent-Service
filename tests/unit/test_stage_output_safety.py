@@ -107,6 +107,85 @@ async def test_stage_session_withholds_internal_json_output_from_player(tmp_path
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model_text", "expected_code"),
+    [
+        ('{"toolRequests": "token=bw_secret"}', "tool_requests_not_list"),
+        ('{"toolRequests": [token=bw_secret}', "tool_request_json_invalid"),
+    ],
+)
+async def test_stage_session_records_tool_request_parse_failure_without_exposing_raw_json(
+    tmp_path,
+    model_text,
+    expected_code,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / expected_code}.db")
+    create_tables(engine)
+    service = InMemoryStageSessionService(
+        provider=SingleResponseProvider(model_text),
+        engine=engine,
+    )
+
+    result = await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="continue safely",
+            group_id="100",
+            user_id="200",
+            message_id=f"m_{expected_code}",
+            raw={},
+        )
+    )
+
+    assert all(model_text not in reply for reply in result.public_replies)
+    assert all("bw_secret" not in reply for reply in result.public_replies)
+
+    parse_failure_events = [
+        event
+        for event in service.events
+        if event["kind"] == "tool-parse-failure"
+    ]
+    assert parse_failure_events == [
+        {
+            "kind": "tool-parse-failure",
+            "payload": {
+                "stage": "build-world",
+                "code": expected_code,
+            },
+        }
+    ]
+
+    with session_scope(engine) as session:
+        stage_session = get_or_create_stage_session(
+            session,
+            stage="build-world",
+            scope="group",
+            group_id="100",
+            user_id=None,
+        )
+        events = [
+            {"kind": event.kind, "payload": dict(event.payload)}
+            for event in list_stage_session_events(session, stage_session.id)
+        ]
+    persisted_failures = [
+        event
+        for event in events
+        if event["kind"] == "tool-parse-failure"
+    ]
+    assert persisted_failures == [
+        {
+            "kind": "tool-parse-failure",
+            "payload": {
+                "stage": "build-world",
+                "code": expected_code,
+            },
+        }
+    ]
+    assert "bw_secret" not in json.dumps(events, ensure_ascii=False)
+
+
+@pytest.mark.asyncio
 async def test_stage_session_withholds_delivery_json_when_internal_keys_are_present():
     mixed_json = json.dumps(
         {
