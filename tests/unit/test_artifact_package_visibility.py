@@ -29,6 +29,16 @@ def test_visibility_defaults_to_deny():
     assert member_visible(member("scenario.main"), policy, AudienceContext()) is False
 
 
+def test_visibility_default_allow_still_denies_unmatched_member():
+    policy = VisibilityPolicy(default="allow", rules=[])
+
+    assert member_visible(
+        member("scenario.main"),
+        policy,
+        AudienceContext(group_id="100", roles=frozenset({"group"})),
+    ) is False
+
+
 def test_group_member_requires_matching_group_role_and_group_id():
     policy = VisibilityPolicy(
         default="deny",

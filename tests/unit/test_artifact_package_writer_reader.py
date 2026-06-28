@@ -190,6 +190,27 @@ def test_reader_rejects_group_id_without_group_role(tmp_path):
     assert error.value.reason == "artifact_member_not_visible"
 
 
+def test_reader_default_allow_visibility_does_not_expose_unmatched_members(tmp_path):
+    spec = scenario_spec()
+    default_allow_spec = ArtifactPackageSpec(
+        manifest=spec.manifest,
+        members=spec.members,
+        ai_index=spec.ai_index,
+        visibility=VisibilityPolicy(default="allow", rules=[]),
+        provenance=spec.provenance,
+        member_contents=spec.member_contents,
+    )
+    written = ArtifactPackageWriter(tmp_path).write(default_allow_spec)
+    reader = ArtifactPackageReader(written.path)
+    audience = AudienceContext(group_id="100", roles=frozenset({"group"}))
+
+    assert reader.members(audience) == ()
+    with pytest.raises(ArtifactPackageError) as error:
+        reader.read_member("scenario.main", audience)
+
+    assert error.value.reason == "artifact_member_not_visible"
+
+
 def test_reader_rejects_missing_root_file(tmp_path):
     package = tmp_path / "broken.artifact-package.zip"
     with ZipFile(package, "w") as archive:

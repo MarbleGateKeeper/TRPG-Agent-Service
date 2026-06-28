@@ -47,4 +47,4 @@ def member_visible(
     ]
     if matching_rules:
         return any(_audience_allowed(rule, audience) for rule in matching_rules)
-    return policy.default == "allow"
+    return False
