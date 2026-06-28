@@ -1,6 +1,6 @@
 import { FormEvent, useState } from "react";
 import { Edit3, Send } from "lucide-react";
-import { reviewBlockLabel } from "../copy";
+import { reviewBlockLabel, sectionLabel } from "../copy";
 import type { ContentBlock, MaterialItem, ReviewBlock } from "../types";
 
 interface CommandBarProps {
@@ -51,7 +51,7 @@ export default function CommandBar({
     <section className="command-bar panel" aria-label="创作输入栏">
       <div className="command-context">
         <Edit3 size={16} />
-        <span>{selectedBlock?.title ?? "新的创作起点"}</span>
+        <span>{selectedBlock ? sectionLabel(selectedBlock.section) : "新的创作起点"}</span>
         <span>{selectedMaterial?.title ?? "暂无选中材料"}</span>
         <span>{selectedReviewBlock ? reviewBlockLabel(selectedReviewBlock) : "暂无确认项"}</span>
       </div>

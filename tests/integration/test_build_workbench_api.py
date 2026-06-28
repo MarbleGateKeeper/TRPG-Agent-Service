@@ -2048,3 +2048,56 @@ def test_workbench_frontend_keeps_empty_active_workbench_writable():
 
     assert "正在整理" in copy_source
     assert "已找到修改位置" in copy_source
+
+
+def test_workbench_frontend_does_not_render_raw_author_visible_labels():
+    frontend_root = Path(__file__).resolve().parents[2] / "web" / "build-workbench" / "src"
+    copy_source = (frontend_root / "copy.ts").read_text(encoding="utf-8")
+    app_source = (frontend_root / "App.tsx").read_text(encoding="utf-8")
+    download_source = (frontend_root / "components" / "DownloadPanel.tsx").read_text(
+        encoding="utf-8"
+    )
+    tree_source = (frontend_root / "components" / "WorldLayerTree.tsx").read_text(
+        encoding="utf-8"
+    )
+    content_source = (frontend_root / "components" / "ContentWorkspace.tsx").read_text(
+        encoding="utf-8"
+    )
+    graph_source = (frontend_root / "components" / "WorldLoomGraph.tsx").read_text(
+        encoding="utf-8"
+    )
+    material_source = (frontend_root / "components" / "MaterialPanel.tsx").read_text(
+        encoding="utf-8"
+    )
+    command_source = (frontend_root / "components" / "CommandBar.tsx").read_text(
+        encoding="utf-8"
+    )
+
+    for expected_label in [
+        'stored: "已保存"',
+        '"not_bundle": "不是封包"',
+        'uncategorized: "正文段落"',
+    ]:
+        assert expected_label in copy_source
+
+    assert "return reviewBlock.title ||" not in copy_source
+    assert "reviewBlockLabel(selectedReviewBlock)" in app_source
+    assert "selectedReviewBlock ? reviewBlockLabel(selectedReviewBlock)" in command_source
+
+    for raw_title_render in [
+        "<span>{node.title}</span>",
+        "<strong>{block.title}</strong>",
+        "<h1>{block.title}</h1>",
+        "<strong>{review.title}</strong>",
+        "<span>{review.title}</span>",
+    ]:
+        assert raw_title_render not in "\n".join(
+            [tree_source, content_source, graph_source]
+        )
+
+    assert "<span>{layer.title}</span>" not in tree_source
+    assert '<span className="eyebrow">{layer.title} - {sectionLabel(block.section)}</span>' not in content_source
+    assert "{artifact.artifactId} - {artifact.sha256" not in download_source
+    assert "artifact.sha256 ??" not in download_source
+    assert "return artifact.artifactId;" not in download_source
+    assert "<small>{material.fileName ?? material.id}</small>" not in material_source

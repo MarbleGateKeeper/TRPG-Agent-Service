@@ -1,4 +1,4 @@
-import { productTypeLabel } from "../copy";
+import { productTypeLabel, sectionLabel } from "../copy";
 import type { ContentBlock, MaterialItem, PatchProposal, ReviewBlock, WorldLayer } from "../types";
 
 interface WorldLoomGraphProps {
@@ -85,7 +85,7 @@ export default function WorldLoomGraph({
         </g>
       </svg>
       <div className="graph-caption">
-        <strong>{block.title}</strong>
+        <strong>{sectionLabel(block.section)}</strong>
         <span>
           {materials.map((material) => material.title).join(" - ") || "暂无关联材料"} -{" "}
           {block.sourceEventIds.length} 条来源记录 - {linkedReviewBlocks.length} 个确认项

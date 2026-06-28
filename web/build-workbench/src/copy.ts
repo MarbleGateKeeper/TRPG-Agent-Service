@@ -28,9 +28,15 @@ const statusLabels: Record<string, string> = {
   validated: "已检查",
   verified: "已检查",
   uploaded: "已上传",
+  stored: "已保存",
   importing: "导入中",
   attached: "已加入",
   applied: "已应用",
+  recognized: "已识别",
+  parsed: "已识别",
+  unrecognized: "待识别",
+  pending: "待处理",
+  "not_bundle": "不是封包",
   event: "来源记录",
 };
 
@@ -55,6 +61,7 @@ const sectionLabels: Record<string, string> = {
   canon: "设定一致性",
   rules: "规则说明",
   meta: "基础信息",
+  uncategorized: "正文段落",
 };
 
 const reviewBlockLabels: Record<string, string> = {
@@ -92,7 +99,7 @@ export function statusLabel(status?: string | null): string {
   if (!status) {
     return "未开始";
   }
-  return statusLabels[status] ?? status;
+  return statusLabels[status] ?? "待处理";
 }
 
 export function apiErrorMessage(message: string): string {
@@ -122,7 +129,7 @@ export function apiErrorMessage(message: string): string {
 }
 
 export function reviewBlockLabel(reviewBlock: Pick<ReviewBlock, "title" | "blockType">): string {
-  return reviewBlock.title || reviewBlockLabels[reviewBlock.blockType] || "确认项";
+  return reviewBlockLabels[reviewBlock.blockType] || "确认项";
 }
 
 export function sectionLabel(section?: string | null): string {

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { AlertTriangle, Check, FileText, GitPullRequest, History } from "lucide-react";
-import { patchStatusLabel, productTypeLabel, sectionLabel, statusLabel } from "../copy";
+import { patchStatusLabel, productTypeLabel, reviewBlockLabel, sectionLabel, statusLabel } from "../copy";
 import WorldLoomGraph from "./WorldLoomGraph";
 import type {
   ContentBlock,
@@ -113,8 +113,8 @@ export default function ContentWorkspace({
     <section className="content-workspace panel" aria-label="创作正文">
       <div className="workspace-title">
         <div>
-          <span className="eyebrow">{layer.title} - {sectionLabel(block.section)}</span>
-          <h1>{block.title}</h1>
+          <span className="eyebrow">{productTypeLabel(layer.kind)} - {sectionLabel(block.section)}</span>
+          <h1>{sectionLabel(block.section)}</h1>
         </div>
         <div className={`status-chip status-${status}`}>
           {status === "blocked" ? <AlertTriangle size={15} /> : <Check size={15} />}
@@ -226,7 +226,7 @@ export default function ContentWorkspace({
             })}
             {linkedReviews.map((review) => (
               <div className="material-reference review-ref" key={review.id}>
-                <span>{review.title}</span>
+                <span>{reviewBlockLabel(review)}</span>
                 <small>{review.shownMarkdown ?? sectionLabel(review.draftPath.map(String).join("."))}</small>
                 <strong>{review.required ? "必须确认" : statusLabel(review.status)}</strong>
               </div>

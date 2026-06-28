@@ -103,7 +103,7 @@ export default function MaterialPanel({
               <Icon size={16} />
               <span>
                 <strong>{material.title}</strong>
-                <small>{material.fileName ?? material.id}</small>
+                <small>{material.fileName ?? "来源文件"}</small>
               </span>
               <em>{statusLabel(material.status)}</em>
             </button>

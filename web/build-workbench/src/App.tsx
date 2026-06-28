@@ -18,7 +18,7 @@ import HomePage from "./components/HomePage";
 import InspectorPanel from "./components/InspectorPanel";
 import MaterialPanel from "./components/MaterialPanel";
 import WorldLayerTree from "./components/WorldLayerTree";
-import { apiErrorMessage, productTypeLabel } from "./copy";
+import { apiErrorMessage, productTypeLabel, reviewBlockLabel, sectionLabel } from "./copy";
 import type {
   MaterialItem,
   ProductType,
@@ -327,9 +327,9 @@ export default function App() {
     }
 
     const context = [
-      selectedBlock ? `正在查看：${selectedBlock.title}` : "",
+      selectedBlock ? `正在查看：${sectionLabel(selectedBlock.section)}` : "",
       selectedMaterial ? `材料：${selectedMaterial.title}` : "",
-      selectedReviewBlock ? `确认项：${selectedReviewBlock.title}` : "",
+      selectedReviewBlock ? `确认项：${reviewBlockLabel(selectedReviewBlock)}` : "",
     ]
       .filter(Boolean)
       .join(" / ");

@@ -37,6 +37,20 @@ function draftRefLabel(node: TreeNode): string {
     .join(" - ") || "作品版本";
 }
 
+function layerLabel(layer: WorldLayer, material?: MaterialItem): string {
+  if (material) {
+    return material.title || material.fileName || "参考材料";
+  }
+  if (layer.kind === "artifact") {
+    return "封包成果";
+  }
+  return productTypeLabel(layer.kind);
+}
+
+function nodeLabel(node: TreeNode): string {
+  return node.section ? sectionLabel(node.section) : productTypeLabel(node.productType);
+}
+
 function nodeMatchesLayer(node: TreeNode, layer: WorldLayer, materialById: Map<string, MaterialItem>): boolean {
   if (layer.materialId) {
     const material = materialById.get(layer.materialId);
@@ -127,7 +141,7 @@ export default function WorldLayerTree({
                 className={`layer-row ${isSelected ? "selected" : ""} status-${layer.status}`}
                 onClick={() => onSelectLayer(layer.id)}
               >
-                <span>{layer.title}</span>
+                <span>{layerLabel(layer, material)}</span>
                 <small>{productTypeLabel(layer.kind)} - {statusLabel(layer.status)}</small>
               </button>
               <div className="tree-node-list">
@@ -150,7 +164,7 @@ export default function WorldLayerTree({
                         }}
                       >
                         <Icon size={15} />
-                        <span>{node.title}</span>
+                        <span>{nodeLabel(node)}</span>
                         <small>{node.section ? sectionLabel(node.section) : draftRefLabel(node)}</small>
                       </button>
                     );

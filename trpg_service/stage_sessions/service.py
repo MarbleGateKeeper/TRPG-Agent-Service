@@ -816,7 +816,7 @@ class StageSessionService:
         self._persist_event(stage_session_id, "withheld-model-output", payload)
         return StageSessionResult(
             public_replies=[
-                "我还在整理内部工具结果，这段内容不会直接发送到群里。请稍等我继续处理。"
+                "我正在继续整理这段内容，请稍等。"
             ]
         )
 

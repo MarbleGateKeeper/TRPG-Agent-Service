@@ -14,15 +14,11 @@ function downloadHref(artifactId: string): string {
 }
 
 function manifestLabel(artifact: DownloadableArtifact): string {
-  const primary = artifact.manifestSummary.primary;
   const bundleType = artifact.manifestSummary.bundleType;
-  if (typeof primary === "string" && typeof bundleType === "string") {
-    return `${primary} - ${productTypeLabel(bundleType)}`;
+  if (typeof bundleType === "string") {
+    return `${productTypeLabel(bundleType)}封包`;
   }
-  if (typeof primary === "string") {
-    return primary;
-  }
-  return artifact.artifactId;
+  return "成果封包";
 }
 
 export default function DownloadPanel({ downloads, readiness, session, readOnlyGuidance }: DownloadPanelProps) {
@@ -56,9 +52,7 @@ export default function DownloadPanel({ downloads, readiness, session, readOnlyG
             <PackageCheck size={16} />
             <span>
               <strong>{manifestLabel(artifact)}</strong>
-              <small>
-                {artifact.artifactId} - {artifact.sha256 ?? "校验码生成中"}
-              </small>
+              <small>可下载成果包</small>
             </span>
             <em>{Math.ceil((artifact.sizeBytes ?? 0) / 1024)} KB</em>
           </a>

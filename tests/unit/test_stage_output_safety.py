@@ -74,9 +74,8 @@ async def test_stage_session_withholds_internal_json_output_from_player(tmp_path
         )
     )
 
-    assert result.public_replies == [
-        "我还在整理内部工具结果，这段内容不会直接发送到群里。请稍等我继续处理。"
-    ]
+    assert result.public_replies == ["我正在继续整理这段内容，请稍等。"]
+    assert "内部工具" not in result.public_replies[0]
     assert internal_json not in result.public_replies
     assert service.events[-1] == {
         "kind": "withheld-model-output",
@@ -215,9 +214,8 @@ async def test_stage_session_withholds_delivery_json_when_internal_keys_are_pres
         )
     )
 
-    assert result.public_replies == [
-        "我还在整理内部工具结果，这段内容不会直接发送到群里。请稍等我继续处理。"
-    ]
+    assert result.public_replies == ["我正在继续整理这段内容，请稍等。"]
+    assert "内部工具" not in result.public_replies[0]
     assert all("This public text must be withheld." not in reply for reply in result.public_replies)
 
 
@@ -253,7 +251,6 @@ async def test_stage_session_withholds_fenced_delivery_json_when_internal_keys_a
         )
     )
 
-    assert result.public_replies == [
-        "我还在整理内部工具结果，这段内容不会直接发送到群里。请稍等我继续处理。"
-    ]
+    assert result.public_replies == ["我正在继续整理这段内容，请稍等。"]
+    assert "内部工具" not in result.public_replies[0]
     assert all("Fenced public text must be withheld." not in reply for reply in result.public_replies)
