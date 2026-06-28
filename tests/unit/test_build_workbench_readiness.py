@@ -577,6 +577,19 @@ def test_readiness_blocks_missing_supported_product_draft():
     } in readiness["blockers"]
 
 
+def test_readiness_blocks_non_scenario_primary_product_type():
+    readiness = build_workbench_readiness(
+        {"buildWorkbench": {"materials": []}, "buildWorkspace": {}},
+        "rule-package",
+    )
+
+    assert readiness["ready"] is False
+    assert {
+        "reason": "unsupported_primary_product_type",
+        "productType": "rule-package",
+    } in readiness["blockers"]
+
+
 def test_readiness_is_ready_when_scenario_reviews_ledgers_canon_and_materials_are_clear():
     workspace = {
         "draftVersions": [

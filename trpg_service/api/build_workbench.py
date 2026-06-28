@@ -974,6 +974,15 @@ async def seal(request: Request):
     context = _stage_session_context(request, fields=payload)
     _require_active_writable_workbench(context)
     product_type = _text(payload.get("productType")) or "scenario"
+    if product_type != "scenario":
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "ok": False,
+                "reason": "unsupported_primary_product_type",
+                "productType": product_type,
+            },
+        )
     readiness_payload = _workbench_readiness(context.workspace, product_type)
     if readiness_payload.get("ready") is not True:
         _save_workspace_and_touch(request, context.stage_session_id, context.workspace)
@@ -986,14 +995,7 @@ async def seal(request: Request):
             },
         )
     tools = _bundle_tools(request)
-    if product_type == "scenario":
-        result = tools.seal_scenario_bundle(payload, context.workspace)
-    elif product_type == "background-package":
-        result = tools.seal_background_package(payload, context.workspace)
-    elif product_type == "rule-package":
-        result = tools.seal_rule_package(payload, context.workspace)
-    else:
-        raise HTTPException(status_code=400, detail="invalid_product_type")
+    result = tools.seal_scenario_bundle(payload, context.workspace)
     if result.get("ok") is not True:
         if result.get("reason") == "workbench_not_ready":
             raise HTTPException(status_code=409, detail=_redact_paths(result))

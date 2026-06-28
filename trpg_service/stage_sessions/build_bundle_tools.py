@@ -51,9 +51,13 @@ class StageBuildBundleTools:
         validation_error = self._draft_validation_error(draft)
         if validation_error is not None:
             return validation_error
-        preseal_error = BuildPresealPolicy().scenario_error(request, workspace, draft)
-        if preseal_error is not None:
-            return preseal_error
+        readiness_error = self._workbench_readiness_error(workspace, "scenario")
+        if readiness_error is not None:
+            return readiness_error
+        if not isinstance(workspace.get("buildWorkbench"), dict):
+            preseal_error = BuildPresealPolicy().scenario_error(request, workspace, draft)
+            if preseal_error is not None:
+                return preseal_error
         if self.validation_bridge is None:
             return {
                 "ok": False,
@@ -66,9 +70,6 @@ class StageBuildBundleTools:
                 "reason": "missing_bundle_bridge",
                 "draftId": draft.get("id"),
             }
-        readiness_error = self._workbench_readiness_error(workspace, "scenario")
-        if readiness_error is not None:
-            return readiness_error
         scenario_id = self._scenario_id(request, scenario)
         safe_id = self._safe_bundle_id(scenario_id)
         scenario_file = f"{safe_id}.scn.json"

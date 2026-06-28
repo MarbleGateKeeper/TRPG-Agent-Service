@@ -1218,6 +1218,33 @@ def test_seal_endpoint_returns_readiness_blockers_when_not_ready(tmp_path, monke
         assert token_record.expires_at == datetime(2026, 7, 11, 12, 0)
 
 
+def test_seal_endpoint_rejects_non_scenario_primary_product_before_tools(
+    tmp_path,
+    monkeypatch,
+):
+    client = owner_cookie_client(tmp_path, workspace=ready_scenario_workspace())
+
+    def fail_bundle_tools(request):
+        raise AssertionError("workbench seal should not call bundle tools")
+
+    monkeypatch.setattr(
+        "trpg_service.api.build_workbench._bundle_tools",
+        fail_bundle_tools,
+    )
+
+    response = client.post(
+        "/build-workbench/api/seal",
+        json={"productType": "rule-package"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == {
+        "ok": False,
+        "reason": "unsupported_primary_product_type",
+        "productType": "rule-package",
+    }
+
+
 def test_seal_success_keeps_seal_time_artifact_retention(tmp_path, monkeypatch):
     client = make_client(tmp_path)
     workspace = ready_scenario_workspace()
