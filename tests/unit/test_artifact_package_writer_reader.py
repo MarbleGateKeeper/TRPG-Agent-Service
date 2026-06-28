@@ -149,6 +149,36 @@ def test_reader_reads_member_by_id_not_path(tmp_path):
     assert result.text is None
 
 
+def test_reader_rejects_group_role_without_group_id(tmp_path):
+    written = ArtifactPackageWriter(tmp_path).write(
+        scenario_spec(),
+        file_name="dragon-gate.artifact-package.zip",
+    )
+
+    with pytest.raises(ArtifactPackageError) as error:
+        ArtifactPackageReader(written.path).read_member(
+            "scenario.main",
+            AudienceContext(roles=frozenset({"group"})),
+        )
+
+    assert error.value.reason == "artifact_member_not_visible"
+
+
+def test_reader_rejects_group_id_without_group_role(tmp_path):
+    written = ArtifactPackageWriter(tmp_path).write(
+        scenario_spec(),
+        file_name="dragon-gate.artifact-package.zip",
+    )
+
+    with pytest.raises(ArtifactPackageError) as error:
+        ArtifactPackageReader(written.path).read_member(
+            "scenario.main",
+            AudienceContext(group_id="100"),
+        )
+
+    assert error.value.reason == "artifact_member_not_visible"
+
+
 def test_reader_rejects_missing_root_file(tmp_path):
     package = tmp_path / "broken.artifact-package.zip"
     with ZipFile(package, "w") as archive:
@@ -245,6 +275,32 @@ def test_reader_rejects_member_hash_mismatch(tmp_path):
     assert error.value.reason == "artifact_member_hash_mismatch"
 
 
+def test_reader_rejects_member_size_mismatch(tmp_path):
+    written = ArtifactPackageWriter(tmp_path).write(
+        scenario_spec(),
+        file_name="dragon-gate.artifact-package.zip",
+    )
+    package = tmp_path / "bad-size.artifact-package.zip"
+    with ZipFile(written.path, "r") as source, ZipFile(package, "w") as target:
+        members = json.loads(source.read("members.json"))["members"]
+        for member in members:
+            if member["id"] == "scenario.main":
+                member["sizeBytes"] += 1
+        for name in source.namelist():
+            if name == "members.json":
+                target.writestr(name, json.dumps({"members": members}))
+            else:
+                target.writestr(name, source.read(name))
+
+    with pytest.raises(ArtifactPackageError) as error:
+        ArtifactPackageReader(package).read_member(
+            "scenario.main",
+            AudienceContext(group_id="100", roles=frozenset({"group"})),
+        )
+
+    assert error.value.reason == "artifact_members_invalid"
+
+
 def test_reader_rejects_missing_member_payload_as_members_invalid(tmp_path):
     written = ArtifactPackageWriter(tmp_path).write(
         scenario_spec(),
@@ -326,6 +382,25 @@ def test_reader_wraps_invalid_utf8_text_member_payload_as_members_invalid(tmp_pa
         )
 
     assert error.value.reason == "artifact_members_invalid"
+    assert str(tmp_path) not in error.value.detail
+
+
+def test_directory_package_path_resolution_rejects_escape(tmp_path):
+    from trpg_service.artifact_packages.paths import ensure_resolved_under_package_root
+
+    package_root = tmp_path / "package"
+    outside_file = tmp_path / "outside.txt"
+    package_root.mkdir()
+    outside_file.write_text("outside", encoding="utf-8")
+
+    with pytest.raises(ArtifactPackageError) as error:
+        ensure_resolved_under_package_root(
+            package_root=package_root,
+            candidate_path=outside_file,
+            package_path="content/member.txt",
+        )
+
+    assert error.value.reason == "artifact_member_path_unsafe"
     assert str(tmp_path) not in error.value.detail
 
 

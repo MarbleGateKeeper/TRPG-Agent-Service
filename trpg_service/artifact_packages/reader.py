@@ -17,7 +17,10 @@ from trpg_service.artifact_packages.models import (
     VisibilityPolicy,
     VisibilityRule,
 )
-from trpg_service.artifact_packages.writer import _validate_member_path
+from trpg_service.artifact_packages.paths import (
+    ensure_resolved_under_package_root,
+    validate_member_path,
+)
 
 
 REQUIRED_ROOT_FILES = (
@@ -98,7 +101,7 @@ def _audience_allowed(rule: VisibilityRule, audience: AudienceContext) -> bool:
     if rule.audience == "public":
         return True
     if rule.audience == "group":
-        return "group" in audience.roles or audience.group_id is not None
+        return "group" in audience.roles and audience.group_id is not None
     if rule.audience == "seat":
         return (
             "seat" in audience.roles
@@ -136,7 +139,7 @@ class ArtifactPackageReader:
                 raise TypeError("members must be a list")
             parsed_members = tuple(_member_from_json(member) for member in members)
             for member in parsed_members:
-                _validate_member_path(member.path)
+                validate_member_path(member.path)
             return parsed_members
         except ArtifactPackageError:
             raise
@@ -157,7 +160,7 @@ class ArtifactPackageReader:
                 reason="artifact_member_not_found",
                 detail=f"member id not found: {member_id!r}",
             )
-        _validate_member_path(member.path)
+        validate_member_path(member.path)
         self._ensure_visible(member, audience)
 
         try:
@@ -172,6 +175,11 @@ class ArtifactPackageReader:
             raise ArtifactPackageError(
                 reason="artifact_member_hash_mismatch",
                 detail=f"member {member.id!r} hash mismatch",
+            )
+        if len(payload) != member.size_bytes:
+            raise ArtifactPackageError(
+                reason="artifact_members_invalid",
+                detail=f"member {member.id!r} sizeBytes mismatch",
             )
 
         sliced = payload[offset:] if limit is None else payload[offset : offset + limit]
@@ -220,14 +228,27 @@ class ArtifactPackageReader:
             with ZipFile(self.path, "r") as archive:
                 return set(archive.namelist())
         if self.path.is_dir():
-            return {
-                child.relative_to(self.path).as_posix()
-                for child in self.path.rglob("*")
-                if child.is_file()
-            }
+            names: set[str] = set()
+            for child in self.path.rglob("*"):
+                if child.is_symlink():
+                    continue
+                if child.is_file():
+                    try:
+                        ensure_resolved_under_package_root(
+                            package_root=self.path,
+                            candidate_path=child,
+                            package_path=child.relative_to(self.path).as_posix(),
+                        )
+                    except ArtifactPackageError as error:
+                        raise ArtifactPackageError(
+                            reason="artifact_package_invalid",
+                            detail="package directory contains files outside its root",
+                        ) from error
+                    names.add(child.relative_to(self.path).as_posix())
+            return names
         raise ArtifactPackageError(
             reason="artifact_package_invalid",
-            detail=f"package path must be a zip file or directory: {self.path}",
+            detail="package path must be a zip file or directory",
         )
 
     def _read_json_root(self, name: str) -> dict[str, Any]:
@@ -237,4 +258,10 @@ class ArtifactPackageReader:
         if self._is_zip:
             with ZipFile(self.path, "r") as archive:
                 return archive.read(name)
-        return (self.path / name).read_bytes()
+        candidate = self.path / name
+        safe_path = ensure_resolved_under_package_root(
+            package_root=self.path,
+            candidate_path=candidate,
+            package_path=name,
+        )
+        return safe_path.read_bytes()

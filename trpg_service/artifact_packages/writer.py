@@ -4,15 +4,15 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path
 from typing import Any
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from trpg_service.artifact_packages.models import (
     ArtifactMember,
-    ArtifactPackageError,
     ArtifactPackageSpec,
 )
+from trpg_service.artifact_packages.paths import validate_file_name, validate_member_path
 
 
 @dataclass(frozen=True)
@@ -35,46 +35,6 @@ def _member_content_bytes(content: Any) -> bytes:
 def _safe_file_name(manifest_id: str) -> str:
     safe = re.sub(r"[^A-Za-z0-9._-]+", "-", manifest_id).strip(".-")
     return f"{safe or 'artifact'}.artifact-package.zip"
-
-
-def _validate_file_name(file_name: str) -> str:
-    if not file_name or "/" in file_name or "\\" in file_name or ":" in file_name:
-        raise ArtifactPackageError(
-            reason="artifact_package_path_unsafe",
-            detail=f"package file name must be a plain file name; got {file_name!r}",
-        )
-    segments = file_name.split("/")
-    if (
-        any(segment in {"", ".", ".."} for segment in segments)
-        or Path(file_name).is_absolute()
-        or PureWindowsPath(file_name).drive
-    ):
-        raise ArtifactPackageError(
-            reason="artifact_package_path_unsafe",
-            detail=f"package file name must not be absolute or contain unsafe segments; got {file_name!r}",
-        )
-    return file_name
-
-
-def _validate_member_path(path: str) -> PurePosixPath:
-    if not path or "\\" in path:
-        raise ArtifactPackageError(
-            reason="artifact_member_path_unsafe",
-            detail=f"member path must be a relative POSIX path; got {path!r}",
-        )
-    segments = path.split("/")
-    if any(segment in {"", ".", ".."} for segment in segments):
-        raise ArtifactPackageError(
-            reason="artifact_member_path_unsafe",
-            detail=f"member path must not contain empty, '.', or '..' segments; got {path!r}",
-        )
-    posix_path = PurePosixPath(path)
-    if posix_path.is_absolute():
-        raise ArtifactPackageError(
-            reason="artifact_member_path_unsafe",
-            detail=f"member path must be relative; got {path!r}",
-        )
-    return posix_path
 
 
 def _member_with_digest(member: ArtifactMember, content: bytes) -> ArtifactMember:
@@ -103,13 +63,13 @@ class ArtifactPackageWriter:
         file_name: str | None = None,
     ) -> WrittenArtifactPackage:
         self.root.mkdir(parents=True, exist_ok=True)
-        package_name = _validate_file_name(file_name or _safe_file_name(spec.manifest.id))
+        package_name = validate_file_name(file_name or _safe_file_name(spec.manifest.id))
         package_path = self.root / package_name
 
         member_payloads: dict[str, bytes] = {}
         written_members: list[ArtifactMember] = []
         for member in spec.members:
-            _validate_member_path(member.path)
+            validate_member_path(member.path)
             content = spec.member_contents.get(member.id, b"")
             payload = _member_content_bytes(content)
             member_payloads[member.id] = payload
