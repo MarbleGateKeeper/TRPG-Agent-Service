@@ -1033,12 +1033,19 @@ def test_seal_prepared_bundle_records_prepare_seat_bindings_as_source_metadata(t
         sealed_session = json.loads(
             archive.read("content/session-public.json").decode("utf-8")
         )
+        run_gm = json.loads(archive.read("runtime/initial-gm.json").decode("utf-8"))
+        private_seat = json.loads(
+            archive.read("private/session-seat-s1.json").decode("utf-8")
+        )
     private_members = [
         member for member in members if member["role"] == "session-seat-private"
     ]
     assert private_members[0]["id"] == "session.private-seat-s1"
     assert private_members[0]["path"] == "private/session-seat-s1.json"
     assert "secretObjective" not in json.dumps(sealed_session, ensure_ascii=False)
+    assert "secretObjective" not in json.dumps(run_gm, ensure_ascii=False)
+    assert "Open the gate alone." not in json.dumps(run_gm, ensure_ascii=False)
+    assert private_seat["secretObjective"] == "Open the gate alone."
 
 
 def test_seal_prepared_bundle_rejects_missing_source_scenario_without_registering(tmp_path):

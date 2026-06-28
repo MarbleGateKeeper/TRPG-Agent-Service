@@ -444,9 +444,6 @@ class StagePrepareBundleTools:
             "pending": [],
             "focusMemory": [],
         }
-        secret_objectives = self._run_secret_objective_overlay(session_doc)
-        if secret_objectives:
-            run_state["worldState"]["overlay"]["secretObjectives"] = secret_objectives
         if session_doc.get("contentExtensions"):
             run_state["contentExtensions"] = session_doc["contentExtensions"]
         return run_state
@@ -470,26 +467,6 @@ class StagePrepareBundleTools:
                 party_member["seatId"] = seat_id
             party.append(party_member)
         return party
-
-    def _run_secret_objective_overlay(self, session_doc: dict) -> list[dict]:
-        objectives: list[dict] = []
-        for seat in session_doc.get("seats") or []:
-            if not isinstance(seat, dict):
-                continue
-            secret_objective = seat.get("secretObjective")
-            pc_id = seat.get("pcId")
-            seat_id = seat.get("seatId")
-            if not secret_objective or not pc_id or not seat_id:
-                continue
-            objectives.append(
-                {
-                    "seatId": seat_id,
-                    "pcId": pc_id,
-                    "audience": [pc_id],
-                    "secretObjective": secret_objective,
-                }
-            )
-        return objectives
 
     def _public_session_doc(self, session_doc: dict) -> dict:
         public_doc = json.loads(json.dumps(session_doc, ensure_ascii=False))
