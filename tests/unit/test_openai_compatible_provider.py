@@ -129,6 +129,63 @@ async def test_openai_provider_extracts_native_tool_calls():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("arguments", "expected_code"),
+    [
+        ('{"note":"token=bw_secret"', "invalid_json_arguments"),
+        ('["token=bw_secret"]', "non_object_json_arguments"),
+        ({"note": "token=bw_secret"}, "invalid_json_arguments"),
+    ],
+)
+async def test_openai_provider_marks_invalid_native_tool_arguments_without_raw_payload(
+    arguments,
+    expected_code,
+):
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [
+                                {
+                                    "id": "call_bad",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "record_workspace_note",
+                                        "arguments": arguments,
+                                    },
+                                }
+                            ],
+                        }
+                    }
+                ]
+            },
+            request=request,
+        )
+    )
+    provider = OpenAICompatibleProvider(
+        base_url="https://api.example.test/v1",
+        api_key="key",
+        model="model-a",
+        transport=transport,
+    )
+
+    response = await provider.complete(ModelRequest(purpose="build-world", messages=[]))
+
+    assert len(response.tool_calls) == 1
+    tool_call = response.tool_calls[0]
+    assert tool_call.id == "call_bad"
+    assert tool_call.name == "record_workspace_note"
+    assert tool_call.arguments == {}
+    assert getattr(tool_call, "parse_error", None) == expected_code
+    assert "bw_secret" not in repr(tool_call.arguments)
+
+
+@pytest.mark.asyncio
 async def test_openai_provider_raises_diagnostic_error_for_http_failure():
     transport = httpx.MockTransport(
         lambda request: httpx.Response(

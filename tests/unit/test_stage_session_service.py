@@ -464,6 +464,103 @@ async def test_stage_service_executes_native_tool_calls_before_fallback_json():
 
 
 @pytest.mark.asyncio
+async def test_stage_service_rejects_malformed_native_tool_call_without_exposing_raw_arguments(
+    tmp_path,
+):
+    secret_arguments = '{"note":"token=bw_secret_native"'
+    provider = FakeModelProvider(
+        {
+            "build-world": ModelResponse(
+                text="",
+                tool_calls=[
+                    ModelToolCall(
+                        id="call_bad",
+                        name="record_workspace_note",
+                        arguments={
+                            "_rawArguments": secret_arguments,
+                            "_parseError": "invalid_json_arguments",
+                        },
+                    )
+                ],
+            )
+        }
+    )
+    calls = []
+
+    def record_note(payload, workspace):
+        calls.append(payload)
+        workspace["leakedNativePayload"] = payload
+        return {"ok": True, "received": payload}
+
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'native-parse-failure.db'}")
+    create_tables(engine)
+    service = InMemoryStageSessionService(
+        provider=provider,
+        engine=engine,
+        tool_handlers={"record_workspace_note": record_note},
+        max_tool_rounds=1,
+    )
+
+    result = await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+            message_id="web_bad_native",
+            text="save malformed native note",
+            raw={},
+        )
+    )
+
+    assert calls == []
+    assert "leakedNativePayload" not in service.workspace
+    assert all("bw_secret_native" not in reply for reply in result.public_replies)
+    parse_failure_events = [
+        event for event in service.events if event["kind"] == "tool-parse-failure"
+    ]
+    assert parse_failure_events == [
+        {
+            "kind": "tool-parse-failure",
+            "payload": {
+                "stage": "build-world",
+                "tool": "record_workspace_note",
+                "requestId": "call_bad",
+                "code": "invalid_json_arguments",
+            },
+        }
+    ]
+
+    with session_scope(engine) as session:
+        stage_session = get_or_create_stage_session(
+            session,
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+        )
+        events = [
+            {"kind": event.kind, "payload": dict(event.payload)}
+            for event in list_stage_session_events(session, stage_session.id)
+        ]
+
+    assert "bw_secret_native" not in json.dumps(events, ensure_ascii=False)
+    assert [
+        event for event in events if event["kind"] == "tool-parse-failure"
+    ] == [
+        {
+            "kind": "tool-parse-failure",
+            "payload": {
+                "stage": "build-world",
+                "tool": "record_workspace_note",
+                "requestId": "call_bad",
+                "code": "invalid_json_arguments",
+            },
+        }
+    ]
+
+
+@pytest.mark.asyncio
 async def test_stage_session_awaits_async_tool_handler():
     async def fetch_napcat_material(request: dict, workspace: dict) -> dict:
         workspace.setdefault("materials", []).append(request["name"])

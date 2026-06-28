@@ -109,18 +109,21 @@ def _extract_tool_calls(message: dict) -> list[ModelToolCall]:
         arguments_text = function.get("arguments")
         if not isinstance(name, str) or not name.strip():
             continue
+        parse_error = None
         try:
-            arguments = json.loads(arguments_text or "{}")
-        except json.JSONDecodeError:
-            arguments = {
-                "_rawArguments": arguments_text,
-                "_parseError": "invalid_json_arguments",
-            }
+            arguments = json.loads("{}" if arguments_text in (None, "") else arguments_text)
+        except (TypeError, json.JSONDecodeError):
+            arguments = {}
+            parse_error = "invalid_json_arguments"
+        if parse_error is None and not isinstance(arguments, dict):
+            arguments = {}
+            parse_error = "non_object_json_arguments"
         parsed.append(
             ModelToolCall(
                 id=str(call.get("id") or name),
                 name=name.strip(),
-                arguments=arguments if isinstance(arguments, dict) else {},
+                arguments=arguments,
+                parse_error=parse_error,
             )
         )
     return parsed

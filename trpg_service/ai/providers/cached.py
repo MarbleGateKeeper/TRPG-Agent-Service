@@ -4,7 +4,12 @@ from hashlib import sha256
 import json
 from threading import Lock
 
-from trpg_service.ai.providers.base import ModelProvider, ModelRequest, ModelResponse
+from trpg_service.ai.providers.base import (
+    ModelProvider,
+    ModelRequest,
+    ModelResponse,
+    ModelToolSpec,
+)
 
 
 class InMemoryModelResponseCache:
@@ -51,9 +56,23 @@ def cache_key_for_request(request: ModelRequest) -> str:
         "messages": request.messages,
         "temperature": request.temperature,
         "metadata": _cache_relevant_metadata(request.metadata),
+        "tools": _tool_specs_for_cache(request.tools),
+        "tool_choice": request.tool_choice,
+        "response_format": request.response_format,
     }
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _tool_specs_for_cache(tools: list[ModelToolSpec]) -> list[dict]:
+    return [
+        {
+            "name": tool.name,
+            "description": tool.description,
+            "input_schema": tool.input_schema,
+        }
+        for tool in tools
+    ]
 
 
 def _cache_relevant_metadata(metadata: dict) -> dict:
@@ -82,7 +101,11 @@ def _json_serializable(value) -> bool:
 
 
 def _copy_response(response: ModelResponse) -> ModelResponse:
-    return ModelResponse(text=response.text, raw=deepcopy(response.raw))
+    return ModelResponse(
+        text=response.text,
+        raw=deepcopy(response.raw),
+        tool_calls=deepcopy(response.tool_calls),
+    )
 
 
 def _with_cache_metadata(response: ModelResponse, key: str, hit: bool) -> ModelResponse:

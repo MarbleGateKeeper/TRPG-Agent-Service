@@ -136,7 +136,39 @@ def tool_requests_from_model_tool_calls(
             payload=dict(call.arguments),
         )
         for call in calls
+        if _model_tool_call_parse_error(call) is None
+        and isinstance(call.arguments, dict)
     ][:3]
+
+
+def tool_parse_failures_from_model_tool_calls(
+    calls: list[ModelToolCall],
+) -> list[dict]:
+    failures = []
+    for call in calls:
+        code = _model_tool_call_parse_error(call)
+        if code is None and not isinstance(call.arguments, dict):
+            code = "non_object_json_arguments"
+        if code is None:
+            continue
+        failure = {"code": code}
+        if isinstance(call.name, str) and call.name:
+            failure["tool"] = call.name
+        if isinstance(call.id, str) and call.id:
+            failure["requestId"] = call.id
+        failures.append(failure)
+    return failures[:3]
+
+
+def _model_tool_call_parse_error(call: ModelToolCall) -> str | None:
+    parse_error = getattr(call, "parse_error", None)
+    if isinstance(parse_error, str) and parse_error:
+        return parse_error
+    if isinstance(call.arguments, dict):
+        legacy_parse_error = call.arguments.get("_parseError")
+        if isinstance(legacy_parse_error, str) and legacy_parse_error:
+            return legacy_parse_error
+    return None
 
 
 def stage_tool_parse_failure(text: str) -> dict | None:

@@ -31,6 +31,7 @@ from trpg_service.stage_sessions.tool_runner import (
     stage_tool_specs_for_model,
     tool_available_for_stage,
     tool_guide_entries,
+    tool_parse_failures_from_model_tool_calls,
     tool_requests_from_model_tool_calls,
 )
 from trpg_service.stage_sessions.types import (
@@ -159,20 +160,30 @@ class StageSessionService:
         tool_results: list[StageToolResult] = []
         memory_guard_sent = False
         for _tool_round in range(self.max_tool_rounds):
-            tool_requests = tool_requests_from_model_tool_calls(
-                getattr(response, "tool_calls", [])
+            native_tool_calls = getattr(response, "tool_calls", []) or []
+            native_parse_failures = tool_parse_failures_from_model_tool_calls(
+                native_tool_calls
             )
-            if not tool_requests:
+            for parse_failure in native_parse_failures:
+                self._record_tool_parse_failure(
+                    stage_session_id,
+                    inbound.stage,
+                    parse_failure,
+                    state,
+                )
+            tool_requests = tool_requests_from_model_tool_calls(native_tool_calls)
+            if not native_tool_calls and not tool_requests:
                 tool_requests = parse_stage_tool_requests(response.text)
             if not tool_requests:
-                parse_failure = stage_tool_parse_failure(response.text)
-                if parse_failure is not None:
-                    self._record_tool_parse_failure(
-                        stage_session_id,
-                        inbound.stage,
-                        parse_failure,
-                        state,
-                    )
+                if not native_parse_failures:
+                    parse_failure = stage_tool_parse_failure(response.text)
+                    if parse_failure is not None:
+                        self._record_tool_parse_failure(
+                            stage_session_id,
+                            inbound.stage,
+                            parse_failure,
+                            state,
+                        )
                 if (
                     not memory_guard_sent
                     and self._summary_required_guard_needed(inbound.stage, state)
@@ -500,6 +511,10 @@ class StageSessionService:
             "stage": stage,
             "code": failure.get("code"),
         }
+        if failure.get("tool"):
+            payload["tool"] = failure["tool"]
+        if failure.get("requestId"):
+            payload["requestId"] = failure["requestId"]
         self.events.append({"kind": "tool-parse-failure", "payload": payload})
         state.recent_events.append(
             recent_event_prompt_view("tool-parse-failure", payload)
