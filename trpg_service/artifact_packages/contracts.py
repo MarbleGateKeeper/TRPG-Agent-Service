@@ -67,6 +67,8 @@ def package_satisfies_contract(
     try:
         manifest = reader.manifest()
         all_members = reader.all_members()
+        if _has_duplicate_member_ids(all_members):
+            return False
         visible_members = reader.members(audience)
 
         if manifest.artifact_format_version != ARTIFACT_FORMAT_VERSION:
@@ -95,10 +97,15 @@ def package_satisfies_contract(
         if not _validation_reports_pass(reader, audience, all_members):
             return False
 
-        read_plan = reader.ai_index(audience, contract.handoff_to)
-        return _has_resolved_read_first(read_plan)
+        reader.ai_index(audience, contract.handoff_to)
+        return True
     except (ArtifactPackageError, AttributeError, KeyError, TypeError, ValueError):
         return False
+
+
+def _has_duplicate_member_ids(members: Sequence[ArtifactMember]) -> bool:
+    member_ids = [member.id for member in members]
+    return len(member_ids) != len(set(member_ids))
 
 
 def _validation_reports_pass(
@@ -126,9 +133,4 @@ def _validation_payload_passes(payload: Any) -> bool:
     status = payload.get("status")
     if not isinstance(status, str):
         return False
-    return status.strip().lower() in PASSING_VALIDATION_STATUSES
-
-
-def _has_resolved_read_first(read_plan: dict[str, Any]) -> bool:
-    read_first = read_plan.get("readFirst")
-    return isinstance(read_first, list) and bool(read_first)
+    return status in PASSING_VALIDATION_STATUSES
