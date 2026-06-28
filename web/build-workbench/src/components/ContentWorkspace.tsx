@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { AlertTriangle, Check, FileText, GitPullRequest, History } from "lucide-react";
-import { productTypeLabel, sectionLabel, statusLabel } from "../copy";
+import { patchStatusLabel, productTypeLabel, sectionLabel, statusLabel } from "../copy";
 import WorldLoomGraph from "./WorldLoomGraph";
 import type {
   ContentBlock,
@@ -71,7 +71,7 @@ function patchSummary(patch: PatchProposal): string {
   if (changeCount > 0 && ["mapped", "ready"].includes(patch.status)) {
     return `这条建议会更新 ${changeCount} 处内容。`;
   }
-  return statusLabel(patch.status);
+  return patchStatusLabel[patch.status] ?? statusLabel(patch.status);
 }
 
 export default function ContentWorkspace({
@@ -182,7 +182,9 @@ export default function ContentWorkspace({
                 <p key={patch.id}>{patchSummary(patch)}</p>
               ))}
               {linkedPatches.map((patch) => (
-                <p key={`${patch.id}-edit`}>{patch.authorEditedMarkdown ?? statusLabel(patch.status)}</p>
+                <p key={`${patch.id}-edit`}>
+                  {patch.authorEditedMarkdown ?? patchStatusLabel[patch.status] ?? statusLabel(patch.status)}
+                </p>
               ))}
             </div>
           </div>

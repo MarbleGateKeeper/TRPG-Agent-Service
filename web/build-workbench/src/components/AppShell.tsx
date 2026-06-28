@@ -8,10 +8,11 @@ interface AppShellProps {
   readiness: Readiness;
   stage: string;
   title: string;
+  sessionGuidance?: string[];
   children: ReactNode;
 }
 
-export default function AppShell({ session, readiness, stage, title, children }: AppShellProps) {
+export default function AppShell({ session, readiness, stage, title, sessionGuidance = [], children }: AppShellProps) {
   return (
     <div className="workbench-shell">
       <header className="workbench-header">
@@ -40,6 +41,13 @@ export default function AppShell({ session, readiness, stage, title, children }:
           </span>
           <span>{statusLabel(session.status)}</span>
         </div>
+        {sessionGuidance.length > 0 && (
+          <div className="session-guidance">
+            {sessionGuidance.map((guidance) => (
+              <p key={guidance}>{guidance}</p>
+            ))}
+          </div>
+        )}
       </header>
       <main className="workbench-grid">{children}</main>
     </div>

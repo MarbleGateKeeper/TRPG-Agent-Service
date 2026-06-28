@@ -2,6 +2,7 @@ import { FormEvent, useState } from "react";
 import { AlertTriangle, Check, Edit3, Lock, PackageCheck, X } from "lucide-react";
 import {
   blockerLabel as readableBlockerLabel,
+  patchStatusLabel,
   productTypeLabel,
   reviewBlockLabel,
   sectionLabel,
@@ -60,7 +61,7 @@ function patchSummary(patch: PatchProposal): string {
   if (changeCount > 0 && ["mapped", "ready"].includes(patch.status)) {
     return `这条建议会更新 ${changeCount} 处内容。`;
   }
-  return statusLabel(patch.status);
+  return patchStatusLabel[patch.status] ?? statusLabel(patch.status);
 }
 
 export default function InspectorPanel({
@@ -236,7 +237,7 @@ export default function InspectorPanel({
             <Edit3 size={15} />
             <div>
               <strong>修改建议</strong>
-              <p>{patch.authorEditedMarkdown ?? statusLabel(patch.status)}</p>
+              <p>{patch.authorEditedMarkdown ?? patchStatusLabel[patch.status] ?? statusLabel(patch.status)}</p>
               <p className="patch-summary">{patchSummary(patch)}</p>
               <div className="patch-actions">
                 <button

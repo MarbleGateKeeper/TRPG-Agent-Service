@@ -18,13 +18,14 @@ import HomePage from "./components/HomePage";
 import InspectorPanel from "./components/InspectorPanel";
 import MaterialPanel from "./components/MaterialPanel";
 import WorldLayerTree from "./components/WorldLayerTree";
-import { productTypeLabel } from "./copy";
+import { apiErrorMessage, productTypeLabel } from "./copy";
 import type {
   MaterialItem,
   ProductType,
   ReviewBlock,
   ReviewDecisionLabel,
   WorkbenchPreview,
+  WorkbenchSession,
   WorkbenchStatus,
 } from "./types";
 
@@ -62,7 +63,7 @@ function latestReviewDecision(reviewBlock: ReviewBlock): string {
 }
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : "操作失败，请刷新页面后再试。";
+  return apiErrorMessage(error instanceof Error ? error.message : String(error ?? ""));
 }
 
 function pendingLaunchIntentText(preview: WorkbenchPreview): string {
@@ -74,6 +75,23 @@ function pendingLaunchIntentText(preview: WorkbenchPreview): string {
     return intent.text;
   }
   return "";
+}
+
+function formatDateTime(value?: string): string {
+  if (!value) return "保留期结束";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString("zh-CN", { hour12: false });
+}
+
+function sessionLifecycleGuidance(session: WorkbenchSession): string[] {
+  const guidance = ["这个创作台会在长时间没有操作后自动关闭。封包完成后，成果会保留一段时间供你下载。"];
+  if (session.status === "sealed" && session.artifactRetentionExpiresAt) {
+    guidance.push(
+      `成果保留至 ${formatDateTime(session.artifactRetentionExpiresAt)}。在此之前，你可以用这条链接查看和下载。`,
+    );
+  }
+  return guidance;
 }
 
 function publicReplies(result: unknown): string[] {
@@ -165,7 +183,7 @@ export default function App() {
       <main className="loading-screen">
         <div className="loom-mark" aria-hidden="true" />
         <h1>无法进入创世织机</h1>
-        <p>请从机器人发送到私聊的作者专属链接进入。这个页面不能从公开入口直接打开。</p>
+        <p>{loadError}</p>
       </main>
     );
   }
@@ -188,6 +206,8 @@ export default function App() {
   const readOnlyGuidance = terminalStatusGuidance(sessionStatus);
   const productType: ProductType = currentPreview.readiness.productType ?? currentPreview.activeProductTypes[0] ?? "scenario";
   const productLabel = productTypeLabel(productType);
+  const pendingIntentText = pendingLaunchIntentText(currentPreview);
+  const sessionGuidance = sessionLifecycleGuidance(currentPreview.session);
 
   const selectedLayer =
     currentPreview.worldLayers.find((layer) => layer.id === selectedLayerId) ?? currentPreview.worldLayers[0];
@@ -205,6 +225,7 @@ export default function App() {
         readiness={currentPreview.readiness}
         stage={currentPreview.stage}
         title={currentPreview.title}
+        sessionGuidance={sessionGuidance}
       >
         <section className="empty-workbench panel">
           <div className="loom-mark" aria-hidden="true" />
@@ -212,10 +233,14 @@ export default function App() {
           <p>
             先把你想创作的世界、剧本或规则写在下方输入框里。你也可以先上传设定、地图、笔记或参考文件，创世织机会根据这些材料继续整理。
           </p>
-          {pendingLaunchIntentText(currentPreview) && (
-            <p className="empty-workbench-intent">
-              当前创作请求：{pendingLaunchIntentText(currentPreview)}
-            </p>
+          {pendingIntentText && !isReadOnlySession && (
+            <div className="empty-workbench-intent">
+              <span>你刚才想创作：</span>
+              <blockquote>{pendingIntentText}</blockquote>
+              <button type="button" disabled={isSendingCommand} onClick={() => submitCommand(pendingIntentText)}>
+                开始整理设定
+              </button>
+            </div>
           )}
         </section>
         <aside className="right-rail" aria-label="确认和下载">
@@ -499,6 +524,7 @@ export default function App() {
       readiness={currentPreview.readiness}
       stage={currentPreview.stage}
       title={currentPreview.title}
+      sessionGuidance={sessionGuidance}
     >
       <WorldLayerTree
         layers={currentPreview.worldLayers}

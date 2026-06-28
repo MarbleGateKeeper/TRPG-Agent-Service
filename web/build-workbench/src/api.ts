@@ -31,7 +31,7 @@ async function fetchJson<T>(url: string, init: RequestInit = {}): Promise<T> {
   });
 
   if (!response.ok) {
-    throw new Error(`${url} failed with ${response.status}`);
+    throw new Error(await apiErrorDetail(response, url));
   }
 
   return (await response.json()) as T;
@@ -54,10 +54,28 @@ async function postForm<T>(url: string, formData: FormData): Promise<T> {
   });
 
   if (!response.ok) {
-    throw new Error(`${url} failed with ${response.status}`);
+    throw new Error(await apiErrorDetail(response, url));
   }
 
   return (await response.json()) as T;
+}
+
+async function apiErrorDetail(response: Response, url: string): Promise<string> {
+  const fallback = `${url} failed with ${response.status}`;
+  try {
+    const body = await response.clone().json();
+    const detail = body?.detail;
+    if (typeof detail === "string") {
+      return `${response.status} ${detail}`;
+    }
+    if (detail && typeof detail === "object") {
+      const reason = (detail as { reason?: unknown }).reason;
+      return typeof reason === "string" ? `${response.status} ${reason}` : fallback;
+    }
+  } catch {
+    return fallback;
+  }
+  return fallback;
 }
 
 async function fetchOptionalJson<T>(url: string): Promise<T | null> {
@@ -124,11 +142,8 @@ async function consumeOwnerTokenFromUrl(): Promise<void> {
     return;
   }
 
-  try {
-    await postJson<{ session?: WorkbenchSession }>("/build-workbench/api/auth/consume-token", { token });
-  } finally {
-    removeTokenQueryParam();
-  }
+  await postJson<{ session?: WorkbenchSession }>("/build-workbench/api/auth/consume-token", { token });
+  removeTokenQueryParam();
 }
 
 async function fetchWorkbenchPreview(): Promise<WorkbenchPreview> {

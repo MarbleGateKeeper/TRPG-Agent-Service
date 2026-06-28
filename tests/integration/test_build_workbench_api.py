@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
 import json
+import re
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -1755,6 +1756,7 @@ def test_workbench_frontend_keeps_empty_active_workbench_writable():
     frontend_root = Path(__file__).resolve().parents[2] / "web" / "build-workbench" / "src"
     api_source = (frontend_root / "api.ts").read_text(encoding="utf-8")
     app_source = (frontend_root / "App.tsx").read_text(encoding="utf-8")
+    copy_source = (frontend_root / "copy.ts").read_text(encoding="utf-8")
     content_source = (frontend_root / "components" / "ContentWorkspace.tsx").read_text(
         encoding="utf-8"
     )
@@ -1783,3 +1785,37 @@ def test_workbench_frontend_keeps_empty_active_workbench_writable():
     assert "<pre>" not in content_source
     assert "<code key={patch.id}" not in content_source
     assert "<code>{(patch.structuredPatch" not in inspector_source
+
+    tsx_sources = [app_source, content_source, command_source, home_source, inspector_source]
+    visible_tsx_text = "\n".join(
+        match.strip()
+        for source in tsx_sources
+        for match in re.findall(r">([^<>{}]+)<", source)
+        if match.strip()
+    )
+    visible_copy_text = "\n".join(
+        re.findall(r':\s*"([^"]*)"', copy_source)
+        + re.findall(r'return\s+"([^"]*)"', copy_source)
+    )
+    author_visible_text = f"{visible_tsx_text}\n{visible_copy_text}"
+    for expected_copy in [
+        "开始整理设定",
+        "这个创作台会在长时间没有操作后自动关闭",
+        "封包完成后，成果会保留一段时间供你下载",
+    ]:
+        assert expected_copy in app_source
+
+    forbidden_visible_terms = [
+        "worldLayers",
+        "contentBlocks",
+        "stageSessionId",
+        "ownerToken",
+        "payload",
+        "drafted",
+        "mapped",
+    ]
+    for term in forbidden_visible_terms:
+        assert term not in author_visible_text
+
+    assert "正在整理" in copy_source
+    assert "已找到修改位置" in copy_source

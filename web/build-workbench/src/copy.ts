@@ -34,6 +34,16 @@ const statusLabels: Record<string, string> = {
   event: "来源记录",
 };
 
+export const patchStatusLabel: Record<string, string> = {
+  drafted: "正在整理",
+  mapped: "已找到修改位置",
+  ready: "可以应用",
+  "validation-failed": "需要重新整理",
+  stale: "草稿已更新，需要重新整理",
+  applied: "已应用",
+  rejected: "已忽略",
+};
+
 const sectionLabels: Record<string, string> = {
   premise: "世界基调",
   characters: "角色和势力",
@@ -83,6 +93,27 @@ export function statusLabel(status?: string | null): string {
     return "未开始";
   }
   return statusLabels[status] ?? status;
+}
+
+export function apiErrorMessage(message: string): string {
+  if (
+    message.includes("401") ||
+    message.includes("missing_owner_token") ||
+    message.includes("invalid_owner_token")
+  ) {
+    return "这条创作台链接无效或已经过期。请回到机器人私聊中使用最新链接。";
+  }
+  if (
+    message.includes("410") ||
+    message.includes("active_idle_expired") ||
+    message.includes("sealed_retention_expired")
+  ) {
+    return "这个创作台已经超过保留时间，不能继续打开。请重新创建一个新的创作台。";
+  }
+  if (message.includes("workbench_read_only")) {
+    return "这个创作台已经封包完成，只能查看和下载，不能继续修改。";
+  }
+  return "操作没有完成。请稍后重试；如果反复出现，请把当前时间和操作告诉维护者。";
 }
 
 export function reviewBlockLabel(reviewBlock: Pick<ReviewBlock, "title" | "blockType">): string {
