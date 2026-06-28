@@ -16,6 +16,12 @@ from trpg_service.artifact_packages.models import (
     VisibilityPolicy,
     VisibilityRule,
 )
+from trpg_service.artifact_packages.contracts import (
+    HandoffContract,
+    PREPARED_SESSION_TO_RUN_V1,
+    SCENARIO_TO_PREPARE_V1,
+    package_satisfies_contract,
+)
 from trpg_service.artifact_packages.reader import ArtifactPackageReader, MemberReadResult
 from trpg_service.artifact_packages.visibility import member_visible
 from trpg_service.artifact_packages.writer import ArtifactPackageWriter, WrittenArtifactPackage
@@ -36,10 +42,14 @@ __all__ = [
     "ArtifactPackageSpec",
     "ArtifactPackageWriter",
     "AudienceContext",
+    "HandoffContract",
     "MemberReadResult",
+    "PREPARED_SESSION_TO_RUN_V1",
     "PackageStage",
+    "SCENARIO_TO_PREPARE_V1",
     "VisibilityPolicy",
     "VisibilityRule",
     "WrittenArtifactPackage",
     "member_visible",
+    "package_satisfies_contract",
 ]
