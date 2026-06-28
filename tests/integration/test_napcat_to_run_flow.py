@@ -383,6 +383,12 @@ def test_diagnostics_endpoint_reports_stage_sessions_without_raw_content(tmp_pat
         "total": 1,
         "active": 1,
         "byStage": {"build-world": 1},
+        "buildWorkbench": {
+            "active": 1,
+            "sealed": 0,
+            "expired": 0,
+            "archived": 0,
+        },
         "events": {
             "total": 3,
             "byKind": {
@@ -434,6 +440,12 @@ def test_diagnostics_endpoint_reports_stage_sessions_without_raw_content(tmp_pat
             }
         ],
     }
+    assert "NeverLeak summary text" not in response.text
+    assert "NeverLeak material title" not in response.text
+    assert "NeverLeak draft body" not in response.text
+    assert "NeverLeak inbound text" not in response.text
+    assert "NeverLeak raw" not in response.text
+    assert "NeverLeak model text" not in response.text
     assert "NeverLeak" not in response.text
 
 
