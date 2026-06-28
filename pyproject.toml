@@ -30,6 +30,7 @@ dev = [
 testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "auto"
+addopts = "--basetemp=.pytest-tmp"
 
 [tool.setuptools.packages.find]
 include = ["trpg_service*"]
