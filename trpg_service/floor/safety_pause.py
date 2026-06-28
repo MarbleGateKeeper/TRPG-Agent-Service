@@ -4,9 +4,14 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 from zipfile import ZipFile
 
+from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
 from trpg_service.adapters.napcat.onebot_api import onebot_action
+
+if TYPE_CHECKING:
+    from trpg_service.floor.runtime import RuntimeContext
 
 
 @dataclass

@@ -39,7 +39,7 @@ def test_offline_napcat_flow_smoke_runs_representative_build_prepare_run(tmp_pat
         "usesStageSessions": True,
         "buildTexts": [],
         "buildWorkbenchGroupAck": (
-            "创世织机已打开。我已把作者专属链接发到你的私聊，请在私聊中进入工作台继续创作。"
+            "创世织机已打开。我已把作者专属链接发到你的私聊，请从私聊进入创作台继续。"
         ),
         "buildWorkbenchPrivateLinkSent": True,
         "groupRouteAfterBuildEntry": None,

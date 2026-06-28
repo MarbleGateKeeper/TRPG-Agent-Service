@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import re
 
-from trpg_service.prompt_safety import contains_unsafe_prompt_string
+from trpg_service.prompt_safety import (
+    contains_secret_like_prompt_string,
+    contains_unsafe_prompt_string,
+)
 from trpg_service.stage_sessions.ledger_prompt import compact_confirmation_ledger
 from trpg_service.stage_sessions.prepare_safety import redacted_private_safety_terms
 
@@ -17,7 +20,7 @@ _BRACKETED_LABEL_RE = re.compile(
     r"\[(?P<kind>[A-Za-z0-9_-]{1,32})(?::(?P<label>[^\]\r\n]{0,500}))?\]"
 )
 _TEXT_URL_RE = re.compile(
-    r"\b(?:[a-z][a-z0-9+.-]*://|www\.)[^\s\]\)\"']+",
+    r"\b(?:[a-z][a-z0-9+.-]*://|www\.)[^\s\]\)\"'，。！？、；：,;!?]+",
     re.IGNORECASE,
 )
 _TEXT_PATH_RE = re.compile(
@@ -232,7 +235,8 @@ def safe_inbound_text_for_prompt(value) -> str:
         return ""
     text = _CONTROL_CHARS_RE.sub(" ", value)
     text = _BRACKETED_LABEL_RE.sub(_safe_bracketed_label, text)
-    text = _TEXT_URL_RE.sub("[link]", text)
+    safe_urls: list[str] = []
+    text = _TEXT_URL_RE.sub(lambda match: _safe_url_placeholder(match, safe_urls), text)
     text = _TEXT_PATH_RE.sub("[file]", text)
     text = _SECRET_ASSIGNMENT_RE.sub("[secret]", text)
     text = _SECRET_NATURAL_RE.sub("[secret]", text)
@@ -242,6 +246,8 @@ def safe_inbound_text_for_prompt(value) -> str:
     text = _GITHUB_TOKEN_RE.sub("[secret]", text)
     text = _JWT_RE.sub("[secret]", text)
     text = _BW_TOKEN_RE.sub("[secret]", text)
+    for index, url in enumerate(safe_urls):
+        text = text.replace(_safe_url_marker(index), url)
     text = re.sub(r"\s+", " ", text).strip()
     return _bounded_inbound_prompt_text(text)
 
@@ -251,6 +257,19 @@ def _bounded_inbound_prompt_text(text: str) -> str:
         return text
     limit = _MAX_INBOUND_PROMPT_TEXT_LENGTH - len(_TRUNCATED_PROMPT_TEXT_MARKER)
     return text[:limit].rstrip() + _TRUNCATED_PROMPT_TEXT_MARKER
+
+
+def _safe_url_placeholder(match: re.Match, safe_urls: list[str]) -> str:
+    url = match.group(0)
+    if contains_secret_like_prompt_string(url):
+        return "[link]"
+    marker = _safe_url_marker(len(safe_urls))
+    safe_urls.append(url)
+    return marker
+
+
+def _safe_url_marker(index: int) -> str:
+    return f"__SAFE_PROMPT_URL_{index}__"
 
 
 def _safe_bracketed_label(match: re.Match) -> str:
