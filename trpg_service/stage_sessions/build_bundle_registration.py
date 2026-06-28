@@ -25,8 +25,12 @@ class BuildArtifactRegistrar:
             "draftId": draft_id,
         }
         source.update(runtime_source_context(workspace))
+        manifest_source = manifest.get("source") if isinstance(manifest.get("source"), dict) else {}
+        for key in ("stageSessionId", "ownerUserId", "userId", "groupId"):
+            if key in source:
+                manifest_source[key] = source[key]
         artifact = ArtifactRecord(
-            kind="scenario-bundle",
+            kind="artifact-package",
             project_id=None,
             path=str(bundle_path),
             sha256=sha256_file(bundle_path),
@@ -35,7 +39,19 @@ class BuildArtifactRegistrar:
             validation_status=validation_report.get("status") or "skipped",
             validation_report=validation_report,
             bundle_status="valid",
-            bundle_manifest=manifest,
+            bundle_manifest=None,
+            package_format_version=_string_or_none(
+                manifest.get("artifactFormatVersion")
+            ),
+            package_kind=_string_or_none(manifest.get("packageKind")),
+            domain_type=_domain_type(manifest),
+            stage_produced_by=_stage_value(manifest, "producedBy"),
+            stage_handoff_to=_stage_value(manifest, "handoffTo"),
+            primary_member_id=_string_or_none(manifest.get("primaryMemberId")),
+            manifest={**manifest, "source": manifest_source},
+            group_id=_text(source.get("groupId")),
+            owner_user_id=_text(source.get("ownerUserId")),
+            stage_session_id=_text(source.get("stageSessionId")),
             source=source,
         )
         return add_artifact(session, artifact)
@@ -59,8 +75,12 @@ class BuildArtifactRegistrar:
         source.update(runtime_source_context(workspace))
         if source_verification is not None:
             source["rulePackageVerification"] = source_verification
+        manifest_source = manifest.get("source") if isinstance(manifest.get("source"), dict) else {}
+        for key in ("stageSessionId", "ownerUserId", "userId", "groupId"):
+            if key in source:
+                manifest_source[key] = source[key]
         artifact = ArtifactRecord(
-            kind=kind,
+            kind="artifact-package",
             project_id=None,
             path=str(bundle_path),
             sha256=sha256_file(bundle_path),
@@ -69,7 +89,19 @@ class BuildArtifactRegistrar:
             validation_status=verification_report.get("status") or "skipped",
             validation_report=verification_report,
             bundle_status="valid",
-            bundle_manifest=manifest,
+            bundle_manifest=None,
+            package_format_version=_string_or_none(
+                manifest.get("artifactFormatVersion")
+            ),
+            package_kind=_string_or_none(manifest.get("packageKind")),
+            domain_type=_domain_type(manifest) or kind,
+            stage_produced_by=_stage_value(manifest, "producedBy"),
+            stage_handoff_to=_stage_value(manifest, "handoffTo"),
+            primary_member_id=_string_or_none(manifest.get("primaryMemberId")),
+            manifest={**manifest, "source": manifest_source},
+            group_id=_text(source.get("groupId")),
+            owner_user_id=_text(source.get("ownerUserId")),
+            stage_session_id=_text(source.get("stageSessionId")),
             source=source,
         )
         return add_artifact(session, artifact)
@@ -101,9 +133,12 @@ class BuildArtifactRegistrar:
             "sha256": artifact.sha256,
             "sizeBytes": artifact.size_bytes,
             "validationStatus": artifact.validation_status,
-            "bundleStatus": artifact.bundle_status,
+            "packageFormatVersion": artifact.package_format_version,
+            "domainType": artifact.domain_type,
+            "stageProducedBy": artifact.stage_produced_by,
+            "stageHandoffTo": artifact.stage_handoff_to,
             "draftId": draft_id,
-            "manifestSummary": manifest_summary(artifact.bundle_manifest),
+            "manifestSummary": manifest_summary(artifact.manifest),
         }
         retention_expires_at = _text(session.get("artifactRetentionExpiresAt"))
         if retention_expires_at is not None:
@@ -114,6 +149,26 @@ class BuildArtifactRegistrar:
 def manifest_summary(manifest) -> dict:
     if not isinstance(manifest, dict):
         return {}
+    if manifest.get("artifactFormatVersion") == "1.0":
+        summary = {
+            key: manifest[key]
+            for key in (
+                "artifactFormatVersion",
+                "packageKind",
+                "domainType",
+                "schemaVersion",
+                "id",
+                "primaryMemberId",
+            )
+            if key in manifest
+        }
+        if isinstance(manifest.get("stage"), dict):
+            summary["stage"] = {
+                key: manifest["stage"][key]
+                for key in ("producedBy", "handoffTo")
+                if key in manifest["stage"]
+            }
+        return summary
     return {
         key: manifest[key]
         for key in (
@@ -167,4 +222,26 @@ def _text(value) -> str | None:
     if not isinstance(value, str):
         return None
     value = value.strip()
+    return value or None
+
+
+def _domain_type(manifest: dict) -> str | None:
+    domain_type = _string_or_none(manifest.get("domainType"))
+    if domain_type is not None:
+        return domain_type
+    return _string_or_none(manifest.get("bundleType"))
+
+
+def _stage_value(manifest: dict, key: str) -> str | None:
+    stage = manifest.get("stage")
+    if isinstance(stage, dict):
+        return _string_or_none(stage.get(key))
+    legacy_key = "producedBy" if key == "producedBy" else "handoffTo"
+    return _string_or_none(manifest.get(legacy_key))
+
+
+def _string_or_none(value) -> str | None:
+    if value is None:
+        return None
+    value = str(value).strip()
     return value or None

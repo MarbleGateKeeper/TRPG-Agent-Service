@@ -375,7 +375,7 @@ def canon_fidelity_report(draft_id: str = "draft_scn_1", draft_version: int = 1)
 def scenario_artifacts(engine) -> list[dict]:
     with session_scope(engine) as session:
         records = session.scalars(
-            select(ArtifactRecord).where(ArtifactRecord.kind == "scenario-bundle")
+            select(ArtifactRecord).where(ArtifactRecord.domain_type == "scenario")
         )
         return [
             {
@@ -384,6 +384,13 @@ def scenario_artifacts(engine) -> list[dict]:
                 "path": artifact.path,
                 "bundle_status": artifact.bundle_status,
                 "validation_status": artifact.validation_status,
+                "package_format_version": artifact.package_format_version,
+                "package_kind": artifact.package_kind,
+                "domain_type": artifact.domain_type,
+                "stage_produced_by": artifact.stage_produced_by,
+                "stage_handoff_to": artifact.stage_handoff_to,
+                "primary_member_id": artifact.primary_member_id,
+                "manifest": artifact.manifest,
                 "source": artifact.source,
                 "bundle_manifest": artifact.bundle_manifest,
             }
@@ -393,8 +400,12 @@ def scenario_artifacts(engine) -> list[dict]:
 
 def artifacts_of_kind(engine, kind: str) -> list[dict]:
     with session_scope(engine) as session:
+        if kind in {"scenario", "background-package", "rule-package"}:
+            predicate = ArtifactRecord.domain_type == kind
+        else:
+            predicate = ArtifactRecord.kind == kind
         records = session.scalars(
-            select(ArtifactRecord).where(ArtifactRecord.kind == kind)
+            select(ArtifactRecord).where(predicate)
         )
         return [
             {
@@ -403,6 +414,13 @@ def artifacts_of_kind(engine, kind: str) -> list[dict]:
                 "path": artifact.path,
                 "bundle_status": artifact.bundle_status,
                 "validation_status": artifact.validation_status,
+                "package_format_version": artifact.package_format_version,
+                "package_kind": artifact.package_kind,
+                "domain_type": artifact.domain_type,
+                "stage_produced_by": artifact.stage_produced_by,
+                "stage_handoff_to": artifact.stage_handoff_to,
+                "primary_member_id": artifact.primary_member_id,
+                "manifest": artifact.manifest,
                 "source": artifact.source,
                 "bundle_manifest": artifact.bundle_manifest,
             }
@@ -669,23 +687,36 @@ def test_seal_scenario_records_sealed_workbench_metadata(tmp_path):
     assert workbench["session"]["status"] == "sealed"
     sealed = workbench["session"]["sealedArtifacts"]["scenario"]
     assert sealed["artifactId"] == result["scenarioBundle"]["artifactId"]
-    assert sealed["kind"] == "scenario-bundle"
+    assert sealed["kind"] == "artifact-package"
     assert sealed["productType"] == "scenario"
     assert sealed["draftId"] == "draft_scn_1"
     assert sealed["sha256"]
     assert sealed["sizeBytes"] > 0
     assert sealed["validationStatus"] == "valid"
-    assert sealed["bundleStatus"] == "valid"
+    assert sealed["packageFormatVersion"] == "1.0"
+    assert sealed["domainType"] == "scenario"
+    assert sealed["stageProducedBy"] == "build"
+    assert sealed["stageHandoffTo"] == "prepare"
     assert sealed["retentionExpiresAt"] == "2026-07-31T00:00:00Z"
     assert sealed["manifestSummary"] == {
-        "bundleType": "scenario",
+        "artifactFormatVersion": "1.0",
+        "packageKind": "artifact-package",
+        "domainType": "scenario",
         "schemaVersion": "0.1",
-        "primary": {"role": "scenario", "file": "dragon-gate.scn.json"},
-        "scenarioId": "dragon-gate",
+        "id": "dragon-gate",
+        "primaryMemberId": "scenario.main",
+        "stage": {"producedBy": "build", "handoffTo": "prepare"},
     }
     assert "path" not in sealed
     assert "path" not in result["scenarioBundle"]
     [artifact] = scenario_artifacts(engine)
+    assert artifact["kind"] == "artifact-package"
+    assert artifact["package_format_version"] == "1.0"
+    assert artifact["package_kind"] == "artifact-package"
+    assert artifact["domain_type"] == "scenario"
+    assert artifact["stage_produced_by"] == "build"
+    assert artifact["stage_handoff_to"] == "prepare"
+    assert artifact["primary_member_id"] == "scenario.main"
     assert artifact["source"]["stageSessionId"] == "stg_build_meta"
     assert artifact["source"]["ownerUserId"] == "owner-build-meta"
     assert artifact["source"]["userId"] == "owner-build-meta"
@@ -824,9 +855,15 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
     assert "path" not in result["scenarioBundle"]
     [artifact] = scenario_artifacts(engine)
     assert artifact["id"] == artifact_id
-    assert artifact["kind"] == "scenario-bundle"
+    assert artifact["kind"] == "artifact-package"
     assert artifact["bundle_status"] == "valid"
     assert artifact["validation_status"] == "valid"
+    assert artifact["package_format_version"] == "1.0"
+    assert artifact["package_kind"] == "artifact-package"
+    assert artifact["domain_type"] == "scenario"
+    assert artifact["stage_produced_by"] == "build"
+    assert artifact["stage_handoff_to"] == "prepare"
+    assert artifact["primary_member_id"] == "scenario.main"
     assert artifact["source"]["draftId"] == "draft_scn_1"
     assert artifact["source"]["groupId"] == "100"
     assert artifact["source"]["ownerUserId"] == "200"
@@ -836,21 +873,46 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
     bundle_path = Path(artifact["path"])
     assert bundle_path.exists()
     with ZipFile(bundle_path, "r") as archive:
-        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
-        scenario = json.loads(archive.read("dragon-gate.scn.json").decode("utf-8"))
-        provenance = json.loads(archive.read("build-provenance.json").decode("utf-8"))
-        index_md = archive.read("index.md").decode("utf-8")
+        names = set(archive.namelist())
+        manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
+        members = json.loads(archive.read("members.json").decode("utf-8"))["members"]
+        scenario = json.loads(archive.read("content/scenario.json").decode("utf-8"))
+        lobby = json.loads(archive.read("content/lobby.json").decode("utf-8"))
+        player_setup = json.loads(
+            archive.read("content/player-setup.json").decode("utf-8")
+        )
+        provenance = json.loads(
+            archive.read("content/provenance-build.json").decode("utf-8")
+        )
+        index_md = archive.read("content/index.md").decode("utf-8")
 
-    assert manifest == {
-        "bundleType": "scenario",
-        "schemaVersion": "0.1",
-        "scenarioId": "dragon-gate",
-        "producedBy": "build",
-        "handoffTo": "prepare",
-        "primary": {"role": "scenario", "file": "dragon-gate.scn.json"},
-        "mustNotContain": ["*.review.md", "*.camp.json"],
+    assert "manifest.json" not in names
+    assert {
+        "artifact.json",
+        "members.json",
+        "ai-index.json",
+        "visibility.json",
+        "provenance.json",
+    } <= names
+    assert manifest["artifactFormatVersion"] == "1.0"
+    assert manifest["packageKind"] == "artifact-package"
+    assert manifest["domainType"] == "scenario"
+    assert manifest["stage"] == {"producedBy": "build", "handoffTo": "prepare"}
+    assert manifest["primaryMemberId"] == "scenario.main"
+    assert {member["id"] for member in members} >= {
+        "scenario.main",
+        "scenario.lobby",
+        "scenario.player-setup",
+        "provenance.build",
+        "validation.scenario",
+        "index.human",
     }
     assert scenario == scenario_draft()
+    assert lobby["scenarioId"] == "dragon-gate"
+    assert lobby["playerSetup"] == {"briefSpoilerFree": "A dragon gate waits."}
+    assert player_setup == {
+        "playerSetup": {"briefSpoilerFree": "A dragon gate waits."}
+    }
     assert provenance["draftId"] == "draft_scn_1"
     assert provenance["confirmationLedger"] == {
         "productType": "scenario",
@@ -969,7 +1031,7 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
         provenance,
         ensure_ascii=False,
     )
-    assert "dragon-gate.scn.json" in index_md
+    assert "content/scenario.json" in index_md
     assert validator.calls[0]["path"].name == "dragon-gate.scn.json"
     assert bundle_bridge.calls == [bundle_path]
 
@@ -1042,21 +1104,11 @@ def test_seal_scenario_bundle_vendors_referenced_library_artifacts(tmp_path):
     [artifact] = scenario_artifacts(engine)
     bundle_path = Path(artifact["path"])
     with ZipFile(bundle_path, "r") as archive:
-        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
         names = set(archive.namelist())
-        background_payload = json.loads(
-            archive.read("deps/old-city@0.1.0.bgpkg.json").decode("utf-8")
-        )
-        rule_payload = json.loads(
-            archive.read(
-                "deps/risk-die@0.1.0.ruleengine/risk-die.ruleengine.json"
-            ).decode("utf-8")
-        )
-        rule_engine = archive.read(
-            "deps/risk-die@0.1.0.ruleengine/engine.py"
-        ).decode("utf-8")
 
-    assert manifest["vendoredDependencies"] == [
+    assert "manifest.json" not in names
+    assert manifest["dependencies"] == [
         {
             "role": "background-package",
             "package": "old-city",
@@ -1075,14 +1127,12 @@ def test_seal_scenario_bundle_vendors_referenced_library_artifacts(tmp_path):
             ],
         },
     ]
-    assert scenario_artifacts(engine)[0]["bundle_manifest"]["vendoredDependencies"] == (
-        manifest["vendoredDependencies"]
+    assert scenario_artifacts(engine)[0]["manifest"]["dependencies"] == (
+        manifest["dependencies"]
     )
-    assert "deps/old-city@0.1.0.bgpkg.json" in names
-    assert "deps/risk-die@0.1.0.ruleengine/engine.py" in names
-    assert background_payload == background_package_draft()
-    assert rule_payload == rule_package_draft()
-    assert "def resolve(" in rule_engine
+    assert "content/scenario.json" in names
+    assert "deps/old-city@0.1.0.bgpkg.json" not in names
+    assert "deps/risk-die@0.1.0.ruleengine/engine.py" not in names
 
 
 def test_seal_background_package_bundle_verifies_registers_and_updates_workspace(tmp_path):
@@ -1129,6 +1179,13 @@ def test_seal_background_package_bundle_verifies_registers_and_updates_workspace
     assert "path" not in result["backgroundPackage"]
     [artifact] = artifacts_of_kind(engine, "background-package")
     assert artifact["id"] == artifact_id
+    assert artifact["kind"] == "artifact-package"
+    assert artifact["domain_type"] == "background-package"
+    assert artifact["package_format_version"] == "1.0"
+    assert artifact["package_kind"] == "artifact-package"
+    assert artifact["stage_produced_by"] == "build"
+    assert artifact["stage_handoff_to"] == "none"
+    assert artifact["primary_member_id"] == "background.main"
     assert artifact["bundle_status"] == "valid"
     assert artifact["validation_status"] == "valid"
     assert artifact["source"] == {
@@ -1141,20 +1198,26 @@ def test_seal_background_package_bundle_verifies_registers_and_updates_workspace
 
     bundle_path = Path(artifact["path"])
     with ZipFile(bundle_path, "r") as archive:
-        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
-        package = json.loads(archive.read("old-city.bgpkg.json").decode("utf-8"))
-        provenance = json.loads(archive.read("build-provenance.json").decode("utf-8"))
-        index_md = archive.read("index.md").decode("utf-8")
+        names = set(archive.namelist())
+        manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
+        members = json.loads(archive.read("members.json").decode("utf-8"))["members"]
+        package = json.loads(archive.read("content/background-package.json").decode("utf-8"))
+        provenance = json.loads(
+            archive.read("content/provenance-build.json").decode("utf-8")
+        )
+        index_md = archive.read("content/index.md").decode("utf-8")
 
-    assert manifest == {
-        "bundleType": "background-package",
-        "schemaVersion": "0.1",
-        "okfVersion": "0.1",
-        "scenarioId": "old-city",
-        "producedBy": "build",
-        "primary": {"role": "background-package", "file": "old-city.bgpkg.json"},
-        "vendoredDependencies": [],
-        "mustNotContain": ["*.review.md", "*.camp.json"],
+    assert "manifest.json" not in names
+    assert manifest["artifactFormatVersion"] == "1.0"
+    assert manifest["packageKind"] == "artifact-package"
+    assert manifest["domainType"] == "background-package"
+    assert manifest["stage"] == {"producedBy": "build", "handoffTo": "none"}
+    assert manifest["primaryMemberId"] == "background.main"
+    assert {member["id"] for member in members} >= {
+        "background.main",
+        "provenance.build",
+        "validation.background-package",
+        "index.human",
     }
     assert package == background_package_draft()
     assert provenance["draftId"] == "draft_bg_1"
@@ -1168,7 +1231,7 @@ def test_seal_background_package_bundle_verifies_registers_and_updates_workspace
         "background-package-hard-constraints",
         "background-package-canon-fidelity",
     ]
-    assert "old-city.bgpkg.json" in index_md
+    assert "content/background-package.json" in index_md
     assert bundle_bridge.calls == [bundle_path]
 
 
@@ -1258,6 +1321,13 @@ def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_regis
     assert "path" not in result["rulePackage"]
     [artifact] = artifacts_of_kind(engine, "rule-package")
     assert artifact["id"] == artifact_id
+    assert artifact["kind"] == "artifact-package"
+    assert artifact["domain_type"] == "rule-package"
+    assert artifact["package_format_version"] == "1.0"
+    assert artifact["package_kind"] == "artifact-package"
+    assert artifact["stage_produced_by"] == "build"
+    assert artifact["stage_handoff_to"] == "none"
+    assert artifact["primary_member_id"] == "rule.entry"
     assert artifact["bundle_status"] == "valid"
     assert artifact["validation_status"] == "valid"
     assert workspace["buildWorkspace"]["sealedRulePackage"]["artifactId"] == artifact_id
@@ -1272,15 +1342,37 @@ def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_regis
 
     bundle_path = Path(artifact["path"])
     with ZipFile(bundle_path, "r") as archive:
-        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
-        package = json.loads(archive.read("risk-die.ruleengine.json").decode("utf-8"))
-        provenance = json.loads(archive.read("build-provenance.json").decode("utf-8"))
-        engine_py = archive.read("engine.py").decode("utf-8")
-        rules_md = archive.read("rules.md").decode("utf-8")
+        names = set(archive.namelist())
+        manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
+        members = json.loads(archive.read("members.json").decode("utf-8"))["members"]
+        package = json.loads(archive.read("content/rule-package.json").decode("utf-8"))
+        provenance = json.loads(archive.read("provenance.json").decode("utf-8"))
+        verification = json.loads(
+            archive.read("audit/rule-package-verification.json").decode("utf-8")
+        )
+        engine_py = archive.read("content/engine.py").decode("utf-8")
+        rules_md = archive.read("content/rules.md").decode("utf-8")
         moves = json.loads(archive.read("content/moves.json").decode("utf-8"))
 
-    assert manifest["bundleType"] == "rule-package"
-    assert manifest["primary"] == {"role": "rule-engine", "file": "risk-die.ruleengine.json"}
+    assert "manifest.json" not in names
+    assert manifest["artifactFormatVersion"] == "1.0"
+    assert manifest["packageKind"] == "artifact-package"
+    assert manifest["domainType"] == "rule-package"
+    assert manifest["stage"] == {"producedBy": "build", "handoffTo": "none"}
+    assert manifest["primaryMemberId"] == "rule.entry"
+    assert manifest["capabilities"]["ruleEngine"]["runtime"]["entryMemberId"] == (
+        "rule.entry"
+    )
+    assert {member["id"] for member in members} >= {
+        "rule.manifest",
+        "rule.entry",
+        "rule.doc",
+        "rule.resolve-request-schema",
+        "rule.resolve-result-schema",
+        "provenance.build",
+        "validation.rule-package",
+        "audit.rule-package-verification",
+    }
     assert package == rule_package_draft_with_bodies()
     assert provenance["confirmationLedger"]["productType"] == "rule-package"
     assert [
@@ -1299,6 +1391,7 @@ def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_regis
         "exampleCount": 1,
         "contentExampleCount": 1,
     }
+    assert verification == provenance["rulePackageVerification"]
     assert "stdout" not in provenance["rulePackageVerification"]
     assert "stderr" not in provenance["rulePackageVerification"]
     assert "command" not in provenance["rulePackageVerification"]
@@ -1407,8 +1500,8 @@ def test_seal_rule_package_request_bodies_do_not_override_validated_draft(tmp_pa
     assert result["ok"] is True
     [artifact] = artifacts_of_kind(engine, "rule-package")
     with ZipFile(Path(artifact["path"]), "r") as archive:
-        engine_py = archive.read("engine.py").decode("utf-8")
-        rules_md = archive.read("rules.md").decode("utf-8")
+        engine_py = archive.read("content/engine.py").decode("utf-8")
+        rules_md = archive.read("content/rules.md").decode("utf-8")
         moves = json.loads(archive.read("content/moves.json").decode("utf-8"))
 
     assert "request-override" not in engine_py
@@ -1456,8 +1549,8 @@ def test_seal_rule_package_reads_bodies_from_files_map(tmp_path):
     assert result["ok"] is True
     [artifact] = artifacts_of_kind(engine, "rule-package")
     with ZipFile(Path(artifact["path"]), "r") as archive:
-        engine_py = archive.read("engine.py").decode("utf-8")
-        rules_md = archive.read("rules.md").decode("utf-8")
+        engine_py = archive.read("content/engine.py").decode("utf-8")
+        rules_md = archive.read("content/rules.md").decode("utf-8")
         moves = json.loads(archive.read("content/moves.json").decode("utf-8"))
 
     assert "'source': 'files-map'" in engine_py
@@ -2091,7 +2184,7 @@ def test_seal_rule_package_uses_product_specific_confirmation_ledger(tmp_path):
     assert result["ok"] is True
     [artifact] = artifacts_of_kind(engine, "rule-package")
     with ZipFile(Path(artifact["path"]), "r") as archive:
-        provenance = json.loads(archive.read("build-provenance.json").decode("utf-8"))
+        provenance = json.loads(archive.read("provenance.json").decode("utf-8"))
     assert provenance["confirmationLedger"]["productType"] == "rule-package"
 
 

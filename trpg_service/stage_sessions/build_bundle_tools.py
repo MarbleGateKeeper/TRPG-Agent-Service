@@ -94,6 +94,7 @@ class StageBuildBundleTools:
             build_provenance=provenance,
             dependencies=dependencies,
         )
+        manifest = _artifact_manifest_from_path(bundle_path)
         validation_report = self._validate_scenario_outputs(
             seal_id=seal_id,
             scenario_file=scenario_file,
@@ -119,6 +120,9 @@ class StageBuildBundleTools:
             scenario_bundle = {
                 "artifactId": artifact.id,
                 "draftId": draft["id"],
+                "kind": artifact.kind,
+                "domainType": artifact.domain_type,
+                "packageFormatVersion": artifact.package_format_version,
                 "validationStatus": artifact.validation_status,
             }
             scenario_bundle_workspace = {**scenario_bundle, "path": artifact.path}
@@ -200,6 +204,7 @@ class StageBuildBundleTools:
             package=package,
             build_provenance=provenance,
         )
+        manifest = _artifact_manifest_from_path(bundle_path)
         verification_report = self._verify_library_bundle(
             bundle_path,
             "verify-background-package-bundle",
@@ -224,6 +229,9 @@ class StageBuildBundleTools:
             background_package = {
                 "artifactId": artifact.id,
                 "draftId": draft["id"],
+                "kind": artifact.kind,
+                "domainType": artifact.domain_type,
+                "packageFormatVersion": artifact.package_format_version,
                 "validationStatus": artifact.validation_status,
             }
             background_package_workspace = {**background_package, "path": artifact.path}
@@ -321,6 +329,7 @@ class StageBuildBundleTools:
             declared_members=rule_package_policy.declared_members(package, package_file),
             build_provenance=provenance,
         )
+        manifest = _artifact_manifest_from_path(bundle_path)
         verification_report = self._verify_library_bundle(
             bundle_path,
             "verify-rule-package-bundle",
@@ -381,6 +390,9 @@ class StageBuildBundleTools:
             rule_package = {
                 "artifactId": artifact.id,
                 "draftId": draft["id"],
+                "kind": artifact.kind,
+                "domainType": artifact.domain_type,
+                "packageFormatVersion": artifact.package_format_version,
                 "validationStatus": artifact.validation_status,
             }
             rule_package_workspace = {
@@ -735,3 +747,11 @@ def _compact_material_entry(item: dict) -> dict:
         "sourceEventIds",
     )
     return {key: item[key] for key in allowed_keys if key in item}
+
+
+def _artifact_manifest_from_path(path: Path) -> dict:
+    with ZipFile(path, "r") as archive:
+        manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
+    if not isinstance(manifest, dict):
+        raise ValueError("artifact package manifest must be an object")
+    return manifest

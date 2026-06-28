@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import json
 from pathlib import Path
 from pathlib import PurePosixPath
@@ -153,6 +154,8 @@ class RulePackageSourcePolicy:
     ) -> Path:
         target_dir.mkdir(parents=True, exist_ok=True)
         with ZipFile(bundle_path, "r") as archive:
+            if "members.json" in archive.namelist():
+                return self._extract_v1_verification_dir(archive, target_dir)
             for info in archive.infolist():
                 if info.is_dir():
                     continue
@@ -170,9 +173,14 @@ class RulePackageSourcePolicy:
         rule_package_verification: dict,
     ) -> None:
         with ZipFile(bundle_path, "r") as archive:
-            provenance = json.loads(
-                archive.read("build-provenance.json").decode("utf-8")
-            )
+            if "provenance.json" in archive.namelist():
+                self._write_v1_verification_provenance(
+                    bundle_path,
+                    archive,
+                    rule_package_verification,
+                )
+                return
+            provenance = json.loads(archive.read("build-provenance.json").decode("utf-8"))
             members = [
                 (info, archive.read(info.filename))
                 for info in archive.infolist()
@@ -197,6 +205,106 @@ class RulePackageSourcePolicy:
                 for info, content in members:
                     output.writestr(info, content)
                 output.writestr("build-provenance.json", replacement)
+            temp_path.replace(bundle_path)
+        finally:
+            if temp_path.exists():
+                temp_path.unlink()
+
+    def _extract_v1_verification_dir(
+        self,
+        archive: ZipFile,
+        target_dir: Path,
+    ) -> Path:
+        members = json.loads(archive.read("members.json").decode("utf-8"))["members"]
+        member_paths = {
+            member.get("id"): member.get("path")
+            for member in members
+            if isinstance(member, dict)
+            and isinstance(member.get("id"), str)
+            and isinstance(member.get("path"), str)
+        }
+        manifest_path = member_paths.get("rule.manifest")
+        if manifest_path is not None:
+            manifest_payload = archive.read(manifest_path)
+            (target_dir / "rule-package.json").write_bytes(manifest_payload)
+            package_file = f"{target_dir.name}.json"
+            (target_dir / package_file).write_bytes(manifest_payload)
+        for member_id, destination in (
+            ("rule.entry", "engine.py"),
+            ("rule.doc", "rules.md"),
+        ):
+            source = member_paths.get(member_id)
+            if source is not None:
+                (target_dir / destination).write_bytes(archive.read(source))
+        for member in members:
+            if not isinstance(member, dict):
+                continue
+            member_id = member.get("id")
+            member_path = member.get("path")
+            if (
+                not isinstance(member_id, str)
+                or not member_id.startswith("rule.content.")
+                or not isinstance(member_path, str)
+            ):
+                continue
+            safe_member = safe_zip_member_path(member_path)
+            if safe_member is None:
+                continue
+            destination = target_dir.joinpath(*PurePosixPath(safe_member).parts)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(archive.read(member_path))
+        return target_dir
+
+    def _write_v1_verification_provenance(
+        self,
+        bundle_path: Path,
+        archive: ZipFile,
+        rule_package_verification: dict,
+    ) -> None:
+        provenance = json.loads(archive.read("provenance.json").decode("utf-8"))
+        provenance["rulePackageVerification"] = rule_package_verification
+        provenance_payload = _json_bytes(provenance)
+        verification_payload = _json_bytes(rule_package_verification)
+        members_json = json.loads(archive.read("members.json").decode("utf-8"))
+        updated_members = []
+        for member in members_json.get("members") or []:
+            if not isinstance(member, dict):
+                updated_members.append(member)
+                continue
+            member = dict(member)
+            if member.get("id") == "audit.rule-package-verification":
+                _apply_payload_digest(member, verification_payload)
+            elif member.get("id") == "provenance.build":
+                _apply_payload_digest(member, provenance_payload)
+            updated_members.append(member)
+        members_payload = _json_bytes({"members": updated_members})
+        replacements = {
+            "provenance.json": provenance_payload,
+            "members.json": members_payload,
+            "audit/rule-package-verification.json": verification_payload,
+            "content/provenance-build.json": provenance_payload,
+        }
+        existing_names = set(archive.namelist())
+        original_members = [
+            (info, archive.read(info.filename))
+            for info in archive.infolist()
+            if info.filename not in replacements
+        ]
+        with NamedTemporaryFile(
+            "wb",
+            delete=False,
+            dir=bundle_path.parent,
+            suffix=".zip",
+        ) as temp_file:
+            temp_path = Path(temp_file.name)
+        try:
+            with ZipFile(temp_path, "w", compression=ZIP_DEFLATED) as output:
+                for info, content in original_members:
+                    output.writestr(info, content)
+                for name, payload in replacements.items():
+                    if name in existing_names:
+                        output.writestr(name, payload)
+            archive.close()
             temp_path.replace(bundle_path)
         finally:
             if temp_path.exists():
@@ -315,6 +423,15 @@ def truncate_text(value: str, max_length: int) -> str:
     if len(value) <= max_length:
         return value
     return f"{value[: max_length - 3]}..."
+
+
+def _json_bytes(value) -> bytes:
+    return json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8")
+
+
+def _apply_payload_digest(member: dict, payload: bytes) -> None:
+    member["sha256"] = hashlib.sha256(payload).hexdigest()
+    member["sizeBytes"] = len(payload)
 
 
 def resolve_sibling_member(base_member: str, sibling_member) -> str | None:

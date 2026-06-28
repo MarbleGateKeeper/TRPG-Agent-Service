@@ -1,9 +1,28 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import json
 from pathlib import Path
-from zipfile import ZipFile
+from typing import Any
+
+from trpg_service.artifact_packages import (
+    ARTIFACT_FORMAT_VERSION,
+    PACKAGE_KIND,
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    ArtifactPackageWriter,
+    PackageStage,
+    VisibilityPolicy,
+)
+from trpg_service.runners.prepare_lobby import (
+    _compact_labeled_items,
+    _compact_options,
+    _compact_table_character_creation,
+    _compact_world_facts,
+    _default_table_casting_option,
+)
 
 
 @dataclass(frozen=True)
@@ -17,20 +36,19 @@ class BundleWriter:
         scenario_file: str,
         dependencies: list[dict],
     ) -> dict:
-        manifest = {
-            "bundleType": "scenario",
+        return {
+            "artifactFormatVersion": ARTIFACT_FORMAT_VERSION,
+            "packageKind": PACKAGE_KIND,
+            "domainType": "scenario",
             "schemaVersion": "0.1",
-            "scenarioId": scenario_id,
-            "producedBy": "build",
-            "handoffTo": "prepare",
-            "primary": {"role": "scenario", "file": scenario_file},
-            "mustNotContain": ["*.review.md", "*.camp.json"],
-        }
-        if dependencies:
-            manifest["vendoredDependencies"] = [
+            "id": scenario_id,
+            "stage": {"producedBy": "build", "handoffTo": "prepare"},
+            "primaryMemberId": "scenario.main",
+            "dependencies": [
                 dependency["manifestEntry"] for dependency in dependencies
-            ]
-        return manifest
+            ],
+            "legacyPrimaryFile": scenario_file,
+        }
 
     def library_manifest(
         self,
@@ -40,15 +58,21 @@ class BundleWriter:
         primary_role: str,
         primary_file: str,
     ) -> dict:
+        domain_type = bundle_type
+        primary_member_id = (
+            "background.main" if domain_type == "background-package" else "rule.entry"
+        )
         return {
-            "bundleType": bundle_type,
+            "artifactFormatVersion": ARTIFACT_FORMAT_VERSION,
+            "packageKind": PACKAGE_KIND,
+            "domainType": domain_type,
             "schemaVersion": "0.1",
-            "okfVersion": "0.1",
-            "scenarioId": package_id,
-            "producedBy": "build",
-            "primary": {"role": primary_role, "file": primary_file},
-            "vendoredDependencies": [],
-            "mustNotContain": ["*.review.md", "*.camp.json"],
+            "id": package_id,
+            "stage": {"producedBy": "build", "handoffTo": "none"},
+            "primaryMemberId": primary_member_id,
+            "dependencies": [],
+            "legacyPrimaryRole": primary_role,
+            "legacyPrimaryFile": primary_file,
         }
 
     def write_scenario_bundle(
@@ -64,16 +88,103 @@ class BundleWriter:
     ) -> Path:
         target_dir = self.artifact_root / "scenario" / seal_id
         target_dir.mkdir(parents=True, exist_ok=True)
-        target = target_dir / f"{safe_id}.scenario-bundle.zip"
-        with ZipFile(target, "w") as output:
-            output.writestr("manifest.json", _json_bytes(manifest))
-            output.writestr(scenario_file, _json_bytes(scenario))
-            output.writestr("build-provenance.json", _json_bytes(build_provenance))
-            for dependency in dependencies:
-                for member in dependency["members"]:
-                    output.writestr(member["target"], member["content"])
-            output.writestr("index.md", self.scenario_index_markdown(safe_id, scenario_file))
-        return target
+        spec = ArtifactPackageSpec(
+            manifest=self._artifact_manifest(
+                manifest=manifest,
+                title=_scenario_title(scenario, safe_id),
+                source=self._source(build_provenance),
+                capabilities={
+                    "scenario": {
+                        "mainMemberId": "scenario.main",
+                        "lobbyMemberId": "scenario.lobby",
+                        "playerSetupMemberId": "scenario.player-setup",
+                    },
+                    "prepare": {
+                        "readFirst": ["scenario.lobby", "scenario.player-setup"]
+                    },
+                },
+                dependencies=[
+                    dependency["manifestEntry"] for dependency in dependencies
+                ],
+            ),
+            members=[
+                _member(
+                    "scenario.main",
+                    "content/scenario.json",
+                    "scenario",
+                    "application/json",
+                    "Full build-stage scenario document.",
+                    "on-demand",
+                    schema="scenario",
+                ),
+                _member(
+                    "scenario.lobby",
+                    "content/lobby.json",
+                    "scenario-lobby",
+                    "application/json",
+                    "Spoiler-safe lobby context for prepare.",
+                    "read-first",
+                    schema="scenario-lobby",
+                ),
+                _member(
+                    "scenario.player-setup",
+                    "content/player-setup.json",
+                    "scenario-player-setup",
+                    "application/json",
+                    "Player setup inputs for prepare.",
+                    "read-first",
+                    schema="scenario-player-setup",
+                ),
+                _member(
+                    "provenance.build",
+                    "content/provenance-build.json",
+                    "provenance",
+                    "application/json",
+                    "Build-stage provenance.",
+                    "audit-only",
+                ),
+                _member(
+                    "validation.scenario",
+                    "audit/validation-scenario.json",
+                    "validation-report",
+                    "application/json",
+                    "Scenario validation report.",
+                    "audit-only",
+                    visibility="audit",
+                ),
+                _member(
+                    "index.human",
+                    "content/index.md",
+                    "human-index",
+                    "text/markdown",
+                    "Human-readable package index.",
+                    "read-first",
+                ),
+            ],
+            ai_index={
+                "profiles": {
+                    "prepare": {
+                        "readFirst": ["scenario.lobby", "scenario.player-setup"],
+                        "readOnDemand": ["scenario.main"],
+                    }
+                }
+            },
+            visibility=VisibilityPolicy(default="allow"),
+            provenance=build_provenance,
+            member_contents={
+                "scenario.main": scenario,
+                "scenario.lobby": scenario_lobby(scenario, safe_id),
+                "scenario.player-setup": scenario_player_setup(scenario),
+                "provenance.build": build_provenance,
+                "validation.scenario": {"status": "pending"},
+                "index.human": self.scenario_index_markdown(safe_id, "content/scenario.json"),
+            },
+        )
+        written = ArtifactPackageWriter(target_dir).write(
+            spec,
+            file_name=f"{safe_id}.artifact-package.zip",
+        )
+        return written.path
 
     def write_background_package_bundle(
         self,
@@ -87,20 +198,74 @@ class BundleWriter:
     ) -> Path:
         target_dir = self.artifact_root / "background-package" / seal_id
         target_dir.mkdir(parents=True, exist_ok=True)
-        target = target_dir / f"{safe_id}.background-package-bundle.zip"
-        with ZipFile(target, "w") as output:
-            output.writestr("manifest.json", _json_bytes(manifest))
-            output.writestr(package_file, _json_bytes(package))
-            output.writestr("build-provenance.json", _json_bytes(build_provenance))
-            output.writestr(
-                "index.md",
-                self.library_index_markdown(
+        spec = ArtifactPackageSpec(
+            manifest=self._artifact_manifest(
+                manifest=manifest,
+                title=_package_title(package, safe_id),
+                source=self._source(build_provenance),
+                capabilities={"backgroundPackage": {"mainMemberId": "background.main"}},
+                dependencies=[],
+            ),
+            members=[
+                _member(
+                    "background.main",
+                    "content/background-package.json",
+                    "background-package",
+                    "application/json",
+                    "Background package document.",
+                    "read-first",
+                    schema="background-package",
+                ),
+                _member(
+                    "provenance.build",
+                    "content/provenance-build.json",
+                    "provenance",
+                    "application/json",
+                    "Build-stage provenance.",
+                    "audit-only",
+                ),
+                _member(
+                    "validation.background-package",
+                    "audit/validation-background-package.json",
+                    "validation-report",
+                    "application/json",
+                    "Background package verification report.",
+                    "audit-only",
+                    visibility="audit",
+                ),
+                _member(
+                    "index.human",
+                    "content/index.md",
+                    "human-index",
+                    "text/markdown",
+                    "Human-readable package index.",
+                    "read-first",
+                ),
+            ],
+            ai_index={
+                "profiles": {
+                    "prepare": {"readFirst": ["background.main"]},
+                    "run": {"readFirst": ["background.main"]},
+                }
+            },
+            visibility=VisibilityPolicy(default="allow"),
+            provenance=build_provenance,
+            member_contents={
+                "background.main": package,
+                "provenance.build": build_provenance,
+                "validation.background-package": {"status": "pending"},
+                "index.human": self.library_index_markdown(
                     safe_id,
                     "background-package",
-                    package_file,
+                    "content/background-package.json",
                 ),
-            )
-        return target
+            },
+        )
+        written = ArtifactPackageWriter(target_dir).write(
+            spec,
+            file_name=f"{safe_id}.artifact-package.zip",
+        )
+        return written.path
 
     def write_rule_package_bundle(
         self,
@@ -118,20 +283,172 @@ class BundleWriter:
     ) -> Path:
         target_dir = self.artifact_root / "rule-package" / seal_id
         target_dir.mkdir(parents=True, exist_ok=True)
-        target = target_dir / f"{safe_id}.rule-package-bundle.zip"
-        with ZipFile(target, "w") as output:
-            output.writestr("manifest.json", _json_bytes(manifest))
-            output.writestr(package_file, _json_bytes(package))
-            output.writestr("build-provenance.json", _json_bytes(build_provenance))
-            output.writestr("engine.py", engine_source)
-            output.writestr("rules.md", rules_text)
-            for member in declared_members:
-                output.writestr(member, member_contents[member])
-            output.writestr(
-                "index.md",
-                self.library_index_markdown(safe_id, "rule-package", package_file),
+        request_schema = _schema_or_default(
+            package.get("resolveRequestSchema") or package.get("requestSchema")
+        )
+        result_schema = _schema_or_default(
+            package.get("resolveResultSchema") or package.get("resultSchema")
+        )
+        members = [
+            _member(
+                "rule.manifest",
+                "content/rule-package.json",
+                "rule-package-manifest",
+                "application/json",
+                "Rule package manifest.",
+                "read-first",
+                schema="rule-package",
+            ),
+            _member(
+                "rule.entry",
+                "content/engine.py",
+                "rule-entry",
+                "text/x-python",
+                "Rule engine runtime entry source.",
+                "read-first",
+            ),
+            _member(
+                "rule.doc",
+                "content/rules.md",
+                "rule-doc",
+                "text/markdown",
+                "Human-readable rule documentation.",
+                "read-first",
+            ),
+            _member(
+                "rule.resolve-request-schema",
+                "schemas/resolve-request.schema.json",
+                "rule-schema",
+                "application/schema+json",
+                "Resolve request schema.",
+                "read-first",
+            ),
+            _member(
+                "rule.resolve-result-schema",
+                "schemas/resolve-result.schema.json",
+                "rule-schema",
+                "application/schema+json",
+                "Resolve result schema.",
+                "read-first",
+            ),
+            _member(
+                "provenance.build",
+                "content/provenance-build.json",
+                "provenance",
+                "application/json",
+                "Build-stage provenance.",
+                "audit-only",
+            ),
+            _member(
+                "validation.rule-package",
+                "audit/validation-rule-package.json",
+                "validation-report",
+                "application/json",
+                "Rule package verification report.",
+                "audit-only",
+                visibility="audit",
+            ),
+            _member(
+                "audit.rule-package-verification",
+                "audit/rule-package-verification.json",
+                "audit-rule-trace",
+                "application/json",
+                "Rule package source verification report.",
+                "audit-only",
+                visibility="audit",
+            ),
+            _member(
+                "index.human",
+                "content/index.md",
+                "human-index",
+                "text/markdown",
+                "Human-readable package index.",
+                "read-first",
+            ),
+        ]
+        content_by_id: dict[str, Any] = {
+            "rule.manifest": package,
+            "rule.entry": engine_source,
+            "rule.doc": rules_text,
+            "rule.resolve-request-schema": request_schema,
+            "rule.resolve-result-schema": result_schema,
+            "provenance.build": build_provenance,
+            "validation.rule-package": {"status": "pending"},
+            "audit.rule-package-verification": {"status": "pending"},
+            "index.human": self.library_index_markdown(
+                safe_id,
+                "rule-package",
+                "content/rule-package.json",
+            ),
+        }
+        for index, declared_member in enumerate(declared_members, start=1):
+            if declared_member not in member_contents:
+                continue
+            member_id = f"rule.content.{index}"
+            members.append(
+                _member(
+                    member_id,
+                    declared_member,
+                    "rule-doc",
+                    _media_type_for_path(declared_member),
+                    f"Rule package content member {declared_member}.",
+                    "on-demand",
+                )
             )
-        return target
+            content_by_id[member_id] = member_contents[declared_member]
+
+        spec = ArtifactPackageSpec(
+            manifest=self._artifact_manifest(
+                manifest=manifest,
+                title=_package_title(package, safe_id),
+                source=self._source(build_provenance),
+                capabilities={
+                    "ruleEngine": {
+                        "runtime": {
+                            "entryMemberId": "rule.entry",
+                            "manifestMemberId": "rule.manifest",
+                            "docMemberId": "rule.doc",
+                        },
+                        "schemas": {
+                            "resolveRequestMemberId": "rule.resolve-request-schema",
+                            "resolveResultMemberId": "rule.resolve-result-schema",
+                        },
+                    }
+                },
+                dependencies=[],
+            ),
+            members=members,
+            ai_index={
+                "profiles": {
+                    "prepare": {
+                        "readFirst": [
+                            "rule.manifest",
+                            "rule.doc",
+                            "rule.resolve-request-schema",
+                            "rule.resolve-result-schema",
+                        ],
+                        "readOnDemand": ["rule.entry"],
+                    },
+                    "run": {
+                        "readFirst": [
+                            "rule.manifest",
+                            "rule.entry",
+                            "rule.resolve-request-schema",
+                            "rule.resolve-result-schema",
+                        ],
+                        "readOnDemand": ["rule.doc"],
+                    },
+                }
+            },
+            visibility=VisibilityPolicy(default="allow"),
+            provenance=build_provenance,
+            member_contents=content_by_id,
+        )
+        written = ArtifactPackageWriter(target_dir).write(
+            spec,
+            file_name=f"{safe_id}.artifact-package.zip",
+        )
+        return written.path
 
     def library_index_markdown(
         self,
@@ -151,12 +468,183 @@ class BundleWriter:
     def scenario_index_markdown(self, safe_id: str, scenario_file: str) -> str:
         return "\n".join(
             [
-                f"# {safe_id} scenario bundle",
+                f"# {safe_id} scenario package",
                 "",
                 f"- Scenario: `{scenario_file}`",
                 "- Handoff: build-world -> prepare-world",
             ]
         )
+
+    def _artifact_manifest(
+        self,
+        *,
+        manifest: dict,
+        title: str,
+        source: dict[str, Any],
+        capabilities: dict[str, Any],
+        dependencies: list[dict],
+    ) -> ArtifactManifest:
+        stage = manifest.get("stage") if isinstance(manifest.get("stage"), dict) else {}
+        return ArtifactManifest(
+            artifact_format_version=ARTIFACT_FORMAT_VERSION,
+            package_kind=PACKAGE_KIND,
+            domain_type=str(manifest["domainType"]),
+            schema_version=str(manifest.get("schemaVersion") or "0.1"),
+            id=str(manifest["id"]),
+            title=title,
+            stage=PackageStage(
+                produced_by=str(stage.get("producedBy") or "build"),
+                handoff_to=str(stage.get("handoffTo") or "none"),
+            ),
+            primary_member_id=str(manifest["primaryMemberId"]),
+            created_at=datetime.now(timezone.utc),
+            source=source,
+            capabilities=capabilities,
+            dependencies=dependencies,
+        )
+
+    def _source(self, provenance: dict) -> dict[str, Any]:
+        source = {"type": "build-world-stage"}
+        for key in ("draftId", "draftVersion"):
+            if key in provenance:
+                source[key] = provenance[key]
+        return source
+
+
+def scenario_lobby(scenario: dict, fallback_id: str) -> dict:
+    meta = scenario.get("meta") if isinstance(scenario.get("meta"), dict) else {}
+    player_setup = (
+        scenario.get("playerSetup") if isinstance(scenario.get("playerSetup"), dict) else {}
+    )
+    table_character_creation = _compact_table_character_creation(player_setup)
+    casting_options = _compact_options(
+        player_setup.get("castingOptions") or [],
+        (
+            "id",
+            "name",
+            "kind",
+            "descriptionSpoilerFree",
+            "hardRequirements",
+            "recommendedRequirements",
+            "characterCreation",
+            "statStandard",
+            "entryRefs",
+            "strongStartRef",
+            "leverage",
+            "contentRefs",
+            "pregenRef",
+            "secretObjective",
+        ),
+    )
+    if not casting_options:
+        default_casting = _default_table_casting_option(
+            player_setup,
+            table_character_creation,
+        )
+        if default_casting is not None:
+            casting_options = [default_casting]
+    lobby = {
+        "scenarioId": meta.get("scenarioId") or fallback_id,
+        "contentMode": meta.get("contentMode", "authored-scenario"),
+        "briefSpoilerFree": player_setup.get("briefSpoilerFree", ""),
+        "partySize": player_setup.get("partySize", {}),
+        "castingOptions": casting_options,
+        "difficultyPresets": _compact_options(
+            scenario.get("difficultyPresets") or [],
+            ("id", "name", "experienceNote"),
+        ),
+        "optionalRules": _compact_options(
+            player_setup.get("optionalRules") or [],
+            ("id", "name", "impactSpoilerFree"),
+        ),
+        "playerSetup": player_setup,
+    }
+    if "authorityDistribution" in meta:
+        lobby["authorityDistribution"] = meta["authorityDistribution"]
+    if "worldGenProtocol" in meta:
+        lobby["worldGenProtocol"] = meta["worldGenProtocol"]
+    if table_character_creation:
+        lobby["characterCreation"] = table_character_creation
+    access_points = _compact_labeled_items(scenario.get("accessPoints") or [])
+    if access_points:
+        lobby["accessPoints"] = access_points
+    strong_start = _compact_labeled_items(scenario.get("strongStart") or [])
+    if strong_start:
+        lobby["strongStart"] = strong_start
+    stat_schema = scenario.get("statSchema")
+    if isinstance(stat_schema, dict) and stat_schema:
+        lobby["statSchema"] = stat_schema
+    world_facts = _compact_world_facts(scenario.get("localCanon") or {})
+    if world_facts:
+        lobby["worldFacts"] = world_facts
+    return lobby
+
+
+def scenario_player_setup(scenario: dict) -> dict:
+    selected = {}
+    for key in (
+        "playerSetup",
+        "difficultyPresets",
+        "accessPoints",
+        "strongStart",
+        "statSchema",
+    ):
+        if key in scenario:
+            selected[key] = scenario[key]
+    return selected
+
+
+def _member(
+    member_id: str,
+    path: str,
+    role: str,
+    media_type: str,
+    summary: str,
+    read_priority: str,
+    *,
+    schema: str | None = None,
+    visibility: str = "group",
+) -> ArtifactMember:
+    return ArtifactMember(
+        id=member_id,
+        path=path,
+        role=role,
+        media_type=media_type,
+        schema=schema,
+        sha256="",
+        size_bytes=0,
+        visibility=visibility,
+        summary=summary,
+        read_priority=read_priority,
+    )
+
+
+def _scenario_title(scenario: dict, fallback: str) -> str:
+    meta = scenario.get("meta") if isinstance(scenario.get("meta"), dict) else {}
+    value = meta.get("title") or scenario.get("title") or fallback
+    return str(value)
+
+
+def _package_title(package: dict, fallback: str) -> str:
+    meta = package.get("meta") if isinstance(package.get("meta"), dict) else {}
+    value = meta.get("title") or fallback
+    return str(value)
+
+
+def _schema_or_default(value) -> dict:
+    if isinstance(value, dict):
+        return value
+    return {"type": "object"}
+
+
+def _media_type_for_path(path: str) -> str:
+    if path.endswith(".json"):
+        return "application/json"
+    if path.endswith(".md"):
+        return "text/markdown"
+    if path.endswith(".py"):
+        return "text/x-python"
+    return "application/octet-stream"
 
 
 def _json_bytes(value: dict) -> str:
