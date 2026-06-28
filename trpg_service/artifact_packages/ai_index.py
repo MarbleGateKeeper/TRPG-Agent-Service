@@ -62,8 +62,35 @@ def _symbolic_visibility_policy(members: Sequence[ArtifactMember]) -> Visibility
         rules=[
             VisibilityRule(member=member.id, audience=member.visibility)
             for member in members
+            if member.visibility != "seat"
         ],
     )
+
+
+def _references_member_id(value: Any, member_ids: set[str]) -> bool:
+    if isinstance(value, str):
+        return any(
+            value == member_id
+            or value.startswith(f"{member_id}#")
+            or value.startswith(f"{member_id}:")
+            or value.startswith(f"{member_id}/")
+            for member_id in member_ids
+        )
+    if isinstance(value, dict):
+        return any(_references_member_id(item, member_ids) for item in value.values())
+    if isinstance(value, list):
+        return any(_references_member_id(item, member_ids) for item in value)
+    return False
+
+
+def _filter_index_entries(entries: Any, invisible_member_ids: set[str]) -> list[Any]:
+    if not isinstance(entries, list):
+        return []
+    return [
+        entry
+        for entry in entries
+        if not _references_member_id(entry, invisible_member_ids)
+    ]
 
 
 def _filter_visible(
@@ -123,11 +150,12 @@ def read_plan_for_profile(
             detail=f"read profile {profile!r} references unknown members: {missing}",
         )
 
-    visible_members = _filter_visible(
-        members,
-        visibility_policy or _symbolic_visibility_policy(members),
-        audience,
-    )
+    effective_policy = visibility_policy or _symbolic_visibility_policy(members)
+    visible_members = _filter_visible(members, effective_policy, audience)
+    visible_member_ids = {member.id for member in visible_members}
+    invisible_member_ids = {
+        member.id for member in members if member.id not in visible_member_ids
+    }
     read_first = _filter_forbidden(
         _resolve_refs(read_first_refs, visible_members),
         forbidden_refs,
@@ -142,6 +170,12 @@ def read_plan_for_profile(
         "readOnDemand": _ids(read_on_demand),
         "forbidden": forbidden_refs,
         "tokenBudgetHints": read_profile.get("tokenBudgetHints", {}),
-        "entityIndex": ai_index.get("entityIndex", []),
-        "chunkRefs": ai_index.get("chunkRefs", []),
+        "entityIndex": _filter_index_entries(
+            ai_index.get("entityIndex", []),
+            invisible_member_ids,
+        ),
+        "chunkRefs": _filter_index_entries(
+            ai_index.get("chunkRefs", []),
+            invisible_member_ids,
+        ),
     }

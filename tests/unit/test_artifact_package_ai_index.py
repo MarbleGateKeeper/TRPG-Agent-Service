@@ -1,9 +1,18 @@
+from datetime import datetime, timezone
+
 import pytest
 
 from trpg_service.artifact_packages import (
+    ArtifactManifest,
     ArtifactMember,
     ArtifactPackageError,
+    ArtifactPackageReader,
+    ArtifactPackageSpec,
+    ArtifactPackageWriter,
     AudienceContext,
+    PackageStage,
+    VisibilityPolicy,
+    VisibilityRule,
 )
 from trpg_service.artifact_packages.ai_index import read_plan_for_profile
 
@@ -49,6 +58,15 @@ def test_read_plan_resolves_member_ids_roles_and_wildcards():
         members,
         AudienceContext(group_id="100", seat_id="s1", roles=frozenset({"group", "seat"})),
         "run",
+        visibility_policy=VisibilityPolicy(
+            default="deny",
+            rules=[
+                VisibilityRule(member="run.current-public", audience="group"),
+                VisibilityRule(member="session.public", audience="group"),
+                VisibilityRule(member="scenario.carried", audience="group"),
+                VisibilityRule(member="private.seat-*", audience="seat", seat_id="s1"),
+            ],
+        ),
     )
 
     assert plan["readFirst"] == ["run.current-public", "session.public"]
@@ -90,3 +108,139 @@ def test_forbidden_refs_are_removed_even_when_other_selectors_match():
     )
 
     assert plan["readFirst"] == ["scenario.main"]
+
+
+def test_symbolic_seat_visibility_does_not_grant_standalone_read_plan_access():
+    members = [
+        make_member("scenario.main", "scenario"),
+        make_member("private.seat-s1.log", "run-seat-private-log", "seat"),
+    ]
+    ai_index = {
+        "readProfiles": {
+            "run": {
+                "readFirst": ["role:scenario"],
+                "readOnDemand": ["private.seat-*"],
+                "optionalRefs": ["private.seat-*"],
+            }
+        },
+        "entityIndex": [
+            {"memberId": "private.seat-s1.log", "summary": "private seat summary"},
+        ],
+        "chunkRefs": [
+            {"memberId": "private.seat-s1.log", "summary": "private chunk summary"},
+        ],
+    }
+
+    plan = read_plan_for_profile(
+        ai_index,
+        members,
+        AudienceContext(group_id="100", seat_id="s1", roles=frozenset({"group", "seat"})),
+        "run",
+    )
+
+    assert plan["readOnDemand"] == []
+    assert plan["entityIndex"] == []
+    assert plan["chunkRefs"] == []
+    assert "private seat summary" not in repr(plan)
+    assert "private chunk summary" not in repr(plan)
+
+
+def test_read_plan_filters_entity_index_and_chunk_refs_for_invisible_members():
+    members = [
+        make_member("scenario.main", "scenario"),
+        make_member("private.seat-s1.log", "run-seat-private-log", "seat"),
+    ]
+    ai_index = {
+        "readProfiles": {
+            "run": {
+                "readFirst": ["role:scenario"],
+                "readOnDemand": ["private.seat-*"],
+                "optionalRefs": ["private.seat-*"],
+            }
+        },
+        "entityIndex": [
+            {"memberId": "scenario.main", "summary": "public summary"},
+            {"memberId": "private.seat-s1.log", "summary": "private seat summary"},
+        ],
+        "chunkRefs": [
+            {"memberId": "scenario.main", "summary": "public chunk"},
+            {"memberId": "private.seat-s1.log", "summary": "private chunk summary"},
+        ],
+    }
+
+    plan = read_plan_for_profile(
+        ai_index,
+        members,
+        AudienceContext(group_id="100", roles=frozenset({"group"})),
+        "run",
+    )
+
+    assert plan["entityIndex"] == [{"memberId": "scenario.main", "summary": "public summary"}]
+    assert plan["chunkRefs"] == [{"memberId": "scenario.main", "summary": "public chunk"}]
+    assert "private.seat-s1.log" not in repr(plan)
+    assert "private seat summary" not in repr(plan)
+    assert "private chunk summary" not in repr(plan)
+
+
+def test_reader_ai_index_filters_metadata_with_package_visibility_policy(tmp_path):
+    public_member = make_member("scenario.main", "scenario")
+    private_member = make_member("private.seat-s1.log", "run-seat-private-log", "seat")
+    spec = ArtifactPackageSpec(
+        manifest=ArtifactManifest(
+            artifact_format_version="1.0",
+            package_kind="artifact-package",
+            domain_type="scenario",
+            schema_version="1.0",
+            id="scenario.ai-index-leak",
+            title="AI Index Leak",
+            stage=PackageStage(produced_by="build", handoff_to="prepare"),
+            primary_member_id="scenario.main",
+            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+            source={},
+            capabilities={},
+            dependencies=[],
+        ),
+        members=[public_member, private_member],
+        ai_index={
+            "readProfiles": {
+                "run": {
+                    "readFirst": ["role:scenario"],
+                    "readOnDemand": ["private.seat-*"],
+                    "optionalRefs": ["private.seat-*"],
+                }
+            },
+            "entityIndex": [
+                {"memberId": "scenario.main", "summary": "public summary"},
+                {"memberId": "private.seat-s1.log", "summary": "private seat summary"},
+            ],
+            "chunkRefs": [
+                {"memberId": "private.seat-s1.log", "summary": "private chunk summary"},
+            ],
+        },
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[
+                VisibilityRule(member="scenario.main", audience="group"),
+                VisibilityRule(member="private.seat-s1.log", audience="seat", seat_id="s1"),
+            ],
+        ),
+        provenance={},
+        member_contents={
+            "scenario.main": {},
+            "private.seat-s1.log": {},
+        },
+    )
+    written = ArtifactPackageWriter(tmp_path).write(spec)
+
+    plan = ArtifactPackageReader(written.path).ai_index(
+        AudienceContext(group_id="100", roles=frozenset({"group"})),
+        "run",
+    )
+
+    assert plan["readFirst"] == ["scenario.main"]
+    assert plan["readOnDemand"] == []
+    assert plan["entityIndex"] == [{"memberId": "scenario.main", "summary": "public summary"}]
+    assert plan["chunkRefs"] == []
+    assert "private.seat-s1.log" not in repr(plan)
+    assert "private seat summary" not in repr(plan)
+    assert "private chunk summary" not in repr(plan)

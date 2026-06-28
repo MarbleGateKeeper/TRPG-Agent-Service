@@ -17,7 +17,7 @@ def _audience_allowed(rule: VisibilityRule, audience: AudienceContext) -> bool:
     if rule.audience == "public":
         return "public" in roles or not roles
     if rule.audience == "group":
-        return "group" in roles and audience.group_id is not None
+        return "group" in roles and bool(audience.group_id)
     if rule.audience == "owner":
         return (
             "owner" in roles
@@ -25,12 +25,14 @@ def _audience_allowed(rule: VisibilityRule, audience: AudienceContext) -> bool:
             and audience.user_id == audience.owner_user_id
         )
     if rule.audience == "seat":
+        if rule.seat_id is None:
+            return False
         if PRIVILEGED_ROLES & roles:
             return True
         return (
             "seat" in roles
             and audience.seat_id is not None
-            and (rule.seat_id is None or rule.seat_id == audience.seat_id)
+            and rule.seat_id == audience.seat_id
         )
     return rule.audience in roles
 

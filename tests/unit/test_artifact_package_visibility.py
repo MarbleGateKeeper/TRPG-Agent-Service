@@ -45,6 +45,11 @@ def test_group_member_requires_matching_group_role_and_group_id():
         policy,
         AudienceContext(group_id=None, roles=frozenset({"group"})),
     )
+    assert not member_visible(
+        member("scenario.main"),
+        policy,
+        AudienceContext(group_id="", roles=frozenset({"group"})),
+    )
 
 
 def test_seat_member_requires_matching_seat_or_privileged_role():
@@ -72,6 +77,29 @@ def test_seat_member_requires_matching_seat_or_privileged_role():
         member("private.seat-s1.log", visibility="seat"),
         policy,
         AudienceContext(roles=frozenset({"service"})),
+    )
+
+
+def test_seat_rule_without_seat_id_does_not_grant_blanket_seat_access():
+    policy = VisibilityPolicy(
+        default="deny",
+        rules=[VisibilityRule(member="private.seat-s1.log", audience="seat")],
+    )
+
+    assert not member_visible(
+        member("private.seat-s1.log", visibility="seat"),
+        policy,
+        AudienceContext(seat_id="s1", roles=frozenset({"seat"})),
+    )
+    assert not member_visible(
+        member("private.seat-s1.log", visibility="seat"),
+        policy,
+        AudienceContext(seat_id="s2", roles=frozenset({"seat"})),
+    )
+    assert not member_visible(
+        member("private.seat-s1.log", visibility="seat"),
+        policy,
+        AudienceContext(roles=frozenset({"gm"})),
     )
 
 
