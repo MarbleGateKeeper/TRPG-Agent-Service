@@ -81,6 +81,17 @@ def scenario_spec() -> ArtifactPackageSpec:
     )
 
 
+def write_directory_package(tmp_path, spec: ArtifactPackageSpec | None = None):
+    package_dir = tmp_path / "directory-package"
+    written = ArtifactPackageWriter(tmp_path).write(
+        spec or scenario_spec(),
+        file_name="source.artifact-package.zip",
+    )
+    with ZipFile(written.path, "r") as archive:
+        archive.extractall(package_dir)
+    return package_dir
+
+
 def test_writer_creates_required_root_files_and_member_hashes(tmp_path):
     writer = ArtifactPackageWriter(tmp_path / "artifacts")
 
@@ -398,6 +409,56 @@ def test_directory_package_path_resolution_rejects_escape(tmp_path):
             package_root=package_root,
             candidate_path=outside_file,
             package_path="content/member.txt",
+        )
+
+    assert error.value.reason == "artifact_member_path_unsafe"
+    assert str(tmp_path) not in error.value.detail
+
+
+def test_directory_member_payload_directory_raises_artifact_error_without_local_path(tmp_path):
+    package_dir = write_directory_package(tmp_path)
+    payload_path = package_dir / "content" / "scenario.json"
+    payload_path.unlink()
+    payload_path.mkdir()
+
+    with pytest.raises(ArtifactPackageError) as error:
+        ArtifactPackageReader(package_dir).read_member(
+            "scenario.main",
+            AudienceContext(group_id="100", roles=frozenset({"group"})),
+        )
+
+    assert error.value.reason == "artifact_members_invalid"
+    assert str(tmp_path) not in error.value.detail
+
+
+def test_directory_manifest_root_directory_raises_artifact_error_without_local_path(tmp_path):
+    package_dir = write_directory_package(tmp_path)
+    manifest_path = package_dir / "artifact.json"
+    manifest_path.unlink()
+    manifest_path.mkdir()
+
+    with pytest.raises(ArtifactPackageError) as error:
+        ArtifactPackageReader(package_dir).manifest()
+
+    assert error.value.reason == "artifact_manifest_invalid"
+    assert str(tmp_path) not in error.value.detail
+
+
+def test_directory_member_symlink_escape_raises_artifact_error_without_local_path(tmp_path):
+    package_dir = write_directory_package(tmp_path)
+    outside_file = tmp_path / "outside.json"
+    outside_file.write_text("{}", encoding="utf-8")
+    payload_path = package_dir / "content" / "scenario.json"
+    payload_path.unlink()
+    try:
+        payload_path.symlink_to(outside_file)
+    except OSError as error:
+        pytest.skip(f"symlink creation unavailable: {error}")
+
+    with pytest.raises(ArtifactPackageError) as error:
+        ArtifactPackageReader(package_dir).read_member(
+            "scenario.main",
+            AudienceContext(group_id="100", roles=frozenset({"group"})),
         )
 
     assert error.value.reason == "artifact_member_path_unsafe"

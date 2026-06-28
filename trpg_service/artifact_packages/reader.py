@@ -124,7 +124,9 @@ class ArtifactPackageReader:
     def manifest(self) -> ArtifactManifest:
         self._ensure_root_files()
         try:
-            return _manifest_from_json(self._read_json_root("artifact.json"))
+            return _manifest_from_json(
+                self._read_json_root("artifact.json", reason="artifact_manifest_invalid")
+            )
         except ArtifactPackageError:
             raise
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
@@ -133,7 +135,7 @@ class ArtifactPackageReader:
     def all_members(self) -> tuple[ArtifactMember, ...]:
         self._ensure_root_files()
         try:
-            data = self._read_json_root("members.json")
+            data = self._read_json_root("members.json", reason="artifact_members_invalid")
             members = data["members"]
             if not isinstance(members, list):
                 raise TypeError("members must be a list")
@@ -197,7 +199,9 @@ class ArtifactPackageReader:
 
     def _ensure_visible(self, member: ArtifactMember, audience: AudienceContext) -> None:
         try:
-            policy = _visibility_from_json(self._read_json_root("visibility.json"))
+            policy = _visibility_from_json(
+                self._read_json_root("visibility.json", reason="artifact_visibility_invalid")
+            )
         except ArtifactPackageError:
             raise
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
@@ -232,36 +236,45 @@ class ArtifactPackageReader:
             for child in self.path.rglob("*"):
                 if child.is_symlink():
                     continue
+                package_path = child.relative_to(self.path).as_posix()
                 if child.is_file():
                     try:
                         ensure_resolved_under_package_root(
                             package_root=self.path,
                             candidate_path=child,
-                            package_path=child.relative_to(self.path).as_posix(),
+                            package_path=package_path,
                         )
                     except ArtifactPackageError as error:
                         raise ArtifactPackageError(
                             reason="artifact_package_invalid",
                             detail="package directory contains files outside its root",
                         ) from error
-                    names.add(child.relative_to(self.path).as_posix())
+                names.add(package_path)
             return names
         raise ArtifactPackageError(
             reason="artifact_package_invalid",
             detail="package path must be a zip file or directory",
         )
 
-    def _read_json_root(self, name: str) -> dict[str, Any]:
-        return json.loads(self._read_file(name))
+    def _read_json_root(self, name: str, *, reason: str) -> dict[str, Any]:
+        return json.loads(self._read_file(name, reason=reason))
 
-    def _read_file(self, name: str) -> bytes:
-        if self._is_zip:
-            with ZipFile(self.path, "r") as archive:
-                return archive.read(name)
-        candidate = self.path / name
-        safe_path = ensure_resolved_under_package_root(
-            package_root=self.path,
-            candidate_path=candidate,
-            package_path=name,
-        )
-        return safe_path.read_bytes()
+    def _read_file(self, name: str, *, reason: str = "artifact_members_invalid") -> bytes:
+        try:
+            if self._is_zip:
+                with ZipFile(self.path, "r") as archive:
+                    return archive.read(name)
+            candidate = self.path / name
+            safe_path = ensure_resolved_under_package_root(
+                package_root=self.path,
+                candidate_path=candidate,
+                package_path=name,
+            )
+            return safe_path.read_bytes()
+        except ArtifactPackageError:
+            raise
+        except (OSError, KeyError) as error:
+            raise ArtifactPackageError(
+                reason=reason,
+                detail=f"could not read package file: {name}",
+            ) from error
