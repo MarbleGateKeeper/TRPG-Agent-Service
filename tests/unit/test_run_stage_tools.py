@@ -159,6 +159,39 @@ def test_read_prepared_package_context_uses_v1_contract_and_omits_private_seat_d
     assert "PRIVATE_SEAT_SENTINEL" not in serialized_internal_context
 
 
+def test_read_prepared_package_context_returns_structured_error_for_missing_fixed_ids(
+    tmp_path,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-package-context.db'}")
+    create_tables(engine)
+    prepared_path, manifest = write_prepared_session_package(
+        tmp_path / "dragon-gate-renamed.artifact-package.zip",
+        member_ids={
+            "session": "session.renamed",
+            "scenario": "scenario.renamed",
+            "run_public": "run.renamed-public",
+            "run_gm": "run.renamed-gm",
+        },
+    )
+    prepared_id = add_prepared_package_artifact(engine, prepared_path, manifest)
+    workspace = {
+        "_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"},
+        "runWorkspace": {
+            "sourcePreparedBundle": {
+                "artifactId": prepared_id,
+                "path": str(prepared_path),
+            }
+        },
+    }
+
+    result = RunStageTools(engine).read_prepared_bundle_context({}, workspace)
+
+    assert result["ok"] is False
+    assert result["reason"] in {"invalid_prepared_bundle", "unreadable_prepared_bundle"}
+    assert result["artifactId"] == prepared_id
+    assert "preparedBundleContext" not in workspace["runWorkspace"]
+
+
 def test_read_prepared_bundle_context_loads_session_and_live_save(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-context.db'}")
     create_tables(engine)
@@ -600,7 +633,16 @@ def package_member(
     )
 
 
-def write_prepared_session_package(path: Path) -> tuple[Path, dict]:
+def write_prepared_session_package(
+    path: Path,
+    *,
+    member_ids: dict[str, str] | None = None,
+) -> tuple[Path, dict]:
+    member_ids = member_ids or {}
+    session_member_id = member_ids.get("session", "session.public")
+    scenario_member_id = member_ids.get("scenario", "scenario.carried")
+    run_public_member_id = member_ids.get("run_public", "run.initial-public")
+    run_gm_member_id = member_ids.get("run_gm", "run.initial-gm")
     scenario_doc = {
         "meta": {"scenarioId": "dragon-gate", "schemaVersion": "0.1"},
         "scenes": [{"id": "scene_gate", "title": "Storm Gate"}],
@@ -625,7 +667,7 @@ def write_prepared_session_package(path: Path) -> tuple[Path, dict]:
         id="dragon-gate.prepared-session",
         title="dragon-gate prepared session",
         stage=PackageStage(produced_by="prepare", handoff_to="run"),
-        primary_member_id="session.public",
+        primary_member_id=session_member_id,
         created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
         source={"type": "prepare-world-stage", "groupId": "100", "sessionId": "session_dragon"},
         capabilities={},
@@ -634,11 +676,11 @@ def write_prepared_session_package(path: Path) -> tuple[Path, dict]:
     spec = ArtifactPackageSpec(
         manifest=manifest,
         members=[
-            package_member("session.public", "session-public", "content/session-public.json"),
-            package_member("scenario.carried", "scenario", "content/scenario.json"),
-            package_member("run.initial-public", "run-public", "runtime/initial-public.json"),
+            package_member(session_member_id, "session-public", "content/session-public.json"),
+            package_member(scenario_member_id, "scenario", "content/scenario.json"),
+            package_member(run_public_member_id, "run-public", "runtime/initial-public.json"),
             package_member(
-                "run.initial-gm",
+                run_gm_member_id,
                 "run-gm",
                 "runtime/initial-gm.json",
                 visibility="gm",
@@ -662,10 +704,10 @@ def write_prepared_session_package(path: Path) -> tuple[Path, dict]:
             "readProfiles": {
                 "run": {
                     "readFirst": [
-                        "session.public",
-                        "scenario.carried",
-                        "run.initial-public",
-                        "run.initial-gm",
+                        session_member_id,
+                        scenario_member_id,
+                        run_public_member_id,
+                        run_gm_member_id,
                     ],
                     "readOnDemand": [],
                 }
@@ -674,11 +716,11 @@ def write_prepared_session_package(path: Path) -> tuple[Path, dict]:
         visibility=VisibilityPolicy(
             default="deny",
             rules=[
-                VisibilityRule(member="session.public", audience="group"),
-                VisibilityRule(member="scenario.carried", audience="group"),
-                VisibilityRule(member="run.initial-public", audience="group"),
-                VisibilityRule(member="run.initial-gm", audience="group"),
-                VisibilityRule(member="run.initial-gm", audience="gm"),
+                VisibilityRule(member=session_member_id, audience="group"),
+                VisibilityRule(member=scenario_member_id, audience="group"),
+                VisibilityRule(member=run_public_member_id, audience="group"),
+                VisibilityRule(member=run_gm_member_id, audience="group"),
+                VisibilityRule(member=run_gm_member_id, audience="gm"),
                 VisibilityRule(member="validation.prepared-session", audience="group"),
                 VisibilityRule(member="validation.prepared-session", audience="audit"),
                 VisibilityRule(member="session.private-seat-s1", audience="seat", seat_id="s1"),
@@ -686,10 +728,10 @@ def write_prepared_session_package(path: Path) -> tuple[Path, dict]:
         ),
         provenance={"producingStage": "prepare"},
         member_contents={
-            "session.public": session_doc,
-            "scenario.carried": scenario_doc,
-            "run.initial-public": run_state,
-            "run.initial-gm": run_state,
+            session_member_id: session_doc,
+            scenario_member_id: scenario_doc,
+            run_public_member_id: run_state,
+            run_gm_member_id: run_state,
             "validation.prepared-session": {"status": "valid"},
             "session.private-seat-s1": {"secret": "PRIVATE_SEAT_SENTINEL"},
         },

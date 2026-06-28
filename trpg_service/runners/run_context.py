@@ -7,7 +7,7 @@ from trpg_service.artifact_packages.contracts import (
     PREPARED_SESSION_TO_RUN_V1,
     package_satisfies_contract,
 )
-from trpg_service.artifact_packages.models import AudienceContext
+from trpg_service.artifact_packages.models import ArtifactPackageError, AudienceContext
 from trpg_service.artifact_packages.reader import ArtifactPackageReader
 
 _TEXT_MEMBER_LIMIT = 20_000
@@ -175,19 +175,22 @@ def _load_rule_packages_from_package(reader: ArtifactPackageReader) -> list[dict
 
 
 def _load_prepared_package_context(bundle_path: str | Path) -> PreparedBundleContext:
-    reader = ArtifactPackageReader(bundle_path)
-    audience = _run_audience()
-    if not package_satisfies_contract(reader, PREPARED_SESSION_TO_RUN_V1, audience):
-        raise RunContextError("prepared package does not satisfy prepared-session-to-run-v1")
-    manifest = reader.manifest().to_json_dict()
-    return PreparedBundleContext(
-        bundle_type="prepared-session",
-        manifest=manifest,
-        scenario=reader.read_member("scenario.carried", audience).json,
-        session=reader.read_member("session.public", audience).json,
-        run_state=reader.read_member("run.initial-gm", audience).json,
-        rule_packages=_load_rule_packages_from_package(reader),
-    )
+    try:
+        reader = ArtifactPackageReader(bundle_path)
+        audience = _run_audience()
+        if not package_satisfies_contract(reader, PREPARED_SESSION_TO_RUN_V1, audience):
+            raise RunContextError("prepared package does not satisfy prepared-session-to-run-v1")
+        manifest = reader.manifest().to_json_dict()
+        return PreparedBundleContext(
+            bundle_type="prepared-session",
+            manifest=manifest,
+            scenario=reader.read_member("scenario.carried", audience).json,
+            session=reader.read_member("session.public", audience).json,
+            run_state=reader.read_member("run.initial-gm", audience).json,
+            rule_packages=_load_rule_packages_from_package(reader),
+        )
+    except ArtifactPackageError as exc:
+        raise RunContextError(f"prepared package is unreadable: {exc}") from exc
 
 
 def load_prepared_bundle_context(bundle_path: str | Path) -> PreparedBundleContext:

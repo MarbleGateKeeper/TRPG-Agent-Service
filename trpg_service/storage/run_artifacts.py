@@ -1,8 +1,9 @@
 import json
+import re
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 from sqlalchemy.orm import Session
 
@@ -10,6 +11,7 @@ from trpg_service.artifacts.hashing import sha256_file
 from trpg_service.artifact_packages.models import (
     ArtifactManifest,
     ArtifactMember,
+    ArtifactPackageError,
     ArtifactPackageSpec,
     AudienceContext,
     PackageStage,
@@ -101,11 +103,14 @@ def register_next_run_after_turn(
     current_artifact = get_artifact(session, run.current_run_artifact_id)
     if current_artifact is None or current_artifact.kind not in {"run-json", "artifact-package"}:
         return None
-
-    current_path = Path(current_artifact.path)
-    run_state, public_session_log, private_logs = _read_current_run_artifact(
-        current_artifact,
-    )
+    if current_artifact.kind == "artifact-package" and current_artifact.domain_type != "run-state":
+        return None
+    try:
+        run_state, public_session_log, private_logs = _read_current_run_artifact(
+            current_artifact,
+        )
+    except (ArtifactPackageError, BadZipFile, OSError, KeyError, json.JSONDecodeError):
+        return None
     before_content_extensions = _content_extension_fingerprints(
         run_state.get("contentExtensions")
     )
@@ -123,7 +128,7 @@ def register_next_run_after_turn(
             run_state,
         ):
             return None
-    _append_private_package_logs(private_logs, envelopes, turn_seq)
+    _append_private_package_logs(private_logs, envelopes, turn_seq, run_state)
     session_log = list(public_session_log)
     public_entry = (
         {
@@ -237,16 +242,36 @@ def _append_private_package_logs(
     private_logs: dict[str, list[dict]],
     envelopes: list[AudienceEnvelope],
     turn_seq: int,
+    run_state: dict,
 ) -> None:
+    seat_to_party = _seat_to_party(run_state)
     for envelope in envelopes:
         if envelope.kind != "private" or not envelope.text.strip():
             continue
         for seat_key in envelope.seat_keys:
             if not isinstance(seat_key, str) or not seat_key.strip():
                 continue
-            private_logs.setdefault(seat_key.strip(), []).append(
+            party_member = seat_to_party.get(seat_key.strip())
+            if party_member is None:
+                continue
+            seat_id = party_member.get("seatId")
+            if not isinstance(seat_id, str) or not seat_id.strip():
+                seat_id = seat_key.strip()
+            safe_seat_id = _safe_private_log_seat_id(seat_id)
+            if safe_seat_id is None:
+                continue
+            private_logs.setdefault(safe_seat_id, []).append(
                 {"seq": turn_seq, "note": envelope.text}
             )
+
+
+def _safe_private_log_seat_id(value: str) -> str | None:
+    seat_id = value.strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", seat_id):
+        return None
+    if seat_id in {".", ".."}:
+        return None
+    return seat_id
 
 
 def _patch_trace_from_patch(run_state_patch: dict | None) -> list:

@@ -886,6 +886,122 @@ def test_register_next_run_keeps_private_outputs_out_of_public_session_log(
     assert "Your hidden mark burns." not in public_log_text
 
 
+def test_register_next_run_ignores_unknown_and_unsafe_private_seat_keys(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    current_run = tmp_path / "current.run.json"
+    current_run.write_text(
+        json.dumps(
+            {
+                "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
+                "activeScenario": {"scenarioId": "demo"},
+                "worldState": {"basePins": [], "overlay": {}},
+                "party": [{"id": "pc1", "seatId": "s1", "name": "Lin"}],
+                "sessionLog": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    artifact = add_artifact(
+        db_session,
+        ArtifactRecord(
+            kind="run-json",
+            project_id=None,
+            path=str(current_run),
+            sha256="b" * 64,
+            size_bytes=current_run.stat().st_size,
+            schema_name="run-state",
+            validation_status="valid",
+            validation_report=None,
+            bundle_status="not-bundle",
+            bundle_manifest=None,
+            source={"type": "test"},
+        ),
+    )
+    table = create_table(db_session, name="Table")
+    run = create_run(db_session, table_id=table.id, current_run_artifact_id=artifact.id)
+
+    next_artifact = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[
+            AudienceEnvelope(kind="public", text="The hall chills."),
+            AudienceEnvelope(kind="private", seat_keys=["s999"], text="UNKNOWN_PRIVATE"),
+            AudienceEnvelope(kind="private", seat_keys=["s1/../bad"], text="UNSAFE_PRIVATE"),
+            AudienceEnvelope(kind="private", seat_keys=["s1\\bad"], text="UNSAFE_BACKSLASH"),
+        ],
+    )
+
+    assert next_artifact is not None
+    with ZipFile(Path(next_artifact.path), "r") as archive:
+        names = archive.namelist()
+        non_private_text = "\n".join(
+            archive.read(name).decode("utf-8", errors="replace")
+            for name in names
+            if not name.startswith("private/")
+        )
+    assert not any("s999" in name for name in names)
+    assert not any("s1/../bad" in name or "s1\\bad" in name for name in names)
+    assert not any(name.startswith("private/") for name in names)
+    assert "UNKNOWN_PRIVATE" not in non_private_text
+    assert "UNSAFE_PRIVATE" not in non_private_text
+    assert "UNSAFE_BACKSLASH" not in non_private_text
+
+
+def test_register_next_run_rejects_non_run_state_package_current_artifact(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    prepared_package, manifest = write_prepared_session_package_with_content_rules(
+        tmp_path / "not-run-state.artifact-package.zip"
+    )
+    current_artifact = add_artifact(
+        db_session,
+        ArtifactRecord(
+            kind="artifact-package",
+            project_id=None,
+            path=str(prepared_package),
+            sha256="c" * 64,
+            size_bytes=prepared_package.stat().st_size,
+            schema_name=None,
+            validation_status="valid",
+            validation_report=None,
+            bundle_status="not-bundle",
+            bundle_manifest=None,
+            package_format_version=manifest["artifactFormatVersion"],
+            package_kind=manifest["packageKind"],
+            domain_type=manifest["domainType"],
+            stage_produced_by=manifest["stage"]["producedBy"],
+            stage_handoff_to=manifest["stage"]["handoffTo"],
+            primary_member_id=manifest["primaryMemberId"],
+            manifest=manifest,
+            source={"type": "test"},
+        ),
+    )
+    table = create_table(db_session, name="Table")
+    run = create_run(
+        db_session,
+        table_id=table.id,
+        current_run_artifact_id=current_artifact.id,
+    )
+
+    next_artifact = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="The hall chills.")],
+    )
+
+    assert next_artifact is None
+    assert run.current_run_artifact_id == current_artifact.id
+
+
 def test_register_initial_run_enriches_party_with_session_seats(
     db_session,
     artifact_root,

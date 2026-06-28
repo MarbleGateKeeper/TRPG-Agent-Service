@@ -13,7 +13,7 @@ from trpg_service.artifact_packages.contracts import (
     PREPARED_SESSION_TO_RUN_V1,
     package_satisfies_contract,
 )
-from trpg_service.artifact_packages.models import AudienceContext
+from trpg_service.artifact_packages.models import ArtifactPackageError, AudienceContext
 from trpg_service.artifact_packages.reader import ArtifactPackageReader
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.repositories import (
@@ -122,7 +122,13 @@ class RunStageTools:
                 artifact_id,
                 Path(artifact_path),
             )
-        except (BadZipFile, OSError, KeyError, json.JSONDecodeError) as exc:
+        except (
+            ArtifactPackageError,
+            BadZipFile,
+            OSError,
+            KeyError,
+            json.JSONDecodeError,
+        ) as exc:
             return {
                 "ok": False,
                 "reason": "unreadable_prepared_bundle",
@@ -321,6 +327,24 @@ class RunStageTools:
         reader = ArtifactPackageReader(path)
         audience = _package_audience_for_workspace({})
         manifest = reader.manifest().to_json_dict()
+        missing_member_ids = [
+            member_id
+            for member_id in (
+                "session.public",
+                "scenario.carried",
+                "run.initial-public",
+                "run.initial-gm",
+            )
+            if not any(member.id == member_id for member in reader.all_members())
+        ]
+        if missing_member_ids:
+            raise ArtifactPackageError(
+                reason="artifact_members_invalid",
+                detail=(
+                    "prepared-session package is missing required fixed member ids: "
+                    f"{', '.join(missing_member_ids)}"
+                ),
+            )
         context = {
             "artifactId": artifact_id,
             "manifest": manifest,

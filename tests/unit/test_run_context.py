@@ -10,7 +10,7 @@ from trpg_service.adapters.napcat.onebot_events import normalize_event
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.runners.run_turn import RunTurnRunner
-from trpg_service.runners.run_context import load_prepared_bundle_context
+from trpg_service.runners.run_context import RunContextError, load_prepared_bundle_context
 from trpg_service.runners.run_turn_output import RunTurnOutput
 from trpg_service.runners.run_turn_parser import parse_run_turn_output
 from trpg_service.runners.run_turn_prompt import RunTurnPromptBuilder
@@ -264,6 +264,23 @@ def test_load_prepared_bundle_context_reads_manifest_session_scenario_and_run(tm
     assert context.scenario["playerSetup"]["briefSpoilerFree"] == "A locked observatory waits."
     assert context.session["playerCharacters"][0]["name"] == "Lin"
     assert context.run_state["position"]["location"] == "observatory"
+
+
+def test_load_prepared_bundle_context_wraps_missing_fixed_package_members(tmp_path):
+    from tests.unit.test_run_stage_tools import write_prepared_session_package
+
+    bundle, _ = write_prepared_session_package(
+        tmp_path / "demo-renamed.artifact-package.zip",
+        member_ids={
+            "session": "session.renamed",
+            "scenario": "scenario.renamed",
+            "run_public": "run.renamed-public",
+            "run_gm": "run.renamed-gm",
+        },
+    )
+
+    with pytest.raises(RunContextError):
+        load_prepared_bundle_context(bundle)
 
 
 def test_load_prepared_bundle_context_indexes_vendored_rule_packages(tmp_path):
