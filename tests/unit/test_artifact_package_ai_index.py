@@ -182,6 +182,77 @@ def test_read_plan_filters_entity_index_and_chunk_refs_for_invisible_members():
     assert "private chunk summary" not in repr(plan)
 
 
+def test_read_plan_keeps_only_visible_member_id_index_entries():
+    members = [
+        make_member("scenario.main", "scenario"),
+        make_member("private.seat-s1.log", "run-seat-private-log", "seat"),
+    ]
+    ai_index = {
+        "readProfiles": {"run": {"readFirst": ["role:scenario"]}},
+        "entityIndex": [
+            {"memberId": "scenario.main", "summary": "public summary"},
+            {"memberId": "private.seat-s1.log", "summary": "private summary"},
+            {"summary": "private summary without memberId"},
+            "private summary as non-dict",
+            {"memberId": 42, "summary": "malformed member id"},
+            {"ref": "member:private.seat-s1.log", "summary": "private alternate ref"},
+        ],
+        "chunkRefs": [
+            {"memberId": "scenario.main", "chunk": "public chunk"},
+            {"memberId": "private.seat-s1.log", "chunk": "private chunk"},
+            {"chunk": "private chunk without memberId"},
+            "private chunk as non-dict",
+            {"memberId": None, "chunk": "malformed member id"},
+            {"ref": "member:private.seat-s1.log", "chunk": "private alternate ref"},
+        ],
+    }
+
+    plan = read_plan_for_profile(
+        ai_index,
+        members,
+        AudienceContext(group_id="100", roles=frozenset({"group"})),
+        "run",
+    )
+
+    assert plan["entityIndex"] == [{"memberId": "scenario.main", "summary": "public summary"}]
+    assert plan["chunkRefs"] == [{"memberId": "scenario.main", "chunk": "public chunk"}]
+    assert "private" not in repr(plan["entityIndex"])
+    assert "private" not in repr(plan["chunkRefs"])
+    assert "malformed" not in repr(plan)
+
+
+def test_read_plan_sanitizes_token_budget_hints():
+    members = [make_member("scenario.main", "scenario")]
+    ai_index = {
+        "readProfiles": {
+            "run": {
+                "readFirst": ["role:scenario"],
+                "tokenBudgetHints": {
+                    "maxTokens": 1200,
+                    "softBudget": 800.5,
+                    "privateMember": "private.seat-s1.log",
+                    "summary": "private seat summary",
+                    "metadata": {"memberId": "private.seat-s1.log"},
+                    "priority": 1,
+                    "tokenLabel": "private token label",
+                },
+            }
+        }
+    }
+
+    plan = read_plan_for_profile(
+        ai_index,
+        members,
+        AudienceContext(group_id="100", roles=frozenset({"group"})),
+        "run",
+    )
+
+    assert plan["tokenBudgetHints"] == {"maxTokens": 1200, "softBudget": 800.5}
+    assert "private.seat-s1.log" not in repr(plan)
+    assert "private seat summary" not in repr(plan)
+    assert "private token label" not in repr(plan)
+
+
 def test_read_plan_filters_forbidden_refs_that_resolve_to_invisible_members():
     members = [
         make_member("scenario.main", "scenario"),

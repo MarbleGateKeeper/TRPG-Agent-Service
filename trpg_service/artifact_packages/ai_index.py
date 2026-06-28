@@ -14,6 +14,9 @@ from trpg_service.artifact_packages.paths import member_ref_matches
 from trpg_service.artifact_packages.visibility import member_visible
 
 
+BUDGET_HINT_KEY_TERMS = ("token", "budget", "max", "limit")
+
+
 def _refs(value: Any) -> list[str]:
     if value is None:
         return []
@@ -67,30 +70,32 @@ def _symbolic_visibility_policy(members: Sequence[ArtifactMember]) -> Visibility
     )
 
 
-def _references_member_id(value: Any, member_ids: set[str]) -> bool:
-    if isinstance(value, str):
-        return any(
-            value == member_id
-            or value.startswith(f"{member_id}#")
-            or value.startswith(f"{member_id}:")
-            or value.startswith(f"{member_id}/")
-            for member_id in member_ids
-        )
-    if isinstance(value, dict):
-        return any(_references_member_id(item, member_ids) for item in value.values())
-    if isinstance(value, list):
-        return any(_references_member_id(item, member_ids) for item in value)
-    return False
-
-
-def _filter_index_entries(entries: Any, invisible_member_ids: set[str]) -> list[Any]:
+def _filter_index_entries(entries: Any, visible_member_ids: set[str]) -> list[dict[str, Any]]:
     if not isinstance(entries, list):
         return []
     return [
         entry
         for entry in entries
-        if not _references_member_id(entry, invisible_member_ids)
+        if isinstance(entry, dict)
+        and isinstance(entry.get("memberId"), str)
+        and entry["memberId"] in visible_member_ids
     ]
+
+
+def _sanitize_token_budget_hints(value: Any) -> dict[str, int | float]:
+    if not isinstance(value, dict):
+        return {}
+    sanitized: dict[str, int | float] = {}
+    for key, hint_value in value.items():
+        if not isinstance(key, str):
+            continue
+        normalized_key = key.lower()
+        if not any(term in normalized_key for term in BUDGET_HINT_KEY_TERMS):
+            continue
+        if isinstance(hint_value, bool) or not isinstance(hint_value, (int, float)):
+            continue
+        sanitized[key] = hint_value
+    return sanitized
 
 
 def _filter_visible(
@@ -168,9 +173,6 @@ def read_plan_for_profile(
     effective_policy = visibility_policy or _symbolic_visibility_policy(members)
     visible_members = _filter_visible(members, effective_policy, audience)
     visible_member_ids = {member.id for member in visible_members}
-    invisible_member_ids = {
-        member.id for member in members if member.id not in visible_member_ids
-    }
     read_first = _filter_forbidden(
         _resolve_refs(read_first_refs, visible_members),
         forbidden_refs,
@@ -189,13 +191,15 @@ def read_plan_for_profile(
         "readFirst": _ids(read_first),
         "readOnDemand": _ids(read_on_demand),
         "forbidden": visible_forbidden_refs,
-        "tokenBudgetHints": read_profile.get("tokenBudgetHints", {}),
+        "tokenBudgetHints": _sanitize_token_budget_hints(
+            read_profile.get("tokenBudgetHints", {})
+        ),
         "entityIndex": _filter_index_entries(
             ai_index.get("entityIndex", []),
-            invisible_member_ids,
+            visible_member_ids,
         ),
         "chunkRefs": _filter_index_entries(
             ai_index.get("chunkRefs", []),
-            invisible_member_ids,
+            visible_member_ids,
         ),
     }
