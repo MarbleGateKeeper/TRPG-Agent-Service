@@ -1,22 +1,135 @@
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from zipfile import ZipFile
 
+from trpg_service.artifact_packages import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    ArtifactPackageWriter,
+    PackageStage,
+    VisibilityPolicy,
+)
 from trpg_service.stage_sessions.prepare_tools import PrepareStageTools
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
 
 
-def write_scenario_bundle(path: Path) -> tuple[Path, dict]:
-    manifest = {
-        "bundleType": "scenario",
-        "schemaVersion": "0.1",
-        "scenarioId": "dragon-gate",
-        "producedBy": "build",
-        "handoffTo": "prepare",
-        "primary": {"role": "scenario", "file": "dragon-gate.scn.json"},
+def package_member(
+    member_id: str,
+    role: str,
+    path: str,
+    *,
+    visibility: str = "group",
+    read_priority: str = "read-first",
+) -> ArtifactMember:
+    return ArtifactMember(
+        id=member_id,
+        path=path,
+        role=role,
+        media_type="application/json" if path.endswith(".json") else "text/markdown",
+        schema=None,
+        sha256="",
+        size_bytes=0,
+        visibility=visibility,
+        summary=member_id,
+        read_priority=read_priority,
+        chunking=None,
+    )
+
+
+def write_scenario_package(
+    path: Path,
+    scenario: dict,
+    *,
+    scenario_id: str = "dragon-gate",
+) -> tuple[Path, dict]:
+    manifest = ArtifactManifest(
+        artifact_format_version="1.0",
+        package_kind="artifact-package",
+        domain_type="scenario",
+        schema_version="0.1",
+        id=scenario_id,
+        title=scenario_id,
+        stage=PackageStage(produced_by="build", handoff_to="prepare"),
+        primary_member_id="scenario.main",
+        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        source={"type": "test", "groupId": "100", "ownerUserId": "200"},
+        capabilities={
+            "scenario": {
+                "mainMemberId": "scenario.main",
+                "lobbyMemberId": "scenario.lobby",
+                "playerSetupMemberId": "scenario.player-setup",
+            },
+            "prepare": {"readFirst": ["scenario.lobby", "scenario.player-setup"]},
+        },
+        dependencies=[],
+    )
+    player_setup = scenario.get("playerSetup") or {}
+    lobby = {
+        "scenarioId": scenario_id,
+        "contentMode": (scenario.get("meta") or {}).get(
+            "contentMode",
+            "authored-scenario",
+        ),
+        "briefSpoilerFree": player_setup.get("briefSpoilerFree", ""),
+        "partySize": player_setup.get("partySize", {}),
+        "castingOptions": player_setup.get("castingOptions", []),
+        "difficultyPresets": scenario.get("difficultyPresets", []),
+        "optionalRules": player_setup.get("optionalRules", []),
     }
+    meta = scenario.get("meta") or {}
+    for key in ("authorityDistribution", "worldGenProtocol"):
+        if key in meta:
+            lobby[key] = meta[key]
+    if scenario.get("statSchema"):
+        lobby["statSchema"] = scenario["statSchema"]
+    spec = ArtifactPackageSpec(
+        manifest=manifest,
+        members=[
+            package_member("scenario.main", "scenario", "content/scenario.json"),
+            package_member("scenario.lobby", "scenario-lobby", "content/lobby.json"),
+            package_member(
+                "scenario.player-setup",
+                "scenario-player-setup",
+                "content/player-setup.json",
+            ),
+            package_member("provenance.build", "provenance", "content/provenance-build.json"),
+            package_member(
+                "validation.scenario",
+                "validation-report",
+                "audit/validation-scenario.json",
+                visibility="audit",
+                read_priority="audit-only",
+            ),
+            package_member("index.human", "human-index", "content/index.md"),
+        ],
+        ai_index={
+            "profiles": {
+                "prepare": {
+                    "readFirst": ["scenario.lobby", "scenario.player-setup"],
+                    "readOnDemand": ["scenario.main"],
+                }
+            }
+        },
+        visibility=VisibilityPolicy(default="allow"),
+        provenance={"producingStage": "build"},
+        member_contents={
+            "scenario.main": scenario,
+            "scenario.lobby": lobby,
+            "scenario.player-setup": player_setup,
+            "provenance.build": {"producingStage": "build"},
+            "validation.scenario": {"status": "valid"},
+            "index.human": f"# {scenario_id}\n",
+        },
+    )
+    written = ArtifactPackageWriter(path.parent).write(spec, file_name=path.name)
+    return written.path, manifest.to_json_dict()
+
+
+def write_scenario_bundle(path: Path) -> tuple[Path, dict]:
     scenario = {
         "meta": {"scenarioId": "dragon-gate", "contentMode": "authored-scenario"},
         "playerSetup": {
@@ -65,21 +178,10 @@ def write_scenario_bundle(path: Path) -> tuple[Path, dict]:
             ]
         },
     }
-    with ZipFile(path, "w") as archive:
-        archive.writestr("manifest.json", json.dumps(manifest))
-        archive.writestr("dragon-gate.scn.json", json.dumps(scenario))
-    return path, manifest
+    return write_scenario_package(path, scenario, scenario_id="dragon-gate")
 
 
 def write_toolkit_scenario_bundle(path: Path) -> tuple[Path, dict]:
-    manifest = {
-        "bundleType": "scenario",
-        "schemaVersion": "0.1",
-        "scenarioId": "garden-toolkit",
-        "producedBy": "build",
-        "handoffTo": "prepare",
-        "primary": {"role": "scenario", "file": "garden-toolkit.scn.json"},
-    }
     scenario = {
         "meta": {
             "scenarioId": "garden-toolkit",
@@ -94,10 +196,7 @@ def write_toolkit_scenario_bundle(path: Path) -> tuple[Path, dict]:
             },
         }
     }
-    with ZipFile(path, "w") as archive:
-        archive.writestr("manifest.json", json.dumps(manifest))
-        archive.writestr("garden-toolkit.scn.json", json.dumps(scenario))
-    return path, manifest
+    return write_scenario_package(path, scenario, scenario_id="garden-toolkit")
 
 
 def add_scenario_artifact(engine, path: str, manifest: dict, source: dict | None = None) -> str:
@@ -105,7 +204,7 @@ def add_scenario_artifact(engine, path: str, manifest: dict, source: dict | None
         return add_artifact(
             session,
             ArtifactRecord(
-                kind="scenario-bundle",
+                kind="artifact-package",
                 project_id=None,
                 path=path,
                 sha256="8" * 64,
@@ -113,8 +212,17 @@ def add_scenario_artifact(engine, path: str, manifest: dict, source: dict | None
                 schema_name=None,
                 validation_status="valid",
                 validation_report=None,
-                bundle_status="valid",
-                bundle_manifest=manifest,
+                bundle_status="not_bundle",
+                bundle_manifest=None,
+                package_format_version=manifest["artifactFormatVersion"],
+                package_kind=manifest["packageKind"],
+                domain_type=manifest["domainType"],
+                stage_produced_by=manifest["stage"]["producedBy"],
+                stage_handoff_to=manifest["stage"]["handoffTo"],
+                primary_member_id=manifest["primaryMemberId"],
+                manifest=manifest,
+                group_id=(manifest.get("source") or {}).get("groupId"),
+                owner_user_id=(manifest.get("source") or {}).get("ownerUserId"),
                 source=source or {"type": "test"},
             ),
         ).id
@@ -124,7 +232,7 @@ def test_read_scenario_lobby_reads_selected_bundle_and_caches_lobby(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'prepare-tools.db'}")
     create_tables(engine)
     bundle_path, manifest = write_scenario_bundle(
-        tmp_path / "dragon-gate.scenario-bundle.zip"
+        tmp_path / "dragon-gate.artifact-package.zip"
     )
     artifact_id = add_scenario_artifact(engine, str(bundle_path), manifest)
     tools = PrepareStageTools(engine=engine)
@@ -159,7 +267,7 @@ def test_read_scenario_lobby_preserves_toolkit_metadata(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'prepare-tools.db'}")
     create_tables(engine)
     bundle_path, manifest = write_toolkit_scenario_bundle(
-        tmp_path / "garden-toolkit.scenario-bundle.zip"
+        tmp_path / "garden-toolkit.artifact-package.zip"
     )
     artifact_id = add_scenario_artifact(engine, str(bundle_path), manifest)
     tools = PrepareStageTools(engine=engine)
@@ -187,7 +295,7 @@ def test_select_scenario_bundle_hides_stage_artifact_from_other_group(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'prepare-tools.db'}")
     create_tables(engine)
     bundle_path, manifest = write_scenario_bundle(
-        tmp_path / "dragon-gate.scenario-bundle.zip"
+        tmp_path / "dragon-gate.artifact-package.zip"
     )
     artifact_id = add_scenario_artifact(
         engine,
@@ -217,7 +325,7 @@ def test_read_scenario_lobby_hides_stage_artifact_from_other_group(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'prepare-tools.db'}")
     create_tables(engine)
     bundle_path, manifest = write_scenario_bundle(
-        tmp_path / "dragon-gate.scenario-bundle.zip"
+        tmp_path / "dragon-gate.artifact-package.zip"
     )
     artifact_id = add_scenario_artifact(
         engine,

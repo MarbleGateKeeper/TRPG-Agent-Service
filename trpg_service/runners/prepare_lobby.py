@@ -1,7 +1,15 @@
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
 from zipfile import ZipFile
+
+from trpg_service.artifact_packages import (
+    ArtifactPackageError,
+    ArtifactPackageReader,
+    AudienceContext,
+)
+from trpg_service.artifact_packages.contracts import SCENARIO_TO_PREPARE_V1
 
 
 class PrepareLobbyError(RuntimeError):
@@ -22,6 +30,82 @@ def _read_json_member(archive: ZipFile, member: str) -> dict:
         raise PrepareLobbyError(f"scenario bundle is missing {member}") from exc
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise PrepareLobbyError(f"scenario bundle has unreadable JSON in {member}") from exc
+
+
+def _service_audience() -> AudienceContext:
+    return AudienceContext(roles=frozenset({"service", "group", "audit"}))
+
+
+def _read_package_json_member(
+    reader: ArtifactPackageReader,
+    member_id: str,
+    *,
+    audience: AudienceContext,
+) -> dict:
+    del audience
+    try:
+        members = reader.all_members()
+        member = next((item for item in members if item.id == member_id), None)
+        if member is None:
+            raise PrepareLobbyError(f"scenario package member {member_id} is missing")
+        payload = reader._read_file(member.path)
+    except ArtifactPackageError as exc:
+        raise PrepareLobbyError(f"scenario package member {member_id} is unreadable") from exc
+    if hashlib.sha256(payload).hexdigest() != member.sha256:
+        raise PrepareLobbyError(f"scenario package member {member_id} hash mismatch")
+    if len(payload) != member.size_bytes:
+        raise PrepareLobbyError(f"scenario package member {member_id} size mismatch")
+    try:
+        content = json.loads(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise PrepareLobbyError(f"scenario package member {member_id} is unreadable") from exc
+    if not isinstance(content, dict):
+        raise PrepareLobbyError(f"scenario package member {member_id} must be a JSON object")
+    return content
+
+
+def _v1_package_satisfies_prepare_contract(reader: ArtifactPackageReader) -> bool:
+    try:
+        manifest = reader.validate_metadata()
+        members = reader.all_members()
+    except ArtifactPackageError:
+        return False
+    if manifest.artifact_format_version != "1.0":
+        return False
+    if manifest.domain_type != SCENARIO_TO_PREPARE_V1.domain_type:
+        return False
+    if manifest.stage.produced_by != SCENARIO_TO_PREPARE_V1.produced_by:
+        return False
+    if manifest.stage.handoff_to != SCENARIO_TO_PREPARE_V1.handoff_to:
+        return False
+    members_by_id = {member.id: member for member in members}
+    primary = members_by_id.get(manifest.primary_member_id)
+    if primary is None or primary.role != SCENARIO_TO_PREPARE_V1.primary_role:
+        return False
+    roles = {member.role for member in members}
+    return set(SCENARIO_TO_PREPARE_V1.required_roles) <= roles
+
+
+def _read_v1_scenario_bundle_lobby(bundle_path: str | Path) -> ScenarioBundleLobby:
+    reader = ArtifactPackageReader(bundle_path)
+    if not _v1_package_satisfies_prepare_contract(reader):
+        raise PrepareLobbyError("artifact package does not satisfy scenario-to-prepare-v1")
+    audience = _service_audience()
+    manifest = reader.manifest().to_json_dict()
+    scenario = _read_package_json_member(reader, "scenario.main", audience=audience)
+    package_lobby = _read_package_json_member(reader, "scenario.lobby", audience=audience)
+    player_setup = _read_package_json_member(
+        reader,
+        "scenario.player-setup",
+        audience=audience,
+    )
+    if player_setup and scenario.get("playerSetup") != player_setup:
+        scenario = {**scenario, "playerSetup": player_setup}
+    lobby = _lobby_from_scenario_and_manifest(manifest, scenario)
+    lobby.update(
+        {key: value for key, value in package_lobby.items() if value not in (None, [], {})}
+    )
+    return ScenarioBundleLobby(manifest=manifest, scenario=scenario, lobby=lobby)
 
 
 def _compact_options(options: list[dict], fields: tuple[str, ...]) -> list[dict]:
@@ -122,6 +206,10 @@ def _compact_world_facts(local_canon: dict) -> list[dict]:
 
 def load_scenario_bundle_lobby(bundle_path: str | Path) -> ScenarioBundleLobby:
     with ZipFile(bundle_path, "r") as archive:
+        names = set(archive.namelist())
+    if "artifact.json" in names:
+        return _read_v1_scenario_bundle_lobby(bundle_path)
+    with ZipFile(bundle_path, "r") as archive:
         manifest = _read_json_member(archive, "manifest.json")
         if manifest.get("bundleType") != "scenario":
             raise PrepareLobbyError("bundle is not a scenario bundle")
@@ -130,6 +218,11 @@ def load_scenario_bundle_lobby(bundle_path: str | Path) -> ScenarioBundleLobby:
         if not scenario_file:
             raise PrepareLobbyError("scenario bundle manifest must include primary scenario file")
         scenario = _read_json_member(archive, scenario_file)
+    lobby = _lobby_from_scenario_and_manifest(manifest, scenario)
+    return ScenarioBundleLobby(manifest=manifest, scenario=scenario, lobby=lobby)
+
+
+def _lobby_from_scenario_and_manifest(manifest: dict, scenario: dict) -> dict:
     meta = scenario.get("meta") or {}
     player_setup = scenario.get("playerSetup") or {}
     table_character_creation = _compact_table_character_creation(player_setup)
@@ -192,7 +285,7 @@ def load_scenario_bundle_lobby(bundle_path: str | Path) -> ScenarioBundleLobby:
     world_facts = _compact_world_facts(scenario.get("localCanon") or {})
     if world_facts:
         lobby["worldFacts"] = world_facts
-    return ScenarioBundleLobby(manifest=manifest, scenario=scenario, lobby=lobby)
+    return lobby
 
 
 def _requirement_label(requirement) -> str | None:

@@ -1,9 +1,10 @@
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
 from uuid import uuid4
-from zipfile import BadZipFile, ZipFile
+from zipfile import BadZipFile
 
 from sqlalchemy.engine import Engine
 
@@ -12,6 +13,18 @@ from trpg_service.artifacts.contracts import (
     artifact_satisfies_bundle_contract,
 )
 from trpg_service.artifacts.hashing import sha256_file
+from trpg_service.artifact_packages import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageError,
+    ArtifactPackageReader,
+    ArtifactPackageSpec,
+    ArtifactPackageWriter,
+    PackageStage,
+    VisibilityPolicy,
+    VisibilityRule,
+)
+from trpg_service.artifact_packages.contracts import SCENARIO_TO_PREPARE_V1
 from trpg_service.runners.content_extensions import validate_content_extensions
 from trpg_service.runners.prepare_lobby import PrepareLobbyError, load_scenario_bundle_lobby
 from trpg_service.storage.db import session_scope
@@ -53,12 +66,13 @@ class StagePrepareBundleTools:
                     "reason": "source_scenario_not_found",
                     "artifactId": source_artifact_id,
                 }
-            if not artifact_satisfies_bundle_contract(source_artifact, SCENARIO_TO_PREPARE):
+            if not self._source_satisfies_scenario_to_prepare(source_artifact):
                 return {
                     "ok": False,
                     "reason": "invalid_source_scenario",
                     "artifactId": source_artifact_id,
                     "kind": source_artifact.kind,
+                    "domainType": source_artifact.domain_type,
                     "bundleStatus": source_artifact.bundle_status,
                 }
             if source_artifact.path.startswith("memory://"):
@@ -90,7 +104,6 @@ class StagePrepareBundleTools:
             if self.validation_bridge is None or self.bundle_bridge is None:
                 return {"ok": False, "reason": "missing_validation_bridge"}
 
-            scenario_file = self._scenario_file(scenario_bundle.manifest)
             scenario_id = self._scenario_id(
                 scenario_bundle.manifest,
                 scenario_bundle.scenario,
@@ -114,37 +127,41 @@ class StagePrepareBundleTools:
                     "contentExtensionValidation": content_extension_validation,
                 }
             safe_id = self._safe_bundle_id(_request_string(request, "bundleId") or scenario_id)
-            session_file = f"{safe_id}.session.json"
-            run_file = f"{safe_id}.run.json"
+            session_file = "content/session-public.json"
             run_state = self._build_initial_run_state(
                 session_doc=session_doc,
                 scenario=scenario_bundle.scenario,
                 scenario_id=scenario_id,
-                scenario_file=scenario_file,
+                scenario_file="content/scenario.json",
                 session_file=session_file,
             )
-            prepared_manifest = self._build_prepared_manifest(
+            public_session = self._public_session_doc(session_doc)
+            run_public = self._public_run_state(run_state)
+            private_seat_payloads = self._private_seat_payloads(session_doc, workspace)
+            validation_report = {"status": "pending", "checks": []}
+            prepared_spec = self._build_prepared_package_spec(
                 scenario_manifest=scenario_bundle.manifest,
+                scenario=scenario_bundle.scenario,
                 scenario_id=scenario_id,
-                session_file=session_file,
-                scenario_file=scenario_file,
-                run_file=run_file,
+                safe_id=safe_id,
+                source_artifact=source_artifact,
+                draft_id=draft["id"],
+                session_doc=public_session,
+                run_public=run_public,
+                run_gm=run_state,
+                validation_report=validation_report,
+                private_seat_payloads=private_seat_payloads,
             )
             seal_id = _request_string(request, "sealId") or f"stage-{uuid4().hex}"
             prepared_bundle_path = self._write_prepared_bundle(
-                source_bundle_path=source_path,
                 seal_id=seal_id,
                 safe_id=safe_id,
-                manifest=prepared_manifest,
-                session_file=session_file,
-                session_doc=session_doc,
-                run_file=run_file,
-                run_state=run_state,
+                spec=prepared_spec,
             )
             validation_report = self._validate_prepared_outputs(
                 seal_id=seal_id,
                 session_file=session_file,
-                session_doc=session_doc,
+                session_doc=public_session,
                 prepared_bundle_path=prepared_bundle_path,
             )
             if validation_report["status"] != "valid":
@@ -153,10 +170,28 @@ class StagePrepareBundleTools:
                     "reason": "prepared_output_validation_failed",
                     "validationReport": validation_report,
                 }
+            prepared_spec = self._build_prepared_package_spec(
+                scenario_manifest=scenario_bundle.manifest,
+                scenario=scenario_bundle.scenario,
+                scenario_id=scenario_id,
+                safe_id=safe_id,
+                source_artifact=source_artifact,
+                draft_id=draft["id"],
+                session_doc=public_session,
+                run_public=run_public,
+                run_gm=run_state,
+                validation_report=validation_report,
+                private_seat_payloads=private_seat_payloads,
+            )
+            prepared_bundle_path = self._write_prepared_bundle(
+                seal_id=seal_id,
+                safe_id=safe_id,
+                spec=prepared_spec,
+            )
             artifact = self._register_prepared_bundle(
                 session=session,
                 path=prepared_bundle_path,
-                manifest=prepared_manifest,
+                manifest=prepared_spec.manifest.to_json_dict(),
                 source_artifact_id=source_artifact.id,
                 draft_id=draft["id"],
                 validation_report=validation_report,
@@ -213,6 +248,43 @@ class StagePrepareBundleTools:
             state={"session": session_doc},
         )
         return {"ok": result.ok, "errors": result.errors}
+
+    def _source_satisfies_scenario_to_prepare(self, artifact) -> bool:
+        if artifact.kind == "artifact-package":
+            if artifact.path.startswith("memory://"):
+                manifest = artifact.manifest if isinstance(artifact.manifest, dict) else {}
+                return self._manifest_satisfies_scenario_to_prepare(manifest)
+            try:
+                reader = ArtifactPackageReader(artifact.path)
+                manifest = reader.validate_metadata()
+                members = reader.all_members()
+            except ArtifactPackageError:
+                return False
+            primary = next(
+                (member for member in members if member.id == manifest.primary_member_id),
+                None,
+            )
+            roles = {member.role for member in members}
+            return (
+                manifest.domain_type == SCENARIO_TO_PREPARE_V1.domain_type
+                and manifest.stage.produced_by == SCENARIO_TO_PREPARE_V1.produced_by
+                and manifest.stage.handoff_to == SCENARIO_TO_PREPARE_V1.handoff_to
+                and primary is not None
+                and primary.role == SCENARIO_TO_PREPARE_V1.primary_role
+                and set(SCENARIO_TO_PREPARE_V1.required_roles) <= roles
+            )
+        return artifact_satisfies_bundle_contract(artifact, SCENARIO_TO_PREPARE)
+
+    def _manifest_satisfies_scenario_to_prepare(self, manifest: dict) -> bool:
+        stage = manifest.get("stage") if isinstance(manifest.get("stage"), dict) else {}
+        return (
+            manifest.get("artifactFormatVersion") == "1.0"
+            and manifest.get("packageKind") == "artifact-package"
+            and manifest.get("domainType") == SCENARIO_TO_PREPARE_V1.domain_type
+            and stage.get("producedBy") == SCENARIO_TO_PREPARE_V1.produced_by
+            and stage.get("handoffTo") == SCENARIO_TO_PREPARE_V1.handoff_to
+            and manifest.get("primaryMemberId") == "scenario.main"
+        )
 
     def _readiness_error(
         self,
@@ -419,63 +491,238 @@ class StagePrepareBundleTools:
             )
         return objectives
 
-    def _build_prepared_manifest(
+    def _public_session_doc(self, session_doc: dict) -> dict:
+        public_doc = json.loads(json.dumps(session_doc, ensure_ascii=False))
+        public_seats = []
+        for seat in public_doc.get("seats") or []:
+            if not isinstance(seat, dict):
+                public_seats.append(seat)
+                continue
+            public_seats.append(
+                {key: value for key, value in seat.items() if key != "secretObjective"}
+            )
+        if public_seats:
+            public_doc["seats"] = public_seats
+        safety = public_doc.get("safety")
+        if isinstance(safety, dict):
+            safety.pop("perPlayer", None)
+        return public_doc
+
+    def _public_run_state(self, run_state: dict) -> dict:
+        public_state = json.loads(json.dumps(run_state, ensure_ascii=False))
+        overlay = ((public_state.get("worldState") or {}).get("overlay") or {})
+        overlay.pop("secretObjectives", None)
+        return public_state
+
+    def _private_seat_payloads(self, session_doc: dict, workspace: dict) -> dict[str, dict]:
+        payloads: dict[str, dict] = {}
+        for seat in session_doc.get("seats") or []:
+            if not isinstance(seat, dict):
+                continue
+            seat_id = _request_string(seat, "seatId") or _request_string(seat, "seat")
+            if seat_id is None:
+                continue
+            private_payload = {
+                key: seat[key]
+                for key in ("seatId", "pcId", "secretObjective")
+                if key in seat
+            }
+            if "secretObjective" in private_payload:
+                payloads[seat_id] = private_payload
+        prepare_workspace = workspace.get("prepareWorkspace")
+        if not isinstance(prepare_workspace, dict):
+            return payloads
+        safety_draft = prepare_workspace.get("safetyDraft")
+        if not isinstance(safety_draft, dict):
+            return payloads
+        for term in safety_draft.get("privateTerms") or []:
+            if not isinstance(term, dict):
+                continue
+            seat_id = _request_string(term, "seat")
+            if seat_id is None:
+                continue
+            payload = payloads.setdefault(seat_id, {"seatId": seat_id})
+            payload["privateSafety"] = {
+                key: term[key]
+                for key in ("lines", "veils", "sourceEventIds")
+                if key in term
+            }
+        return payloads
+
+    def _build_prepared_package_spec(
         self,
+        *,
         scenario_manifest: dict,
+        scenario: dict,
         scenario_id: str,
-        session_file: str,
-        scenario_file: str,
-        run_file: str,
-    ) -> dict:
-        manifest = {
-            "bundleType": "prepared",
-            "schemaVersion": scenario_manifest.get("schemaVersion", "0.1"),
-            "scenarioId": scenario_id,
-            "producedBy": "prepare",
-            "handoffTo": "run",
-            "primary": {"role": "session", "file": session_file},
-            "carriedScenario": {"file": scenario_file},
-            "liveSave": {"file": run_file},
+        safe_id: str,
+        source_artifact: ArtifactRecord,
+        draft_id: str,
+        session_doc: dict,
+        run_public: dict,
+        run_gm: dict,
+        validation_report: dict,
+        private_seat_payloads: dict[str, dict],
+    ) -> ArtifactPackageSpec:
+        source_manifest = source_artifact.manifest or scenario_manifest
+        manifest = ArtifactManifest(
+            artifact_format_version="1.0",
+            package_kind="artifact-package",
+            domain_type="prepared-session",
+            schema_version=str(scenario_manifest.get("schemaVersion") or "0.1"),
+            id=f"{safe_id}.prepared-session",
+            title=f"{safe_id} prepared session",
+            stage=PackageStage(produced_by="prepare", handoff_to="run"),
+            primary_member_id="session.public",
+            created_at=datetime.now(timezone.utc),
+            source={
+                "type": "prepare-world-stage",
+                "sourceArtifactId": source_artifact.id,
+                "sourceScenarioId": source_manifest.get("id") or scenario_id,
+                "draftId": draft_id,
+            },
+            capabilities={
+                "preparedSession": {
+                    "sessionMemberId": "session.public",
+                    "scenarioMemberId": "scenario.carried",
+                    "runPublicMemberId": "run.initial-public",
+                    "runGmMemberId": "run.initial-gm",
+                },
+                "run": {
+                    "readFirst": [
+                        "session.public",
+                        "scenario.carried",
+                        "run.initial-public",
+                    ],
+                    "gmReadFirst": ["run.initial-gm"],
+                },
+            },
+            dependencies=list(scenario_manifest.get("dependencies") or []),
+        )
+        members = [
+            _package_member(
+                "session.public",
+                "content/session-public.json",
+                "session-public",
+                "Public prepared session.",
+            ),
+            _package_member(
+                "scenario.carried",
+                "content/scenario.json",
+                "scenario",
+                "Carried scenario for run.",
+                read_priority="on-demand",
+            ),
+            _package_member(
+                "run.initial-public",
+                "runtime/initial-public.json",
+                "run-public",
+                "Initial public run state.",
+            ),
+            _package_member(
+                "run.initial-gm",
+                "runtime/initial-gm.json",
+                "run-gm",
+                "Initial GM run state.",
+                visibility="gm",
+            ),
+            _package_member(
+                "provenance.prepare",
+                "content/provenance-prepare.json",
+                "provenance",
+                "Prepare-stage provenance.",
+                read_priority="audit-only",
+            ),
+            _package_member(
+                "validation.prepared-session",
+                "audit/validation-prepared-session.json",
+                "validation-report",
+                "Prepared-session validation report.",
+                visibility="audit",
+                read_priority="audit-only",
+            ),
+            _package_member(
+                "index.human",
+                "content/index.md",
+                "human-index",
+                "Human-readable prepared-session index.",
+            ),
+        ]
+        visibility_rules = [
+            VisibilityRule(member="run.initial-gm", audience="gm"),
+            VisibilityRule(member="validation.prepared-session", audience="audit"),
+        ]
+        member_contents = {
+            "session.public": session_doc,
+            "scenario.carried": scenario,
+            "run.initial-public": run_public,
+            "run.initial-gm": run_gm,
+            "provenance.prepare": {
+                "producingStage": "prepare",
+                "sourceArtifactId": source_artifact.id,
+                "scenarioId": scenario_id,
+                "draftId": draft_id,
+            },
+            "validation.prepared-session": validation_report,
+            "index.human": "\n".join(
+                [
+                    f"# {safe_id} prepared session",
+                    "",
+                    "- Session: `content/session-public.json`",
+                    "- Scenario: `content/scenario.json`",
+                    "- Run: `runtime/initial-public.json`",
+                ]
+            ),
         }
-        for key in ("okfVersion", "vendoredDependencies", "shards", "mustNotContain"):
-            if key in scenario_manifest:
-                manifest[key] = scenario_manifest[key]
-        return manifest
+        for seat_id, payload in sorted(private_seat_payloads.items()):
+            member_id = f"session.private-seat-{seat_id}"
+            members.append(
+                _package_member(
+                    member_id,
+                    f"private/session-seat-{seat_id}.json",
+                    "session-seat-private",
+                    f"Private prepared data for seat {seat_id}.",
+                    visibility="seat",
+                )
+            )
+            visibility_rules.append(
+                VisibilityRule(member=member_id, audience="seat", seat_id=seat_id)
+            )
+            member_contents[member_id] = payload
+        return ArtifactPackageSpec(
+            manifest=manifest,
+            members=members,
+            ai_index={
+                "profiles": {
+                    "run": {
+                        "readFirst": [
+                            "session.public",
+                            "scenario.carried",
+                            "run.initial-public",
+                            "index.human",
+                        ],
+                        "readOnDemand": ["run.initial-gm"],
+                    }
+                }
+            },
+            visibility=VisibilityPolicy(default="allow", rules=visibility_rules),
+            provenance=member_contents["provenance.prepare"],
+            member_contents=member_contents,
+        )
 
     def _write_prepared_bundle(
         self,
-        source_bundle_path: Path,
         seal_id: str,
         safe_id: str,
-        manifest: dict,
-        session_file: str,
-        session_doc: dict,
-        run_file: str,
-        run_state: dict,
+        spec: ArtifactPackageSpec,
     ) -> Path:
         target_dir = self.artifact_root / "prepared" / seal_id
         target_dir.mkdir(parents=True, exist_ok=True)
-        target = target_dir / f"{safe_id}.prepared-bundle.zip"
-        with ZipFile(source_bundle_path, "r") as source, ZipFile(target, "w") as output:
-            for member in source.infolist():
-                if member.filename == "manifest.json":
-                    continue
-                if member.filename in {session_file, run_file}:
-                    continue
-                output.writestr(member, source.read(member.filename))
-            output.writestr(
-                "manifest.json",
-                json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True),
-            )
-            output.writestr(
-                session_file,
-                json.dumps(session_doc, ensure_ascii=False, indent=2, sort_keys=True),
-            )
-            output.writestr(
-                run_file,
-                json.dumps(run_state, ensure_ascii=False, indent=2, sort_keys=True),
-            )
-        return target
+        written = ArtifactPackageWriter(target_dir).write(
+            spec,
+            file_name=f"{safe_id}.artifact-package.zip",
+        )
+        return written.path
 
     def _validate_prepared_outputs(
         self,
@@ -487,7 +734,7 @@ class StagePrepareBundleTools:
         report: dict = {"status": "valid", "checks": []}
         validation_dir = self.artifact_root / "prepared" / seal_id / ".validation"
         validation_dir.mkdir(parents=True, exist_ok=True)
-        session_path = validation_dir / session_file
+        session_path = validation_dir / Path(session_file).name
         session_path.write_text(
             json.dumps(session_doc, ensure_ascii=False, indent=2, sort_keys=True),
             encoding="utf-8",
@@ -534,7 +781,7 @@ class StagePrepareBundleTools:
         if prepare_seat_bindings:
             source["prepareSeatBindings"] = prepare_seat_bindings
         artifact = ArtifactRecord(
-            kind="prepared-bundle",
+            kind="artifact-package",
             project_id=None,
             path=str(path),
             sha256=sha256_file(path),
@@ -543,7 +790,14 @@ class StagePrepareBundleTools:
             validation_status=validation_report.get("status") or "skipped",
             validation_report=validation_report,
             bundle_status="valid",
-            bundle_manifest=manifest,
+            bundle_manifest=None,
+            package_format_version=manifest.get("artifactFormatVersion"),
+            package_kind=manifest.get("packageKind"),
+            domain_type=manifest.get("domainType"),
+            stage_produced_by=(manifest.get("stage") or {}).get("producedBy"),
+            stage_handoff_to=(manifest.get("stage") or {}).get("handoffTo"),
+            primary_member_id=manifest.get("primaryMemberId"),
+            manifest=manifest,
             source=source,
         )
         return add_artifact(session, artifact)
@@ -590,3 +844,37 @@ def _runtime_source_context(workspace: dict) -> dict:
         if isinstance(value, str) and value.strip():
             source[source_key] = value.strip()
     return source
+
+
+def _package_member(
+    member_id: str,
+    path: str,
+    role: str,
+    summary: str,
+    *,
+    media_type: str | None = None,
+    schema: str | None = None,
+    visibility: str = "group",
+    read_priority: str = "read-first",
+) -> ArtifactMember:
+    return ArtifactMember(
+        id=member_id,
+        path=path,
+        role=role,
+        media_type=media_type or _media_type_for_path(path),
+        schema=schema,
+        sha256="",
+        size_bytes=0,
+        visibility=visibility,
+        summary=summary,
+        read_priority=read_priority,
+        chunking=None,
+    )
+
+
+def _media_type_for_path(path: str) -> str:
+    if path.endswith(".json"):
+        return "application/json"
+    if path.endswith(".md"):
+        return "text/markdown"
+    return "application/octet-stream"

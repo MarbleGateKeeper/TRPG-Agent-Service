@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
 
+from trpg_service.artifact_packages import ArtifactPackageReader
+
 
 @dataclass(frozen=True)
 class ContentExtensionValidationResult:
@@ -29,13 +31,18 @@ def validate_content_extensions(
 
     try:
         with ZipFile(bundle_path, "r") as archive:
-            manifest = _read_json_member(archive, "manifest.json")
-            dependencies = [
-                dependency
-                for dependency in manifest.get("vendoredDependencies") or []
-                if isinstance(dependency, dict)
-                and dependency.get("role") == "rule-engine"
-            ]
+            names = set(archive.namelist())
+            if "artifact.json" in names:
+                manifest = _read_json_member(archive, "artifact.json")
+                dependencies = _v1_rule_dependencies(bundle_path, manifest)
+            else:
+                manifest = _read_json_member(archive, "manifest.json")
+                dependencies = [
+                    dependency
+                    for dependency in manifest.get("vendoredDependencies") or []
+                    if isinstance(dependency, dict)
+                    and dependency.get("role") == "rule-engine"
+                ]
             for index, extension in enumerate(valid_extensions):
                 errors.extend(
                     _validate_extension(
@@ -57,6 +64,34 @@ def validate_content_extensions(
         )
 
     return ContentExtensionValidationResult(ok=not errors, errors=errors)
+
+
+def _v1_rule_dependencies(bundle_path: str | Path, manifest: dict) -> list[dict]:
+    reader = ArtifactPackageReader(bundle_path)
+    members_by_path = {member.path: member for member in reader.all_members()}
+    dependencies = []
+    for dependency in manifest.get("dependencies") or []:
+        if not isinstance(dependency, dict) or dependency.get("role") != "rule-engine":
+            continue
+        package_file = _safe_member_path(dependency.get("file"))
+        if package_file is None:
+            continue
+        member_paths = [package_file]
+        for member_path in dependency.get("members") or []:
+            safe_member = _safe_member_path(member_path)
+            if safe_member is not None:
+                member_paths.append(safe_member)
+        existing_member_paths = [
+            member_path for member_path in dict.fromkeys(member_paths) if member_path in members_by_path
+        ]
+        dependencies.append(
+            {
+                **dependency,
+                "file": package_file,
+                "members": existing_member_paths,
+            }
+        )
+    return dependencies
 
 
 def _validate_extension(

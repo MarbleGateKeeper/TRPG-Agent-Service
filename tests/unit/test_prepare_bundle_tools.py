@@ -1,9 +1,18 @@
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from zipfile import ZipFile
 
 from sqlalchemy import select
 
+from trpg_service.artifact_packages import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    ArtifactPackageWriter,
+    PackageStage,
+    VisibilityPolicy,
+)
 from trpg_service.stage_sessions.prepare_bundle_tools import StagePrepareBundleTools
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
@@ -40,33 +49,14 @@ class RecordingBundleBridge:
 
 
 def write_scenario_bundle(path: Path) -> tuple[Path, dict]:
-    manifest = {
-        "bundleType": "scenario",
-        "schemaVersion": "0.1",
-        "scenarioId": "dragon-gate",
-        "producedBy": "build",
-        "handoffTo": "prepare",
-        "primary": {"role": "scenario", "file": "dragon-gate.scn.json"},
-    }
     scenario = {
         "meta": {"scenarioId": "dragon-gate", "contentMode": "authored-scenario"},
         "playerSetup": {"briefSpoilerFree": "A dragon gate waits."},
     }
-    with ZipFile(path, "w") as archive:
-        archive.writestr("manifest.json", json.dumps(manifest))
-        archive.writestr("dragon-gate.scn.json", json.dumps(scenario))
-    return path, manifest
+    return write_scenario_package(path, scenario)
 
 
 def write_toolkit_scenario_bundle(path: Path) -> tuple[Path, dict]:
-    manifest = {
-        "bundleType": "scenario",
-        "schemaVersion": "0.1",
-        "scenarioId": "dragon-gate",
-        "producedBy": "build",
-        "handoffTo": "prepare",
-        "primary": {"role": "scenario", "file": "dragon-gate.scn.json"},
-    }
     scenario = {
         "meta": {
             "scenarioId": "dragon-gate",
@@ -79,21 +69,10 @@ def write_toolkit_scenario_bundle(path: Path) -> tuple[Path, dict]:
         },
         "playerSetup": {"briefSpoilerFree": "A dragon gate waits."},
     }
-    with ZipFile(path, "w") as archive:
-        archive.writestr("manifest.json", json.dumps(manifest))
-        archive.writestr("dragon-gate.scn.json", json.dumps(scenario))
-    return path, manifest
+    return write_scenario_package(path, scenario)
 
 
 def write_hybrid_scenario_bundle(path: Path) -> tuple[Path, dict]:
-    manifest = {
-        "bundleType": "scenario",
-        "schemaVersion": "0.1",
-        "scenarioId": "dragon-gate",
-        "producedBy": "build",
-        "handoffTo": "prepare",
-        "primary": {"role": "scenario", "file": "dragon-gate.scn.json"},
-    }
     scenario = {
         "meta": {
             "scenarioId": "dragon-gate",
@@ -105,48 +84,25 @@ def write_hybrid_scenario_bundle(path: Path) -> tuple[Path, dict]:
         },
         "playerSetup": {"briefSpoilerFree": "A dragon gate waits."},
     }
-    with ZipFile(path, "w") as archive:
-        archive.writestr("manifest.json", json.dumps(manifest))
-        archive.writestr("dragon-gate.scn.json", json.dumps(scenario))
-    return path, manifest
+    return write_scenario_package(path, scenario)
 
 
 def write_malformed_scenario_bundle(path: Path) -> tuple[Path, dict]:
-    manifest = {
-        "bundleType": "scenario",
-        "schemaVersion": "0.1",
-        "scenarioId": "dragon-gate",
-        "producedBy": "build",
-        "handoffTo": "prepare",
-        "primary": {"role": "scenario", "file": "dragon-gate.scn.json"},
-    }
-    with ZipFile(path, "w") as archive:
-        archive.writestr("manifest.json", json.dumps(manifest))
-        archive.writestr("dragon-gate.scn.json", b'{"meta": ')
-    return path, manifest
+    scenario = b'{"meta": '
+    return write_scenario_package(path, scenario)
 
 
 def write_scenario_bundle_with_rule_package(path: Path) -> tuple[Path, dict]:
     rule_dir = "deps/obsidian-gate-core@0.1.0.ruleengine"
     rule_manifest_file = f"{rule_dir}/obsidian-gate-core.ruleengine.json"
-    manifest = {
-        "bundleType": "scenario",
-        "schemaVersion": "0.1",
-        "scenarioId": "dragon-gate",
-        "producedBy": "build",
-        "handoffTo": "prepare",
-        "primary": {"role": "scenario", "file": "dragon-gate.scn.json"},
-        "vendoredDependencies": [
-            {
-                "role": "rule-engine",
-                "package": "obsidian-gate-core",
-                "version": "0.1.0",
-                "file": rule_manifest_file,
-                "members": [
-                    f"{rule_dir}/engine.py",
-                    f"{rule_dir}/content-schema.json",
-                ],
-            }
+    rule_dependency = {
+        "role": "rule-engine",
+        "package": "obsidian-gate-core",
+        "version": "0.1.0",
+        "file": rule_manifest_file,
+        "members": [
+            f"{rule_dir}/engine.py",
+            f"{rule_dir}/content-schema.json",
         ],
     }
     scenario = {
@@ -182,13 +138,168 @@ def write_scenario_bundle_with_rule_package(path: Path) -> tuple[Path, dict]:
         "        return ['creation gate blocked']\n"
         "    return []\n"
     )
-    with ZipFile(path, "w") as archive:
-        archive.writestr("manifest.json", json.dumps(manifest))
-        archive.writestr("dragon-gate.scn.json", json.dumps(scenario))
-        archive.writestr(rule_manifest_file, json.dumps(rule_manifest))
-        archive.writestr(f"{rule_dir}/engine.py", engine)
-        archive.writestr(f"{rule_dir}/content-schema.json", json.dumps(content_schema))
-    return path, manifest
+    return write_scenario_package(
+        path,
+        scenario,
+        dependencies=[
+            {
+                "manifestEntry": rule_dependency,
+                "members": [
+                    {"target": rule_manifest_file, "content": rule_manifest},
+                    {"target": f"{rule_dir}/engine.py", "content": engine},
+                    {"target": f"{rule_dir}/content-schema.json", "content": content_schema},
+                ],
+            }
+        ],
+    )
+
+
+def package_member(
+    member_id: str,
+    role: str,
+    path: str,
+    *,
+    visibility: str = "group",
+    read_priority: str = "read-first",
+) -> ArtifactMember:
+    return ArtifactMember(
+        id=member_id,
+        path=path,
+        role=role,
+        media_type=media_type_for_path(path),
+        schema=None,
+        sha256="",
+        size_bytes=0,
+        visibility=visibility,
+        summary=member_id,
+        read_priority=read_priority,
+        chunking=None,
+    )
+
+
+def media_type_for_path(path: str) -> str:
+    if path.endswith(".json"):
+        return "application/json"
+    if path.endswith(".md"):
+        return "text/markdown"
+    if path.endswith(".py"):
+        return "text/x-python"
+    return "application/octet-stream"
+
+
+def dependency_members(dependencies: list[dict]) -> tuple[list[ArtifactMember], dict]:
+    members: list[ArtifactMember] = []
+    contents: dict = {}
+    for package_index, dependency in enumerate(dependencies, start=1):
+        for index, payload in enumerate(dependency.get("members") or []):
+            target = payload["target"]
+            member_id = f"dependency.rule.{package_index}"
+            if index:
+                member_id = f"{member_id}.member.{index}"
+            role = "rule-package-manifest"
+            if target.endswith(".py"):
+                role = "rule-entry"
+            elif target.endswith(".json") and index:
+                role = "rule-schema"
+            members.append(
+                package_member(
+                    member_id,
+                    role,
+                    target,
+                    read_priority="on-demand",
+                )
+            )
+            contents[member_id] = payload["content"]
+    return members, contents
+
+
+def write_scenario_package(
+    path: Path,
+    scenario: dict | bytes,
+    *,
+    dependencies: list[dict] | None = None,
+) -> tuple[Path, dict]:
+    dependencies = dependencies or []
+    scenario_json = scenario if isinstance(scenario, dict) else {}
+    player_setup = scenario_json.get("playerSetup") or {}
+    manifest = ArtifactManifest(
+        artifact_format_version="1.0",
+        package_kind="artifact-package",
+        domain_type="scenario",
+        schema_version="0.1",
+        id="dragon-gate",
+        title="dragon-gate",
+        stage=PackageStage(produced_by="build", handoff_to="prepare"),
+        primary_member_id="scenario.main",
+        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        source={"type": "test", "groupId": "100", "ownerUserId": "200"},
+        capabilities={
+            "scenario": {
+                "mainMemberId": "scenario.main",
+                "lobbyMemberId": "scenario.lobby",
+                "playerSetupMemberId": "scenario.player-setup",
+            },
+            "prepare": {"readFirst": ["scenario.lobby", "scenario.player-setup"]},
+        },
+        dependencies=[dependency["manifestEntry"] for dependency in dependencies],
+    )
+    meta = scenario_json.get("meta") or {}
+    lobby = {
+        "scenarioId": meta.get("scenarioId") or "dragon-gate",
+        "contentMode": meta.get("contentMode", "authored-scenario"),
+        "briefSpoilerFree": player_setup.get("briefSpoilerFree", ""),
+        "partySize": player_setup.get("partySize", {}),
+        "castingOptions": player_setup.get("castingOptions", []),
+        "difficultyPresets": scenario_json.get("difficultyPresets", []),
+        "optionalRules": player_setup.get("optionalRules", []),
+    }
+    for key in ("authorityDistribution", "worldGenProtocol"):
+        if key in meta:
+            lobby[key] = meta[key]
+    extra_members, extra_contents = dependency_members(dependencies)
+    spec = ArtifactPackageSpec(
+        manifest=manifest,
+        members=[
+            package_member("scenario.main", "scenario", "content/scenario.json"),
+            package_member("scenario.lobby", "scenario-lobby", "content/lobby.json"),
+            package_member(
+                "scenario.player-setup",
+                "scenario-player-setup",
+                "content/player-setup.json",
+            ),
+            package_member("provenance.build", "provenance", "content/provenance-build.json"),
+            package_member(
+                "validation.scenario",
+                "validation-report",
+                "audit/validation-scenario.json",
+                visibility="audit",
+                read_priority="audit-only",
+            ),
+            package_member("index.human", "human-index", "content/index.md"),
+            *extra_members,
+        ],
+        ai_index={
+            "profiles": {
+                "prepare": {
+                    "readFirst": ["scenario.lobby", "scenario.player-setup"],
+                    "readOnDemand": ["scenario.main"],
+                }
+            }
+        },
+        visibility=VisibilityPolicy(default="allow"),
+        provenance={"producingStage": "build"},
+        member_contents={
+            "scenario.main": scenario,
+            "scenario.lobby": lobby,
+            "scenario.player-setup": player_setup,
+            "provenance.build": {"producingStage": "build"},
+            "validation.scenario": {"status": "valid"},
+            "index.human": "# dragon-gate\n",
+            **extra_contents,
+        },
+    )
+    written = ArtifactPackageWriter(path.parent).write(spec, file_name=path.name)
+    return written.path, manifest.to_json_dict()
 
 
 def add_scenario_artifact(engine, path: Path, manifest: dict) -> str:
@@ -196,7 +307,7 @@ def add_scenario_artifact(engine, path: Path, manifest: dict) -> str:
         return add_artifact(
             session,
             ArtifactRecord(
-                kind="scenario-bundle",
+                kind="artifact-package",
                 project_id=None,
                 path=str(path),
                 sha256="9" * 64,
@@ -204,8 +315,17 @@ def add_scenario_artifact(engine, path: Path, manifest: dict) -> str:
                 schema_name=None,
                 validation_status="valid",
                 validation_report=None,
-                bundle_status="valid",
-                bundle_manifest=manifest,
+                bundle_status="not_bundle",
+                bundle_manifest=None,
+                package_format_version=manifest["artifactFormatVersion"],
+                package_kind=manifest["packageKind"],
+                domain_type=manifest["domainType"],
+                stage_produced_by=manifest["stage"]["producedBy"],
+                stage_handoff_to=manifest["stage"]["handoffTo"],
+                primary_member_id=manifest["primaryMemberId"],
+                manifest=manifest,
+                group_id=(manifest.get("source") or {}).get("groupId"),
+                owner_user_id=(manifest.get("source") or {}).get("ownerUserId"),
                 source={"type": "test"},
             ),
         ).id
@@ -214,7 +334,7 @@ def add_scenario_artifact(engine, path: Path, manifest: dict) -> str:
 def prepared_artifacts(engine) -> list[dict]:
     with session_scope(engine) as session:
         records = session.scalars(
-            select(ArtifactRecord).where(ArtifactRecord.kind == "prepared-bundle")
+            select(ArtifactRecord).where(ArtifactRecord.domain_type == "prepared-session")
         )
         return [
             {
@@ -224,6 +344,13 @@ def prepared_artifacts(engine) -> list[dict]:
                 "bundle_status": artifact.bundle_status,
                 "validation_status": artifact.validation_status,
                 "source": artifact.source,
+                "manifest": artifact.manifest,
+                "package_format_version": artifact.package_format_version,
+                "package_kind": artifact.package_kind,
+                "domain_type": artifact.domain_type,
+                "stage_produced_by": artifact.stage_produced_by,
+                "stage_handoff_to": artifact.stage_handoff_to,
+                "primary_member_id": artifact.primary_member_id,
             }
             for artifact in records
         ]
@@ -281,7 +408,13 @@ def session_draft_with_extension(extension: dict) -> dict:
 
 def session_draft_with_seat() -> dict:
     draft = session_draft()
-    draft["seats"] = [{"seatId": "s1", "pcId": "pc_drake"}]
+    draft["seats"] = [
+        {
+            "seatId": "s1",
+            "pcId": "pc_drake",
+            "secretObjective": "Open the gate alone.",
+        }
+    ]
     return draft
 
 
@@ -304,7 +437,7 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal.db'}")
     create_tables(engine)
     scenario_path, scenario_manifest = write_scenario_bundle(
-        tmp_path / "dragon-gate.scenario-bundle.zip"
+        tmp_path / "dragon-gate.artifact-package.zip"
     )
     scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
     validator = RecordingValidationBridge(ok=True)
@@ -342,9 +475,15 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
     assert "path" not in result["preparedBundle"]
     [artifact] = prepared_artifacts(engine)
     assert artifact["id"] == artifact_id
-    assert artifact["kind"] == "prepared-bundle"
+    assert artifact["kind"] == "artifact-package"
     assert artifact["bundle_status"] == "valid"
     assert artifact["validation_status"] == "valid"
+    assert artifact["package_format_version"] == "1.0"
+    assert artifact["package_kind"] == "artifact-package"
+    assert artifact["domain_type"] == "prepared-session"
+    assert artifact["stage_produced_by"] == "prepare"
+    assert artifact["stage_handoff_to"] == "run"
+    assert artifact["primary_member_id"] == "session.public"
     assert artifact["source"]["sourceArtifactId"] == scenario_artifact_id
     assert artifact["source"]["groupId"] == "100"
     assert artifact["source"]["userId"] == "200"
@@ -353,27 +492,34 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
     bundle_path = Path(artifact["path"])
     assert bundle_path.exists()
     with ZipFile(bundle_path, "r") as archive:
-        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
-        sealed_session = json.loads(
-            archive.read("dragon-gate.session.json").decode("utf-8")
-        )
-        run_state = json.loads(archive.read("dragon-gate.run.json").decode("utf-8"))
-        carried_scenario = json.loads(
-            archive.read("dragon-gate.scn.json").decode("utf-8")
-        )
+        names = set(archive.namelist())
+        manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
+        members = json.loads(archive.read("members.json").decode("utf-8"))["members"]
+        sealed_session = json.loads(archive.read("content/session-public.json").decode("utf-8"))
+        run_public = json.loads(archive.read("runtime/initial-public.json").decode("utf-8"))
+        run_gm = json.loads(archive.read("runtime/initial-gm.json").decode("utf-8"))
+        carried_scenario = json.loads(archive.read("content/scenario.json").decode("utf-8"))
 
-    assert manifest["bundleType"] == "prepared"
-    assert manifest["producedBy"] == "prepare"
-    assert manifest["handoffTo"] == "run"
-    assert manifest["primary"] == {"role": "session", "file": "dragon-gate.session.json"}
-    assert manifest["carriedScenario"] == {"file": "dragon-gate.scn.json"}
-    assert manifest["liveSave"] == {"file": "dragon-gate.run.json"}
+    assert "manifest.json" not in names
+    assert manifest["domainType"] == "prepared-session"
+    assert manifest["stage"] == {"producedBy": "prepare", "handoffTo": "run"}
+    assert manifest["primaryMemberId"] == "session.public"
+    assert {member["id"] for member in members} >= {
+        "session.public",
+        "scenario.carried",
+        "run.initial-public",
+        "run.initial-gm",
+        "provenance.prepare",
+        "validation.prepared-session",
+        "index.human",
+    }
     assert sealed_session == session_draft()
-    assert run_state["activeScenario"]["scenarioId"] == "dragon-gate"
-    assert run_state["activeScenario"]["sessionRef"] == "dragon-gate.session.json"
-    assert run_state["party"][0]["id"] == "pc_drake"
+    assert sealed_session["meta"]["scenarioId"] == "dragon-gate"
+    assert run_public["activeScenario"]["scenarioId"] == "dragon-gate"
+    assert run_gm["activeScenario"]["scenarioId"] == "dragon-gate"
+    assert run_gm["party"][0]["id"] == "pc_drake"
     assert carried_scenario["playerSetup"]["briefSpoilerFree"] == "A dragon gate waits."
-    assert validator.calls[0]["path"].name == "dragon-gate.session.json"
+    assert validator.calls[0]["path"].name == "session-public.json"
     assert bundle_bridge.calls == [bundle_path]
 
 
@@ -381,7 +527,7 @@ def test_seal_prepared_bundle_rejects_missing_table_confirmation(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-confirm.db'}")
     create_tables(engine)
     scenario_path, scenario_manifest = write_scenario_bundle(
-        tmp_path / "dragon-gate.scenario-bundle.zip"
+        tmp_path / "dragon-gate.artifact-package.zip"
     )
     scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
     tools = StagePrepareBundleTools(
@@ -424,7 +570,7 @@ def test_seal_prepared_bundle_rejects_missing_private_safety_term(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-private-safety.db'}")
     create_tables(engine)
     scenario_path, scenario_manifest = write_scenario_bundle(
-        tmp_path / "dragon-gate.scenario-bundle.zip"
+        tmp_path / "dragon-gate.artifact-package.zip"
     )
     scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
     tools = StagePrepareBundleTools(
@@ -473,7 +619,7 @@ def test_seal_prepared_bundle_rejects_incomplete_session_readiness(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-incomplete.db'}")
     create_tables(engine)
     scenario_path, scenario_manifest = write_scenario_bundle(
-        tmp_path / "dragon-gate.scenario-bundle.zip"
+        tmp_path / "dragon-gate.artifact-package.zip"
     )
     scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
     tools = StagePrepareBundleTools(
@@ -516,7 +662,7 @@ def test_seal_prepared_bundle_uses_source_mode_over_spoofed_workspace_lobby(tmp_
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-spoofed-mode.db'}")
     create_tables(engine)
     scenario_path, scenario_manifest = write_scenario_bundle(
-        tmp_path / "dragon-gate.scenario-bundle.zip"
+        tmp_path / "dragon-gate.artifact-package.zip"
     )
     scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
     tools = StagePrepareBundleTools(
@@ -559,7 +705,7 @@ def test_seal_prepared_bundle_returns_unreadable_for_malformed_source_json(tmp_p
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-malformed.db'}")
     create_tables(engine)
     scenario_path, scenario_manifest = write_malformed_scenario_bundle(
-        tmp_path / "dragon-gate.scenario-bundle.zip"
+        tmp_path / "dragon-gate.artifact-package.zip"
     )
     scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
     tools = StagePrepareBundleTools(
@@ -596,7 +742,7 @@ def test_seal_prepared_bundle_allows_toolkit_without_characters_or_difficulty(tm
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-toolkit.db'}")
     create_tables(engine)
     scenario_path, scenario_manifest = write_toolkit_scenario_bundle(
-        tmp_path / "dragon-gate.scenario-bundle.zip"
+        tmp_path / "dragon-gate.artifact-package.zip"
     )
     scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
     tools = StagePrepareBundleTools(
@@ -634,13 +780,13 @@ def test_seal_prepared_bundle_allows_toolkit_without_characters_or_difficulty(tm
     [artifact] = prepared_artifacts(engine)
     with ZipFile(Path(artifact["path"]), "r") as archive:
         sealed_session = json.loads(
-            archive.read("dragon-gate.session.json").decode("utf-8")
+            archive.read("content/session-public.json").decode("utf-8")
         )
-        run_state = json.loads(archive.read("dragon-gate.run.json").decode("utf-8"))
+        run_gm = json.loads(archive.read("runtime/initial-gm.json").decode("utf-8"))
     assert sealed_session["tableGenSetup"]["initialWorld"]["places"] == ["rain garden"]
     assert sealed_session["playerCharacters"] == []
     assert "selectedDifficulty" not in sealed_session
-    assert run_state["party"] == []
+    assert run_gm["party"] == []
 
 
 def test_seal_prepared_bundle_allows_hybrid_table_generation_without_authored_choices(
@@ -649,7 +795,7 @@ def test_seal_prepared_bundle_allows_hybrid_table_generation_without_authored_ch
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-hybrid.db'}")
     create_tables(engine)
     scenario_path, scenario_manifest = write_hybrid_scenario_bundle(
-        tmp_path / "dragon-gate.scenario-bundle.zip"
+        tmp_path / "dragon-gate.artifact-package.zip"
     )
     scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
     tools = StagePrepareBundleTools(
@@ -684,7 +830,7 @@ def test_seal_prepared_bundle_allows_hybrid_table_generation_without_authored_ch
     [artifact] = prepared_artifacts(engine)
     with ZipFile(Path(artifact["path"]), "r") as archive:
         sealed_session = json.loads(
-            archive.read("dragon-gate.session.json").decode("utf-8")
+            archive.read("content/session-public.json").decode("utf-8")
         )
     assert sealed_session["tableGenSetup"]["initialWorld"]["places"] == ["rain garden"]
     assert sealed_session["playerCharacters"] == []
@@ -695,7 +841,7 @@ def test_seal_prepared_bundle_rejects_toolkit_without_table_generation_setup(tmp
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-toolkit-missing.db'}")
     create_tables(engine)
     scenario_path, scenario_manifest = write_toolkit_scenario_bundle(
-        tmp_path / "dragon-gate.scenario-bundle.zip"
+        tmp_path / "dragon-gate.artifact-package.zip"
     )
     scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
     tools = StagePrepareBundleTools(
@@ -740,7 +886,7 @@ def test_seal_prepared_bundle_validates_prepare_content_extensions(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal.db'}")
     create_tables(engine)
     scenario_path, scenario_manifest = write_scenario_bundle_with_rule_package(
-        tmp_path / "dragon-gate.scenario-bundle.zip"
+        tmp_path / "dragon-gate.artifact-package.zip"
     )
     scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
     tools = StagePrepareBundleTools(
@@ -782,18 +928,18 @@ def test_seal_prepared_bundle_validates_prepare_content_extensions(tmp_path):
     [artifact] = prepared_artifacts(engine)
     with ZipFile(Path(artifact["path"]), "r") as archive:
         sealed_session = json.loads(
-            archive.read("dragon-gate.session.json").decode("utf-8")
+            archive.read("content/session-public.json").decode("utf-8")
         )
-        run_state = json.loads(archive.read("dragon-gate.run.json").decode("utf-8"))
+        run_public = json.loads(archive.read("runtime/initial-public.json").decode("utf-8"))
     assert sealed_session["contentExtensions"] == [extension]
-    assert run_state["contentExtensions"] == [extension]
+    assert run_public["contentExtensions"] == [extension]
 
 
 def test_seal_prepared_bundle_rejects_invalid_prepare_content_extensions(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal.db'}")
     create_tables(engine)
     scenario_path, scenario_manifest = write_scenario_bundle_with_rule_package(
-        tmp_path / "dragon-gate.scenario-bundle.zip"
+        tmp_path / "dragon-gate.artifact-package.zip"
     )
     scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
     tools = StagePrepareBundleTools(
@@ -846,7 +992,7 @@ def test_seal_prepared_bundle_records_prepare_seat_bindings_as_source_metadata(t
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal.db'}")
     create_tables(engine)
     scenario_path, scenario_manifest = write_scenario_bundle(
-        tmp_path / "dragon-gate.scenario-bundle.zip"
+        tmp_path / "dragon-gate.artifact-package.zip"
     )
     scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
     tools = StagePrepareBundleTools(
@@ -882,6 +1028,17 @@ def test_seal_prepared_bundle_records_prepare_seat_bindings_as_source_metadata(t
     assert result["ok"] is True
     [artifact] = prepared_artifacts(engine)
     assert artifact["source"]["prepareSeatBindings"] == {"200": "s1"}
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        members = json.loads(archive.read("members.json").decode("utf-8"))["members"]
+        sealed_session = json.loads(
+            archive.read("content/session-public.json").decode("utf-8")
+        )
+    private_members = [
+        member for member in members if member["role"] == "session-seat-private"
+    ]
+    assert private_members[0]["id"] == "session.private-seat-s1"
+    assert private_members[0]["path"] == "private/session-seat-s1.json"
+    assert "secretObjective" not in json.dumps(sealed_session, ensure_ascii=False)
 
 
 def test_seal_prepared_bundle_rejects_missing_source_scenario_without_registering(tmp_path):
@@ -910,7 +1067,7 @@ def test_seal_prepared_bundle_rejects_validation_failure_without_registering(tmp
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal.db'}")
     create_tables(engine)
     scenario_path, scenario_manifest = write_scenario_bundle(
-        tmp_path / "dragon-gate.scenario-bundle.zip"
+        tmp_path / "dragon-gate.artifact-package.zip"
     )
     scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
     tools = StagePrepareBundleTools(
