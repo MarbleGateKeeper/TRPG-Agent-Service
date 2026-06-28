@@ -25,10 +25,6 @@ class BuildArtifactRegistrar:
             "draftId": draft_id,
         }
         source.update(runtime_source_context(workspace))
-        manifest_source = manifest.get("source") if isinstance(manifest.get("source"), dict) else {}
-        for key in ("stageSessionId", "ownerUserId", "userId", "groupId"):
-            if key in source:
-                manifest_source[key] = source[key]
         artifact = ArtifactRecord(
             kind="artifact-package",
             project_id=None,
@@ -48,7 +44,7 @@ class BuildArtifactRegistrar:
             stage_produced_by=_stage_value(manifest, "producedBy"),
             stage_handoff_to=_stage_value(manifest, "handoffTo"),
             primary_member_id=_string_or_none(manifest.get("primaryMemberId")),
-            manifest={**manifest, "source": manifest_source},
+            manifest=manifest,
             group_id=_text(source.get("groupId")),
             owner_user_id=_text(source.get("ownerUserId")),
             stage_session_id=_text(source.get("stageSessionId")),
@@ -75,10 +71,6 @@ class BuildArtifactRegistrar:
         source.update(runtime_source_context(workspace))
         if source_verification is not None:
             source["rulePackageVerification"] = source_verification
-        manifest_source = manifest.get("source") if isinstance(manifest.get("source"), dict) else {}
-        for key in ("stageSessionId", "ownerUserId", "userId", "groupId"):
-            if key in source:
-                manifest_source[key] = source[key]
         artifact = ArtifactRecord(
             kind="artifact-package",
             project_id=None,
@@ -98,7 +90,7 @@ class BuildArtifactRegistrar:
             stage_produced_by=_stage_value(manifest, "producedBy"),
             stage_handoff_to=_stage_value(manifest, "handoffTo"),
             primary_member_id=_string_or_none(manifest.get("primaryMemberId")),
-            manifest={**manifest, "source": manifest_source},
+            manifest=manifest,
             group_id=_text(source.get("groupId")),
             owner_user_id=_text(source.get("ownerUserId")),
             stage_session_id=_text(source.get("stageSessionId")),

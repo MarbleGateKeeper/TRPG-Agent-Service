@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -10,6 +11,7 @@ from sqlalchemy.engine import Engine
 
 from trpg_service.artifact_packages import ArtifactPackageReader
 from trpg_service.artifact_packages import ArtifactPackageError
+from trpg_service.artifacts.hashing import sha256_file
 from trpg_service.build_workbench.readiness import build_workbench_readiness
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
@@ -503,6 +505,8 @@ class StageBuildBundleTools:
         if not path.is_file():
             return {"ok": False, "reason": "dependency_artifact_path_not_found"}
         if artifact.kind == "artifact-package":
+            if artifact.sha256 != sha256_file(path):
+                return {"ok": False, "reason": "dependency_artifact_hash_mismatch"}
             return self._v1_dependency_from_artifact(path, dependency_type)
         try:
             with ZipFile(path, "r") as archive:
@@ -534,14 +538,14 @@ class StageBuildBundleTools:
         try:
             reader = ArtifactPackageReader(path)
             reader.validate_metadata()
-            member_paths = {
-                member.id: member.path
+            members_by_id = {
+                member.id: member
                 for member in reader.all_members()
             }
             with ZipFile(path, "r") as archive:
                 if dependency_type == "background-package":
-                    return self._v1_background_dependency(archive, member_paths)
-                return self._v1_rule_dependency(archive, member_paths)
+                    return self._v1_background_dependency(archive, members_by_id)
+                return self._v1_rule_dependency(archive, members_by_id)
         except (
             ArtifactPackageError,
             OSError,
@@ -554,12 +558,17 @@ class StageBuildBundleTools:
     def _v1_background_dependency(
         self,
         archive: ZipFile,
-        member_paths: dict[str, str],
+        members_by_id: dict,
     ) -> dict:
-        primary_file = member_paths.get("background.main")
-        if primary_file is None:
+        package_bytes = _verified_v1_member_payload(
+            archive,
+            members_by_id,
+            "background.main",
+        )
+        if package_bytes is None:
             return {"ok": False, "reason": "dependency_primary_missing"}
-        package_bytes = archive.read(primary_file)
+        if isinstance(package_bytes, dict):
+            return package_bytes
         package = json.loads(package_bytes.decode("utf-8"))
         meta = package.get("meta") if isinstance(package.get("meta"), dict) else {}
         package_id = self._safe_bundle_id(_request_string(meta, "id") or "background-package")
@@ -578,12 +587,17 @@ class StageBuildBundleTools:
     def _v1_rule_dependency(
         self,
         archive: ZipFile,
-        member_paths: dict[str, str],
+        members_by_id: dict,
     ) -> dict:
-        primary_file = member_paths.get("rule.manifest")
-        if primary_file is None:
+        package_bytes = _verified_v1_member_payload(
+            archive,
+            members_by_id,
+            "rule.manifest",
+        )
+        if package_bytes is None:
             return {"ok": False, "reason": "dependency_primary_missing"}
-        package_bytes = archive.read(primary_file)
+        if isinstance(package_bytes, dict):
+            return package_bytes
         package = json.loads(package_bytes.decode("utf-8"))
         meta = package.get("meta") if isinstance(package.get("meta"), dict) else {}
         package_id = self._safe_bundle_id(_request_string(meta, "id") or "rule-package")
@@ -591,13 +605,27 @@ class StageBuildBundleTools:
         base_dir = f"deps/{package_id}@{self._safe_bundle_id(version)}.ruleengine"
         primary_target = f"{base_dir}/{package_id}.ruleengine.json"
         copied_members = [{"target": primary_target, "content": package_bytes}]
+        target_paths = {primary_target}
         manifest_members: list[str] = []
-        for member_id, relative_member in self._v1_rule_dependency_members(member_paths):
-            source_member = member_paths[member_id]
+        for member_id, relative_member in self._v1_rule_dependency_members(members_by_id):
             target_member = f"{base_dir}/{relative_member}"
-            copied_members.append(
-                {"target": target_member, "content": archive.read(source_member)}
+            if target_member in target_paths:
+                return {
+                    "ok": False,
+                    "reason": "dependency_member_target_collision",
+                    "target": target_member,
+                }
+            target_paths.add(target_member)
+            member_bytes = _verified_v1_member_payload(
+                archive,
+                members_by_id,
+                member_id,
             )
+            if isinstance(member_bytes, dict):
+                return member_bytes
+            if member_bytes is None:
+                return {"ok": False, "reason": "dependency_member_missing"}
+            copied_members.append({"target": target_member, "content": member_bytes})
             manifest_members.append(target_member)
         return {
             "manifestEntry": {
@@ -612,19 +640,19 @@ class StageBuildBundleTools:
 
     def _v1_rule_dependency_members(
         self,
-        member_paths: dict[str, str],
+        members_by_id: dict,
     ) -> list[tuple[str, str]]:
         members: list[tuple[str, str]] = []
         for member_id, relative_member in (
             ("rule.entry", "engine.py"),
             ("rule.doc", "rules.md"),
         ):
-            if member_id in member_paths:
+            if member_id in members_by_id:
                 members.append((member_id, relative_member))
-        for member_id, member_path in sorted(member_paths.items()):
+        for member_id, member in sorted(members_by_id.items()):
             if not member_id.startswith("rule.content."):
                 continue
-            relative_member = safe_zip_member_path(member_path)
+            relative_member = safe_zip_member_path(member.path)
             if relative_member is not None:
                 members.append((member_id, relative_member))
         return members
@@ -874,3 +902,34 @@ def _artifact_manifest_from_path(path: Path) -> dict:
     if not isinstance(manifest, dict):
         raise ValueError("artifact package manifest must be an object")
     return manifest
+
+
+def _verified_v1_member_payload(
+    archive: ZipFile,
+    members_by_id: dict,
+    member_id: str,
+) -> bytes | dict | None:
+    member = members_by_id.get(member_id)
+    if member is None:
+        return None
+    try:
+        payload = archive.read(member.path)
+    except KeyError:
+        return {
+            "ok": False,
+            "reason": "dependency_member_integrity_failed",
+            "member": member_id,
+        }
+    if len(payload) != member.size_bytes:
+        return {
+            "ok": False,
+            "reason": "dependency_member_integrity_failed",
+            "member": member_id,
+        }
+    if member.sha256 and hashlib.sha256(payload).hexdigest() != member.sha256:
+        return {
+            "ok": False,
+            "reason": "dependency_member_integrity_failed",
+            "member": member_id,
+        }
+    return payload

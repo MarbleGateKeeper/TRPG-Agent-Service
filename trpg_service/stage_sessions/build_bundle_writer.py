@@ -536,7 +536,6 @@ def scenario_lobby(scenario: dict, fallback_id: str) -> dict:
             "leverage",
             "contentRefs",
             "pregenRef",
-            "secretObjective",
         ),
     )
     if not casting_options:
@@ -560,7 +559,6 @@ def scenario_lobby(scenario: dict, fallback_id: str) -> dict:
             player_setup.get("optionalRules") or [],
             ("id", "name", "impactSpoilerFree"),
         ),
-        "playerSetup": player_setup,
     }
     if "authorityDistribution" in meta:
         lobby["authorityDistribution"] = meta["authorityDistribution"]
