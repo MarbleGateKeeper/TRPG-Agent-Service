@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import re
 
 from trpg_service.ai.providers.base import ModelToolCall, ModelToolSpec
+from trpg_service.prompt_safety import contains_unsafe_prompt_string
 from trpg_service.runners.tool_loop import strip_json_fence
 from trpg_service.stage_sessions.types import StageToolHandler, StageToolRequest
 
@@ -80,6 +82,15 @@ PRODUCT_STAGE_TOOLS = frozenset().union(
     *STAGE_SPECIFIC_TOOLS.values(),
 )
 
+SAFE_TOOL_PARSE_ERROR_CODES = frozenset(
+    {
+        "invalid_json_arguments",
+        "non_object_json_arguments",
+    }
+)
+GENERIC_TOOL_CALL_ARGUMENTS_INVALID = "tool_call_arguments_invalid"
+_SAFE_TOOL_PARSE_METADATA_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+
 
 def parse_stage_tool_requests(text: str) -> list[StageToolRequest]:
     try:
@@ -152,10 +163,12 @@ def tool_parse_failures_from_model_tool_calls(
         if code is None:
             continue
         failure = {"code": code}
-        if isinstance(call.name, str) and call.name:
-            failure["tool"] = call.name
-        if isinstance(call.id, str) and call.id:
-            failure["requestId"] = call.id
+        tool = _safe_tool_parse_metadata(call.name)
+        if tool is not None:
+            failure["tool"] = tool
+        request_id = _safe_tool_parse_metadata(call.id)
+        if request_id is not None:
+            failure["requestId"] = request_id
         failures.append(failure)
     return failures[:3]
 
@@ -163,12 +176,31 @@ def tool_parse_failures_from_model_tool_calls(
 def _model_tool_call_parse_error(call: ModelToolCall) -> str | None:
     parse_error = getattr(call, "parse_error", None)
     if isinstance(parse_error, str) and parse_error:
-        return parse_error
+        return _safe_tool_call_parse_error_code(parse_error)
     if isinstance(call.arguments, dict):
         legacy_parse_error = call.arguments.get("_parseError")
         if isinstance(legacy_parse_error, str) and legacy_parse_error:
-            return legacy_parse_error
+            return _safe_tool_call_parse_error_code(legacy_parse_error)
     return None
+
+
+def _safe_tool_call_parse_error_code(code: str) -> str:
+    if code in SAFE_TOOL_PARSE_ERROR_CODES:
+        return code
+    return GENERIC_TOOL_CALL_ARGUMENTS_INVALID
+
+
+def _safe_tool_parse_metadata(value: str) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not value:
+        return None
+    if not _SAFE_TOOL_PARSE_METADATA_RE.fullmatch(value):
+        return None
+    if contains_unsafe_prompt_string(value):
+        return None
+    return value
 
 
 def stage_tool_parse_failure(text: str) -> dict | None:

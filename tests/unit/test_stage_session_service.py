@@ -632,6 +632,133 @@ async def test_stage_service_rejects_malformed_native_tool_call_without_exposing
 
 
 @pytest.mark.asyncio
+async def test_stage_service_sanitizes_provider_native_tool_parse_failure_metadata(
+    tmp_path,
+):
+    secret = "token=bw_secret_native"
+
+    class MalformedThenFinalProvider:
+        def __init__(self):
+            self.requests = []
+            self.responses = [
+                ModelResponse(
+                    text="",
+                    tool_calls=[
+                        ModelToolCall(
+                            id=f"call_bad:{secret}",
+                            name=f"record_workspace_note:{secret}",
+                            arguments={},
+                            parse_error=f"invalid JSON near {secret}",
+                        )
+                    ],
+                ),
+                ModelResponse(text="Recovered safely."),
+            ]
+
+        async def complete(self, request):
+            self.requests.append(request)
+            index = min(len(self.requests) - 1, len(self.responses) - 1)
+            return self.responses[index]
+
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'native-safe-metadata.db'}")
+    create_tables(engine)
+    provider = MalformedThenFinalProvider()
+    service = InMemoryStageSessionService(
+        provider=provider,
+        engine=engine,
+        max_tool_rounds=1,
+    )
+
+    first_result = await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+            message_id="web_bad_provider_native",
+            text="save malformed native note",
+            raw={},
+        )
+    )
+    second_result = await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+            message_id="web_after_bad_provider_native",
+            text="continue after malformed native note",
+            raw={},
+        )
+    )
+
+    assert all(secret not in reply for reply in first_result.public_replies)
+    assert second_result.public_replies == ["Recovered safely."]
+    parse_failure_events = [
+        event for event in service.events if event["kind"] == "tool-parse-failure"
+    ]
+    assert parse_failure_events == [
+        {
+            "kind": "tool-parse-failure",
+            "payload": {
+                "stage": "build-world",
+                "code": "tool_call_arguments_invalid",
+            },
+        }
+    ]
+
+    with session_scope(engine) as session:
+        stage_session = get_or_create_stage_session(
+            session,
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+        )
+        persisted_events = [
+            {"kind": event.kind, "payload": dict(event.payload)}
+            for event in list_stage_session_events(session, stage_session.id)
+        ]
+
+    assert "bw_secret_native" not in str(service.events)
+    assert "bw_secret_native" not in json.dumps(persisted_events, ensure_ascii=False)
+    assert "bw_secret_native" not in json.dumps(service.recent_events, ensure_ascii=False)
+    assert "bw_secret_native" not in json.dumps(
+        provider.requests[1].messages,
+        ensure_ascii=False,
+    )
+    recent_events_prompt = next(
+        message["content"]
+        for message in provider.requests[1].messages
+        if message["content"].startswith("STAGE_RECENT_EVENTS\n")
+    )
+    recent_events = json.loads(
+        recent_events_prompt.removeprefix("STAGE_RECENT_EVENTS\n")
+    )
+    assert [
+        event for event in recent_events if event["kind"] == "tool-parse-failure"
+    ] == [
+        {
+            "kind": "tool-parse-failure",
+            "payload": {
+                "stage": "build-world",
+            },
+        }
+    ]
+    assert [
+        event for event in persisted_events if event["kind"] == "tool-parse-failure"
+    ] == [
+        {
+            "kind": "tool-parse-failure",
+            "payload": {
+                "stage": "build-world",
+                "code": "tool_call_arguments_invalid",
+            },
+        }
+    ]
+
+
+@pytest.mark.asyncio
 async def test_stage_session_awaits_async_tool_handler():
     async def fetch_napcat_material(request: dict, workspace: dict) -> dict:
         workspace.setdefault("materials", []).append(request["name"])
