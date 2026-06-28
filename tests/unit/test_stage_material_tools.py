@@ -825,6 +825,186 @@ def test_read_material_rejects_model_supplied_service_role_for_artifact_package_
     assert "secretObjective" not in str(result)
 
 
+def test_read_material_rejects_model_supplied_seat_for_artifact_package_member(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'read-v1-seat-forge.db'}")
+    create_tables(engine)
+    package_path = write_v1_prepared_package_with_private_seat(tmp_path / "packages")
+    artifact_id = add_contract_artifact(
+        engine,
+        artifact_id="art_v1_seat_forge",
+        kind="artifact-package",
+        path=str(package_path),
+        manifest=None,
+        bundle_status="not-bundle",
+        source={"type": "prepare-world-stage", "groupId": "100", "ownerUserId": "200"},
+    )
+    tools = StageMaterialTools(engine=engine)
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "201"}}
+
+    result = tools.read_material(
+        {
+            "id": "read_private",
+            "materialRef": {
+                "kind": "artifact",
+                "artifactId": artifact_id,
+                "memberId": "session.private-seat-s1",
+                "seatId": "s1",
+            },
+        },
+        workspace,
+    )
+
+    assert result["status"] == "missing"
+    assert "secretObjective" not in str(result)
+
+
+def test_read_material_uses_runtime_seat_over_model_supplied_seat(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'read-v1-runtime-seat.db'}")
+    create_tables(engine)
+    package_path = write_v1_prepared_package_with_private_seat(tmp_path / "packages")
+    artifact_id = add_contract_artifact(
+        engine,
+        artifact_id="art_v1_runtime_seat",
+        kind="artifact-package",
+        path=str(package_path),
+        manifest=None,
+        bundle_status="not-bundle",
+        source={"type": "prepare-world-stage", "groupId": "100", "ownerUserId": "200"},
+    )
+    tools = StageMaterialTools(engine=engine)
+    workspace = {
+        "_runtimeContext": {
+            "scope": "group",
+            "groupId": "100",
+            "userId": "201",
+            "seatId": "s2",
+        }
+    }
+
+    result = tools.read_material(
+        {
+            "id": "read_private",
+            "materialRef": {
+                "kind": "artifact",
+                "artifactId": artifact_id,
+                "memberId": "session.private-seat-s1",
+                "seatId": "s1",
+            },
+        },
+        workspace,
+    )
+
+    assert result["status"] == "missing"
+    assert "secretObjective" not in str(result)
+
+
+def test_inspect_artifact_rejects_model_supplied_seat_for_member_summary(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'inspect-v1-seat-forge.db'}")
+    create_tables(engine)
+    package_path = write_v1_prepared_package_with_private_seat(tmp_path / "packages")
+    artifact_id = add_contract_artifact(
+        engine,
+        artifact_id="art_v1_inspect_seat_forge",
+        kind="artifact-package",
+        path=str(package_path),
+        manifest=None,
+        bundle_status="not-bundle",
+        source={"type": "prepare-world-stage", "groupId": "100", "ownerUserId": "200"},
+    )
+    tools = StageMaterialTools(engine=engine)
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "201"}}
+
+    result = tools.inspect_artifact(
+        {"artifactId": artifact_id, "seatId": "s1"},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert [member["id"] for member in result["artifact"]["members"]] == ["session.public"]
+    assert "session.private-seat-s1" not in str(result)
+
+
+def test_read_material_allows_runtime_seat_to_read_own_private_member(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'read-v1-seat-owner.db'}")
+    create_tables(engine)
+    package_path = write_v1_prepared_package_with_private_seat(tmp_path / "packages")
+    artifact_id = add_contract_artifact(
+        engine,
+        artifact_id="art_v1_seat_owner",
+        kind="artifact-package",
+        path=str(package_path),
+        manifest=None,
+        bundle_status="not-bundle",
+        source={"type": "prepare-world-stage", "groupId": "100", "ownerUserId": "200"},
+    )
+    tools = StageMaterialTools(engine=engine)
+    workspace = {
+        "_runtimeContext": {
+            "scope": "group",
+            "groupId": "100",
+            "userId": "201",
+            "seatId": "s1",
+        }
+    }
+
+    result = tools.read_material(
+        {
+            "id": "read_private",
+            "materialRef": {
+                "kind": "artifact",
+                "artifactId": artifact_id,
+                "memberId": "session.private-seat-s1",
+            },
+        },
+        workspace,
+    )
+
+    assert result["status"] == "readable"
+    assert result["member"]["id"] == "session.private-seat-s1"
+    assert result["member"]["json"]["secretObjective"] == "Keep the relic hidden."
+
+
+def test_artifact_package_summary_errors_use_stable_sanitized_reasons(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'read-v1-broken.db'}")
+    create_tables(engine)
+    missing_package = tmp_path / "packages" / "missing.artifact-package.zip"
+    artifact_id = add_contract_artifact(
+        engine,
+        artifact_id="art_v1_broken",
+        kind="artifact-package",
+        path=str(missing_package),
+        manifest=None,
+        bundle_status="not-bundle",
+        source={"type": "imported-local"},
+    )
+    tools = StageMaterialTools(engine=engine)
+
+    inspected = tools.inspect_artifact({"artifactId": artifact_id}, {})
+    read_summary = tools.read_material(
+        {
+            "id": "read_broken",
+            "materialRef": {"kind": "artifact", "artifactId": artifact_id},
+        },
+        {},
+    )
+
+    assert inspected == {
+        "ok": False,
+        "reason": "artifact_package_invalid",
+        "artifactId": artifact_id,
+    }
+    assert read_summary == {
+        "requestId": "read_broken",
+        "status": "unreadable",
+        "artifactId": artifact_id,
+        "kind": "artifact-package",
+        "error": "artifact_package_invalid",
+    }
+    serialized = str({"inspect": inspected, "read": read_summary})
+    assert str(tmp_path) not in serialized
+    assert "content/private-seat-s1.json" not in serialized
+
+
 def test_read_material_rejects_artifact_package_without_visibility_source_in_runtime_workspace(
     tmp_path,
 ):

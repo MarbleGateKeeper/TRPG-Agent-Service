@@ -336,7 +336,7 @@ class StageMaterialTools:
             audience = _audience_context_for_artifact(artifact, request, workspace)
             members = reader.members(audience)
         except (ArtifactPackageError, BadZipFile, OSError, ValueError) as exc:
-            return {"ok": False, "reason": str(exc)}
+            return {"ok": False, "reason": _artifact_package_error_reason(exc)}
         manifest_json = manifest.to_json_dict()
         artifact_payload = {
             "artifactId": artifact.id,
@@ -907,11 +907,10 @@ def _audience_context_for_artifact(
     group_id = _text_or_none(runtime_context.get("groupId"))
     user_id = _text_or_none(runtime_context.get("userId"))
     owner_user_id = _artifact_owner_user_id(artifact)
-    seat_id = (
-        _text_or_none(request.get("seatId"))
-        or _text_or_none(runtime_context.get("seatId"))
-        or _workspace_seat_id(workspace)
-    )
+    is_service = _is_internal_service_context(runtime_context)
+    seat_id = _text_or_none(runtime_context.get("seatId"))
+    if seat_id is None and is_service:
+        seat_id = _text_or_none(request.get("seatId"))
     roles = set()
     if group_id is not None:
         roles.add("group")
@@ -919,7 +918,7 @@ def _audience_context_for_artifact(
         roles.add("owner")
     if seat_id is not None:
         roles.add("seat")
-    if _is_internal_service_context(runtime_context):
+    if is_service:
         roles.add("service")
     return AudienceContext(
         group_id=group_id,
@@ -939,20 +938,22 @@ def _artifact_owner_user_id(artifact) -> str | None:
     )
 
 
-def _workspace_seat_id(workspace: dict) -> str | None:
-    for key in ("seatId", "seat"):
-        value = _text_or_none(workspace.get(key))
-        if value is not None:
-            return value
-    return None
-
-
 def _is_internal_service_context(runtime_context: dict) -> bool:
     if runtime_context.get("scope") == "service":
         return True
     if runtime_context.get("caller") == "service":
         return True
     return False
+
+
+def _artifact_package_error_reason(exc: Exception) -> str:
+    if isinstance(exc, ArtifactPackageError):
+        return exc.reason
+    if isinstance(exc, BadZipFile):
+        return "artifact_package_invalid"
+    if isinstance(exc, OSError):
+        return "artifact_package_unreadable"
+    return "artifact_package_invalid"
 
 
 def _record_or_manifest_value(
