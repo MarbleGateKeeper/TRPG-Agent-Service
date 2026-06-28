@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Sequence
 
 
 ARTIFACT_FORMAT_VERSION = "1.0"
@@ -124,9 +124,10 @@ class ArtifactManifest:
     created_at: datetime
     source: dict[str, Any]
     capabilities: dict[str, Any]
-    dependencies: list[Any]
+    dependencies: Sequence[Any]
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "dependencies", tuple(self.dependencies))
         if self.artifact_format_version != ARTIFACT_FORMAT_VERSION:
             raise ArtifactPackageError(
                 reason="artifact_manifest_invalid",
@@ -170,7 +171,7 @@ class ArtifactManifest:
             "createdAt": self.created_at.isoformat(),
             "source": self.source,
             "capabilities": self.capabilities,
-            "dependencies": self.dependencies,
+            "dependencies": list(self.dependencies),
         }
 
 
@@ -180,7 +181,7 @@ class ArtifactMember:
     path: str
     role: str
     media_type: str
-    schema: str
+    schema: str | None
     sha256: str
     size_bytes: int
     visibility: str
@@ -240,6 +241,7 @@ class ArtifactMember:
 class VisibilityRule:
     member: str
     audience: str
+    seat_id: str | None = None
 
     def __post_init__(self) -> None:
         if not self.member:
@@ -255,18 +257,22 @@ class VisibilityRule:
         )
 
     def to_json_dict(self) -> dict[str, str]:
-        return {
+        result = {
             "member": self.member,
             "audience": self.audience,
         }
+        if self.seat_id is not None:
+            result["seatId"] = self.seat_id
+        return result
 
 
 @dataclass(frozen=True)
 class VisibilityPolicy:
     default: str
-    rules: list[VisibilityRule] = field(default_factory=list)
+    rules: Sequence[VisibilityRule] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "rules", tuple(self.rules))
         if self.default not in {"allow", "deny"}:
             raise ArtifactPackageError(
                 reason="artifact_visibility_invalid",
@@ -283,13 +289,14 @@ class VisibilityPolicy:
 @dataclass(frozen=True)
 class ArtifactPackageSpec:
     manifest: ArtifactManifest
-    members: list[ArtifactMember]
+    members: Sequence[ArtifactMember]
     ai_index: dict[str, Any]
     visibility: VisibilityPolicy
     provenance: dict[str, Any]
     member_contents: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "members", tuple(self.members))
         member_ids = [member.id for member in self.members]
         if len(member_ids) != len(set(member_ids)):
             raise ArtifactPackageError(
@@ -332,9 +339,9 @@ class ArtifactPackageSpec:
 
 @dataclass(frozen=True)
 class AudienceContext:
-    group_id: str
-    owner_user_id: str
-    user_id: str
+    group_id: str | None = None
+    owner_user_id: str | None = None
+    user_id: str | None = None
     seat_id: str | None = None
     roles: frozenset[str] = field(default_factory=frozenset)
 

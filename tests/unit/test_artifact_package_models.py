@@ -58,6 +58,48 @@ def test_manifest_rejects_wrong_package_kind():
     assert "packageKind" in error.value.detail
 
 
+def test_manifest_rejects_wrong_artifact_format_version():
+    with pytest.raises(ArtifactPackageError) as error:
+        ArtifactManifest(
+            artifact_format_version="2.0",
+            package_kind="artifact-package",
+            domain_type="scenario",
+            schema_version="1.0",
+            id="scenario.bad-version",
+            title="Bad Version",
+            stage=PackageStage(produced_by="build", handoff_to="prepare"),
+            primary_member_id="scenario.main",
+            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+            source={"groupId": "100", "ownerUserId": "200"},
+            capabilities={},
+            dependencies=[],
+        )
+
+    assert error.value.reason == "artifact_manifest_invalid"
+    assert "artifactFormatVersion" in error.value.detail
+
+
+def test_manifest_rejects_wrong_domain_type():
+    with pytest.raises(ArtifactPackageError) as error:
+        ArtifactManifest(
+            artifact_format_version="1.0",
+            package_kind="artifact-package",
+            domain_type="document",
+            schema_version="1.0",
+            id="scenario.bad-domain",
+            title="Bad Domain",
+            stage=PackageStage(produced_by="build", handoff_to="prepare"),
+            primary_member_id="scenario.main",
+            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+            source={"groupId": "100", "ownerUserId": "200"},
+            capabilities={},
+            dependencies=[],
+        )
+
+    assert error.value.reason == "artifact_manifest_invalid"
+    assert "domainType" in error.value.detail
+
+
 def test_member_and_visibility_policy_round_trip_to_spec_shape():
     member = ArtifactMember(
         id="scenario.main",
@@ -107,6 +149,91 @@ def test_member_and_visibility_policy_round_trip_to_spec_shape():
     assert spec.member_by_id("scenario.main") is member
 
 
+def test_visibility_rule_serializes_seat_scope_when_present():
+    rule = VisibilityRule(
+        member="session.private-seat-s1",
+        audience="seat",
+        seat_id="s1",
+    )
+
+    assert rule.to_json_dict() == {
+        "member": "session.private-seat-s1",
+        "audience": "seat",
+        "seatId": "s1",
+    }
+
+
+def test_member_allows_schema_less_human_index():
+    member = ArtifactMember(
+        id="index.human",
+        path="index/human.md",
+        role="human-index",
+        media_type="text/markdown",
+        schema=None,
+        sha256="1" * 64,
+        size_bytes=456,
+        visibility="group",
+        summary="Human-readable package index.",
+        read_priority="read-first",
+    )
+
+    assert member.to_json_dict()["schema"] is None
+
+
+def test_spec_members_are_isolated_from_original_list_mutation():
+    member = ArtifactMember(
+        id="scenario.main",
+        path="content/scenario.json",
+        role="scenario",
+        media_type="application/json",
+        schema="trpg.scenario.v1",
+        sha256="0" * 64,
+        size_bytes=123,
+        visibility="group",
+        summary="GM-facing scenario source.",
+        read_priority="on-demand",
+    )
+    members = [member]
+    spec = ArtifactPackageSpec(
+        manifest=ArtifactManifest(
+            artifact_format_version="1.0",
+            package_kind="artifact-package",
+            domain_type="scenario",
+            schema_version="1.0",
+            id="scenario.dragon-gate",
+            title="Dragon Gate",
+            stage=PackageStage(produced_by="build", handoff_to="prepare"),
+            primary_member_id="scenario.main",
+            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+            source={"groupId": "100", "ownerUserId": "200"},
+            capabilities={"canPrepare": True},
+            dependencies=[],
+        ),
+        members=members,
+        ai_index={},
+        visibility=VisibilityPolicy(default="deny", rules=[]),
+        provenance={},
+        member_contents={},
+    )
+
+    members.append(
+        ArtifactMember(
+            id="scenario.injected",
+            path="content/injected.json",
+            role="scenario",
+            media_type="application/json",
+            schema="trpg.scenario.v1",
+            sha256="2" * 64,
+            size_bytes=1,
+            visibility="group",
+            summary="Injected after construction.",
+            read_priority="on-demand",
+        )
+    )
+
+    assert spec.members == (member,)
+
+
 def test_audience_context_normalizes_roles():
     context = AudienceContext(
         group_id="100",
@@ -117,3 +244,22 @@ def test_audience_context_normalizes_roles():
     )
 
     assert context.roles == frozenset({"group", "seat"})
+
+
+def test_audience_context_allows_empty_construction():
+    context = AudienceContext()
+
+    assert context.group_id is None
+    assert context.owner_user_id is None
+    assert context.user_id is None
+    assert context.seat_id is None
+    assert context.roles == frozenset()
+
+
+def test_audience_context_allows_partial_construction_and_normalizes_roles():
+    context = AudienceContext(group_id="100", roles=frozenset({" group ", ""}))
+
+    assert context.group_id == "100"
+    assert context.owner_user_id is None
+    assert context.user_id is None
+    assert context.roles == frozenset({"group"})
