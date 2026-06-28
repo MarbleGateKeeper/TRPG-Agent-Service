@@ -1,7 +1,12 @@
 import json
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
-from trpg_service.artifacts.types import ArtifactKind, detect_artifact_kind, read_artifact_manifest
+from trpg_service.artifacts.types import (
+    MAX_BUNDLE_MANIFEST_BYTES,
+    ArtifactKind,
+    detect_artifact_kind,
+    read_artifact_manifest,
+)
 
 
 def test_detects_compound_json_kinds():
@@ -79,6 +84,34 @@ def test_read_artifact_manifest_rejects_non_object_ai_index(tmp_path):
     source = tmp_path / "invalid-ai-index.artifact-package.zip"
     with ZipFile(source, "w") as archive:
         _write_v1_roots(archive, ai_index=[])
+
+    assert read_artifact_manifest(source) is None
+
+
+def test_read_artifact_manifest_rejects_oversized_sidecar_metadata(tmp_path):
+    source = tmp_path / "oversized-members.artifact-package.zip"
+    with ZipFile(source, "w") as archive:
+        _write_v1_roots(
+            archive,
+            members={
+                **_valid_members_root(),
+                "padding": "x" * (MAX_BUNDLE_MANIFEST_BYTES + 1),
+            },
+        )
+
+    assert read_artifact_manifest(source) is None
+
+
+def test_read_artifact_manifest_rejects_high_compression_sidecar_metadata(tmp_path):
+    source = tmp_path / "compressed-members.artifact-package.zip"
+    with ZipFile(source, "w", compression=ZIP_DEFLATED) as archive:
+        _write_v1_roots(
+            archive,
+            members={
+                **_valid_members_root(),
+                "padding": "x" * (256 * 1024),
+            },
+        )
 
     assert read_artifact_manifest(source) is None
 

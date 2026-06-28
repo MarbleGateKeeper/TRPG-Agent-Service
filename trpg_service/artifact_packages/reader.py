@@ -8,6 +8,11 @@ from pathlib import Path
 from typing import Any
 from zipfile import BadZipFile, LargeZipFile, ZipFile, is_zipfile
 
+from trpg_service.artifacts.types import (
+    MAX_BUNDLE_MANIFEST_BYTES,
+    MAX_BUNDLE_MANIFEST_COMPRESSION_RATIO,
+    _MANIFEST_COMPRESSION_RATIO_MIN_BYTES,
+)
 from trpg_service.artifact_packages.models import (
     ArtifactManifest,
     ArtifactMember,
@@ -98,6 +103,23 @@ def _wrap_parse_error(reason: str, root_file: str, error: Exception) -> Artifact
         reason=reason,
         detail=f"{root_file} is invalid: {error}",
     )
+
+
+def _reject_unsafe_root_metadata(info) -> None:
+    if info.file_size > MAX_BUNDLE_MANIFEST_BYTES:
+        raise ArtifactPackageError(
+            reason="bundle_manifest_too_large",
+            detail=f"{info.filename} is too large",
+        )
+    if (
+        info.file_size > _MANIFEST_COMPRESSION_RATIO_MIN_BYTES
+        and info.compress_size > 0
+        and info.file_size / info.compress_size > MAX_BUNDLE_MANIFEST_COMPRESSION_RATIO
+    ):
+        raise ArtifactPackageError(
+            reason="bundle_manifest_compression_ratio_too_high",
+            detail=f"{info.filename} compression ratio is too high",
+        )
 
 
 class ArtifactPackageReader:
@@ -331,6 +353,8 @@ class ArtifactPackageReader:
         try:
             if self._is_zip:
                 with ZipFile(self.path, "r") as archive:
+                    if name in REQUIRED_ROOT_FILES:
+                        _reject_unsafe_root_metadata(archive.getinfo(name))
                     return archive.read(name)
             candidate = self.path / name
             safe_path = ensure_resolved_under_package_root(

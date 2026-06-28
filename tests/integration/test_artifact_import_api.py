@@ -5,6 +5,7 @@ from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
 
+from trpg_service.artifacts.types import MAX_BUNDLE_MANIFEST_BYTES
 from trpg_service.artifact_packages import (
     ArtifactManifest,
     ArtifactMember,
@@ -332,6 +333,24 @@ def test_import_api_does_not_treat_non_object_ai_index_as_artifact_package(tmp_p
     source = write_v1_package_with_roots(
         tmp_path / "incoming" / "invalid-ai-index.artifact-package.zip",
         ai_index=[],
+    )
+
+    response = client.post("/artifacts/import", json={"sourcePath": str(source)})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["kind"] != "artifact-package"
+    assert payload["manifest"] is None
+
+
+def test_import_api_does_not_treat_oversized_sidecar_as_artifact_package(tmp_path):
+    client = make_client(tmp_path)
+    source = write_v1_package_with_roots(
+        tmp_path / "incoming" / "oversized-members.artifact-package.zip",
+        members={
+            **valid_v1_members_root(),
+            "padding": "x" * (MAX_BUNDLE_MANIFEST_BYTES + 1),
+        },
     )
 
     response = client.post("/artifacts/import", json={"sourcePath": str(source)})
