@@ -1757,6 +1757,11 @@ def test_workbench_frontend_keeps_empty_active_workbench_writable():
     api_source = (frontend_root / "api.ts").read_text(encoding="utf-8")
     app_source = (frontend_root / "App.tsx").read_text(encoding="utf-8")
     copy_source = (frontend_root / "copy.ts").read_text(encoding="utf-8")
+    tsx_sources = {
+        path.relative_to(frontend_root).as_posix(): path.read_text(encoding="utf-8")
+        for path in frontend_root.rglob("*.tsx")
+        if path.name != "main.tsx"
+    }
     content_source = (frontend_root / "components" / "ContentWorkspace.tsx").read_text(
         encoding="utf-8"
     )
@@ -1786,18 +1791,57 @@ def test_workbench_frontend_keeps_empty_active_workbench_writable():
     assert "<code key={patch.id}" not in content_source
     assert "<code>{(patch.structuredPatch" not in inspector_source
 
-    tsx_sources = [app_source, content_source, command_source, home_source, inspector_source]
+    assert "function submitPendingIntent(" in app_source
+    assert "onClick={submitPendingIntent}" in app_source
+    assert "onClick={() => submitCommand(pendingIntentText)}" not in app_source
+
+    assert "components/AppShell.tsx" in tsx_sources
+    assert "components/WorldLayerTree.tsx" in tsx_sources
+    assert "components/MaterialPanel.tsx" in tsx_sources
+    assert "components/DownloadPanel.tsx" in tsx_sources
+
     visible_tsx_text = "\n".join(
         match.strip()
-        for source in tsx_sources
+        for source in tsx_sources.values()
         for match in re.findall(r">([^<>{}]+)<", source)
         if match.strip()
+    )
+    visible_tsx_attributes = "\n".join(
+        match.strip()
+        for source in tsx_sources.values()
+        for match in re.findall(
+            r'\b(?:aria-label|placeholder|title|alt)\s*=\s*"([^"]*)"',
+            source,
+        )
+        if match.strip()
+    )
+    visible_tsx_literals = "\n".join(
+        part.strip()
+        for source in tsx_sources.values()
+        for groups in re.findall(r'(?<![\w.])(?:return|\?|:|=>|\()\s*(?:"([^"]*)"|`([^`]*)`)', source)
+        for part in groups
+        if part.strip()
+        and (
+            re.search(r"[\u4e00-\u9fff]", part)
+            or any(
+                term in part
+                for term in [
+                    "worldLayers",
+                    "contentBlocks",
+                    "stageSessionId",
+                    "ownerToken",
+                    "payload",
+                    "drafted",
+                    "mapped",
+                ]
+            )
+        )
     )
     visible_copy_text = "\n".join(
         re.findall(r':\s*"([^"]*)"', copy_source)
         + re.findall(r'return\s+"([^"]*)"', copy_source)
     )
-    author_visible_text = f"{visible_tsx_text}\n{visible_copy_text}"
+    author_visible_text = f"{visible_tsx_text}\n{visible_tsx_attributes}\n{visible_tsx_literals}\n{visible_copy_text}"
     for expected_copy in [
         "开始整理设定",
         "这个创作台会在长时间没有操作后自动关闭",

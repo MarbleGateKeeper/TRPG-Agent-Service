@@ -97,9 +97,14 @@ export function statusLabel(status?: string | null): string {
 
 export function apiErrorMessage(message: string): string {
   if (
+    message.includes("403") ||
     message.includes("401") ||
     message.includes("missing_owner_token") ||
-    message.includes("invalid_owner_token")
+    message.includes("invalid_owner_token") ||
+    message.includes("token_stage_session_mismatch") ||
+    message.includes("token_owner_mismatch") ||
+    message.includes("owner mismatch") ||
+    message.includes("stage session not found")
   ) {
     return "这条创作台链接无效或已经过期。请回到机器人私聊中使用最新链接。";
   }

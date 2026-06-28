@@ -237,7 +237,7 @@ export default function App() {
             <div className="empty-workbench-intent">
               <span>你刚才想创作：</span>
               <blockquote>{pendingIntentText}</blockquote>
-              <button type="button" disabled={isSendingCommand} onClick={() => submitCommand(pendingIntentText)}>
+              <button type="button" disabled={isSendingCommand} onClick={submitPendingIntent}>
                 开始整理设定
               </button>
             </div>
@@ -363,6 +363,14 @@ export default function App() {
       throw error;
     } finally {
       setIsSendingCommand(false);
+    }
+  }
+
+  async function submitPendingIntent() {
+    try {
+      await submitCommand(pendingIntentText);
+    } catch {
+      // submitCommand already shows the author-facing failure message.
     }
   }
 

@@ -431,6 +431,7 @@ button {
   color: var(--muted);
   font-size: 12px;
   line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .workbench-grid {
@@ -1346,6 +1347,7 @@ button {
   background: rgba(244, 201, 93, 0.08);
   color: var(--text);
   line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 
 .empty-workbench-intent button {
