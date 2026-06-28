@@ -128,15 +128,38 @@ def manifest_summary(manifest) -> dict:
 
 
 def runtime_source_context(workspace: dict) -> dict:
+    session_data = _build_workbench_session(workspace)
     runtime_context = workspace.get("_runtimeContext")
     if not isinstance(runtime_context, dict):
-        return {}
+        runtime_context = {}
     source = {}
-    for source_key, runtime_key in (("groupId", "groupId"), ("userId", "userId")):
-        value = runtime_context.get(runtime_key)
-        if isinstance(value, str) and value.strip():
-            source[source_key] = value.strip()
+    stage_session_id = _text(runtime_context.get("stageSessionId")) or _text(
+        session_data.get("stageSessionId")
+    )
+    owner_user_id = (
+        _text(session_data.get("ownerUserId"))
+        or _text(runtime_context.get("ownerUserId"))
+        or _text(runtime_context.get("userId"))
+    )
+    group_id = _text(session_data.get("groupId")) or _text(runtime_context.get("groupId"))
+    if stage_session_id is not None:
+        source["stageSessionId"] = stage_session_id
+    if owner_user_id is not None:
+        source["ownerUserId"] = owner_user_id
+        source["userId"] = owner_user_id
+    elif _text(runtime_context.get("userId")) is not None:
+        source["userId"] = _text(runtime_context.get("userId"))
+    if group_id is not None:
+        source["groupId"] = group_id
     return source
+
+
+def _build_workbench_session(workspace: dict) -> dict:
+    workbench = workspace.get("buildWorkbench")
+    if not isinstance(workbench, dict):
+        return {}
+    session = workbench.get("session")
+    return session if isinstance(session, dict) else {}
 
 
 def _text(value) -> str | None:

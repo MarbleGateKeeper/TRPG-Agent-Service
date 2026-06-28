@@ -649,6 +649,13 @@ def test_seal_scenario_records_sealed_workbench_metadata(tmp_path):
         bundle_bridge=RecordingBundleBridge(ok=True),
     )
     workspace = workbench_scenario_workspace()
+    workspace["buildWorkbench"]["session"].update(
+        {
+            "stageSessionId": "stg_build_meta",
+            "ownerUserId": "owner-build-meta",
+            "groupId": "group-build-meta",
+        }
+    )
     accept_all_workbench_review_blocks(workspace)
 
     result = tools.seal_scenario_bundle(
@@ -677,6 +684,11 @@ def test_seal_scenario_records_sealed_workbench_metadata(tmp_path):
     }
     assert "path" not in sealed
     assert "path" not in result["scenarioBundle"]
+    [artifact] = scenario_artifacts(engine)
+    assert artifact["source"]["stageSessionId"] == "stg_build_meta"
+    assert artifact["source"]["ownerUserId"] == "owner-build-meta"
+    assert artifact["source"]["userId"] == "owner-build-meta"
+    assert artifact["source"]["groupId"] == "group-build-meta"
 
 
 def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(tmp_path):

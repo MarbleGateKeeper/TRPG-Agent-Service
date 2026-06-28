@@ -423,6 +423,64 @@ def test_preview_includes_downloadable_artifacts_with_retention():
     assert len({layer["id"] for layer in artifact_layers}) == len(artifact_layers)
 
 
+def test_preview_uses_session_sealed_artifact_metadata_for_downloads():
+    workspace = {
+        "buildWorkbench": {
+            "session": {
+                "status": "sealed",
+                "sealedArtifactIds": ["art_scenario"],
+                "artifactRetentionExpiresAt": "2026-07-26T09:00:00+00:00",
+                "sealedArtifacts": {
+                    "scenario": {
+                        "artifactId": "art_scenario",
+                        "kind": "scenario-bundle",
+                        "productType": "scenario",
+                        "draftId": "draft_scn_1",
+                        "sha256": "a" * 64,
+                        "sizeBytes": 456,
+                        "validationStatus": "valid",
+                        "bundleStatus": "valid",
+                        "retentionExpiresAt": "2026-07-27T00:00:00+00:00",
+                        "manifestSummary": {
+                            "bundleType": "scenario",
+                            "primary": {
+                                "role": "scenario",
+                                "file": "safe.scn.json",
+                                "path": r"F:\private\unsafe.scn.json",
+                            },
+                        },
+                        "path": r"F:\private\sealed.zip",
+                    }
+                },
+            }
+        },
+        "buildWorkspace": {
+            "sealedScenarioBundle": {
+                "artifactId": "art_scenario",
+                "draftId": "draft_scn_1",
+                "path": r"F:\private\compat.zip",
+            }
+        },
+    }
+
+    preview = build_workbench_preview("stg_sample", workspace, [])
+
+    assert preview["downloads"] == [
+        {
+            "artifactId": "art_scenario",
+            "manifestSummary": {
+                "bundleType": "scenario",
+                "primary": {"role": "scenario", "file": "safe.scn.json"},
+            },
+            "sha256": "a" * 64,
+            "sizeBytes": 456,
+            "retentionExpiresAt": "2026-07-27T00:00:00+00:00",
+        }
+    ]
+    assert _forbidden_keys(preview["session"]) == []
+    assert _forbidden_keys(preview["downloads"]) == []
+
+
 def test_preview_exposes_uncategorized_content_fallback():
     workspace = {
         "draftVersions": [

@@ -515,8 +515,12 @@ export default function App() {
     setIsReviewMutating(true);
     setOperationStatus(`正在封包${productLabel}...`);
     try {
-      await sealWorkbench(productType);
-      await refreshPreview();
+      const sealed = await sealWorkbench(productType);
+      if (sealed.preview) {
+        applyPreview(sealed.preview);
+      } else {
+        await refreshPreview();
+      }
       setOperationStatus("封包完成。生成的成果会出现在下载区。");
     } catch (error) {
       setOperationStatus(errorMessage(error));

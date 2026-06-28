@@ -1299,7 +1299,12 @@ def test_seal_success_keeps_seal_time_artifact_retention(tmp_path, monkeypatch):
 
     assert response.status_code == 200
     payload = response.json()
+    assert payload["ok"] is True
     assert payload["scenarioBundle"]["artifactId"] == artifact_id
+    assert payload["downloads"][0]["artifactId"] == artifact_id
+    assert payload["session"]["status"] == "sealed"
+    assert payload["preview"]["session"]["status"] == "sealed"
+    assert payload["preview"]["materials"] == payload["preview"]["sourceMaterials"]
     assert str(tmp_path) not in json.dumps(payload)
     with session_scope(client.app.state.engine) as session:
         record = session.get(StageSessionRecord, "stg_workbench_api")
@@ -1319,6 +1324,61 @@ def test_seal_success_keeps_seal_time_artifact_retention(tmp_path, monkeypatch):
         session_response.json()["session"]["artifactRetentionExpiresAt"]
         == expected_retention
     )
+
+
+def test_sealed_token_can_download_until_retention_expires(tmp_path):
+    client = make_client(tmp_path)
+    artifact_file = tmp_path / "downloads" / "sealed.scenario-bundle.zip"
+    artifact_file.parent.mkdir()
+    artifact_bytes = b"sealed scenario bundle bytes"
+    artifact_file.write_bytes(artifact_bytes)
+    with session_scope(client.app.state.engine) as session:
+        artifact = add_artifact(
+            session,
+            ArtifactRecord(
+                kind="scenario-bundle",
+                project_id=None,
+                path=str(artifact_file),
+                sha256="5" * 64,
+                size_bytes=len(artifact_bytes),
+                schema_name=None,
+                validation_status="valid",
+                validation_report=None,
+                bundle_status="valid",
+                bundle_manifest={
+                    "bundleType": "scenario",
+                    "producedBy": "build",
+                    "handoffTo": "prepare",
+                    "primary": {"role": "scenario", "file": "sealed.scn.json"},
+                },
+                source={
+                    "type": "build-world-stage",
+                    "stageSessionId": "stg_workbench_api",
+                    "ownerUserId": "owner-200",
+                    "groupId": "group-100",
+                },
+            ),
+        )
+        artifact_id = artifact.id
+    create_stage_session(
+        client,
+        status="sealed",
+        artifact_retention_expires_at="2026-07-26T09:00:00+00:00",
+        sealed_artifact_ids=[artifact_id],
+    )
+    token = issue_owner_token(
+        client,
+        expires_at=datetime(2026, 7, 26, 9, 0, tzinfo=timezone.utc),
+    )
+
+    response = client.get(
+        f"/build-workbench/api/artifacts/{artifact_id}/download",
+        headers=owner_headers(token),
+    )
+
+    assert response.status_code == 200
+    assert response.content == artifact_bytes
+    assert str(tmp_path) not in json.dumps(dict(response.headers))
 
 
 def test_download_endpoint_requires_owner_cookie(tmp_path):
@@ -1737,6 +1797,13 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
     ]
     for call in expected_app_calls:
         assert call in app_source
+
+    assert "preview?: WorkbenchPreview;" in api_source
+    assert "session?: WorkbenchSession;" in api_source
+    assert "preview: response.preview ? await normalizePreview(response.preview) : undefined" in api_source
+    assert "const sealed = await sealWorkbench(productType);" in app_source
+    assert "if (sealed.preview) {" in app_source
+    assert "applyPreview(sealed.preview);" in app_source
 
     assert '"accepted"' in inspector_source
     assert '"edited"' in inspector_source

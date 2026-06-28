@@ -62,7 +62,7 @@ def build_workbench_preview(stage_session_id, workspace, events) -> dict:
     workbench = _dict_value(workspace.get("buildWorkbench"))
     workspace_build = _dict_value(workspace.get("buildWorkspace"))
     latest_drafts = latest_product_drafts(workspace)
-    session = _session(workbench, workspace)
+    session = _redact_internal_paths(_session(workbench, workspace))
 
     structure_tree: list[dict] = []
     content_blocks: list[dict] = []
@@ -307,6 +307,11 @@ def _artifact_metadata_by_id(
             artifact_id = _artifact_id(record)
             if artifact_id is not None:
                 metadata_by_id[artifact_id] = record
+    sealed_artifacts = _dict_value(_dict_value(build_workbench.get("session")).get("sealedArtifacts"))
+    for record in _metadata_records(sealed_artifacts):
+        artifact_id = _artifact_id(record)
+        if artifact_id is not None:
+            metadata_by_id[artifact_id] = record
     for key in SEALED_WORKSPACE_KEYS:
         record = build_workspace.get(key)
         if isinstance(record, dict):

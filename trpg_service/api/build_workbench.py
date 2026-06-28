@@ -1001,7 +1001,23 @@ async def seal(request: Request):
             raise HTTPException(status_code=409, detail=_redact_paths(result))
         raise HTTPException(status_code=400, detail=_redact_paths(result))
     _finalize_sealed_session(request, context, sealed_artifact_ids(result))
-    return _redact_paths(result)
+    sealed_context = _stage_session_context(request)
+    with session_scope(request.app.state.engine) as session:
+        events = list_stage_session_events(session, sealed_context.stage_session_id)
+    preview_payload = build_workbench_preview(
+        sealed_context.stage_session_id,
+        sealed_context.workspace,
+        events,
+    )
+    preview_payload["materials"] = deepcopy(preview_payload.get("sourceMaterials", []))
+    return _redact_paths(
+        {
+            **result,
+            "session": _session_payload(sealed_context),
+            "preview": preview_payload,
+            "downloads": preview_payload.get("downloads", []),
+        }
+    )
 
 
 @router.post("/delivery/notify-qq")

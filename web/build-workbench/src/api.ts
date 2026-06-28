@@ -252,9 +252,21 @@ export async function rejectPatchProposal(
 export async function sealWorkbench(productType: ProductType): Promise<{
   ok: boolean;
   artifactIds?: string[];
+  preview?: WorkbenchPreview;
+  session?: WorkbenchSession;
   downloads?: DownloadableArtifact[];
 }> {
-  return postJson<{ ok: boolean; artifactIds?: string[]; downloads?: DownloadableArtifact[] }>("/build-workbench/api/seal", {
+  const response = await postJson<{
+    ok: boolean;
+    artifactIds?: string[];
+    preview?: WorkbenchPreviewPayload;
+    session?: WorkbenchSession;
+    downloads?: DownloadableArtifact[];
+  }>("/build-workbench/api/seal", {
     productType,
   });
+  return {
+    ...response,
+    preview: response.preview ? await normalizePreview(response.preview) : undefined,
+  };
 }
