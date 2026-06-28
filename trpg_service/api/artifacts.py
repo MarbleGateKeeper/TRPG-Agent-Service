@@ -47,8 +47,27 @@ def artifact_payload(artifact) -> dict:
         "validationReport": _safe_validation_report(artifact.validation_report),
         "bundleStatus": artifact.bundle_status,
         "bundleManifest": artifact.bundle_manifest,
+        "packageFormatVersion": artifact.package_format_version,
+        "packageKind": artifact.package_kind,
+        "domainType": artifact.domain_type,
+        "stageProducedBy": artifact.stage_produced_by,
+        "stageHandoffTo": artifact.stage_handoff_to,
+        "primaryMemberId": artifact.primary_member_id,
+        "manifest": _safe_manifest(artifact.manifest),
         "source": source,
     }
+
+
+def _safe_manifest(value):
+    if isinstance(value, dict):
+        return {
+            key: _safe_manifest(item)
+            for key, item in value.items()
+            if key != "sourcePath"
+        }
+    if isinstance(value, list):
+        return [_safe_manifest(item) for item in value]
+    return value
 
 
 def _safe_artifact_payload(artifact) -> dict:

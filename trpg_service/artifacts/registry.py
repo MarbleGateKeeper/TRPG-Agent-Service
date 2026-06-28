@@ -7,8 +7,10 @@ from trpg_service.artifacts.types import (
     ArtifactKind,
     detect_artifact_kind,
     detect_artifact_kind_from_manifest,
+    read_artifact_manifest,
     read_bundle_manifest,
 )
+from trpg_service.artifact_packages.registry import artifact_record_from_imported_package
 from trpg_service.domain.enums import BundleStatus, ValidationStatus
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
@@ -44,6 +46,19 @@ class ArtifactRegistry:
         source_type: str,
     ) -> ArtifactRecord:
         stored = self.store.import_file(source_path)
+        artifact_manifest = read_artifact_manifest(stored.path)
+        if artifact_manifest is not None:
+            artifact = artifact_record_from_imported_package(
+                stored,
+                source_type,
+                artifact_manifest,
+            )
+            artifact.source = {
+                **dict(artifact.source or {}),
+                "sourcePath": str(source_path),
+            }
+            return add_artifact(session, artifact)
+
         bundle_manifest = read_bundle_manifest(stored.path)
         kind = detect_artifact_kind_from_manifest(bundle_manifest) or detect_artifact_kind(
             stored.path

@@ -15,5 +15,9 @@ def test_detects_bundle_kinds():
     assert detect_artifact_kind("demo.prepared-bundle.zip") == ArtifactKind.PREPARED_BUNDLE
 
 
+def test_detects_artifact_package_zip():
+    assert detect_artifact_kind("dragon-gate.artifact-package.zip") == ArtifactKind.ARTIFACT_PACKAGE
+
+
 def test_unknown_kind_is_other():
     assert detect_artifact_kind("notes.txt") == ArtifactKind.OTHER

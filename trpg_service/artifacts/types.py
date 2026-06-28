@@ -14,6 +14,7 @@ class BundleManifestRejected(ValueError):
 
 
 class ArtifactKind(StrEnum):
+    ARTIFACT_PACKAGE = "artifact-package"
     SCENARIO_JSON = "scenario-json"
     SCENARIO_BUNDLE = "scenario-bundle"
     SESSION_JSON = "session-json"
@@ -27,6 +28,7 @@ class ArtifactKind(StrEnum):
 
 
 _SUFFIX_MAP = (
+    (".artifact-package.zip", ArtifactKind.ARTIFACT_PACKAGE),
     (".scenario-bundle.zip", ArtifactKind.SCENARIO_BUNDLE),
     (".prepared-bundle.zip", ArtifactKind.PREPARED_BUNDLE),
     (".scn.json", ArtifactKind.SCENARIO_JSON),
@@ -55,9 +57,24 @@ def detect_artifact_kind(path_or_name: str | Path) -> ArtifactKind:
 
 
 def read_bundle_manifest(path: str | Path) -> dict | None:
+    return _read_zip_json_root(path, "manifest.json")
+
+
+def read_artifact_manifest(path: str | Path) -> dict | None:
+    manifest = _read_zip_json_root(path, "artifact.json")
+    if not isinstance(manifest, dict):
+        return None
+    if manifest.get("artifactFormatVersion") != "1.0":
+        return None
+    if manifest.get("packageKind") != ArtifactKind.ARTIFACT_PACKAGE.value:
+        return None
+    return manifest
+
+
+def _read_zip_json_root(path: str | Path, root_name: str) -> dict | None:
     try:
         with ZipFile(path, "r") as archive:
-            info = archive.getinfo("manifest.json")
+            info = archive.getinfo(root_name)
             if info.file_size > MAX_BUNDLE_MANIFEST_BYTES:
                 raise BundleManifestRejected("bundle_manifest_too_large")
             if (
@@ -66,7 +83,7 @@ def read_bundle_manifest(path: str | Path) -> dict | None:
                 and info.file_size / info.compress_size > MAX_BUNDLE_MANIFEST_COMPRESSION_RATIO
             ):
                 raise BundleManifestRejected("bundle_manifest_compression_ratio_too_high")
-            return json.loads(archive.read("manifest.json").decode("utf-8"))
+            return json.loads(archive.read(root_name).decode("utf-8"))
     except (BadZipFile, KeyError, OSError, json.JSONDecodeError):
         return None
 

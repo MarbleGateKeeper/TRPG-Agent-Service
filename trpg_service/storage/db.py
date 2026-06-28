@@ -12,6 +12,18 @@ from trpg_service.storage.models import Base, StageSessionRecord
 
 ACTIVE_BUILD_WORKBENCH_INDEX = "uq_active_build_world_session_scope_group_owner"
 UNIQUE_WORKBENCH_TOKEN_INDEX = "uq_build_workbench_unrevoked_owner_token"
+ARTIFACT_PACKAGE_COLUMNS = {
+    "package_format_version": "VARCHAR(32)",
+    "package_kind": "VARCHAR(64)",
+    "domain_type": "VARCHAR(64)",
+    "stage_produced_by": "VARCHAR(64)",
+    "stage_handoff_to": "VARCHAR(64)",
+    "primary_member_id": "VARCHAR(128)",
+    "manifest": "JSON",
+    "group_id": "VARCHAR(64)",
+    "owner_user_id": "VARCHAR(64)",
+    "stage_session_id": "VARCHAR(64)",
+}
 
 
 def create_sqlite_engine(url: str) -> Engine:
@@ -25,6 +37,7 @@ def create_sqlite_engine(url: str) -> Engine:
 
 def create_tables(engine: Engine) -> None:
     Base.metadata.create_all(engine)
+    _migrate_artifact_package_columns(engine)
     _migrate_active_build_workbench_index(engine)
     _migrate_build_workbench_token_indexes(engine)
 
@@ -72,7 +85,33 @@ def _migrate_build_workbench_token_indexes(engine: Engine) -> None:
             connection.execute(text(f"DROP INDEX {UNIQUE_WORKBENCH_TOKEN_INDEX}"))
 
 
+def _migrate_artifact_package_columns(engine: Engine) -> None:
+    if engine.dialect.name != "sqlite":
+        return
+    if not _sqlite_table_exists(engine, "artifacts"):
+        return
+
+    existing_columns = _sqlite_table_columns(engine, "artifacts")
+    missing_columns = {
+        column_name: column_type
+        for column_name, column_type in ARTIFACT_PACKAGE_COLUMNS.items()
+        if column_name not in existing_columns
+    }
+    if not missing_columns:
+        return
+
+    with engine.begin() as connection:
+        for column_name, column_type in missing_columns.items():
+            connection.execute(
+                text(f"ALTER TABLE artifacts ADD COLUMN {column_name} {column_type}")
+            )
+
+
 def _sqlite_stage_sessions_exists(engine: Engine) -> bool:
+    return _sqlite_table_exists(engine, "stage_sessions")
+
+
+def _sqlite_table_exists(engine: Engine, table_name: str) -> bool:
     with engine.connect() as connection:
         return (
             connection.execute(
@@ -80,13 +119,20 @@ def _sqlite_stage_sessions_exists(engine: Engine) -> bool:
                     """
                     SELECT 1
                     FROM sqlite_master
-                    WHERE type = 'table' AND name = 'stage_sessions'
+                    WHERE type = 'table' AND name = :table_name
                     LIMIT 1
                     """
-                )
+                ),
+                {"table_name": table_name},
             ).scalar_one_or_none()
             is not None
         )
+
+
+def _sqlite_table_columns(engine: Engine, table_name: str) -> set[str]:
+    with engine.connect() as connection:
+        rows = connection.execute(text(f"PRAGMA table_info({table_name})")).mappings()
+        return {str(row["name"]) for row in rows}
 
 
 def _sqlite_index_exists(engine: Engine, index_name: str) -> bool:

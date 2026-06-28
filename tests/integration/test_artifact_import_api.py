@@ -1,9 +1,19 @@
+from datetime import datetime, timezone
 from pathlib import Path
 import json
 from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
 
+from trpg_service.artifact_packages import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    ArtifactPackageWriter,
+    PackageStage,
+    VisibilityPolicy,
+    VisibilityRule,
+)
 from trpg_service.config import Settings
 from trpg_service.main import create_app
 from trpg_service.stage_sessions.prepare_tools import PrepareStageTools
@@ -85,6 +95,51 @@ def write_prepared_bundle(path: Path) -> Path:
     return path
 
 
+def write_v1_scenario_package(root: Path) -> Path:
+    spec = ArtifactPackageSpec(
+        manifest=ArtifactManifest(
+            artifact_format_version="1.0",
+            package_kind="artifact-package",
+            domain_type="scenario",
+            schema_version="1.0",
+            id="scenario.dragon-gate",
+            title="Dragon Gate",
+            stage=PackageStage(produced_by="build", handoff_to="prepare"),
+            primary_member_id="scenario.main",
+            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+            source={"stageSessionId": "stg_1", "groupId": "100", "ownerUserId": "200"},
+            capabilities={"canPrepare": True, "canRun": False},
+            dependencies=[],
+        ),
+        members=[
+            ArtifactMember(
+                id="scenario.main",
+                path="content/scenario.json",
+                role="scenario",
+                media_type="application/json",
+                schema="trpg.scenario.v1",
+                sha256="",
+                size_bytes=0,
+                visibility="group",
+                summary="Scenario.",
+                read_priority="read-first",
+                chunking=None,
+            )
+        ],
+        ai_index={"readProfiles": {"prepare": {"readFirst": ["scenario.main"]}}},
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[VisibilityRule(member="scenario.main", audience="group")],
+        ),
+        provenance={"producingStage": "build"},
+        member_contents={"scenario.main": {"meta": {"scenarioId": "dragon-gate"}}},
+    )
+    return ArtifactPackageWriter(root).write(
+        spec,
+        file_name="dragon-gate.artifact-package.zip",
+    ).path
+
+
 def group_workspace(group_id: str = "100", stage: str = "prepare-world") -> dict:
     return {
         "_runtimeContext": {
@@ -118,6 +173,26 @@ def test_import_local_prepared_bundle_api_registers_artifact(tmp_path):
     loaded = client.get(f"/artifacts/{payload['id']}")
     assert loaded.status_code == 200
     assert loaded.json() == payload
+
+
+def test_import_api_exposes_artifact_package_v1_metadata(tmp_path):
+    client = make_client(tmp_path)
+    source = write_v1_scenario_package(tmp_path / "packages")
+
+    response = client.post("/artifacts/import", json={"sourcePath": str(source)})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["kind"] == "artifact-package"
+    assert payload["packageFormatVersion"] == "1.0"
+    assert payload["packageKind"] == "artifact-package"
+    assert payload["domainType"] == "scenario"
+    assert payload["stageProducedBy"] == "build"
+    assert payload["stageHandoffTo"] == "prepare"
+    assert payload["primaryMemberId"] == "scenario.main"
+    assert payload["manifest"]["id"] == "scenario.dragon-gate"
+    assert payload["source"]["groupId"] == "100"
+    assert "sourcePath" not in payload["source"]
 
 
 def test_import_api_exposes_bundle_manifest_contract(tmp_path):
