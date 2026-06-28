@@ -478,7 +478,13 @@ async def test_stage_service_executes_native_tool_calls_before_fallback_json():
     )
 
     assert result.public_replies == ["Native note saved."]
-    assert calls == [{"note": "native should execute"}]
+    assert calls == [
+        {
+            "id": "call_1",
+            "tool": "record_workspace_note",
+            "note": "native should execute",
+        }
+    ]
     assert service.workspace["notes"] == ["native should execute"]
     assert provider.requests[0].tools[0].name == "record_workspace_note"
     assert [request.purpose for request in provider.requests] == [
@@ -529,7 +535,13 @@ async def test_stage_service_executes_native_tool_calls_from_empty_text_response
         )
     )
 
-    assert calls == [{"note": "save this"}]
+    assert calls == [
+        {
+            "id": "call_1",
+            "tool": "record_workspace_note",
+            "note": "save this",
+        }
+    ]
     assert service.workspace["notes"] == ["save this"]
     assert provider.requests[0].tools[0].name == "record_workspace_note"
 
@@ -629,6 +641,100 @@ async def test_stage_service_rejects_malformed_native_tool_call_without_exposing
             },
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_stage_service_withholds_text_from_native_tool_parse_failure_response(
+    tmp_path,
+):
+    secret_text = "parse failed raw args token=bw_secret_native"
+
+    class MalformedThenFinalProvider:
+        def __init__(self):
+            self.requests = []
+            self.responses = [
+                ModelResponse(
+                    text=secret_text,
+                    tool_calls=[
+                        ModelToolCall(
+                            id="call_bad",
+                            name="record_workspace_note",
+                            arguments={},
+                            parse_error="invalid_json_arguments",
+                        )
+                    ],
+                ),
+                ModelResponse(text="Recovered safely."),
+            ]
+
+        async def complete(self, request):
+            self.requests.append(request)
+            index = min(len(self.requests) - 1, len(self.responses) - 1)
+            return self.responses[index]
+
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'native-text-withheld.db'}")
+    create_tables(engine)
+    provider = MalformedThenFinalProvider()
+    service = InMemoryStageSessionService(
+        provider=provider,
+        engine=engine,
+        max_tool_rounds=1,
+    )
+
+    first_result = await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+            message_id="web_bad_native_text",
+            text="save malformed native note",
+            raw={},
+        )
+    )
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+            message_id="web_after_bad_native_text",
+            text="continue after malformed native note",
+            raw={},
+        )
+    )
+
+    with session_scope(engine) as session:
+        stage_session = get_or_create_stage_session(
+            session,
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+        )
+        persisted_events = [
+            {"kind": event.kind, "payload": dict(event.payload)}
+            for event in list_stage_session_events(session, stage_session.id)
+        ]
+
+    assert all("bw_secret_native" not in reply for reply in first_result.public_replies)
+    assert "bw_secret_native" not in str(service.events)
+    assert "bw_secret_native" not in json.dumps(persisted_events, ensure_ascii=False)
+    assert "bw_secret_native" not in json.dumps(service.recent_events, ensure_ascii=False)
+    assert "bw_secret_native" not in json.dumps(
+        provider.requests[1].messages,
+        ensure_ascii=False,
+    )
+    model_response_events = [
+        event for event in service.events if event["kind"] == "model-response"
+    ]
+    assert model_response_events[0]["text"] == "[withheld_internal_output]"
+    persisted_model_response_events = [
+        event for event in persisted_events if event["kind"] == "model-response"
+    ]
+    assert persisted_model_response_events[0]["payload"]["text"] == (
+        "[withheld_internal_output]"
+    )
 
 
 @pytest.mark.asyncio
@@ -756,6 +862,159 @@ async def test_stage_service_sanitizes_provider_native_tool_parse_failure_metada
             },
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_stage_service_sanitizes_successful_native_tool_call_id(
+    tmp_path,
+):
+    secret_id = "call_bad token=bw_secret_native"
+
+    class UnsafeIdThenFinalProvider:
+        def __init__(self):
+            self.requests = []
+            self.responses = [
+                ModelResponse(
+                    text="",
+                    tool_calls=[
+                        ModelToolCall(
+                            id=secret_id,
+                            name="record_workspace_note",
+                            arguments={"note": "native should execute"},
+                        )
+                    ],
+                ),
+                ModelResponse(text="Native note saved."),
+            ]
+
+        async def complete(self, request):
+            self.requests.append(request)
+            index = min(len(self.requests) - 1, len(self.responses) - 1)
+            return self.responses[index]
+
+    calls = []
+
+    def record_note(payload, workspace):
+        calls.append(payload)
+        workspace.setdefault("notes", []).append(payload["note"])
+        return {"ok": True}
+
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'native-safe-id.db'}")
+    create_tables(engine)
+    provider = UnsafeIdThenFinalProvider()
+    service = InMemoryStageSessionService(
+        provider=provider,
+        engine=engine,
+        tool_handlers={"record_workspace_note": record_note},
+        max_tool_rounds=1,
+    )
+
+    result = await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+            message_id="web_unsafe_native_id",
+            text="save note",
+            raw={},
+        )
+    )
+
+    with session_scope(engine) as session:
+        stage_session = get_or_create_stage_session(
+            session,
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+        )
+        persisted_events = [
+            {"kind": event.kind, "payload": dict(event.payload)}
+            for event in list_stage_session_events(session, stage_session.id)
+        ]
+
+    assert result.public_replies == ["Native note saved."]
+    assert calls == [
+        {"tool": "record_workspace_note", "id": None, "note": "native should execute"}
+    ]
+    tool_result_events = [
+        event for event in service.events if event["kind"] == "tool-result"
+    ]
+    assert tool_result_events[0]["requestId"] is None
+    assert tool_result_events[0]["requestId"] != secret_id
+    assert "bw_secret_native" not in str(service.events)
+    assert "bw_secret_native" not in json.dumps(persisted_events, ensure_ascii=False)
+    assert "bw_secret_native" not in json.dumps(service.recent_events, ensure_ascii=False)
+    assert "bw_secret_native" not in json.dumps(
+        provider.requests[1].messages,
+        ensure_ascii=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_stage_service_adds_safe_native_tool_contract_fields_and_overrides_unsafe_arguments():
+    class NativeThenFinalProvider:
+        def __init__(self):
+            self.requests = []
+            self.responses = [
+                ModelResponse(
+                    text="",
+                    tool_calls=[
+                        ModelToolCall(
+                            id="call_1",
+                            name="record_workspace_note",
+                            arguments={
+                                "id": "call_bad token=bw_secret_native",
+                                "tool": "unsafe token=bw_secret_native",
+                                "note": "native should execute",
+                            },
+                        )
+                    ],
+                ),
+                ModelResponse(text="Native note saved."),
+            ]
+
+        async def complete(self, request):
+            self.requests.append(request)
+            index = min(len(self.requests) - 1, len(self.responses) - 1)
+            return self.responses[index]
+
+    calls = []
+
+    def record_note(payload, workspace):
+        calls.append(payload)
+        workspace.setdefault("notes", []).append(payload["note"])
+        return {"ok": True}
+
+    provider = NativeThenFinalProvider()
+    service = InMemoryStageSessionService(
+        provider=provider,
+        tool_handlers={"record_workspace_note": record_note},
+        max_tool_rounds=1,
+    )
+
+    result = await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+            message_id="web_native_contract",
+            text="save note",
+            raw={},
+        )
+    )
+
+    assert result.public_replies == ["Native note saved."]
+    assert calls == [
+        {
+            "id": "call_1",
+            "tool": "record_workspace_note",
+            "note": "native should execute",
+        }
+    ]
+    assert "bw_secret_native" not in json.dumps(calls, ensure_ascii=False)
 
 
 @pytest.mark.asyncio

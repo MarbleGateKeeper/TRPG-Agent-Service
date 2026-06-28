@@ -155,7 +155,15 @@ class StageSessionService:
         if response is None:
             self._store_debug_snapshot(state)
             return _model_error_result()
-        self._record_model_response(stage_session_id, inbound.stage, response.text, state)
+        self._record_model_response(
+            stage_session_id,
+            inbound.stage,
+            response.text,
+            state,
+            native_parse_failure=_model_response_has_native_tool_parse_failure(
+                response
+            ),
+        )
         self._persist_workspace(stage_session_id, state)
         tool_results: list[StageToolResult] = []
         memory_guard_sent = False
@@ -214,6 +222,9 @@ class StageSessionService:
                         inbound.stage,
                         response.text,
                         state,
+                        native_parse_failure=_model_response_has_native_tool_parse_failure(
+                            response
+                        ),
                     )
                     self._persist_workspace(stage_session_id, state)
                     continue
@@ -246,6 +257,9 @@ class StageSessionService:
                 inbound.stage,
                 response.text,
                 state,
+                native_parse_failure=_model_response_has_native_tool_parse_failure(
+                    response
+                ),
             )
             self._persist_workspace(stage_session_id, state)
         result = self._result_from_model_response(
@@ -253,6 +267,9 @@ class StageSessionService:
             inbound.stage,
             response.text,
             state,
+            native_parse_failure=_model_response_has_native_tool_parse_failure(
+                response
+            ),
         )
         logger.info(
             "stage_session_inbound_completed stage=%s stageSessionId=%s messageId=%s "
@@ -425,8 +442,13 @@ class StageSessionService:
         stage: str,
         text: str,
         state: StageSessionCallState,
+        *,
+        native_parse_failure: bool = False,
     ) -> None:
-        event_text = _model_response_event_text(text)
+        event_text = _model_response_event_text(
+            text,
+            native_parse_failure=native_parse_failure,
+        )
         event = {
             "kind": "model-response",
             "stage": stage,
@@ -739,7 +761,11 @@ class StageSessionService:
         stage: str,
         text: str,
         state: StageSessionCallState,
+        *,
+        native_parse_failure: bool = False,
     ) -> StageSessionResult:
+        if native_parse_failure:
+            return self._withheld_model_output_result(stage_session_id, stage, state)
         if stage_tool_parse_failure(text) is not None:
             return self._withheld_model_output_result(stage_session_id, stage, state)
         if has_control_json_keys(text):
@@ -822,8 +848,21 @@ def _model_error_result() -> StageSessionResult:
     )
 
 
-def _model_response_event_text(text: str) -> str:
-    if stage_tool_parse_failure(text) is not None or has_control_json_keys(text):
+def _model_response_has_native_tool_parse_failure(response: object) -> bool:
+    native_tool_calls = getattr(response, "tool_calls", []) or []
+    return bool(tool_parse_failures_from_model_tool_calls(native_tool_calls))
+
+
+def _model_response_event_text(
+    text: str,
+    *,
+    native_parse_failure: bool = False,
+) -> str:
+    if (
+        native_parse_failure
+        or stage_tool_parse_failure(text) is not None
+        or has_control_json_keys(text)
+    ):
         return "[withheld_internal_output]"
     return text
 

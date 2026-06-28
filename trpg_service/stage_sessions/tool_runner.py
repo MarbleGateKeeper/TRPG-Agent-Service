@@ -140,16 +140,27 @@ def stage_tool_specs_for_model(
 def tool_requests_from_model_tool_calls(
     calls: list[ModelToolCall],
 ) -> list[StageToolRequest]:
-    return [
-        StageToolRequest(
-            id=call.id,
-            tool=call.name,
-            payload=dict(call.arguments),
+    requests = []
+    for call in calls:
+        if _model_tool_call_parse_error(call) is not None:
+            continue
+        if not isinstance(call.arguments, dict):
+            continue
+        tool = _safe_tool_parse_metadata(call.name)
+        if tool is None:
+            continue
+        request_id = _safe_tool_parse_metadata(call.id)
+        payload = dict(call.arguments)
+        payload["id"] = request_id
+        payload["tool"] = tool
+        requests.append(
+            StageToolRequest(
+                id=request_id,
+                tool=tool,
+                payload=payload,
+            )
         )
-        for call in calls
-        if _model_tool_call_parse_error(call) is None
-        and isinstance(call.arguments, dict)
-    ][:3]
+    return requests[:3]
 
 
 def tool_parse_failures_from_model_tool_calls(
