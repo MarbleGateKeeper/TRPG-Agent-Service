@@ -1,0 +1,187 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from zipfile import ZipFile, is_zipfile
+
+from trpg_service.artifact_packages.models import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageError,
+    AudienceContext,
+    PackageStage,
+    VisibilityPolicy,
+    VisibilityRule,
+)
+from trpg_service.artifact_packages.writer import _validate_member_path
+
+
+REQUIRED_ROOT_FILES = (
+    "artifact.json",
+    "members.json",
+    "ai-index.json",
+    "visibility.json",
+    "provenance.json",
+)
+
+
+@dataclass(frozen=True)
+class MemberReadResult:
+    member: ArtifactMember
+    bytes: bytes
+    json: Any | None = None
+    text: str | None = None
+
+
+def _manifest_from_json(data: dict[str, Any]) -> ArtifactManifest:
+    return ArtifactManifest(
+        artifact_format_version=data["artifactFormatVersion"],
+        package_kind=data["packageKind"],
+        domain_type=data["domainType"],
+        schema_version=data["schemaVersion"],
+        id=data["id"],
+        title=data["title"],
+        stage=PackageStage(
+            produced_by=data["stage"]["producedBy"],
+            handoff_to=data["stage"]["handoffTo"],
+        ),
+        primary_member_id=data["primaryMemberId"],
+        created_at=datetime.fromisoformat(data["createdAt"]),
+        source=data["source"],
+        capabilities=data["capabilities"],
+        dependencies=data["dependencies"],
+    )
+
+
+def _member_from_json(data: dict[str, Any]) -> ArtifactMember:
+    return ArtifactMember(
+        id=data["id"],
+        path=data["path"],
+        role=data["role"],
+        media_type=data["mediaType"],
+        schema=data.get("schema"),
+        sha256=data["sha256"],
+        size_bytes=data["sizeBytes"],
+        visibility=data["visibility"],
+        summary=data["summary"],
+        read_priority=data["readPriority"],
+        chunking=data.get("chunking"),
+    )
+
+
+def _visibility_from_json(data: dict[str, Any]) -> VisibilityPolicy:
+    return VisibilityPolicy(
+        default=data["default"],
+        rules=[
+            VisibilityRule(
+                member=rule["member"],
+                audience=rule["audience"],
+                seat_id=rule.get("seatId"),
+            )
+            for rule in data.get("rules", [])
+        ],
+    )
+
+
+def _audience_allowed(audience_name: str, audience: AudienceContext) -> bool:
+    if audience_name == "public":
+        return True
+    if audience_name == "group":
+        return "group" in audience.roles or audience.group_id is not None
+    return audience_name in audience.roles
+
+
+class ArtifactPackageReader:
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self._is_zip = self.path.is_file() and is_zipfile(self.path)
+
+    def manifest(self) -> ArtifactManifest:
+        self._ensure_root_files()
+        return _manifest_from_json(self._read_json_root("artifact.json"))
+
+    def all_members(self) -> tuple[ArtifactMember, ...]:
+        self._ensure_root_files()
+        data = self._read_json_root("members.json")
+        return tuple(_member_from_json(member) for member in data["members"])
+
+    def read_member(
+        self,
+        member_id: str,
+        audience: AudienceContext,
+        offset: int = 0,
+        limit: int | None = None,
+    ) -> MemberReadResult:
+        members = self.all_members()
+        member = next((candidate for candidate in members if candidate.id == member_id), None)
+        if member is None:
+            raise ArtifactPackageError(
+                reason="artifact_member_not_found",
+                detail=f"member id not found: {member_id!r}",
+            )
+        _validate_member_path(member.path)
+        self._ensure_visible(member, audience)
+
+        payload = self._read_file(member.path)
+        actual_hash = hashlib.sha256(payload).hexdigest()
+        if member.sha256 and actual_hash != member.sha256:
+            raise ArtifactPackageError(
+                reason="artifact_member_hash_mismatch",
+                detail=f"member {member.id!r} hash mismatch",
+            )
+
+        sliced = payload[offset:] if limit is None else payload[offset : offset + limit]
+        if member.media_type == "application/json" or member.media_type.endswith("+json"):
+            return MemberReadResult(member=member, bytes=sliced, json=json.loads(sliced))
+        if member.media_type.startswith("text/"):
+            return MemberReadResult(member=member, bytes=sliced, text=sliced.decode("utf-8"))
+        return MemberReadResult(member=member, bytes=sliced)
+
+    def _ensure_visible(self, member: ArtifactMember, audience: AudienceContext) -> None:
+        policy = _visibility_from_json(self._read_json_root("visibility.json"))
+        matching_rules = [rule for rule in policy.rules if rule.member == member.id]
+        allowed = policy.default == "allow"
+        if matching_rules:
+            allowed = any(_audience_allowed(rule.audience, audience) for rule in matching_rules)
+        if not allowed:
+            raise ArtifactPackageError(
+                reason="artifact_member_not_visible",
+                detail=f"member {member.id!r} is not visible to the requested audience",
+            )
+
+    def _ensure_root_files(self) -> None:
+        names = self._names()
+        missing = [name for name in REQUIRED_ROOT_FILES if name not in names]
+        if missing:
+            raise ArtifactPackageError(
+                reason="artifact_package_missing_root_file",
+                detail=f"missing required root files: {', '.join(missing)}",
+            )
+
+    def _names(self) -> set[str]:
+        if self._is_zip:
+            with ZipFile(self.path, "r") as archive:
+                return set(archive.namelist())
+        if self.path.is_dir():
+            return {
+                child.relative_to(self.path).as_posix()
+                for child in self.path.rglob("*")
+                if child.is_file()
+            }
+        raise ArtifactPackageError(
+            reason="artifact_package_invalid",
+            detail=f"package path must be a zip file or directory: {self.path}",
+        )
+
+    def _read_json_root(self, name: str) -> dict[str, Any]:
+        return json.loads(self._read_file(name))
+
+    def _read_file(self, name: str) -> bytes:
+        if self._is_zip:
+            with ZipFile(self.path, "r") as archive:
+                return archive.read(name)
+        return (self.path / name).read_bytes()

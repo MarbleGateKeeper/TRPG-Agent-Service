@@ -16,6 +16,8 @@ from trpg_service.artifact_packages.models import (
     VisibilityPolicy,
     VisibilityRule,
 )
+from trpg_service.artifact_packages.reader import ArtifactPackageReader, MemberReadResult
+from trpg_service.artifact_packages.writer import ArtifactPackageWriter, WrittenArtifactPackage
 
 __all__ = [
     "ARTIFACT_FORMAT_VERSION",
@@ -29,9 +31,13 @@ __all__ = [
     "ArtifactManifest",
     "ArtifactMember",
     "ArtifactPackageError",
+    "ArtifactPackageReader",
     "ArtifactPackageSpec",
+    "ArtifactPackageWriter",
     "AudienceContext",
+    "MemberReadResult",
     "PackageStage",
     "VisibilityPolicy",
     "VisibilityRule",
+    "WrittenArtifactPackage",
 ]
