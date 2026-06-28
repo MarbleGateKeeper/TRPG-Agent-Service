@@ -610,8 +610,14 @@ def _validate_run_content_extensions(
     if table is None or not table.prepared_bundle_artifact_id:
         return False
     prepared_bundle_artifact = get_artifact(session, table.prepared_bundle_artifact_id)
-    if prepared_bundle_artifact is None or prepared_bundle_artifact.kind != "prepared-bundle":
+    if prepared_bundle_artifact is None:
         return False
+    if prepared_bundle_artifact.kind != "prepared-bundle":
+        if not (
+            prepared_bundle_artifact.kind == "artifact-package"
+            and prepared_bundle_artifact.domain_type == "prepared-session"
+        ):
+            return False
     result = validate_content_extensions(
         prepared_bundle_artifact.path,
         content_extensions,

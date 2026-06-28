@@ -1,7 +1,17 @@
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from zipfile import ZipFile
 
+from trpg_service.artifact_packages import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    ArtifactPackageWriter,
+    PackageStage,
+    VisibilityPolicy,
+    VisibilityRule,
+)
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.runners.run_state_patch import apply_run_state_patch
 from trpg_service.storage.models import ArtifactRecord
@@ -267,6 +277,165 @@ def write_prepared_bundle_with_content_rules(path: Path) -> Path:
     return path
 
 
+def package_member(
+    member_id: str,
+    role: str,
+    path: str,
+    *,
+    visibility: str = "group",
+    read_priority: str = "read-first",
+) -> ArtifactMember:
+    return ArtifactMember(
+        id=member_id,
+        path=path,
+        role=role,
+        media_type="application/json" if path.endswith(".json") else "text/x-python",
+        schema=None,
+        sha256="",
+        size_bytes=0,
+        visibility=visibility,
+        summary=member_id,
+        read_priority=read_priority,
+    )
+
+
+def write_prepared_session_package_with_content_rules(path: Path) -> tuple[Path, dict]:
+    rule_dir = "deps/obsidian-gate-core@0.1.0.ruleengine"
+    rule_manifest_file = f"{rule_dir}/obsidian-gate-core.ruleengine.json"
+    engine_file = f"{rule_dir}/engine.py"
+    content_schema_file = f"{rule_dir}/content-schema.json"
+    vocab_file = f"{rule_dir}/vocab.json"
+    rule_dependency = {
+        "role": "rule-engine",
+        "package": "obsidian-gate-core",
+        "version": "0.1.0",
+        "file": rule_manifest_file,
+        "members": [engine_file, content_schema_file, vocab_file],
+    }
+    run_state = {
+        "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
+        "activeScenario": {"scenarioId": "observatory"},
+        "worldState": {"basePins": [], "overlay": {}},
+        "sessionLog": [],
+    }
+    manifest = ArtifactManifest(
+        artifact_format_version="1.0",
+        package_kind="artifact-package",
+        domain_type="prepared-session",
+        schema_version="0.1",
+        id="observatory.prepared-session",
+        title="observatory prepared session",
+        stage=PackageStage(produced_by="prepare", handoff_to="run"),
+        primary_member_id="session.public",
+        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        source={"type": "test"},
+        capabilities={},
+        dependencies=[rule_dependency],
+    )
+    spec = ArtifactPackageSpec(
+        manifest=manifest,
+        members=[
+            package_member("session.public", "session-public", "content/session-public.json"),
+            package_member("scenario.carried", "scenario", "content/scenario.json"),
+            package_member("run.initial-public", "run-public", "runtime/initial-public.json"),
+            package_member(
+                "run.initial-gm",
+                "run-gm",
+                "runtime/initial-gm.json",
+                visibility="gm",
+            ),
+            package_member(
+                "validation.prepared-session",
+                "validation-report",
+                "audit/validation-prepared-session.json",
+                visibility="audit",
+                read_priority="audit-only",
+            ),
+            package_member("dependency.rule.1", "rule-package-manifest", rule_manifest_file),
+            package_member("dependency.rule.1.member.1", "rule-entry", engine_file),
+            package_member(
+                "dependency.rule.1.member.2",
+                "rule-schema",
+                content_schema_file,
+            ),
+            package_member("dependency.rule.1.member.3", "rule-doc", vocab_file),
+        ],
+        ai_index={
+            "readProfiles": {
+                "run": {
+                    "readFirst": [
+                        "session.public",
+                        "scenario.carried",
+                        "run.initial-public",
+                        "run.initial-gm",
+                        "validation.prepared-session",
+                    ],
+                    "readOnDemand": [],
+                }
+            }
+        },
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[
+                VisibilityRule(member="session.public", audience="group"),
+                VisibilityRule(member="scenario.carried", audience="group"),
+                VisibilityRule(member="run.initial-public", audience="group"),
+                VisibilityRule(member="run.initial-gm", audience="group"),
+                VisibilityRule(member="run.initial-gm", audience="gm"),
+                VisibilityRule(member="validation.prepared-session", audience="group"),
+                VisibilityRule(member="validation.prepared-session", audience="audit"),
+                VisibilityRule(member="dependency.rule.1", audience="group"),
+                VisibilityRule(member="dependency.rule.1.member.1", audience="group"),
+                VisibilityRule(member="dependency.rule.1.member.2", audience="group"),
+                VisibilityRule(member="dependency.rule.1.member.3", audience="group"),
+            ],
+        ),
+        provenance={"producingStage": "prepare"},
+        member_contents={
+            "session.public": {"meta": {"scenarioId": "observatory"}},
+            "scenario.carried": {"meta": {"scenarioId": "observatory"}},
+            "run.initial-public": run_state,
+            "run.initial-gm": run_state,
+            "validation.prepared-session": {"status": "valid"},
+            "dependency.rule.1": {
+                "meta": {"id": "obsidian-gate-core", "version": "0.1.0"},
+                "entry": "engine.py",
+                "vocab": "vocab.json",
+                "contentSchema": "content-schema.json",
+            },
+            "dependency.rule.1.member.1": (
+                "def validate_content(content_type, item):\n"
+                "    return []\n"
+                "\n"
+                "def can_forge(item, state):\n"
+                "    if item.get('material') == 'void':\n"
+                "        return ['void cannot be forged']\n"
+                "    return []\n"
+            ),
+            "dependency.rule.1.member.2": {
+                "types": {
+                    "artifact": {
+                        "shape": {
+                            "required": ["name", "material"],
+                            "fields": {
+                                "name": {"type": "string"},
+                                "material": {"type": "string"},
+                            },
+                        },
+                        "runtimeExtensible": {
+                            "stage": "run",
+                            "createGate": "can_forge",
+                        },
+                    }
+                }
+            },
+            "dependency.rule.1.member.3": {},
+        },
+    )
+    written = ArtifactPackageWriter(path.parent).write(spec, file_name=path.name)
+    return written.path, manifest.to_json_dict()
+
+
 def create_run_with_prepared_bundle(
     db_session,
     tmp_path: Path,
@@ -309,6 +478,53 @@ def create_run_with_prepared_bundle(
             bundle_manifest=None,
             source={"type": "test"},
         ),
+    )
+    table = create_table(
+        db_session,
+        name="Table",
+        prepared_bundle_artifact_id=prepared_artifact.id,
+    )
+    return create_run(
+        db_session,
+        table_id=table.id,
+        current_run_artifact_id=current_artifact.id,
+    )
+
+
+def create_run_with_prepared_package(
+    db_session,
+    artifact_root,
+    prepared_package: Path,
+    manifest: dict,
+):
+    prepared_artifact = add_artifact(
+        db_session,
+        ArtifactRecord(
+            kind="artifact-package",
+            project_id=None,
+            path=str(prepared_package),
+            sha256="a" * 64,
+            size_bytes=prepared_package.stat().st_size,
+            schema_name=None,
+            validation_status="valid",
+            validation_report=None,
+            bundle_status="not-bundle",
+            bundle_manifest=None,
+            package_format_version=manifest["artifactFormatVersion"],
+            package_kind=manifest["packageKind"],
+            domain_type=manifest["domainType"],
+            stage_produced_by=manifest["stage"]["producedBy"],
+            stage_handoff_to=manifest["stage"]["handoffTo"],
+            primary_member_id=manifest["primaryMemberId"],
+            manifest=manifest,
+            source={"type": "test"},
+        ),
+    )
+    current_artifact = register_initial_run_from_prepared_bundle(
+        session=db_session,
+        artifact_root=artifact_root,
+        prepared_bundle_path=prepared_package,
+        prepared_bundle_artifact_id=prepared_artifact.id,
     )
     table = create_table(
         db_session,
@@ -490,6 +706,52 @@ def test_register_next_run_accepts_valid_run_extension_without_revalidating_prep
     with ZipFile(Path(next_artifact.path), "r") as archive:
         next_state = json.loads(archive.read("runtime/current-gm.json").decode("utf-8"))
     assert next_state["contentExtensions"] == [prepare_extension, run_extension]
+
+
+def test_register_next_run_validates_run_extension_from_prepared_session_package(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    prepared_package, manifest = write_prepared_session_package_with_content_rules(
+        tmp_path / "observatory.artifact-package.zip"
+    )
+    run = create_run_with_prepared_package(
+        db_session,
+        artifact_root,
+        prepared_package,
+        manifest,
+    )
+    original_artifact_id = run.current_run_artifact_id
+    run_extension = {
+        "type": "artifact",
+        "id": "custom.artifact.moon-lens",
+        "def": {"name": "Moon Lens", "material": "silver"},
+        "rulePackage": "obsidian-gate-core",
+        "stage": "run",
+    }
+
+    next_artifact = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="The lens takes shape.")],
+        run_state_patch={
+            "edits": [
+                {
+                    "op": "add",
+                    "path": "contentExtensions",
+                    "value": run_extension,
+                }
+            ]
+        },
+    )
+
+    assert next_artifact is not None
+    assert next_artifact.kind == "artifact-package"
+    assert run.current_run_artifact_id == next_artifact.id
+    assert run.current_run_artifact_id != original_artifact_id
 
 
 def test_register_next_run_adds_turn_seq_to_rule_trace_patch(
