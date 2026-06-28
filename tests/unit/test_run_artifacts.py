@@ -487,7 +487,8 @@ def test_register_next_run_accepts_valid_run_extension_without_revalidating_prep
     )
 
     assert next_artifact is not None
-    next_state = json.loads(Path(next_artifact.path).read_text(encoding="utf-8"))
+    with ZipFile(Path(next_artifact.path), "r") as archive:
+        next_state = json.loads(archive.read("runtime/current-gm.json").decode("utf-8"))
     assert next_state["contentExtensions"] == [prepare_extension, run_extension]
 
 
@@ -546,7 +547,8 @@ def test_register_next_run_adds_turn_seq_to_rule_trace_patch(
     )
 
     assert next_artifact is not None
-    next_state = json.loads(Path(next_artifact.path).read_text(encoding="utf-8"))
+    with ZipFile(Path(next_artifact.path), "r") as archive:
+        next_state = json.loads(archive.read("runtime/current-gm.json").decode("utf-8"))
     assert next_state["ruleTraceLog"] == [
         {
             "seq": 1,
@@ -611,20 +613,15 @@ def test_register_next_run_keeps_private_outputs_out_of_public_session_log(
     )
 
     assert next_artifact is not None
-    next_state = json.loads(Path(next_artifact.path).read_text(encoding="utf-8"))
-    assert next_state["sessionLog"] == [
-        {
-            "seq": 1,
-            "recap": "The hall chills.",
-            "turn": 1,
-            "messages": [{"seat": "s1", "channel": "public", "text": "I open the door."}],
-            "outputs": [{"kind": "public", "seatKeys": [], "text": "The hall chills."}],
-        }
+    with ZipFile(Path(next_artifact.path), "r") as archive:
+        public_log = json.loads(archive.read("runtime/session-log-public.json").decode("utf-8"))
+        private_log = json.loads(archive.read("private/seat-s2-log.json").decode("utf-8"))
+        public_log_text = archive.read("runtime/session-log-public.json").decode("utf-8")
+    assert public_log[0]["outputs"] == [
+        {"kind": "public", "seatKeys": [], "text": "The hall chills."}
     ]
-    assert next_state["party"][0].get("privateLog") is None
-    assert next_state["party"][1]["privateLog"] == [
-        {"seq": 1, "note": "Your hidden mark burns."}
-    ]
+    assert private_log == [{"seq": 1, "note": "Your hidden mark burns."}]
+    assert "Your hidden mark burns." not in public_log_text
 
 
 def test_register_initial_run_enriches_party_with_session_seats(
@@ -672,8 +669,23 @@ def test_register_initial_run_enriches_party_with_session_seats(
         prepared_bundle_artifact_id="prepared_demo",
     )
 
-    initial_state = json.loads(Path(artifact.path).read_text(encoding="utf-8"))
-    assert initial_state["party"] == [
+    assert artifact.kind == "artifact-package"
+    assert artifact.domain_type == "run-state"
+    with ZipFile(Path(artifact.path), "r") as archive:
+        manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
+        members = json.loads(archive.read("members.json").decode("utf-8"))["members"]
+        public_state = json.loads(archive.read("runtime/current-public.json").decode("utf-8"))
+        gm_state = json.loads(archive.read("runtime/current-gm.json").decode("utf-8"))
+    assert manifest["domainType"] == "run-state"
+    assert {member["id"] for member in members} >= {
+        "run.current-public",
+        "run.current-gm",
+        "session-log.public",
+        "audit.patch-trace",
+        "audit.rule-trace",
+    }
+    assert public_state["party"] == [
         {"id": "pc1", "name": "Lin", "seatId": "s1"},
         {"id": "pc2", "name": "Mara", "seatId": "s2"},
     ]
+    assert gm_state["party"] == public_state["party"]

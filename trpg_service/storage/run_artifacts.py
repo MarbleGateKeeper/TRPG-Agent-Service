@@ -1,10 +1,23 @@
 import json
+from copy import deepcopy
+from datetime import datetime, timezone
 from pathlib import Path
 from zipfile import ZipFile
 
 from sqlalchemy.orm import Session
 
 from trpg_service.artifacts.hashing import sha256_file
+from trpg_service.artifact_packages.models import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    AudienceContext,
+    PackageStage,
+    VisibilityPolicy,
+    VisibilityRule,
+)
+from trpg_service.artifact_packages.reader import ArtifactPackageReader
+from trpg_service.artifact_packages.writer import ArtifactPackageWriter
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.runners.content_extensions import validate_content_extensions
 from trpg_service.runners.run_state_patch import apply_run_state_patch
@@ -25,44 +38,53 @@ def register_initial_run_from_prepared_bundle(
     prepared_bundle_artifact_id: str,
 ) -> ArtifactRecord:
     prepared_path = Path(prepared_bundle_path)
-    with ZipFile(prepared_path, "r") as archive:
-        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
-        run_file = (manifest.get("liveSave") or {}).get("file")
-        if not run_file:
-            raise ValueError("prepared bundle manifest must include liveSave.file")
-        run_state = json.loads(archive.read(run_file).decode("utf-8"))
-        session_file = (manifest.get("primary") or {}).get("file")
-        if session_file:
-            session_doc = json.loads(archive.read(session_file).decode("utf-8"))
-            _enrich_party_with_session_seats(run_state, session_doc)
+    if _is_artifact_package(prepared_path):
+        reader = ArtifactPackageReader(prepared_path)
+        audience = _package_audience()
+        session_doc = reader.read_member("session.public", audience).json
+        run_state = reader.read_member("run.initial-gm", audience).json
+    else:
+        with ZipFile(prepared_path, "r") as archive:
+            manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+            run_file = (manifest.get("liveSave") or {}).get("file")
+            if not run_file:
+                raise ValueError("prepared bundle manifest must include liveSave.file")
+            run_state = json.loads(archive.read(run_file).decode("utf-8"))
+            session_file = (manifest.get("primary") or {}).get("file")
+            session_doc = (
+                json.loads(archive.read(session_file).decode("utf-8"))
+                if session_file
+                else None
+            )
+    if isinstance(session_doc, dict):
+        _enrich_party_with_session_seats(run_state, session_doc)
 
     target_dir = Path(artifact_root) / "runs" / prepared_bundle_artifact_id
-    target_dir.mkdir(parents=True, exist_ok=True)
-    target = target_dir / Path(run_file).name
-    target.write_text(
-        json.dumps(run_state, ensure_ascii=False, indent=2, sort_keys=True),
-        encoding="utf-8",
-    )
-
-    artifact = ArtifactRecord(
-        kind="run-json",
-        project_id=None,
-        path=str(target),
-        sha256=sha256_file(target),
-        size_bytes=target.stat().st_size,
-        schema_name="run-state",
-        validation_status="valid",
-        validation_report=None,
-        bundle_status="not-bundle",
-        bundle_manifest=None,
+    written = _write_run_state_package(
+        target_dir=target_dir,
+        package_id=f"{prepared_bundle_artifact_id}.run-state.initial",
+        title=f"{prepared_bundle_artifact_id} initial run state",
+        run_state=run_state,
+        public_session_log=list(run_state.get("sessionLog") or []),
+        private_logs={},
+        patch_trace=[],
+        rule_trace=list(run_state.get("ruleTraceLog") or []),
         source={
-            "type": "prepared-bundle-live-save",
+            "type": "prepared-session-run-state",
             "sourceArtifactId": prepared_bundle_artifact_id,
             "sourcePath": str(prepared_path),
-            "member": run_file,
         },
     )
-    return add_artifact(session, artifact)
+
+    return _register_run_state_package_artifact(
+        session=session,
+        path=written.path,
+        source={
+            "type": "prepared-session-run-state",
+            "sourceArtifactId": prepared_bundle_artifact_id,
+            "sourcePath": str(prepared_path),
+        },
+    )
 
 
 def register_next_run_after_turn(
@@ -77,11 +99,13 @@ def register_next_run_after_turn(
     if run is None:
         return None
     current_artifact = get_artifact(session, run.current_run_artifact_id)
-    if current_artifact is None or current_artifact.kind != "run-json":
+    if current_artifact is None or current_artifact.kind not in {"run-json", "artifact-package"}:
         return None
 
     current_path = Path(current_artifact.path)
-    run_state = json.loads(current_path.read_text(encoding="utf-8"))
+    run_state, public_session_log, private_logs = _read_current_run_artifact(
+        current_artifact,
+    )
     before_content_extensions = _content_extension_fingerprints(
         run_state.get("contentExtensions")
     )
@@ -99,9 +123,9 @@ def register_next_run_after_turn(
             run_state,
         ):
             return None
-    _append_private_logs(run_state, turn_seq, envelopes)
-    session_log = list(run_state.get("sessionLog") or [])
-    session_log.append(
+    _append_private_package_logs(private_logs, envelopes, turn_seq)
+    session_log = list(public_session_log)
+    public_entry = (
         {
             "seq": turn_seq,
             "recap": _recap_from_envelopes(envelopes),
@@ -110,36 +134,34 @@ def register_next_run_after_turn(
             "outputs": _public_outputs(envelopes),
         }
     )
+    session_log.append(public_entry)
     run_state["sessionLog"] = session_log
 
     if not _is_valid_run_state(run_state):
         return None
 
-    source_name = current_path.name
-    if source_name.endswith(".run.json"):
-        base_name = source_name.removesuffix(".run.json")
-        target_name = f"{base_name}.turn-{run.turn_index + 1:04d}.run.json"
-    else:
-        target_name = f"turn-{run.turn_index + 1:04d}.run.json"
     target_dir = Path(artifact_root) / "runs" / run_id
-    target_dir.mkdir(parents=True, exist_ok=True)
-    target = target_dir / target_name
-    target.write_text(
-        json.dumps(run_state, ensure_ascii=False, indent=2, sort_keys=True),
-        encoding="utf-8",
+    written = _write_run_state_package(
+        target_dir=target_dir,
+        package_id=f"{run_id}.turn-{run.turn_index + 1:04d}.run-state",
+        title=f"{run_id} turn {run.turn_index + 1} run state",
+        run_state=run_state,
+        public_session_log=session_log,
+        private_logs=private_logs,
+        patch_trace=_patch_trace_from_patch(run_state_patch),
+        rule_trace=list(run_state.get("ruleTraceLog") or []),
+        source={
+            "type": "run-turn-live-save",
+            "sourceArtifactId": current_artifact.id,
+            "runId": run_id,
+            "turn": run.turn_index + 1,
+        },
     )
 
-    artifact = ArtifactRecord(
-        kind="run-json",
+    artifact = _register_run_state_package_artifact(
+        session=session,
+        path=written.path,
         project_id=current_artifact.project_id,
-        path=str(target),
-        sha256=sha256_file(target),
-        size_bytes=target.stat().st_size,
-        schema_name="run-state",
-        validation_status="valid",
-        validation_report=None,
-        bundle_status="not-bundle",
-        bundle_manifest=None,
         source={
             "type": "run-turn-live-save",
             "sourceArtifactId": current_artifact.id,
@@ -150,6 +172,296 @@ def register_next_run_after_turn(
     artifact = add_artifact(session, artifact)
     update_run_current_artifact(session, run, artifact.id)
     return artifact
+
+
+def _is_artifact_package(path: Path) -> bool:
+    try:
+        with ZipFile(path, "r") as archive:
+            return "artifact.json" in archive.namelist()
+    except OSError:
+        return False
+
+
+def _package_audience() -> AudienceContext:
+    return AudienceContext(group_id="run", roles=frozenset({"group", "gm", "audit"}))
+
+
+def _read_current_run_artifact(
+    artifact: ArtifactRecord,
+) -> tuple[dict, list[dict], dict[str, list[dict]]]:
+    if artifact.kind == "artifact-package":
+        reader = ArtifactPackageReader(artifact.path)
+        audience = _package_audience()
+        run_state = reader.read_member("run.current-gm", audience).json
+        public_log = reader.read_member("session-log.public", audience).json
+        private_logs: dict[str, list[dict]] = {}
+        for member in reader.all_members():
+            if member.role != "run-seat-private-log":
+                continue
+            seat_id = _seat_id_from_private_member(member)
+            if seat_id is None:
+                continue
+            result = reader.read_member(member.id, audience)
+            private_logs[seat_id] = result.json if isinstance(result.json, list) else []
+        return run_state, public_log if isinstance(public_log, list) else [], private_logs
+
+    current_path = Path(artifact.path)
+    run_state = json.loads(current_path.read_text(encoding="utf-8"))
+    return (
+        run_state,
+        list(run_state.get("sessionLog") or []),
+        _private_logs_from_legacy_state(run_state),
+    )
+
+
+def _seat_id_from_private_member(member: ArtifactMember) -> str | None:
+    path = member.path
+    if not path.startswith("private/seat-") or not path.endswith("-log.json"):
+        return None
+    return path.removeprefix("private/seat-").removesuffix("-log.json")
+
+
+def _private_logs_from_legacy_state(run_state: dict) -> dict[str, list[dict]]:
+    logs: dict[str, list[dict]] = {}
+    for party_member in run_state.get("party") or []:
+        if not isinstance(party_member, dict):
+            continue
+        seat_id = party_member.get("seatId")
+        private_log = party_member.pop("privateLog", None)
+        if isinstance(seat_id, str) and isinstance(private_log, list):
+            logs[seat_id] = list(private_log)
+    return logs
+
+
+def _append_private_package_logs(
+    private_logs: dict[str, list[dict]],
+    envelopes: list[AudienceEnvelope],
+    turn_seq: int,
+) -> None:
+    for envelope in envelopes:
+        if envelope.kind != "private" or not envelope.text.strip():
+            continue
+        for seat_key in envelope.seat_keys:
+            if not isinstance(seat_key, str) or not seat_key.strip():
+                continue
+            private_logs.setdefault(seat_key.strip(), []).append(
+                {"seq": turn_seq, "note": envelope.text}
+            )
+
+
+def _patch_trace_from_patch(run_state_patch: dict | None) -> list:
+    if not isinstance(run_state_patch, dict):
+        return []
+    edits = run_state_patch.get("edits")
+    return list(edits) if isinstance(edits, list) else []
+
+
+def _write_run_state_package(
+    *,
+    target_dir: Path,
+    package_id: str,
+    title: str,
+    run_state: dict,
+    public_session_log: list[dict],
+    private_logs: dict[str, list[dict]],
+    patch_trace: list,
+    rule_trace: list,
+    source: dict,
+):
+    public_state = _public_run_state(run_state, public_session_log)
+    gm_state = deepcopy(run_state)
+    gm_state["sessionLog"] = list(public_session_log)
+    manifest = ArtifactManifest(
+        artifact_format_version="1.0",
+        package_kind="artifact-package",
+        domain_type="run-state",
+        schema_version=str(gm_state.get("meta", {}).get("schemaVersion") or "0.1"),
+        id=package_id,
+        title=title,
+        stage=PackageStage(produced_by="run", handoff_to="run"),
+        primary_member_id="run.current-public",
+        created_at=datetime.now(timezone.utc),
+        source=source,
+        capabilities={
+            "runState": {
+                "publicMemberId": "run.current-public",
+                "gmMemberId": "run.current-gm",
+                "publicSessionLogMemberId": "session-log.public",
+            }
+        },
+        dependencies=[],
+    )
+    members = [
+        _package_member(
+            "run.current-public",
+            "runtime/current-public.json",
+            "run-public",
+            "Current public run state.",
+        ),
+        _package_member(
+            "run.current-gm",
+            "runtime/current-gm.json",
+            "run-gm",
+            "Current GM run state.",
+            visibility="gm",
+        ),
+        _package_member(
+            "session-log.public",
+            "runtime/session-log-public.json",
+            "session-public",
+            "Public run session log.",
+        ),
+        _package_member(
+            "audit.patch-trace",
+            "audit/patch-trace.json",
+            "audit-patch-trace",
+            "Applied run-state patch trace.",
+            visibility="audit",
+            read_priority="audit-only",
+        ),
+        _package_member(
+            "audit.rule-trace",
+            "audit/rule-trace.json",
+            "audit-rule-trace",
+            "Rule resolution trace.",
+            visibility="audit",
+            read_priority="audit-only",
+        ),
+    ]
+    visibility_rules = [
+        VisibilityRule(member="run.current-public", audience="group"),
+        VisibilityRule(member="session-log.public", audience="group"),
+        VisibilityRule(member="run.current-gm", audience="gm"),
+        VisibilityRule(member="audit.patch-trace", audience="audit"),
+        VisibilityRule(member="audit.rule-trace", audience="audit"),
+        VisibilityRule(member="audit.patch-trace", audience="gm"),
+        VisibilityRule(member="audit.rule-trace", audience="gm"),
+    ]
+    member_contents = {
+        "run.current-public": public_state,
+        "run.current-gm": gm_state,
+        "session-log.public": list(public_session_log),
+        "audit.patch-trace": patch_trace,
+        "audit.rule-trace": rule_trace,
+    }
+    for seat_id, log_entries in sorted(private_logs.items()):
+        if not log_entries:
+            continue
+        member_id = f"run.private-seat-{seat_id}.log"
+        members.append(
+            _package_member(
+                member_id,
+                f"private/seat-{seat_id}-log.json",
+                "run-seat-private-log",
+                f"Private run log for seat {seat_id}.",
+                visibility="seat",
+                read_priority="on-demand",
+            )
+        )
+        visibility_rules.append(
+            VisibilityRule(member=member_id, audience="seat", seat_id=seat_id)
+        )
+        member_contents[member_id] = list(log_entries)
+
+    spec = ArtifactPackageSpec(
+        manifest=manifest,
+        members=members,
+        ai_index={
+            "readProfiles": {
+                "run": {
+                    "readFirst": ["run.current-public", "session-log.public"],
+                    "readOnDemand": ["run.current-gm"],
+                },
+                "audit": {
+                    "readFirst": [
+                        "run.current-gm",
+                        "session-log.public",
+                        "audit.patch-trace",
+                        "audit.rule-trace",
+                    ],
+                    "readOnDemand": [
+                        member.id
+                        for member in members
+                        if member.role == "run-seat-private-log"
+                    ],
+                },
+            }
+        },
+        visibility=VisibilityPolicy(default="deny", rules=visibility_rules),
+        provenance=source,
+        member_contents=member_contents,
+    )
+    return ArtifactPackageWriter(target_dir).write(spec)
+
+
+def _public_run_state(run_state: dict, public_session_log: list[dict]) -> dict:
+    public_state = deepcopy(run_state)
+    public_state["sessionLog"] = list(public_session_log)
+    for party_member in public_state.get("party") or []:
+        if isinstance(party_member, dict):
+            party_member.pop("privateLog", None)
+    public_state.pop("ruleTraceLog", None)
+    return public_state
+
+
+def _package_member(
+    member_id: str,
+    path: str,
+    role: str,
+    summary: str,
+    *,
+    visibility: str = "group",
+    read_priority: str = "read-first",
+    media_type: str = "application/json",
+) -> ArtifactMember:
+    return ArtifactMember(
+        id=member_id,
+        path=path,
+        role=role,
+        media_type=media_type,
+        schema=None,
+        sha256="",
+        size_bytes=0,
+        visibility=visibility,
+        summary=summary,
+        read_priority=read_priority,
+    )
+
+
+def _register_run_state_package_artifact(
+    *,
+    session: Session,
+    path: Path,
+    source: dict,
+    project_id: str | None = None,
+) -> ArtifactRecord:
+    manifest = json.loads(_read_zip_text(path, "artifact.json"))
+    artifact = ArtifactRecord(
+        kind="artifact-package",
+        project_id=project_id,
+        path=str(path),
+        sha256=sha256_file(path),
+        size_bytes=path.stat().st_size,
+        schema_name="run-state",
+        validation_status="valid",
+        validation_report=None,
+        bundle_status="not-bundle",
+        bundle_manifest=None,
+        package_format_version=manifest.get("artifactFormatVersion"),
+        package_kind=manifest.get("packageKind"),
+        domain_type=manifest.get("domainType"),
+        stage_produced_by=(manifest.get("stage") or {}).get("producedBy"),
+        stage_handoff_to=(manifest.get("stage") or {}).get("handoffTo"),
+        primary_member_id=manifest.get("primaryMemberId"),
+        manifest=manifest,
+        source=source,
+    )
+    return add_artifact(session, artifact)
+
+
+def _read_zip_text(path: Path, member: str) -> str:
+    with ZipFile(path, "r") as archive:
+        return archive.read(member).decode("utf-8")
 
 
 def _public_outputs(envelopes: list[AudienceEnvelope]) -> list[dict]:

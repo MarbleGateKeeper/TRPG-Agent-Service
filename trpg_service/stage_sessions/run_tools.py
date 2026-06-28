@@ -9,6 +9,12 @@ from trpg_service.artifacts.contracts import (
     PREPARED_TO_RUN,
     artifact_satisfies_bundle_contract,
 )
+from trpg_service.artifact_packages.contracts import (
+    PREPARED_SESSION_TO_RUN_V1,
+    package_satisfies_contract,
+)
+from trpg_service.artifact_packages.models import AudienceContext
+from trpg_service.artifact_packages.reader import ArtifactPackageReader
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.repositories import (
     create_run,
@@ -62,7 +68,7 @@ class RunStageTools:
                     "reason": "artifact_not_found",
                     "artifactId": artifact_id,
                 }
-            if not artifact_satisfies_bundle_contract(artifact, PREPARED_TO_RUN):
+            if not self._artifact_satisfies_prepared_to_run(artifact, workspace):
                 return {
                     "ok": False,
                     "reason": "invalid_prepared_bundle",
@@ -72,7 +78,7 @@ class RunStageTools:
                 }
             source_prepared_bundle = {
                 "artifactId": artifact.id,
-                "sessionId": self._session_id_from_manifest(artifact.bundle_manifest),
+                "sessionId": self._session_id_from_artifact(artifact),
                 "path": artifact.path,
             }
         run_workspace = workspace.setdefault("runWorkspace", {})
@@ -102,7 +108,7 @@ class RunStageTools:
                     "reason": "artifact_not_found",
                     "artifactId": artifact_id,
                 }
-            if not artifact_satisfies_bundle_contract(artifact, PREPARED_TO_RUN):
+            if not self._artifact_satisfies_prepared_to_run(artifact, workspace):
                 return {
                     "ok": False,
                     "reason": "invalid_prepared_bundle",
@@ -203,7 +209,7 @@ class RunStageTools:
                     "reason": "artifact_not_found",
                     "artifactId": artifact_id,
                 }
-            if not artifact_satisfies_bundle_contract(artifact, PREPARED_TO_RUN):
+            if not self._artifact_satisfies_prepared_to_run(artifact, workspace):
                 return {
                     "ok": False,
                     "reason": "invalid_prepared_bundle",
@@ -259,8 +265,32 @@ class RunStageTools:
         session_id = manifest.get("sessionId")
         return session_id if isinstance(session_id, str) else None
 
+    def _session_id_from_artifact(self, artifact) -> str | None:
+        if artifact.kind == "artifact-package" and isinstance(artifact.manifest, dict):
+            source = artifact.manifest.get("source")
+            if isinstance(source, dict):
+                session_id = source.get("sessionId")
+                if isinstance(session_id, str):
+                    return session_id
+            return None
+        return self._session_id_from_manifest(artifact.bundle_manifest)
+
+    def _artifact_satisfies_prepared_to_run(self, artifact, workspace: dict) -> bool:
+        if artifact.kind == "artifact-package" and artifact.domain_type == "prepared-session":
+            try:
+                return package_satisfies_contract(
+                    ArtifactPackageReader(artifact.path),
+                    PREPARED_SESSION_TO_RUN_V1,
+                    _package_audience_for_workspace(workspace),
+                )
+            except (OSError, BadZipFile, ValueError):
+                return False
+        return artifact_satisfies_bundle_contract(artifact, PREPARED_TO_RUN)
+
     def _read_prepared_zip_context(self, artifact_id: str, path: Path) -> dict:
         with ZipFile(path, "r") as archive:
+            if "artifact.json" in archive.namelist():
+                return self._read_prepared_package_context(artifact_id, path)
             manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
             primary_file = self._manifest_file(manifest, "primary")
             scenario_file = self._manifest_file(manifest, "carriedScenario")
@@ -285,6 +315,19 @@ class RunStageTools:
             context["scenario"] = scenario_doc
         if live_save is not None:
             context["liveSave"] = live_save
+        return context
+
+    def _read_prepared_package_context(self, artifact_id: str, path: Path) -> dict:
+        reader = ArtifactPackageReader(path)
+        audience = _package_audience_for_workspace({})
+        manifest = reader.manifest().to_json_dict()
+        context = {
+            "artifactId": artifact_id,
+            "manifest": manifest,
+            "session": reader.read_member("session.public", audience).json,
+            "scenario": reader.read_member("scenario.carried", audience).json,
+            "liveSave": reader.read_member("run.initial-gm", audience).json,
+        }
         return context
 
     def _manifest_file(self, manifest: dict, key: str) -> str | None:
@@ -337,6 +380,19 @@ def _model_visible_source_prepared_bundle(source_prepared_bundle: dict) -> dict:
     }
 
 
+def _package_audience_for_workspace(workspace: dict) -> AudienceContext:
+    group_id = None
+    runtime_context = workspace.get("_runtimeContext")
+    if isinstance(runtime_context, dict):
+        raw_group_id = runtime_context.get("groupId")
+        if isinstance(raw_group_id, str) and raw_group_id.strip():
+            group_id = raw_group_id.strip()
+    return AudienceContext(
+        group_id=group_id or "run",
+        roles=frozenset({"group", "gm", "audit"}),
+    )
+
+
 def _model_visible_prepared_bundle_context(prepared_context: dict) -> dict:
     omitted_keys = []
     visible = {
@@ -365,8 +421,12 @@ def _compact_manifest(value) -> dict:
         return {}
     compact = {}
     for key in (
+        "artifactFormatVersion",
+        "packageKind",
+        "domainType",
         "bundleType",
         "schemaVersion",
+        "primaryMemberId",
         "scenarioId",
         "sessionId",
         "producedBy",
@@ -375,6 +435,15 @@ def _compact_manifest(value) -> dict:
         item = value.get(key)
         if isinstance(item, str):
             compact[key] = item
+    stage = value.get("stage")
+    if isinstance(stage, dict):
+        compact_stage = {
+            key: item
+            for key, item in stage.items()
+            if key in {"producedBy", "handoffTo"} and isinstance(item, str)
+        }
+        if compact_stage:
+            compact["stage"] = compact_stage
     for key in ("primary", "carriedScenario", "liveSave"):
         item = value.get(key)
         if not isinstance(item, dict):

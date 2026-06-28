@@ -1,7 +1,14 @@
 import json
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
+
+from trpg_service.artifact_packages.contracts import (
+    PREPARED_SESSION_TO_RUN_V1,
+    package_satisfies_contract,
+)
+from trpg_service.artifact_packages.models import AudienceContext
+from trpg_service.artifact_packages.reader import ArtifactPackageReader
 
 _TEXT_MEMBER_LIMIT = 20_000
 
@@ -124,8 +131,69 @@ def _load_rule_packages(archive: ZipFile, manifest: dict) -> list[dict]:
     return packages
 
 
+def _run_audience() -> AudienceContext:
+    return AudienceContext(group_id="run", roles=frozenset({"group", "gm", "audit"}))
+
+
+def _load_rule_packages_from_package(reader: ArtifactPackageReader) -> list[dict]:
+    packages: list[dict] = []
+    audience = _run_audience()
+    for member in reader.all_members():
+        if not member.id.startswith("dependency.rule") and not member.id.startswith("rule."):
+            continue
+        if member.role != "rule-package-manifest":
+            continue
+        result = reader.read_member(member.id, audience)
+        package_index = {
+            "role": "rule-engine",
+            "package": None,
+            "version": None,
+            "file": member.path,
+            "members": [
+                candidate.path
+                for candidate in reader.all_members()
+                if (
+                    candidate.id.startswith(member.id + ".")
+                    or candidate.id == member.id
+                    or (
+                        member.id.startswith("dependency.rule.")
+                        and candidate.id.startswith(
+                            ".".join(member.id.split(".")[:3]) + ".member."
+                        )
+                    )
+                )
+            ],
+        }
+        if isinstance(result.json, dict):
+            package_index["manifest"] = result.json
+            meta = result.json.get("meta")
+            if isinstance(meta, dict):
+                package_index["package"] = meta.get("id")
+                package_index["version"] = meta.get("version")
+        packages.append(package_index)
+    return packages
+
+
+def _load_prepared_package_context(bundle_path: str | Path) -> PreparedBundleContext:
+    reader = ArtifactPackageReader(bundle_path)
+    audience = _run_audience()
+    if not package_satisfies_contract(reader, PREPARED_SESSION_TO_RUN_V1, audience):
+        raise RunContextError("prepared package does not satisfy prepared-session-to-run-v1")
+    manifest = reader.manifest().to_json_dict()
+    return PreparedBundleContext(
+        bundle_type="prepared-session",
+        manifest=manifest,
+        scenario=reader.read_member("scenario.carried", audience).json,
+        session=reader.read_member("session.public", audience).json,
+        run_state=reader.read_member("run.initial-gm", audience).json,
+        rule_packages=_load_rule_packages_from_package(reader),
+    )
+
+
 def load_prepared_bundle_context(bundle_path: str | Path) -> PreparedBundleContext:
     with ZipFile(bundle_path, "r") as archive:
+        if "artifact.json" in archive.namelist():
+            return _load_prepared_package_context(bundle_path)
         manifest = _read_json_member(archive, "manifest.json")
         if manifest.get("bundleType") != "prepared":
             raise RunContextError("bundle is not a prepared bundle")
@@ -149,6 +217,14 @@ def load_prepared_bundle_context(bundle_path: str | Path) -> PreparedBundleConte
 
 def load_run_state(run_state_path: str | Path) -> dict:
     path = Path(run_state_path)
+    if path.is_file():
+        try:
+            with ZipFile(path, "r") as archive:
+                if "artifact.json" in archive.namelist():
+                    reader = ArtifactPackageReader(path)
+                    return reader.read_member("run.current-gm", _run_audience()).json
+        except (BadZipFile, OSError):
+            pass
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except OSError as exc:

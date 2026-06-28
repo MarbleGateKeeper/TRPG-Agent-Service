@@ -1,8 +1,18 @@
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from zipfile import ZipFile
 
 from trpg_service.artifacts.contracts import PREPARED_TO_RUN
+from trpg_service.artifact_packages import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    ArtifactPackageWriter,
+    PackageStage,
+    VisibilityPolicy,
+    VisibilityRule,
+)
 from trpg_service.stage_sessions.run_tools import RunStageTools
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
@@ -107,6 +117,46 @@ def test_select_prepared_bundle_rejects_wrong_contract(tmp_path):
         "bundleStatus": "valid",
     }
     assert workspace == {}
+
+
+def test_read_prepared_package_context_uses_v1_contract_and_omits_private_seat_data(
+    tmp_path,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-package-context.db'}")
+    create_tables(engine)
+    prepared_path, manifest = write_prepared_session_package(
+        tmp_path / "dragon-gate.artifact-package.zip"
+    )
+    prepared_id = add_prepared_package_artifact(engine, prepared_path, manifest)
+    workspace = {
+        "_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"},
+        "runWorkspace": {
+            "sourcePreparedBundle": {
+                "artifactId": prepared_id,
+                "path": str(prepared_path),
+            }
+        },
+    }
+
+    result = RunStageTools(engine).read_prepared_bundle_context({}, workspace)
+
+    assert result["ok"] is True
+    assert result["preparedBundleContext"]["artifactId"] == prepared_id
+    assert result["preparedBundleContext"]["manifest"]["domainType"] == "prepared-session"
+    assert result["preparedBundleContext"]["session"]["meta"]["scenarioId"] == "dragon-gate"
+    assert result["preparedBundleContext"]["liveSave"]["activeScenario"] == {
+        "scenarioId": "dragon-gate"
+    }
+    serialized_model_context = json.dumps(
+        result["preparedBundleContext"],
+        ensure_ascii=False,
+    )
+    serialized_internal_context = json.dumps(
+        workspace["runWorkspace"]["preparedBundleContext"],
+        ensure_ascii=False,
+    )
+    assert "PRIVATE_SEAT_SENTINEL" not in serialized_model_context
+    assert "PRIVATE_SEAT_SENTINEL" not in serialized_internal_context
 
 
 def test_read_prepared_bundle_context_loads_session_and_live_save(tmp_path):
@@ -528,6 +578,126 @@ def write_prepared_bundle(path: Path) -> Path:
     return path
 
 
+def package_member(
+    member_id: str,
+    role: str,
+    path: str,
+    *,
+    visibility: str = "group",
+    read_priority: str = "read-first",
+) -> ArtifactMember:
+    return ArtifactMember(
+        id=member_id,
+        path=path,
+        role=role,
+        media_type="application/json" if path.endswith(".json") else "text/markdown",
+        schema=None,
+        sha256="",
+        size_bytes=0,
+        visibility=visibility,
+        summary=member_id,
+        read_priority=read_priority,
+    )
+
+
+def write_prepared_session_package(path: Path) -> tuple[Path, dict]:
+    scenario_doc = {
+        "meta": {"scenarioId": "dragon-gate", "schemaVersion": "0.1"},
+        "scenes": [{"id": "scene_gate", "title": "Storm Gate"}],
+    }
+    session_doc = {
+        "meta": {"scenarioId": "dragon-gate", "schemaVersion": "0.1"},
+        "playerCharacters": [{"id": "pc_drake", "name": "Drake", "stats": {}}],
+        "seats": [{"seatId": "s1", "pcId": "pc_drake"}],
+    }
+    run_state = {
+        "meta": {"campaignId": "camp_dragon-gate", "schemaVersion": "0.1"},
+        "activeScenario": {"scenarioId": "dragon-gate"},
+        "worldState": {"basePins": [], "overlay": {}},
+        "party": [{"id": "pc_drake", "name": "Drake", "stats": {}}],
+        "sessionLog": [],
+    }
+    manifest = ArtifactManifest(
+        artifact_format_version="1.0",
+        package_kind="artifact-package",
+        domain_type="prepared-session",
+        schema_version="0.1",
+        id="dragon-gate.prepared-session",
+        title="dragon-gate prepared session",
+        stage=PackageStage(produced_by="prepare", handoff_to="run"),
+        primary_member_id="session.public",
+        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        source={"type": "prepare-world-stage", "groupId": "100", "sessionId": "session_dragon"},
+        capabilities={},
+        dependencies=[],
+    )
+    spec = ArtifactPackageSpec(
+        manifest=manifest,
+        members=[
+            package_member("session.public", "session-public", "content/session-public.json"),
+            package_member("scenario.carried", "scenario", "content/scenario.json"),
+            package_member("run.initial-public", "run-public", "runtime/initial-public.json"),
+            package_member(
+                "run.initial-gm",
+                "run-gm",
+                "runtime/initial-gm.json",
+                visibility="gm",
+            ),
+            package_member(
+                "validation.prepared-session",
+                "validation-report",
+                "audit/validation-prepared-session.json",
+                visibility="audit",
+                read_priority="audit-only",
+            ),
+            package_member(
+                "session.private-seat-s1",
+                "session-seat-private",
+                "private/session-seat-s1.json",
+                visibility="seat",
+                read_priority="on-demand",
+            ),
+        ],
+        ai_index={
+            "readProfiles": {
+                "run": {
+                    "readFirst": [
+                        "session.public",
+                        "scenario.carried",
+                        "run.initial-public",
+                        "run.initial-gm",
+                    ],
+                    "readOnDemand": [],
+                }
+            }
+        },
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[
+                VisibilityRule(member="session.public", audience="group"),
+                VisibilityRule(member="scenario.carried", audience="group"),
+                VisibilityRule(member="run.initial-public", audience="group"),
+                VisibilityRule(member="run.initial-gm", audience="group"),
+                VisibilityRule(member="run.initial-gm", audience="gm"),
+                VisibilityRule(member="validation.prepared-session", audience="group"),
+                VisibilityRule(member="validation.prepared-session", audience="audit"),
+                VisibilityRule(member="session.private-seat-s1", audience="seat", seat_id="s1"),
+            ],
+        ),
+        provenance={"producingStage": "prepare"},
+        member_contents={
+            "session.public": session_doc,
+            "scenario.carried": scenario_doc,
+            "run.initial-public": run_state,
+            "run.initial-gm": run_state,
+            "validation.prepared-session": {"status": "valid"},
+            "session.private-seat-s1": {"secret": "PRIVATE_SEAT_SENTINEL"},
+        },
+    )
+    written = ArtifactPackageWriter(path.parent).write(spec, file_name=path.name)
+    return written.path, manifest.to_json_dict()
+
+
 def write_large_prepared_bundle(path: Path) -> Path:
     manifest = {
         "bundleType": PREPARED_TO_RUN.bundle_type,
@@ -611,6 +781,34 @@ def add_prepared_artifact(engine, path: Path, source: dict | None = None) -> str
         ).id
 
 
+def add_prepared_package_artifact(engine, path: Path, manifest: dict) -> str:
+    with session_scope(engine) as session:
+        return add_artifact(
+            session,
+            ArtifactRecord(
+                id="art_prepared_package",
+                kind="artifact-package",
+                project_id=None,
+                path=str(path),
+                sha256="3" * 64,
+                size_bytes=path.stat().st_size,
+                schema_name=None,
+                validation_status="valid",
+                validation_report=None,
+                bundle_status="not-bundle",
+                bundle_manifest=None,
+                package_format_version=manifest["artifactFormatVersion"],
+                package_kind=manifest["packageKind"],
+                domain_type=manifest["domainType"],
+                stage_produced_by=manifest["stage"]["producedBy"],
+                stage_handoff_to=manifest["stage"]["handoffTo"],
+                primary_member_id=manifest["primaryMemberId"],
+                manifest=manifest,
+                source={"type": "prepare-world-stage", "groupId": "100"},
+            ),
+        ).id
+
+
 def test_select_prepared_bundle_hides_stage_artifact_from_other_group(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-tools.db'}")
     create_tables(engine)
@@ -679,8 +877,9 @@ def test_start_run_from_prepared_bundle_registers_initial_run_and_binding(tmp_pa
     assert stored["preparedBundleArtifactId"] == prepared_id
     assert stored["bindingTableId"] == result["tableId"]
     assert stored["bindingRunId"] == result["runId"]
-    assert stored["currentArtifactKind"] == "run-json"
-    run_state = json.loads(Path(stored["currentArtifactPath"]).read_text(encoding="utf-8"))
+    assert stored["currentArtifactKind"] == "artifact-package"
+    with ZipFile(Path(stored["currentArtifactPath"]), "r") as archive:
+        run_state = json.loads(archive.read("runtime/current-gm.json").decode("utf-8"))
     assert run_state["party"][0]["seatId"] == "s1"
 
 
