@@ -157,7 +157,13 @@ class ArtifactPackageReader:
         _validate_member_path(member.path)
         self._ensure_visible(member, audience)
 
-        payload = self._read_file(member.path)
+        try:
+            payload = self._read_file(member.path)
+        except (FileNotFoundError, KeyError) as error:
+            raise ArtifactPackageError(
+                reason="artifact_members_invalid",
+                detail=f"member {member.id!r} payload is missing: {member.path}",
+            ) from error
         actual_hash = hashlib.sha256(payload).hexdigest()
         if member.sha256 and actual_hash != member.sha256:
             raise ArtifactPackageError(

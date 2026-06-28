@@ -202,6 +202,28 @@ def test_reader_rejects_member_hash_mismatch(tmp_path):
     assert error.value.reason == "artifact_member_hash_mismatch"
 
 
+def test_reader_rejects_missing_member_payload_as_members_invalid(tmp_path):
+    written = ArtifactPackageWriter(tmp_path).write(
+        scenario_spec(),
+        file_name="dragon-gate.artifact-package.zip",
+    )
+    package = tmp_path / "missing-payload.artifact-package.zip"
+    with ZipFile(written.path, "r") as source, ZipFile(package, "w") as target:
+        for name in source.namelist():
+            if name != "content/scenario.json":
+                target.writestr(name, source.read(name))
+
+    with pytest.raises(ArtifactPackageError) as error:
+        ArtifactPackageReader(package).read_member(
+            "scenario.main",
+            AudienceContext(group_id="100", roles=frozenset({"group"})),
+        )
+
+    assert error.value.reason == "artifact_members_invalid"
+    assert "content/scenario.json" in error.value.detail
+    assert str(tmp_path) not in error.value.detail
+
+
 def test_reader_rejects_seat_private_member_for_other_seat_without_leaking_body(tmp_path):
     spec = scenario_spec()
     private_body = "secret seat notes"
@@ -297,7 +319,7 @@ def test_reader_allows_suffix_wildcard_visibility_rule_for_matching_member(tmp_p
             default="deny",
             rules=[
                 VisibilityRule(
-                    member="private.seat-s1.log",
+                    member="private.seat-*",
                     audience="seat",
                     seat_id="s1",
                 )
@@ -307,29 +329,8 @@ def test_reader_allows_suffix_wildcard_visibility_rule_for_matching_member(tmp_p
         member_contents={"private.seat-s1.log": private_body},
     )
     written = ArtifactPackageWriter(tmp_path).write(private_spec)
-    package = tmp_path / "wildcard-visibility.artifact-package.zip"
-    with ZipFile(written.path, "r") as source, ZipFile(package, "w") as target:
-        for name in source.namelist():
-            if name == "visibility.json":
-                target.writestr(
-                    name,
-                    json.dumps(
-                        {
-                            "default": "deny",
-                            "rules": [
-                                {
-                                    "member": "private.seat-*",
-                                    "audience": "seat",
-                                    "seatId": "s1",
-                                }
-                            ],
-                        }
-                    ),
-                )
-            else:
-                target.writestr(name, source.read(name))
 
-    result = ArtifactPackageReader(package).read_member(
+    result = ArtifactPackageReader(written.path).read_member(
         "private.seat-s1.log",
         AudienceContext(seat_id="s1", roles=frozenset({"seat"})),
     )

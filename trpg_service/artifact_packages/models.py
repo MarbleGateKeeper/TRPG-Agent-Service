@@ -85,6 +85,12 @@ def _require_allowed(
         )
 
 
+def _member_ref_matches(rule_member: str, member_id: str) -> bool:
+    if rule_member.endswith("*"):
+        return member_id.startswith(rule_member[:-1])
+    return rule_member == member_id
+
+
 @dataclass(frozen=True)
 class PackageStage:
     produced_by: str
@@ -312,7 +318,9 @@ class ArtifactPackageSpec:
                 ),
             )
         unknown_visibility_members = {
-            rule.member for rule in self.visibility.rules if rule.member not in set(member_ids)
+            rule.member
+            for rule in self.visibility.rules
+            if not any(_member_ref_matches(rule.member, member_id) for member_id in member_ids)
         }
         if unknown_visibility_members:
             raise ArtifactPackageError(
