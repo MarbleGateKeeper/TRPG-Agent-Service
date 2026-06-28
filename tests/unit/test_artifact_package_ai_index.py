@@ -182,6 +182,34 @@ def test_read_plan_filters_entity_index_and_chunk_refs_for_invisible_members():
     assert "private chunk summary" not in repr(plan)
 
 
+def test_read_plan_filters_forbidden_refs_that_resolve_to_invisible_members():
+    members = [
+        make_member("scenario.main", "scenario"),
+        make_member("private.seat-s1.log", "run-seat-private-log", "seat"),
+    ]
+    ai_index = {
+        "readProfiles": {
+            "run": {
+                "readFirst": ["role:scenario"],
+                "forbidden": ["private.seat-s1.log", "private.seat-*"],
+            }
+        },
+        "entityIndex": [],
+        "chunkRefs": [],
+    }
+
+    plan = read_plan_for_profile(
+        ai_index,
+        members,
+        AudienceContext(group_id="100", roles=frozenset({"group"})),
+        "run",
+    )
+
+    assert plan["forbidden"] == []
+    assert "private.seat-s1.log" not in repr(plan)
+    assert "private.seat-*" not in repr(plan)
+
+
 def test_reader_ai_index_filters_metadata_with_package_visibility_policy(tmp_path):
     public_member = make_member("scenario.main", "scenario")
     private_member = make_member("private.seat-s1.log", "run-seat-private-log", "seat")
@@ -244,3 +272,57 @@ def test_reader_ai_index_filters_metadata_with_package_visibility_policy(tmp_pat
     assert "private.seat-s1.log" not in repr(plan)
     assert "private seat summary" not in repr(plan)
     assert "private chunk summary" not in repr(plan)
+
+
+def test_reader_ai_index_filters_forbidden_refs_with_package_visibility_policy(tmp_path):
+    public_member = make_member("scenario.main", "scenario")
+    private_member = make_member("private.seat-s1.log", "run-seat-private-log", "seat")
+    spec = ArtifactPackageSpec(
+        manifest=ArtifactManifest(
+            artifact_format_version="1.0",
+            package_kind="artifact-package",
+            domain_type="scenario",
+            schema_version="1.0",
+            id="scenario.ai-index-forbidden-leak",
+            title="AI Index Forbidden Leak",
+            stage=PackageStage(produced_by="build", handoff_to="prepare"),
+            primary_member_id="scenario.main",
+            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+            source={},
+            capabilities={},
+            dependencies=[],
+        ),
+        members=[public_member, private_member],
+        ai_index={
+            "readProfiles": {
+                "run": {
+                    "readFirst": ["role:scenario"],
+                    "forbidden": ["private.seat-s1.log", "private.seat-*"],
+                }
+            },
+            "entityIndex": [],
+            "chunkRefs": [],
+        },
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[
+                VisibilityRule(member="scenario.main", audience="group"),
+                VisibilityRule(member="private.seat-s1.log", audience="seat", seat_id="s1"),
+            ],
+        ),
+        provenance={},
+        member_contents={
+            "scenario.main": {},
+            "private.seat-s1.log": {},
+        },
+    )
+    written = ArtifactPackageWriter(tmp_path).write(spec)
+
+    plan = ArtifactPackageReader(written.path).ai_index(
+        AudienceContext(group_id="100", roles=frozenset({"group"})),
+        "run",
+    )
+
+    assert plan["forbidden"] == []
+    assert "private.seat-s1.log" not in repr(plan)
+    assert "private.seat-*" not in repr(plan)

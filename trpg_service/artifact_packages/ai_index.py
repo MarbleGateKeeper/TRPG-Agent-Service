@@ -112,6 +112,21 @@ def _filter_forbidden(
     ]
 
 
+def _filter_forbidden_refs(
+    forbidden_refs: Sequence[str],
+    members: Sequence[ArtifactMember],
+    visible_member_ids: set[str],
+) -> list[str]:
+    filtered: list[str] = []
+    for ref in forbidden_refs:
+        resolved_member_ids = {
+            member.id for member in members if _selector_matches(ref, member)
+        }
+        if resolved_member_ids and resolved_member_ids <= visible_member_ids:
+            filtered.append(ref)
+    return filtered
+
+
 def _ids(members: Sequence[ArtifactMember]) -> list[str]:
     return [member.id for member in members]
 
@@ -164,11 +179,16 @@ def read_plan_for_profile(
         _resolve_refs(read_on_demand_refs, visible_members),
         forbidden_refs,
     )
+    visible_forbidden_refs = _filter_forbidden_refs(
+        forbidden_refs,
+        members,
+        visible_member_ids,
+    )
 
     return {
         "readFirst": _ids(read_first),
         "readOnDemand": _ids(read_on_demand),
-        "forbidden": forbidden_refs,
+        "forbidden": visible_forbidden_refs,
         "tokenBudgetHints": read_profile.get("tokenBudgetHints", {}),
         "entityIndex": _filter_index_entries(
             ai_index.get("entityIndex", []),
