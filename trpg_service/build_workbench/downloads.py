@@ -125,7 +125,19 @@ def _artifact_source_matches_workbench(
     if source_type == "build-world-stage":
         source_stage_session_id = _source_value(source, "stageSessionId")
         if source_stage_session_id is not None:
-            return source_stage_session_id == stage_session_id
+            if source_stage_session_id != stage_session_id:
+                return False
+            source_owner_user_id = _source_value(source, "ownerUserId", "userId")
+            if source_owner_user_id is not None and source_owner_user_id != owner_user_id:
+                return False
+            source_group_id = _source_value(source, "groupId")
+            if (
+                group_id is not None
+                and source_group_id is not None
+                and source_group_id != group_id
+            ):
+                return False
+            return True
         source_owner_user_id = _source_value(source, "ownerUserId", "userId")
         source_group_id = _source_value(source, "groupId")
         return (

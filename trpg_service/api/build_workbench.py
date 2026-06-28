@@ -415,6 +415,12 @@ def _finalize_sealed_session(
     ):
         if key in sealed_session:
             session_data[key] = deepcopy(sealed_session[key])
+    final_retention_expires_at = _text(session_data.get("artifactRetentionExpiresAt"))
+    sealed_artifacts = session_data.get("sealedArtifacts")
+    if final_retention_expires_at is not None and isinstance(sealed_artifacts, dict):
+        for metadata in sealed_artifacts.values():
+            if isinstance(metadata, dict):
+                metadata["retentionExpiresAt"] = final_retention_expires_at
     _save_workspace(request, context.stage_session_id, workspace)
 
 

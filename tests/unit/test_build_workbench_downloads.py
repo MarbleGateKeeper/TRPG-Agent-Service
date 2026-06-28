@@ -196,6 +196,57 @@ def test_download_rejects_terminal_row_with_stale_sealed_workspace(
         )
 
 
+@pytest.mark.parametrize(
+    ("source", "expected_reason"),
+    [
+        (
+            {
+                "type": "build-world-stage",
+                "stageSessionId": "stg_downloads_same_stage",
+                "ownerUserId": "other-owner",
+                "groupId": "group-100",
+            },
+            "artifact_not_visible",
+        ),
+        (
+            {
+                "type": "build-world-stage",
+                "stageSessionId": "stg_downloads_same_stage",
+                "ownerUserId": "owner-200",
+                "groupId": "other-group",
+            },
+            "artifact_not_visible",
+        ),
+    ],
+)
+def test_download_rejects_same_stage_artifact_with_source_constraint_mismatch(
+    tmp_path,
+    source,
+    expected_reason,
+):
+    engine = _create_engine(tmp_path)
+    artifact_id = _create_artifact(
+        engine,
+        tmp_path,
+        source=source,
+    )
+    stage_session_id = _create_stage_session(
+        engine,
+        stage_session_id="stg_downloads_same_stage",
+        artifact_id=artifact_id,
+        sealed=True,
+    )
+    service = BuildWorkbenchDownloadService(engine)
+
+    with pytest.raises(ValueError, match=expected_reason):
+        service.authorize_download(
+            stage_session_id=stage_session_id,
+            owner_user_id="owner-200",
+            artifact_id=artifact_id,
+            now=NOW,
+        )
+
+
 def test_download_rejects_expired_or_cross_session_artifact(tmp_path):
     engine = _create_engine(tmp_path)
     artifact_id = _create_artifact(

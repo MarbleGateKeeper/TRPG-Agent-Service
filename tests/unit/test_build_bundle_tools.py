@@ -10,6 +10,7 @@ from trpg_service.build_workbench.review_blocks import (
     record_review_block_decision,
     record_review_block_shown,
 )
+from trpg_service.stage_sessions.build_bundle_registration import BuildArtifactRegistrar
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
@@ -691,6 +692,45 @@ def test_seal_scenario_records_sealed_workbench_metadata(tmp_path):
     assert artifact["source"]["groupId"] == "group-build-meta"
 
 
+def test_build_artifact_registration_prefers_runtime_source_context(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-source.db'}")
+    create_tables(engine)
+    bundle_path = tmp_path / "dragon-gate.scenario-bundle.zip"
+    bundle_path.write_bytes(b"scenario bundle")
+    workspace = {
+        "_runtimeContext": {
+            "stageSessionId": "runtime-stage",
+            "ownerUserId": "runtime-owner",
+            "userId": "runtime-user",
+            "groupId": "runtime-group",
+        },
+        "buildWorkbench": {
+            "session": {
+                "stageSessionId": "session-stage",
+                "ownerUserId": "session-owner",
+                "userId": "session-user",
+                "groupId": "session-group",
+            }
+        },
+    }
+
+    with session_scope(engine) as session:
+        artifact = BuildArtifactRegistrar().register_scenario_bundle(
+            session=session,
+            bundle_path=bundle_path,
+            manifest={"bundleType": "scenario"},
+            draft_id="draft_scn_1",
+            validation_report={"status": "valid"},
+            workspace=workspace,
+        )
+        source = artifact.source
+
+    assert source["stageSessionId"] == "runtime-stage"
+    assert source["ownerUserId"] == "runtime-owner"
+    assert source["userId"] == "runtime-owner"
+    assert source["groupId"] == "runtime-group"
+
+
 def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
     create_tables(engine)
@@ -789,6 +829,7 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
     assert artifact["validation_status"] == "valid"
     assert artifact["source"]["draftId"] == "draft_scn_1"
     assert artifact["source"]["groupId"] == "100"
+    assert artifact["source"]["ownerUserId"] == "200"
     assert artifact["source"]["userId"] == "200"
     assert workspace["buildWorkspace"]["sealedScenarioBundle"]["artifactId"] == artifact_id
 

@@ -1354,6 +1354,46 @@ def test_seal_endpoint_stamps_registered_artifact_source_context(tmp_path):
     assert source["groupId"] == "group-100"
 
 
+def test_seal_endpoint_updates_sealed_artifact_metadata_to_final_retention(
+    tmp_path,
+    monkeypatch,
+):
+    client = make_client(tmp_path)
+    workspace = ready_scenario_workspace()
+    session_data = workspace["buildWorkbench"]["session"]
+    session_data["activeIdleExpiresAt"] = "2026-07-01T00:00:00+00:00"
+    session_data["artifactRetentionExpiresAt"] = "2026-07-01T00:00:00+00:00"
+    create_stage_session(client, workspace=workspace)
+    token = issue_owner_token(client)
+    authenticate_owner(client, token)
+    seal_time = datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(
+        "trpg_service.build_workbench.sessions.utcnow",
+        lambda: seal_time,
+    )
+
+    response = client.post(
+        "/build-workbench/api/seal",
+        json={
+            "productType": "scenario",
+            "draftId": "draft_scn_1",
+            "bundleId": "cobalt-observatory",
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    final_retention = payload["session"]["artifactRetentionExpiresAt"]
+    assert payload["downloads"][0]["retentionExpiresAt"] == final_retention
+    assert str(tmp_path) not in json.dumps(payload)
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        sealed_artifact = record.workspace["buildWorkbench"]["session"][
+            "sealedArtifacts"
+        ]["scenario"]
+    assert sealed_artifact["retentionExpiresAt"] == final_retention
+
+
 def test_sealed_token_can_download_until_retention_expires(tmp_path):
     client = make_client(tmp_path)
     artifact_file = tmp_path / "downloads" / "sealed.scenario-bundle.zip"

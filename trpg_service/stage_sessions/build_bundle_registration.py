@@ -137,11 +137,12 @@ def runtime_source_context(workspace: dict) -> dict:
         session_data.get("stageSessionId")
     )
     owner_user_id = (
-        _text(session_data.get("ownerUserId"))
-        or _text(runtime_context.get("ownerUserId"))
+        _text(runtime_context.get("ownerUserId"))
         or _text(runtime_context.get("userId"))
+        or _text(session_data.get("ownerUserId"))
+        or _text(session_data.get("userId"))
     )
-    group_id = _text(session_data.get("groupId")) or _text(runtime_context.get("groupId"))
+    group_id = _text(runtime_context.get("groupId")) or _text(session_data.get("groupId"))
     if stage_session_id is not None:
         source["stageSessionId"] = stage_session_id
     if owner_user_id is not None:
