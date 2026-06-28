@@ -1,7 +1,7 @@
 import hashlib
 import json
 from datetime import datetime, timezone
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 import pytest
 
@@ -202,6 +202,25 @@ def test_reader_rejects_missing_root_file(tmp_path):
     assert "members.json" in error.value.detail
 
 
+def test_reader_wraps_bad_zip_namelist_as_package_invalid(tmp_path, monkeypatch):
+    written = ArtifactPackageWriter(tmp_path).write(
+        scenario_spec(),
+        file_name="dragon-gate.artifact-package.zip",
+    )
+
+    def raise_bad_zip(self):
+        raise BadZipFile("bad zip")
+
+    monkeypatch.setattr("trpg_service.artifact_packages.reader.ZipFile.namelist", raise_bad_zip)
+
+    with pytest.raises(ArtifactPackageError) as error:
+        ArtifactPackageReader(written.path).manifest()
+
+    assert error.value.reason == "artifact_package_invalid"
+    assert "package zip is invalid" in error.value.detail
+    assert str(tmp_path) not in error.value.detail
+
+
 def test_reader_all_members_rejects_unsafe_member_path_from_members_root(tmp_path):
     spec = scenario_spec()
     package = tmp_path / "unsafe-member-path.artifact-package.zip"
@@ -325,6 +344,34 @@ def test_reader_rejects_missing_member_payload_as_members_invalid(tmp_path):
 
     with pytest.raises(ArtifactPackageError) as error:
         ArtifactPackageReader(package).read_member(
+            "scenario.main",
+            AudienceContext(group_id="100", roles=frozenset({"group"})),
+        )
+
+    assert error.value.reason == "artifact_members_invalid"
+    assert "content/scenario.json" in error.value.detail
+    assert str(tmp_path) not in error.value.detail
+
+
+def test_reader_wraps_bad_zip_read_as_artifact_error(tmp_path, monkeypatch):
+    written = ArtifactPackageWriter(tmp_path).write(
+        scenario_spec(),
+        file_name="dragon-gate.artifact-package.zip",
+    )
+    original_read = ZipFile.read
+
+    def raise_bad_zip_for_member(self, name, *args, **kwargs):
+        if name == "content/scenario.json":
+            raise BadZipFile("bad zip")
+        return original_read(self, name, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "trpg_service.artifact_packages.reader.ZipFile.read",
+        raise_bad_zip_for_member,
+    )
+
+    with pytest.raises(ArtifactPackageError) as error:
+        ArtifactPackageReader(written.path).read_member(
             "scenario.main",
             AudienceContext(group_id="100", roles=frozenset({"group"})),
         )

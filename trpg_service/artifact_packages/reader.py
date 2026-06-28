@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from zipfile import ZipFile, is_zipfile
+from zipfile import BadZipFile, LargeZipFile, ZipFile, is_zipfile
 
 from trpg_service.artifact_packages.models import (
     ArtifactManifest,
@@ -229,8 +229,14 @@ class ArtifactPackageReader:
 
     def _names(self) -> set[str]:
         if self._is_zip:
-            with ZipFile(self.path, "r") as archive:
-                return set(archive.namelist())
+            try:
+                with ZipFile(self.path, "r") as archive:
+                    return set(archive.namelist())
+            except (BadZipFile, LargeZipFile) as error:
+                raise ArtifactPackageError(
+                    reason="artifact_package_invalid",
+                    detail="package zip is invalid",
+                ) from error
         if self.path.is_dir():
             names: set[str] = set()
             for child in self.path.rglob("*"):
@@ -273,7 +279,7 @@ class ArtifactPackageReader:
             return safe_path.read_bytes()
         except ArtifactPackageError:
             raise
-        except (OSError, KeyError) as error:
+        except (OSError, KeyError, BadZipFile, LargeZipFile) as error:
             raise ArtifactPackageError(
                 reason=reason,
                 detail=f"could not read package file: {name}",
