@@ -68,7 +68,12 @@ def read_artifact_manifest(path: str | Path) -> dict | None:
         return None
     if manifest.get("packageKind") != ArtifactKind.ARTIFACT_PACKAGE.value:
         return None
-    return manifest
+    try:
+        from trpg_service.artifact_packages import ArtifactPackageError, ArtifactPackageReader
+
+        return ArtifactPackageReader(path).manifest().to_json_dict()
+    except (ArtifactPackageError, OSError, KeyError, TypeError, ValueError):
+        return None
 
 
 def _read_zip_json_root(path: str | Path, root_name: str) -> dict | None:

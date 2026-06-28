@@ -1,4 +1,7 @@
-from trpg_service.artifacts.types import ArtifactKind, detect_artifact_kind
+import json
+from zipfile import ZipFile
+
+from trpg_service.artifacts.types import ArtifactKind, detect_artifact_kind, read_artifact_manifest
 
 
 def test_detects_compound_json_kinds():
@@ -17,6 +20,22 @@ def test_detects_bundle_kinds():
 
 def test_detects_artifact_package_zip():
     assert detect_artifact_kind("dragon-gate.artifact-package.zip") == ArtifactKind.ARTIFACT_PACKAGE
+
+
+def test_read_artifact_manifest_rejects_partial_package_zip(tmp_path):
+    source = tmp_path / "partial.artifact-package.zip"
+    with ZipFile(source, "w") as archive:
+        archive.writestr(
+            "artifact.json",
+            json.dumps(
+                {
+                    "artifactFormatVersion": "1.0",
+                    "packageKind": "artifact-package",
+                }
+            ),
+        )
+
+    assert read_artifact_manifest(source) is None
 
 
 def test_unknown_kind_is_other():

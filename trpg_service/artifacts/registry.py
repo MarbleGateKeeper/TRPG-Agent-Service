@@ -63,6 +63,8 @@ class ArtifactRegistry:
         kind = detect_artifact_kind_from_manifest(bundle_manifest) or detect_artifact_kind(
             stored.path
         )
+        if kind == ArtifactKind.ARTIFACT_PACKAGE:
+            kind = ArtifactKind.OTHER
 
         validation_status = ValidationStatus.SKIPPED.value
         validation_report = None

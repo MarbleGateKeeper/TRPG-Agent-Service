@@ -140,6 +140,21 @@ def write_v1_scenario_package(root: Path) -> Path:
     ).path
 
 
+def write_partial_v1_package(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with ZipFile(path, "w") as archive:
+        archive.writestr(
+            "artifact.json",
+            json.dumps(
+                {
+                    "artifactFormatVersion": "1.0",
+                    "packageKind": "artifact-package",
+                }
+            ),
+        )
+    return path
+
+
 def group_workspace(group_id: str = "100", stage: str = "prepare-world") -> dict:
     return {
         "_runtimeContext": {
@@ -193,6 +208,19 @@ def test_import_api_exposes_artifact_package_v1_metadata(tmp_path):
     assert payload["manifest"]["id"] == "scenario.dragon-gate"
     assert payload["source"]["groupId"] == "100"
     assert "sourcePath" not in payload["source"]
+
+
+def test_import_api_does_not_treat_partial_manifest_as_artifact_package(tmp_path):
+    client = make_client(tmp_path)
+    source = write_partial_v1_package(tmp_path / "incoming" / "partial.artifact-package.zip")
+
+    response = client.post("/artifacts/import", json={"sourcePath": str(source)})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["kind"] != "artifact-package"
+    assert payload["packageFormatVersion"] is None
+    assert payload["manifest"] is None
 
 
 def test_import_api_exposes_bundle_manifest_contract(tmp_path):
