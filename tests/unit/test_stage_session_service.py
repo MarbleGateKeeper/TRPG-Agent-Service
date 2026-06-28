@@ -418,6 +418,77 @@ async def test_stage_session_executes_tool_request_and_reprompts_with_result():
 
 @pytest.mark.asyncio
 async def test_stage_service_executes_native_tool_calls_before_fallback_json():
+    class NativeThenFinalProvider:
+        def __init__(self):
+            self.requests = []
+            self.responses = [
+                ModelResponse(
+                    text=json.dumps(
+                        {
+                            "toolRequests": [
+                                {
+                                    "id": "fallback_1",
+                                    "tool": "record_workspace_note",
+                                    "note": "fallback should not execute",
+                                }
+                            ]
+                        }
+                    ),
+                    tool_calls=[
+                        ModelToolCall(
+                            id="call_1",
+                            name="record_workspace_note",
+                            arguments={"note": "native should execute"},
+                        )
+                    ],
+                ),
+                ModelResponse(text="Native note saved."),
+            ]
+
+        async def complete(self, request):
+            self.requests.append(request)
+            index = min(len(self.requests) - 1, len(self.responses) - 1)
+            return self.responses[index]
+
+    provider = NativeThenFinalProvider()
+    calls = []
+
+    def record_note(payload, workspace):
+        calls.append(payload)
+        workspace.setdefault("notes", []).append(payload["note"])
+        return {"ok": True}
+
+    service = InMemoryStageSessionService(
+        provider=provider,
+        tool_handlers={"record_workspace_note": record_note},
+        tool_specs={"record_workspace_note": "Record a note."},
+        max_tool_rounds=1,
+    )
+
+    result = await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+            message_id="web_1",
+            text="save note",
+            raw={},
+        )
+    )
+
+    assert result.public_replies == ["Native note saved."]
+    assert calls == [{"note": "native should execute"}]
+    assert service.workspace["notes"] == ["native should execute"]
+    assert provider.requests[0].tools[0].name == "record_workspace_note"
+    assert [request.purpose for request in provider.requests] == [
+        "build-world",
+        "build-world",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_stage_service_executes_native_tool_calls_from_empty_text_response():
     provider = FakeModelProvider(
         {
             "build-world": ModelResponse(
