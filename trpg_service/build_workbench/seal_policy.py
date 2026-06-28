@@ -68,25 +68,21 @@ class BuildSealPolicy:
             block
             for block in current_review_blocks(workspace)
             if block.get("productType") == product_type
-            and _effective_required(block, stored_blocks.get(block["id"]))
+            and _effective_required(block, stored_blocks.get(_block_id(block)))
         ]
-        if not current_blocks:
-            current_blocks = [
-                block
-                for block in self._stored_review_blocks(workspace)
-                if block.get("productType") == product_type
-                and _effective_required(block, stored_blocks.get(block.get("id")))
-            ]
 
         blockers: list[dict] = []
         confirmed = 0
         for current in current_blocks:
-            stored = stored_blocks.get(current["id"])
+            current_id = _block_id(current)
+            if current_id is None:
+                continue
+            stored = stored_blocks.get(current_id)
             if stored is None:
                 blockers.append(
                     {
                         "reason": "missing_required_review_block",
-                        "reviewBlockId": current["id"],
+                        "reviewBlockId": current_id,
                         "productType": product_type,
                         "blockType": current["blockType"],
                     }
@@ -97,7 +93,7 @@ class BuildSealPolicy:
                 blockers.append(
                     {
                         "reason": "stale_review_block",
-                        "reviewBlockId": current["id"],
+                        "reviewBlockId": current_id,
                         "productType": product_type,
                         "blockType": current["blockType"],
                         "draftVersion": stored.get("draftVersion"),
@@ -109,7 +105,7 @@ class BuildSealPolicy:
                 blockers.append(
                     {
                         "reason": "unshown_required_review_block",
-                        "reviewBlockId": current["id"],
+                        "reviewBlockId": current_id,
                         "productType": product_type,
                         "blockType": current["blockType"],
                     }
@@ -120,7 +116,7 @@ class BuildSealPolicy:
             blockers.append(
                 {
                     "reason": "unconfirmed_required_review_block",
-                    "reviewBlockId": current["id"],
+                    "reviewBlockId": current_id,
                     "productType": product_type,
                     "blockType": current["blockType"],
                     "status": stored.get("status"),
@@ -240,14 +236,22 @@ class BuildSealPolicy:
 def _required(block: dict) -> bool:
     blocking_level = block.get("blockingLevel")
     if isinstance(blocking_level, str):
-        return blocking_level == "required"
+        if blocking_level in {"required", "recommended", "optional"}:
+            return blocking_level == "required"
     return block.get("required") is True
 
 
 def _effective_required(current: dict, stored: dict | None) -> bool:
     if isinstance(stored, dict) and isinstance(stored.get("blockingLevel"), str):
-        return stored["blockingLevel"] == "required"
+        blocking_level = stored["blockingLevel"]
+        if blocking_level in {"required", "recommended", "optional"}:
+            return blocking_level == "required"
     return _required(current)
+
+
+def _block_id(block: dict) -> str | None:
+    block_id = block.get("id")
+    return block_id if isinstance(block_id, str) else None
 
 
 def _blocker_from_error(error: dict, product_type: str) -> dict:
