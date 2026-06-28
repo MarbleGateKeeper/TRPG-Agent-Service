@@ -107,6 +107,12 @@ def _audience_allowed(rule: VisibilityRule, audience: AudienceContext) -> bool:
     return rule.audience in audience.roles
 
 
+def _visibility_rule_matches_member(rule_member: str, member_id: str) -> bool:
+    if rule_member.endswith("*"):
+        return member_id.startswith(rule_member[:-1])
+    return rule_member == member_id
+
+
 class ArtifactPackageReader:
     def __init__(self, path: str | Path):
         self.path = Path(path)
@@ -173,7 +179,9 @@ class ArtifactPackageReader:
             raise
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
             raise _wrap_parse_error("artifact_visibility_invalid", "visibility.json", error) from error
-        matching_rules = [rule for rule in policy.rules if rule.member == member.id]
+        matching_rules = [
+            rule for rule in policy.rules if _visibility_rule_matches_member(rule.member, member.id)
+        ]
         allowed = policy.default == "allow"
         if matching_rules:
             allowed = any(_audience_allowed(rule, audience) for rule in matching_rules)

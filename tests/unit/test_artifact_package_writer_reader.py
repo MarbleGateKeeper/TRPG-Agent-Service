@@ -260,6 +260,83 @@ def test_reader_rejects_seat_private_member_for_other_seat_without_leaking_body(
     assert private_body not in error.value.detail
 
 
+def test_reader_allows_suffix_wildcard_visibility_rule_for_matching_member(tmp_path):
+    spec = scenario_spec()
+    private_body = "seat s1 private log"
+    private_member = ArtifactMember(
+        id="private.seat-s1.log",
+        path="content/private-seat-s1.log",
+        role="run-seat-private-log",
+        media_type="text/plain",
+        schema=None,
+        sha256="",
+        size_bytes=0,
+        visibility="seat",
+        summary="Seat private log.",
+        read_priority="on-demand",
+        chunking=None,
+    )
+    private_spec = ArtifactPackageSpec(
+        manifest=ArtifactManifest(
+            artifact_format_version=spec.manifest.artifact_format_version,
+            package_kind=spec.manifest.package_kind,
+            domain_type=spec.manifest.domain_type,
+            schema_version=spec.manifest.schema_version,
+            id=spec.manifest.id,
+            title=spec.manifest.title,
+            stage=spec.manifest.stage,
+            primary_member_id=private_member.id,
+            created_at=spec.manifest.created_at,
+            source=spec.manifest.source,
+            capabilities=spec.manifest.capabilities,
+            dependencies=spec.manifest.dependencies,
+        ),
+        members=[private_member],
+        ai_index=spec.ai_index,
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[
+                VisibilityRule(
+                    member="private.seat-s1.log",
+                    audience="seat",
+                    seat_id="s1",
+                )
+            ],
+        ),
+        provenance=spec.provenance,
+        member_contents={"private.seat-s1.log": private_body},
+    )
+    written = ArtifactPackageWriter(tmp_path).write(private_spec)
+    package = tmp_path / "wildcard-visibility.artifact-package.zip"
+    with ZipFile(written.path, "r") as source, ZipFile(package, "w") as target:
+        for name in source.namelist():
+            if name == "visibility.json":
+                target.writestr(
+                    name,
+                    json.dumps(
+                        {
+                            "default": "deny",
+                            "rules": [
+                                {
+                                    "member": "private.seat-*",
+                                    "audience": "seat",
+                                    "seatId": "s1",
+                                }
+                            ],
+                        }
+                    ),
+                )
+            else:
+                target.writestr(name, source.read(name))
+
+    result = ArtifactPackageReader(package).read_member(
+        "private.seat-s1.log",
+        AudienceContext(seat_id="s1", roles=frozenset({"seat"})),
+    )
+
+    assert result.text == private_body
+
+
 def test_reader_wraps_malformed_manifest_root_as_artifact_error(tmp_path):
     package = tmp_path / "bad-manifest.artifact-package.zip"
     with ZipFile(package, "w") as archive:
