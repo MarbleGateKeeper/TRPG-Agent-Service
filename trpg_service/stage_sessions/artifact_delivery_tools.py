@@ -172,7 +172,7 @@ class ArtifactDeliveryTools:
             artifact = get_artifact(session, artifact_id)
             if artifact is None:
                 return None
-            if not artifact_visible_to_workspace(artifact.source, workspace):
+            if not artifact_visible_to_workspace(artifact, workspace):
                 return None
             session.expunge(artifact)
             return artifact

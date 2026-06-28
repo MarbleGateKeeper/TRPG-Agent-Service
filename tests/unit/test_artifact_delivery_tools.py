@@ -502,6 +502,55 @@ def test_missing_group_context_and_missing_artifact_return_structured_errors(
     }
 
 
+def test_propose_artifact_delivery_hides_v1_package_without_visibility_source(
+    engine,
+    artifact_file,
+    workspace,
+):
+    record = ArtifactRecord(
+        id="art_v1_missing_source",
+        kind="artifact-package",
+        project_id=None,
+        path=str(artifact_file),
+        sha256="b" * 64,
+        size_bytes=artifact_file.stat().st_size,
+        schema_name=None,
+        validation_status="valid",
+        validation_report=None,
+        bundle_status="not-bundle",
+        bundle_manifest=None,
+        package_format_version="1.0",
+        package_kind="artifact-package",
+        domain_type="prepared-session",
+        stage_produced_by="prepare",
+        stage_handoff_to="run",
+        primary_member_id="session.public",
+        manifest={
+            "artifactFormatVersion": "1.0",
+            "packageKind": "artifact-package",
+            "domainType": "prepared-session",
+            "stage": {"producedBy": "prepare", "handoffTo": "run"},
+            "primaryMemberId": "session.public",
+        },
+        source={},
+    )
+    with session_scope(engine) as session:
+        session.add(record)
+    tools = ArtifactDeliveryTools(engine=engine, broker=RecordingBroker())
+
+    result = tools.propose_artifact_delivery(
+        {"artifactId": "art_v1_missing_source"},
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "artifact_not_found",
+        "artifactId": "art_v1_missing_source",
+    }
+    assert "artifactDeliveryProposals" not in workspace
+
+
 @pytest.mark.asyncio()
 async def test_missing_proposal_returns_structured_errors(engine, workspace):
     tools = ArtifactDeliveryTools(engine=engine, broker=RecordingBroker())

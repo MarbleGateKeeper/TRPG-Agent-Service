@@ -62,7 +62,7 @@ class RunStageTools:
                     "reason": "artifact_not_found",
                     "artifactId": artifact_id,
                 }
-            if not artifact_visible_to_workspace(artifact.source, workspace):
+            if not artifact_visible_to_workspace(artifact, workspace):
                 return {
                     "ok": False,
                     "reason": "artifact_not_found",
@@ -102,7 +102,7 @@ class RunStageTools:
                     "reason": "artifact_not_found",
                     "artifactId": artifact_id,
                 }
-            if not artifact_visible_to_workspace(artifact.source, workspace):
+            if not artifact_visible_to_workspace(artifact, workspace):
                 return {
                     "ok": False,
                     "reason": "artifact_not_found",
@@ -209,7 +209,7 @@ class RunStageTools:
                     "reason": "artifact_not_found",
                     "artifactId": artifact_id,
                 }
-            if not artifact_visible_to_workspace(artifact.source, workspace):
+            if not artifact_visible_to_workspace(artifact, workspace):
                 return {
                     "ok": False,
                     "reason": "artifact_not_found",

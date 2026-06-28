@@ -214,6 +214,7 @@ def write_toolkit_scenario_bundle(path: Path) -> tuple[Path, dict]:
 
 
 def add_scenario_artifact(engine, path: str, manifest: dict, source: dict | None = None) -> str:
+    effective_source = source if source is not None else {"type": "imported-local"}
     with session_scope(engine) as session:
         return add_artifact(
             session,
@@ -235,9 +236,16 @@ def add_scenario_artifact(engine, path: str, manifest: dict, source: dict | None
                 stage_handoff_to=manifest["stage"]["handoffTo"],
                 primary_member_id=manifest["primaryMemberId"],
                 manifest=manifest,
-                group_id=(manifest.get("source") or {}).get("groupId"),
-                owner_user_id=(manifest.get("source") or {}).get("ownerUserId"),
-                source=source or {"type": "test"},
+                group_id=(
+                    effective_source.get("groupId")
+                    or (manifest.get("source") or {}).get("groupId")
+                ),
+                owner_user_id=(
+                    effective_source.get("ownerUserId")
+                    or effective_source.get("userId")
+                    or (manifest.get("source") or {}).get("ownerUserId")
+                ),
+                source=effective_source,
             ),
         ).id
 
@@ -321,6 +329,31 @@ def test_select_scenario_bundle_hides_stage_artifact_from_other_group(tmp_path):
             "groupId": "999",
             "userId": "900",
         },
+    )
+    tools = PrepareStageTools(engine=engine)
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}
+
+    result = tools.select_scenario_bundle({"artifactId": artifact_id}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "artifact_not_found",
+        "artifactId": artifact_id,
+    }
+    assert "prepareWorkspace" not in workspace
+
+
+def test_select_scenario_bundle_hides_v1_package_without_visibility_source(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'prepare-tools.db'}")
+    create_tables(engine)
+    bundle_path, manifest = write_scenario_bundle(
+        tmp_path / "dragon-gate.artifact-package.zip"
+    )
+    artifact_id = add_scenario_artifact(
+        engine,
+        str(bundle_path),
+        manifest,
+        source={},
     )
     tools = PrepareStageTools(engine=engine)
     workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}

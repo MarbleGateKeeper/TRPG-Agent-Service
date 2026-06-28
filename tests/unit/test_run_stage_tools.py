@@ -836,7 +836,17 @@ def add_prepared_artifact(engine, path: Path, source: dict | None = None) -> str
         ).id
 
 
-def add_prepared_package_artifact(engine, path: Path, manifest: dict) -> str:
+def add_prepared_package_artifact(
+    engine,
+    path: Path,
+    manifest: dict,
+    source: dict | None = None,
+) -> str:
+    effective_source = (
+        source
+        if source is not None
+        else {"type": "prepare-world-stage", "groupId": "100"}
+    )
     with session_scope(engine) as session:
         return add_artifact(
             session,
@@ -859,9 +869,39 @@ def add_prepared_package_artifact(engine, path: Path, manifest: dict) -> str:
                 stage_handoff_to=manifest["stage"]["handoffTo"],
                 primary_member_id=manifest["primaryMemberId"],
                 manifest=manifest,
-                source={"type": "prepare-world-stage", "groupId": "100"},
+                group_id=effective_source.get("groupId"),
+                owner_user_id=effective_source.get("ownerUserId")
+                or effective_source.get("userId"),
+                source=effective_source,
             ),
         ).id
+
+
+def test_select_prepared_bundle_hides_v1_package_without_visibility_source(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-tools.db'}")
+    create_tables(engine)
+    prepared_path, manifest = write_prepared_session_package(
+        tmp_path / "dragon-gate.artifact-package.zip"
+    )
+    prepared_id = add_prepared_package_artifact(
+        engine,
+        prepared_path,
+        manifest,
+        source={},
+    )
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}
+
+    result = RunStageTools(engine).select_prepared_bundle(
+        {"artifactId": prepared_id},
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "artifact_not_found",
+        "artifactId": prepared_id,
+    }
+    assert "runWorkspace" not in workspace
 
 
 def test_select_prepared_bundle_hides_stage_artifact_from_other_group(tmp_path):
