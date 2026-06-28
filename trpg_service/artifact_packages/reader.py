@@ -20,6 +20,7 @@ from trpg_service.artifact_packages.models import (
 from trpg_service.artifact_packages.ai_index import read_plan_for_profile
 from trpg_service.artifact_packages.paths import (
     ensure_resolved_under_package_root,
+    member_ref_matches,
     validate_member_path,
 )
 from trpg_service.artifact_packages.visibility import member_visible
@@ -115,6 +116,15 @@ class ArtifactPackageReader:
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
             raise _wrap_parse_error("artifact_manifest_invalid", "artifact.json", error) from error
 
+    def validate_metadata(self) -> ArtifactManifest:
+        manifest = self.manifest()
+        members = self.all_members()
+        self._validate_member_set(manifest, members)
+        self._validate_visibility_rules(members)
+        self._read_json_object_root("ai-index.json", reason="artifact_ai_index_invalid")
+        self._read_json_object_root("provenance.json", reason="artifact_provenance_invalid")
+        return manifest
+
     def all_members(self) -> tuple[ArtifactMember, ...]:
         self._ensure_root_files()
         try:
@@ -130,6 +140,43 @@ class ArtifactPackageReader:
             raise
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
             raise _wrap_parse_error("artifact_members_invalid", "members.json", error) from error
+
+    def _validate_member_set(
+        self,
+        manifest: ArtifactManifest,
+        members: tuple[ArtifactMember, ...],
+    ) -> None:
+        member_ids = [member.id for member in members]
+        if len(member_ids) != len(set(member_ids)):
+            raise ArtifactPackageError(
+                reason="artifact_members_invalid",
+                detail="member ids must be unique",
+            )
+        if manifest.primary_member_id not in set(member_ids):
+            raise ArtifactPackageError(
+                reason="artifact_members_invalid",
+                detail=(
+                    "primaryMemberId must reference a package member; got "
+                    f"{manifest.primary_member_id!r}"
+                ),
+            )
+
+    def _validate_visibility_rules(self, members: tuple[ArtifactMember, ...]) -> None:
+        policy = self._visibility_policy()
+        member_ids = [member.id for member in members]
+        unknown_members = {
+            rule.member
+            for rule in policy.rules
+            if not any(member_ref_matches(rule.member, member_id) for member_id in member_ids)
+        }
+        if unknown_members:
+            raise ArtifactPackageError(
+                reason="artifact_visibility_invalid",
+                detail=(
+                    "visibility rules reference unknown members: "
+                    f"{sorted(unknown_members)}"
+                ),
+            )
 
     def members(self, audience: AudienceContext) -> tuple[ArtifactMember, ...]:
         policy = self._visibility_policy()
@@ -268,6 +315,17 @@ class ArtifactPackageReader:
 
     def _read_json_root(self, name: str, *, reason: str) -> dict[str, Any]:
         return json.loads(self._read_file(name, reason=reason))
+
+    def _read_json_object_root(self, name: str, *, reason: str) -> dict[str, Any]:
+        try:
+            data = self._read_json_root(name, reason=reason)
+            if not isinstance(data, dict):
+                raise TypeError(f"{name} must be a JSON object")
+            return data
+        except ArtifactPackageError:
+            raise
+        except (TypeError, ValueError, json.JSONDecodeError) as error:
+            raise _wrap_parse_error(reason, name, error) from error
 
     def _read_file(self, name: str, *, reason: str = "artifact_members_invalid") -> bytes:
         try:

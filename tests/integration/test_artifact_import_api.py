@@ -155,6 +155,70 @@ def write_partial_v1_package(path: Path) -> Path:
     return path
 
 
+def write_v1_package_with_roots(
+    path: Path,
+    *,
+    members: dict | None = None,
+    visibility: dict | None = None,
+    ai_index=None,
+    provenance=None,
+) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with ZipFile(path, "w") as archive:
+        archive.writestr(
+            "artifact.json",
+            json.dumps(
+                {
+                    "artifactFormatVersion": "1.0",
+                    "packageKind": "artifact-package",
+                    "domainType": "scenario",
+                    "schemaVersion": "1.0",
+                    "id": "scenario.dragon-gate",
+                    "title": "Dragon Gate",
+                    "stage": {"producedBy": "build", "handoffTo": "prepare"},
+                    "primaryMemberId": "scenario.main",
+                    "createdAt": "2026-06-28T00:00:00+00:00",
+                    "source": {"stageSessionId": "stg_1", "groupId": "100"},
+                    "capabilities": {"canPrepare": True, "canRun": False},
+                    "dependencies": [],
+                }
+            ),
+        )
+        archive.writestr("members.json", json.dumps(members or valid_v1_members_root()))
+        archive.writestr("ai-index.json", json.dumps({} if ai_index is None else ai_index))
+        archive.writestr(
+            "visibility.json",
+            json.dumps(
+                visibility
+                or {
+                    "default": "deny",
+                    "rules": [{"member": "scenario.main", "audience": "group"}],
+                }
+            ),
+        )
+        archive.writestr("provenance.json", json.dumps({} if provenance is None else provenance))
+    return path
+
+
+def valid_v1_members_root() -> dict:
+    return {
+        "members": [
+            {
+                "id": "scenario.main",
+                "path": "content/scenario.json",
+                "role": "scenario",
+                "mediaType": "application/json",
+                "schema": "trpg.scenario.v1",
+                "sha256": "",
+                "sizeBytes": 0,
+                "visibility": "group",
+                "summary": "Scenario.",
+                "readPriority": "read-first",
+            }
+        ]
+    }
+
+
 def group_workspace(group_id: str = "100", stage: str = "prepare-world") -> dict:
     return {
         "_runtimeContext": {
@@ -220,6 +284,61 @@ def test_import_api_does_not_treat_partial_manifest_as_artifact_package(tmp_path
     payload = response.json()
     assert payload["kind"] != "artifact-package"
     assert payload["packageFormatVersion"] is None
+    assert payload["manifest"] is None
+
+
+def test_import_api_does_not_treat_missing_primary_member_as_artifact_package(tmp_path):
+    client = make_client(tmp_path)
+    source = write_v1_package_with_roots(
+        tmp_path / "incoming" / "missing-primary.artifact-package.zip",
+        members={
+            "members": [
+                {
+                    **valid_v1_members_root()["members"][0],
+                    "id": "scenario.other",
+                }
+            ]
+        },
+    )
+
+    response = client.post("/artifacts/import", json={"sourcePath": str(source)})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["kind"] != "artifact-package"
+    assert payload["manifest"] is None
+
+
+def test_import_api_does_not_treat_invalid_visibility_ref_as_artifact_package(tmp_path):
+    client = make_client(tmp_path)
+    source = write_v1_package_with_roots(
+        tmp_path / "incoming" / "invalid-visibility.artifact-package.zip",
+        visibility={
+            "default": "deny",
+            "rules": [{"member": "missing.member", "audience": "group"}],
+        },
+    )
+
+    response = client.post("/artifacts/import", json={"sourcePath": str(source)})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["kind"] != "artifact-package"
+    assert payload["manifest"] is None
+
+
+def test_import_api_does_not_treat_non_object_ai_index_as_artifact_package(tmp_path):
+    client = make_client(tmp_path)
+    source = write_v1_package_with_roots(
+        tmp_path / "incoming" / "invalid-ai-index.artifact-package.zip",
+        ai_index=[],
+    )
+
+    response = client.post("/artifacts/import", json={"sourcePath": str(source)})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["kind"] != "artifact-package"
     assert payload["manifest"] is None
 
 

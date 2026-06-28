@@ -71,7 +71,7 @@ def read_artifact_manifest(path: str | Path) -> dict | None:
     try:
         from trpg_service.artifact_packages import ArtifactPackageError, ArtifactPackageReader
 
-        return ArtifactPackageReader(path).manifest().to_json_dict()
+        return ArtifactPackageReader(path).validate_metadata().to_json_dict()
     except (ArtifactPackageError, OSError, KeyError, TypeError, ValueError):
         return None
 
