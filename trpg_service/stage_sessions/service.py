@@ -34,6 +34,10 @@ from trpg_service.stage_sessions.tool_runner import (
     tool_parse_failures_from_model_tool_calls,
     tool_requests_from_model_tool_calls,
 )
+from trpg_service.stage_sessions.tool_results import (
+    normalized_tool_status,
+    safe_tool_exception_payload,
+)
 from trpg_service.stage_sessions.types import (
     StageInbound,
     StageSessionResult,
@@ -319,11 +323,12 @@ class StageSessionService:
             )
             return response
         except Exception as error:
-            logger.exception(
-                "stage_session_model_error stage=%s stageSessionId=%s messageId=%s",
+            logger.warning(
+                "stage_session_model_error stage=%s stageSessionId=%s messageId=%s errorType=%s",
                 inbound.stage,
                 stage_session_id,
                 inbound.message_id,
+                type(error).__name__,
             )
             self._record_model_error(stage_session_id, inbound, error)
             return None
@@ -580,19 +585,23 @@ class StageSessionService:
             if inspect.isawaitable(payload):
                 payload = await payload
         except Exception as error:
+            logger.warning(
+                "stage_session_tool_error stage=%s tool=%s requestId=%s errorType=%s",
+                stage,
+                request.tool,
+                request.id,
+                type(error).__name__,
+            )
             return StageToolResult(
                 tool=request.tool,
                 request_id=request.id,
                 status="error",
-                payload={
-                    "code": "tool_failed",
-                    "message": str(error),
-                },
+                payload=safe_tool_exception_payload(error),
             )
         return StageToolResult(
             tool=request.tool,
             request_id=request.id,
-            status="ok",
+            status=normalized_tool_status(payload),
             payload=payload,
         )
 

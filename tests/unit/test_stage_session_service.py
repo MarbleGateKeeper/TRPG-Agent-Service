@@ -30,6 +30,17 @@ class SequentialProvider:
         return ModelResponse(text=self.responses[index], raw={"index": index})
 
 
+class SequentialModelResponseProvider:
+    def __init__(self, responses: list[ModelResponse]):
+        self.responses = responses
+        self.requests = []
+
+    async def complete(self, request):
+        self.requests.append(request)
+        index = min(len(self.requests) - 1, len(self.responses) - 1)
+        return self.responses[index]
+
+
 class FailingProvider:
     def __init__(self, error: Exception):
         self.error = error
@@ -544,6 +555,104 @@ async def test_stage_service_executes_native_tool_calls_from_empty_text_response
     ]
     assert service.workspace["notes"] == ["save this"]
     assert provider.requests[0].tools[0].name == "record_workspace_note"
+
+
+@pytest.mark.asyncio
+async def test_tool_payload_ok_false_becomes_error_status():
+    provider = SequentialModelResponseProvider(
+        [
+            ModelResponse(
+                text="",
+                tool_calls=[
+                    ModelToolCall(
+                        id="call_1",
+                        name="save_scenario_draft",
+                        arguments={"title": "bad"},
+                    )
+                ],
+            ),
+            ModelResponse(text="Draft needs changes."),
+        ]
+    )
+
+    def failing_tool(payload, workspace):
+        return {"ok": False, "reason": "draft_validation_failed"}
+
+    service = InMemoryStageSessionService(
+        provider=provider,
+        tool_handlers={"save_scenario_draft": failing_tool},
+        max_tool_rounds=1,
+    )
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+            message_id="web_1",
+            text="save",
+            raw={},
+        )
+    )
+
+    [event] = [event for event in service.events if event["kind"] == "tool-result"]
+    assert event["status"] == "error"
+    assert event["payload"]["reason"] == "draft_validation_failed"
+
+
+@pytest.mark.asyncio
+async def test_tool_exception_message_is_not_persisted_or_prompted():
+    provider = SequentialModelResponseProvider(
+        [
+            ModelResponse(
+                text="",
+                tool_calls=[
+                    ModelToolCall(
+                        id="call_secret",
+                        name="explode",
+                        arguments={},
+                    )
+                ],
+            ),
+            ModelResponse(text="Tool failure handled."),
+        ]
+    )
+
+    def explode(payload, workspace):
+        raise RuntimeError("secret api key sk-live-123")
+
+    service = InMemoryStageSessionService(
+        provider=provider,
+        tool_handlers={"explode": explode},
+        max_tool_rounds=1,
+    )
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+            message_id="web_1",
+            text="explode",
+            raw={},
+        )
+    )
+
+    tool_result_events = [
+        event for event in service.events if event["kind"] == "tool-result"
+    ]
+    events = json.dumps(tool_result_events, ensure_ascii=False)
+    recent_events = json.dumps(service.recent_events, ensure_ascii=False)
+    follow_up_prompt = json.dumps(provider.requests[1].messages, ensure_ascii=False)
+    assert "sk-live-123" not in events
+    assert "sk-live-123" not in recent_events
+    assert "sk-live-123" not in follow_up_prompt
+    assert "secret api key" not in events
+    assert "secret api key" not in recent_events
+    assert "secret api key" not in follow_up_prompt
+    assert "RuntimeError" in events
 
 
 @pytest.mark.asyncio
