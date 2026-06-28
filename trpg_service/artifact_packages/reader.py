@@ -134,7 +134,10 @@ class ArtifactPackageReader:
             members = data["members"]
             if not isinstance(members, list):
                 raise TypeError("members must be a list")
-            return tuple(_member_from_json(member) for member in members)
+            parsed_members = tuple(_member_from_json(member) for member in members)
+            for member in parsed_members:
+                _validate_member_path(member.path)
+            return parsed_members
         except ArtifactPackageError:
             raise
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
@@ -172,10 +175,16 @@ class ArtifactPackageReader:
             )
 
         sliced = payload[offset:] if limit is None else payload[offset : offset + limit]
-        if member.media_type == "application/json" or member.media_type.endswith("+json"):
-            return MemberReadResult(member=member, bytes=sliced, json=json.loads(sliced))
-        if member.media_type.startswith("text/"):
-            return MemberReadResult(member=member, bytes=sliced, text=sliced.decode("utf-8"))
+        try:
+            if member.media_type == "application/json" or member.media_type.endswith("+json"):
+                return MemberReadResult(member=member, bytes=sliced, json=json.loads(sliced))
+            if member.media_type.startswith("text/"):
+                return MemberReadResult(member=member, bytes=sliced, text=sliced.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise ArtifactPackageError(
+                reason="artifact_members_invalid",
+                detail=f"member {member.id!r} payload could not be decoded as {member.media_type}",
+            ) from error
         return MemberReadResult(member=member, bytes=sliced)
 
     def _ensure_visible(self, member: ArtifactMember, audience: AudienceContext) -> None:

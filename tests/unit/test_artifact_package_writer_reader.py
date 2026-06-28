@@ -1,3 +1,4 @@
+import hashlib
 import json
 from datetime import datetime, timezone
 from zipfile import ZipFile
@@ -121,6 +122,16 @@ def test_writer_rejects_file_name_that_escapes_root(tmp_path):
     assert not escaped.exists()
 
 
+def test_writer_rejects_windows_drive_qualified_file_name(tmp_path):
+    with pytest.raises(ArtifactPackageError) as error:
+        ArtifactPackageWriter(tmp_path / "root").write(
+            scenario_spec(),
+            file_name="C:escape.artifact-package.zip",
+        )
+
+    assert error.value.reason == "artifact_package_path_unsafe"
+
+
 def test_reader_reads_member_by_id_not_path(tmp_path):
     written = ArtifactPackageWriter(tmp_path).write(
         scenario_spec(),
@@ -148,6 +159,38 @@ def test_reader_rejects_missing_root_file(tmp_path):
 
     assert error.value.reason == "artifact_package_missing_root_file"
     assert "members.json" in error.value.detail
+
+
+def test_reader_all_members_rejects_unsafe_member_path_from_members_root(tmp_path):
+    spec = scenario_spec()
+    package = tmp_path / "unsafe-member-path.artifact-package.zip"
+    member = spec.members[0]
+    unsafe_member = {
+        **member.to_json_dict(),
+        "path": "../escape.json",
+        "sha256": "0" * 64,
+        "sizeBytes": 2,
+    }
+    with ZipFile(package, "w") as archive:
+        archive.writestr("artifact.json", json.dumps(spec.manifest.to_json_dict()))
+        archive.writestr("members.json", json.dumps({"members": [unsafe_member]}))
+        archive.writestr("ai-index.json", "{}")
+        archive.writestr(
+            "visibility.json",
+            json.dumps(
+                {
+                    "default": "deny",
+                    "rules": [{"member": "scenario.main", "audience": "group"}],
+                }
+            ),
+        )
+        archive.writestr("provenance.json", "{}")
+        archive.writestr("../escape.json", "{}")
+
+    with pytest.raises(ArtifactPackageError) as error:
+        ArtifactPackageReader(package).all_members()
+
+    assert error.value.reason == "artifact_member_path_unsafe"
 
 
 def test_reader_rejects_unsafe_member_path(tmp_path):
@@ -221,6 +264,68 @@ def test_reader_rejects_missing_member_payload_as_members_invalid(tmp_path):
 
     assert error.value.reason == "artifact_members_invalid"
     assert "content/scenario.json" in error.value.detail
+    assert str(tmp_path) not in error.value.detail
+
+
+def test_reader_wraps_invalid_json_member_payload_as_members_invalid(tmp_path):
+    invalid_json = b'{"meta":'
+    written = ArtifactPackageWriter(tmp_path).write(
+        scenario_spec(),
+        file_name="dragon-gate.artifact-package.zip",
+    )
+    package = tmp_path / "invalid-json-payload.artifact-package.zip"
+    with ZipFile(written.path, "r") as source, ZipFile(package, "w") as target:
+        members = json.loads(source.read("members.json"))["members"]
+        for member in members:
+            if member["id"] == "scenario.main":
+                member["sha256"] = hashlib.sha256(invalid_json).hexdigest()
+                member["sizeBytes"] = len(invalid_json)
+        for name in source.namelist():
+            if name == "members.json":
+                target.writestr(name, json.dumps({"members": members}))
+            elif name == "content/scenario.json":
+                target.writestr(name, invalid_json)
+            else:
+                target.writestr(name, source.read(name))
+
+    with pytest.raises(ArtifactPackageError) as error:
+        ArtifactPackageReader(package).read_member(
+            "scenario.main",
+            AudienceContext(group_id="100", roles=frozenset({"group"})),
+        )
+
+    assert error.value.reason == "artifact_members_invalid"
+    assert str(tmp_path) not in error.value.detail
+
+
+def test_reader_wraps_invalid_utf8_text_member_payload_as_members_invalid(tmp_path):
+    invalid_text = b"\xff\xfe"
+    written = ArtifactPackageWriter(tmp_path).write(
+        scenario_spec(),
+        file_name="dragon-gate.artifact-package.zip",
+    )
+    package = tmp_path / "invalid-text-payload.artifact-package.zip"
+    with ZipFile(written.path, "r") as source, ZipFile(package, "w") as target:
+        members = json.loads(source.read("members.json"))["members"]
+        for member in members:
+            if member["id"] == "index.human":
+                member["sha256"] = hashlib.sha256(invalid_text).hexdigest()
+                member["sizeBytes"] = len(invalid_text)
+        for name in source.namelist():
+            if name == "members.json":
+                target.writestr(name, json.dumps({"members": members}))
+            elif name == "content/index.md":
+                target.writestr(name, invalid_text)
+            else:
+                target.writestr(name, source.read(name))
+
+    with pytest.raises(ArtifactPackageError) as error:
+        ArtifactPackageReader(package).read_member(
+            "index.human",
+            AudienceContext(group_id="100", roles=frozenset({"group"})),
+        )
+
+    assert error.value.reason == "artifact_members_invalid"
     assert str(tmp_path) not in error.value.detail
 
 

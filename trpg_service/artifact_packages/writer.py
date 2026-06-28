@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -38,13 +38,17 @@ def _safe_file_name(manifest_id: str) -> str:
 
 
 def _validate_file_name(file_name: str) -> str:
-    if not file_name or "/" in file_name or "\\" in file_name:
+    if not file_name or "/" in file_name or "\\" in file_name or ":" in file_name:
         raise ArtifactPackageError(
             reason="artifact_package_path_unsafe",
             detail=f"package file name must be a plain file name; got {file_name!r}",
         )
     segments = file_name.split("/")
-    if any(segment in {"", ".", ".."} for segment in segments) or Path(file_name).is_absolute():
+    if (
+        any(segment in {"", ".", ".."} for segment in segments)
+        or Path(file_name).is_absolute()
+        or PureWindowsPath(file_name).drive
+    ):
         raise ArtifactPackageError(
             reason="artifact_package_path_unsafe",
             detail=f"package file name must not be absolute or contain unsafe segments; got {file_name!r}",
