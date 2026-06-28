@@ -226,6 +226,8 @@ def load_run_state(run_state_path: str | Path) -> dict:
                 if "artifact.json" in archive.namelist():
                     reader = ArtifactPackageReader(path)
                     return reader.read_member("run.current-gm", _run_audience()).json
+        except ArtifactPackageError as exc:
+            raise RunContextError(f"run state package is unreadable: {path}") from exc
         except (BadZipFile, OSError):
             pass
     try:

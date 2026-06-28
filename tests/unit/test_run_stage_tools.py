@@ -925,6 +925,45 @@ def test_start_run_from_prepared_bundle_registers_initial_run_and_binding(tmp_pa
     assert run_state["party"][0]["seatId"] == "s1"
 
 
+def test_start_run_from_prepared_package_returns_structured_error_for_missing_fixed_ids(
+    tmp_path,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-start.db'}")
+    create_tables(engine)
+    prepared_path, manifest = write_prepared_session_package(
+        tmp_path / "dragon-gate-renamed.artifact-package.zip",
+        member_ids={
+            "session": "session.renamed",
+            "scenario": "scenario.renamed",
+            "run_public": "run.renamed-public",
+            "run_gm": "run.renamed-gm",
+        },
+    )
+    prepared_id = add_prepared_package_artifact(engine, prepared_path, manifest)
+    workspace = {
+        "_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"},
+        "runWorkspace": {
+            "sourcePreparedBundle": {
+                "artifactId": prepared_id,
+                "path": str(prepared_path),
+            }
+        },
+    }
+
+    result = RunStageTools(
+        engine,
+        artifact_root=tmp_path / "artifacts",
+    ).start_run_from_prepared_bundle({}, workspace)
+
+    assert result["ok"] is False
+    assert result["reason"] in {"invalid_prepared_bundle", "unreadable_prepared_bundle"}
+    assert result["artifactId"] == prepared_id
+    assert "activeRun" not in workspace["runWorkspace"]
+    with session_scope(engine) as session:
+        assert get_napcat_binding_by_group(session, "100") is None
+        assert session.query(ArtifactRecord).filter_by(domain_type="run-state").count() == 0
+
+
 def test_start_run_from_prepared_bundle_hides_stage_artifact_from_other_group(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-start.db'}")
     create_tables(engine)

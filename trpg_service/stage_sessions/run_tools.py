@@ -223,6 +223,16 @@ class RunStageTools:
                     "kind": artifact.kind,
                     "bundleStatus": artifact.bundle_status,
                 }
+            if artifact.kind == "artifact-package":
+                try:
+                    _validate_fixed_prepared_package_member_ids(artifact.path)
+                except (ArtifactPackageError, BadZipFile, OSError, ValueError) as exc:
+                    return {
+                        "ok": False,
+                        "reason": "unreadable_prepared_bundle",
+                        "artifactId": artifact_id,
+                        "error": str(exc),
+                    }
             table = create_table(
                 session,
                 name=f"QQ Group {group_id}",
@@ -327,24 +337,7 @@ class RunStageTools:
         reader = ArtifactPackageReader(path)
         audience = _package_audience_for_workspace({})
         manifest = reader.manifest().to_json_dict()
-        missing_member_ids = [
-            member_id
-            for member_id in (
-                "session.public",
-                "scenario.carried",
-                "run.initial-public",
-                "run.initial-gm",
-            )
-            if not any(member.id == member_id for member in reader.all_members())
-        ]
-        if missing_member_ids:
-            raise ArtifactPackageError(
-                reason="artifact_members_invalid",
-                detail=(
-                    "prepared-session package is missing required fixed member ids: "
-                    f"{', '.join(missing_member_ids)}"
-                ),
-            )
+        _validate_fixed_prepared_package_member_ids(path, reader=reader)
         context = {
             "artifactId": artifact_id,
             "manifest": manifest,
@@ -415,6 +408,33 @@ def _package_audience_for_workspace(workspace: dict) -> AudienceContext:
         group_id=group_id or "run",
         roles=frozenset({"group", "gm", "audit"}),
     )
+
+
+def _validate_fixed_prepared_package_member_ids(
+    path: str | Path,
+    *,
+    reader: ArtifactPackageReader | None = None,
+) -> None:
+    reader = reader or ArtifactPackageReader(path)
+    member_ids = {member.id for member in reader.all_members()}
+    missing_member_ids = [
+        member_id
+        for member_id in (
+            "session.public",
+            "scenario.carried",
+            "run.initial-public",
+            "run.initial-gm",
+        )
+        if member_id not in member_ids
+    ]
+    if missing_member_ids:
+        raise ArtifactPackageError(
+            reason="artifact_members_invalid",
+            detail=(
+                "prepared-session package is missing required fixed member ids: "
+                f"{', '.join(missing_member_ids)}"
+            ),
+        )
 
 
 def _model_visible_prepared_bundle_context(prepared_context: dict) -> dict:

@@ -372,19 +372,22 @@ def _write_run_state_package(
     for seat_id, log_entries in sorted(private_logs.items()):
         if not log_entries:
             continue
-        member_id = f"run.private-seat-{seat_id}.log"
+        safe_seat_id = _safe_private_log_seat_id(seat_id)
+        if safe_seat_id is None:
+            continue
+        member_id = f"run.private-seat-{safe_seat_id}.log"
         members.append(
             _package_member(
                 member_id,
-                f"private/seat-{seat_id}-log.json",
+                f"private/seat-{safe_seat_id}-log.json",
                 "run-seat-private-log",
-                f"Private run log for seat {seat_id}.",
+                f"Private run log for seat {safe_seat_id}.",
                 visibility="seat",
                 read_priority="on-demand",
             )
         )
         visibility_rules.append(
-            VisibilityRule(member=member_id, audience="seat", seat_id=seat_id)
+            VisibilityRule(member=member_id, audience="seat", seat_id=safe_seat_id)
         )
         member_contents[member_id] = list(log_entries)
 
