@@ -5,6 +5,7 @@ import {
   patchStatusLabel,
   productTypeLabel,
   reviewBlockLabel,
+  secondaryLabel,
   sectionLabel,
   statusLabel,
 } from "../copy";
@@ -62,6 +63,11 @@ function patchSummary(patch: PatchProposal): string {
     return `这条建议会更新 ${changeCount} 处内容。`;
   }
   return patchStatusLabel[patch.status] ?? statusLabel(patch.status);
+}
+
+function reviewBlockDetail(reviewBlock: ReviewBlock, primaryLabel: string): string | undefined {
+  const draftPathLabel = sectionLabel(reviewBlock.draftPath.map(String).join("."));
+  return secondaryLabel(primaryLabel, reviewBlock.shownMarkdown ?? draftPathLabel);
 }
 
 export default function InspectorPanel({
@@ -165,70 +171,75 @@ export default function InspectorPanel({
 
       <div className="review-list">
         {isReadOnly && <p className="terminal-guidance">{readOnlyGuidance}</p>}
-        {reviewBlocks.map((reviewBlock) => (
-          <article
-            className={`review-item ${reviewBlock.id === selectedReviewBlockId ? "selected" : ""} severity-${reviewBlock.required ? "blocker" : "warning"}`}
-            key={reviewBlock.id}
-          >
-            <button type="button" onClick={() => onSelectReviewBlock(reviewBlock.id)}>
-              <span>
-                <strong>{reviewBlockLabel(reviewBlock)}</strong>
-                <small>{reviewBlock.shownMarkdown ?? sectionLabel(reviewBlock.draftPath.map(String).join("."))}</small>
-              </span>
-              <em>{statusLabel(reviewDecisions[reviewBlock.id] ?? reviewBlock.status)}</em>
-            </button>
-            <div className="decision-row">
-              <button
-                type="button"
-                disabled={disabled}
-                onClick={() => runAction(() => onShowReviewBlock(reviewBlock.id), "已标记为看过。")}
-              >
-                <Lock size={14} />
-                看过
+        {reviewBlocks.map((reviewBlock) => {
+          const primaryLabel = reviewBlockLabel(reviewBlock);
+          const detailLabel = reviewBlockDetail(reviewBlock, primaryLabel);
+
+          return (
+            <article
+              className={`review-item ${reviewBlock.id === selectedReviewBlockId ? "selected" : ""} severity-${reviewBlock.required ? "blocker" : "warning"}`}
+              key={reviewBlock.id}
+            >
+              <button type="button" onClick={() => onSelectReviewBlock(reviewBlock.id)}>
+                <span>
+                  <strong>{primaryLabel}</strong>
+                  {detailLabel && <small>{detailLabel}</small>}
+                </span>
+                <em>{statusLabel(reviewDecisions[reviewBlock.id] ?? reviewBlock.status)}</em>
               </button>
-              <button
-                type="button"
-                disabled={disabled}
-                onClick={() => runAction(() => onDecision(reviewBlock.id, "accepted"), "已接受。")}
-              >
-                <Check size={14} />
-                接受
-              </button>
-              <button
-                type="button"
-                disabled={disabled}
-                onClick={() => runAction(() => onDecision(reviewBlock.id, "edited"), "已按修改接受。")}
-              >
-                <Edit3 size={14} />
-                已修改
-              </button>
-              <button
-                type="button"
-                disabled={disabled}
-                onClick={() => runAction(() => onDecision(reviewBlock.id, "rejected"), "已拒绝。")}
-              >
-                <X size={14} />
-                拒绝
-              </button>
-            </div>
-            <form className="patch-compose" onSubmit={(event) => submitPatch(event, reviewBlock)}>
-              <textarea
-                value={patchDrafts[reviewBlock.id] ?? patchTextDefault(reviewBlock)}
-                disabled={disabled}
-                onChange={(event) =>
-                  setPatchDrafts((current) => ({
-                    ...current,
-                    [reviewBlock.id]: event.target.value,
-                  }))
-                }
-              />
-              <button type="submit" disabled={disabled}>
-                <Edit3 size={14} />
-                生成修改建议
-              </button>
-            </form>
-          </article>
-        ))}
+              <div className="decision-row">
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => runAction(() => onShowReviewBlock(reviewBlock.id), "已标记为看过。")}
+                >
+                  <Lock size={14} />
+                  看过
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => runAction(() => onDecision(reviewBlock.id, "accepted"), "已接受。")}
+                >
+                  <Check size={14} />
+                  接受
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => runAction(() => onDecision(reviewBlock.id, "edited"), "已按修改接受。")}
+                >
+                  <Edit3 size={14} />
+                  已修改
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => runAction(() => onDecision(reviewBlock.id, "rejected"), "已拒绝。")}
+                >
+                  <X size={14} />
+                  拒绝
+                </button>
+              </div>
+              <form className="patch-compose" onSubmit={(event) => submitPatch(event, reviewBlock)}>
+                <textarea
+                  value={patchDrafts[reviewBlock.id] ?? patchTextDefault(reviewBlock)}
+                  disabled={disabled}
+                  onChange={(event) =>
+                    setPatchDrafts((current) => ({
+                      ...current,
+                      [reviewBlock.id]: event.target.value,
+                    }))
+                  }
+                />
+                <button type="submit" disabled={disabled}>
+                  <Edit3 size={14} />
+                  生成修改建议
+                </button>
+              </form>
+            </article>
+          );
+        })}
       </div>
 
       <div className="patch-list">

@@ -1,6 +1,6 @@
 import { Check, FileText, Filter, Image, Package, X } from "lucide-react";
 import { useMemo, useState } from "react";
-import { productTypeLabel, sectionLabel, statusLabel } from "../copy";
+import { productTypeLabel, secondaryLabel, sectionLabel, statusLabel } from "../copy";
 import type { ContentBlock, MaterialItem, ProductType, TreeNode, WorldLayer } from "../types";
 
 interface WorldLayerTreeProps {
@@ -49,6 +49,10 @@ function layerLabel(layer: WorldLayer, material?: MaterialItem): string {
 
 function nodeLabel(node: TreeNode): string {
   return node.section ? sectionLabel(node.section) : productTypeLabel(node.productType);
+}
+
+function nodeDetailLabel(node: TreeNode, primaryLabel: string): string | undefined {
+  return secondaryLabel(primaryLabel, draftRefLabel(node));
 }
 
 function nodeMatchesLayer(node: TreeNode, layer: WorldLayer, materialById: Map<string, MaterialItem>): boolean {
@@ -151,6 +155,8 @@ export default function WorldLayerTree({
                     const nodeStatus = statusForNode(node, blockById);
                     const Icon = node.kind === "material" ? Image : statusIcon[nodeStatus as keyof typeof statusIcon] ?? FileText;
                     const selected = node.contentBlockId === selectedBlockId;
+                    const primaryLabel = nodeLabel(node);
+                    const detailLabel = nodeDetailLabel(node, primaryLabel);
 
                     return (
                       <button
@@ -164,8 +170,8 @@ export default function WorldLayerTree({
                         }}
                       >
                         <Icon size={15} />
-                        <span>{nodeLabel(node)}</span>
-                        <small>{node.section ? sectionLabel(node.section) : draftRefLabel(node)}</small>
+                        <span>{primaryLabel}</span>
+                        {detailLabel && <small>{detailLabel}</small>}
                       </button>
                     );
                   })}

@@ -118,6 +118,21 @@ export function statusLabel(status?: string | null): string {
   return statusLabels[status] ?? "待处理";
 }
 
+export function secondaryLabel(primary: string, secondary?: string | null): string | undefined {
+  const primaryText = primary.trim();
+  const secondaryText = secondary?.trim();
+  if (!secondaryText || secondaryText === primaryText) {
+    return undefined;
+  }
+
+  const repeatedPrefix = `${primaryText} - `;
+  if (secondaryText.startsWith(repeatedPrefix)) {
+    return secondaryText.slice(repeatedPrefix.length).trim() || undefined;
+  }
+
+  return secondaryText;
+}
+
 export function apiErrorMessage(message: string): string {
   if (
     message.includes("403") ||

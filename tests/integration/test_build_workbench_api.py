@@ -2103,6 +2103,22 @@ def test_workbench_frontend_does_not_render_raw_author_visible_labels():
     assert "<small>{material.fileName ?? material.id}</small>" not in material_source
 
 
+def test_workbench_frontend_does_not_repeat_primary_labels_as_subtitles():
+    frontend_root = Path(__file__).resolve().parents[2] / "web" / "build-workbench" / "src"
+    inspector_source = (frontend_root / "components" / "InspectorPanel.tsx").read_text(
+        encoding="utf-8"
+    )
+    tree_source = (frontend_root / "components" / "WorldLayerTree.tsx").read_text(
+        encoding="utf-8"
+    )
+
+    assert (
+        "reviewBlock.shownMarkdown ?? sectionLabel(reviewBlock.draftPath.map(String).join(\".\"))"
+        not in inspector_source
+    )
+    assert "node.section ? sectionLabel(node.section) : draftRefLabel(node)" not in tree_source
+
+
 def test_workbench_frontend_labels_every_known_preview_section():
     frontend_root = Path(__file__).resolve().parents[2] / "web" / "build-workbench" / "src"
     copy_source = (frontend_root / "copy.ts").read_text(encoding="utf-8")
