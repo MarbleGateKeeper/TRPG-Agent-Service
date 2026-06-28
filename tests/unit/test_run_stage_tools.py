@@ -1,7 +1,7 @@
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from trpg_service.artifacts.contracts import PREPARED_TO_RUN
 from trpg_service.artifact_packages import (
@@ -740,6 +740,19 @@ def write_prepared_session_package(
     return written.path, manifest.to_json_dict()
 
 
+def tamper_zip_member(path: Path, member_name: str, payload: bytes) -> None:
+    temp_path = path.with_suffix(path.suffix + ".tmp")
+    with ZipFile(path, "r") as source, ZipFile(
+        temp_path,
+        "w",
+        compression=ZIP_DEFLATED,
+    ) as target:
+        for item in source.infolist():
+            data = payload if item.filename == member_name else source.read(item.filename)
+            target.writestr(item, data)
+    temp_path.replace(path)
+
+
 def write_large_prepared_bundle(path: Path) -> Path:
     manifest = {
         "bundleType": PREPARED_TO_RUN.bundle_type,
@@ -938,6 +951,44 @@ def test_start_run_from_prepared_package_returns_structured_error_for_missing_fi
             "run_public": "run.renamed-public",
             "run_gm": "run.renamed-gm",
         },
+    )
+    prepared_id = add_prepared_package_artifact(engine, prepared_path, manifest)
+    workspace = {
+        "_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"},
+        "runWorkspace": {
+            "sourcePreparedBundle": {
+                "artifactId": prepared_id,
+                "path": str(prepared_path),
+            }
+        },
+    }
+
+    result = RunStageTools(
+        engine,
+        artifact_root=tmp_path / "artifacts",
+    ).start_run_from_prepared_bundle({}, workspace)
+
+    assert result["ok"] is False
+    assert result["reason"] in {"invalid_prepared_bundle", "unreadable_prepared_bundle"}
+    assert result["artifactId"] == prepared_id
+    assert "activeRun" not in workspace["runWorkspace"]
+    with session_scope(engine) as session:
+        assert get_napcat_binding_by_group(session, "100") is None
+        assert session.query(ArtifactRecord).filter_by(domain_type="run-state").count() == 0
+
+
+def test_start_run_from_prepared_package_returns_structured_error_for_unreadable_payload(
+    tmp_path,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-start.db'}")
+    create_tables(engine)
+    prepared_path, manifest = write_prepared_session_package(
+        tmp_path / "dragon-gate-corrupt.artifact-package.zip"
+    )
+    tamper_zip_member(
+        prepared_path,
+        "runtime/initial-gm.json",
+        b'{"meta": {"campaignId": "broken"}',
     )
     prepared_id = add_prepared_package_artifact(engine, prepared_path, manifest)
     workspace = {

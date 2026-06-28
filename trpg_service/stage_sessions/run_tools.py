@@ -416,16 +416,16 @@ def _validate_fixed_prepared_package_member_ids(
     reader: ArtifactPackageReader | None = None,
 ) -> None:
     reader = reader or ArtifactPackageReader(path)
+    audience = _package_audience_for_workspace({})
     member_ids = {member.id for member in reader.all_members()}
+    required_member_ids = (
+        "session.public",
+        "scenario.carried",
+        "run.initial-public",
+        "run.initial-gm",
+    )
     missing_member_ids = [
-        member_id
-        for member_id in (
-            "session.public",
-            "scenario.carried",
-            "run.initial-public",
-            "run.initial-gm",
-        )
-        if member_id not in member_ids
+        member_id for member_id in required_member_ids if member_id not in member_ids
     ]
     if missing_member_ids:
         raise ArtifactPackageError(
@@ -435,6 +435,16 @@ def _validate_fixed_prepared_package_member_ids(
                 f"{', '.join(missing_member_ids)}"
             ),
         )
+    read_results = {
+        member_id: reader.read_member(member_id, audience)
+        for member_id in required_member_ids
+    }
+    for member_id in ("session.public", "run.initial-gm"):
+        if not isinstance(read_results[member_id].json, dict):
+            raise ArtifactPackageError(
+                reason="artifact_members_invalid",
+                detail=f"prepared-session member {member_id!r} must be a JSON object",
+            )
 
 
 def _model_visible_prepared_bundle_context(prepared_context: dict) -> dict:
