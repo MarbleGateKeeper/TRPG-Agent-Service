@@ -17,7 +17,15 @@ class BuildWorkbenchSessionRunner:
         text: str,
         selected_review_block_id: str | None = None,
         selected_material_ids: list[str] | None = None,
+        correlation_id: str | None = None,
     ) -> StageSessionResult:
+        raw = {
+            "source": "build-workbench",
+            "selectedReviewBlockId": selected_review_block_id,
+            "selectedMaterialIds": selected_material_ids,
+        }
+        if correlation_id is not None:
+            raw["correlationId"] = correlation_id
         return await self.stage_session_service.handle_inbound(
             StageInbound(
                 stage="build-world",
@@ -26,11 +34,7 @@ class BuildWorkbenchSessionRunner:
                 user_id=owner_user_id,
                 message_id=f"web_{uuid4().hex}",
                 text=text,
-                raw={
-                    "source": "build-workbench",
-                    "selectedReviewBlockId": selected_review_block_id,
-                    "selectedMaterialIds": selected_material_ids,
-                },
+                raw=raw,
                 stage_session_id=stage_session_id,
             )
         )

@@ -818,16 +818,18 @@ async def send_message(request: Request) -> dict:
     text = _text(payload.get("text")) or _text(payload.get("message"))
     if text is None:
         raise HTTPException(status_code=400, detail="message_text_empty")
+    correlation_id = f"bwmsg_{uuid4().hex}"
     selected_review_block_id = _text(payload.get("selectedReviewBlockId"))
     selected_material_ids = [
         item for item in _list(payload.get("selectedMaterialIds")) if isinstance(item, str)
     ]
     logger.info(
         "build_workbench_message_received stageSessionId=%s groupId=%s ownerUserId=%s "
-        "textChars=%s selectedReviewBlockId=%s selectedMaterialCount=%s",
+        "correlationId=%s textChars=%s selectedReviewBlockId=%s selectedMaterialCount=%s",
         context.stage_session_id,
         context.group_id,
         context.owner_user_id,
+        correlation_id,
         len(text),
         selected_review_block_id,
         len(selected_material_ids),
@@ -845,6 +847,7 @@ async def send_message(request: Request) -> dict:
         text=text,
         selected_review_block_id=selected_review_block_id,
         selected_material_ids=selected_material_ids,
+        correlation_id=correlation_id,
     )
     refreshed = _stage_session_context(request)
     after_workspace = deepcopy(refreshed.workspace)
@@ -867,12 +870,13 @@ async def send_message(request: Request) -> dict:
     logger.info(
         "build_workbench_message_completed stageSessionId=%s publicReplies=%s "
         "privateReplies=%s auditEvents=%s pendingIntentChars=%s "
-        "workspaceChanged=%s changedPaths=%s noopReason=%s",
+        "correlationId=%s workspaceChanged=%s changedPaths=%s noopReason=%s",
         context.stage_session_id,
         len(serialized_result["publicReplies"]),
         len(serialized_result["privateReplies"]),
         len(serialized_result["auditEvents"]),
         len(text),
+        correlation_id,
         processing["workspaceChanged"],
         len(processing["changedPaths"]),
         processing.get("noopReason"),

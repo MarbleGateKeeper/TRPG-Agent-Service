@@ -4,8 +4,10 @@ from trpg_service.config import Settings
 from trpg_service.diagnostics import (
     build_diagnostics_report,
     build_napcat_runtime_diagnostics,
+    build_stage_session_diagnostics,
 )
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
+from trpg_service.storage.models import StageSessionRecord
 from trpg_service.storage.inbound_queue import InboundQueueStore
 from trpg_service.storage.repositories import (
     append_stage_session_event,
@@ -188,6 +190,45 @@ def test_diagnostics_report_exposes_disabled_model_response_cache():
     assert report["checks"]["model"]["responseCacheEnabled"] is False
 
 
+def test_stage_session_diagnostics_include_build_workbench_status_summary(tmp_path):
+    db_path = tmp_path / "diagnostics-build-workbench.db"
+    engine = create_sqlite_engine(f"sqlite:///{db_path}")
+    create_tables(engine)
+    with session_scope(engine) as session:
+        for status in ("active", "sealed", "expired", "archived"):
+            session.add(
+                StageSessionRecord(
+                    id=f"stg_build_{status}",
+                    stage="build-world",
+                    scope="group",
+                    group_id=f"group_{status}",
+                    user_id="owner",
+                    status=status,
+                    workspace={},
+                )
+            )
+        session.add(
+            StageSessionRecord(
+                id="stg_prepare_active",
+                stage="prepare-world",
+                scope="group",
+                group_id="group_prepare",
+                user_id=None,
+                status="active",
+                workspace={},
+            )
+        )
+
+    report = build_stage_session_diagnostics(engine)
+
+    assert report["buildWorkbench"] == {
+        "active": 1,
+        "sealed": 1,
+        "expired": 1,
+        "archived": 1,
+    }
+
+
 def test_diagnostics_report_includes_stage_session_counts_without_content(tmp_path):
     db_path = tmp_path / "diagnostics.db"
     engine = create_sqlite_engine(f"sqlite:///{db_path}")
@@ -231,6 +272,12 @@ def test_diagnostics_report_includes_stage_session_counts_without_content(tmp_pa
         "total": 1,
         "active": 1,
         "byStage": {"prepare-world": 1},
+        "buildWorkbench": {
+            "active": 0,
+            "sealed": 0,
+            "expired": 0,
+            "archived": 0,
+        },
         "events": {"total": 1, "byKind": {"inbound": 1}},
         "routes": {
             "groupActive": 0,
@@ -326,6 +373,12 @@ def test_diagnostics_report_includes_summary_pressure_without_event_ids(tmp_path
         "withRequiredSummary": 1,
         "maxUnsummarizedInboundEvents": 10,
     }
+    assert report["stageSessions"]["buildWorkbench"] == {
+        "active": 1,
+        "sealed": 0,
+        "expired": 0,
+        "archived": 0,
+    }
     assert report["stageSessions"]["sessions"] == [
         {
             "id": stage_session_id,
@@ -394,6 +447,12 @@ def test_diagnostics_report_handles_uninitialized_stage_session_tables(tmp_path)
         "total": 0,
         "active": 0,
         "byStage": {},
+        "buildWorkbench": {
+            "active": 0,
+            "sealed": 0,
+            "expired": 0,
+            "archived": 0,
+        },
         "events": {"total": 0, "byKind": {}},
         "routes": {
             "groupActive": 0,

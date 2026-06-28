@@ -27,7 +27,7 @@ from trpg_service.storage.models import (
     BuildWorkbenchTokenRecord,
     StageSessionRecord,
 )
-from trpg_service.storage.repositories import add_artifact
+from trpg_service.storage.repositories import add_artifact, list_stage_session_events
 from trpg_service.stage_sessions.types import StageSessionResult
 
 
@@ -730,6 +730,8 @@ def test_message_endpoint_targets_existing_stage_session(tmp_path, monkeypatch):
     assert payload["processing"]["noopReason"] == "no_workspace_change"
     assert stage_session_count(client) == before_count
     assert calls[0]["selected_material_ids"] == ["mat_1"]
+    assert re.fullmatch(r"bwmsg_[0-9a-f]{32}", calls[0]["correlation_id"])
+    correlation_id = calls[0]["correlation_id"]
     assert calls == [
         {
             "stage_session_id": "stg_workbench_api",
@@ -738,8 +740,47 @@ def test_message_endpoint_targets_existing_stage_session(tmp_path, monkeypatch):
             "text": "Please revise the premise.",
             "selected_review_block_id": "rb:scenario:premise",
             "selected_material_ids": ["mat_1"],
+            "correlation_id": correlation_id,
         }
     ]
+
+
+def test_message_endpoint_logs_processing_summary_without_token(
+    tmp_path,
+    monkeypatch,
+    caplog,
+):
+    client = owner_cookie_client(tmp_path)
+    token = client.cookies.get("build_workbench_owner_token")
+    calls: list[dict] = []
+
+    class FakeRunner:
+        def __init__(self, stage_session_service):
+            self.stage_session_service = stage_session_service
+
+        async def send_message(self, **kwargs):
+            calls.append(kwargs)
+            return StageSessionResult(public_replies=["ok"])
+
+    monkeypatch.setattr(
+        "trpg_service.api.build_workbench.BuildWorkbenchSessionRunner",
+        FakeRunner,
+    )
+    caplog.set_level("INFO", logger="trpg_service.api.build_workbench")
+
+    response = client.post("/build-workbench/api/messages", json={"text": "hello"})
+
+    assert response.status_code == 200
+    assert calls
+    correlation_id = calls[0]["correlation_id"]
+    assert re.fullmatch(r"bwmsg_[0-9a-f]{32}", correlation_id)
+    rendered = "\n".join(record.getMessage() for record in caplog.records)
+    assert "build_workbench_message_completed" in rendered
+    assert "workspaceChanged=" in rendered
+    assert f"correlationId={correlation_id}" in rendered
+    assert "bw_" not in rendered
+    assert token not in rendered
+    assert "hello" not in rendered
 
 
 def test_message_endpoint_reports_workspace_changed_when_stage_creates_draft(
@@ -834,9 +875,18 @@ def test_message_endpoint_records_author_request_and_logs_processing(tmp_path, c
     with session_scope(client.app.state.engine) as session:
         record = session.get(StageSessionRecord, "stg_workbench_api")
         pending = record.workspace["buildWorkbench"]["session"]["pendingLaunchIntent"]
+        inbound_payloads = [
+            dict(event.payload)
+            for event in list_stage_session_events(session, "stg_workbench_api")
+            if event.kind == "inbound"
+        ]
     assert pending["text"] == author_request
+    [inbound_payload] = inbound_payloads
+    correlation_id = inbound_payload["raw"]["correlationId"]
+    assert re.fullmatch(r"bwmsg_[0-9a-f]{32}", correlation_id)
     assert any(
         "build_workbench_message_received" in record.message
+        and f"correlationId={correlation_id}" in record.message
         for record in caplog.records
     )
     assert any(

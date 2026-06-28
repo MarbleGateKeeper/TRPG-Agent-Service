@@ -602,6 +602,56 @@ async def test_tool_payload_ok_false_becomes_error_status():
 
 
 @pytest.mark.asyncio
+async def test_tool_result_log_includes_reason_without_payload_secret(caplog):
+    provider = SequentialModelResponseProvider(
+        [
+            ModelResponse(
+                text="",
+                tool_calls=[
+                    ModelToolCall(
+                        id="call_1",
+                        name="save_scenario_draft",
+                        arguments={"title": "bad"},
+                    )
+                ],
+            ),
+            ModelResponse(text="Draft needs changes."),
+        ]
+    )
+
+    def failing_tool(payload, workspace):
+        return {
+            "ok": False,
+            "reason": "draft_validation_failed",
+            "rawText": "NeverLog raw draft secret",
+        }
+
+    service = InMemoryStageSessionService(
+        provider=provider,
+        tool_handlers={"save_scenario_draft": failing_tool},
+        max_tool_rounds=1,
+    )
+    caplog.set_level("INFO", logger="trpg_service.stage_sessions.service")
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+            message_id="web_1",
+            text="save",
+            raw={},
+        )
+    )
+
+    rendered = "\n".join(record.getMessage() for record in caplog.records)
+    assert "stage_session_tool_result" in rendered
+    assert "reason=draft_validation_failed" in rendered
+    assert "NeverLog raw draft secret" not in rendered
+
+
+@pytest.mark.asyncio
 async def test_tool_exception_message_is_not_persisted_or_prompted():
     provider = SequentialModelResponseProvider(
         [

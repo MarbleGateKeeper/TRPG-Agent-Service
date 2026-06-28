@@ -486,13 +486,18 @@ class StageSessionService:
         result: StageToolResult,
         state: StageSessionCallState,
     ) -> None:
+        payload_reason = (
+            result.payload.get("reason") if isinstance(result.payload, dict) else None
+        )
         logger.info(
-            "stage_session_tool_result stage=%s stageSessionId=%s tool=%s requestId=%s status=%s",
+            "stage_session_tool_result stage=%s stageSessionId=%s tool=%s "
+            "requestId=%s status=%s reason=%s",
             stage,
             stage_session_id,
             result.tool,
             result.request_id,
             result.status,
+            payload_reason,
         )
         event = {
             "kind": "tool-result",

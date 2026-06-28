@@ -175,6 +175,7 @@ def build_stage_session_diagnostics(engine: Engine) -> dict[str, Any]:
             1 for stage_session in stage_sessions if stage_session["status"] == "active"
         ),
         "byStage": by_stage,
+        "buildWorkbench": _build_workbench_status_summary(stage_sessions),
         "events": {
             "total": sum(int(count) for count in events_by_session.values()),
             "byKind": {kind: int(count) for kind, count in event_kinds.items()},
@@ -235,6 +236,7 @@ def _empty_stage_session_diagnostics() -> dict[str, Any]:
         "total": 0,
         "active": 0,
         "byStage": {},
+        "buildWorkbench": _empty_build_workbench_status_summary(),
         "events": {"total": 0, "byKind": {}},
         "routes": {"groupActive": 0, "privateActive": 0, "byStage": {}},
         "workspace": {
@@ -252,6 +254,26 @@ def _empty_stage_session_diagnostics() -> dict[str, Any]:
         },
         "sessions": [],
     }
+
+
+def _empty_build_workbench_status_summary() -> dict[str, int]:
+    return {
+        "active": 0,
+        "sealed": 0,
+        "expired": 0,
+        "archived": 0,
+    }
+
+
+def _build_workbench_status_summary(stage_sessions: list[dict]) -> dict[str, int]:
+    summary = _empty_build_workbench_status_summary()
+    for stage_session in stage_sessions:
+        if stage_session["stage"] != "build-world":
+            continue
+        status = stage_session["status"]
+        if status in summary:
+            summary[status] += 1
+    return summary
 
 
 def _model_check(settings: Settings) -> dict[str, Any]:
