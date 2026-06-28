@@ -88,6 +88,7 @@ class BundleWriter:
     ) -> Path:
         target_dir = self.artifact_root / "scenario" / seal_id
         target_dir.mkdir(parents=True, exist_ok=True)
+        dependency_members, dependency_contents = _dependency_package_members(dependencies)
         spec = ArtifactPackageSpec(
             manifest=self._artifact_manifest(
                 manifest=manifest,
@@ -160,6 +161,7 @@ class BundleWriter:
                     "Human-readable package index.",
                     "read-first",
                 ),
+                *dependency_members,
             ],
             ai_index={
                 "profiles": {
@@ -178,6 +180,7 @@ class BundleWriter:
                 "provenance.build": build_provenance,
                 "validation.scenario": {"status": "pending"},
                 "index.human": self.scenario_index_markdown(safe_id, "content/scenario.json"),
+                **dependency_contents,
             },
         )
         written = ArtifactPackageWriter(target_dir).write(
@@ -645,6 +648,61 @@ def _media_type_for_path(path: str) -> str:
     if path.endswith(".py"):
         return "text/x-python"
     return "application/octet-stream"
+
+
+def _dependency_package_members(
+    dependencies: list[dict],
+) -> tuple[list[ArtifactMember], dict[str, Any]]:
+    members: list[ArtifactMember] = []
+    contents: dict[str, Any] = {}
+    counters = {"background-package": 0, "rule-engine": 0}
+    for dependency in dependencies:
+        manifest_entry = dependency.get("manifestEntry")
+        if not isinstance(manifest_entry, dict):
+            continue
+        role = manifest_entry.get("role")
+        if role == "background-package":
+            counters["background-package"] += 1
+            base_id = f"dependency.background.{counters['background-package']}"
+        elif role == "rule-engine":
+            counters["rule-engine"] += 1
+            base_id = f"dependency.rule.{counters['rule-engine']}"
+        else:
+            continue
+        for index, payload in enumerate(dependency.get("members") or []):
+            if not isinstance(payload, dict):
+                continue
+            target = payload.get("target")
+            if not isinstance(target, str):
+                continue
+            member_id = base_id if index == 0 else f"{base_id}.member.{index}"
+            member_role = _dependency_member_role(role, target, index)
+            members.append(
+                _member(
+                    member_id,
+                    target,
+                    member_role,
+                    _media_type_for_path(target),
+                    f"Copied dependency payload {target}.",
+                    "on-demand",
+                )
+            )
+            contents[member_id] = payload.get("content", b"")
+    return members, contents
+
+
+def _dependency_member_role(dependency_role: str, target: str, index: int) -> str:
+    if dependency_role == "background-package":
+        return "background-package"
+    if index == 0:
+        return "rule-package-manifest"
+    if target.endswith(".py"):
+        return "rule-entry"
+    if target.endswith(".md"):
+        return "rule-doc"
+    if target.endswith(".schema.json"):
+        return "rule-schema"
+    return "rule-doc"
 
 
 def _json_bytes(value: dict) -> str:

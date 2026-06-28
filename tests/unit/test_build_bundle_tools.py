@@ -553,6 +553,32 @@ def readiness_blocker_reasons(result: dict) -> set[str]:
     }
 
 
+def assert_dependency_paths_have_members(
+    manifest: dict,
+    members: list[dict],
+    names: set[str],
+) -> None:
+    declared_paths = {
+        member["path"]
+        for member in members
+        if isinstance(member, dict) and isinstance(member.get("path"), str)
+    }
+    dependency_paths = []
+    for dependency in manifest.get("dependencies") or []:
+        if not isinstance(dependency, dict):
+            continue
+        if isinstance(dependency.get("file"), str):
+            dependency_paths.append(dependency["file"])
+        dependency_paths.extend(
+            member
+            for member in dependency.get("members") or []
+            if isinstance(member, str)
+        )
+    assert dependency_paths
+    assert set(dependency_paths) <= names
+    assert set(dependency_paths) <= declared_paths
+
+
 def test_build_preseal_policy_reports_missing_confirmation_ledger():
     from trpg_service.stage_sessions.build_bundle_preseal import BuildPresealPolicy
 
@@ -1105,6 +1131,7 @@ def test_seal_scenario_bundle_vendors_referenced_library_artifacts(tmp_path):
     bundle_path = Path(artifact["path"])
     with ZipFile(bundle_path, "r") as archive:
         manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
+        members = json.loads(archive.read("members.json").decode("utf-8"))["members"]
         names = set(archive.namelist())
 
     assert "manifest.json" not in names
@@ -1131,8 +1158,190 @@ def test_seal_scenario_bundle_vendors_referenced_library_artifacts(tmp_path):
         manifest["dependencies"]
     )
     assert "content/scenario.json" in names
-    assert "deps/old-city@0.1.0.bgpkg.json" not in names
-    assert "deps/risk-die@0.1.0.ruleengine/engine.py" not in names
+    assert "deps/old-city@0.1.0.bgpkg.json" in names
+    assert "deps/risk-die@0.1.0.ruleengine/risk-die.ruleengine.json" in names
+    assert "deps/risk-die@0.1.0.ruleengine/engine.py" in names
+    assert "deps/risk-die@0.1.0.ruleengine/rules.md" in names
+    assert "deps/risk-die@0.1.0.ruleengine/content/moves.json" in names
+    assert {
+        "deps/old-city@0.1.0.bgpkg.json",
+        "deps/risk-die@0.1.0.ruleengine/risk-die.ruleengine.json",
+        "deps/risk-die@0.1.0.ruleengine/engine.py",
+        "deps/risk-die@0.1.0.ruleengine/rules.md",
+        "deps/risk-die@0.1.0.ruleengine/content/moves.json",
+    } <= {member["path"] for member in members}
+
+
+def test_seal_scenario_bundle_accepts_v1_background_package_dependency(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    background_workspace = {
+        "buildWorkspace": {"confirmationLedger": background_confirmation_ledger()},
+        "draftVersions": [
+            {
+                "id": "draft_bg_1",
+                "draftType": "background-package",
+                "version": 1,
+                "title": "Old City",
+                "content": background_package_draft(),
+                "validation": validation_ok("background-package"),
+            }
+        ],
+    }
+    background_result = tools.seal_background_package(
+        {"draftId": "draft_bg_1", "bundleId": "old-city"},
+        background_workspace,
+    )
+    assert background_result["ok"] is True
+    background_artifact_id = background_result["backgroundPackage"]["artifactId"]
+    scenario_workspace = {
+        "buildWorkspace": {
+            "confirmationLedger": build_confirmation_ledger(),
+            "canonFidelityReports": {"scenario": [canon_fidelity_report()]},
+        },
+        "draftVersions": [
+            {
+                "id": "draft_scn_1",
+                "draftType": "scenario",
+                "version": 1,
+                "title": "Dragon Gate",
+                "content": scenario_draft(),
+                "validation": validation_ok("scenario"),
+            }
+        ],
+    }
+
+    result = tools.seal_scenario_bundle(
+        {
+            "draftId": "draft_scn_1",
+            "bundleId": "dragon-gate",
+            "dependencyArtifactIds": [background_artifact_id],
+        },
+        scenario_workspace,
+    )
+
+    assert result["ok"] is True
+    [artifact] = scenario_artifacts(engine)
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
+        members = json.loads(archive.read("members.json").decode("utf-8"))["members"]
+        names = set(archive.namelist())
+        payload = json.loads(
+            archive.read("deps/old-city@0.1.0.bgpkg.json").decode("utf-8")
+        )
+    assert manifest["dependencies"] == [
+        {
+            "role": "background-package",
+            "package": "old-city",
+            "version": "0.1.0",
+            "file": "deps/old-city@0.1.0.bgpkg.json",
+        }
+    ]
+    assert_dependency_paths_have_members(manifest, members, names)
+    assert payload == background_package_draft()
+
+
+def test_seal_scenario_bundle_accepts_v1_rule_package_dependency(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+        rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
+    )
+    rule_workspace = {
+        "buildWorkspace": {"confirmationLedger": rule_confirmation_ledger()},
+        "draftVersions": [
+            {
+                "id": "draft_rule_1",
+                "draftType": "rule-package",
+                "version": 1,
+                "title": "Risk Die",
+                "content": rule_package_draft_with_bodies(),
+                "validation": validation_ok("rule-package"),
+            }
+        ],
+    }
+    rule_result = tools.seal_rule_package(
+        {"draftId": "draft_rule_1", "bundleId": "risk-die"},
+        rule_workspace,
+    )
+    assert rule_result["ok"] is True
+    rule_artifact_id = rule_result["rulePackage"]["artifactId"]
+    scenario_workspace = {
+        "buildWorkspace": {
+            "confirmationLedger": build_confirmation_ledger(),
+            "canonFidelityReports": {"scenario": [canon_fidelity_report()]},
+        },
+        "draftVersions": [
+            {
+                "id": "draft_scn_1",
+                "draftType": "scenario",
+                "version": 1,
+                "title": "Dragon Gate",
+                "content": scenario_draft(),
+                "validation": validation_ok("scenario"),
+            }
+        ],
+    }
+
+    result = tools.seal_scenario_bundle(
+        {
+            "draftId": "draft_scn_1",
+            "bundleId": "dragon-gate",
+            "dependencyArtifactIds": [rule_artifact_id],
+        },
+        scenario_workspace,
+    )
+
+    assert result["ok"] is True
+    [artifact] = scenario_artifacts(engine)
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
+        members = json.loads(archive.read("members.json").decode("utf-8"))["members"]
+        names = set(archive.namelist())
+        package = json.loads(
+            archive.read(
+                "deps/risk-die@0.1.0.ruleengine/risk-die.ruleengine.json"
+            ).decode("utf-8")
+        )
+        engine_py = archive.read(
+            "deps/risk-die@0.1.0.ruleengine/engine.py"
+        ).decode("utf-8")
+        rules_md = archive.read(
+            "deps/risk-die@0.1.0.ruleengine/rules.md"
+        ).decode("utf-8")
+        moves = json.loads(
+            archive.read("deps/risk-die@0.1.0.ruleengine/content/moves.json").decode(
+                "utf-8"
+            )
+        )
+    assert manifest["dependencies"] == [
+        {
+            "role": "rule-engine",
+            "package": "risk-die",
+            "version": "0.1.0",
+            "file": "deps/risk-die@0.1.0.ruleengine/risk-die.ruleengine.json",
+            "members": [
+                "deps/risk-die@0.1.0.ruleengine/engine.py",
+                "deps/risk-die@0.1.0.ruleengine/rules.md",
+                "deps/risk-die@0.1.0.ruleengine/content/moves.json",
+            ],
+        }
+    ]
+    assert_dependency_paths_have_members(manifest, members, names)
+    assert package == rule_package_draft_with_bodies()
+    assert "'source': 'draft'" in engine_py
+    assert rules_md == "# Risk Die\nRoll one die from the validated draft."
+    assert moves == [{"id": "draft-push"}]
 
 
 def test_seal_background_package_bundle_verifies_registers_and_updates_workspace(tmp_path):

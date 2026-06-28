@@ -8,6 +8,8 @@ from zipfile import ZipFile
 
 from sqlalchemy.engine import Engine
 
+from trpg_service.artifact_packages import ArtifactPackageReader
+from trpg_service.artifact_packages import ArtifactPackageError
 from trpg_service.build_workbench.readiness import build_workbench_readiness
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
@@ -487,28 +489,145 @@ class StageBuildBundleTools:
         return dependencies
 
     def _scenario_dependency_from_artifact(self, artifact: ArtifactRecord) -> dict:
-        if artifact.kind not in {"background-package", "rule-package"}:
+        dependency_type = self._dependency_artifact_type(artifact)
+        if dependency_type is None:
             return {
                 "ok": False,
                 "reason": "unsupported_dependency_artifact_kind",
                 "kind": artifact.kind,
+                "domainType": artifact.domain_type,
             }
         if artifact.bundle_status != "valid":
             return {"ok": False, "reason": "dependency_bundle_not_valid"}
         path = Path(artifact.path)
         if not path.is_file():
             return {"ok": False, "reason": "dependency_artifact_path_not_found"}
+        if artifact.kind == "artifact-package":
+            return self._v1_dependency_from_artifact(path, dependency_type)
         try:
             with ZipFile(path, "r") as archive:
                 source_manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
                 primary = source_manifest.get("primary")
                 if not isinstance(primary, dict):
                     return {"ok": False, "reason": "dependency_primary_missing"}
-                if artifact.kind == "background-package":
+                if dependency_type == "background-package":
                     return self._background_dependency(archive, primary)
                 return self._rule_dependency(archive, primary)
         except (OSError, KeyError, json.JSONDecodeError):
             return {"ok": False, "reason": "dependency_bundle_unreadable"}
+
+    def _dependency_artifact_type(self, artifact: ArtifactRecord) -> str | None:
+        if artifact.kind in {"background-package", "rule-package"}:
+            return artifact.kind
+        if (
+            artifact.kind == "artifact-package"
+            and artifact.domain_type in {"background-package", "rule-package"}
+        ):
+            return artifact.domain_type
+        return None
+
+    def _v1_dependency_from_artifact(
+        self,
+        path: Path,
+        dependency_type: str,
+    ) -> dict:
+        try:
+            reader = ArtifactPackageReader(path)
+            reader.validate_metadata()
+            member_paths = {
+                member.id: member.path
+                for member in reader.all_members()
+            }
+            with ZipFile(path, "r") as archive:
+                if dependency_type == "background-package":
+                    return self._v1_background_dependency(archive, member_paths)
+                return self._v1_rule_dependency(archive, member_paths)
+        except (
+            ArtifactPackageError,
+            OSError,
+            KeyError,
+            UnicodeDecodeError,
+            json.JSONDecodeError,
+        ):
+            return {"ok": False, "reason": "dependency_bundle_unreadable"}
+
+    def _v1_background_dependency(
+        self,
+        archive: ZipFile,
+        member_paths: dict[str, str],
+    ) -> dict:
+        primary_file = member_paths.get("background.main")
+        if primary_file is None:
+            return {"ok": False, "reason": "dependency_primary_missing"}
+        package_bytes = archive.read(primary_file)
+        package = json.loads(package_bytes.decode("utf-8"))
+        meta = package.get("meta") if isinstance(package.get("meta"), dict) else {}
+        package_id = self._safe_bundle_id(_request_string(meta, "id") or "background-package")
+        version = _request_string(meta, "version") or "0.0.0"
+        target = f"deps/{package_id}@{self._safe_bundle_id(version)}.bgpkg.json"
+        return {
+            "manifestEntry": {
+                "role": "background-package",
+                "package": package_id,
+                "version": version,
+                "file": target,
+            },
+            "members": [{"target": target, "content": package_bytes}],
+        }
+
+    def _v1_rule_dependency(
+        self,
+        archive: ZipFile,
+        member_paths: dict[str, str],
+    ) -> dict:
+        primary_file = member_paths.get("rule.manifest")
+        if primary_file is None:
+            return {"ok": False, "reason": "dependency_primary_missing"}
+        package_bytes = archive.read(primary_file)
+        package = json.loads(package_bytes.decode("utf-8"))
+        meta = package.get("meta") if isinstance(package.get("meta"), dict) else {}
+        package_id = self._safe_bundle_id(_request_string(meta, "id") or "rule-package")
+        version = _request_string(meta, "version") or "0.0.0"
+        base_dir = f"deps/{package_id}@{self._safe_bundle_id(version)}.ruleengine"
+        primary_target = f"{base_dir}/{package_id}.ruleengine.json"
+        copied_members = [{"target": primary_target, "content": package_bytes}]
+        manifest_members: list[str] = []
+        for member_id, relative_member in self._v1_rule_dependency_members(member_paths):
+            source_member = member_paths[member_id]
+            target_member = f"{base_dir}/{relative_member}"
+            copied_members.append(
+                {"target": target_member, "content": archive.read(source_member)}
+            )
+            manifest_members.append(target_member)
+        return {
+            "manifestEntry": {
+                "role": "rule-engine",
+                "package": package_id,
+                "version": version,
+                "file": primary_target,
+                "members": manifest_members,
+            },
+            "members": copied_members,
+        }
+
+    def _v1_rule_dependency_members(
+        self,
+        member_paths: dict[str, str],
+    ) -> list[tuple[str, str]]:
+        members: list[tuple[str, str]] = []
+        for member_id, relative_member in (
+            ("rule.entry", "engine.py"),
+            ("rule.doc", "rules.md"),
+        ):
+            if member_id in member_paths:
+                members.append((member_id, relative_member))
+        for member_id, member_path in sorted(member_paths.items()):
+            if not member_id.startswith("rule.content."):
+                continue
+            relative_member = safe_zip_member_path(member_path)
+            if relative_member is not None:
+                members.append((member_id, relative_member))
+        return members
 
     def _background_dependency(self, archive: ZipFile, primary: dict) -> dict:
         primary_file = safe_zip_member_path(primary.get("file"))
