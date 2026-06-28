@@ -14,14 +14,18 @@ def artifact_visible_to_workspace(source: dict | None, workspace: dict) -> bool:
 
 
 def artifact_visible_to_group(source: dict | None, group_id: str | None) -> bool:
-    if group_id is None:
-        return True
     artifact = source if not isinstance(source, dict) else None
     artifact_source = _artifact_source(source)
+    if _is_v1_artifact_package_record(artifact):
+        return _v1_artifact_package_visible_to_group(
+            artifact,
+            artifact_source,
+            group_id,
+        )
+    if group_id is None:
+        return True
     if artifact_source is None:
         return True
-    if _is_v1_stage_package_without_group_metadata(source, artifact_source):
-        return False
     source_type = artifact_source.get("type")
     if source_type not in {"build-world-stage", "prepare-world-stage"}:
         return True
@@ -49,15 +53,23 @@ def _artifact_group_id(artifact, source: dict) -> str | None:
     return None
 
 
-def _is_v1_stage_package_without_group_metadata(
-    source_or_artifact,
-    source: dict,
+def _is_v1_artifact_package_record(artifact) -> bool:
+    return artifact is not None and getattr(artifact, "kind", None) == "artifact-package"
+
+
+def _v1_artifact_package_visible_to_group(
+    artifact,
+    source: dict | None,
+    group_id: str | None,
 ) -> bool:
-    if isinstance(source_or_artifact, dict):
-        return False
-    if getattr(source_or_artifact, "kind", None) != "artifact-package":
+    if not isinstance(source, dict) or not source:
         return False
     source_type = source.get("type")
-    if source_type not in {"build-world-stage", "prepare-world-stage"}:
-        return False
-    return _artifact_group_id(source_or_artifact, source) is None
+    if source_type in {"build-world-stage", "prepare-world-stage"}:
+        artifact_group_id = _artifact_group_id(artifact, source)
+        if group_id is None or artifact_group_id is None:
+            return False
+        return artifact_group_id == group_id
+    if source_type in {"imported-local", "uploaded-multipart"}:
+        return True
+    return False

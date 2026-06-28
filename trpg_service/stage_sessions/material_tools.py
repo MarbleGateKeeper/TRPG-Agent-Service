@@ -919,7 +919,7 @@ def _audience_context_for_artifact(
         roles.add("owner")
     if seat_id is not None:
         roles.add("seat")
-    if _is_internal_service_context(runtime_context, request):
+    if _is_internal_service_context(runtime_context):
         roles.add("service")
     return AudienceContext(
         group_id=group_id,
@@ -947,12 +947,12 @@ def _workspace_seat_id(workspace: dict) -> str | None:
     return None
 
 
-def _is_internal_service_context(runtime_context: dict, request: dict) -> bool:
+def _is_internal_service_context(runtime_context: dict) -> bool:
     if runtime_context.get("scope") == "service":
         return True
     if runtime_context.get("caller") == "service":
         return True
-    return request.get("internalService") is True
+    return False
 
 
 def _record_or_manifest_value(

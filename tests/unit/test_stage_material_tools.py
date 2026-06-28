@@ -792,6 +792,119 @@ def test_read_material_rejects_invisible_artifact_package_member(tmp_path):
     assert "secretObjective" not in str(result)
 
 
+def test_read_material_rejects_model_supplied_service_role_for_artifact_package_member(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'read-v1-service-forge.db'}")
+    create_tables(engine)
+    package_path = write_v1_prepared_package_with_private_seat(tmp_path / "packages")
+    artifact_id = add_contract_artifact(
+        engine,
+        artifact_id="art_v1_service_forge",
+        kind="artifact-package",
+        path=str(package_path),
+        manifest=None,
+        bundle_status="not-bundle",
+        source={"type": "prepare-world-stage", "groupId": "100", "ownerUserId": "200"},
+    )
+    tools = StageMaterialTools(engine=engine)
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "201"}}
+
+    result = tools.read_material(
+        {
+            "id": "read_private",
+            "materialRef": {
+                "kind": "artifact",
+                "artifactId": artifact_id,
+                "memberId": "session.private-seat-s1",
+                "internalService": True,
+            },
+        },
+        workspace,
+    )
+
+    assert result["status"] == "missing"
+    assert "secretObjective" not in str(result)
+
+
+def test_read_material_rejects_artifact_package_without_visibility_source_in_runtime_workspace(
+    tmp_path,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'read-v1-missing-source.db'}")
+    create_tables(engine)
+    package_path = write_v1_scenario_package(tmp_path / "packages")
+    artifact_id = add_contract_artifact(
+        engine,
+        artifact_id="art_v1_missing_source",
+        kind="artifact-package",
+        path=str(package_path),
+        manifest=None,
+        bundle_status="not-bundle",
+        source={},
+    )
+    tools = StageMaterialTools(engine=engine)
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}
+
+    inspected = tools.inspect_artifact({"artifactId": artifact_id}, workspace)
+    result = tools.read_material(
+        {
+            "id": "read_scenario",
+            "materialRef": {
+                "kind": "artifact",
+                "artifactId": artifact_id,
+                "memberId": "scenario.main",
+            },
+        },
+        workspace,
+    )
+
+    assert inspected == {
+        "ok": False,
+        "reason": "artifact_not_found",
+        "artifactId": artifact_id,
+    }
+    assert result["status"] == "missing"
+    assert "dragon-gate" not in str(result)
+
+
+def test_read_material_rejects_stage_artifact_package_missing_group_in_runtime_workspace_without_group_id(
+    tmp_path,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'read-v1-missing-group.db'}")
+    create_tables(engine)
+    package_path = write_v1_scenario_package(tmp_path / "packages")
+    artifact_id = add_contract_artifact(
+        engine,
+        artifact_id="art_v1_missing_group",
+        kind="artifact-package",
+        path=str(package_path),
+        manifest=None,
+        bundle_status="not-bundle",
+        source={"type": "build-world-stage", "ownerUserId": "200"},
+    )
+    tools = StageMaterialTools(engine=engine)
+    workspace = {"_runtimeContext": {"scope": "group", "userId": "200"}}
+
+    inspected = tools.inspect_artifact({"artifactId": artifact_id}, workspace)
+    result = tools.read_material(
+        {
+            "id": "read_scenario",
+            "materialRef": {
+                "kind": "artifact",
+                "artifactId": artifact_id,
+                "memberId": "scenario.main",
+            },
+        },
+        workspace,
+    )
+
+    assert inspected == {
+        "ok": False,
+        "reason": "artifact_not_found",
+        "artifactId": artifact_id,
+    }
+    assert result["status"] == "missing"
+    assert "dragon-gate" not in str(result)
+
+
 def test_build_material_candidates_include_prior_artifacts_without_creative_decisions(
     tmp_path,
 ):
