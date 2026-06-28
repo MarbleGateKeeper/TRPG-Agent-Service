@@ -1,7 +1,17 @@
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from zipfile import ZipFile
 
+from trpg_service.artifact_packages import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    ArtifactPackageWriter,
+    PackageStage,
+    VisibilityPolicy,
+    VisibilityRule,
+)
 from trpg_service.stage_sessions.material_tools import StageMaterialTools
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
@@ -193,6 +203,122 @@ def write_scenario_bundle_with_declared_members(path: Path) -> tuple[Path, dict]
         archive.writestr(shard_file, json.dumps({"segmentId": "dragon-court"}))
         archive.writestr("notes.secret.md", "must not leak")
     return path, manifest
+
+
+def write_v1_scenario_package(root: Path) -> Path:
+    spec = ArtifactPackageSpec(
+        manifest=ArtifactManifest(
+            artifact_format_version="1.0",
+            package_kind="artifact-package",
+            domain_type="scenario",
+            schema_version="1.0",
+            id="scenario.dragon-gate",
+            title="Dragon Gate",
+            stage=PackageStage(produced_by="build", handoff_to="prepare"),
+            primary_member_id="scenario.main",
+            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+            source={"stageSessionId": "stg_1", "groupId": "100", "ownerUserId": "200"},
+            capabilities={"canPrepare": True, "canRun": False},
+            dependencies=[],
+        ),
+        members=[
+            ArtifactMember(
+                id="scenario.main",
+                path="content/scenario.json",
+                role="scenario",
+                media_type="application/json",
+                schema="trpg.scenario.v1",
+                sha256="",
+                size_bytes=0,
+                visibility="group",
+                summary="Scenario.",
+                read_priority="read-first",
+                chunking=None,
+            )
+        ],
+        ai_index={"readProfiles": {"prepare": {"readFirst": ["scenario.main"]}}},
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[VisibilityRule(member="scenario.main", audience="group")],
+        ),
+        provenance={"producingStage": "build"},
+        member_contents={"scenario.main": {"meta": {"scenarioId": "dragon-gate"}}},
+    )
+    return ArtifactPackageWriter(root).write(
+        spec,
+        file_name="dragon-gate.artifact-package.zip",
+    ).path
+
+
+def write_v1_prepared_package_with_private_seat(root: Path) -> Path:
+    spec = ArtifactPackageSpec(
+        manifest=ArtifactManifest(
+            artifact_format_version="1.0",
+            package_kind="artifact-package",
+            domain_type="prepared-session",
+            schema_version="1.0",
+            id="prepared.dragon-gate",
+            title="Dragon Gate Prepared Session",
+            stage=PackageStage(produced_by="prepare", handoff_to="run"),
+            primary_member_id="session.public",
+            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+            source={"stageSessionId": "stg_2", "groupId": "100", "ownerUserId": "200"},
+            capabilities={"canPrepare": False, "canRun": True},
+            dependencies=[],
+        ),
+        members=[
+            ArtifactMember(
+                id="session.public",
+                path="content/session-public.json",
+                role="session-public",
+                media_type="application/json",
+                schema="trpg.session-public.v1",
+                sha256="",
+                size_bytes=0,
+                visibility="group",
+                summary="Public session setup.",
+                read_priority="read-first",
+                chunking=None,
+            ),
+            ArtifactMember(
+                id="session.private-seat-s1",
+                path="content/private-seat-s1.json",
+                role="session-seat-private",
+                media_type="application/json",
+                schema="trpg.session-seat-private.v1",
+                sha256="",
+                size_bytes=0,
+                visibility="seat",
+                summary="Private seat notes.",
+                read_priority="on-demand",
+                chunking=None,
+            ),
+        ],
+        ai_index={"readProfiles": {"run": {"readFirst": ["session.public"]}}},
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[
+                VisibilityRule(member="session.public", audience="group"),
+                VisibilityRule(
+                    member="session.private-seat-s1",
+                    audience="seat",
+                    seat_id="s1",
+                ),
+            ],
+        ),
+        provenance={"producingStage": "prepare"},
+        member_contents={
+            "session.public": {"meta": {"scenarioId": "dragon-gate"}},
+            "session.private-seat-s1": {
+                "seatId": "s1",
+                "secretObjective": "Keep the relic hidden.",
+            },
+        },
+    )
+    return ArtifactPackageWriter(root).write(
+        spec,
+        file_name="dragon-gate-prepared.artifact-package.zip",
+    ).path
 
 
 def test_inspect_artifact_returns_metadata_without_reading_body(tmp_path):
@@ -597,6 +723,73 @@ def test_read_material_reads_prepared_bundle_session_and_run_seed(tmp_path):
             "sessionLog": [],
         },
     }
+
+
+def test_read_material_reads_artifact_package_member_by_member_id(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'read-v1-package.db'}")
+    create_tables(engine)
+    package_path = write_v1_scenario_package(tmp_path / "packages")
+    artifact_id = add_contract_artifact(
+        engine,
+        artifact_id="art_v1_scenario",
+        kind="artifact-package",
+        path=str(package_path),
+        manifest=None,
+        bundle_status="not-bundle",
+        source={"type": "build-world-stage", "groupId": "100", "ownerUserId": "200"},
+    )
+    tools = StageMaterialTools(engine=engine)
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}
+
+    result = tools.read_material(
+        {
+            "id": "read_scenario",
+            "materialRef": {
+                "kind": "artifact",
+                "artifactId": artifact_id,
+                "memberId": "scenario.main",
+            },
+        },
+        workspace,
+    )
+
+    assert result["status"] == "readable"
+    assert result["artifactId"] == "art_v1_scenario"
+    assert result["kind"] == "artifact-package"
+    assert result["member"]["id"] == "scenario.main"
+    assert result["member"]["json"]["meta"]["scenarioId"] == "dragon-gate"
+
+
+def test_read_material_rejects_invisible_artifact_package_member(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'read-v1-private.db'}")
+    create_tables(engine)
+    package_path = write_v1_prepared_package_with_private_seat(tmp_path / "packages")
+    artifact_id = add_contract_artifact(
+        engine,
+        artifact_id="art_v1_private",
+        kind="artifact-package",
+        path=str(package_path),
+        manifest=None,
+        bundle_status="not-bundle",
+        source={"type": "prepare-world-stage", "groupId": "100", "ownerUserId": "200"},
+    )
+    tools = StageMaterialTools(engine=engine)
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "201"}}
+
+    result = tools.read_material(
+        {
+            "id": "read_private",
+            "materialRef": {
+                "kind": "artifact",
+                "artifactId": artifact_id,
+                "memberId": "session.private-seat-s1",
+            },
+        },
+        workspace,
+    )
+
+    assert result["status"] == "missing"
+    assert "secretObjective" not in str(result)
 
 
 def test_build_material_candidates_include_prior_artifacts_without_creative_decisions(

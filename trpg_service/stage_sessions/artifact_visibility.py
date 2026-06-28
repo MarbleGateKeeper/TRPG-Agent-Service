@@ -16,12 +16,48 @@ def artifact_visible_to_workspace(source: dict | None, workspace: dict) -> bool:
 def artifact_visible_to_group(source: dict | None, group_id: str | None) -> bool:
     if group_id is None:
         return True
-    if not isinstance(source, dict):
+    artifact = source if not isinstance(source, dict) else None
+    artifact_source = _artifact_source(source)
+    if artifact_source is None:
         return True
-    source_type = source.get("type")
+    if _is_v1_stage_package_without_group_metadata(source, artifact_source):
+        return False
+    source_type = artifact_source.get("type")
     if source_type not in {"build-world-stage", "prepare-world-stage"}:
         return True
-    artifact_group_id = source.get("groupId")
+    artifact_group_id = _artifact_group_id(artifact, artifact_source)
     if not isinstance(artifact_group_id, str) or not artifact_group_id.strip():
         return True
     return artifact_group_id.strip() == group_id
+
+
+def _artifact_source(source_or_artifact) -> dict | None:
+    if isinstance(source_or_artifact, dict):
+        return source_or_artifact
+    source = getattr(source_or_artifact, "source", None)
+    return source if isinstance(source, dict) else None
+
+
+def _artifact_group_id(artifact, source: dict) -> str | None:
+    if artifact is not None:
+        group_id = getattr(artifact, "group_id", None)
+        if isinstance(group_id, str) and group_id.strip():
+            return group_id.strip()
+    source_group_id = source.get("groupId")
+    if isinstance(source_group_id, str) and source_group_id.strip():
+        return source_group_id.strip()
+    return None
+
+
+def _is_v1_stage_package_without_group_metadata(
+    source_or_artifact,
+    source: dict,
+) -> bool:
+    if isinstance(source_or_artifact, dict):
+        return False
+    if getattr(source_or_artifact, "kind", None) != "artifact-package":
+        return False
+    source_type = source.get("type")
+    if source_type not in {"build-world-stage", "prepare-world-stage"}:
+        return False
+    return _artifact_group_id(source_or_artifact, source) is None

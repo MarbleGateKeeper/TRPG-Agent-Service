@@ -13,6 +13,16 @@ from trpg_service.artifacts.contracts import (
     SCENARIO_TO_PREPARE,
     artifact_satisfies_bundle_contract,
 )
+from trpg_service.artifact_packages import (
+    ArtifactPackageError,
+    ArtifactPackageReader,
+    AudienceContext,
+)
+from trpg_service.artifact_packages.contracts import (
+    PREPARED_SESSION_TO_RUN_V1,
+    SCENARIO_TO_PREPARE_V1,
+    package_satisfies_contract,
+)
 from trpg_service.materials import UrlMaterialFetcher
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
@@ -74,14 +84,14 @@ class StageMaterialTools:
                 query = query.where(ArtifactRecord.kind == artifact_kind)
             candidates = []
             for artifact in session.scalars(query):
-                if not _artifact_matches_contract(artifact, contract):
+                if not _artifact_matches_contract(artifact, contract, workspace):
                     continue
                 if not _candidate_visible_to_context(
-                    artifact.source,
+                    artifact,
                     group_id,
                 ):
                     continue
-                candidates.append(_candidate_view(artifact))
+                candidates.append(_candidate_view(artifact, workspace))
                 if len(candidates) >= limit:
                     break
         return {
@@ -99,8 +109,17 @@ class StageMaterialTools:
         artifact = self._get_artifact(artifact_id.strip())
         if artifact is None:
             return {"ok": False, "reason": "artifact_not_found", "artifactId": artifact_id}
-        if not artifact_visible_to_workspace(artifact.source, workspace):
+        if not artifact_visible_to_workspace(artifact, workspace):
             return {"ok": False, "reason": "artifact_not_found", "artifactId": artifact_id}
+        if artifact.kind == "artifact-package":
+            package = self._artifact_package_summary(artifact, request, workspace)
+            if package.get("ok") is False:
+                return {
+                    "ok": False,
+                    "reason": package["reason"],
+                    "artifactId": artifact_id,
+                }
+            return {"ok": True, "artifact": package["artifact"]}
         return {
             "ok": True,
             "artifact": {
@@ -239,7 +258,7 @@ class StageMaterialTools:
                 "status": "missing",
                 "materialRef": material_ref,
             }
-        if not artifact_visible_to_workspace(artifact.source, workspace):
+        if not artifact_visible_to_workspace(artifact, workspace):
             return {
                 "requestId": request_id,
                 "status": "missing",
@@ -274,6 +293,13 @@ class StageMaterialTools:
                     "truncated": offset + limit < len(text),
                     "text": fragment,
                 }
+            if artifact.kind == "artifact-package":
+                return self._read_artifact_package_material(
+                    request_id,
+                    artifact,
+                    material_ref,
+                    workspace,
+                )
             if artifact.kind.endswith("-bundle"):
                 if "member" in material_ref:
                     return self._read_bundle_member_material(
@@ -296,6 +322,113 @@ class StageMaterialTools:
             "status": "unsupported",
             "artifactId": artifact_id,
             "materialRef": material_ref,
+        }
+
+    def _artifact_package_summary(
+        self,
+        artifact,
+        request: dict,
+        workspace: dict,
+    ) -> dict:
+        try:
+            reader = ArtifactPackageReader(artifact.path)
+            manifest = reader.manifest()
+            audience = _audience_context_for_artifact(artifact, request, workspace)
+            members = reader.members(audience)
+        except (ArtifactPackageError, BadZipFile, OSError, ValueError) as exc:
+            return {"ok": False, "reason": str(exc)}
+        manifest_json = manifest.to_json_dict()
+        artifact_payload = {
+            "artifactId": artifact.id,
+            "kind": artifact.kind,
+            "sizeBytes": artifact.size_bytes,
+            "validationStatus": artifact.validation_status,
+            "bundleStatus": artifact.bundle_status,
+            "packageFormatVersion": manifest.artifact_format_version,
+            "packageKind": manifest.package_kind,
+            "domainType": manifest.domain_type,
+            "stageProducedBy": manifest.stage.produced_by,
+            "stageHandoffTo": manifest.stage.handoff_to,
+            "primaryMemberId": manifest.primary_member_id,
+            "manifest": _artifact_package_manifest_summary(manifest_json),
+            "members": [_artifact_package_member_summary(member) for member in members],
+        }
+        return {"ok": True, "artifact": artifact_payload}
+
+    def _read_artifact_package_material(
+        self,
+        request_id: str | None,
+        artifact,
+        material_ref: dict,
+        workspace: dict,
+    ) -> dict:
+        reader = ArtifactPackageReader(artifact.path)
+        audience = _audience_context_for_artifact(artifact, material_ref, workspace)
+        member_id = material_ref.get("memberId")
+        if not isinstance(member_id, str) or not member_id.strip():
+            summary = self._artifact_package_summary(artifact, material_ref, workspace)
+            if summary.get("ok") is False:
+                return {
+                    "requestId": request_id,
+                    "status": "unreadable",
+                    "artifactId": artifact.id,
+                    "kind": artifact.kind,
+                    "error": summary["reason"],
+                }
+            return {
+                "requestId": request_id,
+                "status": "readable",
+                **summary["artifact"],
+            }
+        member_id = member_id.strip()
+        offset = _non_negative_int(material_ref.get("offset"), default=0)
+        limit = (
+            _positive_int(material_ref.get("limit"), default=_BUNDLE_TEXT_MEMBER_LIMIT)
+            if "limit" in material_ref
+            else None
+        )
+        try:
+            result = reader.read_member(
+                member_id,
+                audience,
+                offset=offset,
+                limit=limit,
+            )
+        except ArtifactPackageError as exc:
+            if exc.reason in {"artifact_member_not_visible", "artifact_member_not_found"}:
+                return {
+                    "requestId": request_id,
+                    "status": "missing",
+                    "artifactId": artifact.id,
+                    "kind": artifact.kind,
+                    "memberId": member_id,
+                }
+            return {
+                "requestId": request_id,
+                "status": "unreadable",
+                "artifactId": artifact.id,
+                "kind": artifact.kind,
+                "memberId": member_id,
+                "error": exc.reason,
+            }
+        member_payload = _artifact_package_member_summary(result.member)
+        if result.json is not None:
+            member_payload["json"] = result.json
+        elif result.text is not None:
+            member_payload["text"] = result.text
+            member_payload["offset"] = offset
+            member_payload["limit"] = limit or _BUNDLE_TEXT_MEMBER_LIMIT
+            member_payload["truncated"] = offset + len(result.bytes) < result.member.size_bytes
+        else:
+            member_payload["status"] = "binary"
+            member_payload["bytesRead"] = len(result.bytes)
+            member_payload["truncated"] = offset + len(result.bytes) < result.member.size_bytes
+        return {
+            "requestId": request_id,
+            "status": "readable",
+            "artifactId": artifact.id,
+            "kind": artifact.kind,
+            "member": member_payload,
         }
 
     def _read_bundle_material(self, request_id: str | None, artifact, path: Path) -> dict:
@@ -483,21 +616,42 @@ def _contract_name(value) -> str:
 
 
 def _artifact_kind_filter(contract: str, requested_kind) -> str | None:
-    if contract == "scenario-to-prepare":
-        return SCENARIO_TO_PREPARE.kind
-    if contract == "prepared-to-run":
-        return PREPARED_TO_RUN.kind
     if isinstance(requested_kind, str) and requested_kind.strip():
         return requested_kind.strip()
     return None
 
 
-def _artifact_matches_contract(artifact, contract: str) -> bool:
+def _artifact_matches_contract(artifact, contract: str, workspace: dict) -> bool:
     if contract == "scenario-to-prepare":
+        if artifact.kind == "artifact-package":
+            return _artifact_package_matches_contract(
+                artifact,
+                SCENARIO_TO_PREPARE_V1,
+                workspace,
+            )
         return artifact_satisfies_bundle_contract(artifact, SCENARIO_TO_PREPARE)
     if contract == "prepared-to-run":
+        if artifact.kind == "artifact-package":
+            return _artifact_package_matches_contract(
+                artifact,
+                PREPARED_SESSION_TO_RUN_V1,
+                workspace,
+            )
         return artifact_satisfies_bundle_contract(artifact, PREPARED_TO_RUN)
     return True
+
+
+def _artifact_package_matches_contract(artifact, contract, workspace: dict) -> bool:
+    if artifact.path.startswith("memory://"):
+        return False
+    try:
+        return package_satisfies_contract(
+            ArtifactPackageReader(artifact.path),
+            contract,
+            _audience_context_for_artifact(artifact, {}, workspace),
+        )
+    except (ArtifactPackageError, BadZipFile, OSError, ValueError):
+        return False
 
 
 def _record_material_read(material_entry: dict | None, result: dict) -> None:
@@ -533,6 +687,9 @@ def _material_result_kind(result: dict) -> str | None:
 def _material_result_member(result: dict) -> str | None:
     member = result.get("member")
     if isinstance(member, dict):
+        member_id = member.get("id")
+        if isinstance(member_id, str) and member_id.strip():
+            return member_id.strip()
         member_file = member.get("file")
         if isinstance(member_file, str) and member_file.strip():
             return member_file.strip()
@@ -602,27 +759,77 @@ def _safe_zip_member(value) -> str | None:
 
 
 def _candidate_visible_to_context(
-    source: dict | None,
+    artifact,
     group_id: str | None,
 ) -> bool:
-    return artifact_visible_to_group(source, group_id)
+    return artifact_visible_to_group(artifact, group_id)
 
 
-def _candidate_view(artifact) -> dict:
-    return {
+def _candidate_view(artifact, workspace: dict) -> dict:
+    candidate = {
         "artifactId": artifact.id,
         "kind": artifact.kind,
         "sizeBytes": artifact.size_bytes,
         "validationStatus": artifact.validation_status,
         "bundleStatus": artifact.bundle_status,
-        "manifest": _manifest_summary(artifact.bundle_manifest),
+        "manifest": _candidate_manifest_summary(artifact, workspace),
         "source": _source_summary(artifact.source),
     }
+    if artifact.kind == "artifact-package":
+        package_fields = {
+            "packageFormatVersion": _record_or_manifest_value(
+                artifact,
+                workspace,
+                "package_format_version",
+                "artifactFormatVersion",
+            ),
+            "packageKind": _record_or_manifest_value(
+                artifact,
+                workspace,
+                "package_kind",
+                "packageKind",
+            ),
+            "domainType": _record_or_manifest_value(
+                artifact,
+                workspace,
+                "domain_type",
+                "domainType",
+            ),
+            "stageProducedBy": _record_stage_or_manifest_value(
+                artifact,
+                workspace,
+                "stage_produced_by",
+                "producedBy",
+            ),
+            "stageHandoffTo": _record_stage_or_manifest_value(
+                artifact,
+                workspace,
+                "stage_handoff_to",
+                "handoffTo",
+            ),
+            "primaryMemberId": _record_or_manifest_value(
+                artifact,
+                workspace,
+                "primary_member_id",
+                "primaryMemberId",
+            ),
+        }
+        candidate.update(_without_none(package_fields))
+    return candidate
+
+
+def _candidate_manifest_summary(artifact, workspace: dict) -> dict | None:
+    if artifact.kind == "artifact-package":
+        manifest = _artifact_package_manifest_json(artifact)
+        return _artifact_package_manifest_summary(manifest)
+    return _manifest_summary(artifact.bundle_manifest)
 
 
 def _manifest_summary(manifest: dict | None) -> dict | None:
     if not isinstance(manifest, dict):
         return None
+    if manifest.get("artifactFormatVersion") == "1.0":
+        return _artifact_package_manifest_summary(manifest)
     primary = manifest.get("primary")
     primary_role = primary.get("role") if isinstance(primary, dict) else None
     keys = (
@@ -636,6 +843,160 @@ def _manifest_summary(manifest: dict | None) -> dict | None:
     if isinstance(primary_role, str) and primary_role.strip():
         summary["primaryRole"] = primary_role.strip()
     return summary
+
+
+def _artifact_package_manifest_json(artifact) -> dict | None:
+    if isinstance(artifact.manifest, dict):
+        return artifact.manifest
+    if artifact.path.startswith("memory://"):
+        return None
+    try:
+        return ArtifactPackageReader(artifact.path).manifest().to_json_dict()
+    except (ArtifactPackageError, BadZipFile, OSError, ValueError):
+        return None
+
+
+def _artifact_package_manifest_summary(manifest: dict | None) -> dict | None:
+    if not isinstance(manifest, dict):
+        return None
+    summary = {
+        key: manifest[key]
+        for key in (
+            "artifactFormatVersion",
+            "packageKind",
+            "domainType",
+            "schemaVersion",
+            "id",
+            "title",
+            "primaryMemberId",
+        )
+        if isinstance(manifest.get(key), str)
+    }
+    stage = manifest.get("stage")
+    if isinstance(stage, dict):
+        stage_summary = {
+            key: stage[key]
+            for key in ("producedBy", "handoffTo")
+            if isinstance(stage.get(key), str)
+        }
+        if stage_summary:
+            summary["stage"] = stage_summary
+    return summary
+
+
+def _artifact_package_member_summary(member) -> dict:
+    return {
+        "id": member.id,
+        "role": member.role,
+        "mediaType": member.media_type,
+        "summary": member.summary,
+        "readPriority": member.read_priority,
+        "sizeBytes": member.size_bytes,
+        "visibility": member.visibility,
+    }
+
+
+def _audience_context_for_artifact(
+    artifact,
+    request: dict,
+    workspace: dict,
+) -> AudienceContext:
+    runtime_context = workspace.get("_runtimeContext")
+    if not isinstance(runtime_context, dict):
+        runtime_context = {}
+    group_id = _text_or_none(runtime_context.get("groupId"))
+    user_id = _text_or_none(runtime_context.get("userId"))
+    owner_user_id = _artifact_owner_user_id(artifact)
+    seat_id = (
+        _text_or_none(request.get("seatId"))
+        or _text_or_none(runtime_context.get("seatId"))
+        or _workspace_seat_id(workspace)
+    )
+    roles = set()
+    if group_id is not None:
+        roles.add("group")
+    if user_id is not None and owner_user_id is not None and user_id == owner_user_id:
+        roles.add("owner")
+    if seat_id is not None:
+        roles.add("seat")
+    if _is_internal_service_context(runtime_context, request):
+        roles.add("service")
+    return AudienceContext(
+        group_id=group_id,
+        owner_user_id=owner_user_id,
+        user_id=user_id,
+        seat_id=seat_id,
+        roles=frozenset(roles),
+    )
+
+
+def _artifact_owner_user_id(artifact) -> str | None:
+    return (
+        _text_or_none(getattr(artifact, "owner_user_id", None))
+        or _source_text(artifact.source, "ownerUserId")
+        or _source_text(artifact.source, "userId")
+        or _source_text(getattr(artifact, "manifest", None), "ownerUserId")
+    )
+
+
+def _workspace_seat_id(workspace: dict) -> str | None:
+    for key in ("seatId", "seat"):
+        value = _text_or_none(workspace.get(key))
+        if value is not None:
+            return value
+    return None
+
+
+def _is_internal_service_context(runtime_context: dict, request: dict) -> bool:
+    if runtime_context.get("scope") == "service":
+        return True
+    if runtime_context.get("caller") == "service":
+        return True
+    return request.get("internalService") is True
+
+
+def _record_or_manifest_value(
+    artifact,
+    workspace: dict,
+    record_attr: str,
+    manifest_key: str,
+) -> str | None:
+    value = _text_or_none(getattr(artifact, record_attr, None))
+    if value is not None:
+        return value
+    manifest = _artifact_package_manifest_json(artifact)
+    if not isinstance(manifest, dict):
+        return None
+    return _text_or_none(manifest.get(manifest_key))
+
+
+def _record_stage_or_manifest_value(
+    artifact,
+    workspace: dict,
+    record_attr: str,
+    stage_key: str,
+) -> str | None:
+    value = _text_or_none(getattr(artifact, record_attr, None))
+    if value is not None:
+        return value
+    manifest = _artifact_package_manifest_json(artifact)
+    stage = manifest.get("stage") if isinstance(manifest, dict) else None
+    if not isinstance(stage, dict):
+        return None
+    return _text_or_none(stage.get(stage_key))
+
+
+def _source_text(source: dict | None, key: str) -> str | None:
+    if not isinstance(source, dict):
+        return None
+    return _text_or_none(source.get(key))
+
+
+def _text_or_none(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value or None
 
 
 def _source_summary(source: dict | None) -> dict | None:
