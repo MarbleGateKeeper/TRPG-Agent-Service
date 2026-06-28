@@ -8,10 +8,17 @@ from sqlalchemy import select
 from trpg_service.artifact_packages import (
     ArtifactManifest,
     ArtifactMember,
+    ArtifactPackageReader,
     ArtifactPackageSpec,
     ArtifactPackageWriter,
+    AudienceContext,
     PackageStage,
     VisibilityPolicy,
+    VisibilityRule,
+)
+from trpg_service.artifact_packages.contracts import (
+    PREPARED_SESSION_TO_RUN_V1,
+    package_satisfies_contract,
 )
 from trpg_service.stage_sessions.prepare_bundle_tools import StagePrepareBundleTools
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
@@ -279,14 +286,23 @@ def write_scenario_package(
             *extra_members,
         ],
         ai_index={
-            "profiles": {
+            "readProfiles": {
                 "prepare": {
                     "readFirst": ["scenario.lobby", "scenario.player-setup"],
                     "readOnDemand": ["scenario.main"],
                 }
             }
         },
-        visibility=VisibilityPolicy(default="allow"),
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[
+                VisibilityRule(member="scenario.main", audience="group"),
+                VisibilityRule(member="scenario.lobby", audience="group"),
+                VisibilityRule(member="scenario.player-setup", audience="group"),
+                VisibilityRule(member="validation.scenario", audience="group"),
+                VisibilityRule(member="index.human", audience="group"),
+            ],
+        ),
         provenance={"producingStage": "build"},
         member_contents={
             "scenario.main": scenario,
@@ -521,6 +537,11 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
     assert carried_scenario["playerSetup"]["briefSpoilerFree"] == "A dragon gate waits."
     assert validator.calls[0]["path"].name == "session-public.json"
     assert bundle_bridge.calls == [bundle_path]
+    assert package_satisfies_contract(
+        ArtifactPackageReader(bundle_path),
+        PREPARED_SESSION_TO_RUN_V1,
+        AudienceContext(group_id="100", roles=frozenset({"group"})),
+    )
 
 
 def test_seal_prepared_bundle_rejects_missing_table_confirmation(tmp_path):
@@ -1037,6 +1058,11 @@ def test_seal_prepared_bundle_records_prepare_seat_bindings_as_source_metadata(t
         private_seat = json.loads(
             archive.read("private/session-seat-s1.json").decode("utf-8")
         )
+        non_private_payloads = {
+            name: archive.read(name).decode("utf-8")
+            for name in archive.namelist()
+            if not name.startswith("private/")
+        }
     private_members = [
         member for member in members if member["role"] == "session-seat-private"
     ]
@@ -1046,6 +1072,9 @@ def test_seal_prepared_bundle_records_prepare_seat_bindings_as_source_metadata(t
     assert "secretObjective" not in json.dumps(run_gm, ensure_ascii=False)
     assert "Open the gate alone." not in json.dumps(run_gm, ensure_ascii=False)
     assert private_seat["secretObjective"] == "Open the gate alone."
+    for name, payload in non_private_payloads.items():
+        assert "secretObjective" not in payload, name
+        assert "Open the gate alone." not in payload, name
 
 
 def test_seal_prepared_bundle_rejects_missing_source_scenario_without_registering(tmp_path):

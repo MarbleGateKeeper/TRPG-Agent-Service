@@ -8,8 +8,11 @@ from trpg_service.artifacts.contracts import (
     SCENARIO_TO_PREPARE,
     artifact_satisfies_bundle_contract,
 )
-from trpg_service.artifact_packages import ArtifactPackageError, ArtifactPackageReader
-from trpg_service.artifact_packages.contracts import SCENARIO_TO_PREPARE_V1
+from trpg_service.artifact_packages import ArtifactPackageReader, AudienceContext
+from trpg_service.artifact_packages.contracts import (
+    SCENARIO_TO_PREPARE_V1,
+    package_satisfies_contract,
+)
 from trpg_service.runners.prepare_lobby import PrepareLobbyError, load_scenario_bundle_lobby
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.repositories import get_artifact
@@ -46,6 +49,12 @@ class PrepareStageTools:
                 return {
                     "ok": False,
                     "reason": "artifact_not_found",
+                    "artifactId": artifact_id,
+                }
+            if artifact.path.startswith("memory://"):
+                return {
+                    "ok": False,
+                    "reason": "unreadable_source_scenario",
                     "artifactId": artifact_id,
                 }
             if not _artifact_satisfies_scenario_to_prepare(artifact):
@@ -87,6 +96,12 @@ class PrepareStageTools:
                     "reason": "artifact_not_found",
                     "artifactId": artifact_id,
                 }
+            if artifact.path.startswith("memory://"):
+                return {
+                    "ok": False,
+                    "reason": "unreadable_source_scenario",
+                    "artifactId": artifact_id,
+                }
             if not _artifact_satisfies_scenario_to_prepare(artifact):
                 return {
                     "ok": False,
@@ -100,12 +115,6 @@ class PrepareStageTools:
                 "artifactId": artifact.id,
                 "scenarioId": self._scenario_id_from_artifact(artifact),
                 "path": artifact.path,
-            }
-        if source_scenario["path"].startswith("memory://"):
-            return {
-                "ok": False,
-                "reason": "unreadable_source_scenario",
-                "artifactId": artifact_id,
             }
         try:
             bundle = load_scenario_bundle_lobby(Path(source_scenario["path"]))
@@ -174,36 +183,25 @@ def _artifact_satisfies_scenario_to_prepare(artifact) -> bool:
 
 def _artifact_package_satisfies_scenario_to_prepare(artifact) -> bool:
     if artifact.path.startswith("memory://"):
-        manifest = artifact.manifest if isinstance(artifact.manifest, dict) else {}
-        return _manifest_satisfies_scenario_to_prepare(manifest)
+        return False
     try:
         reader = ArtifactPackageReader(artifact.path)
-        manifest = reader.validate_metadata()
-        members = reader.all_members()
-    except ArtifactPackageError:
+        return package_satisfies_contract(
+            reader,
+            SCENARIO_TO_PREPARE_V1,
+            _artifact_prepare_audience(artifact),
+        )
+    except OSError:
         return False
-    member_roles = {member.role for member in members}
-    primary = next(
-        (member for member in members if member.id == manifest.primary_member_id),
-        None,
-    )
-    return (
-        manifest.domain_type == SCENARIO_TO_PREPARE_V1.domain_type
-        and manifest.stage.produced_by == SCENARIO_TO_PREPARE_V1.produced_by
-        and manifest.stage.handoff_to == SCENARIO_TO_PREPARE_V1.handoff_to
-        and primary is not None
-        and primary.role == SCENARIO_TO_PREPARE_V1.primary_role
-        and set(SCENARIO_TO_PREPARE_V1.required_roles) <= member_roles
-    )
 
 
-def _manifest_satisfies_scenario_to_prepare(manifest: dict) -> bool:
-    stage = manifest.get("stage") if isinstance(manifest.get("stage"), dict) else {}
-    return (
-        manifest.get("artifactFormatVersion") == "1.0"
-        and manifest.get("packageKind") == "artifact-package"
-        and manifest.get("domainType") == SCENARIO_TO_PREPARE_V1.domain_type
-        and stage.get("producedBy") == SCENARIO_TO_PREPARE_V1.produced_by
-        and stage.get("handoffTo") == SCENARIO_TO_PREPARE_V1.handoff_to
-        and manifest.get("primaryMemberId") == "scenario.main"
+def _artifact_prepare_audience(artifact) -> AudienceContext:
+    group_id = (
+        artifact.group_id
+        or (artifact.source or {}).get("groupId")
+        or ((artifact.manifest or {}).get("source") or {}).get("groupId")
+    )
+    return AudienceContext(
+        group_id=group_id or "prepare",
+        roles=frozenset({"group"}),
     )

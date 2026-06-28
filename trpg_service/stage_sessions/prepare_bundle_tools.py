@@ -20,11 +20,15 @@ from trpg_service.artifact_packages import (
     ArtifactPackageReader,
     ArtifactPackageSpec,
     ArtifactPackageWriter,
+    AudienceContext,
     PackageStage,
     VisibilityPolicy,
     VisibilityRule,
 )
-from trpg_service.artifact_packages.contracts import SCENARIO_TO_PREPARE_V1
+from trpg_service.artifact_packages.contracts import (
+    SCENARIO_TO_PREPARE_V1,
+    package_satisfies_contract,
+)
 from trpg_service.runners.content_extensions import validate_content_extensions
 from trpg_service.runners.prepare_lobby import PrepareLobbyError, load_scenario_bundle_lobby
 from trpg_service.storage.db import session_scope
@@ -252,39 +256,17 @@ class StagePrepareBundleTools:
     def _source_satisfies_scenario_to_prepare(self, artifact) -> bool:
         if artifact.kind == "artifact-package":
             if artifact.path.startswith("memory://"):
-                manifest = artifact.manifest if isinstance(artifact.manifest, dict) else {}
-                return self._manifest_satisfies_scenario_to_prepare(manifest)
+                return False
             try:
                 reader = ArtifactPackageReader(artifact.path)
-                manifest = reader.validate_metadata()
-                members = reader.all_members()
-            except ArtifactPackageError:
+                return package_satisfies_contract(
+                    reader,
+                    SCENARIO_TO_PREPARE_V1,
+                    _artifact_prepare_audience(artifact),
+                )
+            except OSError:
                 return False
-            primary = next(
-                (member for member in members if member.id == manifest.primary_member_id),
-                None,
-            )
-            roles = {member.role for member in members}
-            return (
-                manifest.domain_type == SCENARIO_TO_PREPARE_V1.domain_type
-                and manifest.stage.produced_by == SCENARIO_TO_PREPARE_V1.produced_by
-                and manifest.stage.handoff_to == SCENARIO_TO_PREPARE_V1.handoff_to
-                and primary is not None
-                and primary.role == SCENARIO_TO_PREPARE_V1.primary_role
-                and set(SCENARIO_TO_PREPARE_V1.required_roles) <= roles
-            )
         return artifact_satisfies_bundle_contract(artifact, SCENARIO_TO_PREPARE)
-
-    def _manifest_satisfies_scenario_to_prepare(self, manifest: dict) -> bool:
-        stage = manifest.get("stage") if isinstance(manifest.get("stage"), dict) else {}
-        return (
-            manifest.get("artifactFormatVersion") == "1.0"
-            and manifest.get("packageKind") == "artifact-package"
-            and manifest.get("domainType") == SCENARIO_TO_PREPARE_V1.domain_type
-            and stage.get("producedBy") == SCENARIO_TO_PREPARE_V1.produced_by
-            and stage.get("handoffTo") == SCENARIO_TO_PREPARE_V1.handoff_to
-            and manifest.get("primaryMemberId") == "scenario.main"
-        )
 
     def _readiness_error(
         self,
@@ -626,6 +608,13 @@ class StagePrepareBundleTools:
             ),
         ]
         visibility_rules = [
+            VisibilityRule(member="session.public", audience="group"),
+            VisibilityRule(member="scenario.carried", audience="group"),
+            VisibilityRule(member="run.initial-public", audience="group"),
+            VisibilityRule(member="run.initial-gm", audience="group"),
+            VisibilityRule(member="provenance.prepare", audience="group"),
+            VisibilityRule(member="validation.prepared-session", audience="group"),
+            VisibilityRule(member="index.human", audience="group"),
             VisibilityRule(member="run.initial-gm", audience="gm"),
             VisibilityRule(member="validation.prepared-session", audience="audit"),
         ]
@@ -670,15 +659,17 @@ class StagePrepareBundleTools:
             manifest=manifest,
             members=members,
             ai_index={
-                "profiles": {
+                "readProfiles": {
                     "run": {
                         "readFirst": [
                             "session.public",
                             "scenario.carried",
                             "run.initial-public",
+                            "run.initial-gm",
+                            "validation.prepared-session",
                             "index.human",
                         ],
-                        "readOnDemand": ["run.initial-gm"],
+                        "readOnDemand": [],
                     }
                 }
             },
@@ -821,6 +812,18 @@ def _runtime_source_context(workspace: dict) -> dict:
         if isinstance(value, str) and value.strip():
             source[source_key] = value.strip()
     return source
+
+
+def _artifact_prepare_audience(artifact) -> AudienceContext:
+    group_id = (
+        artifact.group_id
+        or (artifact.source or {}).get("groupId")
+        or ((artifact.manifest or {}).get("source") or {}).get("groupId")
+    )
+    return AudienceContext(
+        group_id=group_id or "prepare",
+        roles=frozenset({"group"}),
+    )
 
 
 def _package_member(

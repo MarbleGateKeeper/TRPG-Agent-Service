@@ -15,6 +15,7 @@ from trpg_service.artifact_packages import (
     ArtifactPackageWriter,
     PackageStage,
     VisibilityPolicy,
+    VisibilityRule,
 )
 from trpg_service.runners.prepare_lobby import (
     _compact_labeled_items,
@@ -164,21 +165,30 @@ class BundleWriter:
                 *dependency_members,
             ],
             ai_index={
-                "profiles": {
+                "readProfiles": {
                     "prepare": {
                         "readFirst": ["scenario.lobby", "scenario.player-setup"],
                         "readOnDemand": ["scenario.main"],
                     }
                 }
             },
-            visibility=VisibilityPolicy(default="allow"),
+            visibility=VisibilityPolicy(
+                default="deny",
+                rules=[
+                    VisibilityRule(member="scenario.main", audience="group"),
+                    VisibilityRule(member="scenario.lobby", audience="group"),
+                    VisibilityRule(member="scenario.player-setup", audience="group"),
+                    VisibilityRule(member="validation.scenario", audience="group"),
+                    VisibilityRule(member="index.human", audience="group"),
+                ],
+            ),
             provenance=build_provenance,
             member_contents={
                 "scenario.main": scenario,
                 "scenario.lobby": scenario_lobby(scenario, safe_id),
                 "scenario.player-setup": scenario_player_setup(scenario),
                 "provenance.build": build_provenance,
-                "validation.scenario": {"status": "pending"},
+                "validation.scenario": {"status": "valid"},
                 "index.human": self.scenario_index_markdown(safe_id, "content/scenario.json"),
                 **dependency_contents,
             },

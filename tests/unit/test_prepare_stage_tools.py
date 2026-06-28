@@ -10,6 +10,7 @@ from trpg_service.artifact_packages import (
     ArtifactPackageWriter,
     PackageStage,
     VisibilityPolicy,
+    VisibilityRule,
 )
 from trpg_service.stage_sessions.prepare_tools import PrepareStageTools
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
@@ -45,6 +46,8 @@ def write_scenario_package(
     scenario: dict,
     *,
     scenario_id: str = "dragon-gate",
+    ai_index: dict | None = None,
+    validation_payload: dict | None = None,
 ) -> tuple[Path, dict]:
     manifest = ArtifactManifest(
         artifact_format_version="1.0",
@@ -106,22 +109,33 @@ def write_scenario_package(
             ),
             package_member("index.human", "human-index", "content/index.md"),
         ],
-        ai_index={
-            "profiles": {
+        ai_index=ai_index
+        if ai_index is not None
+        else {
+            "readProfiles": {
                 "prepare": {
                     "readFirst": ["scenario.lobby", "scenario.player-setup"],
                     "readOnDemand": ["scenario.main"],
                 }
             }
         },
-        visibility=VisibilityPolicy(default="allow"),
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[
+                VisibilityRule(member="scenario.main", audience="group"),
+                VisibilityRule(member="scenario.lobby", audience="group"),
+                VisibilityRule(member="scenario.player-setup", audience="group"),
+                VisibilityRule(member="validation.scenario", audience="group"),
+                VisibilityRule(member="index.human", audience="group"),
+            ],
+        ),
         provenance={"producingStage": "build"},
         member_contents={
             "scenario.main": scenario,
             "scenario.lobby": lobby,
             "scenario.player-setup": player_setup,
             "provenance.build": {"producingStage": "build"},
-            "validation.scenario": {"status": "valid"},
+            "validation.scenario": validation_payload or {"status": "valid"},
             "index.human": f"# {scenario_id}\n",
         },
     )
@@ -318,6 +332,32 @@ def test_select_scenario_bundle_hides_stage_artifact_from_other_group(tmp_path):
         "reason": "artifact_not_found",
         "artifactId": artifact_id,
     }
+    assert "prepareWorkspace" not in workspace
+
+
+def test_select_scenario_bundle_rejects_v1_package_without_prepare_read_profile(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'prepare-tools.db'}")
+    create_tables(engine)
+    scenario = {
+        "meta": {"scenarioId": "dragon-gate", "contentMode": "authored-scenario"},
+        "playerSetup": {"briefSpoilerFree": "A dragon gate waits."},
+    }
+    bundle_path, manifest = write_scenario_package(
+        tmp_path / "dragon-gate.artifact-package.zip",
+        scenario,
+        ai_index={"readProfiles": {"run": {"readFirst": ["scenario.main"]}}},
+    )
+    artifact_id = add_scenario_artifact(engine, str(bundle_path), manifest)
+    tools = PrepareStageTools(engine=engine)
+    workspace = {}
+
+    result = tools.select_scenario_bundle({"artifactId": artifact_id}, workspace)
+
+    assert result["ok"] is False
+    assert result["reason"] == "invalid_scenario_bundle"
+    assert result["artifactId"] == artifact_id
+    assert result["kind"] == "artifact-package"
+    assert result["domainType"] == "scenario"
     assert "prepareWorkspace" not in workspace
 
 
