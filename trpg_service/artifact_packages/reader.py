@@ -87,12 +87,24 @@ def _visibility_from_json(data: dict[str, Any]) -> VisibilityPolicy:
     )
 
 
-def _audience_allowed(audience_name: str, audience: AudienceContext) -> bool:
-    if audience_name == "public":
+def _wrap_parse_error(reason: str, root_file: str, error: Exception) -> ArtifactPackageError:
+    return ArtifactPackageError(
+        reason=reason,
+        detail=f"{root_file} is invalid: {error}",
+    )
+
+
+def _audience_allowed(rule: VisibilityRule, audience: AudienceContext) -> bool:
+    if rule.audience == "public":
         return True
-    if audience_name == "group":
+    if rule.audience == "group":
         return "group" in audience.roles or audience.group_id is not None
-    return audience_name in audience.roles
+    if rule.audience == "seat":
+        return (
+            "seat" in audience.roles
+            and (rule.seat_id is None or rule.seat_id == audience.seat_id)
+        )
+    return rule.audience in audience.roles
 
 
 class ArtifactPackageReader:
@@ -102,12 +114,25 @@ class ArtifactPackageReader:
 
     def manifest(self) -> ArtifactManifest:
         self._ensure_root_files()
-        return _manifest_from_json(self._read_json_root("artifact.json"))
+        try:
+            return _manifest_from_json(self._read_json_root("artifact.json"))
+        except ArtifactPackageError:
+            raise
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
+            raise _wrap_parse_error("artifact_manifest_invalid", "artifact.json", error) from error
 
     def all_members(self) -> tuple[ArtifactMember, ...]:
         self._ensure_root_files()
-        data = self._read_json_root("members.json")
-        return tuple(_member_from_json(member) for member in data["members"])
+        try:
+            data = self._read_json_root("members.json")
+            members = data["members"]
+            if not isinstance(members, list):
+                raise TypeError("members must be a list")
+            return tuple(_member_from_json(member) for member in members)
+        except ArtifactPackageError:
+            raise
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
+            raise _wrap_parse_error("artifact_members_invalid", "members.json", error) from error
 
     def read_member(
         self,
@@ -146,7 +171,7 @@ class ArtifactPackageReader:
         matching_rules = [rule for rule in policy.rules if rule.member == member.id]
         allowed = policy.default == "allow"
         if matching_rules:
-            allowed = any(_audience_allowed(rule.audience, audience) for rule in matching_rules)
+            allowed = any(_audience_allowed(rule, audience) for rule in matching_rules)
         if not allowed:
             raise ArtifactPackageError(
                 reason="artifact_member_not_visible",

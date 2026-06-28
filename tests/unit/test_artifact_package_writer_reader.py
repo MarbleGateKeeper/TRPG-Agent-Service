@@ -186,3 +186,92 @@ def test_reader_rejects_member_hash_mismatch(tmp_path):
         )
 
     assert error.value.reason == "artifact_member_hash_mismatch"
+
+
+def test_reader_rejects_seat_private_member_for_other_seat_without_leaking_body(tmp_path):
+    spec = scenario_spec()
+    private_body = "secret seat notes"
+    private_member = ArtifactMember(
+        id="session.private-seat-s1",
+        path="content/private-seat-s1.md",
+        role="session-seat-private",
+        media_type="text/markdown",
+        schema=None,
+        sha256="",
+        size_bytes=0,
+        visibility="seat",
+        summary="Seat private notes.",
+        read_priority="on-demand",
+        chunking=None,
+    )
+    private_spec = ArtifactPackageSpec(
+        manifest=ArtifactManifest(
+            artifact_format_version=spec.manifest.artifact_format_version,
+            package_kind=spec.manifest.package_kind,
+            domain_type=spec.manifest.domain_type,
+            schema_version=spec.manifest.schema_version,
+            id=spec.manifest.id,
+            title=spec.manifest.title,
+            stage=spec.manifest.stage,
+            primary_member_id=private_member.id,
+            created_at=spec.manifest.created_at,
+            source=spec.manifest.source,
+            capabilities=spec.manifest.capabilities,
+            dependencies=spec.manifest.dependencies,
+        ),
+        members=[private_member],
+        ai_index=spec.ai_index,
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[
+                VisibilityRule(
+                    member="session.private-seat-s1",
+                    audience="seat",
+                    seat_id="s1",
+                )
+            ],
+        ),
+        provenance=spec.provenance,
+        member_contents={"session.private-seat-s1": private_body},
+    )
+    written = ArtifactPackageWriter(tmp_path).write(private_spec)
+
+    with pytest.raises(ArtifactPackageError) as error:
+        ArtifactPackageReader(written.path).read_member(
+            "session.private-seat-s1",
+            AudienceContext(seat_id="s2", roles=frozenset({"seat"})),
+        )
+
+    assert error.value.reason == "artifact_member_not_visible"
+    assert private_body not in error.value.detail
+
+
+def test_reader_wraps_malformed_manifest_root_as_artifact_error(tmp_path):
+    package = tmp_path / "bad-manifest.artifact-package.zip"
+    with ZipFile(package, "w") as archive:
+        archive.writestr("artifact.json", "{}")
+        archive.writestr("members.json", json.dumps({"members": []}))
+        archive.writestr("ai-index.json", "{}")
+        archive.writestr("visibility.json", json.dumps({"default": "deny", "rules": []}))
+        archive.writestr("provenance.json", "{}")
+
+    with pytest.raises(ArtifactPackageError) as error:
+        ArtifactPackageReader(package).manifest()
+
+    assert error.value.reason == "artifact_manifest_invalid"
+
+
+def test_reader_wraps_malformed_members_root_as_artifact_error(tmp_path):
+    package = tmp_path / "bad-members.artifact-package.zip"
+    spec = scenario_spec()
+    with ZipFile(package, "w") as archive:
+        archive.writestr("artifact.json", json.dumps(spec.manifest.to_json_dict()))
+        archive.writestr("members.json", json.dumps({"memberz": []}))
+        archive.writestr("ai-index.json", "{}")
+        archive.writestr("visibility.json", json.dumps(spec.visibility.to_json_dict()))
+        archive.writestr("provenance.json", "{}")
+
+    with pytest.raises(ArtifactPackageError) as error:
+        ArtifactPackageReader(package).all_members()
+
+    assert error.value.reason == "artifact_members_invalid"
