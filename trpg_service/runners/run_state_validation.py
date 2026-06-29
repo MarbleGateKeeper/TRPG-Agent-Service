@@ -1,0 +1,632 @@
+from __future__ import annotations
+
+from copy import deepcopy
+from dataclasses import dataclass
+import json
+from numbers import Real
+from typing import Any
+
+
+RUN_STATE_PATCH_INVALID_SHAPE = "run_state_patch_invalid_shape"
+RUN_STATE_PATCH_FORBIDDEN_PATH = "run_state_patch_forbidden_path"
+RUN_STATE_PATCH_UNKNOWN_REFERENCE = "run_state_patch_unknown_reference"
+RUN_STATE_PATCH_CLOCK_REGRESSION = "run_state_patch_clock_regression"
+RUN_STATE_PATCH_PARTY_RANGE_VIOLATION = "run_state_patch_party_range_violation"
+RUN_STATE_PATCH_INVALID_MEMORY_SHAPE = "run_state_patch_invalid_memory_shape"
+MISSING_MANDATORY_RULE_CALL = "missing_mandatory_rule_call"
+
+_PATCH_KEYS = frozenset({"edits", "ruleTrace"})
+_EDIT_OPS = frozenset({"add", "set"})
+_ALLOWED_RUNTIME_PREFIXES = (
+    ("worldState", "overlay"),
+    ("position",),
+    ("pending",),
+    ("focusMemory",),
+    ("foreshadowState",),
+    ("campaignProgress",),
+    ("party",),
+    ("contentExtensions",),
+)
+_MEMORY_ROOTS = frozenset({"pending", "focusMemory", "foreshadowState"})
+_REFERENCE_SCENE_KEYS = frozenset({"scene", "sceneId", "sceneRef"})
+_REFERENCE_LOCATION_KEYS = frozenset({"location", "locationId", "locationRef"})
+
+
+@dataclass(frozen=True)
+class RunStatePatchIssue:
+    reason: str
+    path: str | None = None
+    message: str = ""
+    edit: dict | None = None
+
+
+@dataclass(frozen=True)
+class RunStatePatchValidationResult:
+    ok: bool
+    accepted_patch: dict | None
+    rejected_edits: tuple[dict, ...]
+    reasons: tuple[str, ...]
+    audit_trace: tuple[dict, ...]
+    safe_visible_output_allowed: bool = True
+
+
+@dataclass(frozen=True)
+class RunStateInvariantContext:
+    known_scene_ids: frozenset[str] = frozenset()
+    known_location_ids: frozenset[str] = frozenset()
+    rule_controlled_paths: frozenset[str] = frozenset()
+    successful_rule_trace_paths: frozenset[str] = frozenset()
+
+
+class RunStatePatchValidator:
+    def validate(
+        self,
+        *,
+        run_state: dict,
+        patch: dict | None,
+        context: RunStateInvariantContext | None = None,
+    ) -> RunStatePatchValidationResult:
+        return validate_run_state_patch(run_state, patch, context)
+
+
+def validate_run_state_patch(
+    run_state: dict,
+    patch: dict | None,
+    context: RunStateInvariantContext | None = None,
+) -> RunStatePatchValidationResult:
+    context = context or RunStateInvariantContext()
+    if patch is None:
+        return RunStatePatchValidationResult(
+            ok=True,
+            accepted_patch=None,
+            rejected_edits=(),
+            reasons=(),
+            audit_trace=({"status": "accepted", "editCount": 0, "message": "no patch"},),
+        )
+
+    shape_issues, shaped_edits = _validate_patch_shape(patch)
+    if shape_issues:
+        return _rejected_result(shape_issues)
+
+    semantic_issues: list[RunStatePatchIssue] = []
+    for edit, path_tokens in shaped_edits:
+        semantic_issues.extend(
+            _validate_edit_semantics(
+                run_state=run_state,
+                edit=edit,
+                path_tokens=path_tokens,
+                context=context,
+            )
+        )
+
+    if semantic_issues:
+        return _rejected_result(semantic_issues)
+
+    return RunStatePatchValidationResult(
+        ok=True,
+        accepted_patch=deepcopy(patch),
+        rejected_edits=(),
+        reasons=(),
+        audit_trace=_accepted_trace(shaped_edits),
+    )
+
+
+def _validate_patch_shape(
+    patch: dict | None,
+) -> tuple[list[RunStatePatchIssue], list[tuple[dict, tuple[str | int, ...]]]]:
+    if not isinstance(patch, dict):
+        return [
+            RunStatePatchIssue(
+                reason=RUN_STATE_PATCH_INVALID_SHAPE,
+                message="Run State Patch must be an object.",
+            )
+        ], []
+
+    issues: list[RunStatePatchIssue] = []
+    unknown_keys = set(patch) - _PATCH_KEYS
+    if unknown_keys:
+        issues.append(
+            RunStatePatchIssue(
+                reason=RUN_STATE_PATCH_INVALID_SHAPE,
+                message="Run State Patch contains unsupported keys.",
+            )
+        )
+
+    edits = patch.get("edits", [])
+    if not isinstance(edits, list):
+        issues.append(
+            RunStatePatchIssue(
+                reason=RUN_STATE_PATCH_INVALID_SHAPE,
+                message="Run State Patch edits must be a list.",
+            )
+        )
+        edits = []
+
+    rule_trace = patch.get("ruleTrace", [])
+    if not isinstance(rule_trace, list) or not all(isinstance(entry, dict) for entry in rule_trace):
+        issues.append(
+            RunStatePatchIssue(
+                reason=RUN_STATE_PATCH_INVALID_SHAPE,
+                message="Run State Patch ruleTrace must be a list of objects.",
+            )
+        )
+
+    shaped_edits: list[tuple[dict, tuple[str | int, ...]]] = []
+    for edit in edits:
+        if not isinstance(edit, dict):
+            issues.append(
+                RunStatePatchIssue(
+                    reason=RUN_STATE_PATCH_INVALID_SHAPE,
+                    message="Run State Patch edit must be an object.",
+                )
+            )
+            continue
+
+        path = edit.get("path")
+        path_tokens = _parse_patch_path(path) if isinstance(path, str) else None
+        if (
+            edit.get("op") not in _EDIT_OPS
+            or not isinstance(path, str)
+            or path_tokens is None
+            or "value" not in edit
+            or not _is_json_compatible(edit["value"])
+        ):
+            issues.append(
+                RunStatePatchIssue(
+                    reason=RUN_STATE_PATCH_INVALID_SHAPE,
+                    path=path if isinstance(path, str) else None,
+                    message="Run State Patch edit must include op, path, and JSON-compatible value.",
+                    edit=edit,
+                )
+            )
+            continue
+
+        shaped_edits.append((edit, path_tokens))
+
+    return issues, shaped_edits
+
+
+def _validate_edit_semantics(
+    *,
+    run_state: dict,
+    edit: dict,
+    path_tokens: tuple[str | int, ...],
+    context: RunStateInvariantContext,
+) -> list[RunStatePatchIssue]:
+    path = edit["path"]
+    issues: list[RunStatePatchIssue] = []
+
+    if not _is_allowed_runtime_path(path_tokens):
+        return [
+            RunStatePatchIssue(
+                reason=RUN_STATE_PATCH_FORBIDDEN_PATH,
+                path=path,
+                message="Run State Patch path is outside allowed runtime roots.",
+                edit=edit,
+            )
+        ]
+
+    memory_issue = _validate_memory_shape(edit, path_tokens)
+    if memory_issue is not None:
+        issues.append(memory_issue)
+
+    reference_issue = _validate_known_references(edit, path_tokens, context)
+    if reference_issue is not None:
+        issues.append(reference_issue)
+
+    clock_issue = _validate_clock_monotonicity(run_state, edit, path_tokens)
+    if clock_issue is not None:
+        issues.append(clock_issue)
+
+    party_issue = _validate_party_resource_range(run_state, edit, path_tokens)
+    if party_issue is not None:
+        issues.append(party_issue)
+
+    rule_issue = _validate_rule_trace_requirement(edit, context)
+    if rule_issue is not None:
+        issues.append(rule_issue)
+
+    return issues
+
+
+def _is_allowed_runtime_path(path_tokens: tuple[str | int, ...]) -> bool:
+    return any(_tokens_start_with(path_tokens, prefix) for prefix in _ALLOWED_RUNTIME_PREFIXES)
+
+
+def _validate_memory_shape(
+    edit: dict,
+    path_tokens: tuple[str | int, ...],
+) -> RunStatePatchIssue | None:
+    root = path_tokens[0] if path_tokens else None
+    if root not in _MEMORY_ROOTS:
+        return None
+
+    op = edit["op"]
+    value = edit["value"]
+    at_root = len(path_tokens) == 1
+    at_list_item = len(path_tokens) == 2 and isinstance(path_tokens[1], int)
+
+    if at_root and op == "add" and not isinstance(value, dict):
+        return RunStatePatchIssue(
+            reason=RUN_STATE_PATCH_INVALID_MEMORY_SHAPE,
+            path=edit["path"],
+            message="Memory add edits must append an object.",
+            edit=edit,
+        )
+    if at_root and op == "set" and not _is_list_of_objects(value):
+        return RunStatePatchIssue(
+            reason=RUN_STATE_PATCH_INVALID_MEMORY_SHAPE,
+            path=edit["path"],
+            message="Memory root set edits must assign a list of objects.",
+            edit=edit,
+        )
+    if at_list_item and op == "set" and not isinstance(value, dict):
+        return RunStatePatchIssue(
+            reason=RUN_STATE_PATCH_INVALID_MEMORY_SHAPE,
+            path=edit["path"],
+            message="Memory list item set edits must assign an object.",
+            edit=edit,
+        )
+    return None
+
+
+def _validate_known_references(
+    edit: dict,
+    path_tokens: tuple[str | int, ...],
+    context: RunStateInvariantContext,
+) -> RunStatePatchIssue | None:
+    value = edit["value"]
+    last_token = path_tokens[-1]
+
+    if (
+        context.known_scene_ids
+        and isinstance(last_token, str)
+        and last_token in _REFERENCE_SCENE_KEYS
+        and value not in context.known_scene_ids
+    ):
+        return RunStatePatchIssue(
+            reason=RUN_STATE_PATCH_UNKNOWN_REFERENCE,
+            path=edit["path"],
+            message="Run State Patch references an unknown scene.",
+            edit=edit,
+        )
+
+    if (
+        context.known_location_ids
+        and isinstance(last_token, str)
+        and last_token in _REFERENCE_LOCATION_KEYS
+        and value not in context.known_location_ids
+    ):
+        return RunStatePatchIssue(
+            reason=RUN_STATE_PATCH_UNKNOWN_REFERENCE,
+            path=edit["path"],
+            message="Run State Patch references an unknown location.",
+            edit=edit,
+        )
+
+    if isinstance(value, dict):
+        for key, candidate in value.items():
+            if (
+                context.known_scene_ids
+                and key in _REFERENCE_SCENE_KEYS
+                and candidate not in context.known_scene_ids
+            ):
+                return RunStatePatchIssue(
+                    reason=RUN_STATE_PATCH_UNKNOWN_REFERENCE,
+                    path=edit["path"],
+                    message="Run State Patch references an unknown scene.",
+                    edit=edit,
+                )
+            if (
+                context.known_location_ids
+                and key in _REFERENCE_LOCATION_KEYS
+                and candidate not in context.known_location_ids
+            ):
+                return RunStatePatchIssue(
+                    reason=RUN_STATE_PATCH_UNKNOWN_REFERENCE,
+                    path=edit["path"],
+                    message="Run State Patch references an unknown location.",
+                    edit=edit,
+                )
+
+    return None
+
+
+def _validate_clock_monotonicity(
+    run_state: dict,
+    edit: dict,
+    path_tokens: tuple[str | int, ...],
+) -> RunStatePatchIssue | None:
+    if not _tokens_start_with(path_tokens, ("worldState", "overlay", "clocks")):
+        return None
+
+    current_ticks = _current_clock_ticks(run_state)
+    for clock_id, ticks in _proposed_clock_ticks(edit, path_tokens, run_state):
+        if clock_id in current_ticks and ticks < current_ticks[clock_id]:
+            return RunStatePatchIssue(
+                reason=RUN_STATE_PATCH_CLOCK_REGRESSION,
+                path=edit["path"],
+                message="Run State Patch must not regress known clock ticks.",
+                edit=edit,
+            )
+    return None
+
+
+def _validate_party_resource_range(
+    run_state: dict,
+    edit: dict,
+    path_tokens: tuple[str | int, ...],
+) -> RunStatePatchIssue | None:
+    if len(path_tokens) < 2 or path_tokens[0] != "party":
+        return None
+
+    index = path_tokens[1]
+    party = run_state.get("party")
+    if not isinstance(index, int) or not isinstance(party, list) or index >= len(party):
+        return RunStatePatchIssue(
+            reason=RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,
+            path=edit["path"],
+            message="Run State Patch cannot edit a missing party member.",
+            edit=edit,
+        )
+
+    if index < 0:
+        return RunStatePatchIssue(
+            reason=RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,
+            path=edit["path"],
+            message="Run State Patch cannot edit a negative party index.",
+            edit=edit,
+        )
+
+    member = party[index]
+    if not isinstance(member, dict) or len(path_tokens) < 4:
+        return None
+    if path_tokens[2] != "stats" or not isinstance(path_tokens[3], str):
+        return None
+
+    resource_name = path_tokens[3]
+    resource_range = member.get("resourceRanges", {}).get(resource_name)
+    if not isinstance(resource_range, dict):
+        return None
+
+    value = edit["value"]
+    min_value = resource_range.get("min")
+    max_value = resource_range.get("max")
+    if not _is_number(value):
+        return RunStatePatchIssue(
+            reason=RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,
+            path=edit["path"],
+            message="Run State Patch resource value must be numeric.",
+            edit=edit,
+        )
+    if _is_number(min_value) and value < min_value:
+        return RunStatePatchIssue(
+            reason=RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,
+            path=edit["path"],
+            message="Run State Patch resource value is below the declared range.",
+            edit=edit,
+        )
+    if _is_number(max_value) and value > max_value:
+        return RunStatePatchIssue(
+            reason=RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,
+            path=edit["path"],
+            message="Run State Patch resource value exceeds the declared range.",
+            edit=edit,
+        )
+    return None
+
+
+def _validate_rule_trace_requirement(
+    edit: dict,
+    context: RunStateInvariantContext,
+) -> RunStatePatchIssue | None:
+    edit_path = edit["path"]
+    if not any(
+        _path_is_exact_or_under(edit_path, controlled_path)
+        for controlled_path in context.rule_controlled_paths
+    ):
+        return None
+
+    if any(
+        _path_is_exact_or_under(edit_path, trace_path)
+        for trace_path in context.successful_rule_trace_paths
+    ):
+        return None
+
+    return RunStatePatchIssue(
+        reason=MISSING_MANDATORY_RULE_CALL,
+        path=edit_path,
+        message="Run State Patch edits a rule-controlled path without a successful Rule Call.",
+        edit=edit,
+    )
+
+
+def _current_clock_ticks(run_state: dict) -> dict[str, Real]:
+    clocks = run_state.get("worldState", {}).get("overlay", {}).get("clocks", [])
+    if not isinstance(clocks, list):
+        return {}
+
+    ticks_by_id: dict[str, Real] = {}
+    for clock in clocks:
+        if not isinstance(clock, dict):
+            continue
+        clock_id = clock.get("id")
+        ticks = clock.get("ticks")
+        if isinstance(clock_id, str) and _is_number(ticks):
+            ticks_by_id[clock_id] = ticks
+    return ticks_by_id
+
+
+def _proposed_clock_ticks(
+    edit: dict,
+    path_tokens: tuple[str | int, ...],
+    run_state: dict,
+) -> list[tuple[str, Real]]:
+    value = edit["value"]
+    if isinstance(value, dict):
+        return _clock_ticks_from_object(value)
+    if isinstance(value, list):
+        proposed: list[tuple[str, Real]] = []
+        for item in value:
+            if isinstance(item, dict):
+                proposed.extend(_clock_ticks_from_object(item))
+        return proposed
+    if path_tokens[-1] == "ticks" and _is_number(value):
+        clock_id = _clock_id_for_tick_path(run_state, path_tokens)
+        if clock_id is not None:
+            return [(clock_id, value)]
+    return []
+
+
+def _clock_ticks_from_object(value: dict) -> list[tuple[str, Real]]:
+    clock_id = value.get("id")
+    ticks = value.get("ticks")
+    if isinstance(clock_id, str) and _is_number(ticks):
+        return [(clock_id, ticks)]
+    return []
+
+
+def _clock_id_for_tick_path(
+    run_state: dict,
+    path_tokens: tuple[str | int, ...],
+) -> str | None:
+    if len(path_tokens) < 5 or path_tokens[3] != "clocks":
+        return None
+    index = path_tokens[4]
+    if not isinstance(index, int):
+        return None
+    clocks = run_state.get("worldState", {}).get("overlay", {}).get("clocks", [])
+    if not isinstance(clocks, list) or index >= len(clocks):
+        return None
+    clock = clocks[index]
+    if not isinstance(clock, dict):
+        return None
+    clock_id = clock.get("id")
+    return clock_id if isinstance(clock_id, str) else None
+
+
+def _rejected_result(issues: list[RunStatePatchIssue]) -> RunStatePatchValidationResult:
+    return RunStatePatchValidationResult(
+        ok=False,
+        accepted_patch=None,
+        rejected_edits=_rejected_edits(issues),
+        reasons=_unique_reasons(issues),
+        audit_trace=_rejection_trace(issues),
+    )
+
+
+def _rejected_edits(issues: list[RunStatePatchIssue]) -> tuple[dict, ...]:
+    edits: list[dict] = []
+    seen_ids: set[int] = set()
+    for issue in issues:
+        if issue.edit is None:
+            continue
+        issue_id = id(issue.edit)
+        if issue_id in seen_ids:
+            continue
+        seen_ids.add(issue_id)
+        edits.append(deepcopy(issue.edit))
+    return tuple(edits)
+
+
+def _unique_reasons(issues: list[RunStatePatchIssue]) -> tuple[str, ...]:
+    reasons: list[str] = []
+    for issue in issues:
+        if issue.reason not in reasons:
+            reasons.append(issue.reason)
+    return tuple(reasons)
+
+
+def _rejection_trace(issues: list[RunStatePatchIssue]) -> tuple[dict, ...]:
+    return tuple(
+        {
+            "status": "rejected",
+            "reason": issue.reason,
+            "path": issue.path,
+            "message": issue.message,
+        }
+        for issue in issues
+    )
+
+
+def _accepted_trace(
+    shaped_edits: list[tuple[dict, tuple[str | int, ...]]],
+) -> tuple[dict, ...]:
+    return (
+        {
+            "status": "accepted",
+            "editCount": len(shaped_edits),
+            "paths": tuple(edit["path"] for edit, _path_tokens in shaped_edits),
+        },
+    )
+
+
+def _parse_patch_path(path: str) -> tuple[str | int, ...] | None:
+    if not path:
+        return None
+
+    tokens: list[str | int] = []
+    for segment in path.split("."):
+        if not segment:
+            return None
+        bracket_index = segment.find("[")
+        if bracket_index == -1:
+            tokens.append(int(segment) if segment.isdigit() else segment)
+            continue
+        if bracket_index == 0:
+            return None
+
+        prefix = segment[:bracket_index]
+        if not prefix:
+            return None
+        tokens.append(prefix)
+        cursor = bracket_index
+        while cursor < len(segment):
+            if segment[cursor] != "[":
+                return None
+            close_index = segment.find("]", cursor + 1)
+            if close_index == -1:
+                return None
+            index_text = segment[cursor + 1 : close_index]
+            if not index_text.isdigit():
+                return None
+            tokens.append(int(index_text))
+            cursor = close_index + 1
+
+    if not tokens or not isinstance(tokens[0], str):
+        return None
+    return tuple(tokens)
+
+
+def _path_is_exact_or_under(path: str, candidate_prefix: str) -> bool:
+    path_tokens = _parse_patch_path(path)
+    prefix_tokens = _parse_patch_path(candidate_prefix)
+    if path_tokens is None or prefix_tokens is None:
+        return path == candidate_prefix or path.startswith(f"{candidate_prefix}.")
+    return _tokens_start_with(path_tokens, prefix_tokens)
+
+
+def _tokens_start_with(
+    path_tokens: tuple[str | int, ...],
+    prefix_tokens: tuple[str | int, ...],
+) -> bool:
+    return (
+        len(path_tokens) >= len(prefix_tokens)
+        and path_tokens[: len(prefix_tokens)] == prefix_tokens
+    )
+
+
+def _is_list_of_objects(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(item, dict) for item in value)
+
+
+def _is_json_compatible(value: Any) -> bool:
+    try:
+        json.dumps(value)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, Real) and not isinstance(value, bool)

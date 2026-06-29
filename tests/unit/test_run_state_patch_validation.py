@@ -1,0 +1,252 @@
+from copy import deepcopy
+
+from trpg_service.runners.run_state_validation import (
+    MISSING_MANDATORY_RULE_CALL,
+    RUN_STATE_PATCH_CLOCK_REGRESSION,
+    RUN_STATE_PATCH_FORBIDDEN_PATH,
+    RUN_STATE_PATCH_INVALID_MEMORY_SHAPE,
+    RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,
+    RUN_STATE_PATCH_UNKNOWN_REFERENCE,
+    RunStateInvariantContext,
+    RunStatePatchValidator,
+)
+
+
+def make_run_state() -> dict:
+    return {
+        "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
+        "activeScenario": {"scenarioId": "demo"},
+        "worldState": {
+            "basePins": [],
+            "overlay": {"clocks": [{"id": "clock_door", "ticks": 2, "max": 6}]},
+        },
+        "position": {"scene": "scene_gate", "location": "gate"},
+        "party": [
+            {
+                "id": "pc1",
+                "stats": {"hp": 5},
+                "resourceRanges": {"hp": {"min": 0, "max": 10}},
+            }
+        ],
+        "sessionLog": [],
+    }
+
+
+def make_known_refs() -> dict:
+    return {
+        "scenes": {"scene_gate", "scene_tower"},
+        "locations": {"gate", "tower"},
+        "contentExtensions": set(),
+    }
+
+
+def make_context(
+    known_refs: dict,
+    *,
+    rule_controlled_paths: frozenset[str] = frozenset(),
+    successful_rule_trace_paths: frozenset[str] = frozenset(),
+) -> RunStateInvariantContext:
+    return RunStateInvariantContext(
+        known_scene_ids=frozenset(known_refs["scenes"]),
+        known_location_ids=frozenset(known_refs["locations"]),
+        rule_controlled_paths=rule_controlled_paths,
+        successful_rule_trace_paths=successful_rule_trace_paths,
+    )
+
+
+def assert_result_contract(result) -> None:
+    assert isinstance(result.ok, bool)
+    assert hasattr(result, "accepted_patch")
+    assert isinstance(result.rejected_edits, tuple)
+    assert isinstance(result.reasons, tuple)
+    assert isinstance(result.audit_trace, tuple)
+    assert isinstance(result.safe_visible_output_allowed, bool)
+
+
+def test_patch_validator_accepts_valid_position_and_overlay_edits():
+    run_state = make_run_state()
+    patch = {
+        "edits": [
+            {"op": "set", "path": "position.scene", "value": "scene_tower"},
+            {"op": "set", "path": "position.location", "value": "tower"},
+            {
+                "op": "add",
+                "path": "worldState.overlay.clocks",
+                "value": {"id": "clock_alarm", "ticks": 1, "max": 4},
+            },
+        ],
+        "ruleTrace": [{"status": "ok", "path": "worldState.overlay.clocks"}],
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=run_state,
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is True
+    assert result.accepted_patch == patch
+    assert result.accepted_patch is not patch
+    assert result.rejected_edits == ()
+    assert result.reasons == ()
+    assert result.audit_trace
+    assert all(isinstance(entry, dict) for entry in result.audit_trace)
+    assert result.safe_visible_output_allowed is True
+
+    result.accepted_patch["edits"][0]["value"] = "scene_gate"
+    assert patch["edits"][0]["value"] == "scene_tower"
+
+
+def test_patch_validator_rejects_forbidden_meta_and_session_paths():
+    patch = {
+        "edits": [
+            {"op": "set", "path": "meta.schemaVersion", "value": "999"},
+            {"op": "add", "path": "sessionLog", "value": {"text": "unsafe"}},
+        ],
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=make_run_state(),
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is False
+    assert result.accepted_patch is None
+    assert result.rejected_edits == tuple(patch["edits"])
+    assert result.reasons == (RUN_STATE_PATCH_FORBIDDEN_PATH,)
+    assert result.safe_visible_output_allowed is True
+
+
+def test_patch_validator_rejects_unknown_scene_reference():
+    patch = {
+        "edits": [
+            {"op": "set", "path": "position.scene", "value": "scene_unknown"},
+        ],
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=make_run_state(),
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is False
+    assert result.accepted_patch is None
+    assert result.rejected_edits == tuple(patch["edits"])
+    assert result.reasons == (RUN_STATE_PATCH_UNKNOWN_REFERENCE,)
+
+
+def test_patch_validator_rejects_clock_regression():
+    patch = {
+        "edits": [
+            {
+                "op": "add",
+                "path": "worldState.overlay.clocks",
+                "value": {"id": "clock_door", "ticks": 1, "max": 6},
+            },
+        ],
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=make_run_state(),
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is False
+    assert result.accepted_patch is None
+    assert result.rejected_edits == tuple(patch["edits"])
+    assert result.reasons == (RUN_STATE_PATCH_CLOCK_REGRESSION,)
+
+
+def test_patch_validator_rejects_party_resource_outside_declared_range():
+    patch = {
+        "edits": [
+            {"op": "set", "path": "party[0].stats.hp", "value": 11},
+        ],
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=make_run_state(),
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is False
+    assert result.accepted_patch is None
+    assert result.rejected_edits == tuple(patch["edits"])
+    assert result.reasons == (RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,)
+
+
+def test_patch_validator_rejects_malformed_memory_shapes():
+    patch = {
+        "edits": [
+            {"op": "set", "path": "pending", "value": {"id": "p1"}},
+            {"op": "add", "path": "focusMemory", "value": "not-an-object"},
+            {"op": "set", "path": "foreshadowState", "value": [{"id": "ok"}, "bad"]},
+        ],
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=make_run_state(),
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is False
+    assert result.accepted_patch is None
+    assert result.rejected_edits == tuple(patch["edits"])
+    assert result.reasons == (RUN_STATE_PATCH_INVALID_MEMORY_SHAPE,)
+
+
+def test_patch_validator_rejects_rule_controlled_edit_without_rule_trace():
+    patch = {
+        "edits": [
+            {"op": "set", "path": "party.0.stats.hp", "value": 6},
+        ],
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=make_run_state(),
+        patch=patch,
+        context=make_context(
+            make_known_refs(),
+            rule_controlled_paths=frozenset({"party.0.stats.hp"}),
+        ),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is False
+    assert result.accepted_patch is None
+    assert result.rejected_edits == tuple(patch["edits"])
+    assert result.reasons == (MISSING_MANDATORY_RULE_CALL,)
+
+
+def test_patch_validator_does_not_mutate_run_state():
+    run_state = make_run_state()
+    original_run_state = deepcopy(run_state)
+    patch = {
+        "edits": [
+            {"op": "set", "path": "position.scene", "value": "scene_tower"},
+            {"op": "set", "path": "party[0].stats.hp", "value": 7},
+        ],
+    }
+    original_patch = deepcopy(patch)
+
+    result = RunStatePatchValidator().validate(
+        run_state=run_state,
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is True
+    assert run_state == original_run_state
+    assert patch == original_patch
