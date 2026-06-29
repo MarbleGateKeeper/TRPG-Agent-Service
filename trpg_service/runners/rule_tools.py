@@ -21,6 +21,7 @@ TRUNCATION_MARKER = "... [truncated]"
 SUPPORTED_SCHEMA_TYPES = frozenset(
     {"object", "array", "string", "number", "integer", "boolean"}
 )
+SCHEMA_MAX_DEPTH = 32
 
 
 def resolve_rule_request(prepared_bundle_paths: list, request: dict) -> dict:
@@ -100,7 +101,10 @@ def _resolve_from_artifact_package(package_path: Path, request: dict) -> dict | 
     except ArtifactPackageError as exc:
         return _error_result(request_id, "rule_package_abi_invalid", exc.detail)
 
-    request_errors = _json_schema_errors(request.get("request"), request_schema)
+    try:
+        request_errors = _json_schema_errors(request.get("request"), request_schema)
+    except RecursionError:
+        request_errors = ["schema recursion depth exceeded"]
     if request_errors:
         return _error_result(
             request_id,
@@ -113,7 +117,10 @@ def _resolve_from_artifact_package(package_path: Path, request: dict) -> dict | 
         return result
 
     resolved = result.get("result")
-    result_errors = _json_schema_errors(resolved, result_schema)
+    try:
+        result_errors = _json_schema_errors(resolved, result_schema)
+    except RecursionError:
+        result_errors = ["schema recursion depth exceeded"]
     if result_errors:
         return _error_result(
             request_id,
@@ -297,12 +304,12 @@ def _run_v1_rule_subprocess(
     stdout_thread.start()
     stderr_thread.start()
 
-    try:
-        if process.stdin is not None:
-            process.stdin.write(input_payload)
-            process.stdin.close()
-    except BrokenPipeError:
-        pass
+    stdin_thread = threading.Thread(
+        target=_write_process_stdin,
+        args=(process.stdin, input_payload),
+        daemon=True,
+    )
+    stdin_thread.start()
 
     timed_out = False
     deadline = time.monotonic() + timeout_sec
@@ -318,6 +325,7 @@ def _run_v1_rule_subprocess(
 
     stdout_thread.join(timeout=1)
     stderr_thread.join(timeout=1)
+    stdin_thread.join(timeout=0.01)
 
     return {
         "returncode": process.returncode,
@@ -326,6 +334,15 @@ def _run_v1_rule_subprocess(
         "timed_out": timed_out,
         "output_limit_exceeded": output_limit_exceeded.is_set(),
     }
+
+
+def _write_process_stdin(stdin, input_payload: bytes) -> None:
+    try:
+        if stdin is not None:
+            stdin.write(input_payload)
+            stdin.close()
+    except (BrokenPipeError, OSError):
+        pass
 
 
 def _kill_process(process: subprocess.Popen) -> None:
@@ -346,25 +363,36 @@ def _decode_process_output(payload: bytes | bytearray, truncated: bool = False) 
 
 
 def _json_schema_errors(value: Any, schema: dict) -> list[str]:
-    schema_errors = _schema_definition_errors(schema, "$")
+    schema_errors = _schema_definition_errors(schema, "$", require_object=True)
     if schema_errors:
         return schema_errors
     return _validate_schema_value(value, schema, "$")
 
 
-def _schema_definition_errors(schema: Any, path: str) -> list[str]:
+def _schema_definition_errors(
+    schema: Any,
+    path: str,
+    *,
+    depth: int = 0,
+    require_object: bool = False,
+) -> list[str]:
     if not isinstance(schema, dict):
         return [f"{path} schema must be an object"]
+    if depth > SCHEMA_MAX_DEPTH:
+        return [f"{path} schema exceeds maximum depth {SCHEMA_MAX_DEPTH}"]
 
     errors: list[str] = []
-    if "type" in schema:
-        expected_type = schema["type"]
-        if not isinstance(expected_type, str):
-            errors.append(f"{path}.type must be a string")
-        elif expected_type not in SUPPORTED_SCHEMA_TYPES:
-            errors.append(f"{path}.type is unsupported: {expected_type}")
+    expected_type = schema.get("type")
+    if not isinstance(expected_type, str):
+        errors.append(f"{path}.type must be a supported string")
+    elif expected_type not in SUPPORTED_SCHEMA_TYPES:
+        errors.append(f"{path}.type is unsupported: {expected_type}")
+    elif require_object and expected_type != "object":
+        errors.append(f"{path}.type must be object")
 
     if "required" in schema:
+        if expected_type != "object":
+            errors.append(f"{path}.required is only supported for object schemas")
         required = schema["required"]
         if not isinstance(required, list) or not all(
             isinstance(item, str) for item in required
@@ -372,6 +400,8 @@ def _schema_definition_errors(schema: Any, path: str) -> list[str]:
             errors.append(f"{path}.required must be a list of strings")
 
     if "properties" in schema:
+        if expected_type != "object":
+            errors.append(f"{path}.properties is only supported for object schemas")
         properties = schema["properties"]
         if not isinstance(properties, dict):
             errors.append(f"{path}.properties must be an object")
@@ -381,7 +411,11 @@ def _schema_definition_errors(schema: Any, path: str) -> list[str]:
                     errors.append(f"{path}.properties keys must be strings")
                     continue
                 errors.extend(
-                    _schema_definition_errors(property_schema, f"{path}.{key}")
+                    _schema_definition_errors(
+                        property_schema,
+                        f"{path}.{key}",
+                        depth=depth + 1,
+                    )
                 )
 
     if "items" in schema:
@@ -391,12 +425,24 @@ def _schema_definition_errors(schema: Any, path: str) -> list[str]:
         if not isinstance(items, dict):
             errors.append(f"{path}.items must be an object schema")
         else:
-            errors.extend(_schema_definition_errors(items, f"{path}[]"))
+            if items.get("type") == "array":
+                errors.append(f"{path}.items must not be an array schema")
+            errors.extend(
+                _schema_definition_errors(items, f"{path}[]", depth=depth + 1)
+            )
 
     return errors
 
 
-def _validate_schema_value(value: Any, schema: dict, path: str) -> list[str]:
+def _validate_schema_value(
+    value: Any,
+    schema: dict,
+    path: str,
+    *,
+    depth: int = 0,
+) -> list[str]:
+    if depth > SCHEMA_MAX_DEPTH:
+        return [f"{path} exceeds maximum schema depth {SCHEMA_MAX_DEPTH}"]
     errors: list[str] = []
     expected_type = schema.get("type")
     if isinstance(expected_type, str) and not _matches_json_type(value, expected_type):
@@ -421,6 +467,7 @@ def _validate_schema_value(value: Any, schema: dict, path: str) -> list[str]:
                         value[key],
                         property_schema,
                         f"{path}.{key}",
+                        depth=depth + 1,
                     )
                 )
     if isinstance(value, list):
@@ -428,7 +475,12 @@ def _validate_schema_value(value: Any, schema: dict, path: str) -> list[str]:
         if isinstance(items_schema, dict):
             for index, item in enumerate(value):
                 errors.extend(
-                    _validate_schema_value(item, items_schema, f"{path}[{index}]")
+                    _validate_schema_value(
+                        item,
+                        items_schema,
+                        f"{path}[{index}]",
+                        depth=depth + 1,
+                    )
                 )
     return errors
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from zipfile import ZipFile
@@ -24,8 +25,8 @@ import trpg_service.runners.rule_tools as rule_tools_module
 from trpg_service.runners.rule_tools import resolve_rule_request
 
 
-CAPTURE_LIMIT = 32768
-TRUNCATION_MARKER = "... [truncated]"
+CAPTURE_LIMIT = rule_tools_module.RULE_SUBPROCESS_CAPTURE_LIMIT
+TRUNCATION_MARKER = rule_tools_module.TRUNCATION_MARKER
 REQUEST_SCHEMA = {
     "type": "object",
     "required": ["kind", "bonus"],
@@ -251,6 +252,120 @@ def _rule_package_spec(
     )
 
 
+def _prepared_session_rule_package_spec(
+    *,
+    package_id: str = "risk-die",
+    capabilities: dict | None = None,
+    entry_source: str = SUCCESS_ENTRY,
+) -> ArtifactPackageSpec:
+    rule_capabilities = capabilities or _target_capabilities(
+        entry_member_id="dependency.rule.1.entry",
+        request_schema_member_id="dependency.rule.1.resolve-request-schema",
+        result_schema_member_id="dependency.rule.1.resolve-result-schema",
+    )
+    members = [
+        _member(
+            "session.public",
+            "content/session-public.json",
+            "session-public",
+            "application/json",
+            "Public prepared session.",
+        ),
+        _member(
+            "dependency.rule.1.manifest",
+            "deps/risk-die/rule-package.json",
+            "rule-package-manifest",
+            "application/json",
+            "Carried rule package manifest.",
+            schema="rule-package",
+        ),
+        _member(
+            "dependency.rule.1.entry",
+            "deps/risk-die/engine.py",
+            "rule-entry",
+            "text/x-python",
+            "Carried rule engine entry.",
+        ),
+        _member(
+            "dependency.rule.1.resolve-request-schema",
+            "deps/risk-die/resolve-request.schema.json",
+            "rule-schema",
+            "application/schema+json",
+            "Carried resolve request schema.",
+        ),
+        _member(
+            "dependency.rule.1.resolve-result-schema",
+            "deps/risk-die/resolve-result.schema.json",
+            "rule-schema",
+            "application/schema+json",
+            "Carried resolve result schema.",
+        ),
+    ]
+    manifest = ArtifactManifest(
+        artifact_format_version=ARTIFACT_FORMAT_VERSION,
+        package_kind=PACKAGE_KIND,
+        domain_type="prepared-session",
+        schema_version="1.0",
+        id="prepared-with-rule",
+        title="Prepared With Rule",
+        stage=PackageStage(produced_by="prepare", handoff_to="run"),
+        primary_member_id="session.public",
+        created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        source={"type": "unit-test"},
+        capabilities={"preparedSession": {"sessionMemberId": "session.public"}},
+        dependencies=[
+            {
+                "role": "rule-engine",
+                "package": package_id,
+                "version": "1.0",
+                "ruleEngine": rule_capabilities["ruleEngine"],
+            }
+        ],
+    )
+    return ArtifactPackageSpec(
+        manifest=manifest,
+        members=members,
+        ai_index={
+            "readProfiles": {
+                "run": {
+                    "readFirst": [
+                        "session.public",
+                        "dependency.rule.1.entry",
+                        "dependency.rule.1.resolve-request-schema",
+                        "dependency.rule.1.resolve-result-schema",
+                    ]
+                }
+            }
+        },
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[
+                VisibilityRule(member="session.public", audience="group"),
+                VisibilityRule(member="dependency.rule.1.*", audience="group"),
+                VisibilityRule(member="dependency.rule.1.*", audience="service"),
+                VisibilityRule(member="dependency.rule.1.*", audience="audit"),
+            ],
+        ),
+        provenance={"producingStage": "prepare"},
+        member_contents={
+            "session.public": {"meta": {"scenarioId": "demo"}},
+            "dependency.rule.1.manifest": {
+                "meta": {"id": package_id, "version": "1.0"}
+            },
+            "dependency.rule.1.entry": entry_source,
+            "dependency.rule.1.resolve-request-schema": REQUEST_SCHEMA,
+            "dependency.rule.1.resolve-result-schema": RESULT_SCHEMA,
+        },
+    )
+
+
+def _write_prepared_session_with_rule_package(root: Path) -> Path:
+    return ArtifactPackageWriter(root).write(
+        _prepared_session_rule_package_spec(),
+        file_name="prepared-with-rule.artifact-package.zip",
+    ).path
+
+
 def _write_rule_package(
     root: Path,
     *,
@@ -345,6 +460,28 @@ def test_rule_abi_loads_from_artifact_package_capabilities(tmp_path):
     assert legacy_abi.result_schema_member_id == "rule.resolve-result-schema"
 
 
+def test_rule_abi_loads_carried_rule_from_prepared_session_package(tmp_path):
+    package = _write_prepared_session_with_rule_package(tmp_path)
+
+    abi = _load_single_abi(package)
+
+    assert abi.package_id == "risk-die"
+    assert abi.version == "1.0"
+    assert abi.entry_member_id == "dependency.rule.1.entry"
+    assert abi.request_schema_member_id == "dependency.rule.1.resolve-request-schema"
+    assert abi.result_schema_member_id == "dependency.rule.1.resolve-result-schema"
+
+
+def test_resolve_rule_executes_carried_prepared_session_rule_package(tmp_path):
+    package = _write_prepared_session_with_rule_package(tmp_path)
+
+    result = resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "ok"
+    assert result["package"] == "risk-die"
+    assert result["result"]["total"] == 7
+
+
 def test_rule_abi_rejects_missing_export_schema_member(tmp_path):
     package = _write_rule_package(
         tmp_path,
@@ -369,6 +506,34 @@ def test_rule_abi_rejects_missing_support_member(tmp_path):
 
     with pytest.raises(ArtifactPackageError) as error:
         _rule_abi_module().load_rule_abis_from_package(package)
+
+    assert error.value.reason == "rule_package_abi_invalid"
+
+
+@pytest.mark.parametrize("timeout_ms", [0, -1, "5000"])
+def test_rule_abi_rejects_non_positive_or_non_integer_timeout(tmp_path, timeout_ms):
+    package = _write_rule_package(
+        tmp_path,
+        capabilities=_target_capabilities(timeout_ms=timeout_ms),
+    )
+
+    with pytest.raises(ArtifactPackageError) as error:
+        _rule_abi_module().load_rule_abis_from_package(package)
+
+    assert error.value.reason == "rule_package_abi_invalid"
+
+
+def test_rule_abi_rejects_timeout_above_service_maximum(tmp_path):
+    rule_abi = _rule_abi_module()
+    package = _write_rule_package(
+        tmp_path,
+        capabilities=_target_capabilities(
+            timeout_ms=getattr(rule_abi, "MAX_RULE_TIMEOUT_MS", 60000) + 1
+        ),
+    )
+
+    with pytest.raises(ArtifactPackageError) as error:
+        rule_abi.load_rule_abis_from_package(package)
 
     assert error.value.reason == "rule_package_abi_invalid"
 
@@ -450,6 +615,59 @@ def resolve(request, state):
     assert TRUNCATION_MARKER in result["error"]
 
 
+def test_resolve_rule_timeout_kills_process_when_stdin_writer_blocks(
+    monkeypatch,
+    tmp_path,
+):
+    package = _write_rule_package(
+        tmp_path,
+        capabilities=_target_capabilities(timeout_ms=10),
+    )
+    request = _resolve_request()
+    request["state"] = {"blob": "x" * 1_000_000}
+
+    class BlockingStdin:
+        def write(self, _payload):
+            time.sleep(0.25)
+
+        def close(self):
+            pass
+
+    class EmptyPipe:
+        def read(self, _size=-1):
+            return b""
+
+    class BlockingProcess:
+        def __init__(self):
+            self.stdin = BlockingStdin()
+            self.stdout = EmptyPipe()
+            self.stderr = EmptyPipe()
+            self.returncode = None
+
+        def poll(self):
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -9
+
+        def wait(self, timeout=None):
+            self.returncode = -9
+            return self.returncode
+
+    monkeypatch.setattr(
+        rule_tools_module.subprocess,
+        "Popen",
+        lambda *_args, **_kwargs: BlockingProcess(),
+    )
+
+    started = time.perf_counter()
+    result = resolve_rule_request([package], request)
+    elapsed = time.perf_counter() - started
+
+    assert result["status"] == "rule_execution_timeout"
+    assert elapsed < 0.15
+
+
 def test_resolve_rule_round_trips_non_ascii_via_utf8_protocol(tmp_path):
     package = _write_rule_package(
         tmp_path,
@@ -501,10 +719,45 @@ def test_resolve_rule_rejects_request_payload_schema_failure(tmp_path):
     assert result["status"] == "rule_request_schema_invalid"
 
 
+def test_resolve_rule_rejects_request_schema_missing_top_level_type(tmp_path):
+    package = _write_rule_package(
+        tmp_path,
+        request_schema={
+            "required": ["kind", "bonus"],
+            "properties": {
+                "kind": {"type": "string"},
+                "bonus": {"type": "integer"},
+            },
+        },
+    )
+
+    result = resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "rule_request_schema_invalid"
+
+
 def test_resolve_rule_rejects_unsupported_request_schema_type(tmp_path):
     package = _write_rule_package(
         tmp_path,
         request_schema={"type": "objectish"},
+    )
+
+    result = resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "rule_request_schema_invalid"
+
+
+def test_resolve_rule_rejects_request_schema_missing_property_type(tmp_path):
+    package = _write_rule_package(
+        tmp_path,
+        request_schema={
+            "type": "object",
+            "required": ["kind", "bonus"],
+            "properties": {
+                "kind": {},
+                "bonus": {"type": "integer"},
+            },
+        },
     )
 
     result = resolve_rule_request([package], _resolve_request())
@@ -550,6 +803,28 @@ def test_resolve_rule_rejects_malformed_result_schema_property_type_without_edit
     assert "edits" not in result
 
 
+def test_resolve_rule_rejects_result_schema_missing_top_level_type_without_edits(
+    tmp_path,
+):
+    package = _write_rule_package(
+        tmp_path,
+        result_schema={
+            "required": ["total", "edits", "trace"],
+            "properties": {
+                "total": {"type": "integer"},
+                "edits": {"type": "array"},
+                "trace": {"type": "object"},
+            },
+        },
+    )
+
+    result = resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "rule_result_schema_invalid"
+    assert "result" not in result
+    assert "edits" not in result
+
+
 def test_resolve_rule_rejects_malformed_result_schema_items_without_edits(
     tmp_path,
 ):
@@ -564,6 +839,33 @@ def test_resolve_rule_rejects_malformed_result_schema_items_without_edits(
                     "type": "array",
                     "items": {"type": "objectish"},
                 },
+                "trace": {"type": "object"},
+            },
+        },
+    )
+
+    result = resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "rule_result_schema_invalid"
+    assert "result" not in result
+    assert "edits" not in result
+
+
+def test_resolve_rule_rejects_result_schema_missing_array_item_type_without_edits(
+    tmp_path,
+):
+    package = _write_rule_package(
+        tmp_path,
+        entry_source="""
+def resolve(request, state):
+    return {"edits": [], "trace": {}, "total": 7}
+""",
+        result_schema={
+            "type": "object",
+            "required": ["total", "edits", "trace"],
+            "properties": {
+                "total": {"type": "integer"},
+                "edits": {"type": "array", "items": {}},
                 "trace": {"type": "object"},
             },
         },
@@ -592,6 +894,63 @@ def test_resolve_rule_rejects_request_schema_items_on_non_array(tmp_path):
     result = resolve_rule_request([package], _resolve_request())
 
     assert result["status"] == "rule_request_schema_invalid"
+
+
+def _deep_object_schema(depth: int) -> dict:
+    schema = {"type": "string"}
+    for _index in range(depth):
+        schema = {"type": "object", "properties": {"child": schema}}
+    return schema
+
+
+def test_resolve_rule_rejects_schema_definition_beyond_depth_limit(tmp_path):
+    package = _write_rule_package(
+        tmp_path,
+        result_schema={
+            "type": "object",
+            "required": ["total", "edits", "trace"],
+            "properties": {
+                "total": {"type": "integer"},
+                "edits": {"type": "array"},
+                "trace": {"type": "object"},
+                "deep": _deep_object_schema(64),
+            },
+        },
+    )
+
+    result = resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "rule_result_schema_invalid"
+    assert "result" not in result
+    assert "edits" not in result
+
+
+def test_resolve_rule_rejects_nested_array_schema_without_edits(tmp_path):
+    package = _write_rule_package(
+        tmp_path,
+        entry_source="""
+def resolve(request, state):
+    return {"edits": [], "trace": {}, "total": 7}
+""",
+        result_schema={
+            "type": "object",
+            "required": ["total", "edits", "trace"],
+            "properties": {
+                "total": {"type": "integer"},
+                "edits": {
+                    "type": "array",
+                    "items": {"type": "array", "items": {"type": "object"}},
+                },
+                "trace": {"type": "object"},
+            },
+        },
+    )
+
+    result = resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "rule_result_schema_invalid"
+    assert "result" not in result
+    assert "edits" not in result
 
 
 def test_resolve_rule_executes_with_declared_support_member(tmp_path):

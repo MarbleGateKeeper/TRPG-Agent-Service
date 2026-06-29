@@ -13,6 +13,7 @@ from trpg_service.artifact_packages.models import (
 
 
 DEFAULT_RULE_TIMEOUT_MS = 5000
+MAX_RULE_TIMEOUT_MS = 30000
 
 
 @dataclass(frozen=True)
@@ -42,24 +43,66 @@ class RuleAbiLoader:
             raise _invalid("artifact package metadata is invalid", cause=exc) from exc
 
         if manifest.domain_type != "rule-package":
+            if manifest.domain_type == "prepared-session":
+                return self._prepared_session_rule_abis(manifest, members)
             return []
 
         try:
-            return [self._rule_package_abi(manifest, members)]
+            return [
+                self._rule_package_abi(
+                    package_id=manifest.id,
+                    version=manifest.schema_version,
+                    rule_engine=_required_rule_engine(manifest.capabilities),
+                    members=members,
+                )
+            ]
         except ArtifactPackageError:
             raise
         except (TypeError, ValueError) as exc:
             raise _invalid("rule package ABI metadata is invalid", cause=exc) from exc
 
-    def _rule_package_abi(
+    def _prepared_session_rule_abis(
         self,
         manifest: ArtifactManifest,
         members: tuple[ArtifactMember, ...],
-    ) -> RuleAbi:
-        rule_engine = _dict_value(manifest.capabilities, "ruleEngine")
-        if rule_engine is None:
-            raise _invalid("rule package does not declare ruleEngine capabilities")
+    ) -> list[RuleAbi]:
+        abis: list[RuleAbi] = []
+        try:
+            for dependency in manifest.dependencies:
+                if not isinstance(dependency, dict):
+                    continue
+                if dependency.get("role") != "rule-engine":
+                    continue
+                rule_engine = _dependency_rule_engine(dependency)
+                if rule_engine is None:
+                    continue
+                package_id = _required_string(dependency, "package")
+                version = _optional_string(dependency.get("version"))
+                abis.append(
+                    self._rule_package_abi(
+                        package_id=package_id,
+                        version=version,
+                        rule_engine=rule_engine,
+                        members=members,
+                    )
+                )
+            return abis
+        except ArtifactPackageError:
+            raise
+        except (TypeError, ValueError) as exc:
+            raise _invalid(
+                "prepared-session rule package ABI metadata is invalid",
+                cause=exc,
+            ) from exc
 
+    def _rule_package_abi(
+        self,
+        *,
+        package_id: str,
+        version: str | None,
+        rule_engine: dict[str, Any],
+        members: tuple[ArtifactMember, ...],
+    ) -> RuleAbi:
         runtime = _dict_value(rule_engine, "runtime")
         if runtime is None:
             raise _invalid("ruleEngine.runtime is required")
@@ -84,8 +127,8 @@ class RuleAbiLoader:
                 raise _invalid(f"ruleEngine references unknown member id {member_id!r}")
 
         return RuleAbi(
-            package_id=manifest.id,
-            version=manifest.schema_version,
+            package_id=package_id,
+            version=version,
             entry_member_id=entry_member_id,
             timeout_ms=timeout_ms,
             request_schema_member_id=request_schema_member_id,
@@ -97,6 +140,26 @@ class RuleAbiLoader:
             ),
             examples_digest=_optional_string(rule_engine.get("examplesDigest")),
         )
+
+
+def _required_rule_engine(capabilities: dict[str, Any]) -> dict[str, Any]:
+    rule_engine = _dict_value(capabilities, "ruleEngine")
+    if rule_engine is None:
+        raise _invalid("rule package does not declare ruleEngine capabilities")
+    return rule_engine
+
+
+def _dependency_rule_engine(dependency: dict[str, Any]) -> dict[str, Any] | None:
+    direct = _dict_value(dependency, "ruleEngine")
+    if direct is not None:
+        return direct
+    capabilities = _dict_value(dependency, "capabilities")
+    if capabilities is not None:
+        return _dict_value(capabilities, "ruleEngine")
+    abi = _dict_value(dependency, "abi")
+    if abi is not None:
+        return _dict_value(abi, "ruleEngine")
+    return None
 
 
 def _resolve_schema_member_ids(rule_engine: dict[str, Any]) -> tuple[str, str]:
@@ -177,6 +240,10 @@ def _timeout_ms(value: Any) -> int:
         raise _invalid("ruleEngine.runtime.timeoutMs must be an integer")
     if value <= 0:
         raise _invalid("ruleEngine.runtime.timeoutMs must be positive")
+    if value > MAX_RULE_TIMEOUT_MS:
+        raise _invalid(
+            f"ruleEngine.runtime.timeoutMs must be <= {MAX_RULE_TIMEOUT_MS}"
+        )
     return value
 
 
