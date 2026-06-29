@@ -2,8 +2,16 @@ import json
 import subprocess
 import sys
 import tempfile
+from typing import Any
 from pathlib import Path, PurePosixPath
-from zipfile import ZipFile
+from zipfile import BadZipFile, LargeZipFile, ZipFile
+
+from trpg_service.artifact_packages.models import ArtifactPackageError, AudienceContext
+from trpg_service.artifact_packages.reader import (
+    ArtifactPackageReader,
+    MemberReadResult,
+)
+from trpg_service.runners.rule_abi import RuleAbi, load_rule_abis_from_package
 
 
 def resolve_rule_request(prepared_bundle_paths: list, request: dict) -> dict:
@@ -20,6 +28,9 @@ def resolve_rule_request(prepared_bundle_paths: list, request: dict) -> dict:
 
 
 def _resolve_from_bundle(bundle_path: Path, request: dict) -> dict | None:
+    if _looks_like_artifact_package(bundle_path):
+        return _resolve_from_artifact_package(bundle_path, request)
+
     try:
         with ZipFile(bundle_path, "r") as archive:
             manifest = _read_json_member(archive, "manifest.json")
@@ -37,8 +48,66 @@ def _resolve_from_bundle(bundle_path: Path, request: dict) -> dict | None:
                 return _error_result(request.get("id"), "invalid-package", "unsafe rule entry")
             members = _declared_members(dependency, package_file, rule_manifest, entry)
             return _execute_rule_engine(archive, members, entry, request)
-    except (OSError, KeyError, json.JSONDecodeError) as exc:
+    except (OSError, KeyError, BadZipFile, LargeZipFile, json.JSONDecodeError) as exc:
         return _error_result(request.get("id"), "invalid-bundle", str(exc))
+
+
+def _looks_like_artifact_package(path: Path) -> bool:
+    if path.is_dir():
+        return (path / "artifact.json").is_file()
+    try:
+        with ZipFile(path, "r") as archive:
+            return "artifact.json" in archive.namelist()
+    except (OSError, BadZipFile, LargeZipFile):
+        return False
+
+
+def _resolve_from_artifact_package(package_path: Path, request: dict) -> dict | None:
+    request_id = request.get("id")
+    package_id = request.get("package")
+    try:
+        abis = load_rule_abis_from_package(package_path)
+    except ArtifactPackageError as exc:
+        return _error_result(request_id, "rule_package_abi_invalid", exc.detail)
+
+    abi = next((candidate for candidate in abis if candidate.package_id == package_id), None)
+    if abi is None:
+        return None
+
+    reader = ArtifactPackageReader(package_path)
+    audience = _rule_execution_audience()
+    try:
+        entry = reader.read_member(abi.entry_member_id, audience)
+        request_schema = _schema_member_json(
+            reader.read_member(abi.request_schema_member_id, audience)
+        )
+        result_schema = _schema_member_json(
+            reader.read_member(abi.result_schema_member_id, audience)
+        )
+    except ArtifactPackageError as exc:
+        return _error_result(request_id, "rule_package_abi_invalid", exc.detail)
+
+    request_errors = _json_schema_errors(request.get("request"), request_schema)
+    if request_errors:
+        return _error_result(
+            request_id,
+            "rule_request_schema_invalid",
+            "; ".join(request_errors),
+        )
+
+    result = _execute_v1_rule_engine(entry, abi, request)
+    if result.get("status") != "ok":
+        return result
+
+    resolved = result.get("result")
+    result_errors = _json_schema_errors(resolved, result_schema)
+    if result_errors:
+        return _error_result(
+            request_id,
+            "rule_result_schema_invalid",
+            "; ".join(result_errors),
+        )
+    return result
 
 
 def _find_rule_dependency(manifest: dict, package_id: str) -> dict | None:
@@ -76,6 +145,128 @@ def _declared_members(
         if sibling is not None:
             members.append(sibling)
     return list(dict.fromkeys(members))
+
+
+def _rule_execution_audience() -> AudienceContext:
+    return AudienceContext(
+        group_id="run",
+        roles=frozenset({"group", "gm", "audit", "service"}),
+    )
+
+
+def _schema_member_json(result: MemberReadResult) -> dict:
+    if isinstance(result.json, dict):
+        return result.json
+    raise ArtifactPackageError(
+        reason="rule_package_abi_invalid",
+        detail=f"schema member {result.member.id!r} must be a JSON object",
+    )
+
+
+def _execute_v1_rule_engine(
+    entry: MemberReadResult,
+    abi: RuleAbi,
+    request: dict,
+) -> dict:
+    request_id = request.get("id")
+    with tempfile.TemporaryDirectory(prefix="trpg-rule-v1-") as temp_dir:
+        root = Path(temp_dir)
+        entry_path = _write_artifact_member(root, entry)
+        payload = {
+            "entry": str(entry_path),
+            "request": request.get("request"),
+            "state": request.get("state") or {},
+        }
+        try:
+            completed = subprocess.run(
+                [sys.executable, "-I", "-c", _RULE_RESOLVE_SCRIPT],
+                input=json.dumps(payload, ensure_ascii=False),
+                text=True,
+                capture_output=True,
+                timeout=abi.timeout_ms / 1000,
+                check=False,
+                cwd=root,
+            )
+        except subprocess.TimeoutExpired:
+            return _error_result(
+                request_id,
+                "rule_execution_timeout",
+                f"rule execution timed out after {abi.timeout_ms} ms",
+            )
+        except OSError as exc:
+            return _error_result(request_id, "rule_execution_error", str(exc))
+
+        if completed.returncode != 0:
+            detail = completed.stderr.strip() or completed.stdout.strip()
+            return _error_result(request_id, "rule_execution_error", detail)
+        try:
+            parsed = json.loads(completed.stdout)
+        except json.JSONDecodeError as exc:
+            return _error_result(request_id, "rule_execution_error", str(exc))
+        return {
+            "requestId": request_id,
+            "tool": "resolve_rule",
+            "status": "ok",
+            "package": request.get("package"),
+            "result": parsed,
+        }
+
+
+def _write_artifact_member(root: Path, result: MemberReadResult) -> Path:
+    target = root / PurePosixPath(result.member.path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(result.bytes)
+    return target
+
+
+def _json_schema_errors(value: Any, schema: dict) -> list[str]:
+    return _validate_schema_value(value, schema, "$")
+
+
+def _validate_schema_value(value: Any, schema: dict, path: str) -> list[str]:
+    errors: list[str] = []
+    expected_type = schema.get("type")
+    if isinstance(expected_type, str) and not _matches_json_type(value, expected_type):
+        return [f"{path} must be {expected_type}"]
+
+    if isinstance(value, dict):
+        required = schema.get("required") or []
+        if isinstance(required, list):
+            for key in required:
+                if isinstance(key, str) and key not in value:
+                    errors.append(f"{path}.{key} is required")
+        properties = schema.get("properties") or {}
+        if isinstance(properties, dict):
+            for key, property_schema in properties.items():
+                if key not in value:
+                    continue
+                if not isinstance(property_schema, dict):
+                    errors.append(f"{path}.{key} schema must be an object")
+                    continue
+                errors.extend(
+                    _validate_schema_value(
+                        value[key],
+                        property_schema,
+                        f"{path}.{key}",
+                    )
+                )
+    return errors
+
+
+def _matches_json_type(value: Any, expected_type: str) -> bool:
+    if expected_type == "object":
+        return isinstance(value, dict)
+    if expected_type == "array":
+        return isinstance(value, list)
+    if expected_type == "string":
+        return isinstance(value, str)
+    if expected_type == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if expected_type == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if expected_type == "boolean":
+        return isinstance(value, bool)
+    return True
 
 
 def _execute_rule_engine(
