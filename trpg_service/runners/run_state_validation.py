@@ -17,15 +17,14 @@ MISSING_MANDATORY_RULE_CALL = "missing_mandatory_rule_call"
 
 _PATCH_KEYS = frozenset({"edits", "ruleTrace"})
 _EDIT_OPS = frozenset({"add", "set"})
-_ALLOWED_RUNTIME_PREFIXES = (
+_ALLOWED_CHILD_PREFIXES = (
     ("worldState", "overlay"),
     ("position",),
-    ("pending",),
-    ("focusMemory",),
-    ("foreshadowState",),
     ("campaignProgress",),
     ("party",),
-    ("contentExtensions",),
+)
+_ALLOWED_EXACT_OR_CHILD_ROOTS = frozenset(
+    {"pending", "focusMemory", "foreshadowState", "contentExtensions"}
 )
 _MEMORY_ROOTS = frozenset({"pending", "focusMemory", "foreshadowState"})
 _REFERENCE_SCENE_KEYS = frozenset({"scene", "sceneId", "sceneRef"})
@@ -230,7 +229,13 @@ def _validate_edit_semantics(
 
 
 def _is_allowed_runtime_path(path_tokens: tuple[str | int, ...]) -> bool:
-    return any(_tokens_start_with(path_tokens, prefix) for prefix in _ALLOWED_RUNTIME_PREFIXES)
+    root = path_tokens[0]
+    if isinstance(root, str) and root in _ALLOWED_EXACT_OR_CHILD_ROOTS:
+        return True
+    return any(
+        len(path_tokens) > len(prefix) and _tokens_start_with(path_tokens, prefix)
+        for prefix in _ALLOWED_CHILD_PREFIXES
+    )
 
 
 def _validate_memory_shape(
@@ -284,12 +289,7 @@ def _validate_known_references(
         and last_token in _REFERENCE_SCENE_KEYS
         and _is_unknown_reference(value, context.known_scene_ids)
     ):
-        return RunStatePatchIssue(
-            reason=RUN_STATE_PATCH_UNKNOWN_REFERENCE,
-            path=edit["path"],
-            message="Run State Patch references an unknown scene.",
-            edit=edit,
-        )
+        return _unknown_reference_issue(edit, "scene")
 
     if (
         context.known_location_ids
@@ -297,39 +297,51 @@ def _validate_known_references(
         and last_token in _REFERENCE_LOCATION_KEYS
         and _is_unknown_reference(value, context.known_location_ids)
     ):
-        return RunStatePatchIssue(
-            reason=RUN_STATE_PATCH_UNKNOWN_REFERENCE,
-            path=edit["path"],
-            message="Run State Patch references an unknown location.",
-            edit=edit,
-        )
+        return _unknown_reference_issue(edit, "location")
 
-    if isinstance(value, dict):
-        for key, candidate in value.items():
-            if (
-                context.known_scene_ids
-                and key in _REFERENCE_SCENE_KEYS
-                and _is_unknown_reference(candidate, context.known_scene_ids)
-            ):
-                return RunStatePatchIssue(
-                    reason=RUN_STATE_PATCH_UNKNOWN_REFERENCE,
-                    path=edit["path"],
-                    message="Run State Patch references an unknown scene.",
-                    edit=edit,
-                )
-            if (
-                context.known_location_ids
-                and key in _REFERENCE_LOCATION_KEYS
-                and _is_unknown_reference(candidate, context.known_location_ids)
-            ):
-                return RunStatePatchIssue(
-                    reason=RUN_STATE_PATCH_UNKNOWN_REFERENCE,
-                    path=edit["path"],
-                    message="Run State Patch references an unknown location.",
-                    edit=edit,
-                )
+    unknown_nested_kind = _unknown_nested_reference_kind(value, context)
+    if unknown_nested_kind is not None:
+        return _unknown_reference_issue(edit, unknown_nested_kind)
 
     return None
+
+
+def _unknown_nested_reference_kind(
+    value: Any,
+    context: RunStateInvariantContext,
+) -> str | None:
+    stack = [value]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, dict):
+            for key, candidate in current.items():
+                if (
+                    context.known_scene_ids
+                    and key in _REFERENCE_SCENE_KEYS
+                    and _is_unknown_reference(candidate, context.known_scene_ids)
+                ):
+                    return "scene"
+                if (
+                    context.known_location_ids
+                    and key in _REFERENCE_LOCATION_KEYS
+                    and _is_unknown_reference(candidate, context.known_location_ids)
+                ):
+                    return "location"
+                if isinstance(candidate, dict | list):
+                    stack.append(candidate)
+            continue
+        if isinstance(current, list):
+            stack.extend(item for item in current if isinstance(item, dict | list))
+    return None
+
+
+def _unknown_reference_issue(edit: dict, kind: str) -> RunStatePatchIssue:
+    return RunStatePatchIssue(
+        reason=RUN_STATE_PATCH_UNKNOWN_REFERENCE,
+        path=edit["path"],
+        message=f"Run State Patch references an unknown {kind}.",
+        edit=edit,
+    )
 
 
 def _is_unknown_reference(value: Any, known_ids: frozenset[str]) -> bool:
@@ -383,17 +395,33 @@ def _validate_party_resource_range(
         )
 
     member = party[index]
-    if not isinstance(member, dict) or len(path_tokens) < 4:
+    if not isinstance(member, dict) or len(path_tokens) < 3:
         return None
-    if path_tokens[2] != "stats" or not isinstance(path_tokens[3], str):
+    if path_tokens[2] != "stats":
+        return None
+    if len(path_tokens) == 3 and isinstance(edit["value"], dict):
+        for resource_name, value in edit["value"].items():
+            issue = _validate_party_resource_value(member, edit, resource_name, value)
+            if issue is not None:
+                return issue
+        return None
+    if not isinstance(path_tokens[3], str):
         return None
 
     resource_name = path_tokens[3]
+    return _validate_party_resource_value(member, edit, resource_name, edit["value"])
+
+
+def _validate_party_resource_value(
+    member: dict,
+    edit: dict,
+    resource_name: str,
+    value: Any,
+) -> RunStatePatchIssue | None:
     resource_range = member.get("resourceRanges", {}).get(resource_name)
     if not isinstance(resource_range, dict):
         return None
 
-    value = edit["value"]
     min_value = resource_range.get("min")
     max_value = resource_range.get("max")
     if not _is_number(value):
@@ -607,14 +635,6 @@ def _parse_patch_path(path: str) -> tuple[str | int, ...] | None:
     return tuple(tokens)
 
 
-def _path_is_exact_or_under(path: str, candidate_prefix: str) -> bool:
-    path_tokens = _parse_patch_path(path)
-    prefix_tokens = _parse_patch_path(candidate_prefix)
-    if path_tokens is None or prefix_tokens is None:
-        return path == candidate_prefix or path.startswith(f"{candidate_prefix}.")
-    return _tokens_start_with(path_tokens, prefix_tokens)
-
-
 def _paths_overlap(path: str, other_path: str) -> bool:
     path_tokens = _parse_patch_path(path)
     other_tokens = _parse_patch_path(other_path)
@@ -624,10 +644,24 @@ def _paths_overlap(path: str, other_path: str) -> bool:
             or path.startswith(f"{other_path}.")
             or other_path.startswith(f"{path}.")
         )
-    return _tokens_start_with(path_tokens, other_tokens) or _tokens_start_with(
+    return _tokens_start_with_pattern(path_tokens, other_tokens) or _tokens_start_with_pattern(
         other_tokens,
         path_tokens,
     )
+
+
+def _tokens_start_with_pattern(
+    path_tokens: tuple[str | int, ...],
+    prefix_tokens: tuple[str | int, ...],
+) -> bool:
+    return len(path_tokens) >= len(prefix_tokens) and all(
+        _path_token_matches(path_token, prefix_token)
+        for path_token, prefix_token in zip(path_tokens, prefix_tokens)
+    )
+
+
+def _path_token_matches(path_token: str | int, pattern_token: str | int) -> bool:
+    return path_token == "*" or pattern_token == "*" or path_token == pattern_token
 
 
 def _tokens_start_with(
@@ -646,7 +680,7 @@ def _is_list_of_objects(value: Any) -> bool:
 
 def _is_json_compatible(value: Any) -> bool:
     try:
-        json.dumps(value)
+        json.dumps(value, allow_nan=False)
     except (TypeError, ValueError):
         return False
     return True

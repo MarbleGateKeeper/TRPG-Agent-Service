@@ -4,6 +4,7 @@ from trpg_service.runners.run_state_validation import (
     MISSING_MANDATORY_RULE_CALL,
     RUN_STATE_PATCH_CLOCK_REGRESSION,
     RUN_STATE_PATCH_FORBIDDEN_PATH,
+    RUN_STATE_PATCH_INVALID_SHAPE,
     RUN_STATE_PATCH_INVALID_MEMORY_SHAPE,
     RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,
     RUN_STATE_PATCH_UNKNOWN_REFERENCE,
@@ -120,6 +121,56 @@ def test_patch_validator_rejects_forbidden_meta_and_session_paths():
     assert result.safe_visible_output_allowed is True
 
 
+def test_patch_validator_rejects_malformed_patch_and_edit_shapes():
+    patch = {
+        "edits": [
+            {
+                "op": "set",
+                "path": "worldState.overlay.weather",
+                "value": float("nan"),
+            },
+        ],
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=make_run_state(),
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is False
+    assert result.accepted_patch is None
+    assert result.rejected_edits == tuple(patch["edits"])
+    assert result.reasons == (RUN_STATE_PATCH_INVALID_SHAPE,)
+
+
+def test_patch_validator_rejects_exact_roots_ignored_by_patch_applier():
+    for path, value in (
+        ("position", {"scene": "scene_tower", "location": "tower"}),
+        ("worldState.overlay", {"weather": "rain"}),
+        ("campaignProgress", {"milestone": "gate-opened"}),
+        ("party", []),
+    ):
+        patch = {
+            "edits": [
+                {"op": "set", "path": path, "value": value},
+            ],
+        }
+
+        result = RunStatePatchValidator().validate(
+            run_state=make_run_state(),
+            patch=patch,
+            context=make_context(make_known_refs()),
+        )
+
+        assert_result_contract(result)
+        assert result.ok is False
+        assert result.accepted_patch is None
+        assert result.rejected_edits == tuple(patch["edits"])
+        assert result.reasons == (RUN_STATE_PATCH_FORBIDDEN_PATH,)
+
+
 def test_patch_validator_rejects_unknown_scene_reference():
     patch = {
         "edits": [
@@ -162,6 +213,39 @@ def test_patch_validator_rejects_non_scalar_scene_reference_without_raising():
     assert result.accepted_patch is None
     assert result.rejected_edits == tuple(patch["edits"])
     assert result.reasons == (RUN_STATE_PATCH_UNKNOWN_REFERENCE,)
+
+
+def test_patch_validator_rejects_nested_unknown_scene_and_location_references():
+    for edit in (
+        {
+            "op": "set",
+            "path": "pending",
+            "value": [{"scene": "scene_unknown"}],
+        },
+        {
+            "op": "set",
+            "path": "worldState.overlay.events",
+            "value": [{"details": {"sceneId": "scene_unknown"}}],
+        },
+        {
+            "op": "set",
+            "path": "worldState.overlay.events",
+            "value": [{"details": [{"locationRef": "location_unknown"}]}],
+        },
+    ):
+        patch = {"edits": [edit]}
+
+        result = RunStatePatchValidator().validate(
+            run_state=make_run_state(),
+            patch=patch,
+            context=make_context(make_known_refs()),
+        )
+
+        assert_result_contract(result)
+        assert result.ok is False
+        assert result.accepted_patch is None
+        assert result.rejected_edits == tuple(patch["edits"])
+        assert result.reasons == (RUN_STATE_PATCH_UNKNOWN_REFERENCE,)
 
 
 def test_patch_validator_rejects_clock_regression():
@@ -216,6 +300,47 @@ def test_patch_validator_rejects_party_resource_outside_declared_range():
     patch = {
         "edits": [
             {"op": "set", "path": "party[0].stats.hp", "value": 11},
+        ],
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=make_run_state(),
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is False
+    assert result.accepted_patch is None
+    assert result.rejected_edits == tuple(patch["edits"])
+    assert result.reasons == (RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,)
+
+
+def test_patch_validator_rejects_party_stats_replacement_outside_declared_range():
+    for path in ("party[0].stats", "party.0.stats"):
+        patch = {
+            "edits": [
+                {"op": "set", "path": path, "value": {"hp": 11}},
+            ],
+        }
+
+        result = RunStatePatchValidator().validate(
+            run_state=make_run_state(),
+            patch=patch,
+            context=make_context(make_known_refs()),
+        )
+
+        assert_result_contract(result)
+        assert result.ok is False
+        assert result.accepted_patch is None
+        assert result.rejected_edits == tuple(patch["edits"])
+        assert result.reasons == (RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,)
+
+
+def test_patch_validator_rejects_phantom_indexed_party_edit():
+    patch = {
+        "edits": [
+            {"op": "set", "path": "party[3].name", "value": "Ghost"},
         ],
     }
 
@@ -311,6 +436,63 @@ def test_patch_validator_rejects_rule_controlled_parent_edit_without_rule_trace(
 
     assert_result_contract(satisfied_result)
     assert satisfied_result.ok is True
+
+
+def test_patch_validator_enforces_wildcard_rule_controlled_paths():
+    leaf_patch = {
+        "edits": [
+            {"op": "set", "path": "party.0.stats.hp", "value": 6},
+        ],
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=make_run_state(),
+        patch=leaf_patch,
+        context=make_context(
+            make_known_refs(),
+            rule_controlled_paths=frozenset({"party.*.stats.hp"}),
+        ),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is False
+    assert result.accepted_patch is None
+    assert result.rejected_edits == tuple(leaf_patch["edits"])
+    assert result.reasons == (MISSING_MANDATORY_RULE_CALL,)
+
+    satisfied_result = RunStatePatchValidator().validate(
+        run_state=make_run_state(),
+        patch=leaf_patch,
+        context=make_context(
+            make_known_refs(),
+            rule_controlled_paths=frozenset({"party.*.stats.hp"}),
+            successful_rule_trace_paths=frozenset({"party.0.stats.hp"}),
+        ),
+    )
+
+    assert_result_contract(satisfied_result)
+    assert satisfied_result.ok is True
+
+    parent_patch = {
+        "edits": [
+            {"op": "set", "path": "party.0.stats", "value": {"hp": 6}},
+        ],
+    }
+
+    parent_result = RunStatePatchValidator().validate(
+        run_state=make_run_state(),
+        patch=parent_patch,
+        context=make_context(
+            make_known_refs(),
+            rule_controlled_paths=frozenset({"party.*.stats.hp"}),
+        ),
+    )
+
+    assert_result_contract(parent_result)
+    assert parent_result.ok is False
+    assert parent_result.accepted_patch is None
+    assert parent_result.rejected_edits == tuple(parent_patch["edits"])
+    assert parent_result.reasons == (MISSING_MANDATORY_RULE_CALL,)
 
 
 def test_patch_validator_does_not_mutate_run_state():
