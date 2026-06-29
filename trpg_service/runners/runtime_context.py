@@ -3,8 +3,18 @@ from __future__ import annotations
 import json
 import os
 import re
+from fnmatch import fnmatchcase
+from pathlib import Path
 from dataclasses import dataclass, field, fields, is_dataclass
-from typing import Any
+from typing import Any, Sequence
+from zipfile import BadZipFile, LargeZipFile, ZipFile, is_zipfile
+
+from trpg_service.artifact_packages import (
+    ArtifactMember,
+    ArtifactPackageError,
+    ArtifactPackageReader,
+    AudienceContext,
+)
 
 
 OVER_CONTEXT_BUDGET = "over_context_budget"
@@ -141,6 +151,637 @@ class BudgetedRuntimeContext:
 
     def to_prompt_payload(self) -> dict[str, Any]:
         return safe_prompt_payload(self)
+
+
+class RuntimeContextBuilder:
+    """Build a prompt-safe run context from prepared-session artifact packages."""
+
+    def build(
+        self,
+        request: RuntimeContextRequest,
+        prepared_package_paths: Sequence[str | Path],
+        current_run_state: dict | None,
+        messages: Sequence[dict],
+        tool_results: Sequence[dict] = (),
+    ) -> BudgetedRuntimeContext:
+        budget = request.budget
+        run_state = current_run_state or {}
+        current_position = _dict_value(run_state.get("position"))
+        current_scene_id = _string_value(current_position.get("scene"))
+        table_state = _dict_value(run_state.get("tableState"))
+        recent_history = tuple(
+            _take_last(
+                _sequence_value(run_state.get("sessionLog")),
+                budget.max_recent_log_entries,
+            )
+        )
+        selected_tools = tuple(
+            _take_last(tool_results, budget.max_tool_rounds)
+        )
+
+        source_artifacts: list[dict[str, Any]] = []
+        selected_member_ids: list[str] = []
+        selected_chunk_ids: list[str] = []
+        omitted_members: list[RuntimeContextMemberDiagnostic] = []
+        truncated_members: list[RuntimeContextMemberDiagnostic] = []
+        missing_refs: list[str] = []
+        member_summaries: dict[str, dict[str, Any]] = {}
+        current_scene: dict[str, Any] | None = None
+        selected_entities: list[dict[str, Any]] = []
+        private_seat_context: dict[str, Any] | None = None
+        rule_context: dict[str, Any] = {}
+
+        mentioned_ids = _mentioned_entity_ids(request.mentioned_ids, messages)
+
+        for package_path in prepared_package_paths:
+            reader = ArtifactPackageReader(package_path)
+            try:
+                manifest = reader.manifest()
+            except ArtifactPackageError:
+                continue
+            audience = _audience_for_request(manifest.source, request)
+            source_artifacts.append(
+                {
+                    "artifactId": manifest.id,
+                    "domainType": manifest.domain_type,
+                    "primaryMemberId": manifest.primary_member_id,
+                    "stage": manifest.stage.to_json_dict(),
+                }
+            )
+            try:
+                all_members = reader.all_members()
+            except ArtifactPackageError:
+                continue
+            members_by_id = {member.id: member for member in all_members}
+            plan, plan_missing_refs = _read_plan_with_fallback(
+                reader=reader,
+                package_path=package_path,
+                audience=audience,
+                profile=request.profile,
+                all_members=all_members,
+            )
+            missing_refs.extend(_new_items(plan_missing_refs, missing_refs))
+
+            for member_id in plan["readFirst"]:
+                member = members_by_id.get(member_id)
+                if member is None:
+                    continue
+                _append_unique(selected_member_ids, member_id)
+                member_summaries[member_id] = _member_prompt_summary(member)
+
+            scenario_cache: dict[str, Any] = {}
+            current_scene_entry = _find_current_scene_entry(
+                plan.get("entityIndex", []),
+                current_scene_id,
+            )
+            if current_scene_entry is not None:
+                member_id = current_scene_entry.get("memberId")
+                if isinstance(member_id, str):
+                    _append_unique(selected_member_ids, member_id)
+                    scenario_data = _read_json_member(reader, member_id, audience)
+                    if scenario_data is not None:
+                        scenario_cache[member_id] = scenario_data
+                        current_scene = _entity_payload_from_entry(
+                            scenario_data,
+                            current_scene_entry,
+                        )
+            if current_scene is None:
+                current_scene = _find_scene_in_read_first_members(
+                    reader=reader,
+                    audience=audience,
+                    read_first_member_ids=plan["readFirst"],
+                    current_scene_id=current_scene_id,
+                    scenario_cache=scenario_cache,
+                )
+            if current_scene is not None:
+                for chunk_id in _matching_chunk_ids(
+                    plan.get("chunkRefs", []),
+                    current_scene_id,
+                    current_scene_entry,
+                ):
+                    _append_unique(selected_chunk_ids, chunk_id)
+
+            for entity in _selected_entities_from_index(
+                reader=reader,
+                audience=audience,
+                entity_index=plan.get("entityIndex", []),
+                mentioned_ids=mentioned_ids,
+                scenario_cache=scenario_cache,
+            ):
+                selected_entities.append(entity)
+                member_id = entity.get("memberId")
+                if isinstance(member_id, str):
+                    _append_unique(selected_member_ids, member_id)
+
+            for member_id in plan["readOnDemand"]:
+                member = members_by_id.get(member_id)
+                if member is None:
+                    continue
+                if member.role == "rule-package-manifest":
+                    rule_payload = _read_json_member(reader, member_id, audience)
+                    if isinstance(rule_payload, dict):
+                        rule_context = rule_payload
+                        _append_unique(selected_member_ids, member_id)
+                    continue
+                if (
+                    member.role == "session-seat-private"
+                    and request.current_seat_id is not None
+                    and private_seat_context is None
+                ):
+                    private_payload = _read_json_member(reader, member_id, audience)
+                    if _private_payload_matches_seat(private_payload, request.current_seat_id):
+                        private_seat_context = private_payload
+                        _append_unique(selected_member_ids, member_id)
+
+            for member in all_members:
+                if member.visibility == "seat" and member.id not in selected_member_ids:
+                    omitted_members.append(
+                        RuntimeContextMemberDiagnostic(
+                            member_id=member.id,
+                            reason=PRIVATE_MEMBER_NOT_AUTHORIZED,
+                            estimated_tokens=estimate_tokens(member.summary),
+                        )
+                    )
+
+            for member_id in selected_member_ids:
+                member = members_by_id.get(member_id)
+                if member is None:
+                    continue
+                payload = scenario_cache.get(member_id)
+                if payload is None and member.role in {"scenario", "rule-package-manifest"}:
+                    payload = _read_json_member(reader, member_id, audience)
+                if payload is not None:
+                    member_tokens = estimate_tokens(payload)
+                    if member_tokens > budget.max_member_tokens:
+                        truncated_members.append(
+                            RuntimeContextMemberDiagnostic(
+                                member_id=member_id,
+                                reason=OVER_MEMBER_BUDGET,
+                                estimated_tokens=member_tokens,
+                            )
+                        )
+
+            for chunk in plan.get("chunkRefs", []):
+                chunk_id = _chunk_id(chunk)
+                if chunk_id is None or chunk_id in selected_chunk_ids:
+                    continue
+                omitted_members.append(
+                    RuntimeContextMemberDiagnostic(
+                        member_id=chunk_id,
+                        reason=OVER_CONTEXT_BUDGET,
+                        estimated_tokens=estimate_tokens(_chunk_summary_payload(chunk)),
+                    )
+                )
+
+        run_state_view = {"members": member_summaries} if member_summaries else {}
+        diagnostics = RuntimeContextDiagnostics(
+            budget=budget,
+            token_estimate=0,
+            selected_member_ids=tuple(selected_member_ids),
+            selected_chunk_ids=tuple(selected_chunk_ids),
+            omitted_members=tuple(_dedupe_diagnostics(omitted_members)),
+            truncated_members=tuple(_dedupe_diagnostics(truncated_members)),
+            missing_refs=tuple(missing_refs),
+            tool_round_count=len(selected_tools),
+        )
+        context = BudgetedRuntimeContext(
+            run_id=request.run_id,
+            source_artifacts=tuple(source_artifacts),
+            current_position=current_position,
+            table_state=table_state,
+            current_scene=current_scene,
+            selected_entities=tuple(selected_entities),
+            recent_history=recent_history,
+            private_seat_context=private_seat_context,
+            rule_context=rule_context,
+            run_state_view=run_state_view,
+            tool_results=selected_tools,
+            diagnostics=diagnostics,
+        )
+        token_estimate = estimate_tokens(safe_prompt_payload(context))
+        diagnostics = RuntimeContextDiagnostics(
+            budget=budget,
+            token_estimate=token_estimate,
+            selected_member_ids=diagnostics.selected_member_ids,
+            selected_chunk_ids=diagnostics.selected_chunk_ids,
+            omitted_members=diagnostics.omitted_members,
+            truncated_members=diagnostics.truncated_members,
+            missing_refs=diagnostics.missing_refs,
+            tool_round_count=diagnostics.tool_round_count,
+        )
+        return BudgetedRuntimeContext(
+            run_id=context.run_id,
+            source_artifacts=context.source_artifacts,
+            current_position=context.current_position,
+            table_state=context.table_state,
+            current_scene=context.current_scene,
+            selected_entities=context.selected_entities,
+            recent_history=context.recent_history,
+            private_seat_context=context.private_seat_context,
+            rule_context=context.rule_context,
+            run_state_view=context.run_state_view,
+            tool_results=context.tool_results,
+            diagnostics=diagnostics,
+        )
+
+
+def _audience_for_request(
+    manifest_source: dict[str, Any],
+    request: RuntimeContextRequest,
+) -> AudienceContext:
+    roles = {"group", "gm"}
+    if request.current_seat_id:
+        roles.add("seat")
+    return AudienceContext(
+        group_id=_string_value(manifest_source.get("groupId")),
+        owner_user_id=_string_value(manifest_source.get("ownerUserId")),
+        seat_id=request.current_seat_id,
+        roles=frozenset(roles),
+    )
+
+
+def _read_plan_with_fallback(
+    *,
+    reader: ArtifactPackageReader,
+    package_path: str | Path,
+    audience: AudienceContext,
+    profile: str,
+    all_members: Sequence[ArtifactMember],
+) -> tuple[dict[str, Any], list[str]]:
+    try:
+        return reader.ai_index(audience, profile), []
+    except ArtifactPackageError as error:
+        if error.reason != "artifact_ai_index_invalid":
+            raise
+
+    ai_index = _read_ai_index_root(package_path)
+    missing_refs = _missing_profile_refs(ai_index, profile, all_members)
+    try:
+        visible_members = reader.members(audience)
+    except ArtifactPackageError:
+        visible_members = ()
+    visible_member_ids = {member.id for member in visible_members}
+    profile_data = _profile_data(ai_index, profile)
+    read_first_refs = _string_list(profile_data.get("readFirst"))
+    read_on_demand_refs = _string_list(profile_data.get("readOnDemand"))
+    forbidden_refs = _string_list(profile_data.get("forbidden"))
+    read_first = _resolve_member_refs(read_first_refs, visible_members, forbidden_refs)
+    read_on_demand = _resolve_member_refs(read_on_demand_refs, visible_members, forbidden_refs)
+    return (
+        {
+            "readFirst": read_first,
+            "readOnDemand": read_on_demand,
+            "forbidden": [],
+            "tokenBudgetHints": {},
+            "entityIndex": _visible_index_entries(
+                ai_index.get("entityIndex"),
+                visible_member_ids,
+            ),
+            "chunkRefs": _visible_index_entries(
+                ai_index.get("chunkRefs"),
+                visible_member_ids,
+            ),
+        },
+        missing_refs,
+    )
+
+
+def _read_ai_index_root(package_path: str | Path) -> dict[str, Any]:
+    path = Path(package_path)
+    try:
+        if path.is_file() and is_zipfile(path):
+            with ZipFile(path, "r") as archive:
+                data = json.loads(archive.read("ai-index.json"))
+        else:
+            data = json.loads((path / "ai-index.json").read_bytes())
+    except (OSError, KeyError, BadZipFile, LargeZipFile, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _profile_data(ai_index: dict[str, Any], profile: str) -> dict[str, Any]:
+    read_profiles = ai_index.get("readProfiles")
+    if not isinstance(read_profiles, dict):
+        return {}
+    profile_data = read_profiles.get(profile)
+    return profile_data if isinstance(profile_data, dict) else {}
+
+
+def _missing_profile_refs(
+    ai_index: dict[str, Any],
+    profile: str,
+    members: Sequence[ArtifactMember],
+) -> list[str]:
+    profile_data = _profile_data(ai_index, profile)
+    optional_refs = set(_string_list(profile_data.get("optionalRefs")))
+    refs = [
+        *_string_list(profile_data.get("readFirst")),
+        *_string_list(profile_data.get("readOnDemand")),
+    ]
+    missing: list[str] = []
+    for ref in refs:
+        if ref in optional_refs:
+            continue
+        if not any(_selector_matches_member(ref, member) for member in members):
+            missing.append(ref)
+    return missing
+
+
+def _string_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str)]
+
+
+def _resolve_member_refs(
+    refs: Sequence[str],
+    members: Sequence[ArtifactMember],
+    forbidden_refs: Sequence[str],
+) -> list[str]:
+    resolved: list[str] = []
+    for ref in refs:
+        for member in members:
+            if member.id in resolved:
+                continue
+            if any(_selector_matches_member(forbidden, member) for forbidden in forbidden_refs):
+                continue
+            if _selector_matches_member(ref, member):
+                resolved.append(member.id)
+    return resolved
+
+
+def _selector_matches_member(selector: str, member: ArtifactMember) -> bool:
+    if selector.startswith("role:"):
+        return member.role == selector.removeprefix("role:")
+    return fnmatchcase(member.id, selector)
+
+
+def _visible_index_entries(value: Any, visible_member_ids: set[str]) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    return [
+        entry
+        for entry in value
+        if isinstance(entry, dict)
+        and isinstance(entry.get("memberId"), str)
+        and entry["memberId"] in visible_member_ids
+    ]
+
+
+def _member_prompt_summary(member: ArtifactMember) -> dict[str, Any]:
+    return {
+        "id": member.id,
+        "role": member.role,
+        "visibility": member.visibility,
+        "summary": member.summary,
+    }
+
+
+def _find_current_scene_entry(
+    entity_index: Sequence[Any],
+    current_scene_id: str | None,
+) -> dict[str, Any] | None:
+    if current_scene_id is None:
+        return None
+    for entry in entity_index:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("type") == "scene" and entry.get("id") == current_scene_id:
+            return entry
+    return None
+
+
+def _find_scene_in_read_first_members(
+    *,
+    reader: ArtifactPackageReader,
+    audience: AudienceContext,
+    read_first_member_ids: Sequence[str],
+    current_scene_id: str | None,
+    scenario_cache: dict[str, Any],
+) -> dict[str, Any] | None:
+    if current_scene_id is None:
+        return None
+    for member_id in read_first_member_ids:
+        scenario_data = scenario_cache.get(member_id)
+        if scenario_data is None:
+            scenario_data = _read_json_member(reader, member_id, audience)
+            if scenario_data is not None:
+                scenario_cache[member_id] = scenario_data
+        if not isinstance(scenario_data, dict):
+            continue
+        scenes = scenario_data.get("scenes")
+        if not isinstance(scenes, list):
+            continue
+        for scene in scenes:
+            if isinstance(scene, dict) and scene.get("id") == current_scene_id:
+                return scene
+    return None
+
+
+def _selected_entities_from_index(
+    *,
+    reader: ArtifactPackageReader,
+    audience: AudienceContext,
+    entity_index: Sequence[Any],
+    mentioned_ids: set[str],
+    scenario_cache: dict[str, Any],
+) -> list[dict[str, Any]]:
+    selected: list[dict[str, Any]] = []
+    for entry in entity_index:
+        if not isinstance(entry, dict):
+            continue
+        entity_id = entry.get("id")
+        member_id = entry.get("memberId")
+        if not isinstance(entity_id, str) or entity_id not in mentioned_ids:
+            continue
+        if not isinstance(member_id, str):
+            continue
+        member_payload = scenario_cache.get(member_id)
+        if member_payload is None:
+            member_payload = _read_json_member(reader, member_id, audience)
+            if member_payload is not None:
+                scenario_cache[member_id] = member_payload
+        entity_payload = _entity_payload_from_entry(member_payload, entry)
+        if entity_payload is None:
+            entity_payload = {
+                "id": entity_id,
+                "type": entry.get("type"),
+                "summary": entry.get("summary"),
+            }
+        if isinstance(entity_payload, dict):
+            entity_payload = {**entity_payload, "memberId": member_id}
+            selected.append(entity_payload)
+    return selected
+
+
+def _entity_payload_from_entry(
+    member_payload: Any,
+    entry: dict[str, Any],
+) -> dict[str, Any] | None:
+    json_pointer = entry.get("jsonPointer")
+    entity_payload = (
+        _json_pointer_get(member_payload, json_pointer)
+        if isinstance(json_pointer, str)
+        else None
+    )
+    if isinstance(entity_payload, dict):
+        return entity_payload
+    entity_id = entry.get("id")
+    if isinstance(entity_id, str) and isinstance(member_payload, dict):
+        for collection_name in ("scenes", "npcs", "entities"):
+            collection = member_payload.get(collection_name)
+            if not isinstance(collection, list):
+                continue
+            for item in collection:
+                if isinstance(item, dict) and item.get("id") == entity_id:
+                    return item
+    return None
+
+
+def _json_pointer_get(value: Any, pointer: str) -> Any:
+    if pointer == "":
+        return value
+    if not pointer.startswith("/"):
+        return None
+    current = value
+    for raw_part in pointer.split("/")[1:]:
+        part = raw_part.replace("~1", "/").replace("~0", "~")
+        if isinstance(current, list):
+            try:
+                current = current[int(part)]
+            except (ValueError, IndexError):
+                return None
+        elif isinstance(current, dict):
+            if part not in current:
+                return None
+            current = current[part]
+        else:
+            return None
+    return current
+
+
+def _read_json_member(
+    reader: ArtifactPackageReader,
+    member_id: str,
+    audience: AudienceContext,
+) -> Any | None:
+    try:
+        result = reader.read_member(member_id, audience)
+    except ArtifactPackageError:
+        return None
+    return result.json
+
+
+def _private_payload_matches_seat(value: Any, seat_id: str) -> bool:
+    return isinstance(value, dict) and value.get("seatId") == seat_id
+
+
+def _matching_chunk_ids(
+    chunk_refs: Sequence[Any],
+    current_scene_id: str | None,
+    current_scene_entry: dict[str, Any] | None,
+) -> list[str]:
+    if current_scene_id is None:
+        return []
+    current_pointer = (
+        current_scene_entry.get("jsonPointer")
+        if isinstance(current_scene_entry, dict)
+        else None
+    )
+    matching: list[str] = []
+    for chunk in chunk_refs:
+        if not isinstance(chunk, dict):
+            continue
+        chunk_id = _chunk_id(chunk)
+        if chunk_id is None:
+            continue
+        if current_scene_id in chunk_id or (
+            isinstance(current_pointer, str) and chunk.get("jsonPointer") == current_pointer
+        ):
+            matching.append(chunk_id)
+    return matching
+
+
+def _chunk_id(chunk: dict[str, Any]) -> str | None:
+    chunk_id = chunk.get("id")
+    if isinstance(chunk_id, str):
+        return chunk_id
+    member_id = chunk.get("memberId")
+    json_pointer = chunk.get("jsonPointer")
+    if isinstance(member_id, str) and isinstance(json_pointer, str):
+        return f"{member_id}{json_pointer}"
+    return None
+
+
+def _chunk_summary_payload(chunk: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": _chunk_id(chunk),
+        "memberId": chunk.get("memberId"),
+        "jsonPointer": chunk.get("jsonPointer"),
+    }
+
+
+def _mentioned_entity_ids(
+    explicit_ids: Sequence[str],
+    messages: Sequence[dict],
+) -> set[str]:
+    mentioned = {item for item in explicit_ids if isinstance(item, str)}
+    message_text = " ".join(
+        str(message.get("content", ""))
+        for message in messages
+        if isinstance(message, dict)
+    )
+    for candidate in re.findall(r"\b[A-Za-z][A-Za-z0-9_.:-]*\b", message_text):
+        if "_" in candidate or "." in candidate:
+            mentioned.add(candidate)
+    return mentioned
+
+
+def _dict_value(value: Any) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _sequence_value(value: Any) -> list:
+    return value if isinstance(value, list) else []
+
+
+def _take_last(items: Sequence[Any], limit: int) -> Sequence[Any]:
+    if limit <= 0:
+        return ()
+    return items[-limit:]
+
+
+def _string_value(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _append_unique(items: list[str], item: str) -> None:
+    if item not in items:
+        items.append(item)
+
+
+def _new_items(items: Sequence[str], existing: Sequence[str]) -> list[str]:
+    seen = set(existing)
+    result: list[str] = []
+    for item in items:
+        if item not in seen:
+            result.append(item)
+            seen.add(item)
+    return result
+
+
+def _dedupe_diagnostics(
+    diagnostics: Sequence[RuntimeContextMemberDiagnostic],
+) -> list[RuntimeContextMemberDiagnostic]:
+    seen: set[tuple[str, str]] = set()
+    result: list[RuntimeContextMemberDiagnostic] = []
+    for diagnostic in diagnostics:
+        key = (diagnostic.member_id, diagnostic.reason)
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(diagnostic)
+    return result
 
 
 def estimate_tokens(value: Any) -> int:
@@ -301,6 +942,7 @@ __all__ = [
     "TOOL_RESULT_TRUNCATED",
     "UNSUPPORTED_MEDIA_TYPE",
     "BudgetedRuntimeContext",
+    "RuntimeContextBuilder",
     "RuntimeContextBudget",
     "RuntimeContextDiagnostics",
     "RuntimeContextMemberDiagnostic",
