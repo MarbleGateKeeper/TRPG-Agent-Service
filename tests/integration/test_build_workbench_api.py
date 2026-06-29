@@ -1502,6 +1502,16 @@ def test_seal_endpoint_updates_sealed_artifact_metadata_to_final_retention(
             "sealedArtifacts"
         ]["scenario"]
     assert sealed_artifact["retentionExpiresAt"] == final_retention
+    assert sealed_artifact["kind"] == "artifact-package"
+    assert sealed_artifact["domainType"] == "scenario"
+    assert sealed_artifact["packageFormatVersion"] == "1.0"
+    assert sealed_artifact["packageKind"] == "artifact-package"
+    assert sealed_artifact["stageProducedBy"] == "build"
+    assert sealed_artifact["stageHandoffTo"] == "prepare"
+    assert sealed_artifact["primaryMemberId"] == "scenario.main"
+    assert sealed_artifact["manifest"]["id"] == "cobalt-observatory"
+    assert sealed_artifact["manifest"]["domainType"] == "scenario"
+    assert sealed_artifact["manifestSummary"]["id"] == "cobalt-observatory"
 
 
 def test_sealed_token_can_download_until_retention_expires(tmp_path):

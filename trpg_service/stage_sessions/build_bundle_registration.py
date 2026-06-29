@@ -126,9 +126,12 @@ class BuildArtifactRegistrar:
             "sizeBytes": artifact.size_bytes,
             "validationStatus": artifact.validation_status,
             "packageFormatVersion": artifact.package_format_version,
+            "packageKind": artifact.package_kind,
             "domainType": artifact.domain_type,
             "stageProducedBy": artifact.stage_produced_by,
             "stageHandoffTo": artifact.stage_handoff_to,
+            "primaryMemberId": artifact.primary_member_id,
+            "manifest": _safe_manifest(artifact.manifest),
             "draftId": draft_id,
             "manifestSummary": manifest_summary(artifact.manifest),
         }
@@ -136,6 +139,21 @@ class BuildArtifactRegistrar:
         if retention_expires_at is not None:
             metadata["retentionExpiresAt"] = retention_expires_at
         sealed_artifacts[product_type] = metadata
+
+
+def stage_artifact_payload(artifact: ArtifactRecord) -> dict:
+    return {
+        "artifactId": artifact.id,
+        "kind": artifact.kind,
+        "validationStatus": artifact.validation_status,
+        "packageFormatVersion": artifact.package_format_version,
+        "packageKind": artifact.package_kind,
+        "domainType": artifact.domain_type,
+        "stageProducedBy": artifact.stage_produced_by,
+        "stageHandoffTo": artifact.stage_handoff_to,
+        "primaryMemberId": artifact.primary_member_id,
+        "manifest": _safe_manifest(artifact.manifest),
+    }
 
 
 def manifest_summary(manifest) -> dict:
@@ -172,6 +190,18 @@ def manifest_summary(manifest) -> dict:
         )
         if key in manifest
     }
+
+
+def _safe_manifest(value):
+    if isinstance(value, dict):
+        return {
+            key: _safe_manifest(item)
+            for key, item in value.items()
+            if key != "sourcePath"
+        }
+    if isinstance(value, list):
+        return [_safe_manifest(item) for item in value]
+    return value
 
 
 def runtime_source_context(workspace: dict) -> dict:

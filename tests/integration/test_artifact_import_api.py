@@ -17,6 +17,9 @@ from trpg_service.artifact_packages import (
 )
 from trpg_service.config import Settings
 from trpg_service.main import create_app
+from trpg_service.storage.db import session_scope
+from trpg_service.storage.models import ArtifactRecord
+from trpg_service.storage.repositories import add_artifact
 from trpg_service.stage_sessions.prepare_tools import PrepareStageTools
 from trpg_service.stage_sessions.run_tools import RunStageTools
 
@@ -273,6 +276,66 @@ def test_import_api_exposes_artifact_package_v1_metadata(tmp_path):
     assert payload["manifest"]["id"] == "scenario.dragon-gate"
     assert payload["source"]["groupId"] == "100"
     assert "sourcePath" not in payload["source"]
+
+
+def test_artifact_detail_suppresses_legacy_bundle_fields_for_v1_package(tmp_path):
+    client = make_client(tmp_path)
+    manifest = {
+        "artifactFormatVersion": "1.0",
+        "packageKind": "artifact-package",
+        "domainType": "scenario",
+        "schemaVersion": "1.0",
+        "id": "scenario.stage-created",
+        "stage": {"producedBy": "build", "handoffTo": "prepare"},
+        "primaryMemberId": "scenario.main",
+        "sourcePath": str(tmp_path / "should-not-leak"),
+    }
+    with session_scope(client.app.state.engine) as session:
+        artifact = add_artifact(
+            session,
+            ArtifactRecord(
+                kind="artifact-package",
+                project_id=None,
+                path="memory://stage-created",
+                sha256="6" * 64,
+                size_bytes=123,
+                schema_name=None,
+                validation_status="valid",
+                validation_report=None,
+                bundle_status="valid",
+                bundle_manifest={"bundleType": "scenario"},
+                package_format_version="1.0",
+                package_kind="artifact-package",
+                domain_type="scenario",
+                stage_produced_by="build",
+                stage_handoff_to="prepare",
+                primary_member_id="scenario.main",
+                manifest=manifest,
+                source={
+                    "type": "build-world-stage",
+                    "sourcePath": str(tmp_path / "source"),
+                },
+            ),
+        )
+        artifact_id = artifact.id
+
+    response = client.get(f"/artifacts/{artifact_id}")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["kind"] == "artifact-package"
+    assert payload["packageFormatVersion"] == "1.0"
+    assert payload["packageKind"] == "artifact-package"
+    assert payload["domainType"] == "scenario"
+    assert payload["stageProducedBy"] == "build"
+    assert payload["stageHandoffTo"] == "prepare"
+    assert payload["primaryMemberId"] == "scenario.main"
+    assert payload["manifest"]["id"] == "scenario.stage-created"
+    assert "bundleStatus" not in payload
+    assert "bundleManifest" not in payload
+    assert "sourcePath" not in payload["manifest"]
+    assert "sourcePath" not in payload["source"]
+    assert str(tmp_path) not in json.dumps(payload)
 
 
 def test_import_api_does_not_treat_partial_manifest_as_artifact_package(tmp_path):

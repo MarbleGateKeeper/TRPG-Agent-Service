@@ -24,6 +24,7 @@ from trpg_service.storage.repositories import (
     upsert_napcat_binding,
 )
 from trpg_service.storage.run_artifacts import register_initial_run_from_prepared_bundle
+from trpg_service.stage_sessions.build_bundle_registration import stage_artifact_payload
 from trpg_service.stage_sessions.artifact_visibility import artifact_visible_to_workspace
 
 MAX_SCENARIO_SLICE_IDS = 20
@@ -270,6 +271,7 @@ class RunStageTools:
                 "runId": run.id,
                 "preparedBundleArtifactId": artifact_id,
                 "currentRunArtifactId": initial_run_artifact.id,
+                "currentRunArtifact": stage_artifact_payload(initial_run_artifact),
             }
         run_workspace = workspace.setdefault("runWorkspace", {})
         run_workspace["activeRun"] = active_run

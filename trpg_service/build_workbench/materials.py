@@ -566,6 +566,8 @@ def safe_artifact_summary(engine: Engine, artifact_id: str | None) -> dict | Non
 
 
 def _include_legacy_bundle_fields(artifact) -> bool:
+    if artifact.kind == ArtifactKind.ARTIFACT_PACKAGE.value:
+        return False
     if artifact.kind != ArtifactKind.ARTIFACT_PACKAGE.value and artifact.kind.endswith("-bundle"):
         return True
     if artifact.bundle_manifest is not None:

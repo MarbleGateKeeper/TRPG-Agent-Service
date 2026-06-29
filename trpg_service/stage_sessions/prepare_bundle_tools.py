@@ -34,6 +34,7 @@ from trpg_service.runners.prepare_lobby import PrepareLobbyError, load_scenario_
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact, get_artifact
+from trpg_service.stage_sessions.build_bundle_registration import stage_artifact_payload
 from trpg_service.stage_sessions.prepare_safety import missing_private_safety_term_error
 
 
@@ -203,10 +204,9 @@ class StagePrepareBundleTools:
                 workspace=workspace,
             )
             prepared_bundle = {
-                "artifactId": artifact.id,
+                **stage_artifact_payload(artifact),
                 "draftId": draft["id"],
                 "sourceArtifactId": source_artifact_id,
-                "validationStatus": artifact.validation_status,
             }
             prepared_bundle_workspace = {**prepared_bundle, "path": artifact.path}
 

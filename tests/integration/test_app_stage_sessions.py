@@ -25,6 +25,7 @@ from trpg_service.main import create_app
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
 from trpg_service.stage_sessions.build_ledger_tools import StageBuildLedgerTools
 from trpg_service.stage_sessions.build_tools import StageBuildTools
+from trpg_service.stage_sessions.prepare_bundle_tools import StagePrepareBundleTools
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import (
@@ -495,6 +496,182 @@ def stage_build_playable_scenario() -> dict:
             "dimensions": [{"id": "fire", "name": "Fire"}],
         },
     }
+
+
+def assert_v1_package_payload(
+    payload: dict,
+    *,
+    domain_type: str,
+    produced_by: str,
+    handoff_to: str,
+    primary_member_id: str,
+) -> None:
+    assert payload["kind"] == "artifact-package"
+    assert payload["domainType"] == domain_type
+    assert payload["packageFormatVersion"] == "1.0"
+    assert payload["packageKind"] == "artifact-package"
+    assert payload["stageProducedBy"] == produced_by
+    assert payload["stageHandoffTo"] == handoff_to
+    assert payload["primaryMemberId"] == primary_member_id
+    assert payload["manifest"]["artifactFormatVersion"] == "1.0"
+    assert payload["manifest"]["packageKind"] == "artifact-package"
+    assert payload["manifest"]["domainType"] == domain_type
+    assert payload["manifest"]["stage"] == {
+        "producedBy": produced_by,
+        "handoffTo": handoff_to,
+    }
+    assert payload["manifest"]["primaryMemberId"] == primary_member_id
+    assert "path" not in payload
+
+
+def ready_build_stage_workspace(scenario: dict) -> dict:
+    draft_id = "draft_scn_1"
+    confirmation = {
+        "status": "accepted",
+        "summary": "Confirmed.",
+        "sourceEventIds": ["evt_confirm"],
+        "appliesToDraftId": draft_id,
+        "appliesToDraftVersion": 1,
+    }
+    return {
+        "draftVersions": [
+            {
+                "id": draft_id,
+                "draftType": "scenario",
+                "version": 1,
+                "title": "Dragon Gate",
+                "content": scenario,
+                "sourceEventIds": ["evt_draft"],
+                "validation": {"ok": True},
+            }
+        ],
+        "buildWorkspace": {
+            "confirmationLedgers": {
+                "scenario": {
+                    "productType": "scenario",
+                    "milestones": {
+                        milestone: dict(confirmation)
+                        for milestone in (
+                            "scope_budget",
+                            "diverse_skeleton",
+                            "default_timeline",
+                            "beats_details_sea",
+                            "player_packaging",
+                        )
+                    },
+                    "requiredConfirmations": [
+                        dict(confirmation, kind="difficulty-presets"),
+                        dict(confirmation, kind="rules-full-mechanics"),
+                    ],
+                    "clearanceItems": [],
+                }
+            },
+            "canonFidelityReports": {
+                "scenario": [
+                    {
+                        "draftId": draft_id,
+                        "draftVersion": 1,
+                        "status": "passed",
+                        "issues": [],
+                    }
+                ]
+            },
+        },
+    }
+
+
+def prepared_stage_workspace(source_artifact_id: str) -> dict:
+    session_doc = {
+        "meta": {"scenarioId": "dragon-gate", "schemaVersion": "0.1"},
+        "playerCharacters": [{"id": "pc_1", "name": "Lin", "stats": {}}],
+        "selectedDifficulty": "normal",
+        "selectedOptionalRules": [],
+        "safety": {"stopSignal": "pause"},
+    }
+    return {
+        "prepareWorkspace": {
+            "sourceScenario": {"artifactId": source_artifact_id},
+            "confirmationLedger": {
+                "playerCharacters": [
+                    {
+                        "pcId": "pc_1",
+                        "summary": "Lin is confirmed.",
+                        "sourceEventIds": ["evt_pc"],
+                    }
+                ],
+                "table": {
+                    "summary": "Table setup is confirmed.",
+                    "sourceEventIds": ["evt_table"],
+                },
+            },
+        },
+        "draftVersions": [
+            {
+                "id": "draft_session_1",
+                "draftType": "session",
+                "version": 1,
+                "title": "Dragon Gate Table",
+                "content": session_doc,
+                "sourceEventIds": ["evt_session"],
+            }
+        ],
+    }
+
+
+def test_seal_scenario_bundle_returns_v1_package_metadata(tmp_path):
+    app = make_app(tmp_path)
+    tools = StageBuildBundleTools(
+        engine=app.state.engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=AlwaysOkValidationBridge(),
+        bundle_bridge=AlwaysOkBundleBridge(),
+    )
+    workspace = ready_build_stage_workspace(stage_build_playable_scenario())
+
+    result = tools.seal_scenario_bundle(
+        {"draftId": "draft_scn_1", "bundleId": "dragon-gate", "sealId": "seal-scn"},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert_v1_package_payload(
+        result["scenarioBundle"],
+        domain_type="scenario",
+        produced_by="build",
+        handoff_to="prepare",
+        primary_member_id="scenario.main",
+    )
+    assert result["scenarioBundle"]["manifest"]["id"] == "dragon-gate"
+    assert str(tmp_path) not in json.dumps(result["scenarioBundle"])
+
+
+def test_seal_prepared_bundle_returns_v1_package_metadata(tmp_path):
+    app = make_app(tmp_path)
+    source_artifact_id = add_scenario_artifact(app)
+    tools = StagePrepareBundleTools(
+        engine=app.state.engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=AlwaysOkValidationBridge(),
+        bundle_bridge=AlwaysOkBundleBridge(),
+    )
+    workspace = prepared_stage_workspace(source_artifact_id)
+
+    result = tools.seal_prepared_bundle(
+        {"draftId": "draft_session_1", "bundleId": "dragon-table", "sealId": "seal-prep"},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert_v1_package_payload(
+        result["preparedBundle"],
+        domain_type="prepared-session",
+        produced_by="prepare",
+        handoff_to="run",
+        primary_member_id="session.public",
+    )
+    assert result["preparedBundle"]["sourceArtifactId"] == source_artifact_id
+    assert result["preparedBundle"]["manifest"]["id"] == "dragon-table.prepared-session"
+    assert str(tmp_path) not in json.dumps(result["preparedBundle"])
 
 
 def add_real_prepared_artifact(app, bundle_path: Path) -> str:

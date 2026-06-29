@@ -7,9 +7,13 @@ import json
 from pathlib import Path
 from zipfile import ZipFile
 
-from trpg_service.build_workbench.materials import BuildWorkbenchMaterialService
+from trpg_service.build_workbench.materials import (
+    BuildWorkbenchMaterialService,
+    safe_artifact_summary,
+)
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
-from trpg_service.storage.models import StageSessionRecord
+from trpg_service.storage.models import ArtifactRecord, StageSessionRecord
+from trpg_service.storage.repositories import add_artifact
 
 
 NOW = datetime(2026, 6, 26, 9, 0, tzinfo=timezone.utc)
@@ -180,6 +184,64 @@ def test_bundle_upload_imports_artifact_and_records_verified_material(tmp_path):
     assert material["bundleStatus"] == "valid"
     assert material["bundleManifest"] == manifest
     assert material["parseStatus"] == "recognized"
+
+
+def test_safe_artifact_summary_suppresses_legacy_bundle_fields_for_v1_package(tmp_path):
+    engine = _create_engine(tmp_path)
+    manifest = {
+        "artifactFormatVersion": "1.0",
+        "packageKind": "artifact-package",
+        "domainType": "scenario",
+        "schemaVersion": "1.0",
+        "id": "scenario.stage-created",
+        "stage": {"producedBy": "build", "handoffTo": "prepare"},
+        "primaryMemberId": "scenario.main",
+        "sourcePath": str(tmp_path / "should-not-leak"),
+    }
+    with session_scope(engine) as session:
+        artifact = add_artifact(
+            session,
+            ArtifactRecord(
+                kind="artifact-package",
+                project_id=None,
+                path="memory://stage-created",
+                sha256="6" * 64,
+                size_bytes=123,
+                schema_name=None,
+                validation_status="valid",
+                validation_report=None,
+                bundle_status="valid",
+                bundle_manifest={"bundleType": "scenario"},
+                package_format_version="1.0",
+                package_kind="artifact-package",
+                domain_type="scenario",
+                stage_produced_by="build",
+                stage_handoff_to="prepare",
+                primary_member_id="scenario.main",
+                manifest=manifest,
+                source={
+                    "type": "build-world-stage",
+                    "sourcePath": str(tmp_path / "source"),
+                },
+            ),
+        )
+        artifact_id = artifact.id
+
+    summary = safe_artifact_summary(engine, artifact_id)
+
+    assert summary["kind"] == "artifact-package"
+    assert summary["packageFormatVersion"] == "1.0"
+    assert summary["packageKind"] == "artifact-package"
+    assert summary["domainType"] == "scenario"
+    assert summary["stageProducedBy"] == "build"
+    assert summary["stageHandoffTo"] == "prepare"
+    assert summary["primaryMemberId"] == "scenario.main"
+    assert summary["manifest"]["id"] == "scenario.stage-created"
+    assert "bundleStatus" not in summary
+    assert "bundleManifest" not in summary
+    assert "sourcePath" not in summary["manifest"]
+    assert "sourcePath" not in summary["source"]
+    assert str(tmp_path) not in json.dumps(summary)
 
 
 def test_later_material_import_refreshes_build_workbench_material_index(tmp_path):

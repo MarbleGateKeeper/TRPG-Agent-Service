@@ -61,6 +61,8 @@ def artifact_payload(artifact) -> dict:
 
 
 def _include_legacy_bundle_fields(artifact) -> bool:
+    if artifact.kind == "artifact-package":
+        return False
     if artifact.kind != "artifact-package" and artifact.kind.endswith("-bundle"):
         return True
     if artifact.bundle_manifest is not None:

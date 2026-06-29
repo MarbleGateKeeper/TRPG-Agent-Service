@@ -17,6 +17,7 @@ from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.stage_sessions.build_bundle_preseal import BuildPresealPolicy
 from trpg_service.stage_sessions.build_bundle_registration import BuildArtifactRegistrar
+from trpg_service.stage_sessions.build_bundle_registration import stage_artifact_payload
 from trpg_service.stage_sessions.build_bundle_rule_package import RulePackageSourcePolicy
 from trpg_service.stage_sessions.build_bundle_rule_package import (
     relative_member as bundle_relative_member,
@@ -122,12 +123,8 @@ class StageBuildBundleTools:
                 workspace=workspace,
             )
             scenario_bundle = {
-                "artifactId": artifact.id,
+                **stage_artifact_payload(artifact),
                 "draftId": draft["id"],
-                "kind": artifact.kind,
-                "domainType": artifact.domain_type,
-                "packageFormatVersion": artifact.package_format_version,
-                "validationStatus": artifact.validation_status,
             }
             scenario_bundle_workspace = {**scenario_bundle, "path": artifact.path}
             registrar.record_sealed_workbench_artifact(
