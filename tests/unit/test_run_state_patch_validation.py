@@ -140,6 +140,30 @@ def test_patch_validator_rejects_unknown_scene_reference():
     assert result.reasons == (RUN_STATE_PATCH_UNKNOWN_REFERENCE,)
 
 
+def test_patch_validator_rejects_non_scalar_scene_reference_without_raising():
+    patch = {
+        "edits": [
+            {
+                "op": "set",
+                "path": "position.scene",
+                "value": {"id": "scene_unknown"},
+            },
+        ],
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=make_run_state(),
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is False
+    assert result.accepted_patch is None
+    assert result.rejected_edits == tuple(patch["edits"])
+    assert result.reasons == (RUN_STATE_PATCH_UNKNOWN_REFERENCE,)
+
+
 def test_patch_validator_rejects_clock_regression():
     patch = {
         "edits": [
@@ -162,6 +186,30 @@ def test_patch_validator_rejects_clock_regression():
     assert result.accepted_patch is None
     assert result.rejected_edits == tuple(patch["edits"])
     assert result.reasons == (RUN_STATE_PATCH_CLOCK_REGRESSION,)
+
+
+def test_patch_validator_rejects_indexed_clock_tick_regression():
+    for path in (
+        "worldState.overlay.clocks[0].ticks",
+        "worldState.overlay.clocks.0.ticks",
+    ):
+        patch = {
+            "edits": [
+                {"op": "set", "path": path, "value": 1},
+            ],
+        }
+
+        result = RunStatePatchValidator().validate(
+            run_state=make_run_state(),
+            patch=patch,
+            context=make_context(make_known_refs()),
+        )
+
+        assert_result_contract(result)
+        assert result.ok is False
+        assert result.accepted_patch is None
+        assert result.rejected_edits == tuple(patch["edits"])
+        assert result.reasons == (RUN_STATE_PATCH_CLOCK_REGRESSION,)
 
 
 def test_patch_validator_rejects_party_resource_outside_declared_range():
@@ -227,6 +275,42 @@ def test_patch_validator_rejects_rule_controlled_edit_without_rule_trace():
     assert result.accepted_patch is None
     assert result.rejected_edits == tuple(patch["edits"])
     assert result.reasons == (MISSING_MANDATORY_RULE_CALL,)
+
+
+def test_patch_validator_rejects_rule_controlled_parent_edit_without_rule_trace():
+    patch = {
+        "edits": [
+            {"op": "set", "path": "party.0.stats", "value": {"hp": 6}},
+        ],
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=make_run_state(),
+        patch=patch,
+        context=make_context(
+            make_known_refs(),
+            rule_controlled_paths=frozenset({"party.0.stats.hp"}),
+        ),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is False
+    assert result.accepted_patch is None
+    assert result.rejected_edits == tuple(patch["edits"])
+    assert result.reasons == (MISSING_MANDATORY_RULE_CALL,)
+
+    satisfied_result = RunStatePatchValidator().validate(
+        run_state=make_run_state(),
+        patch=patch,
+        context=make_context(
+            make_known_refs(),
+            rule_controlled_paths=frozenset({"party.0.stats.hp"}),
+            successful_rule_trace_paths=frozenset({"party.0.stats.hp"}),
+        ),
+    )
+
+    assert_result_contract(satisfied_result)
+    assert satisfied_result.ok is True
 
 
 def test_patch_validator_does_not_mutate_run_state():

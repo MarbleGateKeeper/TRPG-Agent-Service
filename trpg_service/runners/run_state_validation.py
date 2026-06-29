@@ -282,7 +282,7 @@ def _validate_known_references(
         context.known_scene_ids
         and isinstance(last_token, str)
         and last_token in _REFERENCE_SCENE_KEYS
-        and value not in context.known_scene_ids
+        and _is_unknown_reference(value, context.known_scene_ids)
     ):
         return RunStatePatchIssue(
             reason=RUN_STATE_PATCH_UNKNOWN_REFERENCE,
@@ -295,7 +295,7 @@ def _validate_known_references(
         context.known_location_ids
         and isinstance(last_token, str)
         and last_token in _REFERENCE_LOCATION_KEYS
-        and value not in context.known_location_ids
+        and _is_unknown_reference(value, context.known_location_ids)
     ):
         return RunStatePatchIssue(
             reason=RUN_STATE_PATCH_UNKNOWN_REFERENCE,
@@ -309,7 +309,7 @@ def _validate_known_references(
             if (
                 context.known_scene_ids
                 and key in _REFERENCE_SCENE_KEYS
-                and candidate not in context.known_scene_ids
+                and _is_unknown_reference(candidate, context.known_scene_ids)
             ):
                 return RunStatePatchIssue(
                     reason=RUN_STATE_PATCH_UNKNOWN_REFERENCE,
@@ -320,7 +320,7 @@ def _validate_known_references(
             if (
                 context.known_location_ids
                 and key in _REFERENCE_LOCATION_KEYS
-                and candidate not in context.known_location_ids
+                and _is_unknown_reference(candidate, context.known_location_ids)
             ):
                 return RunStatePatchIssue(
                     reason=RUN_STATE_PATCH_UNKNOWN_REFERENCE,
@@ -330,6 +330,10 @@ def _validate_known_references(
                 )
 
     return None
+
+
+def _is_unknown_reference(value: Any, known_ids: frozenset[str]) -> bool:
+    return not isinstance(value, str) or value not in known_ids
 
 
 def _validate_clock_monotonicity(
@@ -421,15 +425,20 @@ def _validate_rule_trace_requirement(
     context: RunStateInvariantContext,
 ) -> RunStatePatchIssue | None:
     edit_path = edit["path"]
-    if not any(
-        _path_is_exact_or_under(edit_path, controlled_path)
+    overlapped_controlled_paths = tuple(
+        controlled_path
         for controlled_path in context.rule_controlled_paths
-    ):
+        if _paths_overlap(edit_path, controlled_path)
+    )
+    if not overlapped_controlled_paths:
         return None
 
-    if any(
-        _path_is_exact_or_under(edit_path, trace_path)
-        for trace_path in context.successful_rule_trace_paths
+    if all(
+        any(
+            _paths_overlap(trace_path, controlled_path) and _paths_overlap(trace_path, edit_path)
+            for trace_path in context.successful_rule_trace_paths
+        )
+        for controlled_path in overlapped_controlled_paths
     ):
         return None
 
@@ -490,9 +499,9 @@ def _clock_id_for_tick_path(
     run_state: dict,
     path_tokens: tuple[str | int, ...],
 ) -> str | None:
-    if len(path_tokens) < 5 or path_tokens[3] != "clocks":
+    if len(path_tokens) < 5:
         return None
-    index = path_tokens[4]
+    index = path_tokens[3]
     if not isinstance(index, int):
         return None
     clocks = run_state.get("worldState", {}).get("overlay", {}).get("clocks", [])
@@ -604,6 +613,21 @@ def _path_is_exact_or_under(path: str, candidate_prefix: str) -> bool:
     if path_tokens is None or prefix_tokens is None:
         return path == candidate_prefix or path.startswith(f"{candidate_prefix}.")
     return _tokens_start_with(path_tokens, prefix_tokens)
+
+
+def _paths_overlap(path: str, other_path: str) -> bool:
+    path_tokens = _parse_patch_path(path)
+    other_tokens = _parse_patch_path(other_path)
+    if path_tokens is None or other_tokens is None:
+        return (
+            path == other_path
+            or path.startswith(f"{other_path}.")
+            or other_path.startswith(f"{path}.")
+        )
+    return _tokens_start_with(path_tokens, other_tokens) or _tokens_start_with(
+        other_tokens,
+        path_tokens,
+    )
 
 
 def _tokens_start_with(
