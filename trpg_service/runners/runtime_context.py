@@ -417,23 +417,30 @@ class RuntimeContextBuilder:
                     continue
                 if (
                     member.role == "session-seat-private"
-                    and request.current_seat_id is not None
-                    and private_seat_context is None
                 ):
-                    private_payload = _read_authorized_private_member(
-                        reader=reader,
-                        member_id=member_id,
-                        manifest_source=manifest.source,
-                        request=request,
-                    )
-                    if private_payload is not None:
-                        private_seat_context = _fit_member_payload(
-                            member_id,
-                            private_payload,
-                            budget.max_member_tokens,
-                            truncated_members,
+                    if request.current_seat_id is not None and private_seat_context is None:
+                        private_payload = _read_authorized_private_member(
+                            reader=reader,
+                            member_id=member_id,
+                            manifest_source=manifest.source,
+                            request=request,
                         )
-                        _append_unique(selected_member_ids, member_id)
+                        if private_payload is not None:
+                            private_seat_context = _fit_member_payload(
+                                member_id,
+                                private_payload,
+                                budget.max_member_tokens,
+                                truncated_members,
+                            )
+                            _append_unique(selected_member_ids, member_id)
+                    continue
+                omitted_members.append(
+                    RuntimeContextMemberDiagnostic(
+                        member_id=member.id,
+                        reason=OVER_CONTEXT_BUDGET,
+                        estimated_tokens=estimate_tokens(member.summary),
+                    )
+                )
 
             for member in all_members:
                 if member.visibility == "seat" and member.id not in selected_member_ids:
@@ -885,9 +892,12 @@ def _read_authorized_private_member(
     if seat_audience is None:
         return None
     private_payload = _read_json_member(reader, member_id, seat_audience)
-    if _private_payload_matches_seat(private_payload, request.current_seat_id):
-        return private_payload
-    return None
+    if not isinstance(private_payload, dict):
+        return None
+    payload_seat_id = private_payload.get("seatId")
+    if "seatId" in private_payload and payload_seat_id != request.current_seat_id:
+        return None
+    return private_payload
 
 
 def _fit_member_payload(
@@ -970,10 +980,6 @@ def _truncate_string_to_token_budget(value: str, max_tokens: int) -> str:
     if estimate_tokens(compact) <= max_tokens:
         return compact
     return words[0]
-
-
-def _private_payload_matches_seat(value: Any, seat_id: str | None) -> bool:
-    return bool(seat_id) and isinstance(value, dict) and value.get("seatId") == seat_id
 
 
 def _matching_chunk_ids(

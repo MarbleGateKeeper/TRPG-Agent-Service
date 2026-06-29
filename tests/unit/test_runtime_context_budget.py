@@ -291,6 +291,7 @@ def _prepared_session_package(
     tmp_path,
     *,
     include_unsupported_media: bool = False,
+    include_optional_background: bool = False,
     large_private_context: bool = False,
     large_unsupported_summary: bool = False,
     chunk_current_scene_only: bool = False,
@@ -481,6 +482,21 @@ def _prepared_session_package(
         read_first_refs.append("session.handout-text")
         visibility_rules.append(VisibilityRule(member="session.handout-text", audience="group"))
         member_contents["session.handout-text"] = "RAW_UNSUPPORTED_TEXT_SENTINEL"
+    if include_optional_background:
+        members.append(
+            _member(
+                "background.optional",
+                path="content/background-optional.json",
+                role="background-package",
+                visibility="group",
+                summary="Optional background should be omitted from prompt.",
+            )
+        )
+        visibility_rules.append(VisibilityRule(member="background.optional", audience="group"))
+        member_contents["background.optional"] = {
+            "id": "background.optional",
+            "summary": "BACKGROUND_OPTIONAL_SENTINEL optional lore",
+        }
     source = {"stageSessionId": "stg_1", "ownerUserId": "200"}
     if not omit_group_id:
         source["groupId"] = "100"
@@ -575,6 +591,11 @@ def _prepared_session_package(
                     "readOnDemand": [
                         "session.private-seat-*",
                         *([] if read_first_rule_only else ["rule.manifest"]),
+                        *(
+                            ["background.optional"]
+                            if include_optional_background
+                            else []
+                        ),
                         "scenario.missing-required",
                     ],
                     "optionalRefs": ["session.private-seat-*"],
@@ -890,6 +911,33 @@ def test_runtime_context_builder_does_not_match_private_payload_without_current_
     assert "PRIVATE_S2_SENTINEL" not in payload_json
 
 
+def test_runtime_context_builder_authorizes_private_member_by_visibility_without_payload_seat_id(tmp_path):
+    package_path = _prepared_session_package(
+        tmp_path,
+        private_s1_member_id="private.s1.notes",
+        read_first_private_seats=True,
+        private_s1_missing_seat_id=True,
+    )
+
+    context = _build_prepared_context(
+        package_path,
+        current_seat_id="s1",
+    )
+    payload = context.to_prompt_payload()
+    payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+    assert payload["privateSeatContext"]["seatNotes"] == "PRIVATE_S1_SENTINEL"
+    assert "private.s1.notes" in payload["diagnostics"]["selected_member_ids"]
+    assert "PRIVATE_S2_SENTINEL" not in payload_json
+
+    no_seat_context = _build_prepared_context(
+        package_path,
+        current_seat_id=None,
+    )
+    no_seat_payload = no_seat_context.to_prompt_payload()
+    assert no_seat_payload["privateSeatContext"] is None
+
+
 def test_runtime_context_builder_allows_private_seat_member_without_suffix_match(tmp_path):
     package_path = _prepared_session_package(
         tmp_path,
@@ -1054,6 +1102,25 @@ def test_runtime_context_builder_summarizes_unsupported_media_members(tmp_path):
     assert any(
         member["member_id"] == "session.handout-text"
         and member["reason"] == UNSUPPORTED_MEDIA_TYPE
+        for member in payload["diagnostics"]["omitted_members"]
+    )
+
+
+def test_runtime_context_builder_records_omitted_read_on_demand_json_members(tmp_path):
+    package_path = _prepared_session_package(
+        tmp_path,
+        include_optional_background=True,
+    )
+
+    context = _build_prepared_context(package_path)
+    payload = context.to_prompt_payload()
+    payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+    assert "BACKGROUND_OPTIONAL_SENTINEL" not in payload_json
+    assert "background.optional" not in payload["diagnostics"]["selected_member_ids"]
+    assert any(
+        member["member_id"] == "background.optional"
+        and member["reason"] == OVER_CONTEXT_BUDGET
         for member in payload["diagnostics"]["omitted_members"]
     )
 
