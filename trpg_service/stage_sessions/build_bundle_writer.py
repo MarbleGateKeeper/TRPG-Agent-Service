@@ -256,12 +256,27 @@ class BundleWriter:
                 ),
             ],
             ai_index={
-                "profiles": {
+                "readProfiles": {
                     "prepare": {"readFirst": ["background.main"]},
                     "run": {"readFirst": ["background.main"]},
                 }
             },
-            visibility=VisibilityPolicy(default="allow"),
+            visibility=VisibilityPolicy(
+                default="deny",
+                rules=[
+                    VisibilityRule(member="background.main", audience="group"),
+                    VisibilityRule(member="index.human", audience="group"),
+                    VisibilityRule(member="provenance.build", audience="audit"),
+                    VisibilityRule(
+                        member="validation.background-package",
+                        audience="audit",
+                    ),
+                    VisibilityRule(
+                        member="validation.background-package",
+                        audience="service",
+                    ),
+                ],
+            ),
             provenance=build_provenance,
             member_contents={
                 "background.main": package,
@@ -432,7 +447,7 @@ class BundleWriter:
             ),
             members=members,
             ai_index={
-                "profiles": {
+                "readProfiles": {
                     "prepare": {
                         "readFirst": [
                             "rule.manifest",
@@ -453,7 +468,38 @@ class BundleWriter:
                     },
                 }
             },
-            visibility=VisibilityPolicy(default="allow"),
+            visibility=VisibilityPolicy(
+                default="deny",
+                rules=[
+                    VisibilityRule(member="rule.manifest", audience="group"),
+                    VisibilityRule(member="rule.entry", audience="group"),
+                    VisibilityRule(member="rule.doc", audience="group"),
+                    VisibilityRule(
+                        member="rule.resolve-request-schema",
+                        audience="group",
+                    ),
+                    VisibilityRule(
+                        member="rule.resolve-result-schema",
+                        audience="group",
+                    ),
+                    VisibilityRule(member="rule.content.*", audience="group"),
+                    VisibilityRule(member="index.human", audience="group"),
+                    VisibilityRule(member="provenance.build", audience="audit"),
+                    VisibilityRule(member="validation.rule-package", audience="audit"),
+                    VisibilityRule(
+                        member="audit.rule-package-verification",
+                        audience="audit",
+                    ),
+                    VisibilityRule(
+                        member="validation.rule-package",
+                        audience="service",
+                    ),
+                    VisibilityRule(
+                        member="audit.rule-package-verification",
+                        audience="service",
+                    ),
+                ],
+            ),
             provenance=build_provenance,
             member_contents=content_by_id,
         )

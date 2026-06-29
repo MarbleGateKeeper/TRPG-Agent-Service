@@ -21,6 +21,7 @@ from trpg_service.artifact_packages.contracts import (
     package_satisfies_contract,
 )
 from trpg_service.stage_sessions.prepare_bundle_tools import StagePrepareBundleTools
+from trpg_service.stage_sessions.material_tools import StageMaterialTools
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
@@ -511,6 +512,7 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
         names = set(archive.namelist())
         manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
         members = json.loads(archive.read("members.json").decode("utf-8"))["members"]
+        visibility = json.loads(archive.read("visibility.json").decode("utf-8"))
         sealed_session = json.loads(archive.read("content/session-public.json").decode("utf-8"))
         run_public = json.loads(archive.read("runtime/initial-public.json").decode("utf-8"))
         run_gm = json.loads(archive.read("runtime/initial-gm.json").decode("utf-8"))
@@ -538,10 +540,33 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
     assert carried_scenario["playerSetup"]["briefSpoilerFree"] == "A dragon gate waits."
     assert validator.calls[0]["path"].name == "session-public.json"
     assert bundle_bridge.calls == [bundle_path]
+    assert visibility["default"] == "deny"
+
+    material_tools = StageMaterialTools(engine=engine)
+    group_read = material_tools.read_material(
+        {
+            "id": "read_initial_gm",
+            "materialRef": {
+                "kind": "artifact",
+                "artifactId": artifact_id,
+                "memberId": "run.initial-gm",
+            },
+        },
+        {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "201"}},
+    )
+    assert group_read["status"] == "missing"
+    assert "party" not in str(group_read)
+    assert "pc_drake" not in str(group_read)
+
+    gm_read = ArtifactPackageReader(bundle_path).read_member(
+        "run.initial-gm",
+        AudienceContext(group_id="100", roles=frozenset({"group", "gm"})),
+    )
+    assert gm_read.json["party"][0]["id"] == "pc_drake"
     assert package_satisfies_contract(
         ArtifactPackageReader(bundle_path),
         PREPARED_SESSION_TO_RUN_V1,
-        AudienceContext(group_id="100", roles=frozenset({"group"})),
+        AudienceContext(group_id="100", roles=frozenset({"group", "gm"})),
     )
 
 

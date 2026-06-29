@@ -5,6 +5,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from sqlalchemy import select
 
 from trpg_service.artifacts.hashing import sha256_file
+from trpg_service.artifact_packages import ArtifactPackageReader, AudienceContext
 from trpg_service.build_workbench.review_blocks import (
     derive_review_blocks,
     record_review_block_decision,
@@ -1772,6 +1773,8 @@ def test_seal_background_package_bundle_verifies_registers_and_updates_workspace
         names = set(archive.namelist())
         manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
         members = json.loads(archive.read("members.json").decode("utf-8"))["members"]
+        ai_index = json.loads(archive.read("ai-index.json").decode("utf-8"))
+        visibility = json.loads(archive.read("visibility.json").decode("utf-8"))
         package = json.loads(archive.read("content/background-package.json").decode("utf-8"))
         provenance = json.loads(
             archive.read("content/provenance-build.json").decode("utf-8")
@@ -1784,6 +1787,8 @@ def test_seal_background_package_bundle_verifies_registers_and_updates_workspace
     assert manifest["domainType"] == "background-package"
     assert manifest["stage"] == {"producedBy": "build", "handoffTo": "none"}
     assert manifest["primaryMemberId"] == "background.main"
+    assert ai_index["readProfiles"]["prepare"]["readFirst"] == ["background.main"]
+    assert visibility["default"] == "deny"
     assert {member["id"] for member in members} >= {
         "background.main",
         "provenance.build",
@@ -1804,6 +1809,15 @@ def test_seal_background_package_bundle_verifies_registers_and_updates_workspace
     ]
     assert "content/background-package.json" in index_md
     assert bundle_bridge.calls == [bundle_path]
+
+    reader = ArtifactPackageReader(bundle_path)
+    group_audience = AudienceContext(group_id="100", roles=frozenset({"group"}))
+    assert reader.ai_index(group_audience, "prepare")["readFirst"] == [
+        "background.main"
+    ]
+    assert reader.read_member("background.main", group_audience).json == (
+        background_package_draft()
+    )
 
 
 def test_seal_background_package_allows_workbench_side_product(tmp_path):
@@ -1928,6 +1942,8 @@ def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_regis
         names = set(archive.namelist())
         manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
         members = json.loads(archive.read("members.json").decode("utf-8"))["members"]
+        ai_index = json.loads(archive.read("ai-index.json").decode("utf-8"))
+        visibility = json.loads(archive.read("visibility.json").decode("utf-8"))
         package = json.loads(archive.read("content/rule-package.json").decode("utf-8"))
         provenance = json.loads(archive.read("provenance.json").decode("utf-8"))
         verification = json.loads(
@@ -1946,6 +1962,13 @@ def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_regis
     assert manifest["capabilities"]["ruleEngine"]["runtime"]["entryMemberId"] == (
         "rule.entry"
     )
+    assert ai_index["readProfiles"]["run"]["readFirst"] == [
+        "rule.manifest",
+        "rule.entry",
+        "rule.resolve-request-schema",
+        "rule.resolve-result-schema",
+    ]
+    assert visibility["default"] == "deny"
     assert {member["id"] for member in members} >= {
         "rule.manifest",
         "rule.entry",
@@ -1998,6 +2021,18 @@ def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_regis
         "exampleCount": 1,
         "contentExampleCount": 1,
     }
+
+    reader = ArtifactPackageReader(bundle_path)
+    group_audience = AudienceContext(group_id="100", roles=frozenset({"group"}))
+    assert reader.ai_index(group_audience, "run")["readFirst"] == [
+        "rule.manifest",
+        "rule.entry",
+        "rule.resolve-request-schema",
+        "rule.resolve-result-schema",
+    ]
+    assert reader.read_member("rule.manifest", group_audience).json == (
+        rule_package_draft_with_bodies()
+    )
 
 
 def test_seal_rule_package_allows_workbench_side_product(tmp_path):

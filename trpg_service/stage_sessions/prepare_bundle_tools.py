@@ -611,11 +611,12 @@ class StagePrepareBundleTools:
             VisibilityRule(member="session.public", audience="group"),
             VisibilityRule(member="scenario.carried", audience="group"),
             VisibilityRule(member="run.initial-public", audience="group"),
-            VisibilityRule(member="run.initial-gm", audience="group"),
             VisibilityRule(member="provenance.prepare", audience="group"),
             VisibilityRule(member="validation.prepared-session", audience="group"),
             VisibilityRule(member="index.human", audience="group"),
             VisibilityRule(member="run.initial-gm", audience="gm"),
+            VisibilityRule(member="run.initial-gm", audience="service"),
+            VisibilityRule(member="run.initial-gm", audience="audit"),
             VisibilityRule(member="validation.prepared-session", audience="audit"),
         ]
         member_contents = {
@@ -673,7 +674,7 @@ class StagePrepareBundleTools:
                     }
                 }
             },
-            visibility=VisibilityPolicy(default="allow", rules=visibility_rules),
+            visibility=VisibilityPolicy(default="deny", rules=visibility_rules),
             provenance=member_contents["provenance.prepare"],
             member_contents=member_contents,
         )
