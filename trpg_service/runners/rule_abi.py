@@ -145,7 +145,7 @@ class RuleAbiLoader:
         )
         members_by_id = {member.id: member for member in members}
         dependency_member_ids = (
-            _prepared_dependency_member_ids(dependency, members, referenced_member_ids)
+            _prepared_dependency_member_ids(dependency, members)
             if dependency is not None
             else None
         )
@@ -243,7 +243,6 @@ def _combined_support_member_ids(
 def _prepared_dependency_member_ids(
     dependency: dict[str, Any],
     members: tuple[ArtifactMember, ...],
-    referenced_member_ids: tuple[str, ...],
 ) -> frozenset[str]:
     owned: set[str] = set()
     members_by_path = {_normalized_member_path(member.path): member.id for member in members}
@@ -263,25 +262,7 @@ def _prepared_dependency_member_ids(
             if member_id is not None:
                 owned.add(member_id)
 
-    dependency_roots = _dependency_member_id_roots(referenced_member_ids)
-    if dependency_roots:
-        for member in members:
-            if any(
-                member.id == root or member.id.startswith(f"{root}.")
-                for root in dependency_roots
-            ):
-                owned.add(member.id)
-
     return frozenset(owned)
-
-
-def _dependency_member_id_roots(member_ids: tuple[str, ...]) -> tuple[str, ...]:
-    roots: list[str] = []
-    for member_id in member_ids:
-        parts = member_id.split(".")
-        if len(parts) >= 3 and parts[0] == "dependency" and parts[1] == "rule":
-            roots.append(".".join(parts[:3]))
-    return tuple(dict.fromkeys(roots))
 
 
 def _normalized_member_path(path: str) -> str:

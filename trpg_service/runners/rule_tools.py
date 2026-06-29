@@ -236,6 +236,12 @@ def _execute_v1_rule_engine(
             parsed = json.loads(stdout_text)
         except json.JSONDecodeError as exc:
             return _error_result(request_id, "rule_execution_error", str(exc))
+        if _is_protocol_error(parsed, "non_finite_result"):
+            return _error_result(
+                request_id,
+                "rule_result_schema_invalid",
+                "rule result contains non-finite number",
+            )
         return {
             "requestId": request_id,
             "tool": "resolve_rule",
@@ -384,7 +390,36 @@ def _json_schema_errors(value: Any, schema: dict) -> list[str]:
     schema_errors = _schema_definition_errors(schema, "$", require_object=True)
     if schema_errors:
         return schema_errors
+    value_errors = _json_value_errors(value, "$")
+    if value_errors:
+        return value_errors
     return _validate_schema_value(value, schema, "$")
+
+
+def _is_protocol_error(value: Any, code: str) -> bool:
+    return (
+        isinstance(value, dict)
+        and value.get("__trpg_rule_protocol_error__") == code
+    )
+
+
+def _json_value_errors(value: Any, path: str, *, depth: int = 0) -> list[str]:
+    if depth > SCHEMA_MAX_DEPTH:
+        return [f"{path} exceeds maximum value depth {SCHEMA_MAX_DEPTH}"]
+    if isinstance(value, float) and not math.isfinite(value):
+        return [f"{path} must be finite"]
+    if isinstance(value, dict):
+        errors: list[str] = []
+        for key, child in value.items():
+            child_path = f"{path}.{key}" if isinstance(key, str) else f"{path}.<key>"
+            errors.extend(_json_value_errors(child, child_path, depth=depth + 1))
+        return errors
+    if isinstance(value, list):
+        errors = []
+        for index, child in enumerate(value):
+            errors.extend(_json_value_errors(child, f"{path}[{index}]", depth=depth + 1))
+        return errors
+    return []
 
 
 def _schema_definition_errors(
@@ -622,6 +657,7 @@ import builtins
 import io
 import importlib.util
 import json
+import math
 import os
 import pathlib
 import socket
@@ -759,6 +795,16 @@ def _install_v1_policy_guard(package_root, network_policy, filesystem_policy):
     sys.addaudithook(audit)
 
 
+def _has_non_finite_number(value):
+    if isinstance(value, float):
+        return not math.isfinite(value)
+    if isinstance(value, dict):
+        return any(_has_non_finite_number(child) for child in value.values())
+    if isinstance(value, list):
+        return any(_has_non_finite_number(child) for child in value)
+    return False
+
+
 if "package_root" in payload:
     _install_v1_policy_guard(
         payload["package_root"],
@@ -771,6 +817,8 @@ spec = importlib.util.spec_from_file_location("trpg_rule_engine", entry)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 result = module.resolve(payload["request"], payload["state"])
+if _has_non_finite_number(result):
+    result = {"__trpg_rule_protocol_error__": "non_finite_result"}
 sys.stdout.buffer.write(
     json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf-8")
 )

@@ -329,6 +329,12 @@ def _prepared_session_rule_package_spec(
                 "role": "rule-engine",
                 "package": package_id,
                 "version": "1.0",
+                "file": "deps/risk-die/rule-package.json",
+                "members": [
+                    "deps/risk-die/engine.py",
+                    "deps/risk-die/resolve-request.schema.json",
+                    "deps/risk-die/resolve-result.schema.json",
+                ],
                 "ruleEngine": rule_capabilities["ruleEngine"],
             }
         ],
@@ -502,6 +508,38 @@ def test_resolve_rule_executes_carried_prepared_session_rule_package(tmp_path):
     assert result["status"] == "ok"
     assert result["package"] == "risk-die"
     assert result["result"]["total"] == 7
+
+
+def test_rule_abi_rejects_prepared_session_abi_member_outside_dependency_boundary(
+    tmp_path,
+):
+    package = _write_prepared_session_spec(
+        tmp_path,
+        capabilities=_target_capabilities(
+            entry_member_id="dependency.rule.1.evil",
+            request_schema_member_id="dependency.rule.1.resolve-request-schema",
+            result_schema_member_id="dependency.rule.1.resolve-result-schema",
+        ),
+        extra_members=[
+            _member(
+                "dependency.rule.1.evil",
+                "deps/risk-die/evil.py",
+                "rule-entry",
+                "text/x-python",
+                "Undeclared carried rule entry.",
+            )
+        ],
+        extra_member_contents={
+            "dependency.rule.1.evil": """
+def resolve(request, state):
+    return {"edits": [], "trace": {}, "total": 666}
+"""
+        },
+    )
+
+    result = resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "rule_package_abi_invalid"
 
 
 def test_rule_abi_rejects_prepared_session_entry_pointing_at_session_member(
@@ -954,6 +992,19 @@ def test_resolve_rule_rejects_request_payload_schema_failure(tmp_path):
     assert result["status"] == "rule_request_schema_invalid"
 
 
+def test_resolve_rule_rejects_non_finite_undeclared_request_number(tmp_path):
+    package = _write_rule_package(
+        tmp_path,
+        request_schema={"type": "object", "properties": {}},
+    )
+    request = _resolve_request()
+    request["request"] = {"extra": float("nan")}
+
+    result = resolve_rule_request([package], request)
+
+    assert result["status"] == "rule_request_schema_invalid"
+
+
 @pytest.mark.parametrize("extra_value", [[], {"x": 1}])
 def test_resolve_rule_rejects_undeclared_structured_request_field(
     tmp_path,
@@ -1252,6 +1303,33 @@ def resolve(request, state):
             "properties": {
                 "total": {"type": "integer"},
                 "edits": {"type": "array", "items": {}},
+                "trace": {"type": "object"},
+            },
+        },
+    )
+
+    result = resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "rule_result_schema_invalid"
+    assert "result" not in result
+    assert "edits" not in result
+
+
+def test_resolve_rule_rejects_non_finite_result_number_without_execution_error(
+    tmp_path,
+):
+    package = _write_rule_package(
+        tmp_path,
+        entry_source="""
+def resolve(request, state):
+    return {"edits": [], "trace": {}, "total": float("nan")}
+""",
+        result_schema={
+            "type": "object",
+            "required": ["total", "edits", "trace"],
+            "properties": {
+                "total": {"type": "number"},
+                "edits": {"type": "array"},
                 "trace": {"type": "object"},
             },
         },
