@@ -168,6 +168,8 @@ def read_plan_for_profile(
         raise ArtifactPackageError(
             reason="artifact_ai_index_invalid",
             detail=f"read profile {profile!r} references unknown members: {missing}",
+            code="read_plan_unknown_member_refs",
+            metadata={"profile": profile, "missing_refs": missing},
         )
 
     effective_policy = visibility_policy or _symbolic_visibility_policy(members)

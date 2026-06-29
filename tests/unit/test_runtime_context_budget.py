@@ -288,6 +288,65 @@ def _member(
     )
 
 
+def test_runtime_context_selector_matches_official_member_ref_semantics():
+    member = _member(
+        "run.current-public.json",
+        path="runtime/current-public.json",
+        role="run-public",
+        visibility="group",
+        summary="Current public run state.",
+    )
+
+    assert runtime_context_module._selector_matches_member("run.*", member)
+    assert not runtime_context_module._selector_matches_member("run.*.json", member)
+
+
+def test_ai_index_unknown_member_problem_uses_structured_error_code():
+    error = runtime_context_module.ArtifactPackageError(
+        reason="artifact_ai_index_invalid",
+        detail="localized or rewritten diagnostic",
+        code="read_plan_unknown_member_refs",
+    )
+
+    assert not runtime_context_module._should_record_ai_index_read_plan_problem(error)
+
+
+def test_reconciled_diagnostics_do_not_treat_public_seat_named_member_as_private():
+    diagnostics = RuntimeContextDiagnostics(
+        budget=RuntimeContextBudget(),
+        token_estimate=100,
+        selected_member_ids=("public.seat-map",),
+        truncated_members=(
+            RuntimeContextMemberDiagnostic(
+                member_id="public.seat-map",
+                reason=OVER_MEMBER_BUDGET,
+                estimated_tokens=50,
+            ),
+        ),
+    )
+    context = BudgetedRuntimeContext(
+        run_id="run_1",
+        diagnostics=diagnostics,
+    )
+
+    reconciled = runtime_context_module._with_reconciled_selected_member_diagnostics(
+        context,
+        private_member_ids=frozenset(),
+    )
+
+    assert reconciled.diagnostics.selected_member_ids == ()
+    assert any(
+        member.member_id == "public.seat-map"
+        and member.reason == OVER_MEMBER_BUDGET
+        for member in reconciled.diagnostics.truncated_members
+    )
+    assert any(
+        member.member_id == "public.seat-map"
+        and member.reason == OVER_CONTEXT_BUDGET
+        for member in reconciled.diagnostics.omitted_members
+    )
+
+
 def _prepared_session_package(
     tmp_path,
     *,
@@ -303,12 +362,17 @@ def _prepared_session_package(
     read_first_group_private_role_member: bool = False,
     read_first_group_private_json_member: bool = False,
     read_first_group_private_json_seat_id: str | None = None,
+    group_private_json_member_id: str = "private.role-json",
+    group_private_json_visibility: str = "group",
+    group_private_json_read_ref: str | None = None,
     include_invisible_read_first_member: bool = False,
     bad_index_refs: bool = False,
     bad_relevant_pointer: bool = False,
     omit_group_id: bool = False,
     npc_entity_id: str = "npc_warden",
     private_s1_member_id: str = "session.private-seat-s1",
+    private_s1_read_ref: str | None = None,
+    read_on_demand_private_selector: str = "session.private-seat-*",
     private_s1_missing_seat_id: bool = False,
     private_s2_claims_s1: bool = False,
     private_entity_ref_member_id: str | None = None,
@@ -317,6 +381,7 @@ def _prepared_session_package(
     private_chunk_matches_public_scene: bool = False,
     include_prepare_profile_sentinel: bool = False,
     malformed_run_read_first: bool = False,
+    malformed_run_read_on_demand: bool = False,
 ):
     large_tower_body = " ".join(["VERY_LARGE_TOWER_SENTINEL"] * 500)
     scenario_content = {
@@ -425,10 +490,10 @@ def _prepared_session_package(
     if read_first_group_private_json_member:
         members.append(
             _member(
-                "private.role-json",
+                group_private_json_member_id,
                 path="private/role-json.json",
                 role="session-seat-private",
-                visibility="group",
+                visibility=group_private_json_visibility,
                 summary="PRIVATE_GROUP_JSON_SUMMARY role-marked private JSON.",
                 read_priority="read-first",
             )
@@ -481,7 +546,7 @@ def _prepared_session_package(
     if read_first_group_private_role_member:
         read_first_refs.append("private.role-marked")
     if read_first_group_private_json_member:
-        read_first_refs.append("private.role-json")
+        read_first_refs.append(group_private_json_read_ref or group_private_json_member_id)
     if include_invisible_read_first_member:
         read_first_refs.append("owner.secret")
     visibility_rules = [
@@ -504,7 +569,13 @@ def _prepared_session_package(
     if read_first_group_private_role_member:
         visibility_rules.append(VisibilityRule(member="private.role-marked", audience="group"))
     if read_first_group_private_json_member:
-        visibility_rules.append(VisibilityRule(member="private.role-json", audience="group"))
+        visibility_rules.append(
+            VisibilityRule(
+                member=group_private_json_member_id,
+                audience=group_private_json_visibility,
+                seat_id="s1" if group_private_json_visibility == "seat" else None,
+            )
+        )
     if include_invisible_read_first_member:
         visibility_rules.append(VisibilityRule(member="owner.secret", audience="owner"))
     if include_prepare_profile_sentinel:
@@ -603,7 +674,7 @@ def _prepared_session_package(
         }
         if read_first_group_private_json_seat_id is not None:
             private_role_json_content["seatId"] = read_first_group_private_json_seat_id
-        member_contents["private.role-json"] = private_role_json_content
+        member_contents[group_private_json_member_id] = private_role_json_content
     if include_invisible_read_first_member:
         member_contents["owner.secret"] = {
             "secret": "OWNER_SECRET_SENTINEL",
@@ -708,8 +779,8 @@ def _prepared_session_package(
         )
     run_read_profile = {
         "readFirst": "session.public" if malformed_run_read_first else read_first_refs,
-        "readOnDemand": [
-            "session.private-seat-*",
+        "readOnDemand": "rule.manifest" if malformed_run_read_on_demand else [
+            private_s1_read_ref or read_on_demand_private_selector,
             *([] if read_first_rule_only else ["rule.manifest"]),
             *(
                 ["background.optional"]
@@ -718,7 +789,7 @@ def _prepared_session_package(
             ),
             "scenario.missing-required",
         ],
-        "optionalRefs": ["session.private-seat-*"],
+        "optionalRefs": [private_s1_read_ref or read_on_demand_private_selector],
     }
     read_profiles = {"run": run_read_profile}
     if include_prepare_profile_sentinel:
@@ -1477,6 +1548,27 @@ def test_runtime_context_builder_allows_private_seat_member_without_suffix_match
     assert "PRIVATE_S2_SENTINEL" not in payload_json
 
 
+def test_runtime_context_builder_fallback_rejects_glob_style_member_selector(tmp_path):
+    package_path = _prepared_session_package(
+        tmp_path,
+        private_s1_member_id="run.current-public.json",
+        private_s1_read_ref="run.*.json",
+        read_on_demand_private_selector="run.*.json",
+        malformed_run_read_first=True,
+    )
+
+    context = _build_prepared_context(
+        package_path,
+        current_seat_id="s1",
+    )
+    payload = context.to_prompt_payload()
+    payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+    assert payload["privateSeatContext"] is None
+    assert "PRIVATE_S1_SENTINEL" not in payload_json
+    assert "run.current-public.json" not in payload["diagnostics"]["selected_member_ids"]
+
+
 def test_runtime_context_builder_includes_matching_private_seat_context(tmp_path):
     package_path = _prepared_session_package(tmp_path)
 
@@ -1494,6 +1586,38 @@ def test_runtime_context_builder_includes_matching_private_seat_context(tmp_path
         ensure_ascii=False,
     )
     assert "PRIVATE_S2_SENTINEL" not in json.dumps(payload, ensure_ascii=False)
+
+
+def test_runtime_context_builder_prioritizes_metadata_private_member_without_private_or_seat_id(tmp_path):
+    package_path = _prepared_session_package(
+        tmp_path,
+        private_s1_member_id="run.s1-log",
+        private_s1_read_ref="run.*",
+        read_on_demand_private_selector="run.*",
+        large_private_context=True,
+    )
+    budget = RuntimeContextBudget(
+        max_prompt_tokens=400,
+        max_context_tokens=283,
+        max_member_tokens=60,
+        max_recent_log_entries=1,
+    )
+
+    context = _build_prepared_context(
+        package_path,
+        budget=budget,
+        current_seat_id="s1",
+        mentioned_ids=("npc_warden",),
+    )
+    payload = context.to_prompt_payload()
+
+    assert estimate_tokens(payload) <= budget.max_context_tokens
+    assert payload["tableState"]["party"] == [{"pcId": "pc1", "seatId": "s1"}]
+    assert any(
+        member["member_id"] == "run.s1-log"
+        and member["reason"] == OVER_CONTEXT_BUDGET
+        for member in payload["diagnostics"]["omitted_members"]
+    )
 
 
 def test_runtime_context_builder_does_not_read_other_seat_entity_index_payload(tmp_path):

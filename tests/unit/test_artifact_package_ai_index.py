@@ -345,7 +345,7 @@ def test_reader_ai_index_filters_metadata_with_package_visibility_policy(tmp_pat
     assert "private chunk summary" not in repr(plan)
 
 
-def test_reader_ai_index_document_returns_unfiltered_root(tmp_path):
+def test_reader_raw_ai_index_document_returns_unfiltered_root(tmp_path):
     public_member = make_member("scenario.main", "scenario")
     private_member = make_member("private.seat-s1.log", "run-seat-private-log", "seat")
     spec = ArtifactPackageSpec(
@@ -391,7 +391,8 @@ def test_reader_ai_index_document_returns_unfiltered_root(tmp_path):
     )
     written = ArtifactPackageWriter(tmp_path).write(spec)
 
-    ai_index = ArtifactPackageReader(written.path).ai_index_document()
+    reader = ArtifactPackageReader(written.path)
+    ai_index = reader.raw_ai_index_document()
 
     assert ai_index["readProfiles"]["run"]["readFirst"] == [
         "scenario.main",
@@ -400,6 +401,7 @@ def test_reader_ai_index_document_returns_unfiltered_root(tmp_path):
     assert ai_index["entityIndex"] == [
         {"memberId": "private.seat-s1.log", "summary": "private raw summary"},
     ]
+    assert not hasattr(reader, "ai_index_document")
 
 
 def test_reader_ai_index_filters_forbidden_refs_with_package_visibility_policy(tmp_path):

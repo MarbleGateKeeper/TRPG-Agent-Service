@@ -65,9 +65,18 @@ ALLOWED_AUDIENCES = frozenset(
 
 
 class ArtifactPackageError(ValueError):
-    def __init__(self, reason: str, detail: str):
+    def __init__(
+        self,
+        reason: str,
+        detail: str,
+        *,
+        code: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ):
         self.reason = reason
         self.detail = detail
+        self.code = code
+        self.metadata = metadata or {}
         super().__init__(f"{reason}: {detail}")
 
 

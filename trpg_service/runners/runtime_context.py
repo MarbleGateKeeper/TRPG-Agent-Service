@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import re
-from fnmatch import fnmatchcase
 from pathlib import Path
 from dataclasses import dataclass, field, fields, is_dataclass
 from typing import Any, Sequence
@@ -14,6 +13,7 @@ from trpg_service.artifact_packages import (
     ArtifactPackageReader,
     AudienceContext,
 )
+from trpg_service.artifact_packages.paths import member_ref_matches
 
 
 OVER_CONTEXT_BUDGET = "over_context_budget"
@@ -164,6 +164,27 @@ class BudgetedRuntimeContext:
         return safe_prompt_payload(self)
 
 
+@dataclass(frozen=True)
+class SelectionCandidate:
+    member_id: str
+    member: ArtifactMember
+    is_private: bool
+
+
+@dataclass(frozen=True)
+class SelectedMember:
+    member_id: str
+    payload: dict[str, Any] | None = None
+    omitted_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class PrivateSeatContextCandidate:
+    member_id: str
+    payload: dict[str, Any] | None
+    visible_to_current_seat: bool
+
+
 class RuntimeContextBuilder:
     """Build a prompt-safe run context from prepared-session artifact packages."""
 
@@ -202,6 +223,7 @@ class RuntimeContextBuilder:
         selected_entities: list[dict[str, Any]] = []
         private_seat_context: dict[str, Any] | None = None
         rule_context: dict[str, Any] = {}
+        private_member_ids: set[str] = set()
 
         mentioned_seed_ids = _mentioned_entity_ids(request.mentioned_ids, messages)
         message_text = _message_text(messages)
@@ -232,6 +254,12 @@ class RuntimeContextBuilder:
                 profile="run",
                 all_members=all_members,
             )
+            private_member_ids.update(
+                _private_member_ids_from_metadata(
+                    members=all_members,
+                    plan=plan,
+                )
+            )
             missing_refs.extend(_new_items(plan_missing_refs, missing_refs))
             for member_id in forbidden_plan_member_ids:
                 member = members_by_id.get(member_id)
@@ -254,41 +282,24 @@ class RuntimeContextBuilder:
                 member = members_by_id.get(member_id)
                 if member is None:
                     continue
-                if _member_requires_private_seat_handling(member):
-                    if not _is_json_prompt_member(member):
-                        if _private_member_visible_to_current_seat(
-                            reader=reader,
-                            member_id=member_id,
-                            manifest_source=manifest.source,
-                            request=request,
-                        ):
-                            omitted_members.append(
-                                RuntimeContextMemberDiagnostic(
-                                    member_id=member.id,
-                                    reason=UNSUPPORTED_MEDIA_TYPE,
-                                    estimated_tokens=estimate_tokens(member.summary),
-                                )
-                            )
-                        else:
-                            _record_private_member_omission(omitted_members, member)
-                        continue
-                    if private_seat_context is None:
-                        private_payload = _read_authorized_private_member(
-                            reader=reader,
-                            member_id=member_id,
-                            manifest_source=manifest.source,
-                            request=request,
-                        )
-                        if private_payload is not None:
-                            private_seat_context = _fit_member_payload(
-                                member_id,
-                                _payload_with_member_id(private_payload, member_id),
-                                budget.max_member_tokens,
-                                truncated_members,
-                            )
-                            _append_unique(selected_member_ids, member_id)
-                        else:
-                            _record_private_member_omission(omitted_members, member)
+                selected = _select_private_member_candidate(
+                    candidate=SelectionCandidate(
+                        member_id=member_id,
+                        member=member,
+                        is_private=_member_requires_private_seat_handling(member),
+                    ),
+                    reader=reader,
+                    manifest_source=manifest.source,
+                    request=request,
+                    max_member_tokens=budget.max_member_tokens,
+                    truncated_members=truncated_members,
+                    omitted_members=omitted_members,
+                    private_seat_context_already_selected=private_seat_context is not None,
+                )
+                if selected is not None:
+                    if selected.payload is not None:
+                        private_seat_context = selected.payload
+                        _append_unique(selected_member_ids, selected.member_id)
                     continue
                 if member.role == "rule-package-manifest":
                     rule_payload = _read_json_member(reader, member_id, audience)
@@ -438,41 +449,24 @@ class RuntimeContextBuilder:
                 member = members_by_id.get(member_id)
                 if member is None:
                     continue
-                if _member_requires_private_seat_handling(member):
-                    if not _is_json_prompt_member(member):
-                        if _private_member_visible_to_current_seat(
-                            reader=reader,
-                            member_id=member_id,
-                            manifest_source=manifest.source,
-                            request=request,
-                        ):
-                            omitted_members.append(
-                                RuntimeContextMemberDiagnostic(
-                                    member_id=member.id,
-                                    reason=UNSUPPORTED_MEDIA_TYPE,
-                                    estimated_tokens=estimate_tokens(member.summary),
-                                )
-                            )
-                        else:
-                            _record_private_member_omission(omitted_members, member)
-                        continue
-                    if private_seat_context is None:
-                        private_payload = _read_authorized_private_member(
-                            reader=reader,
-                            member_id=member_id,
-                            manifest_source=manifest.source,
-                            request=request,
-                        )
-                        if private_payload is not None:
-                            private_seat_context = _fit_member_payload(
-                                member_id,
-                                _payload_with_member_id(private_payload, member_id),
-                                budget.max_member_tokens,
-                                truncated_members,
-                            )
-                            _append_unique(selected_member_ids, member_id)
-                        else:
-                            _record_private_member_omission(omitted_members, member)
+                selected = _select_private_member_candidate(
+                    candidate=SelectionCandidate(
+                        member_id=member_id,
+                        member=member,
+                        is_private=_member_requires_private_seat_handling(member),
+                    ),
+                    reader=reader,
+                    manifest_source=manifest.source,
+                    request=request,
+                    max_member_tokens=budget.max_member_tokens,
+                    truncated_members=truncated_members,
+                    omitted_members=omitted_members,
+                    private_seat_context_already_selected=private_seat_context is not None,
+                )
+                if selected is not None:
+                    if selected.payload is not None:
+                        private_seat_context = selected.payload
+                        _append_unique(selected_member_ids, selected.member_id)
                     continue
                 if not _is_json_prompt_member(member):
                     member_summaries.setdefault(
@@ -571,7 +565,11 @@ class RuntimeContextBuilder:
             tool_results=selected_tools,
             diagnostics=diagnostics,
         )
-        return _enforce_context_budget(context, budget)
+        return _enforce_context_budget(
+            context,
+            budget,
+            private_member_ids=frozenset(private_member_ids),
+        )
 
 
 def _audience_for_request(
@@ -612,7 +610,7 @@ def _read_plan_with_fallback(
 ) -> tuple[dict[str, Any], list[str], list[str]]:
     plan_problem_refs: list[str] = []
     try:
-        ai_index = reader.ai_index_document()
+        ai_index = reader.raw_ai_index_document()
     except ArtifactPackageError:
         ai_index = {}
         plan_problem_refs.append(_ai_index_read_plan_problem_ref(profile))
@@ -648,7 +646,7 @@ def _ai_index_read_plan_problem_ref(profile: str) -> str:
 
 
 def _should_record_ai_index_read_plan_problem(error: ArtifactPackageError) -> bool:
-    return "references unknown members" not in error.detail
+    return error.code != "read_plan_unknown_member_refs"
 
 
 def _fallback_read_plan(
@@ -776,7 +774,7 @@ def _resolve_member_refs(
 def _selector_matches_member(selector: str, member: ArtifactMember) -> bool:
     if selector.startswith("role:"):
         return member.role == selector.removeprefix("role:")
-    return fnmatchcase(member.id, selector)
+    return member_ref_matches(selector, member.id)
 
 
 def _visible_index_entries(value: Any, visible_member_ids: set[str]) -> list[dict[str, Any]]:
@@ -837,6 +835,120 @@ def _member_requires_private_seat_handling(member: ArtifactMember | None) -> boo
     if member is None:
         return False
     return member.visibility == "seat" or "seat-private" in member.role
+
+
+def _private_member_ids_from_metadata(
+    *,
+    members: Sequence[ArtifactMember],
+    plan: dict[str, Any],
+) -> frozenset[str]:
+    private_member_ids = {
+        member.id
+        for member in members
+        if _member_requires_private_seat_handling(member)
+    }
+    planned_member_ids = {
+        *_string_list(plan.get("readFirst")),
+        *_string_list(plan.get("readOnDemand")),
+    }
+    members_by_id = {member.id: member for member in members}
+    private_member_ids.update(
+        member_id
+        for member_id in planned_member_ids
+        if _member_requires_private_seat_handling(members_by_id.get(member_id))
+    )
+    return frozenset(private_member_ids)
+
+
+def _select_private_member_candidate(
+    *,
+    candidate: SelectionCandidate,
+    reader: ArtifactPackageReader,
+    manifest_source: dict[str, Any],
+    request: RuntimeContextRequest,
+    max_member_tokens: int,
+    truncated_members: list[RuntimeContextMemberDiagnostic],
+    omitted_members: list[RuntimeContextMemberDiagnostic],
+    private_seat_context_already_selected: bool,
+) -> SelectedMember | None:
+    if not candidate.is_private:
+        return None
+    seat_candidate = _private_seat_context_candidate(
+        candidate=candidate,
+        reader=reader,
+        manifest_source=manifest_source,
+        request=request,
+    )
+    if not _is_json_prompt_member(candidate.member):
+        if seat_candidate.visible_to_current_seat:
+            omitted_members.append(
+                RuntimeContextMemberDiagnostic(
+                    member_id=candidate.member.id,
+                    reason=UNSUPPORTED_MEDIA_TYPE,
+                    estimated_tokens=estimate_tokens(candidate.member.summary),
+                )
+            )
+        else:
+            _record_private_member_omission(omitted_members, candidate.member)
+        return SelectedMember(
+            member_id=candidate.member_id,
+            omitted_reason=omitted_members[-1].reason,
+        )
+    if private_seat_context_already_selected:
+        return SelectedMember(member_id=candidate.member_id)
+    if seat_candidate.payload is None:
+        _record_private_member_omission(omitted_members, candidate.member)
+        return SelectedMember(
+            member_id=candidate.member_id,
+            omitted_reason=PRIVATE_MEMBER_NOT_AUTHORIZED,
+        )
+    return SelectedMember(
+        member_id=candidate.member_id,
+        payload=_fit_member_payload(
+            candidate.member_id,
+            _payload_with_member_id(seat_candidate.payload, candidate.member_id),
+            max_member_tokens,
+            truncated_members,
+        ),
+    )
+
+
+def _private_seat_context_candidate(
+    *,
+    candidate: SelectionCandidate,
+    reader: ArtifactPackageReader,
+    manifest_source: dict[str, Any],
+    request: RuntimeContextRequest,
+) -> PrivateSeatContextCandidate:
+    if not candidate.is_private:
+        return PrivateSeatContextCandidate(
+            member_id=candidate.member_id,
+            payload=None,
+            visible_to_current_seat=False,
+        )
+    visible_to_current_seat = _private_member_visible_to_current_seat(
+        reader=reader,
+        member_id=candidate.member_id,
+        manifest_source=manifest_source,
+        request=request,
+    )
+    if not _is_json_prompt_member(candidate.member):
+        return PrivateSeatContextCandidate(
+            member_id=candidate.member_id,
+            payload=None,
+            visible_to_current_seat=visible_to_current_seat,
+        )
+    private_payload = _read_authorized_private_member(
+        reader=reader,
+        member_id=candidate.member_id,
+        manifest_source=manifest_source,
+        request=request,
+    )
+    return PrivateSeatContextCandidate(
+        member_id=candidate.member_id,
+        payload=private_payload,
+        visible_to_current_seat=visible_to_current_seat,
+    )
 
 
 def _record_private_member_omission(
@@ -1388,6 +1500,8 @@ def _dedupe_diagnostics(
 def _enforce_context_budget(
     context: BudgetedRuntimeContext,
     budget: RuntimeContextBudget,
+    *,
+    private_member_ids: frozenset[str] = frozenset(),
 ) -> BudgetedRuntimeContext:
     context = _with_stable_token_estimate(context)
     if context.diagnostics.token_estimate <= budget.max_context_tokens:
@@ -1405,7 +1519,10 @@ def _enforce_context_budget(
     trimmed = context
     for field_name, value in trim_steps:
         trimmed = _copy_context(trimmed, **{field_name: value})
-        trimmed = _with_reconciled_selected_member_diagnostics(trimmed)
+        trimmed = _with_reconciled_selected_member_diagnostics(
+            trimmed,
+            private_member_ids=private_member_ids,
+        )
         trimmed = _with_stable_token_estimate(trimmed)
         if trimmed.diagnostics.token_estimate <= budget.max_context_tokens:
             return trimmed
@@ -1424,12 +1541,19 @@ def _enforce_context_budget(
         selected_entities=_compact_selected_entities(trimmed.selected_entities),
         rule_context=_compact_rule_context(trimmed.rule_context),
     )
-    trimmed = _with_reconciled_selected_member_diagnostics(trimmed)
+    trimmed = _with_reconciled_selected_member_diagnostics(
+        trimmed,
+        private_member_ids=private_member_ids,
+    )
     trimmed = _with_stable_token_estimate(trimmed)
     if trimmed.diagnostics.token_estimate <= budget.max_context_tokens:
         return trimmed
 
-    trimmed = _apply_final_payload_compaction(trimmed, budget)
+    trimmed = _apply_final_payload_compaction(
+        trimmed,
+        budget,
+        private_member_ids=private_member_ids,
+    )
     if trimmed.diagnostics.token_estimate <= budget.max_context_tokens:
         return trimmed
 
@@ -1511,6 +1635,8 @@ def _compact_rule_context(value: dict) -> dict:
 def _apply_final_payload_compaction(
     context: BudgetedRuntimeContext,
     budget: RuntimeContextBudget,
+    *,
+    private_member_ids: frozenset[str] = frozenset(),
 ) -> BudgetedRuntimeContext:
     selected_entity_identities = tuple(
         _compact_identity_payload(entity)
@@ -1521,7 +1647,10 @@ def _apply_final_payload_compaction(
     current_scene_identity = _compact_identity_payload(context.current_scene)
     compact_rule_context = _compact_rule_context(context.rule_context)
     table_state = _compact_table_state(context.table_state)
-    if _has_trimmed_private_context(context.diagnostics):
+    if _has_trimmed_private_context(
+        context.diagnostics,
+        private_member_ids=private_member_ids,
+    ):
         final_candidates: tuple[dict[str, Any], ...] = (
             {
                 "current_scene": current_scene_identity,
@@ -1573,12 +1702,18 @@ def _apply_final_payload_compaction(
         if overrides in final_candidates:
             trimmed = candidate
         else:
-            trimmed = _with_reconciled_selected_member_diagnostics(candidate)
+            trimmed = _with_reconciled_selected_member_diagnostics(
+                candidate,
+                private_member_ids=private_member_ids,
+            )
         trimmed = _with_stable_token_estimate(trimmed)
         if trimmed.diagnostics.token_estimate <= budget.max_context_tokens:
             return trimmed
     if (
-        not _has_trimmed_private_context(trimmed.diagnostics)
+        not _has_trimmed_private_context(
+            trimmed.diagnostics,
+            private_member_ids=private_member_ids,
+        )
         and _has_priority_omission_diagnostics(trimmed.diagnostics)
     ):
         trimmed = _copy_context(
@@ -1591,9 +1726,13 @@ def _apply_final_payload_compaction(
     return trimmed
 
 
-def _has_trimmed_private_context(diagnostics: RuntimeContextDiagnostics) -> bool:
+def _has_trimmed_private_context(
+    diagnostics: RuntimeContextDiagnostics,
+    *,
+    private_member_ids: frozenset[str] = frozenset(),
+) -> bool:
     return any(
-        member.reason == OVER_CONTEXT_BUDGET and "private" in member.member_id
+        member.reason == OVER_CONTEXT_BUDGET and member.member_id in private_member_ids
         for member in diagnostics.omitted_members
     )
 
@@ -1655,6 +1794,8 @@ def _looks_like_run_state_view_member_id(member_id: str) -> bool:
 
 def _with_reconciled_selected_member_diagnostics(
     context: BudgetedRuntimeContext,
+    *,
+    private_member_ids: frozenset[str] = frozenset(),
 ) -> BudgetedRuntimeContext:
     payload_member_ids = _payload_selected_member_ids(context)
     selected_member_ids = tuple(
@@ -1691,7 +1832,7 @@ def _with_reconciled_selected_member_diagnostics(
     removed_private_member_ids = {
         member_id
         for member_id in removed_member_ids
-        if _looks_like_private_member_id(member_id)
+        if member_id in private_member_ids
     }
     truncated_members = tuple(
         member
@@ -1709,11 +1850,6 @@ def _with_reconciled_selected_member_diagnostics(
         tool_round_count=context.diagnostics.tool_round_count,
     )
     return _copy_context(context, diagnostics=diagnostics)
-
-
-def _looks_like_private_member_id(member_id: str) -> bool:
-    return "private" in member_id or "seat" in member_id
-
 
 def _payload_selected_member_ids(context: BudgetedRuntimeContext) -> set[str]:
     member_ids: set[str] = set()

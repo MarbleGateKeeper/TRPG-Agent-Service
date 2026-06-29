@@ -259,7 +259,7 @@ class ArtifactPackageReader:
 
     def ai_index(self, audience: AudienceContext, profile: str) -> dict[str, Any]:
         self._ensure_root_files()
-        ai_index = self.ai_index_document()
+        ai_index = self.raw_ai_index_document()
         return read_plan_for_profile(
             ai_index,
             self.all_members(),
@@ -268,7 +268,9 @@ class ArtifactPackageReader:
             visibility_policy=self._visibility_policy(),
         )
 
-    def ai_index_document(self) -> dict[str, Any]:
+    def raw_ai_index_document(self) -> dict[str, Any]:
+        """Return the raw root AI index, unfiltered and unsafe for prompt use."""
+
         self._ensure_root_files()
         return self._read_json_object_root(
             "ai-index.json",
