@@ -23,6 +23,8 @@ from trpg_service.artifact_packages import (
 from trpg_service.runners.rule_tools import resolve_rule_request
 
 
+CAPTURE_LIMIT = 32768
+TRUNCATION_MARKER = "... [truncated]"
 REQUEST_SCHEMA = {
     "type": "object",
     "required": ["kind", "bonus"],
@@ -103,6 +105,8 @@ def _target_capabilities(
     timeout_ms: int = 5000,
     controlled_paths: list[str] | None = None,
     examples_digest: str | None = "sha256:examples",
+    support_member_ids: list[str] | None = None,
+    top_level_support_member_ids: list[str] | None = None,
 ) -> dict:
     rule_engine = {
         "runtime": {
@@ -120,6 +124,10 @@ def _target_capabilities(
         },
         "controlledPaths": controlled_paths or ["party.*.stats.hp"],
     }
+    if support_member_ids is not None:
+        rule_engine["runtime"]["supportMemberIds"] = support_member_ids
+    if top_level_support_member_ids is not None:
+        rule_engine["supportMemberIds"] = top_level_support_member_ids
     if examples_digest is not None:
         rule_engine["examplesDigest"] = examples_digest
     return {"ruleEngine": rule_engine}
@@ -148,6 +156,7 @@ def _rule_package_spec(
     entry_source: str = SUCCESS_ENTRY,
     request_schema: dict | None = None,
     result_schema: dict | None = None,
+    support_contents: dict[str, tuple[str, str]] | None = None,
 ) -> ArtifactPackageSpec:
     members = [
         _member(
@@ -180,6 +189,17 @@ def _rule_package_spec(
             "Resolve result schema.",
         ),
     ]
+    support_contents = support_contents or {}
+    for support_id, (support_path, _support_source) in support_contents.items():
+        members.append(
+            _member(
+                support_id,
+                support_path,
+                "rule-entry",
+                "text/x-python",
+                f"Rule support member {support_id}.",
+            )
+        )
     manifest = ArtifactManifest(
         artifact_format_version=ARTIFACT_FORMAT_VERSION,
         package_kind=PACKAGE_KIND,
@@ -222,6 +242,10 @@ def _rule_package_spec(
             "rule.entry": entry_source,
             "rule.resolve-request-schema": request_schema or REQUEST_SCHEMA,
             "rule.resolve-result-schema": result_schema or RESULT_SCHEMA,
+            **{
+                support_id: support_source
+                for support_id, (_support_path, support_source) in support_contents.items()
+            },
         },
     )
 
@@ -234,6 +258,7 @@ def _write_rule_package(
     entry_source: str = SUCCESS_ENTRY,
     request_schema: dict | None = None,
     result_schema: dict | None = None,
+    support_contents: dict[str, tuple[str, str]] | None = None,
 ) -> Path:
     spec = _rule_package_spec(
         package_id=package_id,
@@ -241,6 +266,7 @@ def _write_rule_package(
         entry_source=entry_source,
         request_schema=request_schema,
         result_schema=result_schema,
+        support_contents=support_contents,
     )
     return ArtifactPackageWriter(root).write(
         spec,
@@ -286,7 +312,13 @@ def _with_tampered_member_path(
 def test_rule_abi_loads_from_artifact_package_capabilities(tmp_path):
     package = _write_rule_package(
         tmp_path / "target",
-        capabilities=_target_capabilities(timeout_ms=1234),
+        capabilities=_target_capabilities(
+            timeout_ms=1234,
+            support_member_ids=["rule.support.helper"],
+        ),
+        support_contents={
+            "rule.support.helper": ("content/helper.py", "HELPER_BONUS = 40\n")
+        },
     )
 
     abi = _load_single_abi(package)
@@ -296,6 +328,7 @@ def test_rule_abi_loads_from_artifact_package_capabilities(tmp_path):
     assert abi.timeout_ms == 1234
     assert abi.request_schema_member_id == "rule.resolve-request-schema"
     assert abi.result_schema_member_id == "rule.resolve-result-schema"
+    assert abi.support_member_ids == ("rule.support.helper",)
     assert abi.controlled_paths == ("party.*.stats.hp",)
     assert abi.examples_digest == "sha256:examples"
 
@@ -316,6 +349,20 @@ def test_rule_abi_rejects_missing_export_schema_member(tmp_path):
         tmp_path,
         capabilities=_target_capabilities(
             result_schema_member_id="rule.missing-result-schema"
+        ),
+    )
+
+    with pytest.raises(ArtifactPackageError) as error:
+        _rule_abi_module().load_rule_abis_from_package(package)
+
+    assert error.value.reason == "rule_package_abi_invalid"
+
+
+def test_rule_abi_rejects_missing_support_member(tmp_path):
+    package = _write_rule_package(
+        tmp_path,
+        capabilities=_target_capabilities(
+            support_member_ids=["rule.support.missing"]
         ),
     )
 
@@ -356,6 +403,137 @@ def test_resolve_rule_executes_v1_rule_package_entry(tmp_path):
         "ruleRef": "risk-die.check",
         "trace": {"bonus": 2, "partySize": 1},
     }
+
+
+def test_resolve_rule_bounds_v1_execution_error_output(tmp_path):
+    package = _write_rule_package(
+        tmp_path,
+        entry_source="""
+import sys
+
+def resolve(request, state):
+    print("O" * 70000)
+    sys.stderr.write("E" * 70000)
+    raise RuntimeError("boom")
+""",
+    )
+
+    result = resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "rule_execution_error"
+    assert len(result["error"]) <= CAPTURE_LIMIT + len(TRUNCATION_MARKER)
+    assert TRUNCATION_MARKER in result["error"]
+
+
+def test_resolve_rule_rejects_request_payload_schema_failure(tmp_path):
+    package = _write_rule_package(tmp_path)
+    request = _resolve_request()
+    request["request"] = {"kind": "check", "bonus": "two"}
+
+    result = resolve_rule_request([package], request)
+
+    assert result["status"] == "rule_request_schema_invalid"
+
+
+def test_resolve_rule_rejects_unsupported_request_schema_type(tmp_path):
+    package = _write_rule_package(
+        tmp_path,
+        request_schema={"type": "objectish"},
+    )
+
+    result = resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "rule_request_schema_invalid"
+
+
+def test_resolve_rule_rejects_malformed_request_schema_required(tmp_path):
+    package = _write_rule_package(
+        tmp_path,
+        request_schema={
+            "type": "object",
+            "required": "kind",
+            "properties": {"kind": {"type": "string"}},
+        },
+    )
+
+    result = resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "rule_request_schema_invalid"
+
+
+def test_resolve_rule_rejects_malformed_result_schema_property_type_without_edits(
+    tmp_path,
+):
+    package = _write_rule_package(
+        tmp_path,
+        result_schema={
+            "type": "object",
+            "required": ["total", "edits", "trace"],
+            "properties": {
+                "total": {"type": "int64"},
+                "edits": {"type": "array"},
+                "trace": {"type": "object"},
+            },
+        },
+    )
+
+    result = resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "rule_result_schema_invalid"
+    assert "result" not in result
+    assert "edits" not in result
+
+
+def test_resolve_rule_executes_with_declared_support_member(tmp_path):
+    package = _write_rule_package(
+        tmp_path,
+        capabilities=_target_capabilities(
+            support_member_ids=["rule.support.helper"]
+        ),
+        entry_source="""
+from helper import helper_total
+
+def resolve(request, state):
+    return {
+        "edits": [],
+        "trace": {"ruleRef": "risk-die.helper", "trace": {"bonus": request.get("bonus")}},
+        "total": helper_total(request.get("bonus", 0)),
+    }
+""",
+        support_contents={
+            "rule.support.helper": (
+                "content/helper.py",
+                "def helper_total(bonus):\n    return 40 + bonus\n",
+            )
+        },
+    )
+
+    result = resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "ok"
+    assert result["result"]["total"] == 42
+
+
+def test_resolve_rule_does_not_extract_undeclared_support_members(tmp_path):
+    package = _write_rule_package(
+        tmp_path,
+        entry_source="""
+from helper import helper_total
+
+def resolve(request, state):
+    return {"edits": [], "trace": {}, "total": helper_total(request.get("bonus", 0))}
+""",
+        support_contents={
+            "rule.support.helper": (
+                "content/helper.py",
+                "def helper_total(bonus):\n    return 40 + bonus\n",
+            )
+        },
+    )
+
+    result = resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "rule_execution_error"
 
 
 def test_resolve_rule_rejects_result_schema_failure_without_edits(tmp_path):

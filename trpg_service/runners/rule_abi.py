@@ -23,6 +23,7 @@ class RuleAbi:
     timeout_ms: int
     request_schema_member_id: str
     result_schema_member_id: str
+    support_member_ids: tuple[str, ...] = ()
     controlled_paths: tuple[str, ...] = ()
     examples_digest: str | None = None
 
@@ -67,6 +68,7 @@ class RuleAbiLoader:
             raise _invalid("ruleEngine.runtime.language must be python")
         entry_member_id = _required_string(runtime, "entryMemberId")
         timeout_ms = _timeout_ms(runtime.get("timeoutMs", DEFAULT_RULE_TIMEOUT_MS))
+        support_member_ids = _combined_support_member_ids(rule_engine, runtime)
         request_schema_member_id, result_schema_member_id = _resolve_schema_member_ids(
             rule_engine
         )
@@ -76,6 +78,7 @@ class RuleAbiLoader:
             entry_member_id,
             request_schema_member_id,
             result_schema_member_id,
+            *support_member_ids,
         ):
             if member_id not in member_ids:
                 raise _invalid(f"ruleEngine references unknown member id {member_id!r}")
@@ -87,7 +90,11 @@ class RuleAbiLoader:
             timeout_ms=timeout_ms,
             request_schema_member_id=request_schema_member_id,
             result_schema_member_id=result_schema_member_id,
-            controlled_paths=_string_tuple(rule_engine.get("controlledPaths", ())),
+            support_member_ids=support_member_ids,
+            controlled_paths=_string_tuple(
+                rule_engine.get("controlledPaths", ()),
+                "controlledPaths",
+            ),
             examples_digest=_optional_string(rule_engine.get("examplesDigest")),
         )
 
@@ -109,6 +116,23 @@ def _resolve_schema_member_ids(rule_engine: dict[str, Any]) -> tuple[str, str]:
         )
 
     raise _invalid("ruleEngine must declare resolve schema member ids")
+
+
+def _combined_support_member_ids(
+    rule_engine: dict[str, Any],
+    runtime: dict[str, Any],
+) -> tuple[str, ...]:
+    support_ids = [
+        *_string_tuple(
+            runtime.get("supportMemberIds", ()),
+            "ruleEngine.runtime.supportMemberIds",
+        ),
+        *_string_tuple(
+            rule_engine.get("supportMemberIds", ()),
+            "ruleEngine.supportMemberIds",
+        ),
+    ]
+    return tuple(dict.fromkeys(support_ids))
 
 
 def _dict_value(source: dict[str, Any] | None, key: str) -> dict[str, Any] | None:
@@ -137,13 +161,13 @@ def _optional_string(value: Any) -> str | None:
     return value.strip()
 
 
-def _string_tuple(value: Any) -> tuple[str, ...]:
+def _string_tuple(value: Any, field_name: str) -> tuple[str, ...]:
     if not isinstance(value, (list, tuple)):
-        raise _invalid("controlledPaths must be a list of strings")
+        raise _invalid(f"{field_name} must be a list of strings")
     paths = []
     for item in value:
         if not isinstance(item, str) or not item.strip():
-            raise _invalid("controlledPaths must be a list of non-empty strings")
+            raise _invalid(f"{field_name} must be a list of non-empty strings")
         paths.append(item.strip())
     return tuple(paths)
 

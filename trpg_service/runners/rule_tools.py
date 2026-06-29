@@ -2,8 +2,8 @@ import json
 import subprocess
 import sys
 import tempfile
-from typing import Any
 from pathlib import Path, PurePosixPath
+from typing import Any, BinaryIO
 from zipfile import BadZipFile, LargeZipFile, ZipFile
 
 from trpg_service.artifact_packages.models import ArtifactPackageError, AudienceContext
@@ -12,6 +12,13 @@ from trpg_service.artifact_packages.reader import (
     MemberReadResult,
 )
 from trpg_service.runners.rule_abi import RuleAbi, load_rule_abis_from_package
+
+
+RULE_SUBPROCESS_CAPTURE_LIMIT = 32768
+TRUNCATION_MARKER = "... [truncated]"
+SUPPORTED_SCHEMA_TYPES = frozenset(
+    {"object", "array", "string", "number", "integer", "boolean"}
+)
 
 
 def resolve_rule_request(prepared_bundle_paths: list, request: dict) -> dict:
@@ -84,6 +91,10 @@ def _resolve_from_artifact_package(package_path: Path, request: dict) -> dict | 
         result_schema = _schema_member_json(
             reader.read_member(abi.result_schema_member_id, audience)
         )
+        support_members = [
+            reader.read_member(member_id, audience)
+            for member_id in abi.support_member_ids
+        ]
     except ArtifactPackageError as exc:
         return _error_result(request_id, "rule_package_abi_invalid", exc.detail)
 
@@ -95,7 +106,7 @@ def _resolve_from_artifact_package(package_path: Path, request: dict) -> dict | 
             "; ".join(request_errors),
         )
 
-    result = _execute_v1_rule_engine(entry, abi, request)
+    result = _execute_v1_rule_engine(entry, support_members, abi, request)
     if result.get("status") != "ok":
         return result
 
@@ -165,42 +176,52 @@ def _schema_member_json(result: MemberReadResult) -> dict:
 
 def _execute_v1_rule_engine(
     entry: MemberReadResult,
+    support_members: list[MemberReadResult],
     abi: RuleAbi,
     request: dict,
 ) -> dict:
     request_id = request.get("id")
     with tempfile.TemporaryDirectory(prefix="trpg-rule-v1-") as temp_dir:
         root = Path(temp_dir)
-        entry_path = _write_artifact_member(root, entry)
+        try:
+            for support_member in support_members:
+                _write_artifact_member(root, support_member)
+            entry_path = _write_artifact_member(root, entry)
+        except ArtifactPackageError as exc:
+            return _error_result(request_id, "rule_package_abi_invalid", exc.detail)
         payload = {
             "entry": str(entry_path),
             "request": request.get("request"),
             "state": request.get("state") or {},
         }
-        try:
-            completed = subprocess.run(
-                [sys.executable, "-I", "-c", _RULE_RESOLVE_SCRIPT],
-                input=json.dumps(payload, ensure_ascii=False),
-                text=True,
-                capture_output=True,
-                timeout=abi.timeout_ms / 1000,
-                check=False,
-                cwd=root,
-            )
-        except subprocess.TimeoutExpired:
-            return _error_result(
-                request_id,
-                "rule_execution_timeout",
-                f"rule execution timed out after {abi.timeout_ms} ms",
-            )
-        except OSError as exc:
-            return _error_result(request_id, "rule_execution_error", str(exc))
+        with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
+            try:
+                completed = subprocess.run(
+                    [sys.executable, "-I", "-c", _RULE_RESOLVE_SCRIPT],
+                    input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                    stdout=stdout_file,
+                    stderr=stderr_file,
+                    timeout=abi.timeout_ms / 1000,
+                    check=False,
+                    cwd=root,
+                )
+            except subprocess.TimeoutExpired:
+                return _error_result(
+                    request_id,
+                    "rule_execution_timeout",
+                    f"rule execution timed out after {abi.timeout_ms} ms",
+                )
+            except OSError as exc:
+                return _error_result(request_id, "rule_execution_error", str(exc))
+
+            stdout_text = _read_limited_process_output(stdout_file)
+            stderr_text = _read_limited_process_output(stderr_file)
 
         if completed.returncode != 0:
-            detail = completed.stderr.strip() or completed.stdout.strip()
+            detail = stderr_text.strip() or stdout_text.strip()
             return _error_result(request_id, "rule_execution_error", detail)
         try:
-            parsed = json.loads(completed.stdout)
+            parsed = json.loads(stdout_text)
         except json.JSONDecodeError as exc:
             return _error_result(request_id, "rule_execution_error", str(exc))
         return {
@@ -214,13 +235,72 @@ def _execute_v1_rule_engine(
 
 def _write_artifact_member(root: Path, result: MemberReadResult) -> Path:
     target = root / PurePosixPath(result.member.path)
+    root_resolved = root.resolve()
+    target_resolved = target.resolve()
+    try:
+        target_resolved.relative_to(root_resolved)
+    except ValueError as exc:
+        raise ArtifactPackageError(
+            reason="rule_package_abi_invalid",
+            detail=f"member path escapes temp root: {result.member.id!r}",
+        ) from exc
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(result.bytes)
     return target
 
 
+def _read_limited_process_output(output_file: BinaryIO) -> str:
+    output_file.seek(0)
+    payload = output_file.read(RULE_SUBPROCESS_CAPTURE_LIMIT + 1)
+    truncated = len(payload) > RULE_SUBPROCESS_CAPTURE_LIMIT
+    if truncated:
+        payload = payload[:RULE_SUBPROCESS_CAPTURE_LIMIT]
+    text = payload.decode("utf-8", errors="replace")
+    if truncated:
+        text += TRUNCATION_MARKER
+    return text
+
+
 def _json_schema_errors(value: Any, schema: dict) -> list[str]:
+    schema_errors = _schema_definition_errors(schema, "$")
+    if schema_errors:
+        return schema_errors
     return _validate_schema_value(value, schema, "$")
+
+
+def _schema_definition_errors(schema: Any, path: str) -> list[str]:
+    if not isinstance(schema, dict):
+        return [f"{path} schema must be an object"]
+
+    errors: list[str] = []
+    if "type" in schema:
+        expected_type = schema["type"]
+        if not isinstance(expected_type, str):
+            errors.append(f"{path}.type must be a string")
+        elif expected_type not in SUPPORTED_SCHEMA_TYPES:
+            errors.append(f"{path}.type is unsupported: {expected_type}")
+
+    if "required" in schema:
+        required = schema["required"]
+        if not isinstance(required, list) or not all(
+            isinstance(item, str) for item in required
+        ):
+            errors.append(f"{path}.required must be a list of strings")
+
+    if "properties" in schema:
+        properties = schema["properties"]
+        if not isinstance(properties, dict):
+            errors.append(f"{path}.properties must be an object")
+        else:
+            for key, property_schema in properties.items():
+                if not isinstance(key, str):
+                    errors.append(f"{path}.properties keys must be strings")
+                    continue
+                errors.extend(
+                    _schema_definition_errors(property_schema, f"{path}.{key}")
+                )
+
+    return errors
 
 
 def _validate_schema_value(value: Any, schema: dict, path: str) -> list[str]:
