@@ -347,6 +347,48 @@ def test_inspect_artifact_returns_metadata_without_reading_body(tmp_path):
     }
 
 
+def test_inspect_artifact_suppresses_legacy_fields_for_v1_package(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'inspect-v1-legacy.db'}")
+    create_tables(engine)
+    package_path = write_v1_scenario_package(tmp_path / "packages")
+    artifact_id = add_contract_artifact(
+        engine,
+        artifact_id="art_v1_scenario_valid_bundle_status",
+        kind="artifact-package",
+        path=str(package_path),
+        manifest={"bundleType": "scenario"},
+        bundle_status="valid",
+        source={"type": "build-world-stage", "groupId": "100", "ownerUserId": "200"},
+    )
+    tools = StageMaterialTools(engine=engine)
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}
+
+    result = tools.inspect_artifact({"artifactId": artifact_id}, workspace)
+
+    assert result["ok"] is True
+    artifact = result["artifact"]
+    assert artifact["artifactId"] == artifact_id
+    assert artifact["kind"] == "artifact-package"
+    assert artifact["packageFormatVersion"] == "1.0"
+    assert artifact["packageKind"] == "artifact-package"
+    assert artifact["domainType"] == "scenario"
+    assert artifact["stageProducedBy"] == "build"
+    assert artifact["stageHandoffTo"] == "prepare"
+    assert artifact["primaryMemberId"] == "scenario.main"
+    assert artifact["manifest"] == {
+        "artifactFormatVersion": "1.0",
+        "packageKind": "artifact-package",
+        "domainType": "scenario",
+        "schemaVersion": "1.0",
+        "id": "scenario.dragon-gate",
+        "title": "Dragon Gate",
+        "primaryMemberId": "scenario.main",
+        "stage": {"producedBy": "build", "handoffTo": "prepare"},
+    }
+    assert "bundleStatus" not in artifact
+    assert "bundleManifest" not in artifact
+
+
 def test_inspect_artifact_hides_stage_artifact_from_other_group(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'materials.db'}")
     create_tables(engine)
@@ -1466,6 +1508,53 @@ def test_list_artifact_candidates_returns_safe_recent_contract_matches(tmp_path)
         ],
     }
     assert str(tmp_path) not in str(result)
+
+
+def test_list_artifact_candidates_suppresses_legacy_fields_for_v1_package(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'v1-candidates.db'}")
+    create_tables(engine)
+    package_path = write_v1_scenario_package(tmp_path / "packages")
+    add_contract_artifact(
+        engine,
+        artifact_id="art_v1_scenario_valid_bundle_status",
+        kind="artifact-package",
+        path=str(package_path),
+        manifest={"bundleType": "scenario"},
+        bundle_status="valid",
+        source={"type": "build-world-stage", "groupId": "100", "ownerUserId": "200"},
+    )
+    tools = StageMaterialTools(engine=engine)
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}
+
+    result = tools.list_artifact_candidates(
+        {"contract": "any", "limit": 5},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["returned"] == 1
+    candidate = result["candidates"][0]
+    assert candidate["artifactId"] == "art_v1_scenario_valid_bundle_status"
+    assert candidate["kind"] == "artifact-package"
+    assert candidate["packageFormatVersion"] == "1.0"
+    assert candidate["packageKind"] == "artifact-package"
+    assert candidate["domainType"] == "scenario"
+    assert candidate["stageProducedBy"] == "build"
+    assert candidate["stageHandoffTo"] == "prepare"
+    assert candidate["primaryMemberId"] == "scenario.main"
+    assert candidate["manifest"] == {
+        "artifactFormatVersion": "1.0",
+        "packageKind": "artifact-package",
+        "domainType": "scenario",
+        "schemaVersion": "1.0",
+        "id": "scenario.dragon-gate",
+        "title": "Dragon Gate",
+        "primaryMemberId": "scenario.main",
+        "stage": {"producedBy": "build", "handoffTo": "prepare"},
+    }
+    assert "bundleStatus" not in candidate
+    assert "bundleManifest" not in candidate
+    assert str(tmp_path) not in json.dumps(result, ensure_ascii=False)
 
 
 def test_list_artifact_candidates_filters_stage_artifacts_from_other_groups(tmp_path):

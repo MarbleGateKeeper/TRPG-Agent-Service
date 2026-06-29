@@ -343,7 +343,6 @@ class StageMaterialTools:
             "kind": artifact.kind,
             "sizeBytes": artifact.size_bytes,
             "validationStatus": artifact.validation_status,
-            "bundleStatus": artifact.bundle_status,
             "packageFormatVersion": manifest.artifact_format_version,
             "packageKind": manifest.package_kind,
             "domainType": manifest.domain_type,
@@ -771,7 +770,6 @@ def _candidate_view(artifact, workspace: dict) -> dict:
         "kind": artifact.kind,
         "sizeBytes": artifact.size_bytes,
         "validationStatus": artifact.validation_status,
-        "bundleStatus": artifact.bundle_status,
         "manifest": _candidate_manifest_summary(artifact, workspace),
         "source": _source_summary(artifact.source),
     }
@@ -815,6 +813,8 @@ def _candidate_view(artifact, workspace: dict) -> dict:
             ),
         }
         candidate.update(_without_none(package_fields))
+    else:
+        candidate["bundleStatus"] = artifact.bundle_status
     return candidate
 
 
