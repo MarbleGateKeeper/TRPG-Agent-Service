@@ -190,15 +190,16 @@ class RuntimeContextResolver:
     ) -> ResolvedRuntimeContext:
         paths = tuple(prepared_package_paths)
         has_v1_packages = any(is_artifact_package_v1(path) for path in paths)
+        resolved_run_state = (
+            current_run_state
+            if current_run_state is not None
+            else package_initial_run_state(paths)
+        )
         try:
             context = RuntimeContextBuilder().build(
                 request=request,
                 prepared_package_paths=paths,
-                current_run_state=(
-                    current_run_state
-                    if current_run_state is not None
-                    else package_initial_run_state(paths)
-                ),
+                current_run_state=resolved_run_state,
                 messages=messages,
                 tool_results=tool_results,
             )
@@ -208,7 +209,7 @@ class RuntimeContextResolver:
                     run_id=request.run_id,
                     input_artifact_ids=list(request.input_artifact_ids),
                     prepared_package_paths=paths,
-                    current_run_state=current_run_state,
+                    current_run_state=resolved_run_state,
                     messages=messages,
                     tool_results=tool_results,
                     budget=request.budget,
@@ -227,7 +228,7 @@ class RuntimeContextResolver:
                 run_id=request.run_id,
                 input_artifact_ids=list(request.input_artifact_ids),
                 prepared_package_paths=paths,
-                current_run_state=current_run_state,
+                current_run_state=resolved_run_state,
                 messages=messages,
                 tool_results=tool_results,
                 budget=request.budget,

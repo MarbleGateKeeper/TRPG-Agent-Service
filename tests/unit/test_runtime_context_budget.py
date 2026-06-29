@@ -383,6 +383,7 @@ def _prepared_session_package(
     malformed_run_read_first: bool = False,
     malformed_run_read_on_demand: bool = False,
     session_safety: dict | None = None,
+    initial_gm_run_state: dict | None = None,
 ):
     large_tower_body = " ".join(["VERY_LARGE_TOWER_SENTINEL"] * 500)
     scenario_content = {
@@ -589,7 +590,7 @@ def _prepared_session_package(
         },
         "scenario.carried": scenario_content,
         "run.initial-public": {"weather": "storm", "clock": "night"},
-        "run.initial-gm": {"gmOnly": "The gate ward is unstable."},
+        "run.initial-gm": initial_gm_run_state or {"gmOnly": "The gate ward is unstable."},
         "rule.manifest": rule_manifest,
     }
     if unsupported_private_media:
