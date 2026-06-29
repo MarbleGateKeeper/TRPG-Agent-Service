@@ -306,6 +306,8 @@ def _prepared_session_package(
     private_s1_member_id: str = "session.private-seat-s1",
     private_s1_missing_seat_id: bool = False,
     private_s2_claims_s1: bool = False,
+    private_entity_ref_member_id: str | None = None,
+    private_chunk_ref_member_id: str | None = None,
 ):
     large_tower_body = " ".join(["VERY_LARGE_TOWER_SENTINEL"] * 500)
     scenario_content = {
@@ -461,6 +463,28 @@ def _prepared_session_package(
     }
     if not private_s1_missing_seat_id:
         member_contents[private_s1_member_id]["seatId"] = "s1"
+    if private_entity_ref_member_id is not None:
+        member_contents[private_entity_ref_member_id]["entities"] = [
+            {
+                "id": "private_npc",
+                "summary": (
+                    "PRIVATE_S1_SENTINEL private npc"
+                    if private_entity_ref_member_id == private_s1_member_id
+                    else "PRIVATE_S2_SENTINEL private npc"
+                ),
+            }
+        ]
+    if private_chunk_ref_member_id is not None:
+        member_contents[private_chunk_ref_member_id]["scenes"] = [
+            {
+                "id": "private_scene",
+                "summary": (
+                    "PRIVATE_S1_SENTINEL private scene"
+                    if private_chunk_ref_member_id == private_s1_member_id
+                    else "PRIVATE_S2_SENTINEL private scene"
+                ),
+            }
+        ]
     if include_unsupported_media:
         unsupported_summary = (
             "Unsupported media safe summary. "
@@ -537,6 +561,16 @@ def _prepared_session_package(
                 "summary": "Bad missing entity ref",
             }
         )
+    if private_entity_ref_member_id is not None:
+        entity_index.append(
+            {
+                "id": "private_npc",
+                "type": "npc",
+                "memberId": private_entity_ref_member_id,
+                "jsonPointer": "/entities/0",
+                "summary": "Private NPC index ref",
+            }
+        )
     scene_gate_chunk = {
         "id": "scenario.carried#scene_gate",
         "memberId": "scenario.carried",
@@ -566,6 +600,15 @@ def _prepared_session_package(
                 "memberId": "scenario.bad-chunk-ref",
                 "jsonPointer": "/scenes/0",
                 "summary": "Bad missing chunk ref",
+            }
+        )
+    if private_chunk_ref_member_id is not None:
+        chunk_refs.append(
+            {
+                "id": f"{private_chunk_ref_member_id}#private_scene",
+                "memberId": private_chunk_ref_member_id,
+                "jsonPointer": "/scenes/0",
+                "summary": "Private scene chunk ref",
             }
         )
     spec = ArtifactPackageSpec(
@@ -636,6 +679,7 @@ def _build_prepared_context(
     current_seat_id: str | None = None,
     mentioned_ids: tuple[str, ...] = ("npc_warden",),
     messages: tuple[dict, ...] = (),
+    current_run_state: dict | None = None,
 ):
     request = RuntimeContextRequest(
         run_id="run_1",
@@ -646,7 +690,7 @@ def _build_prepared_context(
     return runtime_context_module.RuntimeContextBuilder().build(
         request=request,
         prepared_package_paths=[package_path],
-        current_run_state=_current_run_state(),
+        current_run_state=current_run_state or _current_run_state(),
         messages=messages,
     )
 
@@ -976,6 +1020,92 @@ def test_runtime_context_builder_includes_matching_private_seat_context(tmp_path
         ensure_ascii=False,
     )
     assert "PRIVATE_S2_SENTINEL" not in json.dumps(payload, ensure_ascii=False)
+
+
+def test_runtime_context_builder_does_not_read_other_seat_entity_index_payload(tmp_path):
+    package_path = _prepared_session_package(
+        tmp_path,
+        private_entity_ref_member_id="session.private-seat-s2",
+    )
+
+    context = _build_prepared_context(
+        package_path,
+        current_seat_id="s1",
+        mentioned_ids=(),
+        messages=({"role": "user", "content": "Ask private_npc"},),
+    )
+    payload = context.to_prompt_payload()
+    payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+    assert "PRIVATE_S2_SENTINEL" not in payload_json
+    assert "private_npc" not in {
+        entity.get("id") for entity in payload["selectedEntities"]
+    }
+    assert any(
+        member["member_id"] == "session.private-seat-s2"
+        and member["reason"] == PRIVATE_MEMBER_NOT_AUTHORIZED
+        for member in payload["diagnostics"]["omitted_members"]
+    )
+
+
+def test_runtime_context_builder_does_not_read_other_seat_chunk_ref_payload(tmp_path):
+    package_path = _prepared_session_package(
+        tmp_path,
+        private_chunk_ref_member_id="session.private-seat-s2",
+    )
+    run_state = _current_run_state()
+    run_state["position"] = {"scene": "private_scene"}
+
+    context = _build_prepared_context(
+        package_path,
+        current_seat_id="s1",
+        mentioned_ids=(),
+        current_run_state=run_state,
+    )
+    payload = context.to_prompt_payload()
+    payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+    assert "PRIVATE_S2_SENTINEL" not in payload_json
+    current_scene = payload["currentScene"]
+    assert current_scene is None or current_scene.get("memberId") != "session.private-seat-s2"
+    assert any(
+        member["member_id"] == "session.private-seat-s2"
+        and member["reason"] == PRIVATE_MEMBER_NOT_AUTHORIZED
+        for member in payload["diagnostics"]["omitted_members"]
+    )
+
+
+def test_runtime_context_builder_keeps_matching_private_index_refs_out_of_public_sections(tmp_path):
+    package_path = _prepared_session_package(
+        tmp_path,
+        private_entity_ref_member_id="session.private-seat-s1",
+        private_chunk_ref_member_id="session.private-seat-s1",
+    )
+    run_state = _current_run_state()
+    run_state["position"] = {"scene": "private_scene"}
+
+    context = _build_prepared_context(
+        package_path,
+        current_seat_id="s1",
+        mentioned_ids=(),
+        messages=({"role": "user", "content": "Ask private_npc"},),
+        current_run_state=run_state,
+    )
+    payload = context.to_prompt_payload()
+    public_payload = {
+        key: value for key, value in payload.items() if key != "privateSeatContext"
+    }
+
+    assert "PRIVATE_S1_SENTINEL" in json.dumps(
+        payload["privateSeatContext"],
+        ensure_ascii=False,
+    )
+    assert "PRIVATE_S1_SENTINEL" not in json.dumps(public_payload, ensure_ascii=False)
+    assert "private_npc" not in {
+        entity.get("id") for entity in payload["selectedEntities"]
+    }
+    current_scene = payload["currentScene"]
+    assert current_scene is None or current_scene.get("memberId") != "session.private-seat-s1"
 
 
 def test_runtime_context_builder_selects_current_scene_from_chunk_ref(tmp_path):

@@ -302,8 +302,14 @@ class RuntimeContextBuilder:
             if current_scene_entry is not None:
                 member_id = current_scene_entry.get("memberId")
                 if isinstance(member_id, str):
-                    _append_unique(selected_member_ids, member_id)
-                    scenario_data = _read_json_member(reader, member_id, audience)
+                    member = members_by_id.get(member_id)
+                    if _member_requires_private_seat_handling(member):
+                        if member is not None:
+                            _record_private_member_omission(omitted_members, member)
+                        scenario_data = None
+                    else:
+                        _append_unique(selected_member_ids, member_id)
+                        scenario_data = _read_json_member(reader, member_id, audience)
                     if scenario_data is not None:
                         scenario_cache[member_id] = scenario_data
                         _record_unusable_index_pointer(
@@ -331,6 +337,8 @@ class RuntimeContextBuilder:
                     read_first_member_ids=plan["readFirst"],
                     current_scene_id=current_scene_id,
                     scenario_cache=scenario_cache,
+                    members_by_id=members_by_id,
+                    omitted_members=omitted_members,
                 )
                 if current_scene_member_id is not None:
                     current_scene = _fit_member_payload(
@@ -348,6 +356,8 @@ class RuntimeContextBuilder:
                         current_scene_id=current_scene_id,
                         scenario_cache=scenario_cache,
                         missing_refs=missing_refs,
+                        members_by_id=members_by_id,
+                        omitted_members=omitted_members,
                     )
                 )
                 if current_scene_member_id is not None:
@@ -377,6 +387,8 @@ class RuntimeContextBuilder:
                 max_member_tokens=budget.max_member_tokens,
                 truncated_members=truncated_members,
                 missing_refs=missing_refs,
+                members_by_id=members_by_id,
+                omitted_members=omitted_members,
             ):
                 selected_entities.append(entity)
                 member_id = entity.get("memberId")
@@ -692,6 +704,25 @@ def _is_json_prompt_member(member: ArtifactMember) -> bool:
     return member.media_type == "application/json" or member.media_type.endswith("+json")
 
 
+def _member_requires_private_seat_handling(member: ArtifactMember | None) -> bool:
+    if member is None:
+        return False
+    return member.visibility == "seat" or "seat-private" in member.role
+
+
+def _record_private_member_omission(
+    omitted_members: list[RuntimeContextMemberDiagnostic],
+    member: ArtifactMember,
+) -> None:
+    omitted_members.append(
+        RuntimeContextMemberDiagnostic(
+            member_id=member.id,
+            reason=PRIVATE_MEMBER_NOT_AUTHORIZED,
+            estimated_tokens=estimate_tokens(member.summary),
+        )
+    )
+
+
 def _find_current_scene_entry(
     entity_index: Sequence[Any],
     current_scene_id: str | None,
@@ -713,10 +744,17 @@ def _find_scene_in_read_first_members(
     read_first_member_ids: Sequence[str],
     current_scene_id: str | None,
     scenario_cache: dict[str, Any],
+    members_by_id: dict[str, ArtifactMember],
+    omitted_members: list[RuntimeContextMemberDiagnostic],
 ) -> tuple[dict[str, Any] | None, str | None]:
     if current_scene_id is None:
         return None, None
     for member_id in read_first_member_ids:
+        member = members_by_id.get(member_id)
+        if _member_requires_private_seat_handling(member):
+            if member is not None:
+                _record_private_member_omission(omitted_members, member)
+            continue
         scenario_data = scenario_cache.get(member_id)
         if scenario_data is None:
             scenario_data = _read_json_member(reader, member_id, audience)
@@ -741,6 +779,8 @@ def _find_scene_from_chunk_refs(
     current_scene_id: str | None,
     scenario_cache: dict[str, Any],
     missing_refs: list[str],
+    members_by_id: dict[str, ArtifactMember],
+    omitted_members: list[RuntimeContextMemberDiagnostic],
 ) -> tuple[dict[str, Any] | None, str | None, str | None]:
     if current_scene_id is None:
         return None, None, None
@@ -752,6 +792,11 @@ def _find_scene_from_chunk_refs(
         member_id = chunk.get("memberId")
         if not isinstance(member_id, str):
             _append_unique(missing_refs, chunk_id or "chunkRefs")
+            continue
+        member = members_by_id.get(member_id)
+        if _member_requires_private_seat_handling(member):
+            if member is not None:
+                _record_private_member_omission(omitted_members, member)
             continue
         pointer = chunk.get("jsonPointer")
         member_payload = scenario_cache.get(member_id)
@@ -785,6 +830,8 @@ def _selected_entities_from_index(
     max_member_tokens: int,
     truncated_members: list[RuntimeContextMemberDiagnostic],
     missing_refs: list[str],
+    members_by_id: dict[str, ArtifactMember],
+    omitted_members: list[RuntimeContextMemberDiagnostic],
 ) -> list[dict[str, Any]]:
     selected: list[dict[str, Any]] = []
     for entry in entity_index:
@@ -796,6 +843,11 @@ def _selected_entities_from_index(
             continue
         if not isinstance(member_id, str):
             _append_unique(missing_refs, entity_id)
+            continue
+        member = members_by_id.get(member_id)
+        if _member_requires_private_seat_handling(member):
+            if member is not None:
+                _record_private_member_omission(omitted_members, member)
             continue
         member_payload = scenario_cache.get(member_id)
         if member_payload is None:
