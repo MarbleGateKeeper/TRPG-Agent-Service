@@ -98,7 +98,6 @@ def successful_rule_trace_paths(
         if not isinstance(result, dict):
             continue
         paths.extend(_result_edit_paths(result.get("edits")))
-        paths.extend(_explicit_trace_paths(result))
     return frozenset(dict.fromkeys(paths))
 
 

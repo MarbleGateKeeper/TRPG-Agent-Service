@@ -645,7 +645,7 @@ def test_rule_routing_rejects_trace_metadata_without_rule_output_edit():
                 },
             ]
         )
-        == frozenset({"party.0.stats.hp"})
+        == frozenset()
     )
 
 

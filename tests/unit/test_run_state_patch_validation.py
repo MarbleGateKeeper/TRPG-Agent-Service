@@ -1,5 +1,6 @@
 from copy import deepcopy
 
+from trpg_service.runners.rule_routing import successful_rule_trace_paths
 from trpg_service.runners.run_state_validation import (
     MISSING_MANDATORY_RULE_CALL,
     RUN_STATE_PATCH_CLOCK_REGRESSION,
@@ -610,6 +611,44 @@ def test_patch_validator_rejects_rule_controlled_edit_without_rule_trace():
         context=make_context(
             make_known_refs(),
             rule_controlled_paths=frozenset({"party.0.stats.hp"}),
+        ),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is False
+    assert result.accepted_patch is None
+    assert result.rejected_edits == tuple(patch["edits"])
+    assert result.reasons == (MISSING_MANDATORY_RULE_CALL,)
+
+
+def test_patch_validator_rejects_rule_controlled_edit_with_trace_only_tool_metadata():
+    trace_only_tool_result = {
+        "requestId": "req_rule",
+        "tool": "resolve_rule",
+        "status": "ok",
+        "package": "risk-die",
+        "result": {
+            "trace": {
+                "ruleRef": "risk-die.damage",
+                "nested": {"controlledPath": "party.0.stats.hp"},
+            },
+        },
+    }
+    patch = {
+        "edits": [
+            {"op": "set", "path": "party.0.stats.hp", "value": 6},
+        ],
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=make_run_state(),
+        patch=patch,
+        context=make_context(
+            make_known_refs(),
+            rule_controlled_paths=frozenset({"party.*.stats.hp"}),
+            successful_rule_trace_paths=successful_rule_trace_paths(
+                tool_results=[trace_only_tool_result]
+            ),
         ),
     )
 
