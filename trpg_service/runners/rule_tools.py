@@ -455,7 +455,9 @@ def _validate_schema_value(
                 if isinstance(key, str) and key not in value:
                     errors.append(f"{path}.{key} is required")
         properties = schema.get("properties")
+        declared_properties: set[str] = set()
         if isinstance(properties, dict):
+            declared_properties = set(properties)
             for key, property_schema in properties.items():
                 if key not in value:
                     continue
@@ -470,10 +472,9 @@ def _validate_schema_value(
                         depth=depth + 1,
                     )
                 )
-            declared_properties = set(properties)
-            for key, child in value.items():
-                if key not in declared_properties and isinstance(child, (dict, list)):
-                    errors.append(f"{path}.{key} is not declared for structured value")
+        for key, child in value.items():
+            if key not in declared_properties and isinstance(child, (dict, list)):
+                errors.append(f"{path}.{key} is not declared for structured value")
     if isinstance(value, list):
         items_schema = schema.get("items")
         if isinstance(items_schema, dict):
