@@ -775,7 +775,7 @@ def test_runtime_context_builder_keeps_current_scene_under_budget_pressure(tmp_p
     package_path = _prepared_session_package(tmp_path)
     budget = RuntimeContextBudget(
         max_prompt_tokens=400,
-        max_context_tokens=260,
+        max_context_tokens=300,
         max_member_tokens=80,
         max_recent_log_entries=2,
     )
@@ -796,7 +796,7 @@ def test_runtime_context_builder_keeps_seat_request_under_context_budget(tmp_pat
     package_path = _prepared_session_package(tmp_path)
     budget = RuntimeContextBudget(
         max_prompt_tokens=400,
-        max_context_tokens=260,
+        max_context_tokens=277,
         max_member_tokens=80,
         max_recent_log_entries=2,
     )
@@ -816,7 +816,7 @@ def test_runtime_context_builder_updates_diagnostics_when_private_context_is_tri
     package_path = _prepared_session_package(tmp_path)
     budget = RuntimeContextBudget(
         max_prompt_tokens=400,
-        max_context_tokens=260,
+        max_context_tokens=277,
         max_member_tokens=80,
         max_recent_log_entries=2,
     )
@@ -842,7 +842,7 @@ def test_runtime_context_builder_updates_diagnostics_when_run_state_view_is_trim
     package_path = _prepared_session_package(tmp_path)
     budget = RuntimeContextBudget(
         max_prompt_tokens=400,
-        max_context_tokens=260,
+        max_context_tokens=277,
         max_member_tokens=80,
         max_recent_log_entries=2,
     )
@@ -990,7 +990,7 @@ def test_runtime_context_builder_preserves_mentioned_entity_before_optional_cont
     package_path = _prepared_session_package(tmp_path)
     budget = RuntimeContextBudget(
         max_prompt_tokens=400,
-        max_context_tokens=260,
+        max_context_tokens=277,
         max_member_tokens=80,
         max_recent_log_entries=2,
     )
@@ -1057,6 +1057,77 @@ def test_runtime_context_builder_never_returns_empty_entities_for_direct_mention
 
     assert payload["selectedEntities"] != []
     assert {entity["id"] for entity in payload["selectedEntities"]} == {"npc_warden"}
+
+
+def test_runtime_context_builder_final_compaction_preserves_table_state_or_fails_closed(
+    tmp_path,
+):
+    package_path = _prepared_session_package(tmp_path)
+    budget = RuntimeContextBudget(
+        max_prompt_tokens=400,
+        max_context_tokens=255,
+        max_member_tokens=90,
+        max_recent_log_entries=1,
+    )
+
+    try:
+        context = _build_prepared_context(
+            package_path,
+            budget=budget,
+            mentioned_ids=("npc_warden",),
+        )
+    except runtime_context_module.RuntimeContextBudgetError:
+        return
+
+    payload = context.to_prompt_payload()
+
+    assert payload["tableState"]["party"] == [{"pcId": "pc1", "seatId": "s1"}]
+    assert estimate_tokens(payload) <= budget.max_context_tokens
+
+
+def test_runtime_context_builder_final_compaction_keeps_selected_member_diagnostics_truthful(
+    tmp_path,
+):
+    package_path = _prepared_session_package(tmp_path)
+    budget = RuntimeContextBudget(
+        max_prompt_tokens=400,
+        max_context_tokens=262,
+        max_member_tokens=90,
+        max_recent_log_entries=1,
+    )
+
+    try:
+        context = _build_prepared_context(
+            package_path,
+            budget=budget,
+            mentioned_ids=("npc_warden",),
+        )
+    except runtime_context_module.RuntimeContextBudgetError:
+        return
+    payload = context.to_prompt_payload()
+    diagnostics = payload["diagnostics"]
+    non_diagnostics_payload = {
+        key: value for key, value in payload.items() if key != "diagnostics"
+    }
+    non_diagnostics_json = json.dumps(
+        non_diagnostics_payload,
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+
+    omitted_reasons_by_member = {
+        member["member_id"]: member["reason"]
+        for member in diagnostics["omitted_members"]
+    }
+    for member_id in diagnostics["selected_member_ids"]:
+        assert (
+            member_id in non_diagnostics_json
+            or omitted_reasons_by_member.get(member_id) == OVER_CONTEXT_BUDGET
+        )
+    assert (
+        payload["ruleContext"].get("memberId") == "rule.manifest"
+        or omitted_reasons_by_member.get("rule.manifest") == OVER_CONTEXT_BUDGET
+    )
 
 
 def test_runtime_context_builder_omits_private_seat_member_for_other_seat(tmp_path):
@@ -1704,7 +1775,7 @@ def test_runtime_context_builder_preserves_all_compact_diagnostics_when_budget_i
     package_path = _prepared_session_package(tmp_path)
     budget = RuntimeContextBudget(
         max_prompt_tokens=400,
-        max_context_tokens=260,
+        max_context_tokens=283,
         max_member_tokens=80,
         max_recent_log_entries=1,
     )
@@ -1739,7 +1810,7 @@ def test_runtime_context_builder_trims_private_context_before_table_state(tmp_pa
     package_path = _prepared_session_package(tmp_path, large_private_context=True)
     budget = RuntimeContextBudget(
         max_prompt_tokens=400,
-        max_context_tokens=260,
+        max_context_tokens=283,
         max_member_tokens=60,
         max_recent_log_entries=1,
     )

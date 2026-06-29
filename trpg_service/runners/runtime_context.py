@@ -1504,20 +1504,9 @@ def _apply_final_payload_compaction(
         for entity in context.selected_entities
         if isinstance(entity, dict)
     )
-    prompt_selected_entity_identities = tuple(
-        _without_member_id(_compact_identity_payload(entity))
-        for entity in context.selected_entities
-        if isinstance(entity, dict)
-    )
-    current_scene_summary = _without_member_id(
-        _compact_named_payload(context.current_scene)
-    )
-    current_scene_identity = _without_member_id(
-        _compact_identity_payload(context.current_scene)
-    )
-    compact_rule_context = _without_member_id(
-        _compact_rule_context(context.rule_context)
-    )
+    current_scene_summary = _compact_named_payload(context.current_scene)
+    current_scene_identity = _compact_identity_payload(context.current_scene)
+    compact_rule_context = _compact_rule_context(context.rule_context)
     table_state = _compact_table_state(context.table_state)
     if _has_trimmed_private_context(context.diagnostics):
         final_candidates: tuple[dict[str, Any], ...] = (
@@ -1546,12 +1535,6 @@ def _apply_final_payload_compaction(
                 "current_scene": current_scene_identity,
                 "selected_entities": selected_entity_identities,
                 "table_state": table_state,
-                "rule_context": compact_rule_context,
-            },
-            {
-                "current_scene": current_scene_summary,
-                "selected_entities": prompt_selected_entity_identities,
-                "table_state": {},
                 "rule_context": compact_rule_context,
             },
         )
