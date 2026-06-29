@@ -966,6 +966,7 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
         index_md = archive.read("content/index.md").decode("utf-8")
 
     assert "manifest.json" not in names
+    assert "artifact.json" in names
     assert {
         "artifact.json",
         "members.json",

@@ -704,7 +704,10 @@ def test_register_next_run_accepts_valid_run_extension_without_revalidating_prep
 
     assert next_artifact is not None
     with ZipFile(Path(next_artifact.path), "r") as archive:
+        names = archive.namelist()
         next_state = json.loads(archive.read("runtime/current-gm.json").decode("utf-8"))
+    assert "manifest.json" not in names
+    assert "artifact.json" in names
     assert next_state["contentExtensions"] == [prepare_extension, run_extension]
 
 
@@ -1050,10 +1053,13 @@ def test_register_initial_run_enriches_party_with_session_seats(
     assert artifact.kind == "artifact-package"
     assert artifact.domain_type == "run-state"
     with ZipFile(Path(artifact.path), "r") as archive:
+        names = archive.namelist()
         manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
         members = json.loads(archive.read("members.json").decode("utf-8"))["members"]
         public_state = json.loads(archive.read("runtime/current-public.json").decode("utf-8"))
         gm_state = json.loads(archive.read("runtime/current-gm.json").decode("utf-8"))
+    assert "manifest.json" not in names
+    assert "artifact.json" in names
     assert manifest["domainType"] == "run-state"
     assert manifest["source"]["sourceArtifactId"] == "prepared_demo"
     assert "sourcePath" not in manifest["source"]

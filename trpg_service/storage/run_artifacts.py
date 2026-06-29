@@ -502,24 +502,6 @@ def _public_outputs(envelopes: list[AudienceEnvelope]) -> list[dict]:
     ]
 
 
-def _append_private_logs(
-    run_state: dict,
-    turn_seq: int,
-    envelopes: list[AudienceEnvelope],
-) -> None:
-    seat_to_party = _seat_to_party(run_state)
-    for envelope in envelopes:
-        if envelope.kind != "private" or not envelope.text.strip():
-            continue
-        for seat_key in envelope.seat_keys:
-            party_member = seat_to_party.get(seat_key)
-            if party_member is None:
-                continue
-            private_log = party_member.setdefault("privateLog", [])
-            if isinstance(private_log, list):
-                private_log.append({"seq": turn_seq, "note": envelope.text})
-
-
 def _seat_to_party(run_state: dict) -> dict[str, dict]:
     result: dict[str, dict] = {}
     party = run_state.get("party")

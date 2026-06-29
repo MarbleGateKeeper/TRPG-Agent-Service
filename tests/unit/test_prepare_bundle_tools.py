@@ -517,6 +517,7 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
         carried_scenario = json.loads(archive.read("content/scenario.json").decode("utf-8"))
 
     assert "manifest.json" not in names
+    assert "artifact.json" in names
     assert manifest["domainType"] == "prepared-session"
     assert manifest["stage"] == {"producedBy": "prepare", "handoffTo": "run"}
     assert manifest["primaryMemberId"] == "session.public"

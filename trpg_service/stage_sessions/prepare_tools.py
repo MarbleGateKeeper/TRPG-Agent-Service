@@ -51,12 +51,6 @@ class PrepareStageTools:
                     "reason": "artifact_not_found",
                     "artifactId": artifact_id,
                 }
-            if artifact.path.startswith("memory://"):
-                return {
-                    "ok": False,
-                    "reason": "unreadable_source_scenario",
-                    "artifactId": artifact_id,
-                }
             if not _artifact_satisfies_scenario_to_prepare(artifact):
                 return {
                     "ok": False,
