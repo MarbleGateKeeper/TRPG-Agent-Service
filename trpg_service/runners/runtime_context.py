@@ -158,6 +158,7 @@ class RuntimeContextBuilder:
 
     def build(
         self,
+        *,
         request: RuntimeContextRequest,
         prepared_package_paths: Sequence[str | Path],
         current_run_state: dict | None,
@@ -228,6 +229,14 @@ class RuntimeContextBuilder:
                     continue
                 _append_unique(selected_member_ids, member_id)
                 member_summaries[member_id] = _member_prompt_summary(member)
+                if not _is_json_prompt_member(member):
+                    omitted_members.append(
+                        RuntimeContextMemberDiagnostic(
+                            member_id=member.id,
+                            reason=UNSUPPORTED_MEDIA_TYPE,
+                            estimated_tokens=estimate_tokens(member.summary),
+                        )
+                    )
 
             scenario_cache: dict[str, Any] = {}
             current_scene_entry = _find_current_scene_entry(
@@ -245,14 +254,27 @@ class RuntimeContextBuilder:
                             scenario_data,
                             current_scene_entry,
                         )
+                        current_scene = _fit_member_payload(
+                            member_id,
+                            current_scene,
+                            budget.max_member_tokens,
+                            truncated_members,
+                        )
             if current_scene is None:
-                current_scene = _find_scene_in_read_first_members(
+                current_scene, current_scene_member_id = _find_scene_in_read_first_members(
                     reader=reader,
                     audience=audience,
                     read_first_member_ids=plan["readFirst"],
                     current_scene_id=current_scene_id,
                     scenario_cache=scenario_cache,
                 )
+                if current_scene_member_id is not None:
+                    current_scene = _fit_member_payload(
+                        current_scene_member_id,
+                        current_scene,
+                        budget.max_member_tokens,
+                        truncated_members,
+                    )
             if current_scene is not None:
                 for chunk_id in _matching_chunk_ids(
                     plan.get("chunkRefs", []),
@@ -267,6 +289,8 @@ class RuntimeContextBuilder:
                 entity_index=plan.get("entityIndex", []),
                 mentioned_ids=mentioned_ids,
                 scenario_cache=scenario_cache,
+                max_member_tokens=budget.max_member_tokens,
+                truncated_members=truncated_members,
             ):
                 selected_entities.append(entity)
                 member_id = entity.get("memberId")
@@ -277,10 +301,25 @@ class RuntimeContextBuilder:
                 member = members_by_id.get(member_id)
                 if member is None:
                     continue
+                if not _is_json_prompt_member(member):
+                    member_summaries.setdefault(member.id, _member_prompt_summary(member))
+                    omitted_members.append(
+                        RuntimeContextMemberDiagnostic(
+                            member_id=member.id,
+                            reason=UNSUPPORTED_MEDIA_TYPE,
+                            estimated_tokens=estimate_tokens(member.summary),
+                        )
+                    )
+                    continue
                 if member.role == "rule-package-manifest":
                     rule_payload = _read_json_member(reader, member_id, audience)
                     if isinstance(rule_payload, dict):
-                        rule_context = rule_payload
+                        rule_context = _fit_member_payload(
+                            member_id,
+                            rule_payload,
+                            budget.max_member_tokens,
+                            truncated_members,
+                        )
                         _append_unique(selected_member_ids, member_id)
                     continue
                 if (
@@ -290,7 +329,12 @@ class RuntimeContextBuilder:
                 ):
                     private_payload = _read_json_member(reader, member_id, audience)
                     if _private_payload_matches_seat(private_payload, request.current_seat_id):
-                        private_seat_context = private_payload
+                        private_seat_context = _fit_member_payload(
+                            member_id,
+                            private_payload,
+                            budget.max_member_tokens,
+                            truncated_members,
+                        )
                         _append_unique(selected_member_ids, member_id)
 
             for member in all_members:
@@ -302,24 +346,6 @@ class RuntimeContextBuilder:
                             estimated_tokens=estimate_tokens(member.summary),
                         )
                     )
-
-            for member_id in selected_member_ids:
-                member = members_by_id.get(member_id)
-                if member is None:
-                    continue
-                payload = scenario_cache.get(member_id)
-                if payload is None and member.role in {"scenario", "rule-package-manifest"}:
-                    payload = _read_json_member(reader, member_id, audience)
-                if payload is not None:
-                    member_tokens = estimate_tokens(payload)
-                    if member_tokens > budget.max_member_tokens:
-                        truncated_members.append(
-                            RuntimeContextMemberDiagnostic(
-                                member_id=member_id,
-                                reason=OVER_MEMBER_BUDGET,
-                                estimated_tokens=member_tokens,
-                            )
-                        )
 
             for chunk in plan.get("chunkRefs", []):
                 chunk_id = _chunk_id(chunk)
@@ -358,31 +384,7 @@ class RuntimeContextBuilder:
             tool_results=selected_tools,
             diagnostics=diagnostics,
         )
-        token_estimate = estimate_tokens(safe_prompt_payload(context))
-        diagnostics = RuntimeContextDiagnostics(
-            budget=budget,
-            token_estimate=token_estimate,
-            selected_member_ids=diagnostics.selected_member_ids,
-            selected_chunk_ids=diagnostics.selected_chunk_ids,
-            omitted_members=diagnostics.omitted_members,
-            truncated_members=diagnostics.truncated_members,
-            missing_refs=diagnostics.missing_refs,
-            tool_round_count=diagnostics.tool_round_count,
-        )
-        return BudgetedRuntimeContext(
-            run_id=context.run_id,
-            source_artifacts=context.source_artifacts,
-            current_position=context.current_position,
-            table_state=context.table_state,
-            current_scene=context.current_scene,
-            selected_entities=context.selected_entities,
-            recent_history=context.recent_history,
-            private_seat_context=context.private_seat_context,
-            rule_context=context.rule_context,
-            run_state_view=context.run_state_view,
-            tool_results=context.tool_results,
-            diagnostics=diagnostics,
-        )
+        return _enforce_context_budget(context, budget)
 
 
 def _audience_for_request(
@@ -393,7 +395,7 @@ def _audience_for_request(
     if request.current_seat_id:
         roles.add("seat")
     return AudienceContext(
-        group_id=_string_value(manifest_source.get("groupId")),
+        group_id="run",
         owner_user_id=_string_value(manifest_source.get("ownerUserId")),
         seat_id=request.current_seat_id,
         roles=frozenset(roles),
@@ -537,6 +539,10 @@ def _member_prompt_summary(member: ArtifactMember) -> dict[str, Any]:
     }
 
 
+def _is_json_prompt_member(member: ArtifactMember) -> bool:
+    return member.media_type == "application/json" or member.media_type.endswith("+json")
+
+
 def _find_current_scene_entry(
     entity_index: Sequence[Any],
     current_scene_id: str | None,
@@ -558,9 +564,9 @@ def _find_scene_in_read_first_members(
     read_first_member_ids: Sequence[str],
     current_scene_id: str | None,
     scenario_cache: dict[str, Any],
-) -> dict[str, Any] | None:
+) -> tuple[dict[str, Any] | None, str | None]:
     if current_scene_id is None:
-        return None
+        return None, None
     for member_id in read_first_member_ids:
         scenario_data = scenario_cache.get(member_id)
         if scenario_data is None:
@@ -574,8 +580,8 @@ def _find_scene_in_read_first_members(
             continue
         for scene in scenes:
             if isinstance(scene, dict) and scene.get("id") == current_scene_id:
-                return scene
-    return None
+                return scene, member_id
+    return None, None
 
 
 def _selected_entities_from_index(
@@ -585,6 +591,8 @@ def _selected_entities_from_index(
     entity_index: Sequence[Any],
     mentioned_ids: set[str],
     scenario_cache: dict[str, Any],
+    max_member_tokens: int,
+    truncated_members: list[RuntimeContextMemberDiagnostic],
 ) -> list[dict[str, Any]]:
     selected: list[dict[str, Any]] = []
     for entry in entity_index:
@@ -610,6 +618,12 @@ def _selected_entities_from_index(
             }
         if isinstance(entity_payload, dict):
             entity_payload = {**entity_payload, "memberId": member_id}
+            entity_payload = _fit_member_payload(
+                member_id,
+                entity_payload,
+                max_member_tokens,
+                truncated_members,
+            )
             selected.append(entity_payload)
     return selected
 
@@ -670,6 +684,88 @@ def _read_json_member(
     except ArtifactPackageError:
         return None
     return result.json
+
+
+def _fit_member_payload(
+    member_id: str,
+    payload: Any,
+    max_member_tokens: int,
+    truncated_members: list[RuntimeContextMemberDiagnostic],
+) -> Any:
+    if payload is None:
+        return None
+    payload_tokens = estimate_tokens(payload)
+    if payload_tokens <= max_member_tokens:
+        return payload
+    truncated_members.append(
+        RuntimeContextMemberDiagnostic(
+            member_id=member_id,
+            reason=OVER_MEMBER_BUDGET,
+            estimated_tokens=payload_tokens,
+        )
+    )
+    return _truncate_value_to_token_budget(payload, max_member_tokens)
+
+
+def _truncate_value_to_token_budget(value: Any, max_tokens: int) -> Any:
+    if max_tokens <= 0:
+        return {}
+    if estimate_tokens(value) <= max_tokens:
+        return value
+    if isinstance(value, str):
+        return _truncate_string_to_token_budget(value, max_tokens)
+    if isinstance(value, list):
+        result: list[Any] = []
+        for item in value:
+            candidate_item = _truncate_value_to_token_budget(item, max(1, max_tokens // 2))
+            candidate = [*result, candidate_item]
+            if estimate_tokens(candidate) <= max_tokens:
+                result.append(candidate_item)
+        return result
+    if isinstance(value, dict):
+        return _truncate_dict_to_token_budget(value, max_tokens)
+    return value
+
+
+def _truncate_dict_to_token_budget(value: dict[str, Any], max_tokens: int) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    essential_keys = (
+        "id",
+        "memberId",
+        "type",
+        "name",
+        "packageId",
+        "seatId",
+        "summary",
+    )
+    ordered_keys = [
+        key for key in essential_keys if key in value
+    ] + [
+        key for key in value if key not in essential_keys
+    ]
+    for key in ordered_keys:
+        remaining = max(1, max_tokens - estimate_tokens(result))
+        candidate_value = _truncate_value_to_token_budget(value[key], remaining)
+        candidate = {**result, key: candidate_value}
+        if estimate_tokens(candidate) <= max_tokens:
+            result[key] = candidate_value
+            continue
+        if isinstance(value[key], str):
+            compact_value = _truncate_string_to_token_budget(value[key], remaining)
+            candidate = {**result, key: compact_value}
+            if estimate_tokens(candidate) <= max_tokens:
+                result[key] = compact_value
+    return result
+
+
+def _truncate_string_to_token_budget(value: str, max_tokens: int) -> str:
+    words = value.split()
+    if not words:
+        return ""
+    compact = f"{words[0]} [truncated]"
+    if estimate_tokens(compact) <= max_tokens:
+        return compact
+    return words[0]
 
 
 def _private_payload_matches_seat(value: Any, seat_id: str) -> bool:
@@ -782,6 +878,120 @@ def _dedupe_diagnostics(
         seen.add(key)
         result.append(diagnostic)
     return result
+
+
+def _enforce_context_budget(
+    context: BudgetedRuntimeContext,
+    budget: RuntimeContextBudget,
+) -> BudgetedRuntimeContext:
+    context = _with_stable_token_estimate(context)
+    if context.diagnostics.token_estimate <= budget.max_context_tokens:
+        return context
+
+    trim_steps = (
+        ("recent_history", ()),
+        ("selected_entities", ()),
+        ("tool_results", ()),
+        ("table_state", {}),
+        ("source_artifacts", ()),
+        ("run_state_view", {}),
+        ("private_seat_context", None),
+    )
+    trimmed = context
+    for field_name, value in trim_steps:
+        trimmed = _copy_context(trimmed, **{field_name: value})
+        trimmed = _with_stable_token_estimate(trimmed)
+        if trimmed.diagnostics.token_estimate <= budget.max_context_tokens:
+            return trimmed
+
+    trimmed = _copy_context(
+        trimmed,
+        diagnostics=_compact_diagnostics_for_context_budget(trimmed.diagnostics),
+    )
+    trimmed = _with_stable_token_estimate(trimmed)
+    if trimmed.diagnostics.token_estimate <= budget.max_context_tokens:
+        return trimmed
+
+    over_budget_diagnostic = RuntimeContextMemberDiagnostic(
+        member_id="runtime.context",
+        reason=OVER_CONTEXT_BUDGET,
+        estimated_tokens=trimmed.diagnostics.token_estimate,
+    )
+    diagnostics = RuntimeContextDiagnostics(
+        budget=budget,
+        token_estimate=trimmed.diagnostics.token_estimate,
+        selected_member_ids=trimmed.diagnostics.selected_member_ids,
+        selected_chunk_ids=trimmed.diagnostics.selected_chunk_ids,
+        omitted_members=(over_budget_diagnostic,),
+        truncated_members=(),
+        missing_refs=(),
+        tool_round_count=trimmed.diagnostics.tool_round_count,
+    )
+    return _with_stable_token_estimate(_copy_context(trimmed, diagnostics=diagnostics))
+
+
+def _compact_diagnostics_for_context_budget(
+    diagnostics: RuntimeContextDiagnostics,
+) -> RuntimeContextDiagnostics:
+    over_context_members = tuple(
+        member
+        for member in diagnostics.omitted_members
+        if member.reason == OVER_CONTEXT_BUDGET
+    )
+    return RuntimeContextDiagnostics(
+        budget=diagnostics.budget,
+        token_estimate=diagnostics.token_estimate,
+        selected_member_ids=diagnostics.selected_member_ids,
+        selected_chunk_ids=diagnostics.selected_chunk_ids,
+        omitted_members=over_context_members,
+        truncated_members=(),
+        missing_refs=(),
+        tool_round_count=diagnostics.tool_round_count,
+    )
+
+
+def _with_stable_token_estimate(
+    context: BudgetedRuntimeContext,
+) -> BudgetedRuntimeContext:
+    result = context
+    for _ in range(6):
+        token_estimate = estimate_tokens(result.to_prompt_payload())
+        if token_estimate == result.diagnostics.token_estimate:
+            return result
+        diagnostics = RuntimeContextDiagnostics(
+            budget=result.diagnostics.budget,
+            token_estimate=token_estimate,
+            selected_member_ids=result.diagnostics.selected_member_ids,
+            selected_chunk_ids=result.diagnostics.selected_chunk_ids,
+            omitted_members=result.diagnostics.omitted_members,
+            truncated_members=result.diagnostics.truncated_members,
+            missing_refs=result.diagnostics.missing_refs,
+            tool_round_count=result.diagnostics.tool_round_count,
+        )
+        result = _copy_context(result, diagnostics=diagnostics)
+    return result
+
+
+def _copy_context(
+    context: BudgetedRuntimeContext,
+    **overrides: Any,
+) -> BudgetedRuntimeContext:
+    values = {
+        "run_id": context.run_id,
+        "source_artifacts": context.source_artifacts,
+        "current_position": context.current_position,
+        "table_state": context.table_state,
+        "current_scene": context.current_scene,
+        "selected_entities": context.selected_entities,
+        "recent_history": context.recent_history,
+        "private_seat_context": context.private_seat_context,
+        "rule_context": context.rule_context,
+        "run_state_view": context.run_state_view,
+        "tool_results": context.tool_results,
+        "diagnostics": context.diagnostics,
+    }
+    values.update(overrides)
+    return BudgetedRuntimeContext(**values)
 
 
 def estimate_tokens(value: Any) -> int:

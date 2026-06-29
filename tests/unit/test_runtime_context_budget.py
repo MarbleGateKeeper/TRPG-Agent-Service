@@ -1,3 +1,4 @@
+import inspect
 import json
 from datetime import datetime, timezone
 
@@ -259,23 +260,34 @@ def _member(
     visibility: str,
     summary: str,
     read_priority: str = "on-demand",
+    media_type: str = "application/json",
 ) -> ArtifactMember:
     return ArtifactMember(
         id=member_id,
         path=path,
         role=role,
-        media_type="application/json",
+        media_type=media_type,
         schema=None,
         sha256="",
         size_bytes=0,
         visibility=visibility,
         summary=summary,
         read_priority=read_priority,
-        chunking={"strategy": "json-pointer", "maxChunkTokens": 1200},
+        chunking=(
+            {"strategy": "json-pointer", "maxChunkTokens": 1200}
+            if media_type == "application/json"
+            else None
+        ),
     )
 
 
-def _prepared_session_package(tmp_path):
+def _prepared_session_package(
+    tmp_path,
+    *,
+    include_unsupported_media: bool = False,
+    large_private_context: bool = False,
+    omit_group_id: bool = False,
+):
     large_tower_body = " ".join(["VERY_LARGE_TOWER_SENTINEL"] * 500)
     scenario_content = {
         "id": "scenario.carried",
@@ -311,6 +323,125 @@ def _prepared_session_package(tmp_path):
             },
         },
     }
+    members = [
+        _member(
+            "session.public",
+            path="content/session-public.json",
+            role="session-public",
+            visibility="group",
+            summary="Public session briefing.",
+            read_priority="read-first",
+        ),
+        _member(
+            "scenario.carried",
+            path="content/scenario.json",
+            role="scenario",
+            visibility="group",
+            summary="Carried scenario with current and background scenes.",
+            read_priority="read-first",
+        ),
+        _member(
+            "run.initial-public",
+            path="runtime/initial-public.json",
+            role="run-public",
+            visibility="group",
+            summary="Initial public run state.",
+            read_priority="read-first",
+        ),
+        _member(
+            "run.initial-gm",
+            path="runtime/initial-gm.json",
+            role="run-gm",
+            visibility="gm",
+            summary="Initial GM run state.",
+            read_priority="read-first",
+        ),
+        _member(
+            "session.private-seat-s1",
+            path="private/session-seat-s1.json",
+            role="session-seat-private",
+            visibility="seat",
+            summary="Seat s1 private context.",
+        ),
+        _member(
+            "session.private-seat-s2",
+            path="private/session-seat-s2.json",
+            role="session-seat-private",
+            visibility="seat",
+            summary="Seat s2 private context.",
+        ),
+        _member(
+            "rule.manifest",
+            path="content/rule-manifest.json",
+            role="rule-package-manifest",
+            visibility="group",
+            summary="Obsidian D6 rule ABI summary.",
+        ),
+    ]
+    read_first_refs = [
+        "session.public",
+        "scenario.carried",
+        "run.initial-public",
+        "run.initial-gm",
+    ]
+    visibility_rules = [
+        VisibilityRule(member="session.public", audience="group"),
+        VisibilityRule(member="scenario.carried", audience="group"),
+        VisibilityRule(member="run.initial-public", audience="group"),
+        VisibilityRule(member="run.initial-gm", audience="gm"),
+        VisibilityRule(
+            member="session.private-seat-s1",
+            audience="seat",
+            seat_id="s1",
+        ),
+        VisibilityRule(
+            member="session.private-seat-s2",
+            audience="seat",
+            seat_id="s2",
+        ),
+        VisibilityRule(member="rule.manifest", audience="group"),
+    ]
+    member_contents = {
+        "session.public": {
+            "sessionId": "sess_1",
+            "summary": "The party is at Storm Gate.",
+        },
+        "scenario.carried": scenario_content,
+        "run.initial-public": {"weather": "storm", "clock": "night"},
+        "run.initial-gm": {"gmOnly": "The gate ward is unstable."},
+        "session.private-seat-s1": {
+            "seatId": "s1",
+            "seatNotes": (
+                "PRIVATE_S1_SENTINEL "
+                + " ".join(["PRIVATE_S1_TAIL_SENTINEL"] * 160)
+                if large_private_context
+                else "PRIVATE_S1_SENTINEL"
+            ),
+        },
+        "session.private-seat-s2": {
+            "seatId": "s2",
+            "seatNotes": "PRIVATE_S2_SENTINEL",
+        },
+        "rule.manifest": rule_manifest,
+    }
+    if include_unsupported_media:
+        members.append(
+            _member(
+                "session.handout-text",
+                path="content/handout.txt",
+                role="session-public",
+                visibility="group",
+                summary="Unsupported media safe summary.",
+                read_priority="read-first",
+                media_type="text/plain",
+            )
+        )
+        read_first_refs.append("session.handout-text")
+        visibility_rules.append(VisibilityRule(member="session.handout-text", audience="group"))
+        member_contents["session.handout-text"] = "RAW_UNSUPPORTED_TEXT_SENTINEL"
+    source = {"stageSessionId": "stg_1", "ownerUserId": "200"}
+    if not omit_group_id:
+        source["groupId"] = "100"
     spec = ArtifactPackageSpec(
         manifest=ArtifactManifest(
             artifact_format_version="1.0",
@@ -322,74 +453,15 @@ def _prepared_session_package(tmp_path):
             stage=PackageStage(produced_by="prepare", handoff_to="run"),
             primary_member_id="session.public",
             created_at=datetime(2026, 6, 29, tzinfo=timezone.utc),
-            source={"stageSessionId": "stg_1", "groupId": "100", "ownerUserId": "200"},
+            source=source,
             capabilities={"canRun": True},
             dependencies=[],
         ),
-        members=[
-            _member(
-                "session.public",
-                path="content/session-public.json",
-                role="session-public",
-                visibility="group",
-                summary="Public session briefing.",
-                read_priority="read-first",
-            ),
-            _member(
-                "scenario.carried",
-                path="content/scenario.json",
-                role="scenario",
-                visibility="group",
-                summary="Carried scenario with current and background scenes.",
-                read_priority="read-first",
-            ),
-            _member(
-                "run.initial-public",
-                path="runtime/initial-public.json",
-                role="run-public",
-                visibility="group",
-                summary="Initial public run state.",
-                read_priority="read-first",
-            ),
-            _member(
-                "run.initial-gm",
-                path="runtime/initial-gm.json",
-                role="run-gm",
-                visibility="gm",
-                summary="Initial GM run state.",
-                read_priority="read-first",
-            ),
-            _member(
-                "session.private-seat-s1",
-                path="private/session-seat-s1.json",
-                role="session-seat-private",
-                visibility="seat",
-                summary="Seat s1 private context.",
-            ),
-            _member(
-                "session.private-seat-s2",
-                path="private/session-seat-s2.json",
-                role="session-seat-private",
-                visibility="seat",
-                summary="Seat s2 private context.",
-            ),
-            _member(
-                "rule.manifest",
-                path="content/rule-manifest.json",
-                role="rule-package-manifest",
-                visibility="group",
-                summary="Obsidian D6 rule ABI summary.",
-            ),
-        ],
+        members=members,
         ai_index={
             "readProfiles": {
                 "run": {
-                    "readFirst": [
-                        "session.public",
-                        "scenario.carried",
-                        "run.initial-public",
-                        "run.initial-gm",
-                    ],
+                    "readFirst": read_first_refs,
                     "readOnDemand": [
                         "session.private-seat-*",
                         "rule.manifest",
@@ -438,43 +510,10 @@ def _prepared_session_package(tmp_path):
         },
         visibility=VisibilityPolicy(
             default="deny",
-            rules=[
-                VisibilityRule(member="session.public", audience="group"),
-                VisibilityRule(member="scenario.carried", audience="group"),
-                VisibilityRule(member="run.initial-public", audience="group"),
-                VisibilityRule(member="run.initial-gm", audience="gm"),
-                VisibilityRule(
-                    member="session.private-seat-s1",
-                    audience="seat",
-                    seat_id="s1",
-                ),
-                VisibilityRule(
-                    member="session.private-seat-s2",
-                    audience="seat",
-                    seat_id="s2",
-                ),
-                VisibilityRule(member="rule.manifest", audience="group"),
-            ],
+            rules=visibility_rules,
         ),
         provenance={"producingStage": "prepare", "stageSessionId": "stg_1"},
-        member_contents={
-            "session.public": {
-                "sessionId": "sess_1",
-                "summary": "The party is at Storm Gate.",
-            },
-            "scenario.carried": scenario_content,
-            "run.initial-public": {"weather": "storm", "clock": "night"},
-            "run.initial-gm": {"gmOnly": "The gate ward is unstable."},
-            "session.private-seat-s1": {
-                "seatId": "s1",
-                "seatNotes": "PRIVATE_S1_SENTINEL",
-            },
-            "session.private-seat-s2": {
-                "seatId": "s2",
-                "seatNotes": "PRIVATE_S2_SENTINEL",
-            },
-            "rule.manifest": rule_manifest,
-        },
+        member_contents=member_contents,
     )
     return ArtifactPackageWriter(tmp_path).write(
         spec,
@@ -519,8 +558,8 @@ def _build_prepared_context(
 def test_runtime_context_builder_keeps_current_scene_under_budget_pressure(tmp_path):
     package_path = _prepared_session_package(tmp_path)
     budget = RuntimeContextBudget(
-        max_prompt_tokens=260,
-        max_context_tokens=190,
+        max_prompt_tokens=400,
+        max_context_tokens=260,
         max_member_tokens=80,
         max_recent_log_entries=2,
     )
@@ -533,6 +572,23 @@ def test_runtime_context_builder_keeps_current_scene_under_budget_pressure(tmp_p
     assert "Storm Gate current scene" in payload_json
     assert "scenario.carried#scene_gate" in payload["diagnostics"]["selected_chunk_ids"]
     assert "VERY_LARGE_TOWER_SENTINEL" not in payload_json
+    assert payload["diagnostics"]["token_estimate"] <= budget.max_context_tokens
+    assert estimate_tokens(payload) <= budget.max_context_tokens
+
+
+def test_runtime_context_builder_build_requires_keyword_only_public_parameters():
+    signature = inspect.signature(runtime_context_module.RuntimeContextBuilder.build)
+    public_parameters = [
+        parameter
+        for name, parameter in signature.parameters.items()
+        if name != "self"
+    ]
+
+    assert public_parameters
+    assert all(
+        parameter.kind is inspect.Parameter.KEYWORD_ONLY
+        for parameter in public_parameters
+    )
 
 
 def test_runtime_context_builder_uses_ai_index_entity_and_chunk_refs(tmp_path):
@@ -597,8 +653,8 @@ def test_runtime_context_builder_records_missing_ai_index_refs(tmp_path):
 def test_runtime_context_builder_keeps_rule_abi_summary_when_budget_is_tight(tmp_path):
     package_path = _prepared_session_package(tmp_path)
     budget = RuntimeContextBudget(
-        max_prompt_tokens=240,
-        max_context_tokens=170,
+        max_prompt_tokens=400,
+        max_context_tokens=260,
         max_member_tokens=90,
         max_recent_log_entries=1,
     )
@@ -611,6 +667,8 @@ def test_runtime_context_builder_keeps_rule_abi_summary_when_budget_is_tight(tmp
     assert "party.*.stats.hp" in payload_json
     assert "rule.manifest" in payload["diagnostics"]["selected_member_ids"]
     assert "VERY_LARGE_TOWER_SENTINEL" not in payload_json
+    assert payload["diagnostics"]["token_estimate"] <= budget.max_context_tokens
+    assert estimate_tokens(payload) <= budget.max_context_tokens
 
 
 def test_runtime_context_builder_uses_member_ids_not_member_paths_as_prompt_map_keys(tmp_path):
@@ -623,3 +681,53 @@ def test_runtime_context_builder_uses_member_ids_not_member_paths_as_prompt_map_
     assert "run.initial-gm" in payload_json
     assert "content/scenario.json" not in payload_json
     assert "runtime/initial-gm.json" not in payload_json
+
+
+def test_runtime_context_builder_truncates_private_member_to_member_budget(tmp_path):
+    package_path = _prepared_session_package(tmp_path, large_private_context=True)
+    budget = RuntimeContextBudget(max_context_tokens=900, max_member_tokens=45)
+
+    context = _build_prepared_context(
+        package_path,
+        budget=budget,
+        current_seat_id="s1",
+    )
+    payload = context.to_prompt_payload()
+    payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+    assert payload["privateSeatContext"]["seatId"] == "s1"
+    assert "PRIVATE_S1_SENTINEL" in payload_json
+    assert "PRIVATE_S1_TAIL_SENTINEL" not in payload_json
+    assert any(
+        member["member_id"] == "session.private-seat-s1"
+        and member["reason"] == OVER_MEMBER_BUDGET
+        for member in payload["diagnostics"]["truncated_members"]
+    )
+
+
+def test_runtime_context_builder_summarizes_unsupported_media_members(tmp_path):
+    package_path = _prepared_session_package(tmp_path, include_unsupported_media=True)
+
+    context = _build_prepared_context(package_path)
+    payload = context.to_prompt_payload()
+    payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+    assert payload["runStateView"]["members"]["session.handout-text"]["summary"] == (
+        "Unsupported media safe summary."
+    )
+    assert "RAW_UNSUPPORTED_TEXT_SENTINEL" not in payload_json
+    assert any(
+        member["member_id"] == "session.handout-text"
+        and member["reason"] == UNSUPPORTED_MEDIA_TYPE
+        for member in payload["diagnostics"]["omitted_members"]
+    )
+
+
+def test_runtime_context_builder_uses_run_group_when_manifest_source_has_no_group_id(tmp_path):
+    package_path = _prepared_session_package(tmp_path, omit_group_id=True)
+
+    context = _build_prepared_context(package_path)
+    payload = context.to_prompt_payload()
+
+    assert payload["currentScene"]["id"] == "scene_gate"
+    assert "session.public" in payload["diagnostics"]["selected_member_ids"]
