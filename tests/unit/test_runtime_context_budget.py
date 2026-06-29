@@ -2,6 +2,7 @@ import inspect
 import json
 from datetime import datetime, timezone
 
+import pytest
 import trpg_service.runners.runtime_context as runtime_context_module
 from trpg_service.artifact_packages import (
     ArtifactManifest,
@@ -288,6 +289,9 @@ def _prepared_session_package(
     large_private_context: bool = False,
     large_unsupported_summary: bool = False,
     chunk_current_scene_only: bool = False,
+    generic_current_scene_chunk: bool = False,
+    read_first_private_seats: bool = False,
+    bad_index_refs: bool = False,
     omit_group_id: bool = False,
 ):
     large_tower_body = " ".join(["VERY_LARGE_TOWER_SENTINEL"] * 500)
@@ -363,14 +367,14 @@ def _prepared_session_package(
             path="private/session-seat-s1.json",
             role="session-seat-private",
             visibility="seat",
-            summary="Seat s1 private context.",
+            summary="PRIVATE_S1_SENTINEL private summary.",
         ),
         _member(
             "session.private-seat-s2",
             path="private/session-seat-s2.json",
             role="session-seat-private",
             visibility="seat",
-            summary="Seat s2 private context.",
+            summary="PRIVATE_S2_SENTINEL private summary.",
         ),
         _member(
             "rule.manifest",
@@ -392,6 +396,13 @@ def _prepared_session_package(
             "run.initial-public",
             "run.initial-gm",
         ]
+    if read_first_private_seats:
+        read_first_refs.extend(
+            [
+                "session.private-seat-s1",
+                "session.private-seat-s2",
+            ]
+        )
     visibility_rules = [
         VisibilityRule(member="session.public", audience="group"),
         VisibilityRule(member="scenario.carried", audience="group"),
@@ -483,6 +494,47 @@ def _prepared_session_package(
         entity_index = [
             entry for entry in entity_index if entry.get("id") != "scene_gate"
         ]
+    if bad_index_refs:
+        entity_index.append(
+            {
+                "id": "bad_entity_ref",
+                "type": "npc",
+                "memberId": "scenario.bad-index-ref",
+                "jsonPointer": "/npcs/0",
+                "summary": "Bad missing entity ref",
+            }
+        )
+    scene_gate_chunk = {
+        "id": "scenario.carried#scene_gate",
+        "memberId": "scenario.carried",
+        "jsonPointer": "/scenes/0",
+        "summary": "Storm Gate current scene chunk",
+    }
+    if generic_current_scene_chunk:
+        scene_gate_chunk = {
+            "id": "chunk.scenario.main.001",
+            "memberId": "scenario.carried",
+            "jsonPointer": "/scenes/0",
+            "summary": "Generic opening chunk",
+        }
+    chunk_refs = [
+        scene_gate_chunk,
+        {
+            "id": "scenario.carried#scene_tower-large",
+            "memberId": "scenario.carried",
+            "jsonPointer": "/scenes/1",
+            "summary": "VERY_LARGE_TOWER_SENTINEL non-current background chunk",
+        },
+    ]
+    if bad_index_refs:
+        chunk_refs.append(
+            {
+                "id": "chunk.bad-ref.001",
+                "memberId": "scenario.bad-chunk-ref",
+                "jsonPointer": "/scenes/0",
+                "summary": "Bad missing chunk ref",
+            }
+        )
     spec = ArtifactPackageSpec(
         manifest=ArtifactManifest(
             artifact_format_version="1.0",
@@ -512,20 +564,7 @@ def _prepared_session_package(
                 }
             },
             "entityIndex": entity_index,
-            "chunkRefs": [
-                {
-                    "id": "scenario.carried#scene_gate",
-                    "memberId": "scenario.carried",
-                    "jsonPointer": "/scenes/0",
-                    "summary": "Storm Gate current scene chunk",
-                },
-                {
-                    "id": "scenario.carried#scene_tower-large",
-                    "memberId": "scenario.carried",
-                    "jsonPointer": "/scenes/1",
-                    "summary": "VERY_LARGE_TOWER_SENTINEL non-current background chunk",
-                },
-            ],
+            "chunkRefs": chunk_refs,
         },
         visibility=VisibilityPolicy(
             default="deny",
@@ -615,6 +654,24 @@ def test_runtime_context_builder_keeps_seat_request_under_context_budget(tmp_pat
     assert estimate_tokens(payload) <= budget.max_context_tokens
 
 
+def test_runtime_context_builder_fails_closed_when_context_budget_is_impossible(tmp_path):
+    package_path = _prepared_session_package(tmp_path)
+    budget = RuntimeContextBudget(
+        max_prompt_tokens=1,
+        max_context_tokens=1,
+        max_member_tokens=1,
+        max_recent_log_entries=0,
+        max_tool_rounds=0,
+    )
+
+    with pytest.raises(runtime_context_module.RuntimeContextBudgetError):
+        _build_prepared_context(
+            package_path,
+            budget=budget,
+            mentioned_ids=(),
+        )
+
+
 def test_runtime_context_builder_build_requires_keyword_only_public_parameters():
     signature = inspect.signature(runtime_context_module.RuntimeContextBuilder.build)
     public_parameters = [
@@ -688,6 +745,33 @@ def test_runtime_context_builder_omits_private_seat_member_for_other_seat(tmp_pa
     ).to_json_dict()["reason"] in payload_json
 
 
+def test_runtime_context_builder_does_not_publish_read_first_private_seat_summaries(tmp_path):
+    package_path = _prepared_session_package(
+        tmp_path,
+        read_first_private_seats=True,
+    )
+
+    context = _build_prepared_context(
+        package_path,
+        current_seat_id="s1",
+    )
+    payload = context.to_prompt_payload()
+    payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    run_state_members = payload.get("runStateView", {}).get("members", {})
+
+    assert "PRIVATE_S1_SENTINEL" in json.dumps(
+        payload["privateSeatContext"],
+        ensure_ascii=False,
+    )
+    assert "PRIVATE_S2_SENTINEL" not in payload_json
+    assert "session.private-seat-s2" not in run_state_members
+    assert any(
+        member["member_id"] == "session.private-seat-s2"
+        and member["reason"] == PRIVATE_MEMBER_NOT_AUTHORIZED
+        for member in payload["diagnostics"]["omitted_members"]
+    )
+
+
 def test_runtime_context_builder_includes_matching_private_seat_context(tmp_path):
     package_path = _prepared_session_package(tmp_path)
 
@@ -718,6 +802,23 @@ def test_runtime_context_builder_selects_current_scene_from_chunk_ref(tmp_path):
 
     assert payload["currentScene"]["id"] == "scene_gate"
     assert "scenario.carried#scene_gate" in payload["diagnostics"]["selected_chunk_ids"]
+
+
+def test_runtime_context_builder_dereferences_generic_chunk_ref_for_current_scene(tmp_path):
+    package_path = _prepared_session_package(
+        tmp_path,
+        chunk_current_scene_only=True,
+        generic_current_scene_chunk=True,
+    )
+
+    context = _build_prepared_context(
+        package_path,
+        mentioned_ids=(),
+    )
+    payload = context.to_prompt_payload()
+
+    assert payload["currentScene"]["id"] == "scene_gate"
+    assert "chunk.scenario.main.001" in payload["diagnostics"]["selected_chunk_ids"]
 
 
 def test_runtime_context_builder_records_missing_ai_index_refs(tmp_path):
@@ -835,6 +936,51 @@ def test_runtime_context_builder_preserves_compact_diagnostics_when_budget_is_ti
         and member["reason"] == UNSUPPORTED_MEDIA_TYPE
         for member in diagnostics["omitted_members"]
     )
+
+
+def test_runtime_context_builder_preserves_all_compact_diagnostics_when_budget_is_tight(tmp_path):
+    package_path = _prepared_session_package(tmp_path)
+    budget = RuntimeContextBudget(
+        max_prompt_tokens=400,
+        max_context_tokens=260,
+        max_member_tokens=80,
+        max_recent_log_entries=1,
+    )
+
+    context = _build_prepared_context(
+        package_path,
+        budget=budget,
+        current_seat_id="s1",
+        mentioned_ids=("npc_warden",),
+    )
+    payload = context.to_prompt_payload()
+    diagnostics = payload["diagnostics"]
+
+    assert estimate_tokens(payload) <= budget.max_context_tokens
+    assert "scenario.missing-required" in diagnostics["missing_refs"]
+    assert "scenario.carried" in diagnostics["selected_member_ids"]
+    assert "rule.manifest" in diagnostics["selected_member_ids"]
+    assert "scenario.carried#scene_gate" in diagnostics["selected_chunk_ids"]
+    assert any(
+        member["member_id"] == "session.private-seat-s2"
+        and member["reason"] == PRIVATE_MEMBER_NOT_AUTHORIZED
+        for member in diagnostics["omitted_members"]
+    )
+    assert any(
+        member["member_id"] == "scenario.carried#scene_tower-large"
+        and member["reason"] == OVER_CONTEXT_BUDGET
+        for member in diagnostics["omitted_members"]
+    )
+
+
+def test_runtime_context_builder_records_unusable_index_member_refs(tmp_path):
+    package_path = _prepared_session_package(tmp_path, bad_index_refs=True)
+
+    context = _build_prepared_context(package_path)
+    payload = context.to_prompt_payload()
+
+    assert "scenario.bad-index-ref" in payload["diagnostics"]["missing_refs"]
+    assert "scenario.bad-chunk-ref" in payload["diagnostics"]["missing_refs"]
 
 
 def test_runtime_context_builder_truncates_large_member_summaries(tmp_path):

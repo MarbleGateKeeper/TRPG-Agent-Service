@@ -123,6 +123,18 @@ class RuntimeContextDiagnostics:
         }
 
 
+class RuntimeContextBudgetError(RuntimeError):
+    """Raised when the minimum runtime context payload cannot fit the budget."""
+
+    def __init__(self, *, token_estimate: int, max_context_tokens: int):
+        self.token_estimate = token_estimate
+        self.max_context_tokens = max_context_tokens
+        super().__init__(
+            "runtime context budget exhausted: "
+            f"estimate {token_estimate} exceeds max_context_tokens {max_context_tokens}"
+        )
+
+
 @dataclass(frozen=True)
 class BudgetedRuntimeContext:
     run_id: str
@@ -222,10 +234,33 @@ class RuntimeContextBuilder:
                 all_members=all_members,
             )
             missing_refs.extend(_new_items(plan_missing_refs, missing_refs))
+            missing_refs.extend(
+                _new_items(
+                    _missing_index_member_refs(package_path, all_members),
+                    missing_refs,
+                )
+            )
 
             for member_id in plan["readFirst"]:
                 member = members_by_id.get(member_id)
                 if member is None:
+                    continue
+                if member.visibility == "seat":
+                    if not _seat_member_authorized_for_request(member, request):
+                        continue
+                    if member.role == "session-seat-private" and private_seat_context is None:
+                        private_payload = _read_json_member(reader, member_id, audience)
+                        if _private_payload_matches_seat(
+                            private_payload,
+                            request.current_seat_id,
+                        ):
+                            private_seat_context = _fit_member_payload(
+                                member_id,
+                                private_payload,
+                                budget.max_member_tokens,
+                                truncated_members,
+                            )
+                            _append_unique(selected_member_ids, member_id)
                     continue
                 _append_unique(selected_member_ids, member_id)
                 member_summaries[member_id] = _member_prompt_summary(
@@ -561,6 +596,26 @@ def _visible_index_entries(value: Any, visible_member_ids: set[str]) -> list[dic
     ]
 
 
+def _missing_index_member_refs(
+    package_path: str | Path,
+    members: Sequence[ArtifactMember],
+) -> list[str]:
+    ai_index = _read_ai_index_root(package_path)
+    member_ids = {member.id for member in members}
+    missing: list[str] = []
+    for key in ("entityIndex", "chunkRefs"):
+        entries = ai_index.get(key)
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            member_id = entry.get("memberId")
+            if isinstance(member_id, str) and member_id not in member_ids:
+                _append_unique(missing, member_id)
+    return missing
+
+
 def _member_prompt_summary(
     member: ArtifactMember,
     max_member_tokens: int,
@@ -642,14 +697,7 @@ def _find_scene_from_chunk_refs(
         member_id = chunk.get("memberId")
         if not isinstance(member_id, str):
             continue
-        summary = chunk.get("summary")
         pointer = chunk.get("jsonPointer")
-        if (
-            current_scene_id not in str(chunk_id or "")
-            and current_scene_id not in str(summary or "")
-            and current_scene_id not in str(chunk.get("id") or "")
-        ):
-            continue
         member_payload = scenario_cache.get(member_id)
         if member_payload is None:
             member_payload = _read_json_member(reader, member_id, audience)
@@ -853,6 +901,15 @@ def _private_payload_matches_seat(value: Any, seat_id: str) -> bool:
     return isinstance(value, dict) and value.get("seatId") == seat_id
 
 
+def _seat_member_authorized_for_request(
+    member: ArtifactMember,
+    request: RuntimeContextRequest,
+) -> bool:
+    if request.current_seat_id is None:
+        return False
+    return member.id.endswith(f"-{request.current_seat_id}")
+
+
 def _matching_chunk_ids(
     chunk_refs: Sequence[Any],
     current_scene_id: str | None,
@@ -1034,7 +1091,7 @@ def _enforce_context_budget(
     trimmed = _with_stable_token_estimate(_copy_context(trimmed, diagnostics=diagnostics))
     if trimmed.diagnostics.token_estimate <= budget.max_context_tokens:
         return trimmed
-    return _with_stable_token_estimate(
+    trimmed = _with_stable_token_estimate(
         _copy_context(
             trimmed,
             diagnostics=RuntimeContextDiagnostics(
@@ -1048,6 +1105,12 @@ def _enforce_context_budget(
                 tool_round_count=trimmed.diagnostics.tool_round_count,
             ),
         )
+    )
+    if trimmed.diagnostics.token_estimate <= budget.max_context_tokens:
+        return trimmed
+    raise RuntimeContextBudgetError(
+        token_estimate=trimmed.diagnostics.token_estimate,
+        max_context_tokens=budget.max_context_tokens,
     )
 
 
@@ -1099,13 +1162,19 @@ def _essential_omitted_members(
     essentials = [
         member
         for member in omitted_members
-        if member.reason in {UNSUPPORTED_MEDIA_TYPE, PRIVATE_MEMBER_NOT_AUTHORIZED}
+        if member.reason
+        in {UNSUPPORTED_MEDIA_TYPE, PRIVATE_MEMBER_NOT_AUTHORIZED, OVER_CONTEXT_BUDGET}
     ]
     unsupported = [member for member in essentials if member.reason == UNSUPPORTED_MEDIA_TYPE]
     private = [
         member for member in essentials if member.reason == PRIVATE_MEMBER_NOT_AUTHORIZED
     ][:2]
-    return tuple([*unsupported, *private])
+    over_context = [
+        member
+        for member in essentials
+        if member.reason == OVER_CONTEXT_BUDGET and member.member_id != "runtime.context"
+    ][:1]
+    return tuple([*unsupported, *private, *over_context])
 
 
 def _compact_selected_entities(
