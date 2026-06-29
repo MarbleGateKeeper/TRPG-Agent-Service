@@ -375,6 +375,8 @@ class RuntimeContextBuilder:
                     plan.get("chunkRefs", []),
                     current_scene_id,
                     current_scene_entry,
+                    members_by_id=members_by_id,
+                    omitted_members=omitted_members,
                 ):
                     _append_unique(selected_chunk_ids, chunk_id)
 
@@ -398,6 +400,40 @@ class RuntimeContextBuilder:
             for member_id in plan["readOnDemand"]:
                 member = members_by_id.get(member_id)
                 if member is None:
+                    continue
+                if _member_requires_private_seat_handling(member):
+                    if not _is_json_prompt_member(member):
+                        if _private_member_visible_to_current_seat(
+                            reader=reader,
+                            member_id=member_id,
+                            manifest_source=manifest.source,
+                            request=request,
+                        ):
+                            omitted_members.append(
+                                RuntimeContextMemberDiagnostic(
+                                    member_id=member.id,
+                                    reason=UNSUPPORTED_MEDIA_TYPE,
+                                    estimated_tokens=estimate_tokens(member.summary),
+                                )
+                            )
+                        else:
+                            _record_private_member_omission(omitted_members, member)
+                        continue
+                    if request.current_seat_id is not None and private_seat_context is None:
+                        private_payload = _read_authorized_private_member(
+                            reader=reader,
+                            member_id=member_id,
+                            manifest_source=manifest.source,
+                            request=request,
+                        )
+                        if private_payload is not None:
+                            private_seat_context = _fit_member_payload(
+                                member_id,
+                                private_payload,
+                                budget.max_member_tokens,
+                                truncated_members,
+                            )
+                            _append_unique(selected_member_ids, member_id)
                     continue
                 if not _is_json_prompt_member(member):
                     member_summaries.setdefault(
@@ -427,25 +463,6 @@ class RuntimeContextBuilder:
                         )
                         _append_unique(selected_member_ids, member_id)
                     continue
-                if (
-                    member.role == "session-seat-private"
-                ):
-                    if request.current_seat_id is not None and private_seat_context is None:
-                        private_payload = _read_authorized_private_member(
-                            reader=reader,
-                            member_id=member_id,
-                            manifest_source=manifest.source,
-                            request=request,
-                        )
-                        if private_payload is not None:
-                            private_seat_context = _fit_member_payload(
-                                member_id,
-                                private_payload,
-                                budget.max_member_tokens,
-                                truncated_members,
-                            )
-                            _append_unique(selected_member_ids, member_id)
-                    continue
                 omitted_members.append(
                     RuntimeContextMemberDiagnostic(
                         member_id=member.id,
@@ -467,6 +484,12 @@ class RuntimeContextBuilder:
             for chunk in plan.get("chunkRefs", []):
                 chunk_id = _chunk_id(chunk)
                 if chunk_id is None or chunk_id in selected_chunk_ids:
+                    continue
+                member_id = chunk.get("memberId") if isinstance(chunk, dict) else None
+                member = members_by_id.get(member_id) if isinstance(member_id, str) else None
+                if _member_requires_private_seat_handling(member):
+                    if member is not None:
+                        _record_private_member_omission(omitted_members, member)
                     continue
                 omitted_members.append(
                     RuntimeContextMemberDiagnostic(
@@ -952,6 +975,23 @@ def _read_authorized_private_member(
     return private_payload
 
 
+def _private_member_visible_to_current_seat(
+    *,
+    reader: ArtifactPackageReader,
+    member_id: str,
+    manifest_source: dict[str, Any],
+    request: RuntimeContextRequest,
+) -> bool:
+    seat_audience = _seat_specific_audience_for_request(manifest_source, request)
+    if seat_audience is None:
+        return False
+    try:
+        reader.read_member(member_id, seat_audience)
+    except ArtifactPackageError:
+        return False
+    return True
+
+
 def _fit_member_payload(
     member_id: str,
     payload: Any,
@@ -1038,6 +1078,9 @@ def _matching_chunk_ids(
     chunk_refs: Sequence[Any],
     current_scene_id: str | None,
     current_scene_entry: dict[str, Any] | None,
+    *,
+    members_by_id: dict[str, ArtifactMember],
+    omitted_members: list[RuntimeContextMemberDiagnostic],
 ) -> list[str]:
     if current_scene_id is None:
         return []
@@ -1052,6 +1095,12 @@ def _matching_chunk_ids(
             continue
         chunk_id = _chunk_id(chunk)
         if chunk_id is None:
+            continue
+        member_id = chunk.get("memberId")
+        member = members_by_id.get(member_id) if isinstance(member_id, str) else None
+        if _member_requires_private_seat_handling(member):
+            if member is not None:
+                _record_private_member_omission(omitted_members, member)
             continue
         if current_scene_id in chunk_id or (
             isinstance(current_pointer, str) and chunk.get("jsonPointer") == current_pointer

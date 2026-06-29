@@ -308,6 +308,8 @@ def _prepared_session_package(
     private_s2_claims_s1: bool = False,
     private_entity_ref_member_id: str | None = None,
     private_chunk_ref_member_id: str | None = None,
+    unsupported_private_media: bool = False,
+    private_chunk_matches_public_scene: bool = False,
 ):
     large_tower_body = " ".join(["VERY_LARGE_TOWER_SENTINEL"] * 500)
     scenario_content = {
@@ -383,6 +385,7 @@ def _prepared_session_package(
             role="session-seat-private",
             visibility="seat",
             summary="PRIVATE_S1_SENTINEL private summary.",
+            media_type="text/plain" if unsupported_private_media else "application/json",
         ),
         _member(
             "session.private-seat-s2",
@@ -390,6 +393,7 @@ def _prepared_session_package(
             role="session-seat-private",
             visibility="seat",
             summary="PRIVATE_S2_SENTINEL private summary.",
+            media_type="text/plain" if unsupported_private_media else "application/json",
         ),
         _member(
             "rule.manifest",
@@ -447,22 +451,26 @@ def _prepared_session_package(
         "scenario.carried": scenario_content,
         "run.initial-public": {"weather": "storm", "clock": "night"},
         "run.initial-gm": {"gmOnly": "The gate ward is unstable."},
-        private_s1_member_id: {
+        "rule.manifest": rule_manifest,
+    }
+    if unsupported_private_media:
+        member_contents[private_s1_member_id] = "PRIVATE_S1_UNSUPPORTED_MEDIA_BODY"
+        member_contents["session.private-seat-s2"] = "PRIVATE_S2_UNSUPPORTED_MEDIA_BODY"
+    else:
+        member_contents[private_s1_member_id] = {
             "seatNotes": (
                 "PRIVATE_S1_SENTINEL "
                 + " ".join(["PRIVATE_S1_TAIL_SENTINEL"] * 160)
                 if large_private_context
                 else "PRIVATE_S1_SENTINEL"
             ),
-        },
-        "session.private-seat-s2": {
+        }
+        member_contents["session.private-seat-s2"] = {
             "seatId": "s1" if private_s2_claims_s1 else "s2",
             "seatNotes": "PRIVATE_S2_SENTINEL",
-        },
-        "rule.manifest": rule_manifest,
-    }
-    if not private_s1_missing_seat_id:
-        member_contents[private_s1_member_id]["seatId"] = "s1"
+        }
+        if not private_s1_missing_seat_id:
+            member_contents[private_s1_member_id]["seatId"] = "s1"
     if private_entity_ref_member_id is not None:
         member_contents[private_entity_ref_member_id]["entities"] = [
             {
@@ -605,7 +613,11 @@ def _prepared_session_package(
     if private_chunk_ref_member_id is not None:
         chunk_refs.append(
             {
-                "id": f"{private_chunk_ref_member_id}#private_scene",
+                "id": (
+                    f"{private_chunk_ref_member_id}#scene_gate"
+                    if private_chunk_matches_public_scene
+                    else f"{private_chunk_ref_member_id}#private_scene"
+                ),
                 "memberId": private_chunk_ref_member_id,
                 "jsonPointer": "/scenes/0",
                 "summary": "Private scene chunk ref",
@@ -911,6 +923,40 @@ def test_runtime_context_builder_does_not_publish_read_first_private_seat_summar
     )
 
 
+def test_runtime_context_builder_does_not_publish_unsupported_private_media_summaries(tmp_path):
+    package_path = _prepared_session_package(
+        tmp_path,
+        unsupported_private_media=True,
+    )
+
+    context = _build_prepared_context(
+        package_path,
+        current_seat_id="s1",
+    )
+    payload = context.to_prompt_payload()
+    payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    public_payload = {
+        key: value for key, value in payload.items() if key != "privateSeatContext"
+    }
+    public_payload_json = json.dumps(public_payload, ensure_ascii=False, sort_keys=True)
+    run_state_members = payload.get("runStateView", {}).get("members", {})
+
+    assert "PRIVATE_S1_SENTINEL" not in public_payload_json
+    assert "PRIVATE_S2_SENTINEL" not in payload_json
+    assert "session.private-seat-s1" not in run_state_members
+    assert "session.private-seat-s2" not in run_state_members
+    assert any(
+        member["member_id"] == "session.private-seat-s2"
+        and member["reason"] == PRIVATE_MEMBER_NOT_AUTHORIZED
+        for member in payload["diagnostics"]["omitted_members"]
+    )
+    assert any(
+        member["member_id"] == "session.private-seat-s1"
+        and member["reason"] == UNSUPPORTED_MEDIA_TYPE
+        for member in payload["diagnostics"]["omitted_members"]
+    )
+
+
 def test_runtime_context_builder_rejects_private_member_claiming_other_seat(tmp_path):
     package_path = _prepared_session_package(
         tmp_path,
@@ -1106,6 +1152,56 @@ def test_runtime_context_builder_keeps_matching_private_index_refs_out_of_public
     }
     current_scene = payload["currentScene"]
     assert current_scene is None or current_scene.get("memberId") != "session.private-seat-s1"
+
+
+def test_runtime_context_builder_does_not_select_private_chunk_matching_public_scene(tmp_path):
+    package_path = _prepared_session_package(
+        tmp_path,
+        private_chunk_ref_member_id="session.private-seat-s2",
+        private_chunk_matches_public_scene=True,
+    )
+
+    context = _build_prepared_context(
+        package_path,
+        current_seat_id="s1",
+    )
+    payload = context.to_prompt_payload()
+    selected_chunk_ids = set(payload["diagnostics"]["selected_chunk_ids"])
+
+    assert "session.private-seat-s2#scene_gate" not in selected_chunk_ids
+    assert any(
+        member["member_id"] == "session.private-seat-s2"
+        and member["reason"] == PRIVATE_MEMBER_NOT_AUTHORIZED
+        for member in payload["diagnostics"]["omitted_members"]
+    )
+    assert "PRIVATE_S2_SENTINEL" not in json.dumps(payload, ensure_ascii=False)
+
+
+def test_runtime_context_builder_does_not_select_matching_private_chunk_for_same_seat(tmp_path):
+    package_path = _prepared_session_package(
+        tmp_path,
+        private_chunk_ref_member_id="session.private-seat-s1",
+        private_chunk_matches_public_scene=True,
+    )
+
+    context = _build_prepared_context(
+        package_path,
+        current_seat_id="s1",
+    )
+    payload = context.to_prompt_payload()
+    public_payload = {
+        key: value for key, value in payload.items() if key != "privateSeatContext"
+    }
+
+    assert "session.private-seat-s1#scene_gate" not in set(
+        payload["diagnostics"]["selected_chunk_ids"]
+    )
+    assert "PRIVATE_S1_SENTINEL" not in json.dumps(public_payload, ensure_ascii=False)
+    assert any(
+        member["member_id"] == "session.private-seat-s1"
+        and member["reason"] == PRIVATE_MEMBER_NOT_AUTHORIZED
+        for member in payload["diagnostics"]["omitted_members"]
+    )
 
 
 def test_runtime_context_builder_selects_current_scene_from_chunk_ref(tmp_path):
