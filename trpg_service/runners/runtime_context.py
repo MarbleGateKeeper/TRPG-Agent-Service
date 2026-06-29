@@ -228,7 +228,11 @@ class RuntimeContextBuilder:
                 if member is None:
                     continue
                 _append_unique(selected_member_ids, member_id)
-                member_summaries[member_id] = _member_prompt_summary(member)
+                member_summaries[member_id] = _member_prompt_summary(
+                    member,
+                    budget.max_member_tokens,
+                    truncated_members,
+                )
                 if not _is_json_prompt_member(member):
                     omitted_members.append(
                         RuntimeContextMemberDiagnostic(
@@ -275,6 +279,26 @@ class RuntimeContextBuilder:
                         budget.max_member_tokens,
                         truncated_members,
                     )
+            if current_scene is None:
+                current_scene, current_scene_member_id, current_chunk_id = (
+                    _find_scene_from_chunk_refs(
+                        reader=reader,
+                        audience=audience,
+                        chunk_refs=plan.get("chunkRefs", []),
+                        current_scene_id=current_scene_id,
+                        scenario_cache=scenario_cache,
+                    )
+                )
+                if current_scene_member_id is not None:
+                    _append_unique(selected_member_ids, current_scene_member_id)
+                    current_scene = _fit_member_payload(
+                        current_scene_member_id,
+                        current_scene,
+                        budget.max_member_tokens,
+                        truncated_members,
+                    )
+                if current_chunk_id is not None:
+                    _append_unique(selected_chunk_ids, current_chunk_id)
             if current_scene is not None:
                 for chunk_id in _matching_chunk_ids(
                     plan.get("chunkRefs", []),
@@ -302,7 +326,14 @@ class RuntimeContextBuilder:
                 if member is None:
                     continue
                 if not _is_json_prompt_member(member):
-                    member_summaries.setdefault(member.id, _member_prompt_summary(member))
+                    member_summaries.setdefault(
+                        member.id,
+                        _member_prompt_summary(
+                            member,
+                            budget.max_member_tokens,
+                            truncated_members,
+                        ),
+                    )
                     omitted_members.append(
                         RuntimeContextMemberDiagnostic(
                             member_id=member.id,
@@ -530,13 +561,23 @@ def _visible_index_entries(value: Any, visible_member_ids: set[str]) -> list[dic
     ]
 
 
-def _member_prompt_summary(member: ArtifactMember) -> dict[str, Any]:
-    return {
+def _member_prompt_summary(
+    member: ArtifactMember,
+    max_member_tokens: int,
+    truncated_members: list[RuntimeContextMemberDiagnostic],
+) -> dict[str, Any]:
+    summary: dict[str, Any] = {
         "id": member.id,
         "role": member.role,
         "visibility": member.visibility,
         "summary": member.summary,
     }
+    return _fit_member_payload(
+        member.id,
+        summary,
+        max_member_tokens,
+        truncated_members,
+    )
 
 
 def _is_json_prompt_member(member: ArtifactMember) -> bool:
@@ -582,6 +623,46 @@ def _find_scene_in_read_first_members(
             if isinstance(scene, dict) and scene.get("id") == current_scene_id:
                 return scene, member_id
     return None, None
+
+
+def _find_scene_from_chunk_refs(
+    *,
+    reader: ArtifactPackageReader,
+    audience: AudienceContext,
+    chunk_refs: Sequence[Any],
+    current_scene_id: str | None,
+    scenario_cache: dict[str, Any],
+) -> tuple[dict[str, Any] | None, str | None, str | None]:
+    if current_scene_id is None:
+        return None, None, None
+    for chunk in chunk_refs:
+        if not isinstance(chunk, dict):
+            continue
+        chunk_id = _chunk_id(chunk)
+        member_id = chunk.get("memberId")
+        if not isinstance(member_id, str):
+            continue
+        summary = chunk.get("summary")
+        pointer = chunk.get("jsonPointer")
+        if (
+            current_scene_id not in str(chunk_id or "")
+            and current_scene_id not in str(summary or "")
+            and current_scene_id not in str(chunk.get("id") or "")
+        ):
+            continue
+        member_payload = scenario_cache.get(member_id)
+        if member_payload is None:
+            member_payload = _read_json_member(reader, member_id, audience)
+            if member_payload is not None:
+                scenario_cache[member_id] = member_payload
+        scene = (
+            _json_pointer_get(member_payload, pointer)
+            if isinstance(pointer, str)
+            else None
+        )
+        if isinstance(scene, dict) and scene.get("id") == current_scene_id:
+            return scene, member_id, chunk_id
+    return None, None, None
 
 
 def _selected_entities_from_index(
@@ -890,12 +971,12 @@ def _enforce_context_budget(
 
     trim_steps = (
         ("recent_history", ()),
-        ("selected_entities", ()),
         ("tool_results", ()),
         ("table_state", {}),
         ("source_artifacts", ()),
         ("run_state_view", {}),
         ("private_seat_context", None),
+        ("selected_entities", _compact_selected_entities(context.selected_entities)),
     )
     trimmed = context
     for field_name, value in trim_steps:
@@ -912,42 +993,158 @@ def _enforce_context_budget(
     if trimmed.diagnostics.token_estimate <= budget.max_context_tokens:
         return trimmed
 
-    over_budget_diagnostic = RuntimeContextMemberDiagnostic(
-        member_id="runtime.context",
-        reason=OVER_CONTEXT_BUDGET,
-        estimated_tokens=trimmed.diagnostics.token_estimate,
+    trimmed = _copy_context(
+        trimmed,
+        current_scene=_compact_named_payload(trimmed.current_scene),
+        selected_entities=_compact_selected_entities(trimmed.selected_entities),
+        rule_context=_compact_rule_context(trimmed.rule_context),
     )
+    trimmed = _with_stable_token_estimate(trimmed)
+    if trimmed.diagnostics.token_estimate <= budget.max_context_tokens:
+        return trimmed
+
     diagnostics = RuntimeContextDiagnostics(
         budget=budget,
         token_estimate=trimmed.diagnostics.token_estimate,
-        selected_member_ids=trimmed.diagnostics.selected_member_ids,
+        selected_member_ids=_core_selected_member_ids(trimmed),
         selected_chunk_ids=trimmed.diagnostics.selected_chunk_ids,
-        omitted_members=(over_budget_diagnostic,),
-        truncated_members=(),
-        missing_refs=(),
+        omitted_members=_essential_omitted_members(trimmed.diagnostics.omitted_members),
+        truncated_members=trimmed.diagnostics.truncated_members,
+        missing_refs=trimmed.diagnostics.missing_refs,
         tool_round_count=trimmed.diagnostics.tool_round_count,
     )
-    return _with_stable_token_estimate(_copy_context(trimmed, diagnostics=diagnostics))
+    trimmed = _with_stable_token_estimate(_copy_context(trimmed, diagnostics=diagnostics))
+    if trimmed.diagnostics.token_estimate <= budget.max_context_tokens:
+        return trimmed
+
+    diagnostics = RuntimeContextDiagnostics(
+        budget=budget,
+        token_estimate=trimmed.diagnostics.token_estimate,
+        selected_member_ids=_core_selected_member_ids(trimmed),
+        selected_chunk_ids=trimmed.diagnostics.selected_chunk_ids,
+        omitted_members=tuple(
+            member
+            for member in _essential_omitted_members(trimmed.diagnostics.omitted_members)
+            if member.reason == UNSUPPORTED_MEDIA_TYPE
+        ),
+        truncated_members=trimmed.diagnostics.truncated_members,
+        missing_refs=trimmed.diagnostics.missing_refs,
+        tool_round_count=trimmed.diagnostics.tool_round_count,
+    )
+    trimmed = _with_stable_token_estimate(_copy_context(trimmed, diagnostics=diagnostics))
+    if trimmed.diagnostics.token_estimate <= budget.max_context_tokens:
+        return trimmed
+    return _with_stable_token_estimate(
+        _copy_context(
+            trimmed,
+            diagnostics=RuntimeContextDiagnostics(
+                budget=budget,
+                token_estimate=trimmed.diagnostics.token_estimate,
+                selected_member_ids=_core_selected_member_ids(trimmed),
+                selected_chunk_ids=trimmed.diagnostics.selected_chunk_ids,
+                omitted_members=(),
+                truncated_members=trimmed.diagnostics.truncated_members,
+                missing_refs=trimmed.diagnostics.missing_refs,
+                tool_round_count=trimmed.diagnostics.tool_round_count,
+            ),
+        )
+    )
 
 
 def _compact_diagnostics_for_context_budget(
     diagnostics: RuntimeContextDiagnostics,
 ) -> RuntimeContextDiagnostics:
-    over_context_members = tuple(
-        member
-        for member in diagnostics.omitted_members
-        if member.reason == OVER_CONTEXT_BUDGET
-    )
     return RuntimeContextDiagnostics(
         budget=diagnostics.budget,
         token_estimate=diagnostics.token_estimate,
         selected_member_ids=diagnostics.selected_member_ids,
         selected_chunk_ids=diagnostics.selected_chunk_ids,
-        omitted_members=over_context_members,
-        truncated_members=(),
-        missing_refs=(),
+        omitted_members=tuple(
+            RuntimeContextMemberDiagnostic(
+                member_id=member.member_id,
+                reason=member.reason,
+                estimated_tokens=0,
+            )
+            for member in diagnostics.omitted_members
+        ),
+        truncated_members=tuple(
+            RuntimeContextMemberDiagnostic(
+                member_id=member.member_id,
+                reason=member.reason,
+                estimated_tokens=0,
+            )
+            for member in diagnostics.truncated_members
+        ),
+        missing_refs=diagnostics.missing_refs,
         tool_round_count=diagnostics.tool_round_count,
     )
+
+
+def _core_selected_member_ids(context: BudgetedRuntimeContext) -> tuple[str, ...]:
+    core_ids: list[str] = []
+    current_scene = context.current_scene
+    if isinstance(current_scene, dict):
+        member_id = current_scene.get("memberId")
+        if isinstance(member_id, str):
+            core_ids.append(member_id)
+    for member_id in context.diagnostics.selected_member_ids:
+        if member_id == "scenario.carried" or member_id == "rule.manifest":
+            _append_unique(core_ids, member_id)
+    return tuple(core_ids)
+
+
+def _essential_omitted_members(
+    omitted_members: Sequence[RuntimeContextMemberDiagnostic],
+) -> tuple[RuntimeContextMemberDiagnostic, ...]:
+    essentials = [
+        member
+        for member in omitted_members
+        if member.reason in {UNSUPPORTED_MEDIA_TYPE, PRIVATE_MEMBER_NOT_AUTHORIZED}
+    ]
+    unsupported = [member for member in essentials if member.reason == UNSUPPORTED_MEDIA_TYPE]
+    private = [
+        member for member in essentials if member.reason == PRIVATE_MEMBER_NOT_AUTHORIZED
+    ][:2]
+    return tuple([*unsupported, *private])
+
+
+def _compact_selected_entities(
+    selected_entities: Sequence[dict],
+) -> tuple[dict, ...]:
+    compacted: list[dict[str, Any]] = []
+    for entity in selected_entities:
+        if not isinstance(entity, dict):
+            continue
+        compacted_entity = _compact_named_payload(entity)
+        if isinstance(compacted_entity, dict) and compacted_entity:
+            compacted.append(compacted_entity)
+    return tuple(compacted)
+
+
+def _compact_named_payload(value: Any) -> Any:
+    if value is None or not isinstance(value, dict):
+        return value
+    compacted: dict[str, Any] = {}
+    for key in ("id", "memberId", "type", "name", "seatId", "packageId", "summary"):
+        if key in value:
+            compacted[key] = value[key]
+    return compacted
+
+
+def _compact_rule_context(value: dict) -> dict:
+    if not isinstance(value, dict):
+        return {}
+    compacted: dict[str, Any] = {}
+    if "packageId" in value:
+        compacted["packageId"] = value["packageId"]
+    abi_summary = value.get("abiSummary")
+    if isinstance(abi_summary, dict):
+        compacted_abi: dict[str, Any] = {}
+        if "controlledPaths" in abi_summary:
+            compacted_abi["controlledPaths"] = abi_summary["controlledPaths"]
+        if compacted_abi:
+            compacted["abiSummary"] = compacted_abi
+    return compacted
 
 
 def _with_stable_token_estimate(
