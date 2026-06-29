@@ -509,6 +509,31 @@ def test_rule_routing_requires_rule_call_for_controlled_numeric_path():
     assert decision.missing_paths == ("party.0.stats.hp",)
 
 
+def test_rule_routing_public_api_accepts_positional_arguments():
+    abi = _routing_abi(controlled_paths=("party.*.stats.hp",))
+    tool_result = {
+        "requestId": "req_rule",
+        "tool": "resolve_rule",
+        "status": "ok",
+        "package": "risk-die",
+        "result": {
+            "edits": [{"op": "set", "path": "party.0.stats.hp", "value": 7}],
+        },
+    }
+
+    decision = rule_routing_decision(
+        {"edits": [{"op": "set", "path": "party.0.stats.hp", "value": 7}]},
+        [abi],
+        [tool_result],
+    )
+
+    assert decision.required is True
+    assert decision.reason is None
+    assert successful_rule_trace_paths([tool_result]) == frozenset(
+        {"party.0.stats.hp"}
+    )
+
+
 def test_rule_routing_accepts_patch_when_successful_rule_trace_matches_edit():
     tool_result = {
         "requestId": "req_rule",

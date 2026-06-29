@@ -20,7 +20,6 @@ class RuleRoutingDecision:
 
 
 def rule_routing_decision(
-    *,
     patch: dict | None,
     rule_abis: Sequence[RuleAbi],
     tool_results: Sequence[dict],
@@ -70,7 +69,6 @@ def rule_routing_decision(
 
 
 def successful_rule_trace_paths(
-    *,
     tool_results: Sequence[dict],
 ) -> frozenset[str]:
     paths: list[str] = []
