@@ -690,6 +690,47 @@ async def test_run_turn_runner_keeps_v1_builder_failure_on_runtime_context_promp
 
 
 @pytest.mark.asyncio
+async def test_run_turn_runner_keeps_mixed_v1_and_legacy_failure_on_runtime_context_prompt(
+    tmp_path,
+    monkeypatch,
+):
+    import trpg_service.runners.run_turn as run_turn_module
+
+    v1_package = _prepared_session_package(tmp_path)
+    legacy_bundle = write_prepared_bundle(tmp_path / "legacy.prepared-bundle.zip")
+
+    def fail_build(self, **kwargs):
+        raise run_turn_module.RuntimeContextBudgetError(
+            token_estimate=10,
+            max_context_tokens=1,
+        )
+
+    monkeypatch.setattr(run_turn_module.RuntimeContextBuilder, "build", fail_build)
+    provider = RecordingProvider()
+    runner = RunTurnRunner(provider=provider)
+
+    await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=[],
+        messages=[{"seat": "s1", "channel": "public", "text": "I listen."}],
+        prepared_bundle_paths=[v1_package, legacy_bundle],
+    )
+
+    prompt_text = json.dumps(
+        provider.requests[0].messages,
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    assert "runtimeContext" in provider.requests[0].messages[1]["content"]
+    assert "preparedBundleStaticContext" not in prompt_text
+    assert "currentRunStates" not in prompt_text
+    assert "rulePackages" not in prompt_text
+    assert "A locked observatory waits." not in prompt_text
+    assert "Lin" not in prompt_text
+    assert provider.requests[0].metadata["runtimeContextDiagnostics"]
+
+
+@pytest.mark.asyncio
 async def test_run_turn_runner_v1_fallback_context_stays_within_budget(
     tmp_path,
     monkeypatch,

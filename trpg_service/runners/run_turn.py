@@ -84,7 +84,9 @@ class RunTurnRunner:
         prepared_bundle_paths: list | None = None,
         current_run_state_path: str | Path | None = None,
     ) -> RunTurnOutput:
-        prepared_contexts = self._load_legacy_prepared_contexts(prepared_bundle_paths or [])
+        prepared_paths = prepared_bundle_paths or []
+        has_v1_packages = any(_is_artifact_package_v1(path) for path in prepared_paths)
+        prepared_contexts = self._load_legacy_prepared_contexts(prepared_paths)
         current_run_state = (
             load_run_state(current_run_state_path) if current_run_state_path is not None else None
         )
@@ -92,7 +94,7 @@ class RunTurnRunner:
         budgeted_context = self._build_budgeted_context(
             run_id=run_id,
             input_artifact_ids=input_artifact_ids,
-            prepared_bundle_paths=prepared_bundle_paths or [],
+            prepared_bundle_paths=prepared_paths,
             prepared_contexts=prepared_contexts,
             current_run_state=current_run_state,
             messages=messages,
@@ -107,6 +109,7 @@ class RunTurnRunner:
             messages=messages,
             material_tool_results=[],
             budgeted_context=budgeted_context,
+            allow_legacy_prompt=not has_v1_packages,
         )
         response = await self.provider.complete(
             ModelRequest(
@@ -141,7 +144,7 @@ class RunTurnRunner:
             budgeted_context = self._build_budgeted_context(
                 run_id=run_id,
                 input_artifact_ids=input_artifact_ids,
-                prepared_bundle_paths=prepared_bundle_paths or [],
+                prepared_bundle_paths=prepared_paths,
                 prepared_contexts=prepared_contexts,
                 current_run_state=current_run_state,
                 messages=messages,
@@ -156,6 +159,7 @@ class RunTurnRunner:
                 messages=messages,
                 material_tool_results=tool_results,
                 budgeted_context=budgeted_context,
+                allow_legacy_prompt=not has_v1_packages,
             )
             response = await self.provider.complete(
                 ModelRequest(
@@ -199,8 +203,9 @@ class RunTurnRunner:
         messages: list[dict],
         material_tool_results: list[dict],
         budgeted_context: BudgetedRuntimeContext,
+        allow_legacy_prompt: bool,
     ) -> list[dict]:
-        if prepared_contexts and not budgeted_context.source_artifacts:
+        if allow_legacy_prompt and prepared_contexts:
             return self.prompt_builder.prompt_messages_from_legacy_context(
                 run_id=run_id,
                 input_artifact_ids=input_artifact_ids,
@@ -262,6 +267,7 @@ class RunTurnRunner:
                 return self._bounded_runtime_context_fallback(
                     run_id=run_id,
                     input_artifact_ids=input_artifact_ids,
+                    prepared_bundle_paths=prepared_bundle_paths,
                     current_run_state=current_run_state,
                     messages=messages,
                     tool_results=tool_results,
@@ -281,6 +287,7 @@ class RunTurnRunner:
             return self._bounded_runtime_context_fallback(
                 run_id=run_id,
                 input_artifact_ids=input_artifact_ids,
+                prepared_bundle_paths=prepared_bundle_paths,
                 current_run_state=current_run_state,
                 messages=messages,
                 tool_results=tool_results,
@@ -360,6 +367,7 @@ class RunTurnRunner:
         *,
         run_id: str,
         input_artifact_ids: list[str],
+        prepared_bundle_paths: list,
         current_run_state: dict | None,
         messages: list[dict],
         tool_results: list[dict],
@@ -377,11 +385,10 @@ class RunTurnRunner:
         base_context = BudgetedRuntimeContext(
             run_id=run_id,
             source_artifacts=tuple(
-                {
-                    "artifactId": artifact_id,
-                    "domainType": "prepared-session",
-                }
-                for artifact_id in input_artifact_ids
+                _fallback_source_artifacts(
+                    input_artifact_ids,
+                    prepared_bundle_paths,
+                )
             ),
             current_position=(
                 run_state.get("position")
@@ -485,6 +492,41 @@ def _package_initial_run_state(prepared_bundle_paths: list) -> dict | None:
         except ArtifactPackageError:
             continue
     return None
+
+
+def _fallback_source_artifacts(
+    input_artifact_ids: list[str],
+    prepared_bundle_paths: list,
+) -> list[dict]:
+    artifacts = [
+        {
+            "artifactId": artifact_id,
+            "domainType": "prepared-session",
+        }
+        for artifact_id in input_artifact_ids
+        if isinstance(artifact_id, str) and artifact_id
+    ]
+    if artifacts:
+        return artifacts
+    for index, path in enumerate(prepared_bundle_paths):
+        if not _is_artifact_package_v1(path):
+            continue
+        try:
+            manifest = ArtifactPackageReader(path).manifest()
+            artifact_id = manifest.id or f"artifact-package-v1-{index}"
+            domain_type = manifest.domain_type or "prepared-session"
+        except ArtifactPackageError:
+            artifact_id = f"artifact-package-v1-{index}"
+            domain_type = "prepared-session"
+        artifacts.append(
+            {
+                "artifactId": artifact_id,
+                "domainType": domain_type,
+            }
+        )
+    if artifacts:
+        return artifacts
+    return [{"artifactId": "artifact-package-v1", "domainType": "prepared-session"}]
 
 
 def _fit_fallback_context_to_budget(
