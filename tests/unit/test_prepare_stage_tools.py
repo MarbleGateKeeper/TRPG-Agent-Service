@@ -250,6 +250,26 @@ def add_scenario_artifact(engine, path: str, manifest: dict, source: dict | None
         ).id
 
 
+def add_legacy_scenario_artifact(engine, path: str, manifest: dict) -> str:
+    with session_scope(engine) as session:
+        return add_artifact(
+            session,
+            ArtifactRecord(
+                kind="scenario-bundle",
+                project_id=None,
+                path=path,
+                sha256="7" * 64,
+                size_bytes=1,
+                schema_name=None,
+                validation_status="valid",
+                validation_report=None,
+                bundle_status="valid",
+                bundle_manifest=manifest,
+                source={"type": "legacy-test"},
+            ),
+        ).id
+
+
 def test_read_scenario_lobby_reads_selected_bundle_and_caches_lobby(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'prepare-tools.db'}")
     create_tables(engine)
@@ -381,6 +401,71 @@ def test_select_scenario_bundle_rejects_v1_package_without_prepare_read_profile(
         ai_index={"readProfiles": {"run": {"readFirst": ["scenario.main"]}}},
     )
     artifact_id = add_scenario_artifact(engine, str(bundle_path), manifest)
+    tools = PrepareStageTools(engine=engine)
+    workspace = {}
+
+    result = tools.select_scenario_bundle({"artifactId": artifact_id}, workspace)
+
+    assert result["ok"] is False
+    assert result["reason"] == "invalid_scenario_bundle"
+    assert result["artifactId"] == artifact_id
+    assert result["kind"] == "artifact-package"
+    assert result["domainType"] == "scenario"
+    assert "prepareWorkspace" not in workspace
+
+
+def test_select_legacy_memory_scenario_bundle_but_read_still_rejects_unreadable(
+    tmp_path,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'prepare-tools.db'}")
+    create_tables(engine)
+    legacy_manifest = {
+        "bundleType": "scenario",
+        "schemaVersion": "0.1",
+        "scenarioId": "dragon-gate",
+        "producedBy": "build",
+        "handoffTo": "prepare",
+        "primary": {"role": "scenario", "file": "dragon-gate.scn.json"},
+    }
+    artifact_id = add_legacy_scenario_artifact(
+        engine,
+        "memory://scenario-bundle",
+        legacy_manifest,
+    )
+    tools = PrepareStageTools(engine=engine)
+    workspace = {}
+
+    select_result = tools.select_scenario_bundle({"artifactId": artifact_id}, workspace)
+
+    assert select_result == {
+        "ok": True,
+        "sourceScenario": {
+            "artifactId": artifact_id,
+            "scenarioId": "dragon-gate",
+        },
+    }
+    assert workspace["prepareWorkspace"]["sourceScenario"] == {
+        "artifactId": artifact_id,
+        "scenarioId": "dragon-gate",
+        "path": "memory://scenario-bundle",
+    }
+
+    read_result = tools.read_scenario_lobby({}, workspace)
+
+    assert read_result == {
+        "ok": False,
+        "reason": "unreadable_source_scenario",
+        "artifactId": artifact_id,
+    }
+    assert "path" not in select_result["sourceScenario"]
+    assert "lobby" not in workspace["prepareWorkspace"]["sourceScenario"]
+
+
+def test_select_scenario_bundle_rejects_memory_v1_artifact_package(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'prepare-tools.db'}")
+    create_tables(engine)
+    _, manifest = write_scenario_bundle(tmp_path / "unused.artifact-package.zip")
+    artifact_id = add_scenario_artifact(engine, "memory://artifact-package", manifest)
     tools = PrepareStageTools(engine=engine)
     workspace = {}
 
