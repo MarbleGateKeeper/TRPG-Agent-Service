@@ -300,6 +300,7 @@ def _prepared_session_package(
     read_first_s2_before_s1: bool = False,
     read_first_rule_only: bool = False,
     read_first_group_private_role_member: bool = False,
+    read_first_group_private_json_member: bool = False,
     bad_index_refs: bool = False,
     bad_relevant_pointer: bool = False,
     omit_group_id: bool = False,
@@ -416,6 +417,17 @@ def _prepared_session_package(
                 media_type="text/plain",
             )
         )
+    if read_first_group_private_json_member:
+        members.append(
+            _member(
+                "private.role-json",
+                path="private/role-json.json",
+                role="session-seat-private",
+                visibility="group",
+                summary="PRIVATE_GROUP_JSON_SUMMARY role-marked private JSON.",
+                read_priority="read-first",
+            )
+        )
     read_first_refs = [
         "session.public",
         "scenario.carried",
@@ -441,6 +453,8 @@ def _prepared_session_package(
         read_first_refs.append("rule.manifest")
     if read_first_group_private_role_member:
         read_first_refs.append("private.role-marked")
+    if read_first_group_private_json_member:
+        read_first_refs.append("private.role-json")
     visibility_rules = [
         VisibilityRule(member="session.public", audience="group"),
         VisibilityRule(member="scenario.carried", audience="group"),
@@ -460,6 +474,8 @@ def _prepared_session_package(
     ]
     if read_first_group_private_role_member:
         visibility_rules.append(VisibilityRule(member="private.role-marked", audience="group"))
+    if read_first_group_private_json_member:
+        visibility_rules.append(VisibilityRule(member="private.role-json", audience="group"))
     member_contents = {
         "session.public": {
             "sessionId": "sess_1",
@@ -548,6 +564,10 @@ def _prepared_session_package(
         }
     if read_first_group_private_role_member:
         member_contents["private.role-marked"] = "PRIVATE_ROLE_SENTINEL private body"
+    if read_first_group_private_json_member:
+        member_contents["private.role-json"] = {
+            "notes": "PRIVATE_GROUP_JSON_BODY",
+        }
     source = {"stageSessionId": "stg_1", "ownerUserId": "200"}
     if not omit_group_id:
         source["groupId"] = "100"
@@ -1026,6 +1046,11 @@ def test_runtime_context_builder_does_not_publish_unsupported_private_media_summ
         and member["reason"] == UNSUPPORTED_MEDIA_TYPE
         for member in payload["diagnostics"]["omitted_members"]
     )
+    assert not any(
+        member["member_id"] == "session.private-seat-s1"
+        and member["reason"] == PRIVATE_MEMBER_NOT_AUTHORIZED
+        for member in payload["diagnostics"]["omitted_members"]
+    )
 
 
 def test_runtime_context_builder_does_not_publish_read_first_private_role_summary(tmp_path):
@@ -1048,6 +1073,29 @@ def test_runtime_context_builder_does_not_publish_read_first_private_role_summar
     assert any(
         member["member_id"] == "private.role-marked"
         and member["reason"] in {PRIVATE_MEMBER_NOT_AUTHORIZED, UNSUPPORTED_MEDIA_TYPE}
+        for member in payload["diagnostics"]["omitted_members"]
+    )
+
+
+def test_runtime_context_builder_rejects_group_visible_private_json_without_seat_signal(tmp_path):
+    package_path = _prepared_session_package(
+        tmp_path,
+        read_first_group_private_json_member=True,
+    )
+
+    context = _build_prepared_context(
+        package_path,
+        current_seat_id="s2",
+    )
+    payload = context.to_prompt_payload()
+    payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+    assert "PRIVATE_GROUP_JSON_BODY" not in payload_json
+    assert payload["privateSeatContext"].get("memberId") != "private.role-json"
+    assert "private.role-json" not in payload["diagnostics"]["selected_member_ids"]
+    assert any(
+        member["member_id"] == "private.role-json"
+        and member["reason"] == PRIVATE_MEMBER_NOT_AUTHORIZED
         for member in payload["diagnostics"]["omitted_members"]
     )
 
@@ -1094,6 +1142,14 @@ def test_runtime_context_builder_does_not_match_private_payload_without_current_
     assert payload["privateSeatContext"] is None
     assert "PRIVATE_S1_SENTINEL" not in payload_json
     assert "PRIVATE_S2_SENTINEL" not in payload_json
+    assert "session.private-seat-s1" not in payload["diagnostics"]["selected_member_ids"]
+    assert "session.private-seat-s2" not in payload["diagnostics"]["selected_member_ids"]
+    for member_id in ("session.private-seat-s1", "session.private-seat-s2"):
+        assert any(
+            member["member_id"] == member_id
+            and member["reason"] == PRIVATE_MEMBER_NOT_AUTHORIZED
+            for member in payload["diagnostics"]["omitted_members"]
+        )
 
 
 def test_runtime_context_builder_authorizes_private_member_by_visibility_without_payload_seat_id(tmp_path):
