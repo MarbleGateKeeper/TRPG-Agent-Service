@@ -229,7 +229,7 @@ class RuntimeContextBuilder:
             plan, plan_missing_refs, forbidden_plan_member_ids = _read_plan_with_fallback(
                 reader=reader,
                 audience=audience,
-                profile=request.profile,
+                profile="run",
                 all_members=all_members,
             )
             missing_refs.extend(_new_items(plan_missing_refs, missing_refs))
@@ -610,15 +610,19 @@ def _read_plan_with_fallback(
     profile: str,
     all_members: Sequence[ArtifactMember],
 ) -> tuple[dict[str, Any], list[str], list[str]]:
+    plan_problem_refs: list[str] = []
     try:
         ai_index = reader.ai_index_document()
     except ArtifactPackageError:
         ai_index = {}
+        plan_problem_refs.append(_ai_index_read_plan_problem_ref(profile))
     try:
         plan = reader.ai_index(audience, profile)
     except ArtifactPackageError as error:
         if error.reason != "artifact_ai_index_invalid":
             raise
+        if _should_record_ai_index_read_plan_problem(error):
+            _append_unique(plan_problem_refs, _ai_index_read_plan_problem_ref(profile))
         plan = _fallback_read_plan(
             reader=reader,
             audience=audience,
@@ -626,6 +630,7 @@ def _read_plan_with_fallback(
             ai_index=ai_index,
         )
     missing_refs = [
+        *plan_problem_refs,
         *_missing_profile_refs(ai_index, profile, all_members),
         *_missing_index_member_refs(ai_index, all_members),
     ]
@@ -636,6 +641,14 @@ def _read_plan_with_fallback(
         plan=plan,
     )
     return plan, _dedupe_strings(missing_refs), forbidden_member_ids
+
+
+def _ai_index_read_plan_problem_ref(profile: str) -> str:
+    return f"ai-index:{profile}"
+
+
+def _should_record_ai_index_read_plan_problem(error: ArtifactPackageError) -> bool:
+    return "references unknown members" not in error.detail
 
 
 def _fallback_read_plan(

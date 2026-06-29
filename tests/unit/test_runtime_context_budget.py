@@ -315,6 +315,8 @@ def _prepared_session_package(
     private_chunk_ref_member_id: str | None = None,
     unsupported_private_media: bool = False,
     private_chunk_matches_public_scene: bool = False,
+    include_prepare_profile_sentinel: bool = False,
+    malformed_run_read_first: bool = False,
 ):
     large_tower_body = " ".join(["VERY_LARGE_TOWER_SENTINEL"] * 500)
     scenario_content = {
@@ -442,6 +444,17 @@ def _prepared_session_package(
                 read_priority="read-first",
             )
         )
+    if include_prepare_profile_sentinel:
+        members.append(
+            _member(
+                "prepare.sentinel",
+                path="content/prepare-sentinel.json",
+                role="background-package",
+                visibility="group",
+                summary="PREPARE_PROFILE_SENTINEL prepare-only member.",
+                read_priority="read-first",
+            )
+        )
     read_first_refs = [
         "session.public",
         "scenario.carried",
@@ -494,6 +507,8 @@ def _prepared_session_package(
         visibility_rules.append(VisibilityRule(member="private.role-json", audience="group"))
     if include_invisible_read_first_member:
         visibility_rules.append(VisibilityRule(member="owner.secret", audience="owner"))
+    if include_prepare_profile_sentinel:
+        visibility_rules.append(VisibilityRule(member="prepare.sentinel", audience="group"))
     member_contents = {
         "session.public": {
             "sessionId": "sess_1",
@@ -593,6 +608,10 @@ def _prepared_session_package(
         member_contents["owner.secret"] = {
             "secret": "OWNER_SECRET_SENTINEL",
         }
+    if include_prepare_profile_sentinel:
+        member_contents["prepare.sentinel"] = {
+            "summary": "PREPARE_PROFILE_SENTINEL prepare-only payload",
+        }
     source = {"stageSessionId": "stg_1", "ownerUserId": "200"}
     if not omit_group_id:
         source["groupId"] = "100"
@@ -687,6 +706,27 @@ def _prepared_session_package(
                 "summary": "Private scene chunk ref",
             }
         )
+    run_read_profile = {
+        "readFirst": "session.public" if malformed_run_read_first else read_first_refs,
+        "readOnDemand": [
+            "session.private-seat-*",
+            *([] if read_first_rule_only else ["rule.manifest"]),
+            *(
+                ["background.optional"]
+                if include_optional_background
+                else []
+            ),
+            "scenario.missing-required",
+        ],
+        "optionalRefs": ["session.private-seat-*"],
+    }
+    read_profiles = {"run": run_read_profile}
+    if include_prepare_profile_sentinel:
+        read_profiles["prepare"] = {
+            "readFirst": ["prepare.sentinel"],
+            "readOnDemand": [],
+            "optionalRefs": [],
+        }
     spec = ArtifactPackageSpec(
         manifest=ArtifactManifest(
             artifact_format_version="1.0",
@@ -704,22 +744,7 @@ def _prepared_session_package(
         ),
         members=members,
         ai_index={
-            "readProfiles": {
-                "run": {
-                    "readFirst": read_first_refs,
-                    "readOnDemand": [
-                        "session.private-seat-*",
-                        *([] if read_first_rule_only else ["rule.manifest"]),
-                        *(
-                            ["background.optional"]
-                            if include_optional_background
-                            else []
-                        ),
-                        "scenario.missing-required",
-                    ],
-                    "optionalRefs": ["session.private-seat-*"],
-                }
-            },
+            "readProfiles": read_profiles,
             "entityIndex": entity_index,
             "chunkRefs": chunk_refs,
         },
@@ -754,6 +779,7 @@ def _build_prepared_context(
     budget: RuntimeContextBudget | None = None,
     current_seat_id: str | None = None,
     mentioned_ids: tuple[str, ...] = ("npc_warden",),
+    profile: str = "run",
     messages: tuple[dict, ...] = (),
     current_run_state: dict | None = None,
 ):
@@ -761,6 +787,7 @@ def _build_prepared_context(
         run_id="run_1",
         current_seat_id=current_seat_id,
         mentioned_ids=mentioned_ids,
+        profile=profile,
         budget=budget or RuntimeContextBudget(),
     )
     return runtime_context_module.RuntimeContextBuilder().build(
@@ -905,6 +932,49 @@ def test_runtime_context_builder_does_not_read_ai_index_root_directly():
     assert "BadZipFile" not in source
     assert "LargeZipFile" not in source
     assert "ai-index.json" not in source
+
+
+def test_runtime_context_builder_uses_run_profile_even_when_request_profile_differs(tmp_path):
+    package_path = _prepared_session_package(
+        tmp_path,
+        include_prepare_profile_sentinel=True,
+    )
+
+    context = _build_prepared_context(
+        package_path,
+        profile="prepare",
+        mentioned_ids=(),
+    )
+    payload = context.to_prompt_payload()
+    payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+    assert "PREPARE_PROFILE_SENTINEL" not in payload_json
+    assert "prepare.sentinel" not in payload["diagnostics"]["selected_member_ids"]
+    assert "run.initial-public" in payload["diagnostics"]["selected_member_ids"]
+    assert "rule.manifest" in payload["diagnostics"]["selected_member_ids"]
+
+
+def test_runtime_context_builder_records_invalid_ai_index_run_read_plan(tmp_path):
+    package_path = _prepared_session_package(
+        tmp_path,
+        malformed_run_read_first=True,
+    )
+
+    context = _build_prepared_context(package_path, mentioned_ids=())
+    payload = context.to_prompt_payload()
+    diagnostics = payload["diagnostics"]
+    payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+    assert (
+        "ai-index:run" in diagnostics["missing_refs"]
+        or any(
+            member["member_id"] == "ai-index.json"
+            and member["reason"] == AI_INDEX_MISSING_REF
+            for member in diagnostics["omitted_members"]
+        )
+    )
+    assert "Agent Works" not in payload_json
+    assert "storm-gate-prepared.artifact-package.zip" not in payload_json
 
 
 def test_runtime_context_builder_uses_ai_index_entity_and_chunk_refs(tmp_path):
