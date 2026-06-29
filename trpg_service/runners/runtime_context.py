@@ -1932,7 +1932,6 @@ def pc_id_to_seat_key_from_context(context: BudgetedRuntimeContext) -> dict[str,
     _collect_pc_seat_mapping(context.table_state, mapping)
     _collect_pc_seat_mapping(context.private_seat_context, mapping)
     _collect_pc_seat_mapping(context.selected_entities, mapping)
-    _collect_pc_seat_mapping(context.run_state_view, mapping)
     return mapping
 
 
@@ -2222,7 +2221,7 @@ def _collect_pc_seat_mapping(value: Any, mapping: dict[str, str]) -> None:
         pc_id = value.get("pcId")
         seat_id = value.get("seatId") or value.get("seatKey") or value.get("seat")
         if isinstance(pc_id, str) and isinstance(seat_id, str):
-            mapping[pc_id] = seat_id
+            mapping.setdefault(pc_id, seat_id)
         for child in value.values():
             _collect_pc_seat_mapping(child, mapping)
         return

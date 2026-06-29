@@ -721,6 +721,56 @@ async def test_run_turn_runner_maps_v1_private_pc_target_to_seat_from_fallback_i
 
 
 @pytest.mark.asyncio
+async def test_run_turn_runner_ignores_inbound_message_pc_seat_conflict_in_v1_fallback(
+    tmp_path,
+    monkeypatch,
+):
+    package = _prepared_session_package(
+        tmp_path,
+        initial_gm_run_state=current_artifact_package_run_state(),
+    )
+
+    def fail_build(self, **kwargs):
+        raise runtime_context_module.RuntimeContextBudgetError(
+            token_estimate=10,
+            max_context_tokens=1,
+        )
+
+    monkeypatch.setattr(runtime_context_module.RuntimeContextBuilder, "build", fail_build)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "deliveries": [
+                    {
+                        "audience": "private",
+                        "pcId": "pc1",
+                        "text": "Only the authoritative seat receives this.",
+                    }
+                ]
+            }
+        )
+    )
+    runner = RunTurnRunner(provider=provider)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["prepared.storm-gate"],
+        messages=[
+            {
+                "seat": "s2",
+                "pcId": "pc1",
+                "channel": "public",
+                "text": "Conflicting client-supplied routing.",
+            }
+        ],
+        prepared_bundle_paths=[package],
+    )
+
+    assert output.envelopes[0].kind == "private"
+    assert output.envelopes[0].seat_keys == ["s1"]
+
+
+@pytest.mark.asyncio
 async def test_run_turn_runner_applies_v1_session_safety_lines(tmp_path):
     package = _prepared_session_package(
         tmp_path,
