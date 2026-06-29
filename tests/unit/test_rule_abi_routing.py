@@ -20,6 +20,7 @@ from trpg_service.artifact_packages import (
     VisibilityPolicy,
     VisibilityRule,
 )
+import trpg_service.runners.rule_tools as rule_tools_module
 from trpg_service.runners.rule_tools import resolve_rule_request
 
 
@@ -425,6 +426,71 @@ def resolve(request, state):
     assert TRUNCATION_MARKER in result["error"]
 
 
+def test_resolve_rule_v1_uses_live_bounded_output_capture(monkeypatch, tmp_path):
+    package = _write_rule_package(
+        tmp_path,
+        entry_source="""
+import sys
+
+def resolve(request, state):
+    sys.stderr.write("E" * 70000)
+    raise RuntimeError("boom")
+""",
+    )
+
+    def fail_if_run_is_used(*_args, **_kwargs):
+        pytest.fail("v1 rule execution must not use subprocess.run capture")
+
+    monkeypatch.setattr(rule_tools_module.subprocess, "run", fail_if_run_is_used)
+
+    result = rule_tools_module.resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "rule_execution_error"
+    assert len(result["error"]) <= CAPTURE_LIMIT + len(TRUNCATION_MARKER)
+    assert TRUNCATION_MARKER in result["error"]
+
+
+def test_resolve_rule_round_trips_non_ascii_via_utf8_protocol(tmp_path):
+    package = _write_rule_package(
+        tmp_path,
+        entry_source="""
+def resolve(request, state):
+    return {
+        "edits": [],
+        "trace": {"ruleRef": "risk-die.unicode", "trace": {"kind": request["kind"]}},
+        "total": request["bonus"],
+        "echo": request["kind"],
+    }
+""",
+        result_schema={
+            "type": "object",
+            "required": ["total", "edits", "trace", "echo"],
+            "properties": {
+                "total": {"type": "integer"},
+                "edits": {"type": "array"},
+                "trace": {"type": "object"},
+                "echo": {"type": "string"},
+            },
+        },
+    )
+    request = _resolve_request()
+    request["request"] = {"kind": "测试", "bonus": 2}
+
+    result = resolve_rule_request([package], request)
+
+    assert result["status"] == "ok"
+    assert result["result"]["echo"] == "测试"
+    assert result["result"]["trace"]["trace"]["kind"] == "测试"
+
+
+def test_rule_resolve_script_declares_utf8_binary_protocol():
+    script = rule_tools_module._RULE_RESOLVE_SCRIPT
+
+    assert 'sys.stdin.buffer.read().decode("utf-8")' in script
+    assert "sys.stdout.buffer.write" in script
+    assert '.encode("utf-8")' in script
+
+
 def test_resolve_rule_rejects_request_payload_schema_failure(tmp_path):
     package = _write_rule_package(tmp_path)
     request = _resolve_request()
@@ -482,6 +548,50 @@ def test_resolve_rule_rejects_malformed_result_schema_property_type_without_edit
     assert result["status"] == "rule_result_schema_invalid"
     assert "result" not in result
     assert "edits" not in result
+
+
+def test_resolve_rule_rejects_malformed_result_schema_items_without_edits(
+    tmp_path,
+):
+    package = _write_rule_package(
+        tmp_path,
+        result_schema={
+            "type": "object",
+            "required": ["total", "edits", "trace"],
+            "properties": {
+                "total": {"type": "integer"},
+                "edits": {
+                    "type": "array",
+                    "items": {"type": "objectish"},
+                },
+                "trace": {"type": "object"},
+            },
+        },
+    )
+
+    result = resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "rule_result_schema_invalid"
+    assert "result" not in result
+    assert "edits" not in result
+
+
+def test_resolve_rule_rejects_request_schema_items_on_non_array(tmp_path):
+    package = _write_rule_package(
+        tmp_path,
+        request_schema={
+            "type": "object",
+            "required": ["kind", "bonus"],
+            "properties": {
+                "kind": {"type": "string", "items": {"type": "string"}},
+                "bonus": {"type": "integer"},
+            },
+        },
+    )
+
+    result = resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "rule_request_schema_invalid"
 
 
 def test_resolve_rule_executes_with_declared_support_member(tmp_path):

@@ -2,8 +2,10 @@ import json
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path, PurePosixPath
-from typing import Any, BinaryIO
+from typing import Any
 from zipfile import BadZipFile, LargeZipFile, ZipFile
 
 from trpg_service.artifact_packages.models import ArtifactPackageError, AudienceContext
@@ -194,31 +196,29 @@ def _execute_v1_rule_engine(
             "request": request.get("request"),
             "state": request.get("state") or {},
         }
-        with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
-            try:
-                completed = subprocess.run(
-                    [sys.executable, "-I", "-c", _RULE_RESOLVE_SCRIPT],
-                    input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                    stdout=stdout_file,
-                    stderr=stderr_file,
-                    timeout=abi.timeout_ms / 1000,
-                    check=False,
-                    cwd=root,
-                )
-            except subprocess.TimeoutExpired:
-                return _error_result(
-                    request_id,
-                    "rule_execution_timeout",
-                    f"rule execution timed out after {abi.timeout_ms} ms",
-                )
-            except OSError as exc:
-                return _error_result(request_id, "rule_execution_error", str(exc))
+        try:
+            completed = _run_v1_rule_subprocess(
+                [sys.executable, "-I", "-c", _RULE_RESOLVE_SCRIPT],
+                json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                timeout_sec=abi.timeout_ms / 1000,
+                cwd=root,
+            )
+        except OSError as exc:
+            return _error_result(request_id, "rule_execution_error", str(exc))
 
-            stdout_text = _read_limited_process_output(stdout_file)
-            stderr_text = _read_limited_process_output(stderr_file)
+        if completed["timed_out"]:
+            return _error_result(
+                request_id,
+                "rule_execution_timeout",
+                f"rule execution timed out after {abi.timeout_ms} ms",
+            )
+        stdout_text = completed["stdout"]
+        stderr_text = completed["stderr"]
 
-        if completed.returncode != 0:
+        if completed["returncode"] != 0:
             detail = stderr_text.strip() or stdout_text.strip()
+            if not detail and completed["output_limit_exceeded"]:
+                detail = f"rule output exceeded {RULE_SUBPROCESS_CAPTURE_LIMIT} bytes"
             return _error_result(request_id, "rule_execution_error", detail)
         try:
             parsed = json.loads(stdout_text)
@@ -249,13 +249,97 @@ def _write_artifact_member(root: Path, result: MemberReadResult) -> Path:
     return target
 
 
-def _read_limited_process_output(output_file: BinaryIO) -> str:
-    output_file.seek(0)
-    payload = output_file.read(RULE_SUBPROCESS_CAPTURE_LIMIT + 1)
-    truncated = len(payload) > RULE_SUBPROCESS_CAPTURE_LIMIT
-    if truncated:
-        payload = payload[:RULE_SUBPROCESS_CAPTURE_LIMIT]
-    text = payload.decode("utf-8", errors="replace")
+def _run_v1_rule_subprocess(
+    command: list[str],
+    input_payload: bytes,
+    *,
+    timeout_sec: float,
+    cwd: Path,
+) -> dict[str, Any]:
+    process = subprocess.Popen(
+        command,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=cwd,
+    )
+    captured = {"stdout": bytearray(), "stderr": bytearray()}
+    truncated = {"stdout": False, "stderr": False}
+    lock = threading.Lock()
+    output_limit_exceeded = threading.Event()
+    total_captured = 0
+
+    def read_stream(name: str, stream) -> None:
+        nonlocal total_captured
+        while True:
+            chunk = stream.read(4096)
+            if not chunk:
+                return
+            with lock:
+                remaining = RULE_SUBPROCESS_CAPTURE_LIMIT - total_captured
+                if remaining > 0:
+                    captured[name].extend(chunk[:remaining])
+                    total_captured += min(len(chunk), remaining)
+                if len(chunk) > remaining:
+                    truncated[name] = True
+                    output_limit_exceeded.set()
+
+    stdout_thread = threading.Thread(
+        target=read_stream,
+        args=("stdout", process.stdout),
+        daemon=True,
+    )
+    stderr_thread = threading.Thread(
+        target=read_stream,
+        args=("stderr", process.stderr),
+        daemon=True,
+    )
+    stdout_thread.start()
+    stderr_thread.start()
+
+    try:
+        if process.stdin is not None:
+            process.stdin.write(input_payload)
+            process.stdin.close()
+    except BrokenPipeError:
+        pass
+
+    timed_out = False
+    deadline = time.monotonic() + timeout_sec
+    while process.poll() is None:
+        if output_limit_exceeded.is_set():
+            _kill_process(process)
+            break
+        if time.monotonic() >= deadline:
+            timed_out = True
+            _kill_process(process)
+            break
+        time.sleep(0.01)
+
+    stdout_thread.join(timeout=1)
+    stderr_thread.join(timeout=1)
+
+    return {
+        "returncode": process.returncode,
+        "stdout": _decode_process_output(captured["stdout"], truncated["stdout"]),
+        "stderr": _decode_process_output(captured["stderr"], truncated["stderr"]),
+        "timed_out": timed_out,
+        "output_limit_exceeded": output_limit_exceeded.is_set(),
+    }
+
+
+def _kill_process(process: subprocess.Popen) -> None:
+    try:
+        process.kill()
+    finally:
+        try:
+            process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _decode_process_output(payload: bytes | bytearray, truncated: bool = False) -> str:
+    text = bytes(payload).decode("utf-8", errors="replace")
     if truncated:
         text += TRUNCATION_MARKER
     return text
@@ -300,6 +384,15 @@ def _schema_definition_errors(schema: Any, path: str) -> list[str]:
                     _schema_definition_errors(property_schema, f"{path}.{key}")
                 )
 
+    if "items" in schema:
+        if schema.get("type") != "array":
+            errors.append(f"{path}.items is only supported for array schemas")
+        items = schema["items"]
+        if not isinstance(items, dict):
+            errors.append(f"{path}.items must be an object schema")
+        else:
+            errors.extend(_schema_definition_errors(items, f"{path}[]"))
+
     return errors
 
 
@@ -329,6 +422,13 @@ def _validate_schema_value(value: Any, schema: dict, path: str) -> list[str]:
                         property_schema,
                         f"{path}.{key}",
                     )
+                )
+    if isinstance(value, list):
+        items_schema = schema.get("items")
+        if isinstance(items_schema, dict):
+            for index, item in enumerate(value):
+                errors.extend(
+                    _validate_schema_value(item, items_schema, f"{path}[{index}]")
                 )
     return errors
 
@@ -372,17 +472,19 @@ def _execute_rule_engine(
         }
         completed = subprocess.run(
             [sys.executable, "-I", "-c", _RULE_RESOLVE_SCRIPT],
-            input=json.dumps(payload, ensure_ascii=False),
-            text=True,
+            input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             capture_output=True,
             timeout=5,
             check=False,
         )
         if completed.returncode != 0:
-            detail = completed.stderr.strip() or completed.stdout.strip()
+            detail = (
+                _decode_process_output(completed.stderr).strip()
+                or _decode_process_output(completed.stdout).strip()
+            )
             return _error_result(request_id, "execution-error", detail)
         try:
-            parsed = json.loads(completed.stdout)
+            parsed = json.loads(_decode_process_output(completed.stdout))
         except json.JSONDecodeError as exc:
             return _error_result(request_id, "execution-error", str(exc))
         return {
@@ -442,12 +544,13 @@ import json
 import pathlib
 import sys
 
-payload = json.loads(sys.stdin.read())
+payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
 entry = pathlib.Path(payload["entry"])
 sys.path.insert(0, str(entry.parent))
 spec = importlib.util.spec_from_file_location("trpg_rule_engine", entry)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 result = module.resolve(payload["request"], payload["state"])
-print(json.dumps(result, ensure_ascii=False))
+sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8"))
+sys.stdout.buffer.write(b"\n")
 """
