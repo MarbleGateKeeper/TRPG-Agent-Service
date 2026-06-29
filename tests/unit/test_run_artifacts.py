@@ -14,6 +14,12 @@ from trpg_service.artifact_packages import (
 )
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.runners.run_state_patch import apply_run_state_patch
+from trpg_service.runners.run_state_validation import (
+    RUN_STATE_PATCH_FORBIDDEN_PATH,
+    RUN_STATE_PATCH_INVALID_MEMORY_SHAPE,
+    RUN_STATE_PATCH_INVALID_SHAPE,
+    RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,
+)
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact, create_run, create_table
 from trpg_service.storage.run_artifacts import (
@@ -141,18 +147,9 @@ def test_apply_run_state_patch_ignores_invalid_party_indexes():
     assert run_state["party"] == [{"id": "pc1", "name": "Lin"}]
 
 
-def test_register_next_run_rejects_invalid_run_state_patch(db_session, artifact_root, tmp_path):
+def create_run_from_state(db_session, tmp_path: Path, run_state: dict):
     current_run = tmp_path / "current.run.json"
-    current_run.write_text(
-        (
-            '{"meta":{"campaignId":"camp1","schemaVersion":"0.1"},'
-            '"activeScenario":{"scenarioId":"demo"},'
-            '"worldState":{"basePins":[],"overlay":{}},'
-            '"position":{"scene":"opening"},'
-            '"sessionLog":[]}'
-        ),
-        encoding="utf-8",
-    )
+    current_run.write_text(json.dumps(run_state, ensure_ascii=False), encoding="utf-8")
     artifact = add_artifact(
         db_session,
         ArtifactRecord(
@@ -171,19 +168,162 @@ def test_register_next_run_rejects_invalid_run_state_patch(db_session, artifact_
     )
     table = create_table(db_session, name="Table")
     run = create_run(db_session, table_id=table.id, current_run_artifact_id=artifact.id)
+    return run, artifact
+
+
+def read_run_package(path: str | Path) -> dict:
+    with ZipFile(Path(path), "r") as archive:
+        public_state_text = archive.read("runtime/current-public.json").decode("utf-8")
+        public_log_text = archive.read("runtime/session-log-public.json").decode("utf-8")
+        return {
+            "gm_state": json.loads(archive.read("runtime/current-gm.json").decode("utf-8")),
+            "public_state": json.loads(public_state_text),
+            "public_state_text": public_state_text,
+            "public_log": json.loads(public_log_text),
+            "public_log_text": public_log_text,
+            "patch_trace": json.loads(archive.read("audit/patch-trace.json").decode("utf-8")),
+        }
+
+
+def base_run_state(**overrides) -> dict:
+    run_state = {
+        "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
+        "activeScenario": {"scenarioId": "demo"},
+        "worldState": {"basePins": [], "overlay": {}},
+        "position": {"scene": "opening"},
+        "sessionLog": [],
+    }
+    run_state.update(overrides)
+    return run_state
+
+
+def test_register_next_run_persists_patch_rejection_audit_trace(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
 
     next_artifact = register_next_run_after_turn(
         session=db_session,
         artifact_root=artifact_root,
         run_id=run.id,
         messages=[],
-        envelopes=[],
+        envelopes=[AudienceEnvelope(kind="public", text="The door stays closed.")],
+        run_state_patch={
+            "edits": [{"op": "set", "path": "meta.schemaVersion", "value": "999"}]
+        },
+    )
+
+    assert next_artifact is not None
+    package = read_run_package(next_artifact.path)
+    assert package["patch_trace"]
+    trace_entry = package["patch_trace"][0]
+    assert trace_entry["status"] == "rejected"
+    assert trace_entry["reasons"] == [RUN_STATE_PATCH_FORBIDDEN_PATH]
+    assert trace_entry["rejectedEdits"] == [
+        {"op": "set", "path": "meta.schemaVersion"}
+    ]
+    assert trace_entry["safeVisibleOutputAllowed"] is True
+    assert "value" not in trace_entry["rejectedEdits"][0]
+    assert run.current_run_artifact_id == next_artifact.id
+    assert run.turn_index == 1
+
+
+def test_register_next_run_allows_safe_visible_output_when_patch_is_rejected(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run, artifact = create_run_from_state(db_session, tmp_path, base_run_state())
+
+    next_artifact = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[{"seat": "s1", "channel": "public", "text": "I wait."}],
+        envelopes=[AudienceEnvelope(kind="public", text="The room remains quiet.")],
         run_state_patch={"edits": [{"op": "set", "path": "pending", "value": "bad"}]},
     )
 
-    assert next_artifact is None
-    assert run.current_run_artifact_id == artifact.id
-    assert run.turn_index == 0
+    assert next_artifact is not None
+    assert run.current_run_artifact_id != artifact.id
+    package = read_run_package(next_artifact.path)
+    assert package["gm_state"].get("pending") is None
+    assert package["public_log"][0]["messages"] == [
+        {"seat": "s1", "channel": "public", "text": "I wait."}
+    ]
+    assert package["public_log"][0]["outputs"] == [
+        {"kind": "public", "seatKeys": [], "text": "The room remains quiet."}
+    ]
+    trace_entry = package["patch_trace"][0]
+    assert trace_entry["status"] == "rejected"
+    assert trace_entry["reasons"] == [RUN_STATE_PATCH_INVALID_MEMORY_SHAPE]
+    assert trace_entry["safeVisibleOutputAllowed"] is True
+
+
+def test_register_next_run_does_not_mutate_state_with_rejected_patch(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run_state = base_run_state(
+        party=[
+            {
+                "id": "pc1",
+                "stats": {"hp": 5},
+                "resourceRanges": {"hp": {"min": 0, "max": 10}},
+            }
+        ]
+    )
+    run, _artifact = create_run_from_state(db_session, tmp_path, run_state)
+
+    next_artifact = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="Lin steadies herself.")],
+        run_state_patch={"edits": [{"op": "set", "path": "party.0.stats.hp", "value": 999}]},
+    )
+
+    assert next_artifact is not None
+    package = read_run_package(next_artifact.path)
+    assert package["gm_state"]["party"][0]["stats"]["hp"] == 5
+    trace_entry = package["patch_trace"][0]
+    assert trace_entry["status"] == "rejected"
+    assert trace_entry["reasons"] == [RUN_STATE_PATCH_PARTY_RANGE_VIOLATION]
+    assert trace_entry["rejectedEdits"] == [
+        {"op": "set", "path": "party.0.stats.hp"}
+    ]
+
+
+def test_register_next_run_rejects_patch_with_private_text_in_public_state(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    sentinel = "PRIVATE_SENTINEL_DO_NOT_PUBLISH"
+    run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
+
+    next_artifact = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="A safe public recap.")],
+        run_state_patch={"edits": [{"op": "add", "path": "pending", "value": sentinel}]},
+    )
+
+    assert next_artifact is not None
+    package = read_run_package(next_artifact.path)
+    assert package["gm_state"].get("pending") is None
+    assert sentinel not in package["public_state_text"]
+    assert sentinel not in package["public_log_text"]
+    assert sentinel not in json.dumps(package["patch_trace"], ensure_ascii=False)
+    trace_entry = package["patch_trace"][0]
+    assert trace_entry["status"] == "rejected"
+    assert trace_entry["rejectedEdits"] == [{"op": "add", "path": "pending"}]
 
 
 def write_prepared_bundle_with_content_rules(path: Path) -> Path:
@@ -591,48 +731,19 @@ def test_register_next_run_rejects_run_content_extension_without_run_permission(
     assert run.turn_index == 0
 
 
-def test_register_next_run_rejects_non_object_content_extension_patch(
+def test_register_next_run_skips_rejected_non_object_content_extension_patch(
     db_session,
     artifact_root,
     tmp_path,
 ):
-    current_run = tmp_path / "current.run.json"
-    current_run.write_text(
-        json.dumps(
-            {
-                "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
-                "activeScenario": {"scenarioId": "demo"},
-                "worldState": {"basePins": [], "overlay": {}},
-                "sessionLog": [],
-            }
-        ),
-        encoding="utf-8",
-    )
-    artifact = add_artifact(
-        db_session,
-        ArtifactRecord(
-            kind="run-json",
-            project_id=None,
-            path=str(current_run),
-            sha256="4" * 64,
-            size_bytes=current_run.stat().st_size,
-            schema_name="run-state",
-            validation_status="valid",
-            validation_report=None,
-            bundle_status="not-bundle",
-            bundle_manifest=None,
-            source={"type": "test"},
-        ),
-    )
-    table = create_table(db_session, name="Table")
-    run = create_run(db_session, table_id=table.id, current_run_artifact_id=artifact.id)
+    run, artifact = create_run_from_state(db_session, tmp_path, base_run_state())
 
     next_artifact = register_next_run_after_turn(
         session=db_session,
         artifact_root=artifact_root,
         run_id=run.id,
         messages=[],
-        envelopes=[],
+        envelopes=[AudienceEnvelope(kind="public", text="The invalid extension is ignored.")],
         run_state_patch={
             "edits": [
                 {
@@ -644,9 +755,16 @@ def test_register_next_run_rejects_non_object_content_extension_patch(
         },
     )
 
-    assert next_artifact is None
-    assert run.current_run_artifact_id == artifact.id
-    assert run.turn_index == 0
+    assert next_artifact is not None
+    assert run.current_run_artifact_id != artifact.id
+    package = read_run_package(next_artifact.path)
+    assert "contentExtensions" not in package["gm_state"]
+    trace_entry = package["patch_trace"][0]
+    assert trace_entry["status"] == "rejected"
+    assert trace_entry["reasons"] == [RUN_STATE_PATCH_INVALID_SHAPE]
+    assert trace_entry["rejectedEdits"] == [
+        {"op": "add", "path": "contentExtensions"}
+    ]
 
 
 def test_register_next_run_accepts_valid_run_extension_without_revalidating_prepare_extensions(

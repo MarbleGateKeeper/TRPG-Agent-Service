@@ -23,6 +23,10 @@ from trpg_service.artifact_packages.writer import ArtifactPackageWriter
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.runners.content_extensions import validate_content_extensions
 from trpg_service.runners.run_state_patch import apply_run_state_patch
+from trpg_service.runners.run_state_validation import (
+    RunStateInvariantContext,
+    RunStatePatchValidator,
+)
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import (
     add_artifact,
@@ -113,18 +117,31 @@ def register_next_run_after_turn(
         run_state.get("contentExtensions")
     )
     turn_seq = run.turn_index + 1
-    if run_state_patch:
-        apply_run_state_patch(run_state, run_state_patch, turn_seq=turn_seq)
-        changed_content_extensions = _changed_content_extensions(
-            before_content_extensions,
-            run_state.get("contentExtensions"),
+    patch_trace = []
+    if run_state_patch is not None:
+        validation = RunStatePatchValidator().validate(
+            run_state=run_state,
+            patch=run_state_patch,
+            context=_run_state_invariant_context(session, run, run_state),
         )
-        if changed_content_extensions and not _validate_run_content_extensions(
-            session,
-            run,
-            changed_content_extensions,
-            run_state,
-        ):
+        patch_trace = _patch_trace_from_validation(validation)
+        if not validation.ok:
+            if not validation.safe_visible_output_allowed:
+                return None
+        elif validation.accepted_patch:
+            apply_run_state_patch(run_state, validation.accepted_patch, turn_seq=turn_seq)
+            changed_content_extensions = _changed_content_extensions(
+                before_content_extensions,
+                run_state.get("contentExtensions"),
+            )
+            if changed_content_extensions and not _validate_run_content_extensions(
+                session,
+                run,
+                changed_content_extensions,
+                run_state,
+            ):
+                return None
+        elif validation.accepted_patch is None:
             return None
     _append_private_package_logs(private_logs, envelopes, turn_seq, run_state)
     session_log = list(public_session_log)
@@ -151,7 +168,7 @@ def register_next_run_after_turn(
         run_state=run_state,
         public_session_log=session_log,
         private_logs=private_logs,
-        patch_trace=_patch_trace_from_patch(run_state_patch),
+        patch_trace=patch_trace,
         rule_trace=list(run_state.get("ruleTraceLog") or []),
         source={
             "type": "run-turn-live-save",
@@ -272,11 +289,137 @@ def _safe_private_log_seat_id(value: str) -> str | None:
     return seat_id
 
 
-def _patch_trace_from_patch(run_state_patch: dict | None) -> list:
-    if not isinstance(run_state_patch, dict):
-        return []
-    edits = run_state_patch.get("edits")
-    return list(edits) if isinstance(edits, list) else []
+def _run_state_invariant_context(
+    session: Session,
+    run,
+    run_state: dict,
+) -> RunStateInvariantContext:
+    scene_ids, location_ids = _known_refs_from_run_state(run_state)
+    table = get_table(session, run.table_id)
+    if table is not None and table.prepared_bundle_artifact_id:
+        prepared_artifact = get_artifact(session, table.prepared_bundle_artifact_id)
+        if prepared_artifact is not None:
+            prepared_scene_ids, prepared_location_ids = _known_refs_from_prepared_artifact(
+                prepared_artifact
+            )
+            scene_ids.update(prepared_scene_ids)
+            location_ids.update(prepared_location_ids)
+    return RunStateInvariantContext(
+        known_scene_ids=frozenset(scene_ids),
+        known_location_ids=frozenset(location_ids),
+    )
+
+
+def _known_refs_from_run_state(run_state: dict) -> tuple[set[str], set[str]]:
+    scene_ids: set[str] = set()
+    location_ids: set[str] = set()
+    position = run_state.get("position")
+    if not isinstance(position, dict):
+        return scene_ids, location_ids
+    scene_id = position.get("scene")
+    if isinstance(scene_id, str) and scene_id:
+        scene_ids.add(scene_id)
+    location_id = position.get("location")
+    if isinstance(location_id, str) and location_id:
+        location_ids.add(location_id)
+    return scene_ids, location_ids
+
+
+def _known_refs_from_prepared_artifact(
+    artifact: ArtifactRecord,
+) -> tuple[set[str], set[str]]:
+    try:
+        if artifact.kind == "prepared-bundle":
+            return _known_refs_from_prepared_bundle(Path(artifact.path))
+        if artifact.kind == "artifact-package" and artifact.domain_type == "prepared-session":
+            return _known_refs_from_prepared_session_package(Path(artifact.path))
+    except (ArtifactPackageError, BadZipFile, OSError, KeyError, json.JSONDecodeError):
+        return set(), set()
+    return set(), set()
+
+
+def _known_refs_from_prepared_bundle(path: Path) -> tuple[set[str], set[str]]:
+    with ZipFile(path, "r") as archive:
+        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        scenario_file = (manifest.get("carriedScenario") or {}).get("file")
+        if not scenario_file:
+            return set(), set()
+        scenario_doc = json.loads(archive.read(scenario_file).decode("utf-8"))
+    return _known_refs_from_scenario_doc(scenario_doc)
+
+
+def _known_refs_from_prepared_session_package(path: Path) -> tuple[set[str], set[str]]:
+    reader = ArtifactPackageReader(path)
+    audience = _package_audience()
+    for member in reader.all_members():
+        if member.role != "scenario":
+            continue
+        scenario_doc = reader.read_member(member.id, audience).json
+        return _known_refs_from_scenario_doc(scenario_doc)
+    return set(), set()
+
+
+def _known_refs_from_scenario_doc(value) -> tuple[set[str], set[str]]:
+    if not isinstance(value, dict):
+        return set(), set()
+    return (
+        _ids_from_collection(value.get("scenes")),
+        _ids_from_collection(value.get("locations")),
+    )
+
+
+def _ids_from_collection(value) -> set[str]:
+    if not isinstance(value, list):
+        return set()
+    ids: set[str] = set()
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        item_id = item.get("id")
+        if isinstance(item_id, str) and item_id:
+            ids.add(item_id)
+    return ids
+
+
+def _patch_trace_from_validation(validation) -> list[dict]:
+    if validation.ok:
+        edits = []
+        if isinstance(validation.accepted_patch, dict):
+            accepted_edits = validation.accepted_patch.get("edits")
+            if isinstance(accepted_edits, list):
+                edits = accepted_edits
+        return [
+            {
+                "status": "accepted",
+                "acceptedEditCount": len(edits),
+                "reasons": [],
+                "acceptedEdits": [_audit_edit_summary(edit) for edit in edits],
+                "safeVisibleOutputAllowed": validation.safe_visible_output_allowed,
+            }
+        ]
+    return [
+        {
+            "status": "rejected",
+            "reasons": list(validation.reasons),
+            "rejectedEdits": [
+                _audit_edit_summary(edit) for edit in validation.rejected_edits
+            ],
+            "safeVisibleOutputAllowed": validation.safe_visible_output_allowed,
+        }
+    ]
+
+
+def _audit_edit_summary(edit) -> dict:
+    if not isinstance(edit, dict):
+        return {}
+    summary = {}
+    op = edit.get("op")
+    if isinstance(op, str):
+        summary["op"] = op
+    path = edit.get("path")
+    if isinstance(path, str):
+        summary["path"] = path
+    return summary
 
 
 def _write_run_state_package(
