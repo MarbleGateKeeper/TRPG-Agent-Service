@@ -637,6 +637,58 @@ async def test_run_turn_runner_does_not_serialize_full_prepared_session_json(tmp
 
 
 @pytest.mark.asyncio
+async def test_run_turn_runner_keeps_v1_builder_failure_on_runtime_context_prompt(
+    tmp_path,
+    monkeypatch,
+):
+    import trpg_service.runners.run_turn as run_turn_module
+
+    package = _prepared_session_package(tmp_path)
+    raw_context = SimpleNamespace(
+        manifest={"id": "prepared.storm-gate"},
+        scenario={"summary": "FULL_V1_SCENARIO_SENTINEL_SHOULD_NOT_APPEAR"},
+        session={"summary": "FULL_V1_SESSION_SENTINEL_SHOULD_NOT_APPEAR"},
+        run_state={"position": {"location": "FULL_V1_RUN_STATE_SENTINEL_SHOULD_NOT_APPEAR"}},
+        rule_packages=[{"package": "FULL_V1_RULE_PACKAGE_SENTINEL_SHOULD_NOT_APPEAR"}],
+    )
+
+    def fail_build(self, **kwargs):
+        raise run_turn_module.RuntimeContextBudgetError(
+            token_estimate=10,
+            max_context_tokens=1,
+        )
+
+    monkeypatch.setattr(
+        run_turn_module,
+        "load_prepared_bundle_context",
+        lambda path: raw_context,
+    )
+    monkeypatch.setattr(run_turn_module.RuntimeContextBuilder, "build", fail_build)
+    provider = RecordingProvider()
+    runner = RunTurnRunner(provider=provider)
+
+    await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["prepared.v1"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I listen."}],
+        prepared_bundle_paths=[package],
+    )
+
+    prompt_text = json.dumps(
+        provider.requests[0].messages,
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    assert "runtimeContext" in provider.requests[0].messages[1]["content"]
+    assert "preparedBundleStaticContext" not in prompt_text
+    assert "FULL_V1_SCENARIO_SENTINEL_SHOULD_NOT_APPEAR" not in prompt_text
+    assert "FULL_V1_SESSION_SENTINEL_SHOULD_NOT_APPEAR" not in prompt_text
+    assert "FULL_V1_RUN_STATE_SENTINEL_SHOULD_NOT_APPEAR" not in prompt_text
+    assert "rulePackages" not in prompt_text
+    assert provider.requests[0].metadata["runtimeContextDiagnostics"]
+
+
+@pytest.mark.asyncio
 async def test_run_turn_runner_includes_prepared_bundle_context_in_prompt(tmp_path):
     bundle = write_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
     provider = RecordingProvider()

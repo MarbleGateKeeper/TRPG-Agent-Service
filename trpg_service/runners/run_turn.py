@@ -2,6 +2,7 @@ from collections.abc import Callable
 from pathlib import Path
 import json
 import re
+from zipfile import BadZipFile, ZipFile
 
 from trpg_service.artifact_packages import (
     ArtifactPackageError,
@@ -19,7 +20,9 @@ from trpg_service.runners.runtime_context import (
     BudgetedRuntimeContext,
     RuntimeContextBuilder,
     RuntimeContextBudget,
+    RuntimeContextBudgetError,
     RuntimeContextDiagnostics,
+    RuntimeContextMemberDiagnostic,
     RuntimeContextRequest,
     safe_prompt_payload,
 )
@@ -210,6 +213,8 @@ class RunTurnRunner:
     def _load_legacy_prepared_contexts(self, prepared_bundle_paths: list) -> list:
         contexts = []
         for path in prepared_bundle_paths:
+            if _is_artifact_package_v1(path):
+                continue
             try:
                 contexts.append(load_prepared_bundle_context(path))
             except RunContextError:
@@ -235,6 +240,7 @@ class RunTurnRunner:
             mentioned_ids=tuple(_mentioned_ids(messages)),
             budget=budget,
         )
+        has_v1_packages = any(_is_artifact_package_v1(path) for path in prepared_bundle_paths)
         try:
             context = RuntimeContextBuilder().build(
                 request=request,
@@ -250,7 +256,17 @@ class RunTurnRunner:
                 messages=messages,
                 tool_results=tool_results,
             )
-        except Exception:
+        except (ArtifactPackageError, RuntimeContextBudgetError, OSError, ValueError) as error:
+            if has_v1_packages:
+                return self._bounded_runtime_context_fallback(
+                    run_id=run_id,
+                    input_artifact_ids=input_artifact_ids,
+                    current_run_state=current_run_state,
+                    messages=messages,
+                    tool_results=tool_results,
+                    budget=budget,
+                    reason=type(error).__name__,
+                )
             context = self._legacy_budgeted_context(
                 run_id=run_id,
                 input_artifact_ids=input_artifact_ids,
@@ -259,6 +275,16 @@ class RunTurnRunner:
                 messages=messages,
                 tool_results=tool_results,
                 budget=budget,
+            )
+        if has_v1_packages and not context.source_artifacts:
+            return self._bounded_runtime_context_fallback(
+                run_id=run_id,
+                input_artifact_ids=input_artifact_ids,
+                current_run_state=current_run_state,
+                messages=messages,
+                tool_results=tool_results,
+                budget=budget,
+                reason="runtime_context_no_source_artifacts",
             )
         if not context.source_artifacts and not prepared_contexts:
             return self._legacy_budgeted_context(
@@ -323,6 +349,60 @@ class RunTurnRunner:
             )
             if isinstance(run_state, dict)
             else (),
+            run_state_view={"messages": messages[-budget.max_recent_log_entries:]},
+            tool_results=tuple(tool_results[-budget.max_tool_rounds:]),
+            diagnostics=diagnostics,
+        )
+
+    def _bounded_runtime_context_fallback(
+        self,
+        *,
+        run_id: str,
+        input_artifact_ids: list[str],
+        current_run_state: dict | None,
+        messages: list[dict],
+        tool_results: list[dict],
+        budget: RuntimeContextBudget,
+        reason: str,
+    ) -> BudgetedRuntimeContext:
+        run_state = current_run_state if isinstance(current_run_state, dict) else {}
+        diagnostics = RuntimeContextDiagnostics(
+            budget=budget,
+            token_estimate=0,
+            selected_member_ids=(),
+            omitted_members=(
+                RuntimeContextMemberDiagnostic(
+                    member_id="artifact-package-v1-runtime-context",
+                    reason=reason,
+                    estimated_tokens=0,
+                ),
+            ),
+            tool_round_count=len(tool_results),
+        )
+        return BudgetedRuntimeContext(
+            run_id=run_id,
+            source_artifacts=tuple(
+                {
+                    "artifactId": artifact_id,
+                    "domainType": "prepared-session",
+                }
+                for artifact_id in input_artifact_ids
+            ),
+            current_position=(
+                run_state.get("position")
+                if isinstance(run_state.get("position"), dict)
+                else {}
+            ),
+            table_state=(
+                run_state.get("tableState")
+                if isinstance(run_state.get("tableState"), dict)
+                else {}
+            ),
+            recent_history=tuple(
+                (run_state.get("sessionLog") or [])[-budget.max_recent_log_entries:]
+                if isinstance(run_state.get("sessionLog"), list)
+                else []
+            ),
             run_state_view={"messages": messages[-budget.max_recent_log_entries:]},
             tool_results=tuple(tool_results[-budget.max_tool_rounds:]),
             diagnostics=diagnostics,
@@ -399,6 +479,14 @@ def _package_initial_run_state(prepared_bundle_paths: list) -> dict | None:
         except ArtifactPackageError:
             continue
     return None
+
+
+def _is_artifact_package_v1(path) -> bool:
+    try:
+        with ZipFile(path, "r") as archive:
+            return "artifact.json" in archive.namelist()
+    except (BadZipFile, OSError, TypeError):
+        return False
 
 
 def _current_seat_id(messages: list[dict]) -> str | None:
