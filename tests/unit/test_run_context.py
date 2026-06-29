@@ -11,12 +11,29 @@ from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.runners.run_turn import RunTurnRunner
 from trpg_service.runners.run_context import RunContextError, load_prepared_bundle_context
+from trpg_service.runners.runtime_context import (
+    BudgetedRuntimeContext,
+    RuntimeContextBudget,
+    RuntimeContextDiagnostics,
+)
 from trpg_service.runners.run_turn_output import RunTurnOutput
 from trpg_service.runners.run_turn_parser import parse_run_turn_output
 from trpg_service.runners.run_turn_prompt import RunTurnPromptBuilder
 from trpg_service.runners.run_turn_safety import SafetyTerms, apply_safety_gate
 from trpg_service.runners.run_turn_output import split_run_state_patch
 from trpg_service.runners.rule_patch import merge_rule_tool_patch
+from tests.unit.test_runtime_context_budget import (
+    _current_run_state as current_artifact_package_run_state,
+    _prepared_session_package,
+)
+
+
+def _prompt_payload(messages: list[dict]) -> dict:
+    return json.loads(messages[1]["content"])
+
+
+def _runtime_context_payload(messages: list[dict]) -> dict:
+    return _prompt_payload(messages)["runtimeContext"]
 
 
 def write_prepared_bundle(path: Path) -> Path:
@@ -314,7 +331,7 @@ def test_load_prepared_bundle_context_indexes_vendored_rule_packages(tmp_path):
     ]
 
 
-def test_run_turn_prompt_builder_keeps_static_context_separate_from_current_state():
+def test_run_turn_prompt_builder_legacy_adapter_keeps_static_context_separate_from_current_state():
     builder = RunTurnPromptBuilder()
     bundle_state = {"position": {"location": "observatory"}}
     current_state = {"position": {"location": "sealed wing"}}
@@ -326,7 +343,7 @@ def test_run_turn_prompt_builder_keeps_static_context_separate_from_current_stat
         rule_packages=[],
     )
 
-    messages = builder.prompt_messages(
+    messages = builder.prompt_messages_from_legacy_context(
         run_id="run_1",
         input_artifact_ids=["art_1", "run_art_1"],
         prepared_contexts=[context],
@@ -341,6 +358,68 @@ def test_run_turn_prompt_builder_keeps_static_context_separate_from_current_stat
     assert "sealed wing" not in messages[1]["content"]
     assert dynamic_context["currentRunStates"] == [current_state]
     assert dynamic_context["materialToolResults"] == []
+
+
+def test_run_turn_prompt_builder_consumes_budgeted_runtime_context():
+    builder = RunTurnPromptBuilder()
+    budgeted_context = BudgetedRuntimeContext(
+        run_id="run_1",
+        current_position={"scene": "scene_gate", "location": "Storm Gate"},
+        table_state={"party": [{"pcId": "pc1", "seatId": "s1"}]},
+        recent_history=({"summary": "Rain began falling."},),
+        tool_results=({"tool": "read_material", "status": "ok"},),
+        diagnostics=RuntimeContextDiagnostics(
+            budget=RuntimeContextBudget(max_tool_rounds=2),
+            token_estimate=128,
+            selected_member_ids=("session.public",),
+            omitted_members=(),
+        ),
+    )
+
+    messages = builder.prompt_messages(budgeted_context=budgeted_context)
+
+    assert len(messages) == 2
+    assert messages[0]["role"] == "system"
+    assert "runStatePatch" in messages[0]["content"]
+    assert "resolve_rule" in messages[0]["content"]
+    user_payload = _prompt_payload(messages)
+    assert set(user_payload) == {"runtimeContext"}
+    runtime_context = user_payload["runtimeContext"]
+    assert runtime_context["runId"] == "run_1"
+    assert runtime_context["currentPosition"] == {
+        "scene": "scene_gate",
+        "location": "Storm Gate",
+    }
+    assert runtime_context["toolResults"] == [
+        {"tool": "read_material", "status": "ok"}
+    ]
+    assert "preparedBundleStaticContext" not in messages[1]["content"]
+
+
+def test_run_turn_prompt_builder_does_not_serialize_full_prepared_session_json():
+    builder = RunTurnPromptBuilder()
+    large_unrelated_sentinel = "FULL_PREPARED_SESSION_SENTINEL_SHOULD_NOT_APPEAR"
+    budgeted_context = BudgetedRuntimeContext(
+        run_id="run_1",
+        current_position={"scene": "scene_gate"},
+        current_scene={"id": "scene_gate", "summary": "Storm Gate current scene"},
+        run_state_view={"members": {"session.public": {"summary": "bounded only"}}},
+        diagnostics=RuntimeContextDiagnostics(
+            budget=RuntimeContextBudget(),
+            token_estimate=96,
+            selected_member_ids=("session.public", "scenario.carried"),
+            omitted_members=(),
+        ),
+    )
+
+    messages = builder.prompt_messages(budgeted_context=budgeted_context)
+    prompt_text = json.dumps(messages, ensure_ascii=False, sort_keys=True)
+
+    assert "runtimeContext" in messages[1]["content"]
+    assert "preparedBundleStaticContext" not in prompt_text
+    assert "rulePackages" not in prompt_text
+    assert "currentRunStates" not in prompt_text
+    assert large_unrelated_sentinel not in prompt_text
 
 
 def test_parse_run_turn_output_maps_structured_pc_targets_to_seats():
@@ -463,6 +542,98 @@ class SequencedProvider:
         self.requests.append(request)
         response_index = min(len(self.requests) - 1, len(self.response_texts) - 1)
         return ModelResponse(text=self.response_texts[response_index])
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_sends_budget_diagnostics_in_request_metadata(tmp_path):
+    package = _prepared_session_package(tmp_path)
+    provider = RecordingProvider()
+    runner = RunTurnRunner(provider=provider)
+
+    await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["prepared.storm-gate"],
+        messages=[
+            {
+                "seatKey": "s1",
+                "channel": "public",
+                "text": "I ask npc_warden about scene_tower.",
+            }
+        ],
+        prepared_bundle_paths=[package],
+    )
+
+    metadata = provider.requests[0].metadata
+    diagnostics = metadata["runtimeContextDiagnostics"]
+    json.dumps(diagnostics, ensure_ascii=False, sort_keys=True)
+    assert metadata["runId"] == "run_1"
+    assert diagnostics["token_estimate"] > 0
+    assert diagnostics["selected_member_ids"]
+    assert "selected_chunk_ids" in diagnostics
+    assert "omitted_members" in diagnostics
+    assert diagnostics["budget"]["max_tool_rounds"] == 3
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_keeps_current_state_in_budgeted_context(tmp_path):
+    package = _prepared_session_package(tmp_path)
+    current_run_state = current_artifact_package_run_state()
+    current_run_state["position"] = {
+        "scene": "scene_gate",
+        "location": "CURRENT_STATE_LOCATION_SENTINEL",
+    }
+    current_run = tmp_path / "current.run.json"
+    current_run.write_text(json.dumps(current_run_state), encoding="utf-8")
+    provider = RecordingProvider()
+    runner = RunTurnRunner(provider=provider)
+
+    await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["prepared.storm-gate", "run.current"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I inspect the gate."}],
+        prepared_bundle_paths=[package],
+        current_run_state_path=current_run,
+    )
+
+    runtime_context = _runtime_context_payload(provider.requests[0].messages)
+    assert runtime_context["currentPosition"] == {
+        "scene": "scene_gate",
+        "location": "CURRENT_STATE_LOCATION_SENTINEL",
+    }
+    assert provider.requests[0].metadata["runtimeContextDiagnostics"][
+        "selected_member_ids"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_does_not_serialize_full_prepared_session_json(tmp_path):
+    package = _prepared_session_package(tmp_path)
+    current_run = tmp_path / "current.run.json"
+    current_run.write_text(
+        json.dumps(current_artifact_package_run_state()),
+        encoding="utf-8",
+    )
+    provider = RecordingProvider()
+    runner = RunTurnRunner(provider=provider)
+
+    await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["prepared.storm-gate"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I inspect scene_gate."}],
+        prepared_bundle_paths=[package],
+        current_run_state_path=current_run,
+    )
+
+    prompt_text = json.dumps(
+        provider.requests[0].messages,
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    runtime_context = _runtime_context_payload(provider.requests[0].messages)
+    assert "runtimeContext" in provider.requests[0].messages[1]["content"]
+    assert "preparedBundleStaticContext" not in prompt_text
+    assert "VERY_LARGE_TOWER_SENTINEL" not in prompt_text
+    assert runtime_context["currentPosition"]["scene"] == "scene_gate"
 
 
 @pytest.mark.asyncio

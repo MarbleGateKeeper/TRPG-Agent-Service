@@ -1,3 +1,5 @@
+import json
+
 from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import select
@@ -32,6 +34,17 @@ def make_memory_runtime_app(tmp_path, **overrides):
     app = create_app(settings=make_settings(tmp_path, **overrides))
     app.state.floor_runtime.context_resolver = None
     return app
+
+
+def run_prompt_user_content(request) -> str:
+    if len(request.messages) > 2:
+        return request.messages[2]["content"]
+    payload = json.loads(request.messages[1]["content"])
+    return json.dumps(
+        payload["runtimeContext"].get("runStateView", {}).get("messages", []),
+        ensure_ascii=False,
+        sort_keys=True,
+    )
 
 
 class RecordingProvider:
@@ -1234,7 +1247,7 @@ def test_napcat_websocket_deduplicates_replayed_inbound_message_ids(tmp_path):
         websocket.send_json(settle)
 
     outbox_items = client.get("/outbox").json()["items"]
-    prompt = app.state.floor_runtime.provider.requests[0].messages[2]["content"]
+    prompt = run_prompt_user_content(app.state.floor_runtime.provider.requests[0])
     assert prompt.count("I listen.") == 1
     assert {item["id"] for item in outbox_items} == {public["echo"], private["echo"]}
 
@@ -1284,7 +1297,7 @@ def test_napcat_websocket_segment_only_message_reaches_run_prompt(tmp_path):
         websocket.receive_json()
         public = websocket.receive_json()
 
-    prompt = app.state.floor_runtime.provider.requests[0].messages[2]["content"]
+    prompt = run_prompt_user_content(app.state.floor_runtime.provider.requests[0])
     assert public["params"]["message"] == "Noted."
     assert "I inspect [at:300] and share this clue [image:clue.png]" in prompt
 
@@ -1329,7 +1342,7 @@ def test_napcat_websocket_blank_segment_message_is_not_batched(tmp_path):
         websocket.receive_json()
         public = websocket.receive_json()
 
-    prompt = app.state.floor_runtime.provider.requests[0].messages[2]["content"]
+    prompt = run_prompt_user_content(app.state.floor_runtime.provider.requests[0])
     assert public["params"]["message"] == "Noted."
     assert "387" not in app.state.floor_runtime.messages
     assert "'text': ''" not in prompt
@@ -1394,7 +1407,7 @@ def test_napcat_websocket_deduplicates_replayed_inbound_message_ids_after_restar
         websocket.receive_json()
         public = websocket.receive_json()
 
-    prompt = restarted_app.state.floor_runtime.provider.requests[0].messages[2]["content"]
+    prompt = run_prompt_user_content(restarted_app.state.floor_runtime.provider.requests[0])
     outbox_items = restarted_client.get("/outbox").json()["items"]
     action_names = {
         item["action"]["action"]
