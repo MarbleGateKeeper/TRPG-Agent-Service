@@ -1007,6 +1007,58 @@ def test_runtime_context_builder_preserves_mentioned_entity_before_optional_cont
     assert estimate_tokens(payload) <= budget.max_context_tokens
 
 
+def test_runtime_context_builder_preserves_mandatory_context_or_fails_closed(tmp_path):
+    package_path = _prepared_session_package(tmp_path)
+    budget = RuntimeContextBudget(
+        max_prompt_tokens=400,
+        max_context_tokens=240,
+        max_member_tokens=80,
+        max_recent_log_entries=1,
+    )
+
+    try:
+        context = _build_prepared_context(
+            package_path,
+            budget=budget,
+            current_seat_id="s1",
+            mentioned_ids=("npc_warden",),
+        )
+    except runtime_context_module.RuntimeContextBudgetError:
+        return
+
+    payload = context.to_prompt_payload()
+    selected_entity_ids = {entity["id"] for entity in payload["selectedEntities"]}
+
+    assert "npc_warden" in selected_entity_ids
+    assert payload["tableState"]["party"] == [{"pcId": "pc1", "seatId": "s1"}]
+    assert estimate_tokens(payload) <= budget.max_context_tokens
+
+
+def test_runtime_context_builder_never_returns_empty_entities_for_direct_mention(tmp_path):
+    package_path = _prepared_session_package(tmp_path)
+    budget = RuntimeContextBudget(
+        max_prompt_tokens=400,
+        max_context_tokens=240,
+        max_member_tokens=80,
+        max_recent_log_entries=1,
+    )
+
+    try:
+        context = _build_prepared_context(
+            package_path,
+            budget=budget,
+            current_seat_id="s1",
+            mentioned_ids=("npc_warden",),
+        )
+    except runtime_context_module.RuntimeContextBudgetError:
+        return
+
+    payload = context.to_prompt_payload()
+
+    assert payload["selectedEntities"] != []
+    assert {entity["id"] for entity in payload["selectedEntities"]} == {"npc_warden"}
+
+
 def test_runtime_context_builder_omits_private_seat_member_for_other_seat(tmp_path):
     package_path = _prepared_session_package(tmp_path)
 

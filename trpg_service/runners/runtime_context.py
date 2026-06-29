@@ -1500,6 +1500,11 @@ def _apply_final_payload_compaction(
     budget: RuntimeContextBudget,
 ) -> BudgetedRuntimeContext:
     selected_entity_identities = tuple(
+        _compact_identity_payload(entity)
+        for entity in context.selected_entities
+        if isinstance(entity, dict)
+    )
+    prompt_selected_entity_identities = tuple(
         _without_member_id(_compact_identity_payload(entity))
         for entity in context.selected_entities
         if isinstance(entity, dict)
@@ -1525,13 +1530,7 @@ def _apply_final_payload_compaction(
             {
                 "current_scene": current_scene_summary,
                 "selected_entities": selected_entity_identities,
-                "table_state": {},
-                "rule_context": compact_rule_context,
-            },
-            {
-                "current_scene": current_scene_identity,
-                "selected_entities": (),
-                "table_state": {},
+                "table_state": table_state,
                 "rule_context": compact_rule_context,
             },
         )
@@ -1540,7 +1539,7 @@ def _apply_final_payload_compaction(
             {
                 "current_scene": current_scene_summary,
                 "selected_entities": selected_entity_identities,
-                "table_state": {},
+                "table_state": table_state,
                 "rule_context": compact_rule_context,
             },
             {
@@ -1550,8 +1549,8 @@ def _apply_final_payload_compaction(
                 "rule_context": compact_rule_context,
             },
             {
-                "current_scene": current_scene_identity,
-                "selected_entities": (),
+                "current_scene": current_scene_summary,
+                "selected_entities": prompt_selected_entity_identities,
                 "table_state": {},
                 "rule_context": compact_rule_context,
             },
@@ -1570,11 +1569,6 @@ def _apply_final_payload_compaction(
             "current_scene": _compact_identity_payload(context.current_scene),
             "rule_context": _compact_rule_context(context.rule_context),
         },
-        {
-            "current_scene": _compact_identity_payload(context.current_scene),
-            "table_state": {},
-            "rule_context": _compact_rule_context(context.rule_context),
-        },
         *final_candidates,
     )
     trimmed = context
@@ -1587,7 +1581,10 @@ def _apply_final_payload_compaction(
         trimmed = _with_stable_token_estimate(trimmed)
         if trimmed.diagnostics.token_estimate <= budget.max_context_tokens:
             return trimmed
-    if not _has_trimmed_private_context(trimmed.diagnostics):
+    if (
+        not _has_trimmed_private_context(trimmed.diagnostics)
+        and _has_priority_omission_diagnostics(trimmed.diagnostics)
+    ):
         trimmed = _copy_context(
             trimmed,
             diagnostics=_without_run_state_view_budget_omissions(trimmed.diagnostics),
@@ -1601,6 +1598,22 @@ def _apply_final_payload_compaction(
 def _has_trimmed_private_context(diagnostics: RuntimeContextDiagnostics) -> bool:
     return any(
         member.reason == OVER_CONTEXT_BUDGET and "private" in member.member_id
+        for member in diagnostics.omitted_members
+    )
+
+
+def _has_priority_omission_diagnostics(
+    diagnostics: RuntimeContextDiagnostics,
+) -> bool:
+    if diagnostics.truncated_members:
+        return True
+    return any(
+        member.reason == UNSUPPORTED_MEDIA_TYPE
+        or (
+            member.reason == OVER_CONTEXT_BUDGET
+            and not _looks_like_run_state_view_member_id(member.member_id)
+            and not member.member_id.startswith("scenario.carried#")
+        )
         for member in diagnostics.omitted_members
     )
 
