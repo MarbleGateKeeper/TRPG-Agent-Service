@@ -251,8 +251,25 @@ class RuntimeContextBuilder:
                 member = members_by_id.get(member_id)
                 if member is None:
                     continue
-                if member.visibility == "seat":
-                    if member.role == "session-seat-private" and private_seat_context is None:
+                if _member_requires_private_seat_handling(member):
+                    if not _is_json_prompt_member(member):
+                        if _private_member_visible_to_current_seat(
+                            reader=reader,
+                            member_id=member_id,
+                            manifest_source=manifest.source,
+                            request=request,
+                        ):
+                            omitted_members.append(
+                                RuntimeContextMemberDiagnostic(
+                                    member_id=member.id,
+                                    reason=UNSUPPORTED_MEDIA_TYPE,
+                                    estimated_tokens=estimate_tokens(member.summary),
+                                )
+                            )
+                        else:
+                            _record_private_member_omission(omitted_members, member)
+                        continue
+                    if private_seat_context is None:
                         private_payload = _read_authorized_private_member(
                             reader=reader,
                             member_id=member_id,
@@ -262,7 +279,7 @@ class RuntimeContextBuilder:
                         if private_payload is not None:
                             private_seat_context = _fit_member_payload(
                                 member_id,
-                                private_payload,
+                                _payload_with_member_id(private_payload, member_id),
                                 budget.max_member_tokens,
                                 truncated_members,
                             )
@@ -273,7 +290,10 @@ class RuntimeContextBuilder:
                     if isinstance(rule_payload, dict):
                         rule_context = _fit_member_payload(
                             member_id,
-                            rule_payload,
+                            _payload_with_member_id(
+                                _compact_rule_context(rule_payload),
+                                member_id,
+                            ),
                             budget.max_member_tokens,
                             truncated_members,
                         )
@@ -324,6 +344,10 @@ class RuntimeContextBuilder:
                     if current_scene is None:
                         _append_index_missing_ref(missing_refs, current_scene_entry)
                     else:
+                        current_scene = _payload_with_member_id(
+                            current_scene,
+                            member_id,
+                        )
                         current_scene = _fit_member_payload(
                             member_id,
                             current_scene,
@@ -341,6 +365,10 @@ class RuntimeContextBuilder:
                     omitted_members=omitted_members,
                 )
                 if current_scene_member_id is not None:
+                    current_scene = _payload_with_member_id(
+                        current_scene,
+                        current_scene_member_id,
+                    )
                     current_scene = _fit_member_payload(
                         current_scene_member_id,
                         current_scene,
@@ -362,6 +390,10 @@ class RuntimeContextBuilder:
                 )
                 if current_scene_member_id is not None:
                     _append_unique(selected_member_ids, current_scene_member_id)
+                    current_scene = _payload_with_member_id(
+                        current_scene,
+                        current_scene_member_id,
+                    )
                     current_scene = _fit_member_payload(
                         current_scene_member_id,
                         current_scene,
@@ -429,7 +461,7 @@ class RuntimeContextBuilder:
                         if private_payload is not None:
                             private_seat_context = _fit_member_payload(
                                 member_id,
-                                private_payload,
+                                _payload_with_member_id(private_payload, member_id),
                                 budget.max_member_tokens,
                                 truncated_members,
                             )
@@ -457,7 +489,10 @@ class RuntimeContextBuilder:
                     if isinstance(rule_payload, dict):
                         rule_context = _fit_member_payload(
                             member_id,
-                            rule_payload,
+                            _payload_with_member_id(
+                                _compact_rule_context(rule_payload),
+                                member_id,
+                            ),
                             budget.max_member_tokens,
                             truncated_members,
                         )
@@ -472,7 +507,11 @@ class RuntimeContextBuilder:
                 )
 
             for member in all_members:
-                if member.visibility == "seat" and member.id not in selected_member_ids:
+                if (
+                    request.current_seat_id is not None
+                    and _member_requires_private_seat_handling(member)
+                    and member.id not in selected_member_ids
+                ):
                     omitted_members.append(
                         RuntimeContextMemberDiagnostic(
                             member_id=member.id,
@@ -992,6 +1031,10 @@ def _private_member_visible_to_current_seat(
     return True
 
 
+def _payload_with_member_id(payload: dict[str, Any], member_id: str) -> dict[str, Any]:
+    return {**payload, "memberId": member_id}
+
+
 def _fit_member_payload(
     member_id: str,
     payload: Any,
@@ -1290,6 +1333,7 @@ def _enforce_context_budget(
     trimmed = context
     for field_name, value in trim_steps:
         trimmed = _copy_context(trimmed, **{field_name: value})
+        trimmed = _with_reconciled_selected_member_diagnostics(trimmed)
         trimmed = _with_stable_token_estimate(trimmed)
         if trimmed.diagnostics.token_estimate <= budget.max_context_tokens:
             return trimmed
@@ -1308,6 +1352,7 @@ def _enforce_context_budget(
         selected_entities=_compact_selected_entities(trimmed.selected_entities),
         rule_context=_compact_rule_context(trimmed.rule_context),
     )
+    trimmed = _with_reconciled_selected_member_diagnostics(trimmed)
     trimmed = _with_stable_token_estimate(trimmed)
     if trimmed.diagnostics.token_estimate <= budget.max_context_tokens:
         return trimmed
@@ -1378,8 +1423,12 @@ def _compact_rule_context(value: dict) -> dict:
     if not isinstance(value, dict):
         return {}
     compacted: dict[str, Any] = {}
+    if "memberId" in value:
+        compacted["memberId"] = value["memberId"]
     if "packageId" in value:
         compacted["packageId"] = value["packageId"]
+    if "controlledPaths" in value:
+        compacted["controlledPaths"] = value["controlledPaths"]
     abi_summary = value.get("abiSummary")
     if isinstance(abi_summary, dict):
         if "controlledPaths" in abi_summary:
@@ -1391,6 +1440,51 @@ def _apply_final_payload_compaction(
     context: BudgetedRuntimeContext,
     budget: RuntimeContextBudget,
 ) -> BudgetedRuntimeContext:
+    selected_entity_identities = tuple(
+        _without_member_id(_compact_identity_payload(entity))
+        for entity in context.selected_entities
+        if isinstance(entity, dict)
+    )
+    current_scene_summary = _without_member_id(
+        _compact_named_payload(context.current_scene)
+    )
+    current_scene_identity = _without_member_id(
+        _compact_identity_payload(context.current_scene)
+    )
+    compact_rule_context = _without_member_id(
+        _compact_rule_context(context.rule_context)
+    )
+    table_state = _compact_table_state(context.table_state)
+    if _has_trimmed_private_context(context.diagnostics):
+        final_candidates: tuple[dict[str, Any], ...] = (
+            {
+                "current_scene": current_scene_identity,
+                "selected_entities": selected_entity_identities,
+                "table_state": table_state,
+                "rule_context": compact_rule_context,
+            },
+            {
+                "current_scene": current_scene_summary,
+                "selected_entities": selected_entity_identities,
+                "table_state": {},
+                "rule_context": compact_rule_context,
+            },
+        )
+    else:
+        final_candidates = (
+            {
+                "current_scene": current_scene_summary,
+                "selected_entities": selected_entity_identities,
+                "table_state": {},
+                "rule_context": compact_rule_context,
+            },
+            {
+                "current_scene": current_scene_identity,
+                "selected_entities": selected_entity_identities,
+                "table_state": table_state,
+                "rule_context": compact_rule_context,
+            },
+        )
     candidates: tuple[dict[str, Any], ...] = (
         {"rule_context": _compact_rule_context(context.rule_context)},
         {"current_scene": _compact_identity_payload(context.current_scene)},
@@ -1410,13 +1504,129 @@ def _apply_final_payload_compaction(
             "table_state": {},
             "rule_context": _compact_rule_context(context.rule_context),
         },
+        *final_candidates,
     )
     trimmed = context
     for overrides in candidates:
-        trimmed = _with_stable_token_estimate(_copy_context(trimmed, **overrides))
+        candidate = _copy_context(trimmed, **overrides)
+        if overrides in final_candidates:
+            trimmed = candidate
+        else:
+            trimmed = _with_reconciled_selected_member_diagnostics(candidate)
+        trimmed = _with_stable_token_estimate(trimmed)
         if trimmed.diagnostics.token_estimate <= budget.max_context_tokens:
             return trimmed
     return trimmed
+
+
+def _has_trimmed_private_context(diagnostics: RuntimeContextDiagnostics) -> bool:
+    return any(
+        member.reason == OVER_CONTEXT_BUDGET and "private" in member.member_id
+        for member in diagnostics.omitted_members
+    )
+
+
+def _without_member_id(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: child
+            for key, child in value.items()
+            if key != "memberId"
+        }
+    return value
+
+
+def _with_reconciled_selected_member_diagnostics(
+    context: BudgetedRuntimeContext,
+) -> BudgetedRuntimeContext:
+    payload_member_ids = _payload_selected_member_ids(context)
+    selected_member_ids = tuple(
+        member_id
+        for member_id in context.diagnostics.selected_member_ids
+        if member_id in payload_member_ids
+    )
+    removed_member_ids = tuple(
+        member_id
+        for member_id in context.diagnostics.selected_member_ids
+        if member_id not in payload_member_ids
+    )
+    if not removed_member_ids:
+        return context
+    omitted_members = list(context.diagnostics.omitted_members)
+    existing_omissions = {
+        (member.member_id, member.reason)
+        for member in omitted_members
+    }
+    for member_id in removed_member_ids:
+        if any(member.member_id == member_id for member in omitted_members):
+            continue
+        key = (member_id, OVER_CONTEXT_BUDGET)
+        if key in existing_omissions:
+            continue
+        omitted_members.append(
+            RuntimeContextMemberDiagnostic(
+                member_id=member_id,
+                reason=OVER_CONTEXT_BUDGET,
+                estimated_tokens=0,
+            )
+        )
+        existing_omissions.add(key)
+    removed_private_member_ids = {
+        member_id
+        for member_id in removed_member_ids
+        if _looks_like_private_member_id(member_id)
+    }
+    truncated_members = tuple(
+        member
+        for member in context.diagnostics.truncated_members
+        if member.member_id not in removed_private_member_ids
+    )
+    diagnostics = RuntimeContextDiagnostics(
+        budget=context.diagnostics.budget,
+        token_estimate=context.diagnostics.token_estimate,
+        selected_member_ids=selected_member_ids,
+        selected_chunk_ids=context.diagnostics.selected_chunk_ids,
+        omitted_members=tuple(_dedupe_diagnostics(omitted_members)),
+        truncated_members=truncated_members,
+        missing_refs=context.diagnostics.missing_refs,
+        tool_round_count=context.diagnostics.tool_round_count,
+    )
+    return _copy_context(context, diagnostics=diagnostics)
+
+
+def _looks_like_private_member_id(member_id: str) -> bool:
+    return "private" in member_id or "seat" in member_id
+
+
+def _payload_selected_member_ids(context: BudgetedRuntimeContext) -> set[str]:
+    member_ids: set[str] = set()
+    run_state_members = (
+        context.run_state_view.get("members")
+        if isinstance(context.run_state_view, dict)
+        else None
+    )
+    if isinstance(run_state_members, dict):
+        member_ids.update(
+            member_id for member_id in run_state_members if isinstance(member_id, str)
+        )
+    _collect_member_ids(context.current_scene, member_ids)
+    _collect_member_ids(context.selected_entities, member_ids)
+    _collect_member_ids(context.private_seat_context, member_ids)
+    _collect_member_ids(context.rule_context, member_ids)
+    return member_ids
+
+
+def _collect_member_ids(value: Any, member_ids: set[str]) -> None:
+    if isinstance(value, dict):
+        member_id = value.get("memberId")
+        if isinstance(member_id, str):
+            member_ids.add(member_id)
+        for child in value.values():
+            _collect_member_ids(child, member_ids)
+        return
+    if isinstance(value, tuple | list):
+        for child in value:
+            _collect_member_ids(child, member_ids)
 
 
 def _compact_identity_payload(value: Any) -> Any:
@@ -1537,7 +1747,7 @@ def _budgeted_runtime_context_payload(context: BudgetedRuntimeContext) -> dict[s
 
 
 def _prompt_diagnostics_payload(diagnostics: RuntimeContextDiagnostics) -> dict[str, Any]:
-    return {
+    payload: dict[str, Any] = {
         "token_estimate": diagnostics.token_estimate,
         "selected_member_ids": list(diagnostics.selected_member_ids),
         "selected_chunk_ids": list(diagnostics.selected_chunk_ids),
@@ -1548,16 +1758,19 @@ def _prompt_diagnostics_payload(diagnostics: RuntimeContextDiagnostics) -> dict[
             }
             for member in diagnostics.omitted_members
         ],
-        "truncated_members": [
+        "missing_refs": list(diagnostics.missing_refs),
+    }
+    if diagnostics.truncated_members:
+        payload["truncated_members"] = [
             {
                 "member_id": member.member_id,
                 "reason": member.reason,
             }
             for member in diagnostics.truncated_members
-        ],
-        "missing_refs": list(diagnostics.missing_refs),
-        "tool_round_count": diagnostics.tool_round_count,
-    }
+        ]
+    if diagnostics.tool_round_count:
+        payload["tool_round_count"] = diagnostics.tool_round_count
+    return payload
 
 
 def _to_json_safe(value: Any, *, parent_key: str | None = None) -> Any:

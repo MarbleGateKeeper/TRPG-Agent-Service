@@ -299,6 +299,7 @@ def _prepared_session_package(
     read_first_private_seats: bool = False,
     read_first_s2_before_s1: bool = False,
     read_first_rule_only: bool = False,
+    read_first_group_private_role_member: bool = False,
     bad_index_refs: bool = False,
     bad_relevant_pointer: bool = False,
     omit_group_id: bool = False,
@@ -403,6 +404,18 @@ def _prepared_session_package(
             summary="Obsidian D6 rule ABI summary.",
         ),
     ]
+    if read_first_group_private_role_member:
+        members.append(
+            _member(
+                "private.role-marked",
+                path="private/role-marked.txt",
+                role="session-seat-private",
+                visibility="group",
+                summary="PRIVATE_ROLE_SENTINEL role-marked private summary.",
+                read_priority="read-first",
+                media_type="text/plain",
+            )
+        )
     read_first_refs = [
         "session.public",
         "scenario.carried",
@@ -426,6 +439,8 @@ def _prepared_session_package(
         read_first_refs.extend(private_read_first_refs)
     if read_first_rule_only:
         read_first_refs.append("rule.manifest")
+    if read_first_group_private_role_member:
+        read_first_refs.append("private.role-marked")
     visibility_rules = [
         VisibilityRule(member="session.public", audience="group"),
         VisibilityRule(member="scenario.carried", audience="group"),
@@ -443,6 +458,8 @@ def _prepared_session_package(
         ),
         VisibilityRule(member="rule.manifest", audience="group"),
     ]
+    if read_first_group_private_role_member:
+        visibility_rules.append(VisibilityRule(member="private.role-marked", audience="group"))
     member_contents = {
         "session.public": {
             "sessionId": "sess_1",
@@ -529,6 +546,8 @@ def _prepared_session_package(
             "id": "background.optional",
             "summary": "BACKGROUND_OPTIONAL_SENTINEL optional lore",
         }
+    if read_first_group_private_role_member:
+        member_contents["private.role-marked"] = "PRIVATE_ROLE_SENTINEL private body"
     source = {"stageSessionId": "stg_1", "ownerUserId": "200"}
     if not omit_group_id:
         source["groupId"] = "100"
@@ -748,6 +767,58 @@ def test_runtime_context_builder_keeps_seat_request_under_context_budget(tmp_pat
     assert estimate_tokens(payload) <= budget.max_context_tokens
 
 
+def test_runtime_context_builder_updates_diagnostics_when_private_context_is_trimmed(tmp_path):
+    package_path = _prepared_session_package(tmp_path)
+    budget = RuntimeContextBudget(
+        max_prompt_tokens=400,
+        max_context_tokens=260,
+        max_member_tokens=80,
+        max_recent_log_entries=2,
+    )
+
+    context = _build_prepared_context(
+        package_path,
+        budget=budget,
+        current_seat_id="s1",
+    )
+    payload = context.to_prompt_payload()
+    diagnostics = payload["diagnostics"]
+
+    assert payload["privateSeatContext"] is None
+    assert "session.private-seat-s1" not in diagnostics["selected_member_ids"]
+    assert any(
+        member["member_id"] == "session.private-seat-s1"
+        and member["reason"] == OVER_CONTEXT_BUDGET
+        for member in diagnostics["omitted_members"]
+    )
+
+
+def test_runtime_context_builder_updates_diagnostics_when_run_state_view_is_trimmed(tmp_path):
+    package_path = _prepared_session_package(tmp_path)
+    budget = RuntimeContextBudget(
+        max_prompt_tokens=400,
+        max_context_tokens=260,
+        max_member_tokens=80,
+        max_recent_log_entries=2,
+    )
+
+    context = _build_prepared_context(
+        package_path,
+        budget=budget,
+    )
+    payload = context.to_prompt_payload()
+    diagnostics = payload["diagnostics"]
+
+    assert payload["runStateView"] == {}
+    for member_id in ("session.public", "run.initial-public", "run.initial-gm"):
+        assert member_id not in diagnostics["selected_member_ids"]
+        assert any(
+            member["member_id"] == member_id
+            and member["reason"] == OVER_CONTEXT_BUDGET
+            for member in diagnostics["omitted_members"]
+        )
+
+
 def test_runtime_context_builder_fails_closed_when_context_budget_is_impossible(tmp_path):
     package_path = _prepared_session_package(tmp_path)
     budget = RuntimeContextBudget(
@@ -953,6 +1024,30 @@ def test_runtime_context_builder_does_not_publish_unsupported_private_media_summ
     assert any(
         member["member_id"] == "session.private-seat-s1"
         and member["reason"] == UNSUPPORTED_MEDIA_TYPE
+        for member in payload["diagnostics"]["omitted_members"]
+    )
+
+
+def test_runtime_context_builder_does_not_publish_read_first_private_role_summary(tmp_path):
+    package_path = _prepared_session_package(
+        tmp_path,
+        read_first_group_private_role_member=True,
+    )
+
+    context = _build_prepared_context(
+        package_path,
+        current_seat_id="s1",
+    )
+    payload = context.to_prompt_payload()
+    payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    run_state_members = payload.get("runStateView", {}).get("members", {})
+
+    assert "PRIVATE_ROLE_SENTINEL" not in payload_json
+    assert "private.role-marked" not in run_state_members
+    assert "private.role-marked" not in payload["diagnostics"]["selected_member_ids"]
+    assert any(
+        member["member_id"] == "private.role-marked"
+        and member["reason"] in {PRIVATE_MEMBER_NOT_AUTHORIZED, UNSUPPORTED_MEDIA_TYPE}
         for member in payload["diagnostics"]["omitted_members"]
     )
 
@@ -1245,7 +1340,10 @@ def test_runtime_context_builder_records_missing_ai_index_refs(tmp_path):
 
 
 def test_runtime_context_builder_keeps_rule_abi_summary_when_budget_is_tight(tmp_path):
-    package_path = _prepared_session_package(tmp_path)
+    package_path = _prepared_session_package(
+        tmp_path,
+        include_optional_background=True,
+    )
     budget = RuntimeContextBudget(
         max_prompt_tokens=400,
         max_context_tokens=260,
@@ -1260,6 +1358,12 @@ def test_runtime_context_builder_keeps_rule_abi_summary_when_budget_is_tight(tmp
     assert payload["ruleContext"]["packageId"] == "obsidian-d6"
     assert "party.*.stats.hp" in payload_json
     assert "rule.manifest" in payload["diagnostics"]["selected_member_ids"]
+    assert "BACKGROUND_OPTIONAL_SENTINEL" not in payload_json
+    assert any(
+        member["member_id"] == "background.optional"
+        and member["reason"] == OVER_CONTEXT_BUDGET
+        for member in payload["diagnostics"]["omitted_members"]
+    )
     assert "VERY_LARGE_TOWER_SENTINEL" not in payload_json
     assert payload["diagnostics"]["token_estimate"] <= budget.max_context_tokens
     assert estimate_tokens(payload) <= budget.max_context_tokens
