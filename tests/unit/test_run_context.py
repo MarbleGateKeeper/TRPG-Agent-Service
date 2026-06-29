@@ -15,6 +15,7 @@ from trpg_service.runners.runtime_context import (
     BudgetedRuntimeContext,
     RuntimeContextBudget,
     RuntimeContextDiagnostics,
+    estimate_tokens,
 )
 from trpg_service.runners.run_turn_output import RunTurnOutput
 from trpg_service.runners.run_turn_parser import parse_run_turn_output
@@ -686,6 +687,115 @@ async def test_run_turn_runner_keeps_v1_builder_failure_on_runtime_context_promp
     assert "FULL_V1_RUN_STATE_SENTINEL_SHOULD_NOT_APPEAR" not in prompt_text
     assert "rulePackages" not in prompt_text
     assert provider.requests[0].metadata["runtimeContextDiagnostics"]
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_v1_fallback_context_stays_within_budget(
+    tmp_path,
+    monkeypatch,
+):
+    import trpg_service.runners.run_turn as run_turn_module
+
+    package = _prepared_session_package(tmp_path)
+    oversized_sentinel = "OVERSIZED_V1_FALLBACK_SENTINEL_SHOULD_NOT_APPEAR"
+    oversized_text = " ".join([oversized_sentinel] * 400)
+
+    def fail_build(self, **kwargs):
+        raise run_turn_module.RuntimeContextBudgetError(
+            token_estimate=100_000,
+            max_context_tokens=180,
+        )
+
+    monkeypatch.setattr(run_turn_module.RuntimeContextBuilder, "build", fail_build)
+    budget = RuntimeContextBudget(
+        max_context_tokens=180,
+        max_member_tokens=32,
+        max_recent_log_entries=4,
+        max_tool_rounds=2,
+    )
+    monkeypatch.setattr(run_turn_module, "RuntimeContextBudget", lambda: budget)
+    provider = RecordingProvider()
+    runner = RunTurnRunner(provider=provider)
+
+    current_run = tmp_path / "current.run.json"
+    current_run.write_text(
+        json.dumps(
+            {
+                "position": {"scene": "scene_gate", "description": oversized_text},
+                "tableState": {"notes": oversized_text},
+                "sessionLog": [
+                    {"summary": oversized_text},
+                    {"summary": oversized_text},
+                    {"summary": oversized_text},
+                    {"summary": oversized_text},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(run_turn_module.RuntimeContextBudgetError):
+        await runner.run_turn_output(
+            run_id="run_1",
+            input_artifact_ids=["prepared.v1"],
+            messages=[
+                {"seat": "s1", "channel": "public", "text": oversized_text},
+                {"seat": "s1", "channel": "public", "text": oversized_text},
+            ],
+            prepared_bundle_paths=[package],
+            current_run_state_path=current_run,
+        )
+
+    assert provider.requests == []
+
+
+def test_run_turn_runner_v1_fallback_compacts_rich_context_to_budget(
+    tmp_path,
+    monkeypatch,
+):
+    import trpg_service.runners.run_turn as run_turn_module
+
+    package = _prepared_session_package(tmp_path)
+    oversized_sentinel = "OVERSIZED_V1_FALLBACK_SENTINEL_SHOULD_NOT_APPEAR"
+    oversized_text = " ".join([oversized_sentinel] * 400)
+
+    def fail_build(self, **kwargs):
+        raise run_turn_module.RuntimeContextBudgetError(
+            token_estimate=100_000,
+            max_context_tokens=420,
+        )
+
+    monkeypatch.setattr(run_turn_module.RuntimeContextBuilder, "build", fail_build)
+    runner = RunTurnRunner(provider=RecordingProvider())
+    budget = RuntimeContextBudget(
+        max_context_tokens=420,
+        max_member_tokens=32,
+        max_recent_log_entries=4,
+        max_tool_rounds=2,
+    )
+
+    context = runner._build_budgeted_context(
+        run_id="run_1",
+        input_artifact_ids=["prepared.v1"],
+        prepared_bundle_paths=[package],
+        prepared_contexts=[],
+        current_run_state={
+            "position": {"scene": "scene_gate", "description": oversized_text},
+            "tableState": {"notes": oversized_text},
+            "sessionLog": [{"summary": oversized_text}],
+        },
+        messages=[{"seat": "s1", "channel": "public", "text": oversized_text}],
+        tool_results=[{"tool": "read_material", "text": oversized_text}],
+        budget=budget,
+    )
+
+    payload = context.to_prompt_payload()
+    payload_text = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    assert estimate_tokens(payload) <= budget.max_context_tokens
+    assert oversized_sentinel not in payload_text
+    assert payload["runId"] == "run_1"
+    assert "runtimeContext" in json.dumps({"runtimeContext": payload}, sort_keys=True)
+    assert "preparedBundleStaticContext" not in payload_text
 
 
 @pytest.mark.asyncio

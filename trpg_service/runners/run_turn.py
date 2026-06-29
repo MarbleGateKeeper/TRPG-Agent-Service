@@ -24,6 +24,7 @@ from trpg_service.runners.runtime_context import (
     RuntimeContextDiagnostics,
     RuntimeContextMemberDiagnostic,
     RuntimeContextRequest,
+    estimate_tokens,
     safe_prompt_payload,
 )
 from trpg_service.runners.rule_tools import resolve_rule_request
@@ -366,20 +367,14 @@ class RunTurnRunner:
         reason: str,
     ) -> BudgetedRuntimeContext:
         run_state = current_run_state if isinstance(current_run_state, dict) else {}
-        diagnostics = RuntimeContextDiagnostics(
-            budget=budget,
-            token_estimate=0,
-            selected_member_ids=(),
-            omitted_members=(
-                RuntimeContextMemberDiagnostic(
-                    member_id="artifact-package-v1-runtime-context",
-                    reason=reason,
-                    estimated_tokens=0,
-                ),
+        base_omissions = (
+            RuntimeContextMemberDiagnostic(
+                member_id="artifact-package-v1-runtime-context",
+                reason=reason,
+                estimated_tokens=0,
             ),
-            tool_round_count=len(tool_results),
         )
-        return BudgetedRuntimeContext(
+        base_context = BudgetedRuntimeContext(
             run_id=run_id,
             source_artifacts=tuple(
                 {
@@ -405,7 +400,18 @@ class RunTurnRunner:
             ),
             run_state_view={"messages": messages[-budget.max_recent_log_entries:]},
             tool_results=tuple(tool_results[-budget.max_tool_rounds:]),
-            diagnostics=diagnostics,
+            diagnostics=RuntimeContextDiagnostics(
+                budget=budget,
+                token_estimate=0,
+                selected_member_ids=(),
+                omitted_members=base_omissions,
+                tool_round_count=len(tool_results),
+            ),
+        )
+        return _fit_fallback_context_to_budget(
+            base_context,
+            budget=budget,
+            base_omissions=base_omissions,
         )
 
     def _model_request_metadata(
@@ -479,6 +485,203 @@ def _package_initial_run_state(prepared_bundle_paths: list) -> dict | None:
         except ArtifactPackageError:
             continue
     return None
+
+
+def _fit_fallback_context_to_budget(
+    context: BudgetedRuntimeContext,
+    *,
+    budget: RuntimeContextBudget,
+    base_omissions: tuple[RuntimeContextMemberDiagnostic, ...],
+) -> BudgetedRuntimeContext:
+    candidates = [
+        context,
+        _copy_fallback_context(
+            context,
+            current_position=_compact_mapping(context.current_position),
+            table_state=_compact_mapping(context.table_state),
+            recent_history=tuple(_summarize_sequence(context.recent_history, "history")),
+            run_state_view={
+                "messageCount": _message_count(context.run_state_view),
+                "messages": tuple(_summarize_sequence(
+                    context.run_state_view.get("messages", ())
+                    if isinstance(context.run_state_view, dict)
+                    else (),
+                    "message",
+                )),
+            },
+            tool_results=tuple(_summarize_sequence(context.tool_results, "toolResult")),
+            diagnostics=_fallback_diagnostics(
+                context.diagnostics,
+                base_omissions,
+                omitted_field_ids=(
+                    "fallback.currentPosition.details",
+                    "fallback.tableState.details",
+                ),
+                truncated_field_ids=(
+                    "fallback.recentHistory",
+                    "fallback.messages",
+                    "fallback.toolResults",
+                ),
+            ),
+        ),
+        _copy_fallback_context(
+            context,
+            current_position=_compact_mapping(context.current_position),
+            table_state={},
+            recent_history=(),
+            run_state_view={
+                "messageCount": _message_count(context.run_state_view),
+            },
+            tool_results=(),
+            diagnostics=_fallback_diagnostics(
+                context.diagnostics,
+                base_omissions,
+                omitted_field_ids=(
+                    "fallback.tableState",
+                    "fallback.recentHistory",
+                    "fallback.messages",
+                    "fallback.toolResults",
+                ),
+            ),
+        ),
+        _copy_fallback_context(
+            context,
+            current_position={},
+            table_state={},
+            recent_history=(),
+            run_state_view={},
+            tool_results=(),
+            diagnostics=_fallback_diagnostics(
+                context.diagnostics,
+                base_omissions,
+                omitted_field_ids=(
+                    "fallback.currentPosition",
+                    "fallback.tableState",
+                    "fallback.recentHistory",
+                    "fallback.messages",
+                    "fallback.toolResults",
+                ),
+            ),
+        ),
+    ]
+    result = candidates[-1]
+    for candidate in candidates:
+        candidate = _with_fallback_token_estimate(candidate)
+        if estimate_tokens(candidate.to_prompt_payload()) <= budget.max_context_tokens:
+            return candidate
+        result = candidate
+    result = _with_fallback_token_estimate(result)
+    raise RuntimeContextBudgetError(
+        token_estimate=estimate_tokens(result.to_prompt_payload()),
+        max_context_tokens=budget.max_context_tokens,
+    )
+
+
+def _copy_fallback_context(
+    context: BudgetedRuntimeContext,
+    **overrides,
+) -> BudgetedRuntimeContext:
+    values = {
+        "run_id": context.run_id,
+        "source_artifacts": context.source_artifacts,
+        "current_position": context.current_position,
+        "table_state": context.table_state,
+        "current_scene": context.current_scene,
+        "selected_entities": context.selected_entities,
+        "recent_history": context.recent_history,
+        "private_seat_context": context.private_seat_context,
+        "rule_context": context.rule_context,
+        "run_state_view": context.run_state_view,
+        "tool_results": context.tool_results,
+        "diagnostics": context.diagnostics,
+    }
+    values.update(overrides)
+    return BudgetedRuntimeContext(**values)
+
+
+def _with_fallback_token_estimate(
+    context: BudgetedRuntimeContext,
+) -> BudgetedRuntimeContext:
+    result = context
+    for _ in range(4):
+        token_estimate = estimate_tokens(result.to_prompt_payload())
+        if token_estimate == result.diagnostics.token_estimate:
+            return result
+        result = _copy_fallback_context(
+            result,
+            diagnostics=RuntimeContextDiagnostics(
+                budget=result.diagnostics.budget,
+                token_estimate=token_estimate,
+                selected_member_ids=result.diagnostics.selected_member_ids,
+                selected_chunk_ids=result.diagnostics.selected_chunk_ids,
+                omitted_members=result.diagnostics.omitted_members,
+                truncated_members=result.diagnostics.truncated_members,
+                missing_refs=result.diagnostics.missing_refs,
+                tool_round_count=result.diagnostics.tool_round_count,
+            ),
+        )
+    return result
+
+
+def _fallback_diagnostics(
+    diagnostics: RuntimeContextDiagnostics,
+    base_omissions: tuple[RuntimeContextMemberDiagnostic, ...],
+    *,
+    omitted_field_ids: tuple[str, ...] = (),
+    truncated_field_ids: tuple[str, ...] = (),
+) -> RuntimeContextDiagnostics:
+    omitted = list(base_omissions)
+    omitted.extend(
+        RuntimeContextMemberDiagnostic(member_id=field_id, reason="fallback_field_omitted")
+        for field_id in omitted_field_ids
+    )
+    truncated = [
+        RuntimeContextMemberDiagnostic(member_id=field_id, reason="fallback_field_truncated")
+        for field_id in truncated_field_ids
+    ]
+    return RuntimeContextDiagnostics(
+        budget=diagnostics.budget,
+        token_estimate=0,
+        selected_member_ids=diagnostics.selected_member_ids,
+        selected_chunk_ids=diagnostics.selected_chunk_ids,
+        omitted_members=tuple(omitted),
+        truncated_members=tuple(truncated),
+        missing_refs=diagnostics.missing_refs,
+        tool_round_count=diagnostics.tool_round_count,
+    )
+
+
+def _compact_mapping(value: dict) -> dict:
+    if not isinstance(value, dict):
+        return {}
+    compact = {}
+    for key in ("id", "scene", "location", "round", "turn", "activeSeatId"):
+        child = value.get(key)
+        if isinstance(child, str | int | float | bool) or child is None:
+            compact[key] = child
+    return compact
+
+
+def _summarize_sequence(values, label: str) -> list[dict]:
+    if not isinstance(values, tuple | list):
+        return []
+    summarized = []
+    for index, value in enumerate(values):
+        item = {"index": index, "kind": label}
+        if isinstance(value, dict):
+            for key in ("id", "tool", "status", "seat", "seatId", "seatKey", "channel"):
+                child = value.get(key)
+                if isinstance(child, str | int | float | bool) or child is None:
+                    item[key] = child
+        summarized.append(item)
+    return summarized
+
+
+def _message_count(run_state_view: dict) -> int:
+    if not isinstance(run_state_view, dict):
+        return 0
+    messages = run_state_view.get("messages")
+    return len(messages) if isinstance(messages, tuple | list) else 0
 
 
 def _is_artifact_package_v1(path) -> bool:
