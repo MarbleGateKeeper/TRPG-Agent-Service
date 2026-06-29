@@ -25,6 +25,7 @@ import trpg_service.runners.rule_tools as rule_tools_module
 from trpg_service.runners.rule_abi import RuleAbi
 from trpg_service.runners.rule_routing import (
     rule_routing_decision,
+    successful_rule_edit_traces,
     successful_rule_trace_paths,
 )
 from trpg_service.runners.rule_tools import resolve_rule_request
@@ -558,6 +559,93 @@ def test_rule_routing_accepts_patch_when_successful_rule_trace_matches_edit():
     assert decision.missing_paths == ()
     assert successful_rule_trace_paths(tool_results=[tool_result]) == frozenset(
         {"party.0.stats.hp"}
+    )
+
+
+def test_successful_rule_edit_traces_bind_actual_rule_edits_to_package():
+    traces = successful_rule_edit_traces(
+        tool_results=[
+            {
+                "requestId": "req_rule",
+                "tool": "resolve_rule",
+                "status": "ok",
+                "package": "risk-die",
+                "result": {
+                    "edits": [{"op": "set", "path": "party.0.stats.hp", "value": 7}],
+                    "trace": {"controlledPath": "party.0.stats.stress"},
+                },
+            }
+        ]
+    )
+
+    assert traces == frozenset({("risk-die", "party.0.stats.hp")})
+
+
+def test_rule_routing_rejects_wrong_package_rule_output_for_controlled_path():
+    decision = rule_routing_decision(
+        patch={"edits": [{"op": "set", "path": "party.0.stats.hp", "value": 7}]},
+        rule_abis=[_routing_abi(controlled_paths=("party.*.stats.hp",))],
+        tool_results=[
+            {
+                "requestId": "req_rule",
+                "tool": "resolve_rule",
+                "status": "ok",
+                "package": "other-die",
+                "result": {
+                    "edits": [{"op": "set", "path": "party.0.stats.hp", "value": 7}],
+                },
+            }
+        ],
+    )
+
+    assert decision.required is True
+    assert decision.reason == "missing_mandatory_rule_call"
+    assert decision.rule_package_id == "risk-die"
+    assert decision.controlled_paths == ("party.*.stats.hp",)
+    assert decision.missing_paths == ("party.0.stats.hp",)
+
+
+def test_rule_routing_rejects_trace_metadata_without_rule_output_edit():
+    decision = rule_routing_decision(
+        patch={"edits": [{"op": "set", "path": "party.0.stats.hp", "value": 7}]},
+        rule_abis=[_routing_abi(controlled_paths=("party.*.stats.hp",))],
+        tool_results=[
+            {
+                "requestId": "req_rule",
+                "tool": "resolve_rule",
+                "status": "ok",
+                "package": "risk-die",
+                "result": {
+                    "trace": {
+                        "ruleRef": "risk-die.damage",
+                        "nested": {"controlledPath": "party.0.stats.hp"},
+                    },
+                },
+            }
+        ],
+    )
+
+    assert decision.required is True
+    assert decision.reason == "missing_mandatory_rule_call"
+    assert decision.missing_paths == ("party.0.stats.hp",)
+    assert (
+        successful_rule_trace_paths(
+            tool_results=[
+                {
+                    "requestId": "req_rule",
+                    "tool": "resolve_rule",
+                    "status": "ok",
+                    "package": "risk-die",
+                    "result": {
+                        "trace": {
+                            "ruleRef": "risk-die.damage",
+                            "nested": {"controlledPath": "party.0.stats.hp"},
+                        },
+                    },
+                },
+            ]
+        )
+        == frozenset({"party.0.stats.hp"})
     )
 
 

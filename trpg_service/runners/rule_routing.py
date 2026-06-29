@@ -28,7 +28,7 @@ def rule_routing_decision(
     if not controlled_by_path:
         return RuleRoutingDecision(required=False, reason=None, rule_package_id=None)
 
-    proven_paths = successful_rule_trace_paths(tool_results=tool_results)
+    proven_rule_edits = successful_rule_edit_traces(tool_results=tool_results)
     matched_controlled_paths: list[str] = []
     missing_paths: list[str] = []
     matched_package_id: str | None = None
@@ -47,11 +47,12 @@ def rule_routing_decision(
             matched_package_id = matched_package_id or package_id
         if not all(
             any(
-                _paths_overlap(proven_path, controlled_path)
+                proven_package_id == package_id
+                and _paths_overlap(proven_path, controlled_path)
                 and _paths_overlap(proven_path, edit_path)
-                for proven_path in proven_paths
+                for proven_package_id, proven_path in proven_rule_edits
             )
-            for controlled_path, _package_id in overlaps
+            for controlled_path, package_id in overlaps
         ):
             missing_paths.append(edit_path)
 
@@ -66,6 +67,24 @@ def rule_routing_decision(
         controlled_paths=tuple(matched_controlled_paths),
         missing_paths=unique_missing_paths,
     )
+
+
+def successful_rule_edit_traces(
+    tool_results: Sequence[dict],
+) -> frozenset[tuple[str, str]]:
+    traces: list[tuple[str, str]] = []
+    for tool_result in tool_results:
+        if not _is_successful_rule_tool_result(tool_result):
+            continue
+        package_id = tool_result.get("package")
+        if not isinstance(package_id, str) or not package_id.strip():
+            continue
+        result = tool_result.get("result")
+        if not isinstance(result, dict):
+            continue
+        for path in _result_edit_paths(result.get("edits")):
+            traces.append((package_id, path))
+    return frozenset(dict.fromkeys(traces))
 
 
 def successful_rule_trace_paths(

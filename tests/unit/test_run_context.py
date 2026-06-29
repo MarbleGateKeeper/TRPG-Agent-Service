@@ -1872,7 +1872,7 @@ async def test_run_turn_runner_extracts_patch_without_delivering_it():
 
 
 @pytest.mark.asyncio
-async def test_run_turn_runner_rejects_numeric_patch_without_resolve_rule(tmp_path):
+async def test_run_turn_runner_strips_missing_rule_patch_without_blocking_narration(tmp_path):
     package = write_runtime_rule_package(tmp_path / "risk-die.artifact-package.zip")
     provider = RecordingProvider(
         json.dumps(
@@ -1882,7 +1882,12 @@ async def test_run_turn_runner_rejects_numeric_patch_without_resolve_rule(tmp_pa
                 ],
                 "runStatePatch": {
                     "edits": [
-                        {"op": "set", "path": "party.0.stats.hp", "value": 4}
+                        {
+                            "op": "add",
+                            "path": "worldState.overlay.clocks",
+                            "value": {"id": "bell", "ticks": 1},
+                        },
+                        {"op": "set", "path": "party.0.stats.hp", "value": 4},
                     ],
                     "ruleTrace": [
                         {
@@ -1910,8 +1915,20 @@ async def test_run_turn_runner_rejects_numeric_patch_without_resolve_rule(tmp_pa
     )
 
     assert output.envelopes[0].text == "The blow lands, but HP is not settled."
-    assert validation.ok is False
-    assert validation.reasons == (MISSING_MANDATORY_RULE_CALL,)
+    assert output.run_state_patch is not None
+    assert output.run_state_patch["edits"] == [
+        {
+            "op": "add",
+            "path": "worldState.overlay.clocks",
+            "value": {"id": "bell", "ticks": 1},
+        }
+    ]
+    assert {
+        "status": "rejected",
+        "reason": MISSING_MANDATORY_RULE_CALL,
+        "path": "party.0.stats.hp",
+    }.items() <= output.run_state_patch["ruleTrace"][-1].items()
+    assert validation.ok is True
 
 
 @pytest.mark.asyncio

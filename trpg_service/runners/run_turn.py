@@ -8,6 +8,7 @@ from trpg_service.ai.providers.base import ModelProvider, ModelRequest
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.runners.rule_abi import RuleAbi, load_rule_abis_from_package
 from trpg_service.runners.rule_routing import (
+    RuleRoutingDecision,
     rule_routing_decision,
     successful_rule_trace_paths,
 )
@@ -16,7 +17,10 @@ from trpg_service.runners.run_context import (
     load_prepared_bundle_context,
     load_run_state,
 )
-from trpg_service.runners.run_state_validation import RunStateInvariantContext
+from trpg_service.runners.run_state_validation import (
+    MISSING_MANDATORY_RULE_CALL,
+    RunStateInvariantContext,
+)
 from trpg_service.runners.runtime_context import (
     BudgetedRuntimeContext,
     ResolvedRuntimeContext,
@@ -406,9 +410,10 @@ class RunTurnRunner:
         )
         if not decision.required and not controlled_paths and not context.successful_rule_trace_paths:
             context = output.run_state_invariant_context
+        patch = _strip_missing_mandatory_rule_edits(output.run_state_patch, decision)
         return RunTurnOutput(
             envelopes=output.envelopes,
-            run_state_patch=output.run_state_patch,
+            run_state_patch=patch,
             safety_blocked=output.safety_blocked,
             safety_reason=output.safety_reason,
             run_state_invariant_context=context,
@@ -455,6 +460,69 @@ def _rule_controlled_paths(rule_abis: tuple[RuleAbi, ...]) -> tuple[str, ...]:
             if controlled_path and controlled_path not in paths:
                 paths.append(controlled_path)
     return tuple(paths)
+
+
+def _strip_missing_mandatory_rule_edits(
+    patch: dict | None,
+    decision: RuleRoutingDecision,
+) -> dict | None:
+    if (
+        not isinstance(patch, dict)
+        or decision.reason != MISSING_MANDATORY_RULE_CALL
+        or not decision.missing_paths
+    ):
+        return patch
+
+    missing_paths = set(decision.missing_paths)
+    sanitized: dict = {
+        key: value for key, value in patch.items() if key not in {"edits", "ruleTrace"}
+    }
+
+    edits = patch.get("edits")
+    if isinstance(edits, list):
+        accepted_edits = [
+            edit
+            for edit in edits
+            if not (
+                isinstance(edit, dict)
+                and isinstance(edit.get("path"), str)
+                and edit["path"] in missing_paths
+            )
+        ]
+        if accepted_edits:
+            sanitized["edits"] = accepted_edits
+
+    rule_trace = patch.get("ruleTrace")
+    sanitized_rule_trace = list(rule_trace) if isinstance(rule_trace, list) else []
+    sanitized_rule_trace.extend(
+        _missing_rule_rejection_trace(
+            missing_path=missing_path,
+            decision=decision,
+        )
+        for missing_path in decision.missing_paths
+    )
+    if sanitized_rule_trace:
+        sanitized["ruleTrace"] = sanitized_rule_trace
+
+    return sanitized or None
+
+
+def _missing_rule_rejection_trace(
+    *,
+    missing_path: str,
+    decision: RuleRoutingDecision,
+) -> dict:
+    trace: dict = {
+        "status": "rejected",
+        "reason": MISSING_MANDATORY_RULE_CALL,
+        "path": missing_path,
+        "message": "Run State Patch edit rejected because mandatory rule routing was missing.",
+    }
+    if decision.rule_package_id:
+        trace["rulePackId"] = decision.rule_package_id
+    if decision.controlled_paths:
+        trace["controlledPaths"] = list(decision.controlled_paths)
+    return trace
 
 
 def _current_seat_id(messages: list[dict]) -> str | None:
