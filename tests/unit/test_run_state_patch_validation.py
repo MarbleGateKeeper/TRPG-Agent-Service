@@ -450,6 +450,153 @@ def test_patch_validator_rejects_malformed_memory_shapes():
     assert result.reasons == (RUN_STATE_PATCH_INVALID_MEMORY_SHAPE,)
 
 
+def test_patch_validator_rejects_non_indexed_memory_child_paths():
+    for path in ("pending.foo", "focusMemory.foo", "foreshadowState.foo"):
+        patch = {
+            "edits": [
+                {"op": "set", "path": path, "value": "bar"},
+            ],
+        }
+
+        result = RunStatePatchValidator().validate(
+            run_state=make_run_state(),
+            patch=patch,
+            context=make_context(make_known_refs()),
+        )
+
+        assert_result_contract(result)
+        assert result.ok is False
+        assert result.accepted_patch is None
+        assert result.rejected_edits == tuple(patch["edits"])
+        assert result.reasons == (RUN_STATE_PATCH_FORBIDDEN_PATH,)
+
+
+def test_patch_validator_accepts_existing_indexed_memory_child_edits():
+    for path in ("pending.0.note", "pending[0].note"):
+        run_state = make_run_state()
+        run_state["pending"] = [{"id": "p1"}]
+        patch = {
+            "edits": [
+                {"op": "set", "path": path, "value": "watch the gate"},
+            ],
+        }
+
+        result = RunStatePatchValidator().validate(
+            run_state=run_state,
+            patch=patch,
+            context=make_context(make_known_refs()),
+        )
+
+        assert_result_contract(result)
+        assert result.ok is True
+        assert result.accepted_patch == patch
+        assert result.rejected_edits == ()
+        assert result.reasons == ()
+
+
+def test_patch_validator_rejects_missing_indexed_memory_child_edits():
+    for run_state, path in (
+        (make_run_state(), "pending.0.note"),
+        ({**make_run_state(), "pending": []}, "pending[0].note"),
+        ({**make_run_state(), "pending": {"id": "not-a-list"}}, "pending.0.note"),
+    ):
+        patch = {
+            "edits": [
+                {"op": "set", "path": path, "value": "watch the gate"},
+            ],
+        }
+
+        result = RunStatePatchValidator().validate(
+            run_state=run_state,
+            patch=patch,
+            context=make_context(make_known_refs()),
+        )
+
+        assert_result_contract(result)
+        assert result.ok is False
+        assert result.accepted_patch is None
+        assert result.rejected_edits == tuple(patch["edits"])
+        assert result.reasons == (RUN_STATE_PATCH_FORBIDDEN_PATH,)
+
+
+def test_patch_validator_rejects_content_extension_child_paths():
+    for path in ("contentExtensions.foo", "contentExtensions.0.foo"):
+        patch = {
+            "edits": [
+                {"op": "set", "path": path, "value": "x"},
+            ],
+        }
+
+        result = RunStatePatchValidator().validate(
+            run_state=make_run_state(),
+            patch=patch,
+            context=make_context(make_known_refs()),
+        )
+
+        assert_result_contract(result)
+        assert result.ok is False
+        assert result.accepted_patch is None
+        assert result.rejected_edits == tuple(patch["edits"])
+        assert result.reasons == (RUN_STATE_PATCH_FORBIDDEN_PATH,)
+
+
+def test_patch_validator_accepts_content_extension_root_edits():
+    for edit in (
+        {
+            "op": "add",
+            "path": "contentExtensions",
+            "value": {"id": "ext1", "type": "artifact"},
+        },
+        {
+            "op": "set",
+            "path": "contentExtensions",
+            "value": [{"id": "ext1", "type": "artifact"}],
+        },
+    ):
+        patch = {"edits": [edit]}
+
+        result = RunStatePatchValidator().validate(
+            run_state=make_run_state(),
+            patch=patch,
+            context=make_context(make_known_refs()),
+        )
+
+        assert_result_contract(result)
+        assert result.ok is True
+        assert result.accepted_patch == patch
+        assert result.rejected_edits == ()
+        assert result.reasons == ()
+
+
+def test_patch_validator_rejects_malformed_content_extension_root_edits():
+    for edit in (
+        {"op": "add", "path": "contentExtensions", "value": "not-an-object"},
+        {
+            "op": "set",
+            "path": "contentExtensions",
+            "value": {"id": "ext1", "type": "artifact"},
+        },
+        {
+            "op": "set",
+            "path": "contentExtensions",
+            "value": [{"id": "ext1"}, "not-an-object"],
+        },
+    ):
+        patch = {"edits": [edit]}
+
+        result = RunStatePatchValidator().validate(
+            run_state=make_run_state(),
+            patch=patch,
+            context=make_context(make_known_refs()),
+        )
+
+        assert_result_contract(result)
+        assert result.ok is False
+        assert result.accepted_patch is None
+        assert result.rejected_edits == tuple(patch["edits"])
+        assert result.reasons == (RUN_STATE_PATCH_INVALID_SHAPE,)
+
+
 def test_patch_validator_rejects_rule_controlled_edit_without_rule_trace():
     patch = {
         "edits": [

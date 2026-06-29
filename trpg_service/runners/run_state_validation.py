@@ -23,9 +23,6 @@ _ALLOWED_CHILD_PREFIXES = (
     ("campaignProgress",),
     ("party",),
 )
-_ALLOWED_EXACT_OR_CHILD_ROOTS = frozenset(
-    {"pending", "focusMemory", "foreshadowState", "contentExtensions"}
-)
 _MEMORY_ROOTS = frozenset({"pending", "focusMemory", "foreshadowState"})
 _REFERENCE_SCENE_KEYS = frozenset({"scene", "sceneId", "sceneRef"})
 _REFERENCE_LOCATION_KEYS = frozenset({"location", "locationId", "locationRef"})
@@ -195,7 +192,7 @@ def _validate_edit_semantics(
     path = edit["path"]
     issues: list[RunStatePatchIssue] = []
 
-    if not _is_allowed_runtime_path(path_tokens):
+    if not _is_allowed_runtime_path(run_state, path_tokens):
         return [
             RunStatePatchIssue(
                 reason=RUN_STATE_PATCH_FORBIDDEN_PATH,
@@ -208,6 +205,10 @@ def _validate_edit_semantics(
     memory_issue = _validate_memory_shape(edit, path_tokens)
     if memory_issue is not None:
         issues.append(memory_issue)
+
+    content_extension_issue = _validate_content_extensions_shape(edit, path_tokens)
+    if content_extension_issue is not None:
+        issues.append(content_extension_issue)
 
     reference_issue = _validate_known_references(edit, path_tokens, context)
     if reference_issue is not None:
@@ -228,16 +229,27 @@ def _validate_edit_semantics(
     return issues
 
 
-def _is_allowed_runtime_path(path_tokens: tuple[str | int, ...]) -> bool:
+def _is_allowed_runtime_path(run_state: dict, path_tokens: tuple[str | int, ...]) -> bool:
     if not isinstance(path_tokens[-1], str):
         return False
     root = path_tokens[0]
-    if isinstance(root, str) and root in _ALLOWED_EXACT_OR_CHILD_ROOTS:
-        return True
+    if root in _MEMORY_ROOTS:
+        return _is_allowed_memory_path(run_state, path_tokens)
+    if root == "contentExtensions":
+        return len(path_tokens) == 1
     return any(
         len(path_tokens) > len(prefix) and _tokens_start_with(path_tokens, prefix)
         for prefix in _ALLOWED_CHILD_PREFIXES
     )
+
+
+def _is_allowed_memory_path(run_state: dict, path_tokens: tuple[str | int, ...]) -> bool:
+    if len(path_tokens) == 1:
+        return True
+    if len(path_tokens) < 3 or not isinstance(path_tokens[1], int):
+        return False
+    memory = run_state.get(path_tokens[0])
+    return isinstance(memory, list) and 0 <= path_tokens[1] < len(memory)
 
 
 def _validate_memory_shape(
@@ -275,6 +287,27 @@ def _validate_memory_shape(
             edit=edit,
         )
     return None
+
+
+def _validate_content_extensions_shape(
+    edit: dict,
+    path_tokens: tuple[str | int, ...],
+) -> RunStatePatchIssue | None:
+    if path_tokens != ("contentExtensions",):
+        return None
+
+    op = edit["op"]
+    value = edit["value"]
+    if op == "add" and isinstance(value, dict):
+        return None
+    if op == "set" and _is_list_of_objects(value):
+        return None
+    return RunStatePatchIssue(
+        reason=RUN_STATE_PATCH_INVALID_SHAPE,
+        path=edit["path"],
+        message="Run State Patch contentExtensions edits must add an object or set a list of objects.",
+        edit=edit,
+    )
 
 
 def _validate_known_references(
