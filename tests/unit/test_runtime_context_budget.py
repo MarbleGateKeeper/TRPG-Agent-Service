@@ -1,6 +1,7 @@
 import inspect
 import json
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 import trpg_service.runners.runtime_context as runtime_context_module
@@ -301,6 +302,8 @@ def _prepared_session_package(
     read_first_rule_only: bool = False,
     read_first_group_private_role_member: bool = False,
     read_first_group_private_json_member: bool = False,
+    read_first_group_private_json_seat_id: str | None = None,
+    include_invisible_read_first_member: bool = False,
     bad_index_refs: bool = False,
     bad_relevant_pointer: bool = False,
     omit_group_id: bool = False,
@@ -428,6 +431,17 @@ def _prepared_session_package(
                 read_priority="read-first",
             )
         )
+    if include_invisible_read_first_member:
+        members.append(
+            _member(
+                "owner.secret",
+                path="private/owner-secret.json",
+                role="run-public",
+                visibility="owner",
+                summary="OWNER_SECRET_SENTINEL owner-only summary.",
+                read_priority="read-first",
+            )
+        )
     read_first_refs = [
         "session.public",
         "scenario.carried",
@@ -455,6 +469,8 @@ def _prepared_session_package(
         read_first_refs.append("private.role-marked")
     if read_first_group_private_json_member:
         read_first_refs.append("private.role-json")
+    if include_invisible_read_first_member:
+        read_first_refs.append("owner.secret")
     visibility_rules = [
         VisibilityRule(member="session.public", audience="group"),
         VisibilityRule(member="scenario.carried", audience="group"),
@@ -476,6 +492,8 @@ def _prepared_session_package(
         visibility_rules.append(VisibilityRule(member="private.role-marked", audience="group"))
     if read_first_group_private_json_member:
         visibility_rules.append(VisibilityRule(member="private.role-json", audience="group"))
+    if include_invisible_read_first_member:
+        visibility_rules.append(VisibilityRule(member="owner.secret", audience="owner"))
     member_contents = {
         "session.public": {
             "sessionId": "sess_1",
@@ -565,8 +583,15 @@ def _prepared_session_package(
     if read_first_group_private_role_member:
         member_contents["private.role-marked"] = "PRIVATE_ROLE_SENTINEL private body"
     if read_first_group_private_json_member:
-        member_contents["private.role-json"] = {
+        private_role_json_content = {
             "notes": "PRIVATE_GROUP_JSON_BODY",
+        }
+        if read_first_group_private_json_seat_id is not None:
+            private_role_json_content["seatId"] = read_first_group_private_json_seat_id
+        member_contents["private.role-json"] = private_role_json_content
+    if include_invisible_read_first_member:
+        member_contents["owner.secret"] = {
+            "secret": "OWNER_SECRET_SENTINEL",
         }
     source = {"stageSessionId": "stg_1", "ownerUserId": "200"}
     if not omit_group_id:
@@ -872,6 +897,16 @@ def test_runtime_context_builder_build_requires_keyword_only_public_parameters()
     )
 
 
+def test_runtime_context_builder_does_not_read_ai_index_root_directly():
+    source = Path(runtime_context_module.__file__).read_text(encoding="utf-8")
+
+    assert "ZipFile(" not in source
+    assert "is_zipfile" not in source
+    assert "BadZipFile" not in source
+    assert "LargeZipFile" not in source
+    assert "ai-index.json" not in source
+
+
 def test_runtime_context_builder_uses_ai_index_entity_and_chunk_refs(tmp_path):
     package_path = _prepared_session_package(tmp_path)
 
@@ -1100,6 +1135,32 @@ def test_runtime_context_builder_rejects_group_visible_private_json_without_seat
     )
 
 
+def test_runtime_context_builder_rejects_group_visible_private_json_with_matching_payload_seat(
+    tmp_path,
+):
+    package_path = _prepared_session_package(
+        tmp_path,
+        read_first_group_private_json_member=True,
+        read_first_group_private_json_seat_id="s2",
+    )
+
+    context = _build_prepared_context(
+        package_path,
+        current_seat_id="s2",
+    )
+    payload = context.to_prompt_payload()
+    payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+    assert "PRIVATE_GROUP_JSON_BODY" not in payload_json
+    assert payload["privateSeatContext"].get("memberId") != "private.role-json"
+    assert "private.role-json" not in payload["diagnostics"]["selected_member_ids"]
+    assert any(
+        member["member_id"] == "private.role-json"
+        and member["reason"] == PRIVATE_MEMBER_NOT_AUTHORIZED
+        for member in payload["diagnostics"]["omitted_members"]
+    )
+
+
 def test_runtime_context_builder_rejects_private_member_claiming_other_seat(tmp_path):
     package_path = _prepared_session_package(
         tmp_path,
@@ -1177,6 +1238,29 @@ def test_runtime_context_builder_authorizes_private_member_by_visibility_without
     )
     no_seat_payload = no_seat_context.to_prompt_payload()
     assert no_seat_payload["privateSeatContext"] is None
+
+
+def test_runtime_context_builder_scene_fallback_does_not_mark_selected_private_member_unauthorized(
+    tmp_path,
+):
+    package_path = _prepared_session_package(
+        tmp_path,
+        chunk_current_scene_only=True,
+        read_first_private_seats=True,
+    )
+
+    context = _build_prepared_context(
+        package_path,
+        current_seat_id="s1",
+    )
+    payload = context.to_prompt_payload()
+
+    assert payload["privateSeatContext"]["memberId"] == "session.private-seat-s1"
+    assert not any(
+        member["member_id"] == "session.private-seat-s1"
+        and member["reason"] == PRIVATE_MEMBER_NOT_AUTHORIZED
+        for member in payload["diagnostics"]["omitted_members"]
+    )
 
 
 def test_runtime_context_builder_allows_private_seat_member_without_suffix_match(tmp_path):
@@ -1393,6 +1477,25 @@ def test_runtime_context_builder_records_missing_ai_index_refs(tmp_path):
 
     assert "scenario.missing-required" in payload["diagnostics"]["missing_refs"]
     assert payload["currentScene"]["id"] == "scene_gate"
+
+
+def test_runtime_context_builder_records_invisible_read_plan_refs(tmp_path):
+    package_path = _prepared_session_package(
+        tmp_path,
+        include_invisible_read_first_member=True,
+    )
+
+    context = _build_prepared_context(package_path)
+    payload = context.to_prompt_payload()
+    payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+    assert "OWNER_SECRET_SENTINEL" not in payload_json
+    assert "owner.secret" not in payload["diagnostics"]["selected_member_ids"]
+    assert any(
+        member["member_id"] == "owner.secret"
+        and member["reason"] == FORBIDDEN_BY_VISIBILITY
+        for member in payload["diagnostics"]["omitted_members"]
+    )
 
 
 def test_runtime_context_builder_keeps_rule_abi_summary_when_budget_is_tight(tmp_path):

@@ -7,7 +7,6 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from dataclasses import dataclass, field, fields, is_dataclass
 from typing import Any, Sequence
-from zipfile import BadZipFile, LargeZipFile, ZipFile, is_zipfile
 
 from trpg_service.artifact_packages import (
     ArtifactMember,
@@ -227,20 +226,24 @@ class RuntimeContextBuilder:
             except ArtifactPackageError:
                 continue
             members_by_id = {member.id: member for member in all_members}
-            plan, plan_missing_refs = _read_plan_with_fallback(
+            plan, plan_missing_refs, forbidden_plan_member_ids = _read_plan_with_fallback(
                 reader=reader,
-                package_path=package_path,
                 audience=audience,
                 profile=request.profile,
                 all_members=all_members,
             )
             missing_refs.extend(_new_items(plan_missing_refs, missing_refs))
-            missing_refs.extend(
-                _new_items(
-                    _missing_index_member_refs(package_path, all_members),
-                    missing_refs,
+            for member_id in forbidden_plan_member_ids:
+                member = members_by_id.get(member_id)
+                omitted_members.append(
+                    RuntimeContextMemberDiagnostic(
+                        member_id=member_id,
+                        reason=FORBIDDEN_BY_VISIBILITY,
+                        estimated_tokens=estimate_tokens(member.summary)
+                        if member is not None
+                        else 0,
+                    )
                 )
-            )
             mentioned_ids = _mentioned_entity_ids_for_plan(
                 mentioned_seed_ids,
                 message_text,
@@ -586,20 +589,6 @@ def _audience_for_request(
     )
 
 
-def _seat_specific_audience_for_request(
-    manifest_source: dict[str, Any],
-    request: RuntimeContextRequest,
-) -> AudienceContext | None:
-    if not request.current_seat_id:
-        return None
-    return AudienceContext(
-        group_id="run",
-        owner_user_id=_string_value(manifest_source.get("ownerUserId")),
-        seat_id=request.current_seat_id,
-        roles=frozenset({"group", "seat"}),
-    )
-
-
 def _seat_rule_audience_for_request(
     manifest_source: dict[str, Any],
     request: RuntimeContextRequest,
@@ -617,19 +606,45 @@ def _seat_rule_audience_for_request(
 def _read_plan_with_fallback(
     *,
     reader: ArtifactPackageReader,
-    package_path: str | Path,
     audience: AudienceContext,
     profile: str,
     all_members: Sequence[ArtifactMember],
-) -> tuple[dict[str, Any], list[str]]:
+) -> tuple[dict[str, Any], list[str], list[str]]:
     try:
-        return reader.ai_index(audience, profile), []
+        ai_index = reader.ai_index_document()
+    except ArtifactPackageError:
+        ai_index = {}
+    try:
+        plan = reader.ai_index(audience, profile)
     except ArtifactPackageError as error:
         if error.reason != "artifact_ai_index_invalid":
             raise
+        plan = _fallback_read_plan(
+            reader=reader,
+            audience=audience,
+            profile=profile,
+            ai_index=ai_index,
+        )
+    missing_refs = [
+        *_missing_profile_refs(ai_index, profile, all_members),
+        *_missing_index_member_refs(ai_index, all_members),
+    ]
+    forbidden_member_ids = _filtered_read_plan_member_ids(
+        ai_index=ai_index,
+        profile=profile,
+        all_members=all_members,
+        plan=plan,
+    )
+    return plan, _dedupe_strings(missing_refs), forbidden_member_ids
 
-    ai_index = _read_ai_index_root(package_path)
-    missing_refs = _missing_profile_refs(ai_index, profile, all_members)
+
+def _fallback_read_plan(
+    *,
+    reader: ArtifactPackageReader,
+    audience: AudienceContext,
+    profile: str,
+    ai_index: dict[str, Any],
+) -> dict[str, Any]:
     try:
         visible_members = reader.members(audience)
     except ArtifactPackageError:
@@ -639,38 +654,24 @@ def _read_plan_with_fallback(
     read_first_refs = _string_list(profile_data.get("readFirst"))
     read_on_demand_refs = _string_list(profile_data.get("readOnDemand"))
     forbidden_refs = _string_list(profile_data.get("forbidden"))
-    read_first = _resolve_member_refs(read_first_refs, visible_members, forbidden_refs)
-    read_on_demand = _resolve_member_refs(read_on_demand_refs, visible_members, forbidden_refs)
-    return (
-        {
-            "readFirst": read_first,
-            "readOnDemand": read_on_demand,
-            "forbidden": [],
-            "tokenBudgetHints": {},
-            "entityIndex": _visible_index_entries(
-                ai_index.get("entityIndex"),
-                visible_member_ids,
-            ),
-            "chunkRefs": _visible_index_entries(
-                ai_index.get("chunkRefs"),
-                visible_member_ids,
-            ),
-        },
-        missing_refs,
-    )
-
-
-def _read_ai_index_root(package_path: str | Path) -> dict[str, Any]:
-    path = Path(package_path)
-    try:
-        if path.is_file() and is_zipfile(path):
-            with ZipFile(path, "r") as archive:
-                data = json.loads(archive.read("ai-index.json"))
-        else:
-            data = json.loads((path / "ai-index.json").read_bytes())
-    except (OSError, KeyError, BadZipFile, LargeZipFile, json.JSONDecodeError):
-        return {}
-    return data if isinstance(data, dict) else {}
+    return {
+        "readFirst": _resolve_member_refs(read_first_refs, visible_members, forbidden_refs),
+        "readOnDemand": _resolve_member_refs(
+            read_on_demand_refs,
+            visible_members,
+            forbidden_refs,
+        ),
+        "forbidden": [],
+        "tokenBudgetHints": {},
+        "entityIndex": _visible_index_entries(
+            ai_index.get("entityIndex"),
+            visible_member_ids,
+        ),
+        "chunkRefs": _visible_index_entries(
+            ai_index.get("chunkRefs"),
+            visible_member_ids,
+        ),
+    }
 
 
 def _profile_data(ai_index: dict[str, Any], profile: str) -> dict[str, Any]:
@@ -699,6 +700,41 @@ def _missing_profile_refs(
         if not any(_selector_matches_member(ref, member) for member in members):
             missing.append(ref)
     return missing
+
+
+def _filtered_read_plan_member_ids(
+    *,
+    ai_index: dict[str, Any],
+    profile: str,
+    all_members: Sequence[ArtifactMember],
+    plan: dict[str, Any],
+) -> list[str]:
+    profile_data = _profile_data(ai_index, profile)
+    forbidden_refs = _string_list(profile_data.get("forbidden"))
+    raw_member_ids = {
+        *_resolve_member_refs(
+            _string_list(profile_data.get("readFirst")),
+            all_members,
+            forbidden_refs,
+        ),
+        *_resolve_member_refs(
+            _string_list(profile_data.get("readOnDemand")),
+            all_members,
+            forbidden_refs,
+        ),
+    }
+    planned_member_ids = {
+        *_string_list(plan.get("readFirst")),
+        *_string_list(plan.get("readOnDemand")),
+    }
+    return sorted(raw_member_ids - planned_member_ids)
+
+
+def _dedupe_strings(values: Sequence[str]) -> list[str]:
+    result: list[str] = []
+    for value in values:
+        _append_unique(result, value)
+    return result
 
 
 def _string_list(value: Any) -> list[str]:
@@ -743,10 +779,9 @@ def _visible_index_entries(value: Any, visible_member_ids: set[str]) -> list[dic
 
 
 def _missing_index_member_refs(
-    package_path: str | Path,
+    ai_index: dict[str, Any],
     members: Sequence[ArtifactMember],
 ) -> list[str]:
-    ai_index = _read_ai_index_root(package_path)
     member_ids = {member.id for member in members}
     missing: list[str] = []
     for key in ("entityIndex", "chunkRefs"):
@@ -833,8 +868,6 @@ def _find_scene_in_read_first_members(
     for member_id in read_first_member_ids:
         member = members_by_id.get(member_id)
         if _member_requires_private_seat_handling(member):
-            if member is not None:
-                _record_private_member_omission(omitted_members, member)
             continue
         scenario_data = scenario_cache.get(member_id)
         if scenario_data is None:
@@ -1030,15 +1063,7 @@ def _read_authorized_private_member(
         if "seatId" in private_payload and payload_seat_id != request.current_seat_id:
             return None
         return private_payload
-    fallback_audience = _seat_specific_audience_for_request(manifest_source, request)
-    if fallback_audience is None:
-        return None
-    fallback_payload = _read_json_member(reader, member_id, fallback_audience)
-    if not isinstance(fallback_payload, dict):
-        return None
-    if fallback_payload.get("seatId") != request.current_seat_id:
-        return None
-    return fallback_payload
+    return None
 
 
 def _private_member_visible_to_current_seat(

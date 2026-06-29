@@ -345,6 +345,63 @@ def test_reader_ai_index_filters_metadata_with_package_visibility_policy(tmp_pat
     assert "private chunk summary" not in repr(plan)
 
 
+def test_reader_ai_index_document_returns_unfiltered_root(tmp_path):
+    public_member = make_member("scenario.main", "scenario")
+    private_member = make_member("private.seat-s1.log", "run-seat-private-log", "seat")
+    spec = ArtifactPackageSpec(
+        manifest=ArtifactManifest(
+            artifact_format_version="1.0",
+            package_kind="artifact-package",
+            domain_type="scenario",
+            schema_version="1.0",
+            id="scenario.raw-ai-index",
+            title="Raw AI Index",
+            stage=PackageStage(produced_by="build", handoff_to="prepare"),
+            primary_member_id="scenario.main",
+            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+            source={},
+            capabilities={},
+            dependencies=[],
+        ),
+        members=[public_member, private_member],
+        ai_index={
+            "readProfiles": {
+                "run": {
+                    "readFirst": ["scenario.main", "private.seat-s1.log"],
+                    "optionalRefs": [],
+                }
+            },
+            "entityIndex": [
+                {"memberId": "private.seat-s1.log", "summary": "private raw summary"},
+            ],
+            "chunkRefs": [],
+        },
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[
+                VisibilityRule(member="scenario.main", audience="group"),
+                VisibilityRule(member="private.seat-s1.log", audience="seat", seat_id="s1"),
+            ],
+        ),
+        provenance={},
+        member_contents={
+            "scenario.main": {},
+            "private.seat-s1.log": {},
+        },
+    )
+    written = ArtifactPackageWriter(tmp_path).write(spec)
+
+    ai_index = ArtifactPackageReader(written.path).ai_index_document()
+
+    assert ai_index["readProfiles"]["run"]["readFirst"] == [
+        "scenario.main",
+        "private.seat-s1.log",
+    ]
+    assert ai_index["entityIndex"] == [
+        {"memberId": "private.seat-s1.log", "summary": "private raw summary"},
+    ]
+
+
 def test_reader_ai_index_filters_forbidden_refs_with_package_visibility_policy(tmp_path):
     public_member = make_member("scenario.main", "scenario")
     private_member = make_member("private.seat-s1.log", "run-seat-private-log", "seat")

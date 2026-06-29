@@ -259,18 +259,20 @@ class ArtifactPackageReader:
 
     def ai_index(self, audience: AudienceContext, profile: str) -> dict[str, Any]:
         self._ensure_root_files()
-        try:
-            ai_index = self._read_json_root("ai-index.json", reason="artifact_ai_index_invalid")
-        except ArtifactPackageError:
-            raise
-        except (TypeError, ValueError, json.JSONDecodeError) as error:
-            raise _wrap_parse_error("artifact_ai_index_invalid", "ai-index.json", error) from error
+        ai_index = self.ai_index_document()
         return read_plan_for_profile(
             ai_index,
             self.all_members(),
             audience,
             profile,
             visibility_policy=self._visibility_policy(),
+        )
+
+    def ai_index_document(self) -> dict[str, Any]:
+        self._ensure_root_files()
+        return self._read_json_object_root(
+            "ai-index.json",
+            reason="artifact_ai_index_invalid",
         )
 
     def _ensure_visible(self, member: ArtifactMember, audience: AudienceContext) -> None:
