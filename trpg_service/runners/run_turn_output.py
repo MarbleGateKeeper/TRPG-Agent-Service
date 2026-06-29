@@ -3,6 +3,7 @@ import re
 from dataclasses import dataclass
 
 from trpg_service.floor.audience import AudienceEnvelope
+from trpg_service.runners.run_state_validation import RunStateInvariantContext
 
 
 _PATCH_BLOCK_PATTERN = re.compile(
@@ -17,6 +18,7 @@ class RunTurnOutput:
     run_state_patch: dict | None = None
     safety_blocked: bool = False
     safety_reason: str | None = None
+    run_state_invariant_context: RunStateInvariantContext = RunStateInvariantContext()
 
 
 def split_run_state_patch(text: str) -> tuple[str, dict | None]:

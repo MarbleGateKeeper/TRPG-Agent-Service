@@ -15,6 +15,7 @@ from trpg_service.artifact_packages import (
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.runners.run_state_patch import apply_run_state_patch
 from trpg_service.runners.run_state_validation import (
+    MISSING_MANDATORY_RULE_CALL,
     RUN_STATE_PATCH_FORBIDDEN_PATH,
     RUN_STATE_PATCH_INVALID_MEMORY_SHAPE,
     RUN_STATE_PATCH_INVALID_SHAPE,
@@ -260,6 +261,52 @@ def test_register_next_run_allows_safe_visible_output_when_patch_is_rejected(
     assert trace_entry["status"] == "rejected"
     assert trace_entry["reasons"] == [RUN_STATE_PATCH_INVALID_MEMORY_SHAPE]
     assert trace_entry["safeVisibleOutputAllowed"] is True
+
+
+def test_register_next_run_rejects_model_rule_trace_for_rule_controlled_patch(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    prepared_package, manifest = write_prepared_session_package_with_rule_abi(
+        tmp_path / "observatory-rule.artifact-package.zip"
+    )
+    run = create_run_with_prepared_package(
+        db_session,
+        artifact_root,
+        prepared_package,
+        manifest,
+    )
+
+    next_artifact = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[{"seat": "s1", "channel": "public", "text": "The foe strikes."}],
+        envelopes=[AudienceEnvelope(kind="public", text="The blow lands.")],
+        run_state_patch={
+            "edits": [{"op": "set", "path": "party.0.stats.hp", "value": 4}],
+            "ruleTrace": [
+                {
+                    "ruleRef": "model-authored.damage",
+                    "paths": ["party.0.stats.hp"],
+                }
+            ],
+        },
+    )
+
+    assert next_artifact is not None
+    package = read_run_package(next_artifact.path)
+    assert package["gm_state"]["party"][0]["stats"]["hp"] == 5
+    assert package["public_log"][0]["outputs"] == [
+        {"kind": "public", "seatKeys": [], "text": "The blow lands."}
+    ]
+    trace_entry = package["patch_trace"][0]
+    assert trace_entry["status"] == "rejected"
+    assert trace_entry["reasons"] == [MISSING_MANDATORY_RULE_CALL]
+    assert trace_entry["rejectedEdits"] == [
+        {"op": "set", "path": "party.0.stats.hp"}
+    ]
 
 
 def test_register_next_run_does_not_mutate_state_with_rejected_patch(
@@ -570,6 +617,137 @@ def write_prepared_session_package_with_content_rules(path: Path) -> tuple[Path,
                 }
             },
             "dependency.rule.1.member.3": {},
+        },
+    )
+    written = ArtifactPackageWriter(path.parent).write(spec, file_name=path.name)
+    return written.path, manifest.to_json_dict()
+
+
+def write_prepared_session_package_with_rule_abi(path: Path) -> tuple[Path, dict]:
+    run_state = {
+        "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
+        "activeScenario": {"scenarioId": "observatory"},
+        "worldState": {"basePins": [], "overlay": {}},
+        "party": [
+            {
+                "id": "pc1",
+                "stats": {"hp": 5},
+                "resourceRanges": {"hp": {"min": 0, "max": 10}},
+            }
+        ],
+        "sessionLog": [],
+    }
+    rule_engine = {
+        "runtime": {
+            "language": "python",
+            "entryMemberId": "dependency.rule.1.entry",
+            "timeoutMs": 5000,
+            "network": "deny",
+            "filesystem": "package-readonly",
+        },
+        "exports": {
+            "resolve": {
+                "requestSchemaMemberId": "dependency.rule.1.request-schema",
+                "resultSchemaMemberId": "dependency.rule.1.result-schema",
+            }
+        },
+        "controlledPaths": ["party.*.stats.hp"],
+    }
+    manifest = ArtifactManifest(
+        artifact_format_version="1.0",
+        package_kind="artifact-package",
+        domain_type="prepared-session",
+        schema_version="0.1",
+        id="observatory.rule-prepared-session",
+        title="observatory rule prepared session",
+        stage=PackageStage(produced_by="prepare", handoff_to="run"),
+        primary_member_id="session.public",
+        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        source={"type": "test"},
+        capabilities={},
+        dependencies=[
+            {
+                "role": "rule-engine",
+                "package": "risk-die",
+                "version": "1.0",
+                "file": "deps/risk-die/rule-package.json",
+                "members": [
+                    "deps/risk-die/engine.py",
+                    "deps/risk-die/request.schema.json",
+                    "deps/risk-die/result.schema.json",
+                ],
+                "ruleEngine": rule_engine,
+            }
+        ],
+    )
+    spec = ArtifactPackageSpec(
+        manifest=manifest,
+        members=[
+            package_member("session.public", "session-public", "content/session-public.json"),
+            package_member("scenario.carried", "scenario", "content/scenario.json"),
+            package_member("run.initial-public", "run-public", "runtime/initial-public.json"),
+            package_member(
+                "run.initial-gm",
+                "run-gm",
+                "runtime/initial-gm.json",
+                visibility="gm",
+            ),
+            package_member(
+                "dependency.rule.1.manifest",
+                "rule-package-manifest",
+                "deps/risk-die/rule-package.json",
+            ),
+            package_member(
+                "dependency.rule.1.entry",
+                "rule-entry",
+                "deps/risk-die/engine.py",
+            ),
+            package_member(
+                "dependency.rule.1.request-schema",
+                "rule-schema",
+                "deps/risk-die/request.schema.json",
+            ),
+            package_member(
+                "dependency.rule.1.result-schema",
+                "rule-schema",
+                "deps/risk-die/result.schema.json",
+            ),
+        ],
+        ai_index={
+            "readProfiles": {
+                "run": {
+                    "readFirst": [
+                        "session.public",
+                        "scenario.carried",
+                        "run.initial-public",
+                        "run.initial-gm",
+                    ],
+                    "readOnDemand": [],
+                }
+            }
+        },
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[
+                VisibilityRule(member="session.public", audience="group"),
+                VisibilityRule(member="scenario.carried", audience="group"),
+                VisibilityRule(member="run.initial-public", audience="group"),
+                VisibilityRule(member="run.initial-gm", audience="gm"),
+                VisibilityRule(member="dependency.rule.1.*", audience="group"),
+                VisibilityRule(member="dependency.rule.1.*", audience="service"),
+                VisibilityRule(member="dependency.rule.1.*", audience="audit"),
+            ],
+        ),
+        provenance={"producingStage": "prepare"},
+        member_contents={
+            "session.public": {"meta": {"scenarioId": "observatory"}},
+            "scenario.carried": {"meta": {"scenarioId": "observatory"}},
+            "run.initial-public": run_state,
+            "run.initial-gm": run_state,
+            "dependency.rule.1.manifest": {"meta": {"id": "risk-die", "version": "1.0"}},
+            "dependency.rule.1.entry": "def resolve(request, state):\n    return {'edits': [], 'trace': {}}\n",
+            "dependency.rule.1.request-schema": {"type": "object", "properties": {}},
+            "dependency.rule.1.result-schema": {"type": "object", "properties": {}},
         },
     )
     written = ArtifactPackageWriter(path.parent).write(spec, file_name=path.name)

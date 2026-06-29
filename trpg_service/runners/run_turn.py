@@ -3,13 +3,20 @@ from pathlib import Path
 import json
 import re
 
+from trpg_service.artifact_packages.models import ArtifactPackageError
 from trpg_service.ai.providers.base import ModelProvider, ModelRequest
 from trpg_service.floor.audience import AudienceEnvelope
+from trpg_service.runners.rule_abi import RuleAbi, load_rule_abis_from_package
+from trpg_service.runners.rule_routing import (
+    rule_routing_decision,
+    successful_rule_trace_paths,
+)
 from trpg_service.runners.run_context import (
     RunContextError,
     load_prepared_bundle_context,
     load_run_state,
 )
+from trpg_service.runners.run_state_validation import RunStateInvariantContext
 from trpg_service.runners.runtime_context import (
     BudgetedRuntimeContext,
     ResolvedRuntimeContext,
@@ -178,7 +185,11 @@ class RunTurnRunner:
             safety_terms,
         )
         if not self._needs_repair(response.text, output):
-            return output
+            return self._with_rule_invariant_context(
+                output,
+                prepared_paths=prepared_paths,
+                tool_results=tool_results,
+            )
 
         repair_response = await self.provider.complete(
             ModelRequest(
@@ -188,7 +199,7 @@ class RunTurnRunner:
                 metadata={"repairOf": run_id},
             )
         )
-        return self._apply_safety_gate(
+        repaired_output = self._apply_safety_gate(
             self._parse_output(
                 repair_response.text,
                 tool_results,
@@ -196,6 +207,11 @@ class RunTurnRunner:
                 resolved_context.pc_id_to_seat_key,
             ),
             safety_terms,
+        )
+        return self._with_rule_invariant_context(
+            repaired_output,
+            prepared_paths=prepared_paths,
+            tool_results=tool_results,
         )
 
     def _prompt_messages(
@@ -368,6 +384,36 @@ class RunTurnRunner:
     ) -> RunTurnOutput:
         return apply_safety_gate(output, safety_terms)
 
+    def _with_rule_invariant_context(
+        self,
+        output: RunTurnOutput,
+        *,
+        prepared_paths: list,
+        tool_results: list[dict],
+    ) -> RunTurnOutput:
+        rule_abis = _load_rule_abis(prepared_paths)
+        controlled_paths = _rule_controlled_paths(rule_abis)
+        decision = rule_routing_decision(
+            patch=output.run_state_patch,
+            rule_abis=rule_abis,
+            tool_results=tool_results,
+        )
+        context = RunStateInvariantContext(
+            rule_controlled_paths=frozenset(controlled_paths),
+            successful_rule_trace_paths=successful_rule_trace_paths(
+                tool_results=tool_results
+            ),
+        )
+        if not decision.required and not controlled_paths and not context.successful_rule_trace_paths:
+            context = output.run_state_invariant_context
+        return RunTurnOutput(
+            envelopes=output.envelopes,
+            run_state_patch=output.run_state_patch,
+            safety_blocked=output.safety_blocked,
+            safety_reason=output.safety_reason,
+            run_state_invariant_context=context,
+        )
+
     def _safety_terms(
         self,
         prepared_contexts: list,
@@ -390,6 +436,25 @@ def _legacy_initial_run_state(prepared_contexts: list) -> dict | None:
         if isinstance(run_state, dict):
             return run_state
     return None
+
+
+def _load_rule_abis(prepared_paths: list) -> tuple[RuleAbi, ...]:
+    abis: list[RuleAbi] = []
+    for path in prepared_paths:
+        try:
+            abis.extend(load_rule_abis_from_package(path))
+        except (ArtifactPackageError, OSError, ValueError):
+            continue
+    return tuple(abis)
+
+
+def _rule_controlled_paths(rule_abis: tuple[RuleAbi, ...]) -> tuple[str, ...]:
+    paths: list[str] = []
+    for abi in rule_abis:
+        for controlled_path in abi.controlled_paths:
+            if controlled_path and controlled_path not in paths:
+                paths.append(controlled_path)
+    return tuple(paths)
 
 
 def _current_seat_id(messages: list[dict]) -> str | None:

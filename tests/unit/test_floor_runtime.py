@@ -61,8 +61,23 @@ class RecordingRunStateStore:
     def __init__(self):
         self.persisted_turns = []
 
-    def persist_turn(self, run_id, messages, envelopes, run_state_patch=None):
+    def persist_turn(
+        self,
+        run_id,
+        messages,
+        envelopes,
+        run_state_patch=None,
+        run_state_invariant_context=None,
+    ):
         self.persisted_turns.append((run_id, messages, envelopes, run_state_patch))
+
+
+def prompt_content(request) -> str:
+    return "\n".join(
+        message.get("content", "")
+        for message in request.messages
+        if isinstance(message, dict)
+    )
 
 
 @pytest.mark.asyncio
@@ -316,7 +331,7 @@ async def test_private_messages_from_joined_user_enter_run_batch_as_private():
     assert runtime.messages["301"].seat_key == "s1"
     assert runtime.messages["301"].table_id == "table_bound"
     assert runtime.messages["301"].run_id == "run_bound"
-    prompt = provider.requests[0].messages[2]["content"]
+    prompt = prompt_content(provider.requests[0])
     assert '"channel":"private"' in prompt
     assert '"seat":"s1"' in prompt
     assert "I palm the brass key." in prompt
@@ -418,7 +433,9 @@ async def test_go_passes_material_reader_to_run_turn():
         }
     ]
     assert len(provider.requests) == 2
-    assert "A sealed note says the door is already open." in provider.requests[1].messages[2]["content"]
+    assert "A sealed note says the door is already open." in prompt_content(
+        provider.requests[1]
+    )
     assert actions[0]["params"]["message"] == "The note changes the answer."
 
 
@@ -668,7 +685,7 @@ async def test_settle_after_safety_rewrite_only_uses_post_rewrite_messages():
     await runtime.handle_event(group_message("I check the window instead.", user_id=200, message_id=304))
     settled = await runtime.handle_event(group_message("/go", user_id=200, message_id=305))
 
-    prompt = provider.requests[0].messages[2]["content"]
+    prompt = prompt_content(provider.requests[0])
     assert len(settled) == 1
     assert settled[0]["params"]["message"] == "Noted."
     assert "I check the window instead." in prompt

@@ -55,6 +55,7 @@ def apply_safety_gate(
         run_state_patch=None if safety_reason is not None else output.run_state_patch,
         safety_blocked=safety_reason is not None,
         safety_reason=safety_reason,
+        run_state_invariant_context=output.run_state_invariant_context,
     )
 
 

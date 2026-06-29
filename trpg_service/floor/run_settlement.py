@@ -137,6 +137,7 @@ class RunSettlementController:
                 turn_messages,
                 envelopes,
                 run_turn_output.run_state_patch,
+                run_turn_output.run_state_invariant_context,
             )
         plan = create_delivery_plan(context.table_id, envelopes)
         record_controls(run_controls, context.run_id, plan.controls)

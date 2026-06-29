@@ -22,6 +22,11 @@ from trpg_service.artifact_packages import (
     VisibilityRule,
 )
 import trpg_service.runners.rule_tools as rule_tools_module
+from trpg_service.runners.rule_abi import RuleAbi
+from trpg_service.runners.rule_routing import (
+    rule_routing_decision,
+    successful_rule_trace_paths,
+)
 from trpg_service.runners.rule_tools import resolve_rule_request
 
 
@@ -486,6 +491,105 @@ def test_rule_abi_loads_from_artifact_package_capabilities(tmp_path):
     assert legacy_abi.timeout_ms == 5000
     assert legacy_abi.request_schema_member_id == "rule.resolve-request-schema"
     assert legacy_abi.result_schema_member_id == "rule.resolve-result-schema"
+
+
+def test_rule_routing_requires_rule_call_for_controlled_numeric_path():
+    abi = _routing_abi(controlled_paths=("party.*.stats.hp",))
+
+    decision = rule_routing_decision(
+        patch={"edits": [{"op": "set", "path": "party.0.stats.hp", "value": 6}]},
+        rule_abis=[abi],
+        tool_results=[],
+    )
+
+    assert decision.required is True
+    assert decision.reason == "missing_mandatory_rule_call"
+    assert decision.rule_package_id == "risk-die"
+    assert decision.controlled_paths == ("party.*.stats.hp",)
+    assert decision.missing_paths == ("party.0.stats.hp",)
+
+
+def test_rule_routing_accepts_patch_when_successful_rule_trace_matches_edit():
+    tool_result = {
+        "requestId": "req_rule",
+        "tool": "resolve_rule",
+        "status": "ok",
+        "package": "risk-die",
+        "result": {
+            "edits": [{"op": "set", "path": "party.0.stats.hp", "value": 7}],
+            "trace": {"ruleRef": "risk-die.damage"},
+        },
+    }
+
+    decision = rule_routing_decision(
+        patch={"edits": [{"op": "set", "path": "party.0.stats.hp", "value": 7}]},
+        rule_abis=[_routing_abi(controlled_paths=("party.*.stats.hp",))],
+        tool_results=[tool_result],
+    )
+
+    assert decision.required is True
+    assert decision.reason is None
+    assert decision.controlled_paths == ("party.*.stats.hp",)
+    assert decision.missing_paths == ()
+    assert successful_rule_trace_paths(tool_results=[tool_result]) == frozenset(
+        {"party.0.stats.hp"}
+    )
+
+
+def test_rule_routing_rejects_model_only_rule_trace_for_controlled_path():
+    decision = rule_routing_decision(
+        patch={
+            "edits": [{"op": "set", "path": "party.0.stats.hp", "value": 6}],
+            "ruleTrace": [
+                {
+                    "requestId": "model_forged",
+                    "rulePackId": "risk-die",
+                    "ruleRef": "risk-die.damage",
+                    "paths": ["party.0.stats.hp"],
+                }
+            ],
+        },
+        rule_abis=[_routing_abi(controlled_paths=("party.*.stats.hp",))],
+        tool_results=[],
+    )
+
+    assert decision.required is True
+    assert decision.reason == "missing_mandatory_rule_call"
+    assert decision.missing_paths == ("party.0.stats.hp",)
+
+
+def test_rule_routing_ignores_non_ok_rule_result_for_controlled_path():
+    decision = rule_routing_decision(
+        patch={"edits": [{"op": "set", "path": "party.0.stats.hp", "value": 6}]},
+        rule_abis=[_routing_abi(controlled_paths=("party.*.stats.hp",))],
+        tool_results=[
+            {
+                "requestId": "req_rule",
+                "tool": "resolve_rule",
+                "status": "rule_execution_error",
+                "package": "risk-die",
+                "result": {
+                    "edits": [{"op": "set", "path": "party.0.stats.hp", "value": 6}]
+                },
+            }
+        ],
+    )
+
+    assert decision.required is True
+    assert decision.reason == "missing_mandatory_rule_call"
+    assert successful_rule_trace_paths(tool_results=[]) == frozenset()
+
+
+def _routing_abi(*, controlled_paths: tuple[str, ...]) -> RuleAbi:
+    return RuleAbi(
+        package_id="risk-die",
+        version="1.0",
+        entry_member_id="rule.entry",
+        timeout_ms=5000,
+        request_schema_member_id="rule.resolve-request-schema",
+        result_schema_member_id="rule.resolve-result-schema",
+        controlled_paths=controlled_paths,
+    )
 
 
 def test_rule_abi_loads_carried_rule_from_prepared_session_package(tmp_path):

@@ -1,16 +1,30 @@
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from zipfile import ZipFile
 
 import pytest
 
+from trpg_service.artifact_packages import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    ArtifactPackageWriter,
+    PackageStage,
+    VisibilityPolicy,
+    VisibilityRule,
+)
 from trpg_service.ai.providers.base import ModelRequest, ModelResponse
 from trpg_service.adapters.napcat.onebot_events import normalize_event
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.runners.run_turn import RunTurnRunner
 from trpg_service.runners.run_context import RunContextError, load_prepared_bundle_context
+from trpg_service.runners.run_state_validation import (
+    MISSING_MANDATORY_RULE_CALL,
+    RunStatePatchValidator,
+)
 import trpg_service.runners.runtime_context as runtime_context_module
 from trpg_service.runners.runtime_context import (
     BudgetedRuntimeContext,
@@ -279,6 +293,103 @@ def write_secret_objective_prepared_bundle(path: Path) -> Path:
     return path
 
 
+def write_runtime_rule_package(path: Path) -> Path:
+    manifest = ArtifactManifest(
+        artifact_format_version="1.0",
+        package_kind="artifact-package",
+        domain_type="rule-package",
+        schema_version="1.0",
+        id="risk-die",
+        title="Risk Die",
+        stage=PackageStage(produced_by="build", handoff_to="run"),
+        primary_member_id="rule.entry",
+        created_at=datetime(2026, 6, 29, tzinfo=timezone.utc),
+        source={"type": "unit-test"},
+        capabilities={
+            "ruleEngine": {
+                "runtime": {
+                    "language": "python",
+                    "entryMemberId": "rule.entry",
+                    "timeoutMs": 5000,
+                    "network": "deny",
+                    "filesystem": "package-readonly",
+                },
+                "exports": {
+                    "resolve": {
+                        "requestSchemaMemberId": "rule.request-schema",
+                        "resultSchemaMemberId": "rule.result-schema",
+                    }
+                },
+                "controlledPaths": ["party.*.stats.hp"],
+            }
+        },
+        dependencies=[],
+    )
+    spec = ArtifactPackageSpec(
+        manifest=manifest,
+        members=[
+            _runtime_rule_member("rule.entry", "content/engine.py", "rule-entry"),
+            _runtime_rule_member(
+                "rule.request-schema",
+                "schemas/request.schema.json",
+                "rule-schema",
+            ),
+            _runtime_rule_member(
+                "rule.result-schema",
+                "schemas/result.schema.json",
+                "rule-schema",
+            ),
+        ],
+        ai_index={"readProfiles": {"run": {"readFirst": ["rule.entry"]}}},
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[
+                VisibilityRule(member="rule.*", audience="group"),
+                VisibilityRule(member="rule.*", audience="service"),
+                VisibilityRule(member="rule.*", audience="audit"),
+            ],
+        ),
+        provenance={"type": "unit-test"},
+        member_contents={
+            "rule.entry": "def resolve(request, state):\n    return {'edits': [], 'trace': {}}\n",
+            "rule.request-schema": {"type": "object", "properties": {}},
+            "rule.result-schema": {"type": "object", "properties": {}},
+        },
+    )
+    return ArtifactPackageWriter(path.parent).write(spec, file_name=path.name).path
+
+
+def _runtime_rule_member(member_id: str, path: str, role: str) -> ArtifactMember:
+    return ArtifactMember(
+        id=member_id,
+        path=path,
+        role=role,
+        media_type="text/x-python" if path.endswith(".py") else "application/json",
+        schema=None,
+        sha256="",
+        size_bytes=0,
+        visibility="group",
+        summary=member_id,
+        read_priority="read-first",
+    )
+
+
+def _runner_validation_state() -> dict:
+    return {
+        "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
+        "activeScenario": {"scenarioId": "demo"},
+        "worldState": {"basePins": [], "overlay": {}},
+        "party": [
+            {
+                "id": "pc1",
+                "stats": {"hp": 5},
+                "resourceRanges": {"hp": {"min": 0, "max": 10}},
+            }
+        ],
+        "sessionLog": [],
+    }
+
+
 def test_load_prepared_bundle_context_reads_manifest_session_scenario_and_run(tmp_path):
     bundle = write_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
 
@@ -518,6 +629,7 @@ def test_merge_rule_tool_patch_preserves_model_trace_and_rule_outputs():
                 "rulePackId": "obsidian-d6",
                 "ruleRef": "obsidian-d6.check",
                 "trace": {"total": 12},
+                "paths": ["worldState.overlay.clocks"],
             },
         ],
         "edits": [
@@ -1482,6 +1594,7 @@ async def test_run_turn_runner_allows_chained_model_tool_requests(tmp_path):
                 "rulePackId": "obsidian-d6",
                 "ruleRef": "obsidian-d6.check",
                 "trace": {"total": 12},
+                "paths": ["worldState.overlay.clocks"],
             }
         ],
     }
@@ -1543,6 +1656,7 @@ async def test_run_turn_runner_merges_rule_engine_edits_and_trace_into_patch(tmp
                 "rulePackId": "obsidian-d6",
                 "ruleRef": "obsidian-d6.check",
                 "trace": {"total": 12},
+                "paths": ["worldState.overlay.clocks"],
             }
         ],
     }
@@ -1625,6 +1739,7 @@ async def test_run_turn_runner_preserves_model_rule_trace_when_merging_rule_engi
                 "rulePackId": "obsidian-d6",
                 "ruleRef": "obsidian-d6.check",
                 "trace": {"total": 12},
+                "paths": ["worldState.overlay.clocks"],
             },
         ],
     }
@@ -1687,6 +1802,7 @@ async def test_run_turn_runner_repairs_malformed_model_patch_even_with_rule_patc
                 "rulePackId": "obsidian-d6",
                 "ruleRef": "obsidian-d6.check",
                 "trace": {"total": 12},
+                "paths": ["worldState.overlay.clocks"],
             }
         ],
     }
@@ -1753,6 +1869,127 @@ async def test_run_turn_runner_extracts_patch_without_delivering_it():
             }
         ]
     }
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_rejects_numeric_patch_without_resolve_rule(tmp_path):
+    package = write_runtime_rule_package(tmp_path / "risk-die.artifact-package.zip")
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "deliveries": [
+                    {"audience": "public", "text": "The blow lands, but HP is not settled."}
+                ],
+                "runStatePatch": {
+                    "edits": [
+                        {"op": "set", "path": "party.0.stats.hp", "value": 4}
+                    ],
+                    "ruleTrace": [
+                        {
+                            "ruleRef": "model-authored.damage",
+                            "paths": ["party.0.stats.hp"],
+                        }
+                    ],
+                },
+            }
+        )
+    )
+    runner = RunTurnRunner(provider=provider)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["risk-die"],
+        messages=[{"seat": "s1", "channel": "public", "text": "The foe hits me."}],
+        prepared_bundle_paths=[package],
+    )
+
+    validation = RunStatePatchValidator().validate(
+        run_state=_runner_validation_state(),
+        patch=output.run_state_patch,
+        context=output.run_state_invariant_context,
+    )
+
+    assert output.envelopes[0].text == "The blow lands, but HP is not settled."
+    assert validation.ok is False
+    assert validation.reasons == (MISSING_MANDATORY_RULE_CALL,)
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_persists_rule_tool_edits_with_trace(tmp_path):
+    package = write_runtime_rule_package(tmp_path / "risk-die.artifact-package.zip")
+    provider = SequencedProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "req_rule",
+                            "tool": "resolve_rule",
+                            "package": "risk-die",
+                            "request": {"kind": "damage"},
+                            "state": {"party": [{"stats": {"hp": 5}}]},
+                        }
+                    ]
+                }
+            ),
+            json.dumps(
+                {
+                    "deliveries": [
+                        {"audience": "public", "text": "The rule result lowers HP."}
+                    ]
+                }
+            ),
+        ]
+    )
+
+    def resolve_rule(request: dict) -> dict:
+        return {
+            "requestId": request["id"],
+            "tool": "resolve_rule",
+            "status": "ok",
+            "package": "risk-die",
+            "result": {
+                "edits": [
+                    {"op": "set", "path": "party.0.stats.hp", "value": 4}
+                ],
+                "trace": {"ruleRef": "risk-die.damage", "trace": {"outcome": "hit"}},
+            },
+        }
+
+    runner = RunTurnRunner(provider=provider, rule_resolver=resolve_rule)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["risk-die"],
+        messages=[{"seat": "s1", "channel": "public", "text": "The foe hits me."}],
+        prepared_bundle_paths=[package],
+    )
+
+    validation = RunStatePatchValidator().validate(
+        run_state=_runner_validation_state(),
+        patch=output.run_state_patch,
+        context=output.run_state_invariant_context,
+    )
+
+    assert output.run_state_patch == {
+        "edits": [{"op": "set", "path": "party.0.stats.hp", "value": 4}],
+        "ruleTrace": [
+            {
+                "requestId": "req_rule",
+                "rulePackId": "risk-die",
+                "ruleRef": "risk-die.damage",
+                "trace": {"outcome": "hit"},
+                "paths": ["party.0.stats.hp"],
+            }
+        ],
+    }
+    assert output.run_state_invariant_context.rule_controlled_paths == frozenset(
+        {"party.*.stats.hp"}
+    )
+    assert output.run_state_invariant_context.successful_rule_trace_paths == frozenset(
+        {"party.0.stats.hp"}
+    )
+    assert validation.ok is True
 
 
 @pytest.mark.asyncio

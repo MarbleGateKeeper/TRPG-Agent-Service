@@ -21,6 +21,7 @@ from trpg_service.floor.delivery_plan import Delivery
 from trpg_service.floor.outbox import Outbox
 from trpg_service.floor.run_commands import RunCommandController
 from trpg_service.floor.run_settlement import RunSettlementController
+from trpg_service.runners.run_state_validation import RunStateInvariantContext
 from trpg_service.floor.safety_pause import RunControlState
 from trpg_service.floor.safety_pause import SafetyPauseController
 from trpg_service.floor.seats import SeatManager
@@ -96,6 +97,7 @@ class RunStateStore(Protocol):
         messages: list[dict],
         envelopes: list[AudienceEnvelope],
         run_state_patch: dict | None = None,
+        run_state_invariant_context: RunStateInvariantContext | None = None,
     ) -> None:
         raise NotImplementedError
 

@@ -1,3 +1,6 @@
+from trpg_service.runners.rule_routing import successful_rule_trace_paths
+
+
 def merge_rule_tool_patch(
     model_patch: dict | None,
     tool_results: list[dict],
@@ -37,8 +40,13 @@ def _patch_from_rule_tool_results(tool_results: list[dict]) -> dict | None:
         result = tool_result.get("result")
         if not isinstance(result, dict):
             continue
-        edits.extend(_safe_rule_edits(result.get("edits")))
-        trace_entry = _safe_rule_trace_entry(tool_result, result.get("trace"))
+        safe_edits = _safe_rule_edits(result.get("edits"))
+        edits.extend(safe_edits)
+        trace_entry = _safe_rule_trace_entry(
+            tool_result,
+            result.get("trace"),
+            paths=successful_rule_trace_paths(tool_results=[tool_result]),
+        )
         if trace_entry is not None:
             rule_trace.append(trace_entry)
     if not edits and not rule_trace:
@@ -80,7 +88,12 @@ def _safe_rule_edits(value) -> list[dict]:
     return edits
 
 
-def _safe_rule_trace_entry(tool_result: dict, value) -> dict | None:
+def _safe_rule_trace_entry(
+    tool_result: dict,
+    value,
+    *,
+    paths: frozenset[str] = frozenset(),
+) -> dict | None:
     if not isinstance(value, (dict, list)):
         return None
     entry: dict = {
@@ -98,6 +111,8 @@ def _safe_rule_trace_entry(tool_result: dict, value) -> dict | None:
         entry["trace"] = value
     if "ruleRef" not in entry:
         entry["ruleRef"] = str(tool_result.get("requestId") or "resolve_rule")
+    if paths:
+        entry["paths"] = sorted(paths)
     return {
         key: item
         for key, item in entry.items()

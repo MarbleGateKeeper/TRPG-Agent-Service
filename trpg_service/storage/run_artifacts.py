@@ -22,6 +22,7 @@ from trpg_service.artifact_packages.reader import ArtifactPackageReader
 from trpg_service.artifact_packages.writer import ArtifactPackageWriter
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.runners.content_extensions import validate_content_extensions
+from trpg_service.runners.rule_abi import load_rule_abis_from_package
 from trpg_service.runners.run_state_patch import apply_run_state_patch
 from trpg_service.runners.run_state_validation import (
     RunStateInvariantContext,
@@ -98,6 +99,7 @@ def register_next_run_after_turn(
     messages: list[dict],
     envelopes: list[AudienceEnvelope],
     run_state_patch: dict | None = None,
+    run_state_invariant_context: RunStateInvariantContext | None = None,
 ) -> ArtifactRecord | None:
     run = get_run(session, run_id)
     if run is None:
@@ -122,7 +124,12 @@ def register_next_run_after_turn(
         validation = RunStatePatchValidator().validate(
             run_state=run_state,
             patch=run_state_patch,
-            context=_run_state_invariant_context(session, run, run_state),
+            context=_run_state_invariant_context(
+                session,
+                run,
+                run_state,
+                supplied_context=run_state_invariant_context,
+            ),
         )
         patch_trace = _patch_trace_from_validation(validation)
         if not validation.ok:
@@ -293,8 +300,16 @@ def _run_state_invariant_context(
     session: Session,
     run,
     run_state: dict,
+    *,
+    supplied_context: RunStateInvariantContext | None = None,
 ) -> RunStateInvariantContext:
     scene_ids, location_ids = _known_refs_from_run_state(run_state)
+    rule_controlled_paths = set(
+        supplied_context.rule_controlled_paths if supplied_context is not None else ()
+    )
+    successful_rule_trace_paths = set(
+        supplied_context.successful_rule_trace_paths if supplied_context is not None else ()
+    )
     table = get_table(session, run.table_id)
     if table is not None and table.prepared_bundle_artifact_id:
         prepared_artifact = get_artifact(session, table.prepared_bundle_artifact_id)
@@ -304,10 +319,31 @@ def _run_state_invariant_context(
             )
             scene_ids.update(prepared_scene_ids)
             location_ids.update(prepared_location_ids)
+            rule_controlled_paths.update(
+                _rule_controlled_paths_from_prepared_artifact(prepared_artifact)
+            )
     return RunStateInvariantContext(
         known_scene_ids=frozenset(scene_ids),
         known_location_ids=frozenset(location_ids),
+        rule_controlled_paths=frozenset(rule_controlled_paths),
+        successful_rule_trace_paths=frozenset(successful_rule_trace_paths),
     )
+
+
+def _rule_controlled_paths_from_prepared_artifact(artifact: ArtifactRecord) -> set[str]:
+    if not (
+        artifact.kind == "artifact-package"
+        and artifact.domain_type in {"prepared-session", "rule-package"}
+    ):
+        return set()
+    try:
+        abis = load_rule_abis_from_package(artifact.path)
+    except (ArtifactPackageError, OSError, ValueError):
+        return set()
+    controlled_paths: set[str] = set()
+    for abi in abis:
+        controlled_paths.update(abi.controlled_paths)
+    return controlled_paths
 
 
 def _known_refs_from_run_state(run_state: dict) -> tuple[set[str], set[str]]:
