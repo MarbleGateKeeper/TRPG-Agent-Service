@@ -133,9 +133,13 @@ def _parse_iso(value) -> datetime | None:
 
 
 def _artifact_verified(material: dict) -> bool:
+    if material.get("status") != "verified":
+        return False
+    if material.get("bundleStatus") in VALID_ARTIFACT_STATUSES:
+        return True
     return (
-        material.get("status") == "verified"
-        and material.get("bundleStatus") in VALID_ARTIFACT_STATUSES
+        material.get("packageFormatVersion") == "1.0"
+        and material.get("packageKind") == "artifact-package"
     )
 
 

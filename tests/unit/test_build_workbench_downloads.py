@@ -155,6 +155,66 @@ def test_download_rejects_active_and_authorizes_sealed_workbench_artifact(tmp_pa
     assert sealed_download.filename == "observatory-sealed.scenario-bundle.zip"
 
 
+def test_download_normalizes_artifact_package_filename_suffix(tmp_path):
+    engine = _create_engine(tmp_path)
+    artifact_path = tmp_path / "observatory.zip"
+    artifact_path.write_bytes(b"artifact package bytes")
+    with session_scope(engine) as session:
+        artifact = add_artifact(
+            session,
+            ArtifactRecord(
+                kind="artifact-package",
+                project_id=None,
+                path=str(artifact_path),
+                sha256="8" * 64,
+                size_bytes=artifact_path.stat().st_size,
+                schema_name=None,
+                validation_status="valid",
+                validation_report=None,
+                bundle_status="valid",
+                bundle_manifest=None,
+                package_format_version="1.0",
+                package_kind="artifact-package",
+                domain_type="scenario",
+                stage_produced_by="build",
+                stage_handoff_to="prepare",
+                primary_member_id="scenario.main",
+                manifest={
+                    "artifactFormatVersion": "1.0",
+                    "packageKind": "artifact-package",
+                    "domainType": "scenario",
+                    "stage": {"producedBy": "build", "handoffTo": "prepare"},
+                    "primaryMemberId": "scenario.main",
+                },
+                source={
+                    "type": "build-world-stage",
+                    "stageSessionId": "stg_downloads_package",
+                    "userId": "owner-200",
+                    "groupId": "group-100",
+                },
+            ),
+        )
+        artifact_id = artifact.id
+    stage_session_id = _create_stage_session(
+        engine,
+        stage_session_id="stg_downloads_package",
+        artifact_id=artifact_id,
+        sealed=True,
+    )
+    service = BuildWorkbenchDownloadService(engine)
+
+    authorized = service.authorize_download(
+        stage_session_id=stage_session_id,
+        owner_user_id="owner-200",
+        artifact_id=artifact_id,
+        now=NOW,
+    )
+
+    assert authorized.path == artifact_path
+    assert artifact_path.exists()
+    assert authorized.filename == "observatory.artifact-package.zip"
+
+
 @pytest.mark.parametrize(
     ("row_status", "expected_reason"),
     [("archived", "workbench_archived"), ("expired", "workbench_expired")],

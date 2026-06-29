@@ -202,7 +202,7 @@ class BuildWorkbenchDownloadService:
             media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
             return AuthorizedDownload(
                 artifact_id=artifact.id,
-                filename=path.name,
+                filename=_download_filename(artifact, path),
                 media_type=media_type,
                 path=path,
                 size_bytes=artifact.size_bytes,
@@ -225,3 +225,14 @@ def _normalized_status(value) -> str | None:
         return None
     value = value.strip().casefold()
     return value or None
+
+
+def _download_filename(artifact, path: Path) -> str:
+    name = path.name
+    if getattr(artifact, "kind", None) != "artifact-package":
+        return name
+    if name.endswith(".artifact-package.zip"):
+        return name
+    if name.endswith(".zip"):
+        name = name[: -len(".zip")]
+    return f"{name}.artifact-package.zip"

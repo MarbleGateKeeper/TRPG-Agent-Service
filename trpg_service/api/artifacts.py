@@ -36,8 +36,7 @@ def _safe_validation_report(value):
 
 
 def artifact_payload(artifact) -> dict:
-    source = dict(artifact.source or {})
-    source.pop("sourcePath", None)
+    source = _safe_manifest(artifact.source or {})
     payload = {
         "id": artifact.id,
         "kind": artifact.kind,

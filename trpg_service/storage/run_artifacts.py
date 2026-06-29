@@ -74,7 +74,6 @@ def register_initial_run_from_prepared_bundle(
         source={
             "type": "prepared-session-run-state",
             "sourceArtifactId": prepared_bundle_artifact_id,
-            "sourcePath": str(prepared_path),
         },
     )
 
@@ -84,7 +83,6 @@ def register_initial_run_from_prepared_bundle(
         source={
             "type": "prepared-session-run-state",
             "sourceArtifactId": prepared_bundle_artifact_id,
-            "sourcePath": str(prepared_path),
         },
     )
 

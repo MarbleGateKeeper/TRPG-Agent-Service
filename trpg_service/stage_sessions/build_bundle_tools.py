@@ -228,12 +228,8 @@ class StageBuildBundleTools:
                 workspace=workspace,
             )
             background_package = {
-                "artifactId": artifact.id,
+                **stage_artifact_payload(artifact),
                 "draftId": draft["id"],
-                "kind": artifact.kind,
-                "domainType": artifact.domain_type,
-                "packageFormatVersion": artifact.package_format_version,
-                "validationStatus": artifact.validation_status,
             }
             background_package_workspace = {**background_package, "path": artifact.path}
             registrar.record_sealed_workbench_artifact(
@@ -389,12 +385,8 @@ class StageBuildBundleTools:
                 source_verification=rule_package_verification,
             )
             rule_package = {
-                "artifactId": artifact.id,
+                **stage_artifact_payload(artifact),
                 "draftId": draft["id"],
-                "kind": artifact.kind,
-                "domainType": artifact.domain_type,
-                "packageFormatVersion": artifact.package_format_version,
-                "validationStatus": artifact.validation_status,
             }
             rule_package_workspace = {
                 **rule_package,

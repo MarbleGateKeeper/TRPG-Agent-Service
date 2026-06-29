@@ -472,6 +472,43 @@ def test_readiness_includes_material_and_artifact_blockers():
     )
 
 
+def test_readiness_accepts_verified_v1_package_material_without_legacy_bundle_status():
+    workspace = {
+        "draftVersions": [
+            _scenario_draft(
+                {"premise": "The vault is awake."},
+                draft_id="draft_scn_1",
+                version=1,
+            )
+        ],
+        "buildWorkbench": {
+            "selectedMaterialIds": ["mat_v1_package"],
+            "materials": [
+                {
+                    "id": "mat_v1_package",
+                    "status": "verified",
+                    "artifactId": "art_v1_package",
+                    "packageFormatVersion": "1.0",
+                    "packageKind": "artifact-package",
+                    "domainType": "scenario",
+                    "retentionExpiresAt": "2999-01-01T00:00:00+00:00",
+                },
+            ],
+        },
+        "buildWorkspace": _passing_scenario_build_workspace("draft_scn_1", 1),
+    }
+    _accept_current_review_blocks(workspace)
+
+    readiness = build_workbench_readiness(workspace, "scenario")
+
+    assert readiness["ready"] is True
+    assert readiness["materials"] == {"expired": 0, "unverifiedArtifacts": 0}
+    assert not any(
+        blocker["reason"] == "unverified_selected_artifact"
+        for blocker in readiness["blockers"]
+    )
+
+
 def test_readiness_blocks_missing_build_confirmations_and_canon_fidelity():
     workspace = {
         "draftVersions": [

@@ -1055,6 +1055,9 @@ def test_register_initial_run_enriches_party_with_session_seats(
         public_state = json.loads(archive.read("runtime/current-public.json").decode("utf-8"))
         gm_state = json.loads(archive.read("runtime/current-gm.json").decode("utf-8"))
     assert manifest["domainType"] == "run-state"
+    assert manifest["source"]["sourceArtifactId"] == "prepared_demo"
+    assert "sourcePath" not in manifest["source"]
+    assert str(tmp_path) not in json.dumps(manifest)
     assert {member["id"] for member in members} >= {
         "run.current-public",
         "run.current-gm",

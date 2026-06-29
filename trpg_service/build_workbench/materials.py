@@ -542,8 +542,7 @@ def safe_artifact_summary(engine: Engine, artifact_id: str | None) -> dict | Non
         artifact = get_artifact(session, artifact_id)
         if artifact is None:
             return None
-        source = dict(artifact.source or {})
-        source.pop("sourcePath", None)
+        source = _safe_manifest(artifact.source or {})
         payload = {
             "id": artifact.id,
             "kind": artifact.kind,

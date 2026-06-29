@@ -222,6 +222,8 @@ def test_safe_artifact_summary_suppresses_legacy_bundle_fields_for_v1_package(tm
                 source={
                     "type": "build-world-stage",
                     "sourcePath": str(tmp_path / "source"),
+                    "nested": {"sourcePath": str(tmp_path / "nested-source")},
+                    "items": [{"sourcePath": str(tmp_path / "list-source")}],
                 },
             ),
         )
@@ -241,6 +243,8 @@ def test_safe_artifact_summary_suppresses_legacy_bundle_fields_for_v1_package(tm
     assert "bundleManifest" not in summary
     assert "sourcePath" not in summary["manifest"]
     assert "sourcePath" not in summary["source"]
+    assert "sourcePath" not in summary["source"]["nested"]
+    assert "sourcePath" not in summary["source"]["items"][0]
     assert str(tmp_path) not in json.dumps(summary)
 
 

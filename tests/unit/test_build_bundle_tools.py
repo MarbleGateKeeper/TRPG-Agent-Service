@@ -1733,6 +1733,20 @@ def test_seal_background_package_bundle_verifies_registers_and_updates_workspace
     assert result["ok"] is True
     artifact_id = result["backgroundPackage"]["artifactId"]
     assert "path" not in result["backgroundPackage"]
+    assert result["backgroundPackage"]["kind"] == "artifact-package"
+    assert result["backgroundPackage"]["domainType"] == "background-package"
+    assert result["backgroundPackage"]["packageFormatVersion"] == "1.0"
+    assert result["backgroundPackage"]["packageKind"] == "artifact-package"
+    assert result["backgroundPackage"]["stageProducedBy"] == "build"
+    assert result["backgroundPackage"]["stageHandoffTo"] == "none"
+    assert result["backgroundPackage"]["primaryMemberId"] == "background.main"
+    assert result["backgroundPackage"]["manifest"]["domainType"] == "background-package"
+    assert result["backgroundPackage"]["manifest"]["primaryMemberId"] == (
+        "background.main"
+    )
+    assert "bundleStatus" not in result["backgroundPackage"]
+    assert "bundleManifest" not in result["backgroundPackage"]
+    assert str(tmp_path) not in json.dumps(result["backgroundPackage"])
     [artifact] = artifacts_of_kind(engine, "background-package")
     assert artifact["id"] == artifact_id
     assert artifact["kind"] == "artifact-package"
@@ -1875,6 +1889,18 @@ def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_regis
     assert result["ok"] is True
     artifact_id = result["rulePackage"]["artifactId"]
     assert "path" not in result["rulePackage"]
+    assert result["rulePackage"]["kind"] == "artifact-package"
+    assert result["rulePackage"]["domainType"] == "rule-package"
+    assert result["rulePackage"]["packageFormatVersion"] == "1.0"
+    assert result["rulePackage"]["packageKind"] == "artifact-package"
+    assert result["rulePackage"]["stageProducedBy"] == "build"
+    assert result["rulePackage"]["stageHandoffTo"] == "none"
+    assert result["rulePackage"]["primaryMemberId"] == "rule.entry"
+    assert result["rulePackage"]["manifest"]["domainType"] == "rule-package"
+    assert result["rulePackage"]["manifest"]["primaryMemberId"] == "rule.entry"
+    assert "bundleStatus" not in result["rulePackage"]
+    assert "bundleManifest" not in result["rulePackage"]
+    assert str(tmp_path) not in json.dumps(result["rulePackage"])
     [artifact] = artifacts_of_kind(engine, "rule-package")
     assert artifact["id"] == artifact_id
     assert artifact["kind"] == "artifact-package"

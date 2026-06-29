@@ -314,6 +314,8 @@ def test_artifact_detail_suppresses_legacy_bundle_fields_for_v1_package(tmp_path
                 source={
                     "type": "build-world-stage",
                     "sourcePath": str(tmp_path / "source"),
+                    "nested": {"sourcePath": str(tmp_path / "nested-source")},
+                    "items": [{"sourcePath": str(tmp_path / "list-source")}],
                 },
             ),
         )
@@ -335,6 +337,8 @@ def test_artifact_detail_suppresses_legacy_bundle_fields_for_v1_package(tmp_path
     assert "bundleManifest" not in payload
     assert "sourcePath" not in payload["manifest"]
     assert "sourcePath" not in payload["source"]
+    assert "sourcePath" not in payload["source"]["nested"]
+    assert "sourcePath" not in payload["source"]["items"][0]
     assert str(tmp_path) not in json.dumps(payload)
 
 
