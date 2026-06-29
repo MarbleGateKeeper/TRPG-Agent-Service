@@ -719,6 +719,27 @@ def test_resolve_rule_rejects_request_payload_schema_failure(tmp_path):
     assert result["status"] == "rule_request_schema_invalid"
 
 
+@pytest.mark.parametrize("extra_value", [[], {"x": 1}])
+def test_resolve_rule_rejects_undeclared_structured_request_field(
+    tmp_path,
+    extra_value,
+):
+    package = _write_rule_package(
+        tmp_path,
+        request_schema={
+            "type": "object",
+            "required": ["kind"],
+            "properties": {"kind": {"type": "string"}},
+        },
+    )
+    request = _resolve_request()
+    request["request"] = {"kind": "check", "extra": extra_value}
+
+    result = resolve_rule_request([package], request)
+
+    assert result["status"] == "rule_request_schema_invalid"
+
+
 def test_resolve_rule_rejects_request_schema_missing_top_level_type(tmp_path):
     package = _write_rule_package(
         tmp_path,
@@ -790,6 +811,40 @@ def test_resolve_rule_rejects_malformed_result_schema_property_type_without_edit
             "required": ["total", "edits", "trace"],
             "properties": {
                 "total": {"type": "int64"},
+                "edits": {"type": "array"},
+                "trace": {"type": "object"},
+            },
+        },
+    )
+
+    result = resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "rule_result_schema_invalid"
+    assert "result" not in result
+    assert "edits" not in result
+
+
+@pytest.mark.parametrize("extra_value", [[], {"x": 1}])
+def test_resolve_rule_rejects_undeclared_structured_result_field_without_edits(
+    tmp_path,
+    extra_value,
+):
+    package = _write_rule_package(
+        tmp_path,
+        entry_source=f"""
+def resolve(request, state):
+    return {{
+        "edits": [],
+        "trace": {{}},
+        "total": 7,
+        "extra": {json.dumps(extra_value)},
+    }}
+""",
+        result_schema={
+            "type": "object",
+            "required": ["total", "edits", "trace"],
+            "properties": {
+                "total": {"type": "integer"},
                 "edits": {"type": "array"},
                 "trace": {"type": "object"},
             },
