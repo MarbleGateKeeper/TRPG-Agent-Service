@@ -52,12 +52,18 @@ class ArtifactDeliveryTools:
             "id": f"del_{uuid4().hex}",
             "artifactId": artifact.id,
             "artifactKind": artifact.kind,
+            "packageFormatVersion": artifact.package_format_version,
+            "packageKind": artifact.package_kind,
+            "domainType": artifact.domain_type,
+            "stageProducedBy": artifact.stage_produced_by,
+            "stageHandoffTo": artifact.stage_handoff_to,
+            "primaryMemberId": artifact.primary_member_id,
             "groupId": group_id,
             "filename": filename,
             "path": artifact.path,
             "sha256": artifact.sha256,
             "sizeBytes": artifact.size_bytes,
-            "manifestSummary": _manifest_summary(artifact.bundle_manifest),
+            "manifestSummary": _artifact_manifest_summary(artifact),
             "status": "proposed",
             "proposedFromEventId": _runtime_event_id(workspace),
             "confirmationEventIds": [],
@@ -222,6 +228,12 @@ def _public_proposal(proposal: dict) -> dict:
             "id",
             "artifactId",
             "artifactKind",
+            "packageFormatVersion",
+            "packageKind",
+            "domainType",
+            "stageProducedBy",
+            "stageHandoffTo",
+            "primaryMemberId",
             "groupId",
             "filename",
             "sha256",
@@ -237,9 +249,38 @@ def _public_proposal(proposal: dict) -> dict:
     return public
 
 
+def _artifact_manifest_summary(artifact) -> dict | None:
+    if artifact.kind == "artifact-package":
+        return _manifest_summary(artifact.manifest)
+    return _manifest_summary(artifact.bundle_manifest)
+
+
 def _manifest_summary(manifest: dict | None) -> dict | None:
     if not isinstance(manifest, dict):
         return None
+    if manifest.get("artifactFormatVersion") == "1.0":
+        summary = {
+            key: manifest[key]
+            for key in (
+                "artifactFormatVersion",
+                "packageKind",
+                "domainType",
+                "schemaVersion",
+                "id",
+                "title",
+                "primaryMemberId",
+            )
+            if key in manifest
+        }
+        stage = manifest.get("stage")
+        if isinstance(stage, dict):
+            produced_by = _clean_string(stage.get("producedBy"))
+            handoff_to = _clean_string(stage.get("handoffTo"))
+            if produced_by is not None:
+                summary["stageProducedBy"] = produced_by
+            if handoff_to is not None:
+                summary["stageHandoffTo"] = handoff_to
+        return summary or None
     summary = {
         key: manifest[key]
         for key in ("bundleType", "scenarioId", "sessionId", "producedBy", "handoffTo")
@@ -257,6 +298,12 @@ def _artifact_snapshot_changed(proposal: dict, artifact) -> bool:
     return any(
         (
             proposal.get("artifactKind") != artifact.kind,
+            proposal.get("packageFormatVersion") != artifact.package_format_version,
+            proposal.get("packageKind") != artifact.package_kind,
+            proposal.get("domainType") != artifact.domain_type,
+            proposal.get("stageProducedBy") != artifact.stage_produced_by,
+            proposal.get("stageHandoffTo") != artifact.stage_handoff_to,
+            proposal.get("primaryMemberId") != artifact.primary_member_id,
             proposal.get("path") != artifact.path,
             proposal.get("sha256") != artifact.sha256,
             proposal.get("sizeBytes") != artifact.size_bytes,

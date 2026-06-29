@@ -24,6 +24,7 @@ from trpg_service.artifacts.types import (
     BundleManifestRejected,
     detect_artifact_kind,
     detect_artifact_kind_from_manifest,
+    read_artifact_manifest,
     read_bundle_manifest,
 )
 from trpg_service.storage.db import session_scope
@@ -51,6 +52,7 @@ _IMPORTABLE_KINDS = {
     ArtifactKind.SESSION_JSON,
     ArtifactKind.RUN_JSON,
     ArtifactKind.CAMPAIGN_JSON,
+    ArtifactKind.ARTIFACT_PACKAGE,
 }
 
 _STREAM_CHUNK_SIZE = 1024 * 1024
@@ -435,11 +437,15 @@ class BuildWorkbenchMaterialService:
         source_path: Path,
     ) -> None:
         try:
+            artifact_manifest = read_artifact_manifest(source_path)
             manifest = read_bundle_manifest(source_path)
         except BundleManifestRejected as exc:
             raise ValueError(str(exc)) from exc
-        candidate_kind = detect_artifact_kind_from_manifest(manifest) or detect_artifact_kind(
-            source_path.name
+        candidate_kind = (
+            ArtifactKind.ARTIFACT_PACKAGE
+            if artifact_manifest is not None
+            else detect_artifact_kind_from_manifest(manifest)
+            or detect_artifact_kind(source_path.name)
         )
         if manifest is not None:
             material["bundleManifest"] = manifest
@@ -474,9 +480,29 @@ class BuildWorkbenchMaterialService:
         artifact.source = source
 
     def _apply_import_result(self, material: dict, artifact) -> None:
-        material["bundleStatus"] = artifact.bundle_status
-        material["bundleManifest"] = artifact.bundle_manifest
+        if artifact.kind == ArtifactKind.ARTIFACT_PACKAGE.value:
+            material.pop("bundleStatus", None)
+            material.pop("bundleManifest", None)
+            material["packageFormatVersion"] = artifact.package_format_version
+            material["packageKind"] = artifact.package_kind
+            material["domainType"] = artifact.domain_type
+            material["stageProducedBy"] = artifact.stage_produced_by
+            material["stageHandoffTo"] = artifact.stage_handoff_to
+            material["primaryMemberId"] = artifact.primary_member_id
+            material["manifest"] = _safe_manifest(artifact.manifest)
+        else:
+            material["bundleStatus"] = artifact.bundle_status
+            material["bundleManifest"] = artifact.bundle_manifest
         material["parseStatus"] = "recognized"
+        if artifact.kind == ArtifactKind.ARTIFACT_PACKAGE.value:
+            if artifact.validation_status in {"valid", "skipped"}:
+                material["status"] = "verified"
+                material["artifactId"] = artifact.id
+            else:
+                material["status"] = "verification_failed"
+                material["artifactId"] = None
+                material["validationReason"] = self._validation_reason(artifact)
+            return
         if artifact.kind.endswith("-bundle"):
             if artifact.bundle_status == "valid":
                 material["status"] = "verified"
@@ -518,13 +544,42 @@ def safe_artifact_summary(engine: Engine, artifact_id: str | None) -> dict | Non
             return None
         source = dict(artifact.source or {})
         source.pop("sourcePath", None)
-        return {
+        payload = {
             "id": artifact.id,
             "kind": artifact.kind,
             "sha256": artifact.sha256,
             "sizeBytes": artifact.size_bytes,
             "validationStatus": artifact.validation_status,
-            "bundleStatus": artifact.bundle_status,
-            "bundleManifest": artifact.bundle_manifest,
+            "packageFormatVersion": artifact.package_format_version,
+            "packageKind": artifact.package_kind,
+            "domainType": artifact.domain_type,
+            "stageProducedBy": artifact.stage_produced_by,
+            "stageHandoffTo": artifact.stage_handoff_to,
+            "primaryMemberId": artifact.primary_member_id,
+            "manifest": _safe_manifest(artifact.manifest),
             "source": source,
         }
+        if _include_legacy_bundle_fields(artifact):
+            payload["bundleStatus"] = artifact.bundle_status
+            payload["bundleManifest"] = artifact.bundle_manifest
+        return payload
+
+
+def _include_legacy_bundle_fields(artifact) -> bool:
+    if artifact.kind != ArtifactKind.ARTIFACT_PACKAGE.value and artifact.kind.endswith("-bundle"):
+        return True
+    if artifact.bundle_manifest is not None:
+        return True
+    return artifact.bundle_status not in {None, "not-bundle"}
+
+
+def _safe_manifest(value):
+    if isinstance(value, dict):
+        return {
+            key: _safe_manifest(item)
+            for key, item in value.items()
+            if key != "sourcePath"
+        }
+    if isinstance(value, list):
+        return [_safe_manifest(item) for item in value]
+    return value

@@ -1,10 +1,20 @@
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect
 
+from trpg_service.artifact_packages import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    ArtifactPackageWriter,
+    PackageStage,
+    VisibilityPolicy,
+    VisibilityRule,
+)
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.config import Settings
 from trpg_service.main import create_app
@@ -95,17 +105,22 @@ def message_payload(request, heading: str) -> dict:
     raise AssertionError(f"request did not contain {heading}")
 
 
+def package_member(member_id: str, role: str, path: str) -> ArtifactMember:
+    return ArtifactMember(
+        id=member_id,
+        path=path,
+        role=role,
+        media_type="application/json",
+        schema=None,
+        sha256="",
+        size_bytes=0,
+        visibility="group",
+        summary=member_id,
+        read_priority="read-first",
+    )
+
+
 def write_prepared_bundle(path: Path, *, with_seat: bool = True) -> Path:
-    manifest = {
-        "bundleType": "prepared",
-        "schemaVersion": "0.1",
-        "scenarioId": "observatory",
-        "producedBy": "prepare",
-        "handoffTo": "run",
-        "primary": {"role": "session", "file": "observatory.session.json"},
-        "carriedScenario": {"file": "observatory.scn.json"},
-        "liveSave": {"file": "observatory.run.json"},
-    }
     scenario = {
         "meta": {"scenarioId": "observatory", "contentMode": "authored-scenario"},
         "playerSetup": {"briefSpoilerFree": "The old observatory waits."},
@@ -134,17 +149,76 @@ def write_prepared_bundle(path: Path, *, with_seat: bool = True) -> Path:
         "pending": [],
         "focusMemory": [],
     }
-    with ZipFile(path, "w") as archive:
-        archive.writestr("manifest.json", json.dumps(manifest))
-        archive.writestr("observatory.scn.json", json.dumps(scenario))
-        archive.writestr("observatory.session.json", json.dumps(session_doc))
-        archive.writestr("observatory.run.json", json.dumps(run_state))
-    return path
+    manifest = ArtifactManifest(
+        artifact_format_version="1.0",
+        package_kind="artifact-package",
+        domain_type="prepared-session",
+        schema_version="0.1",
+        id="prepared.observatory",
+        title="Observatory Prepared Session",
+        stage=PackageStage(produced_by="prepare", handoff_to="run"),
+        primary_member_id="session.public",
+        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        source={"type": "prepare-world-stage", "groupId": "100", "sessionId": "observatory"},
+        capabilities={},
+        dependencies=[],
+    )
+    spec = ArtifactPackageSpec(
+        manifest=manifest,
+        members=[
+            package_member("session.public", "session-public", "content/session-public.json"),
+            package_member("scenario.carried", "scenario", "content/scenario.json"),
+            package_member("run.initial-public", "run-public", "runtime/initial-public.json"),
+            package_member("run.initial-gm", "run-gm", "runtime/initial-gm.json"),
+            package_member(
+                "validation.prepared-session",
+                "validation-report",
+                "audit/validation-prepared-session.json",
+            ),
+        ],
+        ai_index={
+            "readProfiles": {
+                "run": {
+                    "readFirst": [
+                        "session.public",
+                        "scenario.carried",
+                        "run.initial-public",
+                        "run.initial-gm",
+                        "validation.prepared-session",
+                    ],
+                    "readOnDemand": [],
+                }
+            }
+        },
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[
+                VisibilityRule(member="session.public", audience="group"),
+                VisibilityRule(member="scenario.carried", audience="group"),
+                VisibilityRule(member="run.initial-public", audience="group"),
+                VisibilityRule(member="run.initial-gm", audience="group"),
+                VisibilityRule(member="run.initial-gm", audience="gm"),
+                VisibilityRule(member="validation.prepared-session", audience="group"),
+            ],
+        ),
+        provenance={"producingStage": "prepare"},
+        member_contents={
+            "session.public": session_doc,
+            "scenario.carried": scenario,
+            "run.initial-public": run_state,
+            "run.initial-gm": run_state,
+            "validation.prepared-session": {"ok": True},
+        },
+    )
+    written = ArtifactPackageWriter(path.parent).write(spec, file_name=path.name)
+    return written.path
 
 
 def add_prepared_artifact(app, bundle_path: Path) -> str:
+    with ZipFile(bundle_path, "r") as archive:
+        manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
     artifact = ArtifactRecord(
-        kind="prepared-bundle",
+        kind="artifact-package",
         project_id=None,
         path=str(bundle_path),
         sha256="8" * 64,
@@ -152,18 +226,18 @@ def add_prepared_artifact(app, bundle_path: Path) -> str:
         schema_name=None,
         validation_status="valid",
         validation_report=None,
-        bundle_status="valid",
-        bundle_manifest={
-            "bundleType": "prepared",
-            "schemaVersion": "0.1",
-            "scenarioId": "observatory",
-            "producedBy": "prepare",
-            "handoffTo": "run",
-            "primary": {"role": "session", "file": "observatory.session.json"},
-            "liveSave": {"file": "observatory.run.json"},
-        },
+        bundle_status="not-bundle",
+        bundle_manifest=None,
+        package_format_version=manifest["artifactFormatVersion"],
+        package_kind=manifest["packageKind"],
+        domain_type=manifest["domainType"],
+        stage_produced_by=manifest["stage"]["producedBy"],
+        stage_handoff_to=manifest["stage"]["handoffTo"],
+        primary_member_id=manifest["primaryMemberId"],
+        manifest=manifest,
         source={
             "type": "prepare-world-stage",
+            "groupId": "100",
             "prepareSeatBindings": {"200": "s1"},
         },
     )
@@ -362,7 +436,7 @@ def test_napcat_non_entry_slash_commands_are_ignored(tmp_path):
 
 def test_napcat_stage_session_can_start_run_and_process_group_turn(tmp_path):
     app = make_app(tmp_path)
-    prepared_path = write_prepared_bundle(tmp_path / "observatory.prepared-bundle.zip")
+    prepared_path = write_prepared_bundle(tmp_path / "observatory.artifact-package.zip")
     prepared_id = add_prepared_artifact(app, prepared_path)
     provider = SequentialProvider(
         {

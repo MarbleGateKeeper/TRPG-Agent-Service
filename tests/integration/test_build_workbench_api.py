@@ -12,6 +12,15 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from trpg_service.ai.providers.base import ModelResponse
+from trpg_service.artifact_packages import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    ArtifactPackageWriter,
+    PackageStage,
+    VisibilityPolicy,
+    VisibilityRule,
+)
 from trpg_service.build_workbench.review_blocks import (
     derive_review_blocks,
     record_review_block_decision,
@@ -292,6 +301,57 @@ def make_zip_with_manifest_text(manifest_text: str) -> bytes:
     with ZipFile(output, "w") as archive:
         archive.writestr("manifest.json", manifest_text)
     return output.getvalue()
+
+
+def write_v1_scenario_package(path: Path) -> Path:
+    scenario = {
+        "meta": {"scenarioId": "observatory", "schemaVersion": "0.1"},
+        "playerSetup": {"briefSpoilerFree": "The old observatory waits."},
+    }
+    spec = ArtifactPackageSpec(
+        manifest=ArtifactManifest(
+            artifact_format_version="1.0",
+            package_kind="artifact-package",
+            domain_type="scenario",
+            schema_version="0.1",
+            id="scenario.observatory",
+            title="Observatory",
+            stage=PackageStage(produced_by="build", handoff_to="prepare"),
+            primary_member_id="scenario.main",
+            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+            source={
+                "type": "build-world-stage",
+                "stageSessionId": "stg_workbench_api",
+                "ownerUserId": "owner-200",
+                "groupId": "group-100",
+            },
+            capabilities={"canPrepare": True},
+            dependencies=[],
+        ),
+        members=[
+            ArtifactMember(
+                id="scenario.main",
+                path="content/scenario.json",
+                role="scenario",
+                media_type="application/json",
+                schema="trpg.scenario.v1",
+                sha256="",
+                size_bytes=0,
+                visibility="group",
+                summary="Scenario.",
+                read_priority="read-first",
+            )
+        ],
+        ai_index={"readProfiles": {"prepare": {"readFirst": ["scenario.main"]}}},
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[VisibilityRule(member="scenario.main", audience="group")],
+        ),
+        provenance={"producingStage": "build"},
+        member_contents={"scenario.main": scenario},
+    )
+    written = ArtifactPackageWriter(path.parent).write(spec, file_name=path.name)
+    return written.path
 
 
 def test_home_page_serves_html(tmp_path):
@@ -1758,6 +1818,54 @@ def test_workbench_upload_scenario_bundle_registers_artifact(tmp_path):
     assert payload["artifact"]["source"]["stageSessionId"] == "stg_workbench_api"
     assert payload["artifact"]["source"]["ownerUserId"] == "owner-200"
     assert payload["artifact"]["source"]["groupId"] == "group-100"
+    assert "sourcePath" not in payload["artifact"]["source"]
+    assert str(tmp_path) not in json.dumps(payload["artifact"])
+
+
+def test_workbench_upload_v1_artifact_package_registers_artifact(tmp_path):
+    client = make_client(tmp_path)
+    create_stage_session(client)
+    token = issue_owner_token(client)
+    package = write_v1_scenario_package(
+        tmp_path / "incoming" / "observatory.artifact-package.zip"
+    )
+
+    response = client.post(
+        "/build-workbench/api/materials/upload",
+        data={"stageSessionId": "stg_workbench_api", "ownerUserId": "owner-200"},
+        files={
+            "file": (
+                package.name,
+                package.read_bytes(),
+                "application/zip",
+            )
+        },
+        headers=owner_headers(token),
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["material"]["status"] == "verified"
+    assert payload["material"]["artifactId"].startswith("art_")
+    assert payload["material"]["packageFormatVersion"] == "1.0"
+    assert payload["material"]["packageKind"] == "artifact-package"
+    assert payload["material"]["domainType"] == "scenario"
+    assert payload["material"]["stageProducedBy"] == "build"
+    assert payload["material"]["stageHandoffTo"] == "prepare"
+    assert payload["material"]["primaryMemberId"] == "scenario.main"
+    assert payload["artifact"]["kind"] == "artifact-package"
+    assert payload["artifact"]["packageFormatVersion"] == "1.0"
+    assert payload["artifact"]["packageKind"] == "artifact-package"
+    assert payload["artifact"]["domainType"] == "scenario"
+    assert payload["artifact"]["stageProducedBy"] == "build"
+    assert payload["artifact"]["stageHandoffTo"] == "prepare"
+    assert payload["artifact"]["primaryMemberId"] == "scenario.main"
+    assert payload["artifact"]["manifest"]["id"] == "scenario.observatory"
+    assert payload["artifact"]["source"]["stageSessionId"] == "stg_workbench_api"
+    assert payload["artifact"]["source"]["ownerUserId"] == "owner-200"
+    assert payload["artifact"]["source"]["groupId"] == "group-100"
+    assert "bundleStatus" not in payload["artifact"]
+    assert "bundleManifest" not in payload["artifact"]
     assert "sourcePath" not in payload["artifact"]["source"]
     assert str(tmp_path) not in json.dumps(payload["artifact"])
 

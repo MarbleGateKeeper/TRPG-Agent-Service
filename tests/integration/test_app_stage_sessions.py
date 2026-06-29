@@ -1,10 +1,22 @@
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect
 
+from trpg_service.artifact_packages import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageReader,
+    ArtifactPackageSpec,
+    ArtifactPackageWriter,
+    AudienceContext,
+    PackageStage,
+    VisibilityPolicy,
+    VisibilityRule,
+)
 from trpg_service.api.napcat import ENTRY_ACK
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.floor.pacing import RUN_LEAD_IN
@@ -189,25 +201,100 @@ def make_app_with_skill_source(tmp_path: Path):
 
 
 def add_scenario_artifact(app) -> str:
+    scenario = {
+        "meta": {"scenarioId": "dragon-gate", "schemaVersion": "0.1"},
+        "playerSetup": {"briefSpoilerFree": "The dragon gate waits."},
+    }
+    package_path = (
+        app.state.settings.trpg_artifact_root
+        / "fixtures"
+        / "dragon-gate.artifact-package.zip"
+    )
+    package_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest = ArtifactManifest(
+        artifact_format_version="1.0",
+        package_kind="artifact-package",
+        domain_type="scenario",
+        schema_version="0.1",
+        id="scenario.dragon-gate",
+        title="Dragon Gate",
+        stage=PackageStage(produced_by="build", handoff_to="prepare"),
+        primary_member_id="scenario.main",
+        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        source={"type": "build-world-stage", "groupId": "100"},
+        capabilities={"canPrepare": True},
+        dependencies=[],
+    )
+    spec = ArtifactPackageSpec(
+        manifest=manifest,
+        members=[
+            package_member("scenario.main", "scenario", "content/scenario.json"),
+            package_member("scenario.lobby", "scenario-lobby", "content/lobby.json"),
+            package_member(
+                "scenario.player-setup",
+                "scenario-player-setup",
+                "content/player-setup.json",
+            ),
+            package_member(
+                "validation.scenario",
+                "validation-report",
+                "audit/validation-scenario.json",
+            ),
+        ],
+        ai_index={
+            "readProfiles": {
+                "prepare": {
+                    "readFirst": [
+                        "scenario.main",
+                        "scenario.lobby",
+                        "scenario.player-setup",
+                        "validation.scenario",
+                    ],
+                    "readOnDemand": [],
+                }
+            }
+        },
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[
+                VisibilityRule(member="scenario.main", audience="group"),
+                VisibilityRule(member="scenario.lobby", audience="group"),
+                VisibilityRule(member="scenario.player-setup", audience="group"),
+                VisibilityRule(member="validation.scenario", audience="group"),
+            ],
+        ),
+        provenance={"producingStage": "build"},
+        member_contents={
+            "scenario.main": scenario,
+            "scenario.lobby": {"scenarioId": "dragon-gate"},
+            "scenario.player-setup": scenario["playerSetup"],
+            "validation.scenario": {"ok": True},
+        },
+    )
+    written = ArtifactPackageWriter(package_path.parent).write(
+        spec,
+        file_name=package_path.name,
+    )
+    manifest_json = manifest.to_json_dict()
     artifact = ArtifactRecord(
-        kind="scenario-bundle",
+        kind="artifact-package",
         project_id=None,
-        path="memory://scenario-bundle",
+        path=str(written.path),
         sha256="9" * 64,
-        size_bytes=1,
+        size_bytes=written.path.stat().st_size,
         schema_name=None,
         validation_status="skipped",
         validation_report=None,
-        bundle_status="valid",
-        bundle_manifest={
-            "bundleType": "scenario",
-            "schemaVersion": "0.1",
-            "scenarioId": "dragon-gate",
-            "producedBy": "build",
-            "handoffTo": "prepare",
-            "primary": {"role": "scenario", "file": "dragon-gate.scn.json"},
-        },
-        source={"type": "test"},
+        bundle_status="not-bundle",
+        bundle_manifest=None,
+        package_format_version=manifest_json["artifactFormatVersion"],
+        package_kind=manifest_json["packageKind"],
+        domain_type=manifest_json["domainType"],
+        stage_produced_by=manifest_json["stage"]["producedBy"],
+        stage_handoff_to=manifest_json["stage"]["handoffTo"],
+        primary_member_id=manifest_json["primaryMemberId"],
+        manifest=manifest_json,
+        source={"type": "build-world-stage", "groupId": "100"},
     )
     with session_scope(app.state.engine) as session:
         return add_artifact(session, artifact).id
@@ -238,17 +325,29 @@ def add_prepared_artifact(app) -> str:
         return add_artifact(session, artifact).id
 
 
+def package_member(
+    member_id: str,
+    role: str,
+    path: str,
+    *,
+    visibility: str = "group",
+    read_priority: str = "read-first",
+) -> ArtifactMember:
+    return ArtifactMember(
+        id=member_id,
+        path=path,
+        role=role,
+        media_type="application/json",
+        schema=None,
+        sha256="",
+        size_bytes=0,
+        visibility=visibility,
+        summary=member_id,
+        read_priority=read_priority,
+    )
+
+
 def write_prepared_bundle(path: Path) -> Path:
-    manifest = {
-        "bundleType": "prepared",
-        "schemaVersion": "0.1",
-        "scenarioId": "storm-gate",
-        "producedBy": "prepare",
-        "handoffTo": "run",
-        "primary": {"role": "session", "file": "storm-gate.session.json"},
-        "carriedScenario": {"file": "storm-gate.scn.json"},
-        "liveSave": {"file": "storm-gate.run.json"},
-    }
     scenario = {
         "meta": {"scenarioId": "storm-gate", "contentMode": "authored-scenario"},
         "playerSetup": {"briefSpoilerFree": "The storm gate waits."},
@@ -275,12 +374,69 @@ def write_prepared_bundle(path: Path) -> Path:
         "party": session_doc["playerCharacters"],
         "sessionLog": [],
     }
-    with ZipFile(path, "w") as archive:
-        archive.writestr("manifest.json", json.dumps(manifest))
-        archive.writestr("storm-gate.scn.json", json.dumps(scenario))
-        archive.writestr("storm-gate.session.json", json.dumps(session_doc))
-        archive.writestr("storm-gate.run.json", json.dumps(run_state))
-    return path
+    manifest = ArtifactManifest(
+        artifact_format_version="1.0",
+        package_kind="artifact-package",
+        domain_type="prepared-session",
+        schema_version="0.1",
+        id="prepared.storm-gate",
+        title="Storm Gate Prepared Session",
+        stage=PackageStage(produced_by="prepare", handoff_to="run"),
+        primary_member_id="session.public",
+        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        source={"type": "prepare-world-stage", "groupId": "100", "sessionId": "storm-gate"},
+        capabilities={},
+        dependencies=[],
+    )
+    spec = ArtifactPackageSpec(
+        manifest=manifest,
+        members=[
+            package_member("session.public", "session-public", "content/session-public.json"),
+            package_member("scenario.carried", "scenario", "content/scenario.json"),
+            package_member("run.initial-public", "run-public", "runtime/initial-public.json"),
+            package_member("run.initial-gm", "run-gm", "runtime/initial-gm.json"),
+            package_member(
+                "validation.prepared-session",
+                "validation-report",
+                "audit/validation-prepared-session.json",
+            ),
+        ],
+        ai_index={
+            "readProfiles": {
+                "run": {
+                    "readFirst": [
+                        "session.public",
+                        "scenario.carried",
+                        "run.initial-public",
+                        "run.initial-gm",
+                        "validation.prepared-session",
+                    ],
+                    "readOnDemand": [],
+                }
+            }
+        },
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[
+                VisibilityRule(member="session.public", audience="group"),
+                VisibilityRule(member="scenario.carried", audience="group"),
+                VisibilityRule(member="run.initial-public", audience="group"),
+                VisibilityRule(member="run.initial-gm", audience="group"),
+                VisibilityRule(member="run.initial-gm", audience="gm"),
+                VisibilityRule(member="validation.prepared-session", audience="group"),
+            ],
+        ),
+        provenance={"producingStage": "prepare"},
+        member_contents={
+            "session.public": session_doc,
+            "scenario.carried": scenario,
+            "run.initial-public": run_state,
+            "run.initial-gm": run_state,
+            "validation.prepared-session": {"ok": True},
+        },
+    )
+    written = ArtifactPackageWriter(path.parent).write(spec, file_name=path.name)
+    return written.path
 
 
 def stage_build_playable_scenario() -> dict:
@@ -342,8 +498,10 @@ def stage_build_playable_scenario() -> dict:
 
 
 def add_real_prepared_artifact(app, bundle_path: Path) -> str:
+    with ZipFile(bundle_path, "r") as archive:
+        manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
     artifact = ArtifactRecord(
-        kind="prepared-bundle",
+        kind="artifact-package",
         project_id=None,
         path=str(bundle_path),
         sha256="8" * 64,
@@ -351,25 +509,26 @@ def add_real_prepared_artifact(app, bundle_path: Path) -> str:
         schema_name=None,
         validation_status="valid",
         validation_report=None,
-        bundle_status="valid",
-        bundle_manifest={
-            "bundleType": "prepared",
-            "schemaVersion": "0.1",
-            "scenarioId": "storm-gate",
-            "producedBy": "prepare",
-            "handoffTo": "run",
-            "primary": {"role": "session", "file": "storm-gate.session.json"},
-            "liveSave": {"file": "storm-gate.run.json"},
-        },
-        source={"type": "test"},
+        bundle_status="not-bundle",
+        bundle_manifest=None,
+        package_format_version=manifest["artifactFormatVersion"],
+        package_kind=manifest["packageKind"],
+        domain_type=manifest["domainType"],
+        stage_produced_by=manifest["stage"]["producedBy"],
+        stage_handoff_to=manifest["stage"]["handoffTo"],
+        primary_member_id=manifest["primaryMemberId"],
+        manifest=manifest,
+        source={"type": "prepare-world-stage", "groupId": "100"},
     )
     with session_scope(app.state.engine) as session:
         return add_artifact(session, artifact).id
 
 
 def add_real_prepared_artifact_with_seat_binding(app, bundle_path: Path) -> str:
+    with ZipFile(bundle_path, "r") as archive:
+        manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
     artifact = ArtifactRecord(
-        kind="prepared-bundle",
+        kind="artifact-package",
         project_id=None,
         path=str(bundle_path),
         sha256="a" * 64,
@@ -377,18 +536,18 @@ def add_real_prepared_artifact_with_seat_binding(app, bundle_path: Path) -> str:
         schema_name=None,
         validation_status="valid",
         validation_report=None,
-        bundle_status="valid",
-        bundle_manifest={
-            "bundleType": "prepared",
-            "schemaVersion": "0.1",
-            "scenarioId": "storm-gate",
-            "producedBy": "prepare",
-            "handoffTo": "run",
-            "primary": {"role": "session", "file": "storm-gate.session.json"},
-            "liveSave": {"file": "storm-gate.run.json"},
-        },
+        bundle_status="not-bundle",
+        bundle_manifest=None,
+        package_format_version=manifest["artifactFormatVersion"],
+        package_kind=manifest["packageKind"],
+        domain_type=manifest["domainType"],
+        stage_produced_by=manifest["stage"]["producedBy"],
+        stage_handoff_to=manifest["stage"]["handoffTo"],
+        primary_member_id=manifest["primaryMemberId"],
+        manifest=manifest,
         source={
             "type": "prepare-world-stage",
+            "groupId": "100",
             "prepareSeatBindings": {"200": "s1"},
         },
     )
@@ -452,12 +611,16 @@ def test_app_prepare_world_uses_stage_session_service_not_internal_job_scaffold(
     assert response["params"]["message"] == (
         "The lobby door opens. Tell me who you want to be in this world."
     )
+    with session_scope(app.state.engine) as session:
+        scenario_artifact = get_artifact(session, scenario_id)
+        assert scenario_artifact is not None
+        scenario_path = scenario_artifact.path
     assert app.state.stage_session_service.workspace["prepareWorkspace"][
         "sourceScenario"
     ] == {
         "artifactId": scenario_id,
-        "scenarioId": "dragon-gate",
-        "path": "memory://scenario-bundle",
+        "scenarioId": "scenario.dragon-gate",
+        "path": scenario_path,
     }
     first_request = provider.requests[0]
     first_inbound = message_payload(first_request, "STAGE_INBOUND")
@@ -960,7 +1123,7 @@ def test_app_stage_session_service_wires_workspace_and_run_tools(tmp_path):
 
 def test_app_run_world_stage_ai_can_read_prepared_bundle_context(tmp_path):
     app = make_app(tmp_path)
-    prepared_path = write_prepared_bundle(tmp_path / "storm-gate.prepared-bundle.zip")
+    prepared_path = write_prepared_bundle(tmp_path / "storm-gate.artifact-package.zip")
     prepared_id = add_real_prepared_artifact(app, prepared_path)
     provider = PurposeSequencedProvider(
         {
@@ -1009,7 +1172,9 @@ def test_app_run_world_stage_ai_can_read_prepared_bundle_context(tmp_path):
     )
     assert response["params"]["message"] == "I have the prepared table context in view."
     assert context["artifactId"] == prepared_id
-    assert context["manifest"]["scenarioId"] == "storm-gate"
+    assert context["manifest"]["domainType"] == "prepared-session"
+    assert context["manifest"]["stage"] == {"producedBy": "prepare", "handoffTo": "run"}
+    assert context["manifest"]["primaryMemberId"] == "session.public"
     assert context["session"]["meta"]["scenarioId"] == "storm-gate"
     assert context["liveSave"]["activeScenario"]["scenarioId"] == "storm-gate"
     assert context["scenario"]["scenes"] == [
@@ -1022,7 +1187,7 @@ def test_app_run_world_stage_ai_can_read_prepared_bundle_context(tmp_path):
 
 def test_app_run_world_stage_ai_can_read_relevant_scenario_slice(tmp_path):
     app = make_app(tmp_path)
-    prepared_path = write_prepared_bundle(tmp_path / "storm-gate.prepared-bundle.zip")
+    prepared_path = write_prepared_bundle(tmp_path / "storm-gate.artifact-package.zip")
     prepared_id = add_real_prepared_artifact(app, prepared_path)
     provider = PurposeSequencedProvider(
         {
@@ -1091,7 +1256,7 @@ def test_app_run_world_stage_ai_can_read_relevant_scenario_slice(tmp_path):
 
 def test_app_run_started_by_stage_session_accepts_group_messages_and_go(tmp_path):
     app = make_app(tmp_path)
-    prepared_path = write_prepared_bundle(tmp_path / "storm-gate.prepared-bundle.zip")
+    prepared_path = write_prepared_bundle(tmp_path / "storm-gate.artifact-package.zip")
     prepared_id = add_real_prepared_artifact(app, prepared_path)
     provider = PurposeSequencedProvider(
         {
@@ -1153,7 +1318,10 @@ def test_app_run_started_by_stage_session_accepts_group_messages_and_go(tmp_path
         run_artifact = get_artifact(session, run["currentRunArtifactId"])
         assert run_artifact is not None
         run_artifact_path = run_artifact.path
-    run_state = json.loads(Path(run_artifact_path).read_text(encoding="utf-8"))
+    run_state = ArtifactPackageReader(run_artifact_path).read_member(
+        "run.current-public",
+        AudienceContext(group_id="100", roles=frozenset({"group"})),
+    ).json
     run_request = [request for request in provider.requests if request.purpose == "run"][0]
     dynamic_context = json.loads(run_request.messages[2]["content"])
 
@@ -1190,7 +1358,7 @@ def test_app_run_started_by_stage_session_accepts_group_messages_and_go(tmp_path
 
 def test_app_stage_started_run_uses_prepare_seat_binding_for_private_delivery(tmp_path):
     app = make_app(tmp_path)
-    prepared_path = write_prepared_bundle(tmp_path / "storm-gate.prepared-bundle.zip")
+    prepared_path = write_prepared_bundle(tmp_path / "storm-gate.artifact-package.zip")
     prepared_id = add_real_prepared_artifact_with_seat_binding(app, prepared_path)
     provider = PurposeSequencedProvider(
         {

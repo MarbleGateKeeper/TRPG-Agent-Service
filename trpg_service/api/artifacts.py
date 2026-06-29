@@ -38,15 +38,13 @@ def _safe_validation_report(value):
 def artifact_payload(artifact) -> dict:
     source = dict(artifact.source or {})
     source.pop("sourcePath", None)
-    return {
+    payload = {
         "id": artifact.id,
         "kind": artifact.kind,
         "sha256": artifact.sha256,
         "sizeBytes": artifact.size_bytes,
         "validationStatus": artifact.validation_status,
         "validationReport": _safe_validation_report(artifact.validation_report),
-        "bundleStatus": artifact.bundle_status,
-        "bundleManifest": artifact.bundle_manifest,
         "packageFormatVersion": artifact.package_format_version,
         "packageKind": artifact.package_kind,
         "domainType": artifact.domain_type,
@@ -56,6 +54,18 @@ def artifact_payload(artifact) -> dict:
         "manifest": _safe_manifest(artifact.manifest),
         "source": source,
     }
+    if _include_legacy_bundle_fields(artifact):
+        payload["bundleStatus"] = artifact.bundle_status
+        payload["bundleManifest"] = artifact.bundle_manifest
+    return payload
+
+
+def _include_legacy_bundle_fields(artifact) -> bool:
+    if artifact.kind != "artifact-package" and artifact.kind.endswith("-bundle"):
+        return True
+    if artifact.bundle_manifest is not None:
+        return True
+    return artifact.bundle_status not in {None, "not-bundle"}
 
 
 def _safe_manifest(value):

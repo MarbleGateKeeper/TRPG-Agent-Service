@@ -188,7 +188,7 @@ def prepared_bundle_paths(artifact_path_resolver, artifact_ids: list[str]) -> li
             resolved.path
             for artifact_id in artifact_ids
             if (resolved := artifact_path_resolver.resolve(artifact_id)) is not None
-            and resolved.kind == "prepared-bundle"
+            and _is_prepared_handoff_artifact(resolved)
         ]
     return [
         path
@@ -204,6 +204,18 @@ def current_run_state_path(artifact_path_resolver, artifact_ids: list[str]) -> P
         return None
     for artifact_id in artifact_ids:
         resolved = artifact_path_resolver.resolve(artifact_id)
-        if resolved is not None and resolved.kind == "run-json":
+        if resolved is not None and _is_run_state_artifact(resolved):
             return resolved.path
     return None
+
+
+def _is_prepared_handoff_artifact(artifact) -> bool:
+    if artifact.kind == "prepared-bundle":
+        return True
+    return artifact.kind == "artifact-package" and artifact.domain_type == "prepared-session"
+
+
+def _is_run_state_artifact(artifact) -> bool:
+    if artifact.kind == "run-json":
+        return True
+    return artifact.kind == "artifact-package" and artifact.domain_type == "run-state"

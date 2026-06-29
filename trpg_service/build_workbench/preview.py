@@ -54,6 +54,15 @@ SEALED_WORKSPACE_KEYS = (
 )
 
 MANIFEST_SUMMARY_KEYS = ("bundleType", "producedBy", "handoffTo", "primary")
+ARTIFACT_MANIFEST_SUMMARY_KEYS = (
+    "artifactFormatVersion",
+    "packageKind",
+    "domainType",
+    "schemaVersion",
+    "id",
+    "title",
+    "primaryMemberId",
+)
 
 
 def build_workbench_preview(stage_session_id, workspace, events) -> dict:
@@ -365,6 +374,21 @@ def _manifest_summary(metadata: dict) -> dict:
         manifest = metadata.get("manifest")
     if not isinstance(manifest, dict):
         return {}
+    if manifest.get("artifactFormatVersion") == "1.0":
+        summary = {
+            key: deepcopy(manifest[key])
+            for key in ARTIFACT_MANIFEST_SUMMARY_KEYS
+            if key in manifest
+        }
+        stage = manifest.get("stage")
+        if isinstance(stage, dict):
+            produced_by = _text(stage.get("producedBy"))
+            handoff_to = _text(stage.get("handoffTo"))
+            if produced_by is not None:
+                summary["stageProducedBy"] = produced_by
+            if handoff_to is not None:
+                summary["stageHandoffTo"] = handoff_to
+        return _redact_internal_paths(summary or manifest)
     summary = {
         key: deepcopy(manifest[key])
         for key in MANIFEST_SUMMARY_KEYS

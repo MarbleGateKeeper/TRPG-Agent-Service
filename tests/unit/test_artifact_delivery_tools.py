@@ -29,9 +29,9 @@ def engine(tmp_path):
 
 @pytest.fixture()
 def artifact_file(tmp_path) -> Path:
-    path = tmp_path / "sealed" / "obsidian.prepared-bundle.zip"
+    path = tmp_path / "sealed" / "obsidian.artifact-package.zip"
     path.parent.mkdir()
-    path.write_bytes(b"sealed prepared bundle")
+    path.write_bytes(b"sealed prepared session package")
     return path
 
 
@@ -39,7 +39,7 @@ def artifact_file(tmp_path) -> Path:
 def artifact_id(engine, artifact_file) -> str:
     record = ArtifactRecord(
         id="art_ready",
-        kind="prepared-bundle",
+        kind="artifact-package",
         project_id=None,
         path=str(artifact_file),
         sha256="a" * 64,
@@ -47,12 +47,26 @@ def artifact_id(engine, artifact_file) -> str:
         schema_name=None,
         validation_status="valid",
         validation_report=None,
-        bundle_status="valid",
-        bundle_manifest={
-            "bundleType": "prepared",
-            "scenarioId": "scn_obsidian",
-            "sessionId": "session_01",
-            "primary": {"role": "session", "file": "session.json"},
+        bundle_status="not-bundle",
+        bundle_manifest=None,
+        package_format_version="1.0",
+        package_kind="artifact-package",
+        domain_type="prepared-session",
+        stage_produced_by="prepare",
+        stage_handoff_to="run",
+        primary_member_id="session.public",
+        manifest={
+            "artifactFormatVersion": "1.0",
+            "packageKind": "artifact-package",
+            "domainType": "prepared-session",
+            "schemaVersion": "0.1",
+            "id": "prepared.obsidian",
+            "title": "Obsidian Table",
+            "stage": {"producedBy": "prepare", "handoffTo": "run"},
+            "primaryMemberId": "session.public",
+            "source": {"type": "prepare-world-stage", "groupId": "100"},
+            "capabilities": {},
+            "dependencies": [],
         },
         source={"type": "prepare-world-stage", "groupId": "100"},
     )
@@ -102,16 +116,27 @@ async def test_propose_artifact_delivery_creates_internal_snapshot_but_returns_p
     assert proposal == {
         "id": proposal["id"],
         "artifactId": "art_ready",
-        "artifactKind": "prepared-bundle",
+        "artifactKind": "artifact-package",
+        "packageFormatVersion": "1.0",
+        "packageKind": "artifact-package",
+        "domainType": "prepared-session",
+        "stageProducedBy": "prepare",
+        "stageHandoffTo": "run",
+        "primaryMemberId": "session.public",
         "groupId": "100",
         "filename": "table-drop.zip",
         "sha256": "a" * 64,
         "sizeBytes": artifact_file.stat().st_size,
         "manifestSummary": {
-            "bundleType": "prepared",
-            "scenarioId": "scn_obsidian",
-            "sessionId": "session_01",
-            "primaryRole": "session",
+            "artifactFormatVersion": "1.0",
+            "packageKind": "artifact-package",
+            "domainType": "prepared-session",
+            "schemaVersion": "0.1",
+            "id": "prepared.obsidian",
+            "title": "Obsidian Table",
+            "stageProducedBy": "prepare",
+            "stageHandoffTo": "run",
+            "primaryMemberId": "session.public",
         },
         "status": "proposed",
         "confirmationEventIds": [],
@@ -122,7 +147,8 @@ async def test_propose_artifact_delivery_creates_internal_snapshot_but_returns_p
     internal = workspace["artifactDeliveryProposals"][proposal["id"]]
     assert internal["id"] == proposal["id"]
     assert internal["artifactId"] == "art_ready"
-    assert internal["artifactKind"] == "prepared-bundle"
+    assert internal["artifactKind"] == "artifact-package"
+    assert internal["domainType"] == "prepared-session"
     assert internal["groupId"] == "100"
     assert internal["filename"] == "table-drop.zip"
     assert internal["path"] == str(artifact_file)

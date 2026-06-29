@@ -1,12 +1,24 @@
 import json
+from datetime import datetime, timezone
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 from fastapi.testclient import TestClient
 import pytest
 
 from trpg_service.adapters.napcat.onebot_events import normalize_event
 from trpg_service.api.napcat import ENTRY_ACK
+from trpg_service.artifact_packages import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageReader,
+    ArtifactPackageSpec,
+    ArtifactPackageWriter,
+    AudienceContext,
+    PackageStage,
+    VisibilityPolicy,
+    VisibilityRule,
+)
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.floor.pacing import RUN_LEAD_IN
 from trpg_service.config import Settings
@@ -41,6 +53,34 @@ def add_artifact_record(app, kind: str, bundle_status: str = "not-bundle") -> st
 
 def add_bundle_artifact_record(app, bundle_path: Path, kind: str) -> str:
     with ZipFile(bundle_path, "r") as archive:
+        names = set(archive.namelist())
+        if "artifact.json" in names:
+            artifact_manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
+            artifact = ArtifactRecord(
+                kind="artifact-package",
+                project_id=None,
+                path=str(bundle_path),
+                sha256="6" * 64,
+                size_bytes=bundle_path.stat().st_size,
+                schema_name=None,
+                validation_status="skipped",
+                validation_report=None,
+                bundle_status="not-bundle",
+                bundle_manifest=None,
+                package_format_version=artifact_manifest["artifactFormatVersion"],
+                package_kind=artifact_manifest["packageKind"],
+                domain_type=artifact_manifest["domainType"],
+                stage_produced_by=artifact_manifest["stage"]["producedBy"],
+                stage_handoff_to=artifact_manifest["stage"]["handoffTo"],
+                primary_member_id=artifact_manifest["primaryMemberId"],
+                manifest=artifact_manifest,
+                source={"type": "imported-local", "sourcePath": str(bundle_path)},
+            )
+            with session_scope(app.state.engine) as session:
+                artifact_id = add_artifact(session, artifact).id
+            if artifact_manifest["domainType"] == "prepared-session":
+                script_stage_run_start(app, artifact_id)
+            return artifact_id
         bundle_manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
     artifact = ArtifactRecord(
         kind=kind,
@@ -70,7 +110,26 @@ def artifact_file_path(app, artifact_id: str) -> Path:
 
 
 def read_run_state_artifact(app, artifact_id: str) -> dict:
-    return json.loads(artifact_file_path(app, artifact_id).read_text(encoding="utf-8"))
+    path = artifact_file_path(app, artifact_id)
+    try:
+        with ZipFile(path, "r") as archive:
+            if "artifact.json" in archive.namelist():
+                return ArtifactPackageReader(path).read_member(
+                    "run.current-gm",
+                    AudienceContext(roles=frozenset({"gm"})),
+                ).json
+    except BadZipFile:
+        pass
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def read_run_private_log(app, artifact_id: str, seat_id: str) -> list[dict]:
+    path = artifact_file_path(app, artifact_id)
+    member_id = f"run.private-seat-{seat_id}.log"
+    return ArtifactPackageReader(path).read_member(
+        member_id,
+        AudienceContext(roles=frozenset({"gm"})),
+    ).json
 
 
 def script_stage_run_start(app, prepared_bundle_id: str) -> None:
@@ -189,17 +248,29 @@ async def test_napcat_unbound_group_messages_do_not_fall_back_to_default_run(tmp
     assert "run_1" not in app.state.floor_runtime.batcher.open_batches
 
 
+def package_member(
+    member_id: str,
+    role: str,
+    path: str,
+    *,
+    visibility: str = "group",
+    read_priority: str = "read-first",
+) -> ArtifactMember:
+    return ArtifactMember(
+        id=member_id,
+        path=path,
+        role=role,
+        media_type="application/json",
+        schema=None,
+        sha256="",
+        size_bytes=0,
+        visibility=visibility,
+        summary=member_id,
+        read_priority=read_priority,
+    )
+
+
 def write_prepared_bundle(path: Path, safety: dict | None = None) -> Path:
-    manifest = {
-        "bundleType": "prepared",
-        "schemaVersion": "0.1",
-        "scenarioId": "observatory",
-        "producedBy": "prepare",
-        "handoffTo": "run",
-        "primary": {"role": "session", "file": "observatory.session.json"},
-        "carriedScenario": {"file": "observatory.scn.json"},
-        "liveSave": {"file": "observatory.run.json"},
-    }
     scenario = {
         "meta": {"scenarioId": "observatory", "contentMode": "authored-scenario"},
         "playerSetup": {"briefSpoilerFree": "The old observatory waits."},
@@ -221,12 +292,69 @@ def write_prepared_bundle(path: Path, safety: dict | None = None) -> Path:
         "party": session_doc["playerCharacters"],
         "sessionLog": [],
     }
-    with ZipFile(path, "w") as archive:
-        archive.writestr("manifest.json", json.dumps(manifest))
-        archive.writestr("observatory.scn.json", json.dumps(scenario))
-        archive.writestr("observatory.session.json", json.dumps(session_doc))
-        archive.writestr("observatory.run.json", json.dumps(run_state))
-    return path
+    manifest = ArtifactManifest(
+        artifact_format_version="1.0",
+        package_kind="artifact-package",
+        domain_type="prepared-session",
+        schema_version="0.1",
+        id="prepared.observatory",
+        title="Observatory Prepared Session",
+        stage=PackageStage(produced_by="prepare", handoff_to="run"),
+        primary_member_id="session.public",
+        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        source={"type": "prepare-world-stage", "groupId": "100", "sessionId": "observatory"},
+        capabilities={},
+        dependencies=[],
+    )
+    spec = ArtifactPackageSpec(
+        manifest=manifest,
+        members=[
+            package_member("session.public", "session-public", "content/session-public.json"),
+            package_member("scenario.carried", "scenario", "content/scenario.json"),
+            package_member("run.initial-public", "run-public", "runtime/initial-public.json"),
+            package_member("run.initial-gm", "run-gm", "runtime/initial-gm.json"),
+            package_member(
+                "validation.prepared-session",
+                "validation-report",
+                "audit/validation-prepared-session.json",
+            ),
+        ],
+        ai_index={
+            "readProfiles": {
+                "run": {
+                    "readFirst": [
+                        "session.public",
+                        "scenario.carried",
+                        "run.initial-public",
+                        "run.initial-gm",
+                        "validation.prepared-session",
+                    ],
+                    "readOnDemand": [],
+                }
+            }
+        },
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[
+                VisibilityRule(member="session.public", audience="group"),
+                VisibilityRule(member="scenario.carried", audience="group"),
+                VisibilityRule(member="run.initial-public", audience="group"),
+                VisibilityRule(member="run.initial-gm", audience="group"),
+                VisibilityRule(member="run.initial-gm", audience="gm"),
+                VisibilityRule(member="validation.prepared-session", audience="group"),
+            ],
+        ),
+        provenance={"producingStage": "prepare"},
+        member_contents={
+            "session.public": session_doc,
+            "scenario.carried": scenario,
+            "run.initial-public": run_state,
+            "run.initial-gm": run_state,
+            "validation.prepared-session": {"ok": True},
+        },
+    )
+    written = ArtifactPackageWriter(path.parent).write(spec, file_name=path.name)
+    return written.path
 
 
 def write_rule_prepared_bundle(path: Path, engine_text: str | None = None) -> Path:
@@ -844,7 +972,7 @@ def test_napcat_enter_world_command_creates_table_run_and_binds_group(tmp_path):
             trpg_artifact_root=tmp_path / "artifacts",
         )
     )
-    prepared_bundle = write_prepared_bundle(tmp_path / "observatory.prepared-bundle.zip")
+    prepared_bundle = write_prepared_bundle(tmp_path / "observatory.artifact-package.zip")
     prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
     client = TestClient(app)
 
@@ -884,9 +1012,12 @@ def test_napcat_enter_world_command_creates_table_run_and_binds_group(tmp_path):
     run_artifact = client.get(f"/artifacts/{run['currentRunArtifactId']}").json()
     assert table["preparedBundleArtifactId"] == prepared_bundle_id
     assert run["currentRunArtifactId"] != prepared_bundle_id
-    assert run_artifact["kind"] == "run-json"
+    assert run_artifact["kind"] == "artifact-package"
+    assert run_artifact["domainType"] == "run-state"
     assert run_artifact["validationStatus"] == "valid"
-    assert artifact_file_path(app, run["currentRunArtifactId"]).name == "observatory.run.json"
+    assert artifact_file_path(app, run["currentRunArtifactId"]).name.endswith(
+        ".artifact-package.zip"
+    )
     assert read_run_state_artifact(app, run["currentRunArtifactId"])["sessionLog"] == []
     context = app.state.floor_runtime.context_resolver(
         normalize_event(
@@ -913,7 +1044,7 @@ def test_napcat_go_persists_next_run_artifact(tmp_path):
             fake_run_response="〔公开〕A cold bell rings.\n〔私·s1〕Your hidden mark burns.",
         )
     )
-    prepared_bundle = write_prepared_bundle(tmp_path / "observatory.prepared-bundle.zip")
+    prepared_bundle = write_prepared_bundle(tmp_path / "observatory.artifact-package.zip")
     prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
     client = TestClient(app)
 
@@ -974,7 +1105,8 @@ def test_napcat_go_persists_next_run_artifact(tmp_path):
     assert private["params"]["user_id"] == 200
     assert private["params"]["message"] == "Your hidden mark burns."
     assert updated_run["currentRunArtifactId"] != initial_run["currentRunArtifactId"]
-    assert next_artifact["kind"] == "run-json"
+    assert next_artifact["kind"] == "artifact-package"
+    assert next_artifact["domainType"] == "run-state"
     assert next_artifact["validationStatus"] == "valid"
     assert next_run_state["sessionLog"] == [
         {
@@ -985,7 +1117,7 @@ def test_napcat_go_persists_next_run_artifact(tmp_path):
             "outputs": [{"kind": "public", "seatKeys": [], "text": "A cold bell rings."}],
         }
     ]
-    assert next_run_state["party"][0]["privateLog"] == [
+    assert read_run_private_log(app, updated_run["currentRunArtifactId"], "s1") == [
         {"seq": 1, "note": "Your hidden mark burns."}
     ]
 
@@ -1003,7 +1135,7 @@ def test_napcat_go_routes_multi_seat_private_outputs_to_exact_users(tmp_path):
             ),
         )
     )
-    prepared_bundle = write_prepared_bundle(tmp_path / "observatory.prepared-bundle.zip")
+    prepared_bundle = write_prepared_bundle(tmp_path / "observatory.artifact-package.zip")
     prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
     client = TestClient(app)
 
@@ -1431,7 +1563,7 @@ def test_napcat_go_applies_run_state_patch_without_sending_patch_text(tmp_path):
             ),
         )
     )
-    prepared_bundle = write_prepared_bundle(tmp_path / "observatory.prepared-bundle.zip")
+    prepared_bundle = write_prepared_bundle(tmp_path / "observatory.artifact-package.zip")
     prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
     client = TestClient(app)
 
@@ -1502,7 +1634,7 @@ def test_napcat_go_replaces_output_that_hits_session_safety_line(tmp_path):
         )
     )
     prepared_bundle = write_prepared_bundle(
-        tmp_path / "observatory.prepared-bundle.zip",
+        tmp_path / "observatory.artifact-package.zip",
         safety={"stopSignal": "pause", "lines": ["eye injury"], "veils": []},
     )
     prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
@@ -1602,7 +1734,7 @@ def test_napcat_go_ignores_run_state_patch_outside_runtime_paths(tmp_path):
             ),
         )
     )
-    prepared_bundle = write_prepared_bundle(tmp_path / "observatory.prepared-bundle.zip")
+    prepared_bundle = write_prepared_bundle(tmp_path / "observatory.artifact-package.zip")
     prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
     client = TestClient(app)
 
@@ -1676,7 +1808,7 @@ def test_napcat_go_records_controls_without_sending_control_labels(tmp_path):
             ),
         )
     )
-    prepared_bundle = write_prepared_bundle(tmp_path / "observatory.prepared-bundle.zip")
+    prepared_bundle = write_prepared_bundle(tmp_path / "observatory.artifact-package.zip")
     prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
     client = TestClient(app)
 
@@ -1742,7 +1874,7 @@ def test_napcat_private_safety_signal_waits_for_run_processing(tmp_path):
             fake_run_response="〔公开〕The room answers without preemptive safety handling.",
         )
     )
-    prepared_bundle = write_prepared_bundle(tmp_path / "observatory.prepared-bundle.zip")
+    prepared_bundle = write_prepared_bundle(tmp_path / "observatory.artifact-package.zip")
     prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
     client = TestClient(app)
 
@@ -1818,7 +1950,7 @@ def test_napcat_custom_session_stop_signal_waits_for_run_processing(tmp_path):
         )
     )
     prepared_bundle = write_prepared_bundle(
-        tmp_path / "observatory.prepared-bundle.zip",
+        tmp_path / "observatory.artifact-package.zip",
         safety={"stopSignal": "brake", "lines": [], "veils": []},
     )
     prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")

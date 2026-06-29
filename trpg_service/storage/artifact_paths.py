@@ -12,6 +12,7 @@ class ResolvedArtifactPath:
     id: str
     kind: str
     path: Path
+    domain_type: str | None = None
 
 
 class DatabaseArtifactPathResolver:
@@ -33,4 +34,5 @@ class DatabaseArtifactPathResolver:
                 id=artifact.id,
                 kind=artifact.kind,
                 path=Path(artifact.path),
+                domain_type=artifact.domain_type,
             )
