@@ -316,11 +316,82 @@ def test_patch_validator_rejects_party_resource_outside_declared_range():
     assert result.reasons == (RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,)
 
 
+def test_patch_validator_accepts_valid_party_leaf_and_stats_parent_edits():
+    patch = {
+        "edits": [
+            {"op": "set", "path": "party[0].stats.hp", "value": 7},
+            {"op": "set", "path": "party.0.stats", "value": {"hp": 8}},
+        ],
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=make_run_state(),
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is True
+    assert result.accepted_patch == patch
+    assert result.rejected_edits == ()
+    assert result.reasons == ()
+
+
+def test_patch_validator_rejects_whole_member_party_edits_ignored_by_patch_applier():
+    for path in ("party[0]", "party.0"):
+        patch = {
+            "edits": [
+                {
+                    "op": "set",
+                    "path": path,
+                    "value": {
+                        "id": "pc1",
+                        "stats": {"hp": 11},
+                        "resourceRanges": {"hp": {"min": 0, "max": 10}},
+                    },
+                },
+            ],
+        }
+
+        result = RunStatePatchValidator().validate(
+            run_state=make_run_state(),
+            patch=patch,
+            context=make_context(make_known_refs()),
+        )
+
+        assert_result_contract(result)
+        assert result.ok is False
+        assert result.accepted_patch is None
+        assert result.rejected_edits == tuple(patch["edits"])
+        assert result.reasons == (RUN_STATE_PATCH_FORBIDDEN_PATH,)
+
+
 def test_patch_validator_rejects_party_stats_replacement_outside_declared_range():
     for path in ("party[0].stats", "party.0.stats"):
         patch = {
             "edits": [
                 {"op": "set", "path": path, "value": {"hp": 11}},
+            ],
+        }
+
+        result = RunStatePatchValidator().validate(
+            run_state=make_run_state(),
+            patch=patch,
+            context=make_context(make_known_refs()),
+        )
+
+        assert_result_contract(result)
+        assert result.ok is False
+        assert result.accepted_patch is None
+        assert result.rejected_edits == tuple(patch["edits"])
+        assert result.reasons == (RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,)
+
+
+def test_patch_validator_rejects_non_dict_party_stats_replacement_without_raising():
+    for path in ("party.0.stats", "party[0].stats"):
+        patch = {
+            "edits": [
+                {"op": "set", "path": path, "value": "bad"},
             ],
         }
 

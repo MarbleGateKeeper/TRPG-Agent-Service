@@ -229,6 +229,8 @@ def _validate_edit_semantics(
 
 
 def _is_allowed_runtime_path(path_tokens: tuple[str | int, ...]) -> bool:
+    if not isinstance(path_tokens[-1], str):
+        return False
     root = path_tokens[0]
     if isinstance(root, str) and root in _ALLOWED_EXACT_OR_CHILD_ROOTS:
         return True
@@ -399,9 +401,17 @@ def _validate_party_resource_range(
         return None
     if path_tokens[2] != "stats":
         return None
-    if len(path_tokens) == 3 and isinstance(edit["value"], dict):
-        for resource_name, value in edit["value"].items():
-            issue = _validate_party_resource_value(member, edit, resource_name, value)
+    if len(path_tokens) == 3:
+        value = edit["value"]
+        if not isinstance(value, dict):
+            return RunStatePatchIssue(
+                reason=RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,
+                path=edit["path"],
+                message="Run State Patch stats replacement must be an object.",
+                edit=edit,
+            )
+        for resource_name, stat_value in value.items():
+            issue = _validate_party_resource_value(member, edit, resource_name, stat_value)
             if issue is not None:
                 return issue
         return None
