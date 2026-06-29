@@ -1,4 +1,6 @@
 import json
+import math
+import os
 import subprocess
 import sys
 import tempfile
@@ -200,6 +202,9 @@ def _execute_v1_rule_engine(
             return _error_result(request_id, "rule_package_abi_invalid", exc.detail)
         payload = {
             "entry": str(entry_path),
+            "package_root": str(root),
+            "network": abi.network,
+            "filesystem": abi.filesystem,
             "request": request.get("request"),
             "state": request.get("state") or {},
         }
@@ -269,6 +274,7 @@ def _run_v1_rule_subprocess(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         cwd=cwd,
+        env=_rule_subprocess_env(),
     )
     captured = {"stdout": bytearray(), "stderr": bytearray()}
     truncated = {"stdout": False, "stderr": False}
@@ -360,6 +366,18 @@ def _decode_process_output(payload: bytes | bytearray, truncated: bool = False) 
     if truncated:
         text += TRUNCATION_MARKER
     return text
+
+
+def _rule_subprocess_env() -> dict[str, str]:
+    env = {
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONUTF8": "1",
+    }
+    for key in ("SystemRoot", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP"):
+        value = os.environ.get(key)
+        if value:
+            env[key] = value
+    return env
 
 
 def _json_schema_errors(value: Any, schema: dict) -> list[str]:
@@ -498,7 +516,11 @@ def _matches_json_type(value: Any, expected_type: str) -> bool:
     if expected_type == "string":
         return isinstance(value, str)
     if expected_type == "number":
-        return isinstance(value, (int, float)) and not isinstance(value, bool)
+        return (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(value)
+        )
     if expected_type == "integer":
         return isinstance(value, int) and not isinstance(value, bool)
     if expected_type == "boolean":
@@ -596,18 +618,161 @@ def _error_result(request_id, status: str, message: str) -> dict:
 
 
 _RULE_RESOLVE_SCRIPT = r"""
+import builtins
+import io
 import importlib.util
 import json
+import os
 import pathlib
+import socket
+import subprocess
 import sys
 
 payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
 entry = pathlib.Path(payload["entry"])
+sys.dont_write_bytecode = True
+
+
+def _within(child, root):
+    try:
+        child.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def _path_arg(value):
+    if isinstance(value, int) or value is None:
+        return None
+    try:
+        return pathlib.Path(value).resolve(strict=False)
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+def _write_requested(mode, flags):
+    if isinstance(mode, str) and any(marker in mode for marker in ("w", "a", "x", "+")):
+        return True
+    if isinstance(flags, int):
+        write_flags = (
+            getattr(os, "O_WRONLY", 0)
+            | getattr(os, "O_RDWR", 0)
+            | getattr(os, "O_CREAT", 0)
+            | getattr(os, "O_APPEND", 0)
+            | getattr(os, "O_TRUNC", 0)
+        )
+        return bool(flags & write_flags)
+    return False
+
+
+def _install_v1_policy_guard(package_root, network_policy, filesystem_policy):
+    package_root = pathlib.Path(package_root).resolve(strict=False)
+    allowed_roots = [package_root]
+    for candidate in (sys.prefix, sys.base_prefix, sys.exec_prefix):
+        if candidate:
+            allowed_roots.append(pathlib.Path(candidate).resolve(strict=False))
+
+    def guard_file_access(path_value, mode="r", flags=0):
+        path = _path_arg(path_value)
+        if path is None:
+            return
+        if filesystem_policy == "package-readonly" and _write_requested(mode, flags):
+            raise PermissionError("rule runtime policy denies filesystem writes")
+        if filesystem_policy == "package-readonly" and not any(
+            _within(path, root) for root in allowed_roots
+        ):
+            raise PermissionError("rule runtime policy denies host file access")
+
+    original_open = builtins.open
+    original_io_open = io.open
+
+    def guarded_open(file, *args, **kwargs):
+        mode = kwargs.get("mode", args[0] if args else "r")
+        guard_file_access(file, mode, 0)
+        return original_open(file, *args, **kwargs)
+
+    def guarded_io_open(file, *args, **kwargs):
+        mode = kwargs.get("mode", args[0] if args else "r")
+        guard_file_access(file, mode, 0)
+        return original_io_open(file, *args, **kwargs)
+
+    builtins.open = guarded_open
+    io.open = guarded_io_open
+
+    def deny_network(*_args, **_kwargs):
+        raise RuntimeError("rule runtime policy denies network access")
+
+    def deny_process(*_args, **_kwargs):
+        raise RuntimeError("rule runtime policy denies process spawning")
+
+    if network_policy == "deny":
+        socket.socket = deny_network
+        socket.create_connection = deny_network
+
+    subprocess.Popen = deny_process
+    subprocess.run = deny_process
+    subprocess.call = deny_process
+    subprocess.check_call = deny_process
+    subprocess.check_output = deny_process
+    os.system = deny_process
+    for name in (
+        "spawnl",
+        "spawnle",
+        "spawnlp",
+        "spawnlpe",
+        "spawnv",
+        "spawnve",
+        "spawnvp",
+        "spawnvpe",
+        "execv",
+        "execve",
+        "execvp",
+        "execvpe",
+        "execl",
+        "execle",
+        "execlp",
+        "execlpe",
+        "posix_spawn",
+        "posix_spawnp",
+        "startfile",
+    ):
+        if hasattr(os, name):
+            setattr(os, name, deny_process)
+
+    def audit(event, args):
+        if network_policy == "deny" and event.startswith("socket."):
+            raise RuntimeError("rule runtime policy denies network access")
+        if event.startswith("subprocess."):
+            raise RuntimeError("rule runtime policy denies process spawning")
+        if (
+            event in {"os.system", "os.posix_spawn", "os.startfile"}
+            or event.startswith("os.spawn")
+            or event.startswith("os.exec")
+        ):
+            raise RuntimeError("rule runtime policy denies process spawning")
+        if event in {"open", "open_code"}:
+            path_value = args[0] if args else None
+            mode = args[1] if len(args) > 1 else "r"
+            flags = args[2] if len(args) > 2 else 0
+            guard_file_access(path_value, mode, flags)
+
+    sys.addaudithook(audit)
+
+
+if "package_root" in payload:
+    _install_v1_policy_guard(
+        payload["package_root"],
+        payload.get("network", "deny"),
+        payload.get("filesystem", "package-readonly"),
+    )
+
 sys.path.insert(0, str(entry.parent))
 spec = importlib.util.spec_from_file_location("trpg_rule_engine", entry)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 result = module.resolve(payload["request"], payload["state"])
-sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8"))
+sys.stdout.buffer.write(
+    json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf-8")
+)
 sys.stdout.buffer.write(b"\n")
 """

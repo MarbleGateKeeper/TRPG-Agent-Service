@@ -90,6 +90,7 @@ def _member(
     summary: str,
     *,
     schema: str | None = None,
+    visibility: str = "group",
 ) -> ArtifactMember:
     return ArtifactMember(
         id=member_id,
@@ -99,7 +100,7 @@ def _member(
         schema=schema,
         sha256="",
         size_bytes=0,
-        visibility="group",
+        visibility=visibility,
         summary=summary,
         read_priority="read-first",
     )
@@ -263,6 +264,9 @@ def _prepared_session_rule_package_spec(
     package_id: str = "risk-die",
     capabilities: dict | None = None,
     entry_source: str = SUCCESS_ENTRY,
+    extra_members: list[ArtifactMember] | None = None,
+    extra_member_contents: dict[str, object] | None = None,
+    extra_visibility_rules: list[VisibilityRule] | None = None,
 ) -> ArtifactPackageSpec:
     rule_capabilities = capabilities or _target_capabilities(
         entry_member_id="dependency.rule.1.entry",
@@ -307,6 +311,7 @@ def _prepared_session_rule_package_spec(
             "Carried resolve result schema.",
         ),
     ]
+    members.extend(extra_members or [])
     manifest = ArtifactManifest(
         artifact_format_version=ARTIFACT_FORMAT_VERSION,
         package_kind=PACKAGE_KIND,
@@ -350,6 +355,7 @@ def _prepared_session_rule_package_spec(
                 VisibilityRule(member="dependency.rule.1.*", audience="group"),
                 VisibilityRule(member="dependency.rule.1.*", audience="service"),
                 VisibilityRule(member="dependency.rule.1.*", audience="audit"),
+                *(extra_visibility_rules or []),
             ],
         ),
         provenance={"producingStage": "prepare"},
@@ -361,6 +367,7 @@ def _prepared_session_rule_package_spec(
             "dependency.rule.1.entry": entry_source,
             "dependency.rule.1.resolve-request-schema": REQUEST_SCHEMA,
             "dependency.rule.1.resolve-result-schema": RESULT_SCHEMA,
+            **(extra_member_contents or {}),
         },
     )
 
@@ -368,6 +375,13 @@ def _prepared_session_rule_package_spec(
 def _write_prepared_session_with_rule_package(root: Path) -> Path:
     return ArtifactPackageWriter(root).write(
         _prepared_session_rule_package_spec(),
+        file_name="prepared-with-rule.artifact-package.zip",
+    ).path
+
+
+def _write_prepared_session_spec(root: Path, **kwargs) -> Path:
+    return ArtifactPackageWriter(root).write(
+        _prepared_session_rule_package_spec(**kwargs),
         file_name="prepared-with-rule.artifact-package.zip",
     ).path
 
@@ -451,6 +465,8 @@ def test_rule_abi_loads_from_artifact_package_capabilities(tmp_path):
     assert abi.request_schema_member_id == "rule.resolve-request-schema"
     assert abi.result_schema_member_id == "rule.resolve-result-schema"
     assert abi.support_member_ids == ("rule.support.helper",)
+    assert abi.network == "deny"
+    assert abi.filesystem == "package-readonly"
     assert abi.controlled_paths == ("party.*.stats.hp",)
     assert abi.examples_digest == "sha256:examples"
 
@@ -486,6 +502,85 @@ def test_resolve_rule_executes_carried_prepared_session_rule_package(tmp_path):
     assert result["status"] == "ok"
     assert result["package"] == "risk-die"
     assert result["result"]["total"] == 7
+
+
+def test_rule_abi_rejects_prepared_session_entry_pointing_at_session_member(
+    tmp_path,
+):
+    package = _write_prepared_session_spec(
+        tmp_path,
+        capabilities=_target_capabilities(
+            entry_member_id="session.public",
+            request_schema_member_id="dependency.rule.1.resolve-request-schema",
+            result_schema_member_id="dependency.rule.1.resolve-result-schema",
+        ),
+    )
+
+    result = resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "rule_package_abi_invalid"
+
+
+def test_rule_abi_rejects_prepared_session_entry_pointing_at_gm_member(tmp_path):
+    package = _write_prepared_session_spec(
+        tmp_path,
+        capabilities=_target_capabilities(
+            entry_member_id="run.initial-gm",
+            request_schema_member_id="dependency.rule.1.resolve-request-schema",
+            result_schema_member_id="dependency.rule.1.resolve-result-schema",
+        ),
+        extra_members=[
+            _member(
+                "run.initial-gm",
+                "content/run-gm.json",
+                "run-gm",
+                "application/json",
+                "GM-only run data.",
+                visibility="gm",
+            )
+        ],
+        extra_member_contents={"run.initial-gm": {"secret": "gm-only"}},
+        extra_visibility_rules=[VisibilityRule(member="run.initial-gm", audience="gm")],
+    )
+
+    result = resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "rule_package_abi_invalid"
+
+
+def test_rule_abi_rejects_prepared_session_schema_pointing_at_session_member(
+    tmp_path,
+):
+    package = _write_prepared_session_spec(
+        tmp_path,
+        capabilities=_target_capabilities(
+            entry_member_id="dependency.rule.1.entry",
+            request_schema_member_id="session.public",
+            result_schema_member_id="dependency.rule.1.resolve-result-schema",
+        ),
+    )
+
+    result = resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "rule_package_abi_invalid"
+
+
+def test_rule_abi_rejects_prepared_session_support_pointing_at_session_member(
+    tmp_path,
+):
+    package = _write_prepared_session_spec(
+        tmp_path,
+        capabilities=_target_capabilities(
+            entry_member_id="dependency.rule.1.entry",
+            request_schema_member_id="dependency.rule.1.resolve-request-schema",
+            result_schema_member_id="dependency.rule.1.resolve-result-schema",
+            support_member_ids=["session.public"],
+        ),
+    )
+
+    result = resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "rule_package_abi_invalid"
 
 
 def test_rule_abi_rejects_missing_export_schema_member(tmp_path):
@@ -540,6 +635,25 @@ def test_rule_abi_rejects_timeout_above_service_maximum(tmp_path):
 
     with pytest.raises(ArtifactPackageError) as error:
         rule_abi.load_rule_abis_from_package(package)
+
+    assert error.value.reason == "rule_package_abi_invalid"
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value"),
+    [("network", "allow"), ("filesystem", "host-readwrite")],
+)
+def test_rule_abi_rejects_unsupported_runtime_policy(
+    tmp_path,
+    field_name,
+    value,
+):
+    capabilities = _target_capabilities()
+    capabilities["ruleEngine"]["runtime"][field_name] = value
+    package = _write_rule_package(tmp_path, capabilities=capabilities)
+
+    with pytest.raises(ArtifactPackageError) as error:
+        _rule_abi_module().load_rule_abis_from_package(package)
 
     assert error.value.reason == "rule_package_abi_invalid"
 
@@ -711,6 +825,115 @@ def resolve(request, state):
     assert result["status"] == "ok"
     assert result["result"]["echo"] == "测试"
     assert result["result"]["trace"]["trace"]["kind"] == "测试"
+
+
+def test_resolve_rule_v1_does_not_expose_parent_environment(monkeypatch, tmp_path):
+    monkeypatch.setenv("TRPG_SECRET_SENTINEL", "do-not-leak")
+    package = _write_rule_package(
+        tmp_path,
+        entry_source="""
+import os
+
+def resolve(request, state):
+    return {
+        "edits": [],
+        "trace": {},
+        "total": 7,
+        "secret": os.environ.get("TRPG_SECRET_SENTINEL", ""),
+    }
+""",
+        result_schema={
+            "type": "object",
+            "required": ["total", "edits", "trace", "secret"],
+            "properties": {
+                "total": {"type": "integer"},
+                "edits": {"type": "array"},
+                "trace": {"type": "object"},
+                "secret": {"type": "string"},
+            },
+        },
+    )
+
+    result = resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "ok"
+    assert result["result"]["secret"] == ""
+    assert "do-not-leak" not in json.dumps(result)
+
+
+def test_resolve_rule_v1_rejects_host_file_read_outside_package_root(tmp_path):
+    host_file = tmp_path / "outside.txt"
+    host_file.write_text("host-secret", encoding="utf-8")
+    package = _write_rule_package(
+        tmp_path / "package",
+        entry_source=f"""
+def resolve(request, state):
+    with open({json.dumps(str(host_file))}, "r", encoding="utf-8") as handle:
+        leaked = handle.read()
+    return {{"edits": [], "trace": {{}}, "total": 7, "leak": leaked}}
+""",
+        result_schema={
+            "type": "object",
+            "required": ["total", "edits", "trace", "leak"],
+            "properties": {
+                "total": {"type": "integer"},
+                "edits": {"type": "array"},
+                "trace": {"type": "object"},
+                "leak": {"type": "string"},
+            },
+        },
+    )
+
+    result = resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "rule_execution_error"
+    assert "host-secret" not in json.dumps(result)
+
+
+def test_resolve_rule_v1_rejects_socket_creation(tmp_path):
+    package = _write_rule_package(
+        tmp_path,
+        entry_source="""
+import socket
+
+def resolve(request, state):
+    sock = socket.socket()
+    sock.close()
+    return {"edits": [], "trace": {}, "total": 7}
+""",
+    )
+
+    result = resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "rule_execution_error"
+
+
+@pytest.mark.parametrize(
+    "entry_source",
+    [
+        """
+import os
+
+def resolve(request, state):
+    os.system("cd .")
+    return {"edits": [], "trace": {}, "total": 7}
+""",
+        """
+import subprocess
+import sys
+
+def resolve(request, state):
+    subprocess.run([sys.executable, "-c", "pass"], check=False)
+    return {"edits": [], "trace": {}, "total": 7}
+""",
+    ],
+)
+def test_resolve_rule_v1_rejects_process_spawning(tmp_path, entry_source):
+    package = _write_rule_package(tmp_path, entry_source=entry_source)
+
+    result = resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "rule_execution_error"
 
 
 def test_rule_resolve_script_declares_utf8_binary_protocol():

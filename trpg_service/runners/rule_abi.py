@@ -14,6 +14,13 @@ from trpg_service.artifact_packages.models import (
 
 DEFAULT_RULE_TIMEOUT_MS = 5000
 MAX_RULE_TIMEOUT_MS = 30000
+DEFAULT_RULE_NETWORK = "deny"
+DEFAULT_RULE_FILESYSTEM = "package-readonly"
+ENTRY_MEDIA_TYPES = frozenset({"text/x-python"})
+SCHEMA_MEDIA_TYPES = frozenset({"application/schema+json", "application/json"})
+SUPPORT_ROLES = frozenset(
+    {"rule-entry", "rule-doc", "rule-schema", "rule-package-manifest"}
+)
 
 
 @dataclass(frozen=True)
@@ -24,6 +31,8 @@ class RuleAbi:
     timeout_ms: int
     request_schema_member_id: str
     result_schema_member_id: str
+    network: str = DEFAULT_RULE_NETWORK
+    filesystem: str = DEFAULT_RULE_FILESYSTEM
     support_member_ids: tuple[str, ...] = ()
     controlled_paths: tuple[str, ...] = ()
     examples_digest: str | None = None
@@ -77,13 +86,14 @@ class RuleAbiLoader:
                 if rule_engine is None:
                     continue
                 package_id = _required_string(dependency, "package")
-                version = _optional_string(dependency.get("version"))
+                version = _optional_string(dependency.get("version"), "version")
                 abis.append(
                     self._rule_package_abi(
                         package_id=package_id,
                         version=version,
                         rule_engine=rule_engine,
                         members=members,
+                        dependency=dependency,
                     )
                 )
             return abis
@@ -102,6 +112,7 @@ class RuleAbiLoader:
         version: str | None,
         rule_engine: dict[str, Any],
         members: tuple[ArtifactMember, ...],
+        dependency: dict[str, Any] | None = None,
     ) -> RuleAbi:
         runtime = _dict_value(rule_engine, "runtime")
         if runtime is None:
@@ -111,20 +122,46 @@ class RuleAbiLoader:
             raise _invalid("ruleEngine.runtime.language must be python")
         entry_member_id = _required_string(runtime, "entryMemberId")
         timeout_ms = _timeout_ms(runtime.get("timeoutMs", DEFAULT_RULE_TIMEOUT_MS))
+        network = _runtime_policy(
+            runtime.get("network", DEFAULT_RULE_NETWORK),
+            "ruleEngine.runtime.network",
+            DEFAULT_RULE_NETWORK,
+        )
+        filesystem = _runtime_policy(
+            runtime.get("filesystem", DEFAULT_RULE_FILESYSTEM),
+            "ruleEngine.runtime.filesystem",
+            DEFAULT_RULE_FILESYSTEM,
+        )
         support_member_ids = _combined_support_member_ids(rule_engine, runtime)
         request_schema_member_id, result_schema_member_id = _resolve_schema_member_ids(
             rule_engine
         )
 
-        member_ids = {member.id for member in members}
-        for member_id in (
+        referenced_member_ids = (
             entry_member_id,
             request_schema_member_id,
             result_schema_member_id,
             *support_member_ids,
-        ):
-            if member_id not in member_ids:
+        )
+        members_by_id = {member.id: member for member in members}
+        dependency_member_ids = (
+            _prepared_dependency_member_ids(dependency, members, referenced_member_ids)
+            if dependency is not None
+            else None
+        )
+        for member_id in referenced_member_ids:
+            if member_id not in members_by_id:
                 raise _invalid(f"ruleEngine references unknown member id {member_id!r}")
+            if dependency_member_ids is not None and member_id not in dependency_member_ids:
+                raise _invalid(
+                    f"ruleEngine member id {member_id!r} is outside rule dependency"
+                )
+
+        _validate_member_purpose(members_by_id[entry_member_id], "entry")
+        _validate_member_purpose(members_by_id[request_schema_member_id], "schema")
+        _validate_member_purpose(members_by_id[result_schema_member_id], "schema")
+        for support_member_id in support_member_ids:
+            _validate_member_purpose(members_by_id[support_member_id], "support")
 
         return RuleAbi(
             package_id=package_id,
@@ -133,12 +170,17 @@ class RuleAbiLoader:
             timeout_ms=timeout_ms,
             request_schema_member_id=request_schema_member_id,
             result_schema_member_id=result_schema_member_id,
+            network=network,
+            filesystem=filesystem,
             support_member_ids=support_member_ids,
             controlled_paths=_string_tuple(
                 rule_engine.get("controlledPaths", ()),
                 "controlledPaths",
             ),
-            examples_digest=_optional_string(rule_engine.get("examplesDigest")),
+            examples_digest=_optional_string(
+                rule_engine.get("examplesDigest"),
+                "examplesDigest",
+            ),
         )
 
 
@@ -198,6 +240,97 @@ def _combined_support_member_ids(
     return tuple(dict.fromkeys(support_ids))
 
 
+def _prepared_dependency_member_ids(
+    dependency: dict[str, Any],
+    members: tuple[ArtifactMember, ...],
+    referenced_member_ids: tuple[str, ...],
+) -> frozenset[str]:
+    owned: set[str] = set()
+    members_by_path = {_normalized_member_path(member.path): member.id for member in members}
+
+    dependency_file = dependency.get("file")
+    if isinstance(dependency_file, str):
+        member_id = members_by_path.get(_normalized_member_path(dependency_file))
+        if member_id is not None:
+            owned.add(member_id)
+
+    dependency_members = dependency.get("members", ())
+    if isinstance(dependency_members, list):
+        for item in dependency_members:
+            if not isinstance(item, str):
+                continue
+            member_id = members_by_path.get(_normalized_member_path(item))
+            if member_id is not None:
+                owned.add(member_id)
+
+    dependency_roots = _dependency_member_id_roots(referenced_member_ids)
+    if dependency_roots:
+        for member in members:
+            if any(
+                member.id == root or member.id.startswith(f"{root}.")
+                for root in dependency_roots
+            ):
+                owned.add(member.id)
+
+    return frozenset(owned)
+
+
+def _dependency_member_id_roots(member_ids: tuple[str, ...]) -> tuple[str, ...]:
+    roots: list[str] = []
+    for member_id in member_ids:
+        parts = member_id.split(".")
+        if len(parts) >= 3 and parts[0] == "dependency" and parts[1] == "rule":
+            roots.append(".".join(parts[:3]))
+    return tuple(dict.fromkeys(roots))
+
+
+def _normalized_member_path(path: str) -> str:
+    return path.strip().replace("\\", "/")
+
+
+def _validate_member_purpose(member: ArtifactMember, purpose: str) -> None:
+    if purpose == "entry":
+        if member.role != "rule-entry" or member.media_type not in ENTRY_MEDIA_TYPES:
+            raise _invalid(
+                f"rule entry member {member.id!r} must be a text/x-python rule-entry"
+            )
+        return
+
+    if purpose == "schema":
+        if member.role != "rule-schema" or member.media_type not in SCHEMA_MEDIA_TYPES:
+            raise _invalid(
+                f"rule schema member {member.id!r} must be a JSON rule-schema"
+            )
+        return
+
+    if purpose == "support":
+        if member.role not in SUPPORT_ROLES:
+            raise _invalid(
+                f"rule support member {member.id!r} has unsupported role {member.role!r}"
+            )
+        if member.role == "rule-entry" and member.media_type not in ENTRY_MEDIA_TYPES:
+            raise _invalid(
+                f"rule support member {member.id!r} must be text/x-python"
+            )
+        if member.role == "rule-doc" and not member.media_type.startswith("text/"):
+            raise _invalid(f"rule support doc {member.id!r} must be text media")
+        if member.role == "rule-schema" and member.media_type not in SCHEMA_MEDIA_TYPES:
+            raise _invalid(f"rule support schema {member.id!r} must be JSON media")
+        if member.role == "rule-package-manifest" and member.media_type != "application/json":
+            raise _invalid(
+                f"rule support manifest {member.id!r} must be application/json"
+            )
+        return
+
+    raise AssertionError(f"unknown rule member purpose: {purpose}")
+
+
+def _runtime_policy(value: Any, field_name: str, expected: str) -> str:
+    if value != expected:
+        raise _invalid(f"{field_name} must be {expected!r}")
+    return expected
+
+
 def _dict_value(source: dict[str, Any] | None, key: str) -> dict[str, Any] | None:
     if not isinstance(source, dict):
         return None
@@ -216,11 +349,11 @@ def _required_string(source: dict[str, Any], key: str) -> str:
     return value.strip()
 
 
-def _optional_string(value: Any) -> str | None:
+def _optional_string(value: Any, field_name: str) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str) or not value.strip():
-        raise _invalid("examplesDigest must be a non-empty string when present")
+        raise _invalid(f"{field_name} must be a non-empty string when present")
     return value.strip()
 
 
