@@ -10,10 +10,14 @@ def parse_run_turn_output(
     text: str,
     prepared_contexts: list | None = None,
     tool_results: list[dict] | None = None,
+    pc_id_to_seat_key: dict[str, str] | None = None,
 ) -> RunTurnOutput:
     structured = _parse_structured_output(
         text,
-        pc_id_to_seat_key=_pc_id_to_seat_key(prepared_contexts or []),
+        pc_id_to_seat_key={
+            **_pc_id_to_seat_key(prepared_contexts or []),
+            **(pc_id_to_seat_key or {}),
+        },
     )
     if structured is not None:
         patch = merge_rule_tool_patch(structured.run_state_patch, tool_results or [])

@@ -11,6 +11,7 @@ from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.runners.run_turn import RunTurnRunner
 from trpg_service.runners.run_context import RunContextError, load_prepared_bundle_context
+import trpg_service.runners.runtime_context as runtime_context_module
 from trpg_service.runners.runtime_context import (
     BudgetedRuntimeContext,
     RuntimeContextBudget,
@@ -35,6 +36,11 @@ def _prompt_payload(messages: list[dict]) -> dict:
 
 def _runtime_context_payload(messages: list[dict]) -> dict:
     return _prompt_payload(messages)["runtimeContext"]
+
+
+def _write_json(path: Path, value: dict) -> Path:
+    path.write_text(json.dumps(value), encoding="utf-8")
+    return path
 
 
 def write_prepared_bundle(path: Path) -> Path:
@@ -638,6 +644,73 @@ async def test_run_turn_runner_does_not_serialize_full_prepared_session_json(tmp
 
 
 @pytest.mark.asyncio
+async def test_run_turn_runner_maps_v1_private_pc_target_to_seat(tmp_path):
+    package = _prepared_session_package(tmp_path)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "deliveries": [
+                    {
+                        "audience": "private",
+                        "pcId": "pc1",
+                        "text": "Only Lin hears the warden.",
+                    }
+                ]
+            }
+        )
+    )
+    runner = RunTurnRunner(provider=provider)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["prepared.storm-gate"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I listen."}],
+        prepared_bundle_paths=[package],
+        current_run_state_path=_write_json(
+            tmp_path / "current.run.json",
+            current_artifact_package_run_state(),
+        ),
+    )
+
+    assert output.envelopes[0].kind == "private"
+    assert output.envelopes[0].seat_keys == ["s1"]
+    assert output.envelopes[0].text == "Only Lin hears the warden."
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_applies_v1_session_safety_lines(tmp_path):
+    package = _prepared_session_package(
+        tmp_path,
+        session_safety={"lines": ["eye injury"], "veils": ["romance"]},
+    )
+    provider = RecordingProvider(
+        "〔公开〕The lens shows an eye injury in detail.\n"
+        "```trpg-run-state-patch\n"
+        '{"edits":[{"op":"add","path":"worldState.overlay.events",'
+        '"value":{"id":"evt_unsafe","summary":"Eye injury revealed."}}]}\n'
+        "```"
+    )
+    runner = RunTurnRunner(provider=provider)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["prepared.storm-gate"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I inspect the lens."}],
+        prepared_bundle_paths=[package],
+        current_run_state_path=_write_json(
+            tmp_path / "current.run.json",
+            current_artifact_package_run_state(),
+        ),
+    )
+
+    assert output.safety_blocked is True
+    assert output.safety_reason == "session-safety-line"
+    assert output.envelopes[0].kind == "public"
+    assert "eye injury" not in output.envelopes[0].text.lower()
+    assert output.run_state_patch is None
+
+
+@pytest.mark.asyncio
 async def test_run_turn_runner_keeps_v1_builder_failure_on_runtime_context_prompt(
     tmp_path,
     monkeypatch,
@@ -654,7 +727,7 @@ async def test_run_turn_runner_keeps_v1_builder_failure_on_runtime_context_promp
     )
 
     def fail_build(self, **kwargs):
-        raise run_turn_module.RuntimeContextBudgetError(
+        raise runtime_context_module.RuntimeContextBudgetError(
             token_estimate=10,
             max_context_tokens=1,
         )
@@ -664,7 +737,7 @@ async def test_run_turn_runner_keeps_v1_builder_failure_on_runtime_context_promp
         "load_prepared_bundle_context",
         lambda path: raw_context,
     )
-    monkeypatch.setattr(run_turn_module.RuntimeContextBuilder, "build", fail_build)
+    monkeypatch.setattr(runtime_context_module.RuntimeContextBuilder, "build", fail_build)
     provider = RecordingProvider()
     runner = RunTurnRunner(provider=provider)
 
@@ -694,18 +767,16 @@ async def test_run_turn_runner_keeps_mixed_v1_and_legacy_failure_on_runtime_cont
     tmp_path,
     monkeypatch,
 ):
-    import trpg_service.runners.run_turn as run_turn_module
-
     v1_package = _prepared_session_package(tmp_path)
     legacy_bundle = write_prepared_bundle(tmp_path / "legacy.prepared-bundle.zip")
 
     def fail_build(self, **kwargs):
-        raise run_turn_module.RuntimeContextBudgetError(
+        raise runtime_context_module.RuntimeContextBudgetError(
             token_estimate=10,
             max_context_tokens=1,
         )
 
-    monkeypatch.setattr(run_turn_module.RuntimeContextBuilder, "build", fail_build)
+    monkeypatch.setattr(runtime_context_module.RuntimeContextBuilder, "build", fail_build)
     provider = RecordingProvider()
     runner = RunTurnRunner(provider=provider)
 
@@ -742,12 +813,12 @@ async def test_run_turn_runner_v1_fallback_context_stays_within_budget(
     oversized_text = " ".join([oversized_sentinel] * 400)
 
     def fail_build(self, **kwargs):
-        raise run_turn_module.RuntimeContextBudgetError(
+        raise runtime_context_module.RuntimeContextBudgetError(
             token_estimate=100_000,
             max_context_tokens=180,
         )
 
-    monkeypatch.setattr(run_turn_module.RuntimeContextBuilder, "build", fail_build)
+    monkeypatch.setattr(runtime_context_module.RuntimeContextBuilder, "build", fail_build)
     budget = RuntimeContextBudget(
         max_context_tokens=180,
         max_member_tokens=32,
@@ -775,7 +846,7 @@ async def test_run_turn_runner_v1_fallback_context_stays_within_budget(
         encoding="utf-8",
     )
 
-    with pytest.raises(run_turn_module.RuntimeContextBudgetError):
+    with pytest.raises(runtime_context_module.RuntimeContextBudgetError):
         await runner.run_turn_output(
             run_id="run_1",
             input_artifact_ids=["prepared.v1"],
@@ -794,20 +865,17 @@ def test_run_turn_runner_v1_fallback_compacts_rich_context_to_budget(
     tmp_path,
     monkeypatch,
 ):
-    import trpg_service.runners.run_turn as run_turn_module
-
     package = _prepared_session_package(tmp_path)
     oversized_sentinel = "OVERSIZED_V1_FALLBACK_SENTINEL_SHOULD_NOT_APPEAR"
     oversized_text = " ".join([oversized_sentinel] * 400)
 
     def fail_build(self, **kwargs):
-        raise run_turn_module.RuntimeContextBudgetError(
+        raise runtime_context_module.RuntimeContextBudgetError(
             token_estimate=100_000,
             max_context_tokens=420,
         )
 
-    monkeypatch.setattr(run_turn_module.RuntimeContextBuilder, "build", fail_build)
-    runner = RunTurnRunner(provider=RecordingProvider())
+    monkeypatch.setattr(runtime_context_module.RuntimeContextBuilder, "build", fail_build)
     budget = RuntimeContextBudget(
         max_context_tokens=420,
         max_member_tokens=32,
@@ -815,11 +883,13 @@ def test_run_turn_runner_v1_fallback_compacts_rich_context_to_budget(
         max_tool_rounds=2,
     )
 
-    context = runner._build_budgeted_context(
-        run_id="run_1",
-        input_artifact_ids=["prepared.v1"],
-        prepared_bundle_paths=[package],
-        prepared_contexts=[],
+    resolved = runtime_context_module.RuntimeContextResolver().resolve(
+        request=runtime_context_module.RuntimeContextRequest(
+            run_id="run_1",
+            input_artifact_ids=("prepared.v1",),
+            budget=budget,
+        ),
+        prepared_package_paths=[package],
         current_run_state={
             "position": {"scene": "scene_gate", "description": oversized_text},
             "tableState": {"notes": oversized_text},
@@ -827,8 +897,8 @@ def test_run_turn_runner_v1_fallback_compacts_rich_context_to_budget(
         },
         messages=[{"seat": "s1", "channel": "public", "text": oversized_text}],
         tool_results=[{"tool": "read_material", "text": oversized_text}],
-        budget=budget,
     )
+    context = resolved.context
 
     payload = context.to_prompt_payload()
     payload_text = json.dumps(payload, ensure_ascii=False, sort_keys=True)

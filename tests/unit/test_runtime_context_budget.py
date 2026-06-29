@@ -382,6 +382,7 @@ def _prepared_session_package(
     include_prepare_profile_sentinel: bool = False,
     malformed_run_read_first: bool = False,
     malformed_run_read_on_demand: bool = False,
+    session_safety: dict | None = None,
 ):
     large_tower_body = " ".join(["VERY_LARGE_TOWER_SENTINEL"] * 500)
     scenario_content = {
@@ -584,6 +585,7 @@ def _prepared_session_package(
         "session.public": {
             "sessionId": "sess_1",
             "summary": "The party is at Storm Gate.",
+            **({"safety": session_safety} if session_safety is not None else {}),
         },
         "scenario.carried": scenario_content,
         "run.initial-public": {"weather": "storm", "clock": "night"},
