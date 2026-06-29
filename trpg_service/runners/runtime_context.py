@@ -253,11 +253,13 @@ class RuntimeContextBuilder:
                     continue
                 if member.visibility == "seat":
                     if member.role == "session-seat-private" and private_seat_context is None:
-                        private_payload = _read_json_member(reader, member_id, audience)
-                        if _private_payload_matches_seat(
-                            private_payload,
-                            request.current_seat_id,
-                        ):
+                        private_payload = _read_authorized_private_member(
+                            reader=reader,
+                            member_id=member_id,
+                            manifest_source=manifest.source,
+                            request=request,
+                        )
+                        if private_payload is not None:
                             private_seat_context = _fit_member_payload(
                                 member_id,
                                 private_payload,
@@ -265,6 +267,17 @@ class RuntimeContextBuilder:
                                 truncated_members,
                             )
                             _append_unique(selected_member_ids, member_id)
+                    continue
+                if member.role == "rule-package-manifest":
+                    rule_payload = _read_json_member(reader, member_id, audience)
+                    if isinstance(rule_payload, dict):
+                        rule_context = _fit_member_payload(
+                            member_id,
+                            rule_payload,
+                            budget.max_member_tokens,
+                            truncated_members,
+                        )
+                        _append_unique(selected_member_ids, member_id)
                     continue
                 _append_unique(selected_member_ids, member_id)
                 member_summaries[member_id] = _member_prompt_summary(
@@ -407,8 +420,13 @@ class RuntimeContextBuilder:
                     and request.current_seat_id is not None
                     and private_seat_context is None
                 ):
-                    private_payload = _read_json_member(reader, member_id, audience)
-                    if _private_payload_matches_seat(private_payload, request.current_seat_id):
+                    private_payload = _read_authorized_private_member(
+                        reader=reader,
+                        member_id=member_id,
+                        manifest_source=manifest.source,
+                        request=request,
+                    )
+                    if private_payload is not None:
                         private_seat_context = _fit_member_payload(
                             member_id,
                             private_payload,
@@ -479,6 +497,20 @@ def _audience_for_request(
         owner_user_id=_string_value(manifest_source.get("ownerUserId")),
         seat_id=request.current_seat_id,
         roles=frozenset(roles),
+    )
+
+
+def _seat_specific_audience_for_request(
+    manifest_source: dict[str, Any],
+    request: RuntimeContextRequest,
+) -> AudienceContext | None:
+    if not request.current_seat_id:
+        return None
+    return AudienceContext(
+        group_id="run",
+        owner_user_id=_string_value(manifest_source.get("ownerUserId")),
+        seat_id=request.current_seat_id,
+        roles=frozenset({"group", "seat"}),
     )
 
 
@@ -842,6 +874,22 @@ def _read_json_member(
     return result.json
 
 
+def _read_authorized_private_member(
+    *,
+    reader: ArtifactPackageReader,
+    member_id: str,
+    manifest_source: dict[str, Any],
+    request: RuntimeContextRequest,
+) -> Any | None:
+    seat_audience = _seat_specific_audience_for_request(manifest_source, request)
+    if seat_audience is None:
+        return None
+    private_payload = _read_json_member(reader, member_id, seat_audience)
+    if _private_payload_matches_seat(private_payload, request.current_seat_id):
+        return private_payload
+    return None
+
+
 def _fit_member_payload(
     member_id: str,
     payload: Any,
@@ -924,8 +972,8 @@ def _truncate_string_to_token_budget(value: str, max_tokens: int) -> str:
     return words[0]
 
 
-def _private_payload_matches_seat(value: Any, seat_id: str) -> bool:
-    return isinstance(value, dict) and value.get("seatId") == seat_id
+def _private_payload_matches_seat(value: Any, seat_id: str | None) -> bool:
+    return bool(seat_id) and isinstance(value, dict) and value.get("seatId") == seat_id
 
 
 def _matching_chunk_ids(
@@ -998,12 +1046,7 @@ def _mentioned_entity_ids(
     explicit_ids: Sequence[str],
     messages: Sequence[dict],
 ) -> set[str]:
-    mentioned = {item for item in explicit_ids if isinstance(item, str)}
-    message_text = _message_text(messages)
-    for candidate in re.findall(r"\b[A-Za-z][A-Za-z0-9_.:-]*\b", message_text):
-        if "_" in candidate or "." in candidate:
-            mentioned.add(candidate)
-    return mentioned
+    return {item for item in explicit_ids if isinstance(item, str)}
 
 
 def _mentioned_entity_ids_for_plan(
@@ -1016,9 +1059,37 @@ def _mentioned_entity_ids_for_plan(
         if not isinstance(entry, dict):
             continue
         entity_id = entry.get("id")
-        if isinstance(entity_id, str) and entity_id in message_text:
+        if isinstance(entity_id, str) and _contains_exact_entity_id(
+            message_text,
+            entity_id,
+        ):
             mentioned.add(entity_id)
     return mentioned
+
+
+_ENTITY_ID_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyz"
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    "0123456789"
+    "_.:-"
+)
+
+
+def _contains_exact_entity_id(text: str, entity_id: str) -> bool:
+    if not entity_id:
+        return False
+    start = 0
+    while True:
+        index = text.find(entity_id, start)
+        if index < 0:
+            return False
+        before_index = index - 1
+        after_index = index + len(entity_id)
+        before_ok = before_index < 0 or text[before_index] not in _ENTITY_ID_CHARS
+        after_ok = after_index >= len(text) or text[after_index] not in _ENTITY_ID_CHARS
+        if before_ok and after_ok:
+            return True
+        start = index + 1
 
 
 def _message_text(messages: Sequence[dict]) -> str:

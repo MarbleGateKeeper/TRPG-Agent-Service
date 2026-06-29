@@ -296,11 +296,15 @@ def _prepared_session_package(
     chunk_current_scene_only: bool = False,
     generic_current_scene_chunk: bool = False,
     read_first_private_seats: bool = False,
+    read_first_s2_before_s1: bool = False,
+    read_first_rule_only: bool = False,
     bad_index_refs: bool = False,
     bad_relevant_pointer: bool = False,
     omit_group_id: bool = False,
     npc_entity_id: str = "npc_warden",
     private_s1_member_id: str = "session.private-seat-s1",
+    private_s1_missing_seat_id: bool = False,
+    private_s2_claims_s1: bool = False,
 ):
     large_tower_body = " ".join(["VERY_LARGE_TOWER_SENTINEL"] * 500)
     scenario_content = {
@@ -405,12 +409,16 @@ def _prepared_session_package(
             "run.initial-gm",
         ]
     if read_first_private_seats:
-        read_first_refs.extend(
-            [
-                private_s1_member_id,
-                "session.private-seat-s2",
-            ]
-        )
+        private_read_first_refs = [
+            "session.private-seat-s2",
+            private_s1_member_id,
+        ] if read_first_s2_before_s1 else [
+            private_s1_member_id,
+            "session.private-seat-s2",
+        ]
+        read_first_refs.extend(private_read_first_refs)
+    if read_first_rule_only:
+        read_first_refs.append("rule.manifest")
     visibility_rules = [
         VisibilityRule(member="session.public", audience="group"),
         VisibilityRule(member="scenario.carried", audience="group"),
@@ -437,7 +445,6 @@ def _prepared_session_package(
         "run.initial-public": {"weather": "storm", "clock": "night"},
         "run.initial-gm": {"gmOnly": "The gate ward is unstable."},
         private_s1_member_id: {
-            "seatId": "s1",
             "seatNotes": (
                 "PRIVATE_S1_SENTINEL "
                 + " ".join(["PRIVATE_S1_TAIL_SENTINEL"] * 160)
@@ -446,11 +453,13 @@ def _prepared_session_package(
             ),
         },
         "session.private-seat-s2": {
-            "seatId": "s2",
+            "seatId": "s1" if private_s2_claims_s1 else "s2",
             "seatNotes": "PRIVATE_S2_SENTINEL",
         },
         "rule.manifest": rule_manifest,
     }
+    if not private_s1_missing_seat_id:
+        member_contents[private_s1_member_id]["seatId"] = "s1"
     if include_unsupported_media:
         unsupported_summary = (
             "Unsupported media safe summary. "
@@ -565,7 +574,7 @@ def _prepared_session_package(
                     "readFirst": read_first_refs,
                     "readOnDemand": [
                         "session.private-seat-*",
-                        "rule.manifest",
+                        *([] if read_first_rule_only else ["rule.manifest"]),
                         "scenario.missing-required",
                     ],
                     "optionalRefs": ["session.private-seat-*"],
@@ -735,6 +744,45 @@ def test_runtime_context_builder_matches_message_mentions_against_entity_index_i
     assert "Warden at the gate" in json.dumps(payload, ensure_ascii=False)
 
 
+def test_runtime_context_builder_message_mentions_require_exact_entity_id_boundaries(tmp_path):
+    package_path = _prepared_session_package(tmp_path)
+
+    context = _build_prepared_context(
+        package_path,
+        mentioned_ids=(),
+        messages=({"role": "user", "content": "Do not select notnpc_wardenx."},),
+    )
+    payload = context.to_prompt_payload()
+
+    assert "npc_warden" not in {
+        entity["id"] for entity in payload["selectedEntities"]
+    }
+
+    exact_context = _build_prepared_context(
+        package_path,
+        mentioned_ids=(),
+        messages=({"role": "user", "content": "Ask npc_warden"},),
+    )
+    exact_payload = exact_context.to_prompt_payload()
+    assert "npc_warden" in {
+        entity["id"] for entity in exact_payload["selectedEntities"]
+    }
+
+    colon_package_path = _prepared_session_package(
+        tmp_path,
+        npc_entity_id="npc:warden",
+    )
+    colon_context = _build_prepared_context(
+        colon_package_path,
+        mentioned_ids=(),
+        messages=({"role": "user", "content": "Ask npc:warden"},),
+    )
+    colon_payload = colon_context.to_prompt_payload()
+    assert "npc:warden" in {
+        entity["id"] for entity in colon_payload["selectedEntities"]
+    }
+
+
 def test_runtime_context_builder_preserves_mentioned_entity_before_optional_context(tmp_path):
     package_path = _prepared_session_package(tmp_path)
     budget = RuntimeContextBudget(
@@ -796,6 +844,50 @@ def test_runtime_context_builder_does_not_publish_read_first_private_seat_summar
         and member["reason"] == PRIVATE_MEMBER_NOT_AUTHORIZED
         for member in payload["diagnostics"]["omitted_members"]
     )
+
+
+def test_runtime_context_builder_rejects_private_member_claiming_other_seat(tmp_path):
+    package_path = _prepared_session_package(
+        tmp_path,
+        read_first_private_seats=True,
+        read_first_s2_before_s1=True,
+        private_s2_claims_s1=True,
+    )
+
+    context = _build_prepared_context(
+        package_path,
+        current_seat_id="s1",
+    )
+    payload = context.to_prompt_payload()
+    payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+    assert payload["privateSeatContext"]["seatNotes"] == "PRIVATE_S1_SENTINEL"
+    assert "PRIVATE_S2_SENTINEL" not in payload_json
+    assert "session.private-seat-s2" not in payload["diagnostics"]["selected_member_ids"]
+    assert any(
+        member["member_id"] == "session.private-seat-s2"
+        and member["reason"] == PRIVATE_MEMBER_NOT_AUTHORIZED
+        for member in payload["diagnostics"]["omitted_members"]
+    )
+
+
+def test_runtime_context_builder_does_not_match_private_payload_without_current_seat(tmp_path):
+    package_path = _prepared_session_package(
+        tmp_path,
+        read_first_private_seats=True,
+        private_s1_missing_seat_id=True,
+    )
+
+    context = _build_prepared_context(
+        package_path,
+        current_seat_id=None,
+    )
+    payload = context.to_prompt_payload()
+    payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+    assert payload["privateSeatContext"] is None
+    assert "PRIVATE_S1_SENTINEL" not in payload_json
+    assert "PRIVATE_S2_SENTINEL" not in payload_json
 
 
 def test_runtime_context_builder_allows_private_seat_member_without_suffix_match(tmp_path):
@@ -897,6 +989,21 @@ def test_runtime_context_builder_keeps_rule_abi_summary_when_budget_is_tight(tmp
     assert "VERY_LARGE_TOWER_SENTINEL" not in payload_json
     assert payload["diagnostics"]["token_estimate"] <= budget.max_context_tokens
     assert estimate_tokens(payload) <= budget.max_context_tokens
+
+
+def test_runtime_context_builder_loads_rule_manifest_from_read_first_only(tmp_path):
+    package_path = _prepared_session_package(
+        tmp_path,
+        read_first_rule_only=True,
+    )
+
+    context = _build_prepared_context(package_path)
+    payload = context.to_prompt_payload()
+    payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+    assert payload["ruleContext"]["packageId"] == "obsidian-d6"
+    assert "party.*.stats.hp" in payload_json
+    assert "rule.manifest" in payload["diagnostics"]["selected_member_ids"]
 
 
 def test_runtime_context_builder_uses_member_ids_not_member_paths_as_prompt_map_keys(tmp_path):
