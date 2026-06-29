@@ -14,6 +14,7 @@ from trpg_service.runners.runtime_context import (
     RuntimeContextDiagnostics,
     RuntimeContextMemberDiagnostic,
     estimate_tokens,
+    safe_prompt_payload,
 )
 
 
@@ -95,7 +96,7 @@ def test_budgeted_runtime_context_serializes_without_local_paths_or_private_text
     payload = context.to_prompt_payload()
     payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
 
-    assert list(payload) == [
+    required_keys = {
         "runId",
         "sourceArtifacts",
         "currentPosition",
@@ -108,12 +109,58 @@ def test_budgeted_runtime_context_serializes_without_local_paths_or_private_text
         "runStateView",
         "toolResults",
         "diagnostics",
-    ]
+    }
+    assert set(payload) == required_keys
+    assert payload["runId"] == "run_1"
+    assert isinstance(payload["diagnostics"], dict)
     assert json.loads(payload_json) == payload
     assert "Agent Works" not in payload_json
     assert "/tmp/private" not in payload_json
     assert private_source_text not in payload_json
     assert payload["privateSeatContext"]["summary"] == "Authorized private summary."
+
+
+def test_safe_prompt_payload_redacts_local_paths_from_dict_keys_with_stable_collisions():
+    payload = safe_prompt_payload(
+        {
+            r"D:\Workspace\secret.txt": "first",
+            r"C:\Agent Works\secret.txt": "second",
+            "safeKey": "third",
+        }
+    )
+    payload_json = json.dumps(payload, sort_keys=True)
+
+    assert r"D:\Workspace\secret.txt" not in payload_json
+    assert r"C:\Agent Works\secret.txt" not in payload_json
+    assert payload["[redacted-local-path-key]"] == "first"
+    assert payload["[redacted-local-path-key-2]"] == "second"
+    assert payload["safeKey"] == "third"
+
+
+def test_safe_prompt_payload_redacts_path_like_field_values():
+    payload = safe_prompt_payload(
+        {
+            "localPath": "private/prepared-session.zip",
+            "sourcePath": r"\\server\share\source.json",
+            "debugPath": "/mnt/d/Workspace/TRPG Service Workspace/debug.json",
+            "filePath": "/workspaces/TRPG Service Workspace/private.json",
+            "path": "runtime/current-gm.json",
+            "summary": "runtime/current-gm.json remains model-safe prose",
+        }
+    )
+    payload_json = json.dumps(payload, sort_keys=True)
+
+    assert "private/prepared-session.zip" not in payload_json
+    assert "server" not in payload_json
+    assert "/mnt/d/Workspace/TRPG Service Workspace/debug.json" not in payload_json
+    assert "/workspaces/TRPG Service Workspace/private.json" not in payload_json
+    assert "runtime/current-gm.json\"" not in payload_json
+    assert payload["localPath"] == "[redacted-local-path]"
+    assert payload["sourcePath"] == "[redacted-local-path]"
+    assert payload["debugPath"] == "[redacted-local-path]"
+    assert payload["filePath"] == "[redacted-local-path]"
+    assert payload["path"] == "[redacted-local-path]"
+    assert payload["summary"] == "runtime/current-gm.json remains model-safe prose"
 
 
 def test_runtime_context_diagnostics_records_selected_omitted_and_truncated_members():

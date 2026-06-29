@@ -17,6 +17,7 @@ TOOL_RESULT_TRUNCATED = "tool_result_truncated"
 RULE_DOC_SUMMARY_ONLY = "rule_doc_summary_only"
 
 _REDACTED_LOCAL_PATH = "[redacted-local-path]"
+_REDACTED_LOCAL_PATH_KEY = "[redacted-local-path-key]"
 _REDACTED_PRIVATE_TEXT = "[redacted-private-text]"
 _WINDOWS_DRIVE_PATH_RE = re.compile(r"(?i)(?:^|[^A-Z0-9])([A-Z]:[\\/])")
 
@@ -143,7 +144,7 @@ class BudgetedRuntimeContext:
 
 
 def estimate_tokens(value: Any) -> int:
-    """Return a deterministic local token estimate for a JSON-like payload."""
+    """Return a deterministic local estimate, not a provider tokenizer count."""
 
     stable_json = json.dumps(
         _to_json_safe(value),
@@ -186,6 +187,8 @@ def _to_json_safe(value: Any, *, parent_key: str | None = None) -> Any:
     if value is None or isinstance(value, bool | int | float):
         return value
     if isinstance(value, str):
+        if _is_path_like_key(parent_key):
+            return _REDACTED_LOCAL_PATH
         return _sanitize_string(value)
     if isinstance(value, os.PathLike):
         return _REDACTED_LOCAL_PATH
@@ -201,7 +204,7 @@ def _to_json_safe(value: Any, *, parent_key: str | None = None) -> Any:
     if isinstance(value, dict):
         safe_dict: dict[str, Any] = {}
         for raw_key, raw_value in value.items():
-            key = str(raw_key)
+            key = _safe_dict_key(raw_key, existing_keys=safe_dict.keys())
             safe_dict[key] = _to_json_safe(raw_value, parent_key=key)
         return safe_dict
     if isinstance(value, tuple | list):
@@ -221,6 +224,8 @@ def _looks_like_local_path(value: str) -> bool:
     normalized = value.replace("\\", "/")
     if _WINDOWS_DRIVE_PATH_RE.search(value) or _WINDOWS_DRIVE_PATH_RE.search(normalized):
         return True
+    if normalized.startswith("//"):
+        return True
     if "/tmp/private" in normalized:
         return True
     local_prefixes = (
@@ -229,8 +234,49 @@ def _looks_like_local_path(value: str) -> bool:
         "/private/tmp/",
         "/home/",
         "/Users/",
+        "/mnt/",
+        "/workspace/",
+        "/workspaces/",
     )
     return normalized.startswith(local_prefixes)
+
+
+def _safe_dict_key(raw_key: Any, *, existing_keys) -> str:
+    key = str(raw_key)
+    if _looks_like_local_path(key):
+        return _deduplicated_key(_REDACTED_LOCAL_PATH_KEY, existing_keys)
+    return _deduplicated_key(key, existing_keys)
+
+
+def _deduplicated_key(base_key: str, existing_keys) -> str:
+    existing = set(existing_keys)
+    if base_key not in existing:
+        return base_key
+    suffix = 2
+    candidate = _key_with_suffix(base_key, suffix)
+    while candidate in existing:
+        suffix += 1
+        candidate = _key_with_suffix(base_key, suffix)
+    return candidate
+
+
+def _key_with_suffix(base_key: str, suffix: int) -> str:
+    if base_key.startswith("[") and base_key.endswith("]"):
+        return f"{base_key[:-1]}-{suffix}]"
+    return f"{base_key}-{suffix}"
+
+
+def _is_path_like_key(key: str | None) -> bool:
+    if key is None:
+        return False
+    compact_key = re.sub(r"[^a-z0-9]", "", key.lower())
+    return compact_key in {
+        "localpath",
+        "sourcepath",
+        "debugpath",
+        "filepath",
+        "path",
+    }
 
 
 def _is_private_text_key(key: str | None) -> bool:
