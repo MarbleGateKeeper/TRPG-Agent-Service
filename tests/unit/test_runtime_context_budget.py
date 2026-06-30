@@ -872,6 +872,36 @@ def _build_prepared_context(
     )
 
 
+def test_runtime_context_builder_excludes_private_input_messages_from_run_state_view(tmp_path):
+    package_path = _prepared_session_package(tmp_path)
+    private_sentinel = "PRIVATE_INPUT_SENTINEL_DO_NOT_PROMPT"
+
+    context = _build_prepared_context(
+        package_path,
+        current_seat_id="s1",
+        messages=(
+            {
+                "seat": None,
+                "channel": "public",
+                "text": "I inspect the gate.",
+                "metadata": "do not prompt",
+            },
+            {
+                "seat": "s2",
+                "channel": "private",
+                "text": private_sentinel,
+            },
+        ),
+    )
+    payload = context.to_prompt_payload()
+    payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+    assert private_sentinel not in payload_json
+    assert payload["runStateView"]["messages"] == [
+        {"seat": None, "channel": "public", "text": "I inspect the gate."}
+    ]
+
+
 def test_runtime_context_builder_keeps_current_scene_under_budget_pressure(tmp_path):
     package_path = _prepared_session_package(tmp_path)
     budget = RuntimeContextBudget(

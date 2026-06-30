@@ -621,7 +621,10 @@ class RuntimeContextBuilder:
                 )
 
         run_state_view: dict[str, Any] = {
-            "messages": _take_last(messages, budget.max_recent_log_entries),
+            "messages": _public_message_view(
+                messages,
+                budget.max_recent_log_entries,
+            ),
         }
         if member_summaries:
             run_state_view["members"] = member_summaries
@@ -1518,6 +1521,22 @@ def _message_text(messages: Sequence[dict]) -> str:
     return "\n".join(parts)
 
 
+def _public_message_view(messages: Sequence[dict], limit: int) -> list[dict[str, Any]]:
+    public_messages: list[dict[str, Any]] = []
+    for message in messages:
+        if not isinstance(message, dict) or message.get("channel") != "public":
+            continue
+        public_message: dict[str, Any] = {}
+        if "seat" in message:
+            public_message["seat"] = message.get("seat")
+        public_message["channel"] = "public"
+        text = message.get("text")
+        if isinstance(text, str):
+            public_message["text"] = text
+        public_messages.append(public_message)
+    return list(_take_last(public_messages, limit))
+
+
 def _message_string_values(value: Any) -> list[str]:
     if isinstance(value, str):
         return [value]
@@ -1981,7 +2000,12 @@ def bounded_runtime_context_fallback(
             if isinstance(run_state.get("sessionLog"), list)
             else []
         ),
-        run_state_view={"messages": list(messages)[-budget.max_recent_log_entries:]},
+        run_state_view={
+            "messages": _public_message_view(
+                messages,
+                budget.max_recent_log_entries,
+            )
+        },
         tool_results=tuple(list(tool_results)[-budget.max_tool_rounds:]),
         diagnostics=RuntimeContextDiagnostics(
             budget=budget,
