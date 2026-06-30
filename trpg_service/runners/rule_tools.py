@@ -704,6 +704,14 @@ def _write_requested(mode, flags):
 def _install_v1_policy_guard(package_root, network_policy, filesystem_policy):
     package_root = pathlib.Path(package_root).resolve(strict=False)
     allowed_roots = [package_root]
+    denied_import_roots = {
+        "_ctypes",
+        "cffi",
+        "ctypes",
+        "multiprocessing",
+        "socket",
+        "ssl",
+    }
     for candidate in (sys.prefix, sys.base_prefix, sys.exec_prefix):
         if candidate:
             allowed_roots.append(pathlib.Path(candidate).resolve(strict=False))
@@ -721,6 +729,7 @@ def _install_v1_policy_guard(package_root, network_policy, filesystem_policy):
 
     original_open = builtins.open
     original_io_open = io.open
+    original_import = builtins.__import__
 
     def guarded_open(file, *args, **kwargs):
         mode = kwargs.get("mode", args[0] if args else "r")
@@ -734,6 +743,16 @@ def _install_v1_policy_guard(package_root, network_policy, filesystem_policy):
 
     builtins.open = guarded_open
     io.open = guarded_io_open
+
+    def guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
+        module_root = str(name).split(".", 1)[0]
+        if module_root in denied_import_roots:
+            raise ImportError(
+                f"rule runtime policy denies native/escape module import: {module_root}"
+            )
+        return original_import(name, globals, locals, fromlist, level)
+
+    builtins.__import__ = guarded_import
 
     def deny_network(*_args, **_kwargs):
         raise RuntimeError("rule runtime policy denies network access")
@@ -776,6 +795,13 @@ def _install_v1_policy_guard(package_root, network_policy, filesystem_policy):
             setattr(os, name, deny_process)
 
     def audit(event, args):
+        if event == "import":
+            module_name = args[0] if args else None
+            module_root = str(module_name).split(".", 1)[0]
+            if module_root in denied_import_roots:
+                raise RuntimeError(
+                    "rule runtime policy denies native/escape module import"
+                )
         if network_policy == "deny" and event.startswith("socket."):
             raise RuntimeError("rule runtime policy denies network access")
         if event.startswith("subprocess."):

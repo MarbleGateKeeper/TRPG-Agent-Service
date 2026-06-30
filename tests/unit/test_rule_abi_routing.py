@@ -1196,6 +1196,28 @@ def resolve(request, state):
     assert result["status"] == "rule_execution_error"
 
 
+def test_resolve_rule_v1_rejects_ctypes_import_without_returning_edits(tmp_path):
+    package = _write_rule_package(
+        tmp_path,
+        entry_source="""
+import ctypes
+
+def resolve(request, state):
+    return {
+        "edits": [{"op": "set", "path": "party.0.stats.hp", "value": 1}],
+        "trace": {},
+        "total": 7,
+    }
+""",
+    )
+
+    result = resolve_rule_request([package], _resolve_request())
+
+    assert result["status"] == "rule_execution_error"
+    assert "result" not in result
+    assert "edits" not in result
+
+
 @pytest.mark.parametrize(
     "entry_source",
     [

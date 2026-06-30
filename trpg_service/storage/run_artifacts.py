@@ -120,18 +120,22 @@ def register_next_run_after_turn(
     )
     turn_seq = run.turn_index + 1
     patch_trace = []
+    invariant_context = _run_state_invariant_context(
+        session,
+        run,
+        run_state,
+        supplied_context=run_state_invariant_context,
+    )
     if run_state_patch is not None:
         validation = RunStatePatchValidator().validate(
             run_state=run_state,
             patch=run_state_patch,
-            context=_run_state_invariant_context(
-                session,
-                run,
-                run_state,
-                supplied_context=run_state_invariant_context,
-            ),
+            context=invariant_context,
         )
-        patch_trace = _patch_trace_from_validation(validation)
+        patch_trace = _patch_trace_from_validation(
+            validation,
+            prefiltered_rejections=invariant_context.rejected_patch_traces,
+        )
         if not validation.ok:
             if not validation.safe_visible_output_allowed:
                 return None
@@ -157,7 +161,7 @@ def register_next_run_after_turn(
             "seq": turn_seq,
             "recap": _recap_from_envelopes(envelopes),
             "turn": turn_seq,
-            "messages": messages,
+            "messages": _public_input_messages(messages),
             "outputs": _public_outputs(envelopes),
         }
     )
@@ -318,6 +322,9 @@ def _run_state_invariant_context(
     successful_rule_edit_traces = set(
         supplied_context.successful_rule_edit_traces if supplied_context is not None else ()
     )
+    rejected_patch_traces = tuple(
+        supplied_context.rejected_patch_traces if supplied_context is not None else ()
+    )
     table = get_table(session, run.table_id)
     if table is not None and table.prepared_bundle_artifact_id:
         prepared_artifact = get_artifact(session, table.prepared_bundle_artifact_id)
@@ -340,6 +347,7 @@ def _run_state_invariant_context(
         successful_rule_trace_paths=frozenset(successful_rule_trace_paths),
         rule_controlled_paths_by_package=frozenset(rule_controlled_paths_by_package),
         successful_rule_edit_traces=frozenset(successful_rule_edit_traces),
+        rejected_patch_traces=rejected_patch_traces,
     )
 
 
@@ -352,7 +360,7 @@ def _rule_controlled_paths_from_prepared_artifact(artifact: ArtifactRecord) -> s
     try:
         abis = load_rule_abis_from_package(artifact.path)
     except (ArtifactPackageError, OSError, ValueError):
-        return set()
+        return _declared_rule_controlled_paths_from_manifest(artifact.manifest)
     controlled_paths: set[str] = set()
     for abi in abis:
         controlled_paths.update(abi.controlled_paths)
@@ -370,12 +378,78 @@ def _rule_controlled_paths_by_package_from_prepared_artifact(
     try:
         abis = load_rule_abis_from_package(artifact.path)
     except (ArtifactPackageError, OSError, ValueError):
-        return set()
+        return _declared_rule_controlled_paths_by_package_from_manifest(artifact.manifest)
     controlled_paths: set[tuple[str, str]] = set()
     for abi in abis:
         for controlled_path in abi.controlled_paths:
             controlled_paths.add((abi.package_id, controlled_path))
     return controlled_paths
+
+
+def _declared_rule_controlled_paths_from_manifest(manifest) -> set[str]:
+    return {
+        controlled_path
+        for _package_id, controlled_path in _declared_rule_controlled_path_pairs(
+            manifest
+        )
+    }
+
+
+def _declared_rule_controlled_paths_by_package_from_manifest(
+    manifest,
+) -> set[tuple[str, str]]:
+    return set(_declared_rule_controlled_path_pairs(manifest))
+
+
+def _declared_rule_controlled_path_pairs(manifest) -> set[tuple[str, str]]:
+    if not isinstance(manifest, dict):
+        return set()
+    pairs: set[tuple[str, str]] = set()
+    for dependency in manifest.get("dependencies") or []:
+        if not isinstance(dependency, dict):
+            continue
+        if dependency.get("role") != "rule-engine":
+            continue
+        package_id = dependency.get("package")
+        if not isinstance(package_id, str) or not package_id.strip():
+            continue
+        rule_engine = _declared_rule_engine_metadata(dependency)
+        if not isinstance(rule_engine, dict):
+            continue
+        controlled_paths = rule_engine.get("controlledPaths")
+        if not isinstance(controlled_paths, list):
+            continue
+        for controlled_path in controlled_paths:
+            if isinstance(controlled_path, str) and controlled_path.strip():
+                pairs.add((package_id.strip(), controlled_path.strip()))
+
+    capabilities = manifest.get("capabilities")
+    if isinstance(capabilities, dict):
+        rule_engine = capabilities.get("ruleEngine")
+        package_id = manifest.get("id")
+        controlled_paths = (
+            rule_engine.get("controlledPaths")
+            if isinstance(rule_engine, dict)
+            else None
+        )
+        if isinstance(package_id, str) and isinstance(controlled_paths, list):
+            for controlled_path in controlled_paths:
+                if isinstance(controlled_path, str) and controlled_path.strip():
+                    pairs.add((package_id.strip(), controlled_path.strip()))
+    return pairs
+
+
+def _declared_rule_engine_metadata(dependency: dict) -> dict | None:
+    direct = dependency.get("ruleEngine")
+    if isinstance(direct, dict):
+        return direct
+    capabilities = dependency.get("capabilities")
+    if isinstance(capabilities, dict) and isinstance(capabilities.get("ruleEngine"), dict):
+        return capabilities["ruleEngine"]
+    abi = dependency.get("abi")
+    if isinstance(abi, dict) and isinstance(abi.get("ruleEngine"), dict):
+        return abi["ruleEngine"]
+    return None
 
 
 def _known_refs_from_run_state(run_state: dict) -> tuple[set[str], set[str]]:
@@ -449,14 +523,20 @@ def _ids_from_collection(value) -> set[str]:
     return ids
 
 
-def _patch_trace_from_validation(validation) -> list[dict]:
+def _patch_trace_from_validation(
+    validation,
+    *,
+    prefiltered_rejections: tuple[dict, ...] = (),
+) -> list[dict]:
+    traces = [_safe_patch_trace_entry(entry) for entry in prefiltered_rejections]
+    traces = [entry for entry in traces if entry is not None]
     if validation.ok:
         edits = []
         if isinstance(validation.accepted_patch, dict):
             accepted_edits = validation.accepted_patch.get("edits")
             if isinstance(accepted_edits, list):
                 edits = accepted_edits
-        return [
+        accepted_trace = [
             {
                 "status": "accepted",
                 "acceptedEditCount": len(edits),
@@ -465,7 +545,10 @@ def _patch_trace_from_validation(validation) -> list[dict]:
                 "safeVisibleOutputAllowed": validation.safe_visible_output_allowed,
             }
         ]
-    return [
+        if traces and not edits:
+            return traces
+        return [*traces, *accepted_trace]
+    rejected_trace = [
         {
             "status": "rejected",
             "reasons": list(validation.reasons),
@@ -475,6 +558,29 @@ def _patch_trace_from_validation(validation) -> list[dict]:
             "safeVisibleOutputAllowed": validation.safe_visible_output_allowed,
         }
     ]
+    return [*traces, *rejected_trace]
+
+
+def _safe_patch_trace_entry(entry) -> dict | None:
+    if not isinstance(entry, dict):
+        return None
+    status = entry.get("status")
+    if status != "rejected":
+        return None
+    reasons = entry.get("reasons")
+    if not isinstance(reasons, list) or not all(isinstance(reason, str) for reason in reasons):
+        return None
+    rejected_edits = entry.get("rejectedEdits")
+    if not isinstance(rejected_edits, list):
+        rejected_edits = []
+    return {
+        "status": "rejected",
+        "reasons": list(dict.fromkeys(reasons)),
+        "rejectedEdits": [
+            _audit_edit_summary(edit) for edit in rejected_edits if isinstance(edit, dict)
+        ],
+        "safeVisibleOutputAllowed": entry.get("safeVisibleOutputAllowed") is not False,
+    }
 
 
 def _audit_edit_summary(edit) -> dict:
@@ -488,6 +594,25 @@ def _audit_edit_summary(edit) -> dict:
     if isinstance(path, str):
         summary["path"] = path
     return summary
+
+
+def _public_input_messages(messages: list[dict]) -> list[dict]:
+    public_messages: list[dict] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        if message.get("channel") != "public":
+            continue
+        summary = {}
+        seat = message.get("seat")
+        if isinstance(seat, str):
+            summary["seat"] = seat
+        summary["channel"] = "public"
+        text = message.get("text")
+        if isinstance(text, str):
+            summary["text"] = text
+        public_messages.append(summary)
+    return public_messages
 
 
 def _write_run_state_package(

@@ -263,6 +263,50 @@ def test_register_next_run_allows_safe_visible_output_when_patch_is_rejected(
     assert trace_entry["safeVisibleOutputAllowed"] is True
 
 
+def test_register_next_run_redacts_private_input_messages_from_public_members(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    sentinel = "PRIVATE_INPUT_SENTINEL_DO_NOT_PUBLISH"
+    run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
+
+    next_artifact = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[
+            {"seat": "s1", "channel": "public", "text": "I open the door."},
+            {"seat": "s2", "channel": "private", "text": sentinel},
+        ],
+        envelopes=[AudienceEnvelope(kind="public", text="The door opens.")],
+    )
+
+    assert next_artifact is not None
+    with ZipFile(Path(next_artifact.path), "r") as archive:
+        public_state_text = archive.read("runtime/current-public.json").decode("utf-8")
+        public_log = json.loads(
+            archive.read("runtime/session-log-public.json").decode("utf-8")
+        )
+        public_log_text = archive.read("runtime/session-log-public.json").decode("utf-8")
+        group_visible_text = "\n".join(
+            archive.read(name).decode("utf-8", errors="replace")
+            for name in archive.namelist()
+            if name
+            in {
+                "runtime/current-public.json",
+                "runtime/session-log-public.json",
+            }
+        )
+
+    assert public_log[-1]["messages"] == [
+        {"seat": "s1", "channel": "public", "text": "I open the door."}
+    ]
+    assert sentinel not in public_state_text
+    assert sentinel not in public_log_text
+    assert sentinel not in group_visible_text
+
+
 def test_register_next_run_rejects_model_rule_trace_for_rule_controlled_patch(
     db_session,
     artifact_root,
@@ -304,6 +348,47 @@ def test_register_next_run_rejects_model_rule_trace_for_rule_controlled_patch(
     trace_entry = package["patch_trace"][0]
     assert trace_entry["status"] == "rejected"
     assert trace_entry["reasons"] == [MISSING_MANDATORY_RULE_CALL]
+    assert trace_entry["rejectedEdits"] == [
+        {"op": "set", "path": "party.0.stats.hp"}
+    ]
+
+
+def test_register_next_run_rejects_controlled_edit_when_declared_rule_abi_is_invalid(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    prepared_package, manifest = write_prepared_session_package_with_rule_abi(
+        tmp_path / "malformed-rule.artifact-package.zip",
+        request_schema_member_id="dependency.rule.1.missing-request-schema",
+    )
+    run = create_run_with_prepared_package(
+        db_session,
+        artifact_root,
+        prepared_package,
+        manifest,
+    )
+
+    next_artifact = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[{"seat": "s1", "channel": "public", "text": "The foe strikes."}],
+        envelopes=[AudienceEnvelope(kind="public", text="The blow lands.")],
+        run_state_patch={
+            "edits": [{"op": "set", "path": "party.0.stats.hp", "value": 4}]
+        },
+    )
+
+    assert next_artifact is not None
+    package = read_run_package(next_artifact.path)
+    assert package["gm_state"]["party"][0]["stats"]["hp"] == 5
+    trace_entry = package["patch_trace"][0]
+    assert trace_entry["status"] == "rejected"
+    assert trace_entry["reasons"] in (
+        [MISSING_MANDATORY_RULE_CALL],
+        ["rule_package_abi_invalid"],
+    )
     assert trace_entry["rejectedEdits"] == [
         {"op": "set", "path": "party.0.stats.hp"}
     ]
@@ -623,7 +708,11 @@ def write_prepared_session_package_with_content_rules(path: Path) -> tuple[Path,
     return written.path, manifest.to_json_dict()
 
 
-def write_prepared_session_package_with_rule_abi(path: Path) -> tuple[Path, dict]:
+def write_prepared_session_package_with_rule_abi(
+    path: Path,
+    *,
+    request_schema_member_id: str = "dependency.rule.1.request-schema",
+) -> tuple[Path, dict]:
     run_state = {
         "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
         "activeScenario": {"scenarioId": "observatory"},
@@ -647,7 +736,7 @@ def write_prepared_session_package_with_rule_abi(path: Path) -> tuple[Path, dict
         },
         "exports": {
             "resolve": {
-                "requestSchemaMemberId": "dependency.rule.1.request-schema",
+                "requestSchemaMemberId": request_schema_member_id,
                 "resultSchemaMemberId": "dependency.rule.1.result-schema",
             }
         },

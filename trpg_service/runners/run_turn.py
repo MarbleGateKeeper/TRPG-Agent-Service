@@ -421,7 +421,23 @@ class RunTurnRunner:
             and not context.successful_rule_trace_paths
         ):
             context = output.run_state_invariant_context
-        patch = _strip_missing_mandatory_rule_edits(output.run_state_patch, decision)
+        patch, rejected_patch_traces = _strip_missing_mandatory_rule_edits(
+            output.run_state_patch,
+            decision,
+        )
+        if rejected_patch_traces:
+            context = RunStateInvariantContext(
+                known_scene_ids=context.known_scene_ids,
+                known_location_ids=context.known_location_ids,
+                rule_controlled_paths=context.rule_controlled_paths,
+                successful_rule_trace_paths=context.successful_rule_trace_paths,
+                rule_controlled_paths_by_package=context.rule_controlled_paths_by_package,
+                successful_rule_edit_traces=context.successful_rule_edit_traces,
+                rejected_patch_traces=(
+                    *context.rejected_patch_traces,
+                    *rejected_patch_traces,
+                ),
+            )
         return RunTurnOutput(
             envelopes=output.envelopes,
             run_state_patch=patch,
@@ -488,30 +504,33 @@ def _rule_controlled_paths_by_package(
 def _strip_missing_mandatory_rule_edits(
     patch: dict | None,
     decision: RuleRoutingDecision,
-) -> dict | None:
+) -> tuple[dict | None, tuple[dict, ...]]:
     if (
         not isinstance(patch, dict)
         or decision.reason != MISSING_MANDATORY_RULE_CALL
         or not decision.missing_paths
     ):
-        return patch
+        return patch, ()
 
     missing_paths = set(decision.missing_paths)
     sanitized: dict = {
         key: value for key, value in patch.items() if key not in {"edits", "ruleTrace"}
     }
+    rejected_edits: list[dict] = []
 
     edits = patch.get("edits")
     if isinstance(edits, list):
-        accepted_edits = [
-            edit
-            for edit in edits
-            if not (
+        accepted_edits = []
+        for edit in edits:
+            is_missing_rule_edit = (
                 isinstance(edit, dict)
                 and isinstance(edit.get("path"), str)
                 and edit["path"] in missing_paths
             )
-        ]
+            if is_missing_rule_edit:
+                rejected_edits.append(_audit_edit_summary(edit))
+            else:
+                accepted_edits.append(edit)
         if accepted_edits:
             sanitized["edits"] = accepted_edits
 
@@ -527,7 +546,25 @@ def _strip_missing_mandatory_rule_edits(
     if sanitized_rule_trace:
         sanitized["ruleTrace"] = sanitized_rule_trace
 
-    return sanitized or None
+    return sanitized or None, (
+        {
+            "status": "rejected",
+            "reasons": [MISSING_MANDATORY_RULE_CALL],
+            "rejectedEdits": rejected_edits,
+            "safeVisibleOutputAllowed": True,
+        },
+    )
+
+
+def _audit_edit_summary(edit: dict) -> dict:
+    summary = {}
+    op = edit.get("op")
+    if isinstance(op, str):
+        summary["op"] = op
+    path = edit.get("path")
+    if isinstance(path, str):
+        summary["path"] = path
+    return summary
 
 
 def _missing_rule_rejection_trace(

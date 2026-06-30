@@ -661,6 +661,53 @@ async def test_rule_governed_numeric_edit_requires_rule_tool_output(
 
 
 @pytest.mark.asyncio
+async def test_production_path_persists_missing_rule_audit_from_sanitized_runner_patch(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    package, manifest = _prepared_session_package(tmp_path)
+    run = _create_run_from_prepared_package(db_session, artifact_root, package, manifest)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "deliveries": [{"audience": "public", "text": "The blow lands."}],
+                "runStatePatch": {
+                    "edits": [{"op": "set", "path": "party.0.stats.hp", "value": 4}]
+                },
+            }
+        )
+    )
+
+    output = await RunTurnRunner(provider=provider).run_turn_output(
+        run_id=run.id,
+        input_artifact_ids=["observatory.prepared-session"],
+        messages=[{"seat": "s1", "channel": "public", "text": "The foe hits me."}],
+        prepared_bundle_paths=[package],
+    )
+    next_artifact = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[{"seat": "s1", "channel": "public", "text": "The foe hits me."}],
+        envelopes=output.envelopes,
+        run_state_patch=output.run_state_patch,
+        run_state_invariant_context=output.run_state_invariant_context,
+    )
+
+    package_contents = _read_run_package(next_artifact.path)
+
+    assert output.run_state_patch is not None
+    assert output.run_state_patch.get("edits") is None
+    assert package_contents["gm_state"]["party"][0]["stats"]["hp"] == 5
+    assert package_contents["patch_trace"][0]["status"] == "rejected"
+    assert package_contents["patch_trace"][0]["reasons"] == [MISSING_MANDATORY_RULE_CALL]
+    assert package_contents["patch_trace"][0]["rejectedEdits"] == [
+        {"op": "set", "path": "party.0.stats.hp"}
+    ]
+
+
+@pytest.mark.asyncio
 async def test_rule_output_schema_failure_does_not_update_run_state(
     db_session,
     artifact_root,
