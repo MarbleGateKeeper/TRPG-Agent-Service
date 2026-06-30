@@ -495,7 +495,7 @@ def test_napcat_stage_session_can_start_run_and_process_group_turn(tmp_path):
 
     binding = client.get("/adapters/napcat/bindings").json()["items"][0]
     run_request = [request for request in provider.requests if request.purpose == "run"][0]
-    dynamic_context = json.loads(run_request.messages[2]["content"])
+    runtime_context = json.loads(run_request.messages[1]["content"])["runtimeContext"]
 
     assert opened["params"]["message"] == "The observatory doors open."
     assert public["action"] == "send_group_msg"
@@ -506,6 +506,6 @@ def test_napcat_stage_session_can_start_run_and_process_group_turn(tmp_path):
         "message": "Only Lin hears the glass hum.",
     }
     assert binding["groupId"] == "100"
-    assert dynamic_context["messages"] == [
+    assert runtime_context["runStateView"]["messages"] == [
         {"seat": "s1", "channel": "public", "text": "I inspect the cracked lens."}
     ]

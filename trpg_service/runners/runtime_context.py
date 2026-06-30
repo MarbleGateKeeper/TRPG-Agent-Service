@@ -620,7 +620,11 @@ class RuntimeContextBuilder:
                     )
                 )
 
-        run_state_view = {"members": member_summaries} if member_summaries else {}
+        run_state_view: dict[str, Any] = {
+            "messages": _take_last(messages, budget.max_recent_log_entries),
+        }
+        if member_summaries:
+            run_state_view["members"] = member_summaries
         diagnostics = RuntimeContextDiagnostics(
             budget=budget,
             token_estimate=0,

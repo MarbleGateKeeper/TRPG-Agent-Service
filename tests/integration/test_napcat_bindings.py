@@ -1409,6 +1409,7 @@ def test_napcat_rule_engine_edits_and_trace_persist_to_run_state(tmp_path):
             "requestId": "req_rule",
             "rulePackId": "obsidian-d6",
             "ruleRef": "obsidian-d6.check",
+            "paths": ["worldState.overlay.clocks"],
             "trace": {"total": 12},
         }
     ]
@@ -1790,9 +1791,7 @@ def test_napcat_go_ignores_run_state_patch_outside_runtime_paths(tmp_path):
     assert public["params"]["message"] == "Only runtime overlay changes persist."
     assert next_run_state["activeScenario"]["scenarioId"] == "observatory"
     assert next_run_state["meta"]["schemaVersion"] == "0.1"
-    assert next_run_state["worldState"]["overlay"]["events"] == [
-        {"id": "evt_1", "summary": "A bell rang."}
-    ]
+    assert "events" not in next_run_state["worldState"]["overlay"]
 
 
 def test_napcat_go_records_controls_without_sending_control_labels(tmp_path):

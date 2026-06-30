@@ -1500,14 +1500,14 @@ def test_app_run_started_by_stage_session_accepts_group_messages_and_go(tmp_path
         AudienceContext(group_id="100", roles=frozenset({"group"})),
     ).json
     run_request = [request for request in provider.requests if request.purpose == "run"][0]
-    dynamic_context = json.loads(run_request.messages[2]["content"])
+    runtime_context = json.loads(run_request.messages[1]["content"])["runtimeContext"]
 
     assert opened["action"] == "send_group_msg"
     assert opened["params"]["message"] == "The storm gate opens."
     assert public["action"] == "send_group_msg"
     assert public["params"]["message"] == "The lens answers from the rain."
     assert binding["groupId"] == "100"
-    assert dynamic_context["messages"] == [
+    assert runtime_context["runStateView"]["messages"] == [
         {"seat": None, "channel": "public", "text": "I inspect the cracked lens."}
     ]
     assert run_state["sessionLog"] == [
@@ -1595,9 +1595,9 @@ def test_app_stage_started_run_uses_prepare_seat_binding_for_private_delivery(tm
         private = websocket.receive_json()
 
     run_request = [request for request in provider.requests if request.purpose == "run"][0]
-    dynamic_context = json.loads(run_request.messages[2]["content"])
+    runtime_context = json.loads(run_request.messages[1]["content"])["runtimeContext"]
 
-    assert dynamic_context["messages"] == [
+    assert runtime_context["runStateView"]["messages"] == [
         {"seat": "s1", "channel": "public", "text": "I inspect the cracked lens."}
     ]
     assert public["action"] == "send_group_msg"
