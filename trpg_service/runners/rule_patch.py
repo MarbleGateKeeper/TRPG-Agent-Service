@@ -1,4 +1,4 @@
-from trpg_service.runners.rule_routing import successful_rule_trace_paths
+from trpg_service.runners.rule_routing import safe_rule_edits, successful_rule_trace_paths
 
 
 def merge_rule_tool_patch(
@@ -40,7 +40,7 @@ def _patch_from_rule_tool_results(tool_results: list[dict]) -> dict | None:
         result = tool_result.get("result")
         if not isinstance(result, dict):
             continue
-        safe_edits = _safe_rule_edits(result.get("edits"))
+        safe_edits = safe_rule_edits(result.get("edits"))
         edits.extend(safe_edits)
         trace_entry = _safe_rule_trace_entry(
             tool_result,
@@ -65,27 +65,6 @@ def _is_successful_rule_tool_result(tool_result: dict) -> bool:
         and tool_result.get("tool") == "resolve_rule"
         and tool_result.get("status") == "ok"
     )
-
-
-def _safe_rule_edits(value) -> list[dict]:
-    if not isinstance(value, list):
-        return []
-    edits = []
-    for edit in value:
-        if not isinstance(edit, dict):
-            continue
-        op = edit.get("op")
-        path = edit.get("path")
-        if op not in {"add", "set"} or not isinstance(path, str) or not path.strip():
-            continue
-        edits.append(
-            {
-                "op": op,
-                "path": path,
-                "value": edit.get("value"),
-            }
-        )
-    return edits
 
 
 def _safe_rule_trace_entry(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 from typing import Sequence
 
 from trpg_service.runners.rule_abi import RuleAbi
@@ -82,7 +83,7 @@ def successful_rule_edit_traces(
         result = tool_result.get("result")
         if not isinstance(result, dict):
             continue
-        for path in _result_edit_paths(result.get("edits")):
+        for path in safe_rule_edit_paths(result.get("edits")):
             traces.append((package_id, path))
     return frozenset(dict.fromkeys(traces))
 
@@ -97,8 +98,39 @@ def successful_rule_trace_paths(
         result = tool_result.get("result")
         if not isinstance(result, dict):
             continue
-        paths.extend(_result_edit_paths(result.get("edits")))
+        paths.extend(safe_rule_edit_paths(result.get("edits")))
     return frozenset(dict.fromkeys(paths))
+
+
+def safe_rule_edits(value) -> tuple[dict, ...]:
+    if not isinstance(value, list):
+        return ()
+    edits = []
+    for edit in value:
+        if not isinstance(edit, dict):
+            continue
+        op = edit.get("op")
+        path = edit.get("path")
+        if (
+            op not in {"add", "set"}
+            or not isinstance(path, str)
+            or not path.strip()
+            or "value" not in edit
+            or not _is_json_compatible(edit["value"])
+        ):
+            continue
+        edits.append(
+            {
+                "op": op,
+                "path": path,
+                "value": edit["value"],
+            }
+        )
+    return tuple(edits)
+
+
+def safe_rule_edit_paths(value) -> tuple[str, ...]:
+    return tuple(edit["path"] for edit in safe_rule_edits(value))
 
 
 def _controlled_paths_by_package(
@@ -128,45 +160,12 @@ def _patch_edit_paths(patch: dict | None) -> tuple[str, ...]:
     return tuple(paths)
 
 
-def _result_edit_paths(value) -> tuple[str, ...]:
-    if not isinstance(value, list):
-        return ()
-    paths: list[str] = []
-    for edit in value:
-        if not isinstance(edit, dict):
-            continue
-        path = edit.get("path")
-        if isinstance(path, str) and path.strip():
-            paths.append(path)
-    return tuple(paths)
-
-
-def _explicit_trace_paths(value) -> tuple[str, ...]:
-    paths: list[str] = []
-    _collect_trace_paths(value, paths)
-    return tuple(paths)
-
-
-def _collect_trace_paths(value, paths: list[str]) -> None:
-    if isinstance(value, list):
-        for item in value:
-            _collect_trace_paths(item, paths)
-        return
-    if not isinstance(value, dict):
-        return
-
-    for key in ("path", "tracePath", "controlledPath"):
-        item = value.get(key)
-        if isinstance(item, str) and item.strip():
-            paths.append(item)
-    for key in ("paths", "tracePaths", "controlledPaths"):
-        item = value.get(key)
-        if isinstance(item, list):
-            paths.extend(path for path in item if isinstance(path, str) and path.strip())
-
-    for item in value.values():
-        if isinstance(item, (dict, list)):
-            _collect_trace_paths(item, paths)
+def _is_json_compatible(value) -> bool:
+    try:
+        json.dumps(value, allow_nan=False)
+    except (TypeError, ValueError):
+        return False
+    return True
 
 
 def _is_successful_rule_tool_result(tool_result: dict) -> bool:

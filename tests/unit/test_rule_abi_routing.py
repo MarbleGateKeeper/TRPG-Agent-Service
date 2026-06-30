@@ -649,6 +649,39 @@ def test_rule_routing_rejects_trace_metadata_without_rule_output_edit():
     )
 
 
+@pytest.mark.parametrize(
+    "rule_edit",
+    [
+        {"op": "noop", "path": "party.0.stats.hp", "value": 4},
+        {"op": "set", "path": "party.0.stats.hp"},
+        {"op": "set", "path": "   ", "value": 4},
+        ["set", "party.0.stats.hp", 4],
+    ],
+)
+def test_rule_routing_rejects_malformed_rule_result_edits(rule_edit):
+    tool_result = {
+        "requestId": "req_rule",
+        "tool": "resolve_rule",
+        "status": "ok",
+        "package": "risk-die",
+        "result": {
+            "edits": [rule_edit],
+        },
+    }
+
+    decision = rule_routing_decision(
+        patch={"edits": [{"op": "set", "path": "party.0.stats.hp", "value": 4}]},
+        rule_abis=[_routing_abi(controlled_paths=("party.*.stats.hp",))],
+        tool_results=[tool_result],
+    )
+
+    assert decision.required is True
+    assert decision.reason == "missing_mandatory_rule_call"
+    assert decision.missing_paths == ("party.0.stats.hp",)
+    assert successful_rule_edit_traces(tool_results=[tool_result]) == frozenset()
+    assert successful_rule_trace_paths(tool_results=[tool_result]) == frozenset()
+
+
 def test_rule_routing_rejects_model_only_rule_trace_for_controlled_path():
     decision = rule_routing_decision(
         patch={

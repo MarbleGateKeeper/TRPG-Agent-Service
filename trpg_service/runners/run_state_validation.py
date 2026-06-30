@@ -52,6 +52,8 @@ class RunStateInvariantContext:
     known_location_ids: frozenset[str] = frozenset()
     rule_controlled_paths: frozenset[str] = frozenset()
     successful_rule_trace_paths: frozenset[str] = frozenset()
+    rule_controlled_paths_by_package: frozenset[tuple[str, str]] = frozenset()
+    successful_rule_edit_traces: frozenset[tuple[str, str]] = frozenset()
 
 
 class RunStatePatchValidator:
@@ -496,6 +498,24 @@ def _validate_rule_trace_requirement(
     context: RunStateInvariantContext,
 ) -> RunStatePatchIssue | None:
     edit_path = edit["path"]
+    package_bound_controlled_paths = tuple(
+        (package_id, controlled_path)
+        for package_id, controlled_path in context.rule_controlled_paths_by_package
+        if _paths_overlap(edit_path, controlled_path)
+    )
+    if package_bound_controlled_paths:
+        if all(
+            any(
+                trace_package_id == package_id
+                and _paths_overlap(trace_path, controlled_path)
+                and _paths_overlap(trace_path, edit_path)
+                for trace_package_id, trace_path in context.successful_rule_edit_traces
+            )
+            for package_id, controlled_path in package_bound_controlled_paths
+        ):
+            return None
+        return _missing_rule_call_issue(edit)
+
     overlapped_controlled_paths = tuple(
         controlled_path
         for controlled_path in context.rule_controlled_paths
@@ -513,9 +533,13 @@ def _validate_rule_trace_requirement(
     ):
         return None
 
+    return _missing_rule_call_issue(edit)
+
+
+def _missing_rule_call_issue(edit: dict) -> RunStatePatchIssue:
     return RunStatePatchIssue(
         reason=MISSING_MANDATORY_RULE_CALL,
-        path=edit_path,
+        path=edit["path"],
         message="Run State Patch edits a rule-controlled path without a successful Rule Call.",
         edit=edit,
     )

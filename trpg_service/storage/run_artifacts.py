@@ -310,6 +310,14 @@ def _run_state_invariant_context(
     successful_rule_trace_paths = set(
         supplied_context.successful_rule_trace_paths if supplied_context is not None else ()
     )
+    rule_controlled_paths_by_package = set(
+        supplied_context.rule_controlled_paths_by_package
+        if supplied_context is not None
+        else ()
+    )
+    successful_rule_edit_traces = set(
+        supplied_context.successful_rule_edit_traces if supplied_context is not None else ()
+    )
     table = get_table(session, run.table_id)
     if table is not None and table.prepared_bundle_artifact_id:
         prepared_artifact = get_artifact(session, table.prepared_bundle_artifact_id)
@@ -322,11 +330,16 @@ def _run_state_invariant_context(
             rule_controlled_paths.update(
                 _rule_controlled_paths_from_prepared_artifact(prepared_artifact)
             )
+            rule_controlled_paths_by_package.update(
+                _rule_controlled_paths_by_package_from_prepared_artifact(prepared_artifact)
+            )
     return RunStateInvariantContext(
         known_scene_ids=frozenset(scene_ids),
         known_location_ids=frozenset(location_ids),
         rule_controlled_paths=frozenset(rule_controlled_paths),
         successful_rule_trace_paths=frozenset(successful_rule_trace_paths),
+        rule_controlled_paths_by_package=frozenset(rule_controlled_paths_by_package),
+        successful_rule_edit_traces=frozenset(successful_rule_edit_traces),
     )
 
 
@@ -343,6 +356,25 @@ def _rule_controlled_paths_from_prepared_artifact(artifact: ArtifactRecord) -> s
     controlled_paths: set[str] = set()
     for abi in abis:
         controlled_paths.update(abi.controlled_paths)
+    return controlled_paths
+
+
+def _rule_controlled_paths_by_package_from_prepared_artifact(
+    artifact: ArtifactRecord,
+) -> set[tuple[str, str]]:
+    if not (
+        artifact.kind == "artifact-package"
+        and artifact.domain_type in {"prepared-session", "rule-package"}
+    ):
+        return set()
+    try:
+        abis = load_rule_abis_from_package(artifact.path)
+    except (ArtifactPackageError, OSError, ValueError):
+        return set()
+    controlled_paths: set[tuple[str, str]] = set()
+    for abi in abis:
+        for controlled_path in abi.controlled_paths:
+            controlled_paths.add((abi.package_id, controlled_path))
     return controlled_paths
 
 

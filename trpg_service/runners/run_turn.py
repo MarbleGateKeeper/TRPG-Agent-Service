@@ -10,6 +10,7 @@ from trpg_service.runners.rule_abi import RuleAbi, load_rule_abis_from_package
 from trpg_service.runners.rule_routing import (
     RuleRoutingDecision,
     rule_routing_decision,
+    successful_rule_edit_traces,
     successful_rule_trace_paths,
 )
 from trpg_service.runners.run_context import (
@@ -407,8 +408,18 @@ class RunTurnRunner:
             successful_rule_trace_paths=successful_rule_trace_paths(
                 tool_results=tool_results
             ),
+            rule_controlled_paths_by_package=frozenset(
+                _rule_controlled_paths_by_package(rule_abis)
+            ),
+            successful_rule_edit_traces=successful_rule_edit_traces(
+                tool_results=tool_results
+            ),
         )
-        if not decision.required and not controlled_paths and not context.successful_rule_trace_paths:
+        if (
+            not decision.required
+            and not controlled_paths
+            and not context.successful_rule_trace_paths
+        ):
             context = output.run_state_invariant_context
         patch = _strip_missing_mandatory_rule_edits(output.run_state_patch, decision)
         return RunTurnOutput(
@@ -459,6 +470,18 @@ def _rule_controlled_paths(rule_abis: tuple[RuleAbi, ...]) -> tuple[str, ...]:
         for controlled_path in abi.controlled_paths:
             if controlled_path and controlled_path not in paths:
                 paths.append(controlled_path)
+    return tuple(paths)
+
+
+def _rule_controlled_paths_by_package(
+    rule_abis: tuple[RuleAbi, ...],
+) -> tuple[tuple[str, str], ...]:
+    paths: list[tuple[str, str]] = []
+    for abi in rule_abis:
+        for controlled_path in abi.controlled_paths:
+            pair = (abi.package_id, controlled_path)
+            if controlled_path and pair not in paths:
+                paths.append(pair)
     return tuple(paths)
 
 
