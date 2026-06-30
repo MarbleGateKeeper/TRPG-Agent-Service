@@ -604,9 +604,8 @@ def _public_input_messages(messages: list[dict]) -> list[dict]:
         if message.get("channel") != "public":
             continue
         summary = {}
-        seat = message.get("seat")
-        if isinstance(seat, str):
-            summary["seat"] = seat
+        if "seat" in message:
+            summary["seat"] = message.get("seat")
         summary["channel"] = "public"
         text = message.get("text")
         if isinstance(text, str):
