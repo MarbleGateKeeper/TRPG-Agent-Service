@@ -503,7 +503,10 @@ async def test_large_runtime_context_stays_bounded_and_keeps_current_scene(
         item["member_id"] == "background.optional"
         for item in diagnostics["omitted_members"]
     )
-    assert diagnostics["truncated_members"]
+    assert any(
+        item["member_id"] == "session.private-seat-s1"
+        for item in diagnostics["truncated_members"]
+    )
     assert "VERY_LARGE_TOWER_SENTINEL" not in prompt_text
     assert "BACKGROUND_OPTIONAL_SENTINEL" not in prompt_text
 
