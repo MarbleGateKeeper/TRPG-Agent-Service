@@ -486,7 +486,10 @@ async def test_large_runtime_context_stays_bounded_and_keeps_current_scene(
     await RunTurnRunner(provider=provider).run_turn_output(
         run_id="run_1",
         input_artifact_ids=["observatory.prepared-session"],
-        messages=[{"seat": "s1", "channel": "public", "text": "I watch npc_warden."}],
+        messages=[
+            {"seat": "s1", "channel": "public", "text": "I recall the old tower."},
+            {"seat": "s1", "channel": "public", "text": "I watch npc_warden."},
+        ],
         prepared_bundle_paths=[package],
     )
 
@@ -498,6 +501,9 @@ async def test_large_runtime_context_stays_bounded_and_keeps_current_scene(
     assert estimate_tokens(payload["runtimeContext"]) <= tight_budget.max_context_tokens
     assert estimate_tokens(provider.requests[0].messages) <= tight_budget.max_prompt_tokens
     assert payload["runtimeContext"]["currentScene"]["id"] == "scene_gate"
+    assert payload["runtimeContext"]["runStateView"]["messages"] == [
+        {"seat": "s1", "channel": "public", "text": "I watch npc_warden."}
+    ]
     assert "scenario.carried" in diagnostics["selected_member_ids"]
     assert any(
         item["member_id"] == "background.optional"
