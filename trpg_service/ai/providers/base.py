@@ -26,6 +26,7 @@ class ModelRequest:
     tools: list[ModelToolSpec] = field(default_factory=list)
     tool_choice: str | None = None
     response_format: dict | None = None
+    max_output_tokens: int | None = None
 
 
 @dataclass(frozen=True)
@@ -33,6 +34,7 @@ class ModelResponse:
     text: str
     raw: dict | None = None
     tool_calls: list[ModelToolCall] = field(default_factory=list)
+    usage: dict | None = None
 
 
 class ModelProvider(Protocol):

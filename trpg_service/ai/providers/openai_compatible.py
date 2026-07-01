@@ -46,6 +46,8 @@ class OpenAICompatibleProvider:
             payload["tool_choice"] = request.tool_choice or "auto"
         if request.response_format is not None:
             payload["response_format"] = request.response_format
+        if request.max_output_tokens is not None:
+            payload["max_tokens"] = request.max_output_tokens
         return payload
 
     async def complete(self, request: ModelRequest) -> ModelResponse:
@@ -77,7 +79,8 @@ class OpenAICompatibleProvider:
             raise ModelProviderError(
                 "OpenAI-compatible provider response is missing assistant message content"
             )
-        return ModelResponse(text=text, tool_calls=tool_calls, raw=data)
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else None
+        return ModelResponse(text=text, tool_calls=tool_calls, raw=data, usage=usage)
 
 
 def _extract_assistant_message(data: dict) -> dict:
