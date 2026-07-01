@@ -312,6 +312,54 @@ def test_register_next_run_records_no_patch_supplied_divergence(
     assert evolution["rejectedReasonCodes"] == []
 
 
+def test_register_next_run_records_empty_patch_object_as_accepted_empty(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
+
+    next_artifact = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="Nothing changes.")],
+        run_state_patch={},
+    )
+
+    assert next_artifact is not None
+    evolution = read_state_evolution(next_artifact.path)
+    assert evolution["patchSupplied"] is True
+    assert evolution["stateEvolved"] is False
+    assert evolution["reason"] == "accepted_empty"
+    assert evolution["rejectedReasonCodes"] == []
+
+
+def test_register_next_run_records_empty_edits_patch_as_accepted_empty(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
+
+    next_artifact = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="Still nothing changes.")],
+        run_state_patch={"edits": []},
+    )
+
+    assert next_artifact is not None
+    evolution = read_state_evolution(next_artifact.path)
+    assert evolution["patchSupplied"] is True
+    assert evolution["stateEvolved"] is False
+    assert evolution["reason"] == "accepted_empty"
+    assert evolution["rejectedReasonCodes"] == []
+
+
 def test_register_next_run_records_state_evolved_true_on_accepted_patch(
     db_session,
     artifact_root,

@@ -155,7 +155,7 @@ def register_next_run_after_turn(
             state_evolution["rejectedReasonCodes"] = list(validation.reasons)
             if not validation.safe_visible_output_allowed:
                 return None
-        elif validation.accepted_patch:
+        elif _accepted_patch_has_state_effect(validation.accepted_patch):
             apply_run_state_patch(run_state, validation.accepted_patch, turn_seq=turn_seq)
             changed_content_extensions = _changed_content_extensions(
                 before_content_extensions,
@@ -170,7 +170,7 @@ def register_next_run_after_turn(
                 return None
             state_evolution["stateEvolved"] = True
             state_evolution["reason"] = "state_evolved"
-        elif validation.accepted_patch is None:
+        else:
             state_evolution["reason"] = "accepted_empty"
     _append_private_package_logs(private_logs, envelopes, turn_seq, run_state)
     session_log = list(public_session_log)
@@ -581,6 +581,16 @@ def _patch_trace_from_validation(
         }
     ]
     return [*traces, *rejected_trace]
+
+
+def _accepted_patch_has_state_effect(patch) -> bool:
+    if not isinstance(patch, dict):
+        return False
+    edits = patch.get("edits")
+    if isinstance(edits, list) and len(edits) > 0:
+        return True
+    rule_trace = patch.get("ruleTrace")
+    return isinstance(rule_trace, list) and len(rule_trace) > 0
 
 
 def _safe_patch_trace_entry(entry) -> dict | None:
