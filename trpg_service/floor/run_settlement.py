@@ -132,7 +132,7 @@ class RunSettlementController:
                 review_notes=[],
             )
         if run_state_store is not None:
-            run_state_store.persist_turn(
+            persisted = run_state_store.persist_turn(
                 context.run_id,
                 turn_messages,
                 envelopes,
@@ -140,6 +140,9 @@ class RunSettlementController:
                 run_turn_output.run_state_invariant_context,
                 run_turn_output.runtime_context_diagnostics,
             )
+            if persisted is not None and getattr(persisted, "held", False):
+                batcher.reopen(batch)
+                return []
         plan = create_delivery_plan(context.table_id, envelopes)
         record_controls(run_controls, context.run_id, plan.controls)
         user_id_by_seat = {

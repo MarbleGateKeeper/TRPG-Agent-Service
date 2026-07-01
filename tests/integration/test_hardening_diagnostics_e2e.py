@@ -10,7 +10,12 @@ from trpg_service.storage.models import (
     StageSessionEventRecord,
     StageSessionRecord,
 )
-from trpg_service.storage.repositories import add_artifact, create_run, create_table
+from trpg_service.storage.repositories import (
+    add_artifact,
+    create_run,
+    create_table,
+    get_artifact,
+)
 from trpg_service.storage.run_artifacts import register_next_run_after_turn
 
 
@@ -31,6 +36,14 @@ def _engine(tmp_path):
 
 def _json_text(value) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def _persisted_artifact(session, result):
+    assert result is not None
+    assert result.artifact_id is not None
+    artifact = get_artifact(session, result.artifact_id)
+    assert artifact is not None
+    return artifact
 
 
 def _base_run_state() -> dict:
@@ -458,7 +471,8 @@ def test_hardening_diagnostics_redacts_end_to_end_persisted_sources(tmp_path):
                 ]
             },
         )
-        patch_artifact_id = patch_artifact.id if patch_artifact is not None else None
+        patch_artifact = _persisted_artifact(session, patch_artifact)
+        patch_artifact_id = patch_artifact.id
 
     assert patch_artifact_id is not None
 

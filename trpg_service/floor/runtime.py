@@ -3,7 +3,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from trpg_service.adapters.napcat.onebot_api import onebot_action
 from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
@@ -28,6 +28,10 @@ from trpg_service.floor.seats import SeatManager
 from trpg_service.floor.stage_routing import StageRoutingController
 from trpg_service.runners.locks import RunLockRegistry
 from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
+
+if TYPE_CHECKING:
+    from trpg_service.storage.run_state_store import PersistTurnResult
+
 
 @dataclass
 class RuntimeMessage:
@@ -99,7 +103,7 @@ class RunStateStore(Protocol):
         run_state_patch: dict | None = None,
         run_state_invariant_context: RunStateInvariantContext | None = None,
         runtime_context_diagnostics: dict | None = None,
-    ) -> None:
+    ) -> "PersistTurnResult | None":
         raise NotImplementedError
 
 

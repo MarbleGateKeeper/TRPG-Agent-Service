@@ -5,6 +5,7 @@ from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.floor.runtime import FloorRuntime, RuntimeContext
 from trpg_service.runners.locks import RunLockRegistry
+from trpg_service.storage.run_state_store import PersistTurnResult
 
 
 def group_message(text: str, user_id: int = 200, message_id: int = 300):
@@ -79,6 +80,27 @@ class RecordingRunStateStore:
                 runtime_context_diagnostics,
             )
         )
+
+
+class HoldingRunStateStore(RecordingRunStateStore):
+    def persist_turn(
+        self,
+        run_id,
+        messages,
+        envelopes,
+        run_state_patch=None,
+        run_state_invariant_context=None,
+        runtime_context_diagnostics=None,
+    ):
+        super().persist_turn(
+            run_id,
+            messages,
+            envelopes,
+            run_state_patch,
+            run_state_invariant_context,
+            runtime_context_diagnostics,
+        )
+        return PersistTurnResult(artifact_id=None, held=True)
 
 
 def prompt_content(request) -> str:
@@ -384,6 +406,25 @@ async def test_go_persists_runtime_context_diagnostics_with_turn():
     assert runtime_diagnostics["budget"]["max_tool_rounds"] == 3
     assert runtime_diagnostics["tool_round_count"] == 0
     assert "selected_member_ids" in runtime_diagnostics
+
+
+@pytest.mark.asyncio
+async def test_go_reopens_batch_and_delivers_nothing_when_state_store_holds():
+    run_state_store = HoldingRunStateStore()
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": "〔公开〕The door stays closed."}),
+        run_state_store=run_state_store,
+    )
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I listen.", user_id=200, message_id=301))
+
+    actions = await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
+
+    assert actions == []
+    assert len(runtime.provider.requests) == 1
+    assert len(run_state_store.persisted_turns) == 1
+    assert runtime.batcher.open_batches["run_1"].message_ids == ["301"]
+    assert runtime.outbox.items == {}
 
 
 @pytest.mark.asyncio

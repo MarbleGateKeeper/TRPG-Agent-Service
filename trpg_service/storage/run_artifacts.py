@@ -1,6 +1,7 @@
 import json
 import re
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
@@ -36,6 +37,12 @@ from trpg_service.storage.repositories import (
     get_table,
     update_run_current_artifact,
 )
+
+
+@dataclass(frozen=True)
+class PersistTurnResult:
+    artifact_id: str | None
+    held: bool = False
 
 
 def register_initial_run_from_prepared_bundle(
@@ -102,7 +109,8 @@ def register_next_run_after_turn(
     run_state_patch: dict | None = None,
     run_state_invariant_context: RunStateInvariantContext | None = None,
     runtime_context_diagnostics: dict | None = None,
-) -> ArtifactRecord | None:
+    strict_state: bool = False,
+) -> PersistTurnResult | None:
     run = get_run(session, run_id)
     if run is None:
         return None
@@ -172,6 +180,13 @@ def register_next_run_after_turn(
             state_evolution["reason"] = "state_evolved"
         else:
             state_evolution["reason"] = "accepted_empty"
+    if (
+        strict_state
+        and state_evolution["patchSupplied"]
+        and state_evolution["reason"] in {"run_state_patch_rejected", "accepted_empty"}
+    ):
+        state_evolution["strictHold"] = True
+        return PersistTurnResult(artifact_id=None, held=True)
     _append_private_package_logs(private_logs, envelopes, turn_seq, run_state)
     session_log = list(public_session_log)
     public_entry = (
@@ -224,7 +239,7 @@ def register_next_run_after_turn(
     )
     artifact = add_artifact(session, artifact)
     update_run_current_artifact(session, run, artifact.id)
-    return artifact
+    return PersistTurnResult(artifact_id=artifact.id, held=False)
 
 
 def _is_artifact_package(path: Path) -> bool:

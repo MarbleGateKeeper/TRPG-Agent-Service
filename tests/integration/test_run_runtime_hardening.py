@@ -26,7 +26,12 @@ from trpg_service.runners.run_state_validation import (
 from trpg_service.runners.run_turn import RunTurnRunner
 from trpg_service.runners.runtime_context import RuntimeContextBudget, estimate_tokens
 from trpg_service.storage.models import ArtifactRecord
-from trpg_service.storage.repositories import add_artifact, create_run, create_table
+from trpg_service.storage.repositories import (
+    add_artifact,
+    create_run,
+    create_table,
+    get_artifact,
+)
 from trpg_service.storage.run_artifacts import (
     register_initial_run_from_prepared_bundle,
     register_next_run_after_turn,
@@ -455,6 +460,14 @@ def _read_run_package(path: str | Path) -> dict:
         }
 
 
+def _persisted_artifact(db_session, result):
+    assert result is not None
+    assert result.artifact_id is not None
+    artifact = get_artifact(db_session, result.artifact_id)
+    assert artifact is not None
+    return artifact
+
+
 def _prompt_payload(request: ModelRequest) -> dict:
     return json.loads(request.messages[1]["content"])
 
@@ -544,6 +557,7 @@ async def test_private_seat_context_does_not_leak_to_public_prompt_or_log(
         run_state_patch=output.run_state_patch,
         run_state_invariant_context=output.run_state_invariant_context,
     )
+    next_artifact = _persisted_artifact(db_session, next_artifact)
 
     prompt_text = json.dumps(provider.requests[0].messages, ensure_ascii=False)
     payload = _prompt_payload(provider.requests[0])["runtimeContext"]
@@ -591,6 +605,7 @@ async def test_safe_narration_advances_with_rejected_patch_audit_trace(
         run_state_patch=output.run_state_patch,
         run_state_invariant_context=output.run_state_invariant_context,
     )
+    next_artifact = _persisted_artifact(db_session, next_artifact)
 
     package = _read_run_package(next_artifact.path)
 
@@ -650,6 +665,7 @@ async def test_rule_governed_numeric_edit_requires_rule_tool_output(
         },
         run_state_invariant_context=output.run_state_invariant_context,
     )
+    next_artifact = _persisted_artifact(db_session, next_artifact)
 
     assert output.run_state_patch is not None
     assert output.run_state_patch.get("edits") is None
@@ -694,6 +710,7 @@ async def test_production_path_persists_missing_rule_audit_from_sanitized_runner
         run_state_patch=output.run_state_patch,
         run_state_invariant_context=output.run_state_invariant_context,
     )
+    next_artifact = _persisted_artifact(db_session, next_artifact)
 
     package_contents = _read_run_package(next_artifact.path)
 
@@ -785,6 +802,7 @@ async def test_rule_output_schema_failure_does_not_update_run_state(
         },
         run_state_invariant_context=output.run_state_invariant_context,
     )
+    next_artifact = _persisted_artifact(db_session, next_artifact)
 
     package_contents = _read_run_package(next_artifact.path)
 

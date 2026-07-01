@@ -11,7 +11,8 @@ from trpg_service.main import create_app
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.floor.pacing import ModelPacingArbiter
 from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
-from trpg_service.storage.db import session_scope
+from trpg_service.floor.audience import AudienceEnvelope
+from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import StageSessionRecord
 from trpg_service.storage.repositories import (
     append_stage_session_event,
@@ -19,6 +20,8 @@ from trpg_service.storage.repositories import (
     list_stage_session_events,
     update_stage_session_workspace,
 )
+from trpg_service.storage.run_state_store import DatabaseRunStateStore
+from tests.unit.test_run_artifacts import base_run_state, create_run_from_state
 
 
 def make_settings(tmp_path, **overrides) -> Settings:
@@ -34,6 +37,15 @@ def make_memory_runtime_app(tmp_path, **overrides):
     app = create_app(settings=make_settings(tmp_path, **overrides))
     app.state.floor_runtime.context_resolver = None
     return app
+
+
+def _store_run(tmp_path, run_state):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'strict.db'}")
+    create_tables(engine)
+    with session_scope(engine) as session:
+        run, _ = create_run_from_state(session, tmp_path, run_state)
+        run_id = run.id
+    return engine, run_id
 
 
 def run_prompt_user_content(request) -> str:
@@ -551,6 +563,39 @@ def test_app_wires_model_pacing_only_when_explicitly_enabled(tmp_path):
     model_arbiter = enabled_app.state.conversation_worker.arbiter.model_arbiter
     assert isinstance(model_arbiter, ModelPacingArbiter)
     assert model_arbiter.min_confidence == 0.77
+
+
+def test_strict_state_holds_narration_on_reject(tmp_path, monkeypatch):
+    monkeypatch.setenv("RUN_STRICT_STATE", "1")
+    engine, run_id = _store_run(tmp_path, base_run_state())
+    store = DatabaseRunStateStore(engine, tmp_path / "artifacts")
+
+    result = store.persist_turn(
+        run_id,
+        [],
+        [AudienceEnvelope(kind="public", text="The door stays closed.")],
+        {"edits": [{"op": "set", "path": "meta.schemaVersion", "value": "999"}]},
+    )
+
+    assert result is not None
+    assert result.held is True
+
+
+def test_default_mode_does_not_hold_narration_on_reject(tmp_path, monkeypatch):
+    monkeypatch.delenv("RUN_STRICT_STATE", raising=False)
+    engine, run_id = _store_run(tmp_path, base_run_state())
+    store = DatabaseRunStateStore(engine, tmp_path / "artifacts")
+
+    result = store.persist_turn(
+        run_id,
+        [],
+        [AudienceEnvelope(kind="public", text="The door stays closed.")],
+        {"edits": [{"op": "set", "path": "meta.schemaVersion", "value": "999"}]},
+    )
+
+    assert result is not None
+    assert result.held is False
+    assert result.artifact_id is not None
 
 
 def test_napcat_websocket_accepts_lifecycle_event(tmp_path):

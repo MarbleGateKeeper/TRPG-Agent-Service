@@ -22,7 +22,12 @@ from trpg_service.runners.run_state_validation import (
     RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,
 )
 from trpg_service.storage.models import ArtifactRecord
-from trpg_service.storage.repositories import add_artifact, create_run, create_table
+from trpg_service.storage.repositories import (
+    add_artifact,
+    create_run,
+    create_table,
+    get_artifact,
+)
 from trpg_service.storage.run_artifacts import (
     register_initial_run_from_prepared_bundle,
     register_next_run_after_turn,
@@ -202,6 +207,14 @@ def read_package_metadata(path: str | Path) -> dict:
         }
 
 
+def persisted_artifact(db_session, result):
+    assert result is not None
+    assert result.artifact_id is not None
+    artifact = get_artifact(db_session, result.artifact_id)
+    assert artifact is not None
+    return artifact
+
+
 def base_run_state(**overrides) -> dict:
     run_state = {
         "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
@@ -231,8 +244,7 @@ def test_register_next_run_persists_patch_rejection_audit_trace(
             "edits": [{"op": "set", "path": "meta.schemaVersion", "value": "999"}]
         },
     )
-
-    assert next_artifact is not None
+    next_artifact = persisted_artifact(db_session, next_artifact)
     package = read_run_package(next_artifact.path)
     assert package["patch_trace"]
     trace_entry = package["patch_trace"][0]
@@ -264,8 +276,7 @@ def test_register_next_run_records_state_did_not_evolve_on_narration_safe_reject
             "edits": [{"op": "set", "path": "meta.schemaVersion", "value": "999"}]
         },
     )
-
-    assert next_artifact is not None
+    next_artifact = persisted_artifact(db_session, next_artifact)
     package = read_run_package(next_artifact.path)
     assert package["patch_trace"][0]["status"] == "rejected"
     assert package["public_log"]
@@ -303,8 +314,7 @@ def test_register_next_run_records_no_patch_supplied_divergence(
         messages=[],
         envelopes=[AudienceEnvelope(kind="public", text="A quiet beat.")],
     )
-
-    assert next_artifact is not None
+    next_artifact = persisted_artifact(db_session, next_artifact)
     evolution = read_state_evolution(next_artifact.path)
     assert evolution["stateEvolved"] is False
     assert evolution["reason"] == "no_patch_supplied"
@@ -327,8 +337,7 @@ def test_register_next_run_records_empty_patch_object_as_accepted_empty(
         envelopes=[AudienceEnvelope(kind="public", text="Nothing changes.")],
         run_state_patch={},
     )
-
-    assert next_artifact is not None
+    next_artifact = persisted_artifact(db_session, next_artifact)
     evolution = read_state_evolution(next_artifact.path)
     assert evolution["patchSupplied"] is True
     assert evolution["stateEvolved"] is False
@@ -351,8 +360,7 @@ def test_register_next_run_records_empty_edits_patch_as_accepted_empty(
         envelopes=[AudienceEnvelope(kind="public", text="Still nothing changes.")],
         run_state_patch={"edits": []},
     )
-
-    assert next_artifact is not None
+    next_artifact = persisted_artifact(db_session, next_artifact)
     evolution = read_state_evolution(next_artifact.path)
     assert evolution["patchSupplied"] is True
     assert evolution["stateEvolved"] is False
@@ -377,8 +385,7 @@ def test_register_next_run_records_state_evolved_true_on_accepted_patch(
             "edits": [{"op": "set", "path": "worldState.overlay.weather", "value": "rain"}]
         },
     )
-
-    assert next_artifact is not None
+    next_artifact = persisted_artifact(db_session, next_artifact)
     package = read_run_package(next_artifact.path)
     assert package["gm_state"]["worldState"]["overlay"]["weather"] == "rain"
     evolution = read_state_evolution(next_artifact.path)
@@ -403,8 +410,7 @@ def test_state_evolution_member_never_contains_player_text(
         envelopes=[AudienceEnvelope(kind="public", text=sentinel)],
         run_state_patch={"edits": [{"op": "add", "path": "pending", "value": sentinel}]},
     )
-
-    assert next_artifact is not None
+    next_artifact = persisted_artifact(db_session, next_artifact)
     evolution_text = json.dumps(read_state_evolution(next_artifact.path), ensure_ascii=False)
     assert sentinel not in evolution_text
 
@@ -453,6 +459,7 @@ def test_register_next_run_persists_runtime_context_diagnostics_audit_summary(
             "rawPrompt": "NeverLeak prompt",
         },
     )
+    next_artifact = persisted_artifact(db_session, next_artifact)
 
     package = read_run_package(next_artifact.path)
     diagnostics = package["runtime_context_diagnostics"]
@@ -503,8 +510,7 @@ def test_register_next_run_allows_safe_visible_output_when_patch_is_rejected(
         envelopes=[AudienceEnvelope(kind="public", text="The room remains quiet.")],
         run_state_patch={"edits": [{"op": "set", "path": "pending", "value": "bad"}]},
     )
-
-    assert next_artifact is not None
+    next_artifact = persisted_artifact(db_session, next_artifact)
     assert run.current_run_artifact_id != artifact.id
     package = read_run_package(next_artifact.path)
     assert package["gm_state"].get("pending") is None
@@ -538,8 +544,7 @@ def test_register_next_run_redacts_private_input_messages_from_public_members(
         ],
         envelopes=[AudienceEnvelope(kind="public", text="The door opens.")],
     )
-
-    assert next_artifact is not None
+    next_artifact = persisted_artifact(db_session, next_artifact)
     with ZipFile(Path(next_artifact.path), "r") as archive:
         public_state_text = archive.read("runtime/current-public.json").decode("utf-8")
         public_log = json.loads(
@@ -595,8 +600,7 @@ def test_register_next_run_rejects_model_rule_trace_for_rule_controlled_patch(
             ],
         },
     )
-
-    assert next_artifact is not None
+    next_artifact = persisted_artifact(db_session, next_artifact)
     package = read_run_package(next_artifact.path)
     assert package["gm_state"]["party"][0]["stats"]["hp"] == 5
     assert package["public_log"][0]["outputs"] == [
@@ -636,8 +640,7 @@ def test_register_next_run_rejects_controlled_edit_when_declared_rule_abi_is_inv
             "edits": [{"op": "set", "path": "party.0.stats.hp", "value": 4}]
         },
     )
-
-    assert next_artifact is not None
+    next_artifact = persisted_artifact(db_session, next_artifact)
     package = read_run_package(next_artifact.path)
     assert package["gm_state"]["party"][0]["stats"]["hp"] == 5
     trace_entry = package["patch_trace"][0]
@@ -675,8 +678,7 @@ def test_register_next_run_does_not_mutate_state_with_rejected_patch(
         envelopes=[AudienceEnvelope(kind="public", text="Lin steadies herself.")],
         run_state_patch={"edits": [{"op": "set", "path": "party.0.stats.hp", "value": 999}]},
     )
-
-    assert next_artifact is not None
+    next_artifact = persisted_artifact(db_session, next_artifact)
     package = read_run_package(next_artifact.path)
     assert package["gm_state"]["party"][0]["stats"]["hp"] == 5
     trace_entry = package["patch_trace"][0]
@@ -703,8 +705,7 @@ def test_register_next_run_rejects_patch_with_private_text_in_public_state(
         envelopes=[AudienceEnvelope(kind="public", text="A safe public recap.")],
         run_state_patch={"edits": [{"op": "add", "path": "pending", "value": sentinel}]},
     )
-
-    assert next_artifact is not None
+    next_artifact = persisted_artifact(db_session, next_artifact)
     package = read_run_package(next_artifact.path)
     assert package["gm_state"].get("pending") is None
     assert sentinel not in package["public_state_text"]
@@ -1278,8 +1279,7 @@ def test_register_next_run_skips_rejected_non_object_content_extension_patch(
             ]
         },
     )
-
-    assert next_artifact is not None
+    next_artifact = persisted_artifact(db_session, next_artifact)
     assert run.current_run_artifact_id != artifact.id
     package = read_run_package(next_artifact.path)
     assert "contentExtensions" not in package["gm_state"]
@@ -1343,8 +1343,7 @@ def test_register_next_run_accepts_valid_run_extension_without_revalidating_prep
             ]
         },
     )
-
-    assert next_artifact is not None
+    next_artifact = persisted_artifact(db_session, next_artifact)
     with ZipFile(Path(next_artifact.path), "r") as archive:
         names = archive.namelist()
         next_state = json.loads(archive.read("runtime/current-gm.json").decode("utf-8"))
@@ -1392,8 +1391,7 @@ def test_register_next_run_validates_run_extension_from_prepared_session_package
             ]
         },
     )
-
-    assert next_artifact is not None
+    next_artifact = persisted_artifact(db_session, next_artifact)
     assert next_artifact.kind == "artifact-package"
     assert run.current_run_artifact_id == next_artifact.id
     assert run.current_run_artifact_id != original_artifact_id
@@ -1452,8 +1450,7 @@ def test_register_next_run_adds_turn_seq_to_rule_trace_patch(
             ]
         },
     )
-
-    assert next_artifact is not None
+    next_artifact = persisted_artifact(db_session, next_artifact)
     with ZipFile(Path(next_artifact.path), "r") as archive:
         next_state = json.loads(archive.read("runtime/current-gm.json").decode("utf-8"))
     assert next_state["ruleTraceLog"] == [
@@ -1518,8 +1515,7 @@ def test_register_next_run_keeps_private_outputs_out_of_public_session_log(
             AudienceEnvelope(kind="private", seat_keys=["s2"], text="Your hidden mark burns."),
         ],
     )
-
-    assert next_artifact is not None
+    next_artifact = persisted_artifact(db_session, next_artifact)
     with ZipFile(Path(next_artifact.path), "r") as archive:
         public_log = json.loads(archive.read("runtime/session-log-public.json").decode("utf-8"))
         private_log = json.loads(archive.read("private/seat-s2-log.json").decode("utf-8"))
@@ -1580,8 +1576,7 @@ def test_register_next_run_ignores_unknown_and_unsafe_private_seat_keys(
             AudienceEnvelope(kind="private", seat_keys=["s1\\bad"], text="UNSAFE_BACKSLASH"),
         ],
     )
-
-    assert next_artifact is not None
+    next_artifact = persisted_artifact(db_session, next_artifact)
     with ZipFile(Path(next_artifact.path), "r") as archive:
         names = archive.namelist()
         non_private_text = "\n".join(

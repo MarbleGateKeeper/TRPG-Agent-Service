@@ -20,7 +20,12 @@ from trpg_service.storage.models import (
     StageSessionEventRecord,
     StageSessionRecord,
 )
-from trpg_service.storage.repositories import add_artifact, create_run, create_table
+from trpg_service.storage.repositories import (
+    add_artifact,
+    create_run,
+    create_table,
+    get_artifact,
+)
 from trpg_service.storage.run_artifacts import register_next_run_after_turn
 
 
@@ -32,6 +37,14 @@ def _engine(tmp_path, name="hardening-diagnostics.db"):
 
 def _json_text(value) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def _persisted_artifact(session, result):
+    assert result is not None
+    assert result.artifact_id is not None
+    artifact = get_artifact(session, result.artifact_id)
+    assert artifact is not None
+    return artifact
 
 
 def _playability_draft(
@@ -1137,6 +1150,7 @@ def test_failed_run_settlement_report_reads_runtime_context_counters_from_run_pa
                 "tool_round_count": 1,
             },
         )
+        next_artifact = _persisted_artifact(session, next_artifact)
         artifact_id = next_artifact.id
 
     report = build_failed_run_settlement_report(engine)
@@ -1182,6 +1196,7 @@ def test_failed_run_settlement_report_reads_run_state_package_audit_trace(tmp_pa
                 ]
             },
         )
+        next_artifact = _persisted_artifact(session, next_artifact)
         artifact_id = next_artifact.id
 
     report = build_failed_run_settlement_report(engine)
