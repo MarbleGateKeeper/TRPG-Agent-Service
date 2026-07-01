@@ -5,7 +5,10 @@ from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.floor.runtime import FloorRuntime, RuntimeContext
 from trpg_service.runners.locks import RunLockRegistry
-from trpg_service.storage.run_state_store import PersistTurnResult
+from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
+from trpg_service.storage.repositories import get_run
+from trpg_service.storage.run_state_store import DatabaseRunStateStore, PersistTurnResult
+from tests.unit.test_run_artifacts import base_run_state, create_run_from_state
 
 
 def group_message(text: str, user_id: int = 200, message_id: int = 300):
@@ -424,6 +427,44 @@ async def test_go_reopens_batch_and_delivers_nothing_when_state_store_holds():
     assert len(runtime.provider.requests) == 1
     assert len(run_state_store.persisted_turns) == 1
     assert runtime.batcher.open_batches["run_1"].message_ids == ["301"]
+    assert runtime.outbox.items == {}
+
+
+@pytest.mark.asyncio
+async def test_go_with_unsafe_run_state_patch_reopens_batch_and_delivers_nothing(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'unsafe.db'}")
+    create_tables(engine)
+    with session_scope(engine) as session:
+        run, artifact = create_run_from_state(session, tmp_path, base_run_state())
+        run_id = run.id
+        table_id = run.table_id
+        original_artifact_id = artifact.id
+    runtime = FloorRuntime(
+        provider=FakeModelProvider(
+            {
+                "run": (
+                    '{"deliveries":[{"audience":"public","text":"The false scene appears."}],'
+                    '"runStatePatch":{"edits":[{"op":"set","path":"position.scene",'
+                    '"value":"scene_unknown"}]}}'
+                )
+            }
+        ),
+        table_id=table_id,
+        run_id=run_id,
+        run_state_store=DatabaseRunStateStore(engine, tmp_path / "artifacts"),
+    )
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I listen.", user_id=200, message_id=301))
+
+    actions = await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
+
+    with session_scope(engine) as session:
+        persisted_run = get_run(session, run_id)
+        assert persisted_run is not None
+        assert persisted_run.turn_index == 0
+        assert persisted_run.current_run_artifact_id == original_artifact_id
+    assert actions == []
+    assert runtime.batcher.open_batches[run_id].message_ids == ["301"]
     assert runtime.outbox.items == {}
 
 

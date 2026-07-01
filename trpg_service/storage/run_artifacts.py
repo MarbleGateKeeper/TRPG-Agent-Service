@@ -162,7 +162,8 @@ def register_next_run_after_turn(
             state_evolution["reason"] = "run_state_patch_rejected"
             state_evolution["rejectedReasonCodes"] = list(validation.reasons)
             if not validation.safe_visible_output_allowed:
-                return None
+                state_evolution["strictHold"] = True
+                return PersistTurnResult(artifact_id=None, held=True)
         elif _accepted_patch_has_state_effect(validation.accepted_patch):
             apply_run_state_patch(run_state, validation.accepted_patch, turn_seq=turn_seq)
             changed_content_extensions = _changed_content_extensions(
