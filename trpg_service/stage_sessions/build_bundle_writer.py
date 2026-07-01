@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
 from typing import Any
 
 from trpg_service.artifact_packages import (
@@ -86,10 +87,12 @@ class BundleWriter:
         scenario: dict,
         build_provenance: dict,
         dependencies: list[dict],
+        playability_snapshot: dict | None = None,
     ) -> Path:
         target_dir = self.artifact_root / "scenario" / seal_id
         target_dir.mkdir(parents=True, exist_ok=True)
         dependency_members, dependency_contents = _dependency_package_members(dependencies)
+        quality_payload = _scenario_quality_payload(playability_snapshot)
         spec = ArtifactPackageSpec(
             manifest=self._artifact_manifest(
                 manifest=manifest,
@@ -162,15 +165,11 @@ class BundleWriter:
                     "Human-readable package index.",
                     "read-first",
                 ),
+                *quality_payload.members,
                 *dependency_members,
             ],
             ai_index={
-                "readProfiles": {
-                    "prepare": {
-                        "readFirst": ["scenario.lobby", "scenario.player-setup"],
-                        "readOnDemand": ["scenario.main"],
-                    }
-                }
+                "readProfiles": _scenario_read_profiles(quality_payload.member_ids)
             },
             visibility=VisibilityPolicy(
                 default="deny",
@@ -180,6 +179,7 @@ class BundleWriter:
                     VisibilityRule(member="scenario.player-setup", audience="group"),
                     VisibilityRule(member="validation.scenario", audience="group"),
                     VisibilityRule(member="index.human", audience="group"),
+                    *quality_payload.visibility_rules,
                 ],
             ),
             provenance=build_provenance,
@@ -190,6 +190,7 @@ class BundleWriter:
                 "provenance.build": build_provenance,
                 "validation.scenario": {"status": "valid"},
                 "index.human": self.scenario_index_markdown(safe_id, "content/scenario.json"),
+                **quality_payload.contents,
                 **dependency_contents,
             },
         )
@@ -649,6 +650,427 @@ def scenario_player_setup(scenario: dict) -> dict:
         if key in scenario:
             selected[key] = scenario[key]
     return selected
+
+
+@dataclass(frozen=True)
+class _ScenarioQualityPayload:
+    members: list[ArtifactMember]
+    contents: dict[str, Any]
+    visibility_rules: list[VisibilityRule]
+
+    @property
+    def member_ids(self) -> set[str]:
+        return {member.id for member in self.members}
+
+
+def _scenario_quality_payload(snapshot: dict | None) -> _ScenarioQualityPayload:
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+    members: list[ArtifactMember] = []
+    contents: dict[str, Any] = {}
+    visibility_rules: list[VisibilityRule] = []
+
+    contract = snapshot.get("contract")
+    if isinstance(contract, dict):
+        members.append(
+            _member(
+                "quality.playability-contract",
+                "contract/playability-contract.json",
+                "playability-contract",
+                "application/json",
+                "Current playability contract.",
+                "read-first",
+            )
+        )
+        contents["quality.playability-contract"] = contract
+        visibility_rules.append(
+            VisibilityRule(member="quality.playability-contract", audience="group")
+        )
+
+    graph = snapshot.get("graph")
+    if isinstance(graph, dict):
+        members.append(
+            _member(
+                "quality.play-unit-graph",
+                "design/play-unit-graph.json",
+                "play-unit-graph",
+                "application/json",
+                "Current play unit graph.",
+                "read-first",
+            )
+        )
+        contents["quality.play-unit-graph"] = graph
+        visibility_rules.append(
+            VisibilityRule(member="quality.play-unit-graph", audience="group")
+        )
+
+    report = snapshot.get("semanticGateReport")
+    if isinstance(report, dict):
+        members.extend(
+            [
+                _member(
+                    "quality.semantic-gate-report",
+                    "quality/semantic-gate-report.json",
+                    "semantic-gate-report",
+                    "application/json",
+                    "Complete semantic gate report.",
+                    "audit-only",
+                    visibility="audit",
+                ),
+                _member(
+                    "quality.semantic-gate-summary",
+                    "quality/semantic-gate-summary.md",
+                    "semantic-gate-summary",
+                    "text/markdown",
+                    "Concise model-readable semantic gate summary.",
+                    "read-first",
+                ),
+                _member(
+                    "quality.obligation-index",
+                    "quality/obligation-index.json",
+                    "obligation-index",
+                    "application/json",
+                    "Obligation scopes and affected play units.",
+                    "read-first",
+                ),
+            ]
+        )
+        contents["quality.semantic-gate-report"] = report
+        contents["quality.semantic-gate-summary"] = _semantic_gate_summary_markdown(
+            contract if isinstance(contract, dict) else None,
+            report,
+        )
+        contents["quality.obligation-index"] = _obligation_index(report)
+        visibility_rules.extend(
+            [
+                VisibilityRule(member="quality.semantic-gate-report", audience="audit"),
+                VisibilityRule(
+                    member="quality.semantic-gate-report",
+                    audience="service",
+                ),
+                VisibilityRule(
+                    member="quality.semantic-gate-summary",
+                    audience="group",
+                ),
+                VisibilityRule(member="quality.obligation-index", audience="group"),
+            ]
+        )
+
+    generation_contract = snapshot.get("generationContract")
+    if isinstance(generation_contract, dict):
+        members.append(
+            _member(
+                "quality.generation-contract",
+                "generation/generation-contract.json",
+                "generation-contract",
+                "application/json",
+                "Current generation contract.",
+                "on-demand",
+            )
+        )
+        contents["quality.generation-contract"] = generation_contract
+        visibility_rules.append(
+            VisibilityRule(member="quality.generation-contract", audience="group")
+        )
+
+    return _ScenarioQualityPayload(
+        members=members,
+        contents=contents,
+        visibility_rules=visibility_rules,
+    )
+
+
+def _scenario_read_profiles(quality_member_ids: set[str]) -> dict[str, dict[str, list[str]]]:
+    if not quality_member_ids:
+        return {
+            "prepare": {
+                "readFirst": ["scenario.lobby", "scenario.player-setup"],
+                "readOnDemand": ["scenario.main"],
+            }
+        }
+
+    profiles: dict[str, dict[str, list[str]]] = {
+        "prepare": {
+            "readFirst": [
+                member_id
+                for member_id in (
+                    "quality.playability-contract",
+                    "quality.semantic-gate-summary",
+                    "scenario.lobby",
+                    "scenario.player-setup",
+                )
+                if member_id in quality_member_ids or member_id.startswith("scenario.")
+            ],
+            "readOnDemand": [
+                member_id
+                for member_id in (
+                    "quality.play-unit-graph",
+                    "quality.generation-contract",
+                )
+                if member_id in quality_member_ids
+            ],
+        },
+        "run": {
+            "readFirst": [
+                member_id
+                for member_id in (
+                    "quality.playability-contract",
+                    "quality.semantic-gate-summary",
+                    "quality.play-unit-graph",
+                    "quality.obligation-index",
+                )
+                if member_id in quality_member_ids
+            ],
+            "readOnDemand": [
+                "scenario.main",
+                *(
+                    ["quality.generation-contract"]
+                    if "quality.generation-contract" in quality_member_ids
+                    else []
+                ),
+            ],
+        },
+    }
+    if "quality.semantic-gate-report" in quality_member_ids:
+        profiles["audit"] = {"readFirst": ["quality.semantic-gate-report"]}
+    return profiles
+
+
+def _semantic_gate_summary_markdown(
+    contract: dict | None,
+    report: dict,
+) -> str:
+    blocking = _quality_results(report, status="fail", severity="blocking")
+    warnings = _quality_results(report, status="warning", severity="important")
+
+    return "\n".join(
+        [
+            "# Semantic Gate Summary",
+            "",
+            "## Play Promise",
+            *_play_promise_lines(contract),
+            "",
+            "## Blocking Issues",
+            *_issue_lines(blocking),
+            "",
+            "## Important Warnings",
+            *_issue_lines(warnings),
+            "",
+            "## Repair Priorities",
+            *_repair_priority_lines(blocking, warnings),
+            "",
+            "## Prepare Implications",
+            "- Read quality.playability-contract and quality.semantic-gate-summary before table setup.",
+            "- Use quality.play-unit-graph on demand for unit details.",
+            "",
+            "## Run Implications",
+            "- Read the playability contract, semantic summary, play-unit graph, and obligation index before live run.",
+        ]
+    )
+
+
+def _play_promise_lines(contract: dict | None) -> list[str]:
+    if not isinstance(contract, dict):
+        return ["- Contract record is absent from the current snapshot."]
+    composition = (
+        contract.get("compositionSummary")
+        if isinstance(contract.get("compositionSummary"), dict)
+        else {}
+    )
+    boundaries = (
+        contract.get("globalBoundaries")
+        if isinstance(contract.get("globalBoundaries"), dict)
+        else {}
+    )
+    lines = []
+    primary_facets = _safe_string_list(composition.get("primaryFacets"))
+    if primary_facets:
+        lines.append(f"- Primary facets: {', '.join(primary_facets)}")
+    secondary_facets = _safe_string_list(composition.get("secondaryFacets"))
+    if secondary_facets:
+        lines.append(f"- Secondary facets: {', '.join(secondary_facets)}")
+    for label, key in (
+        ("Pressure ceiling", "pressureCeiling"),
+        ("Rules ceiling", "rulesWeightCeiling"),
+        ("Randomness policy", "randomnessPolicy"),
+    ):
+        value = boundaries.get(key)
+        if isinstance(value, str) and value.strip():
+            lines.append(f"- {label}: {_safe_summary_text(value)}")
+    return lines or ["- Use the current playability contract for structured play boundaries."]
+
+
+def _quality_results(report: dict, *, status: str, severity: str) -> list[dict[str, Any]]:
+    results = []
+    for result in _report_result_records(report):
+        if result.get("status") == status and result.get("severity") == severity:
+            results.append(result)
+    return results
+
+
+def _issue_lines(results: list[dict[str, Any]]) -> list[str]:
+    if not results:
+        return ["- None."]
+    lines = []
+    for result in results:
+        obligation_id = _safe_summary_text(result.get("obligationId"))
+        status = _safe_summary_text(result.get("status"))
+        severity = _safe_summary_text(result.get("severity"))
+        scope = _scope_label(result.get("scope"))
+        lines.append(
+            f"- {obligation_id}: status {status}; severity {severity}; scope {scope}."
+        )
+    return lines
+
+
+def _repair_priority_lines(*result_groups: list[dict[str, Any]]) -> list[str]:
+    priorities = []
+    seen: set[str] = set()
+    for results in result_groups:
+        for result in results:
+            obligation_id = _safe_summary_text(result.get("obligationId"))
+            if obligation_id == "None." or obligation_id in seen:
+                continue
+            seen.add(obligation_id)
+            status = _safe_summary_text(result.get("status"))
+            severity = _safe_summary_text(result.get("severity"))
+            priorities.append(f"- Review {obligation_id}: {severity} {status}.")
+    if not priorities:
+        return ["- None."]
+    return priorities
+
+
+def _scope_label(scope: Any) -> str:
+    indexed = _index_scope(scope)
+    if not indexed:
+        return "package"
+    kind = indexed.get("kind")
+    unit_ids = _scope_unit_ids(indexed)
+    if unit_ids:
+        return f"{kind or 'unit'}:{','.join(unit_ids)}"
+    if isinstance(kind, str) and kind.strip():
+        return kind
+    return "package"
+
+
+def _obligation_index(report: dict) -> dict[str, Any]:
+    obligations: dict[str, dict[str, Any]] = {}
+    for result in _report_result_records(report):
+        obligation_id = result.get("obligationId")
+        if not isinstance(obligation_id, str) or not obligation_id.strip():
+            continue
+        entry = obligations.setdefault(
+            obligation_id,
+            {"scopes": [], "affectedUnitIds": []},
+        )
+        scope = _index_scope(result.get("scope"))
+        if scope and scope not in entry["scopes"]:
+            entry["scopes"].append(scope)
+        for unit_id in _scope_unit_ids(result.get("scope")):
+            if unit_id not in entry["affectedUnitIds"]:
+                entry["affectedUnitIds"].append(unit_id)
+    return {"obligations": obligations}
+
+
+def _report_result_records(report: dict):
+    for bucket in (
+        "contractResults",
+        "unitResults",
+        "compositeResults",
+        "crossGraphResults",
+        "generationResults",
+        "packageResults",
+        "applicability",
+    ):
+        records = report.get(bucket)
+        if not isinstance(records, list):
+            continue
+        for record in records:
+            if isinstance(record, dict):
+                yield record
+    blockers = report.get("blockers")
+    if isinstance(blockers, list):
+        for blocker in blockers:
+            if isinstance(blocker, dict):
+                yield blocker
+
+
+def _index_scope(scope: Any) -> dict[str, Any]:
+    if not isinstance(scope, dict):
+        return {}
+    indexed: dict[str, Any] = {}
+    for key in (
+        "kind",
+        "unitId",
+        "unitIds",
+        "parentUnitId",
+        "playUnitId",
+        "playUnitIds",
+        "memberId",
+        "generationStepId",
+    ):
+        value = scope.get(key)
+        if isinstance(value, str) and value.strip():
+            indexed[key] = _safe_summary_text(value)
+        elif isinstance(value, list):
+            strings = _safe_string_list(value)
+            if strings:
+                indexed[key] = strings
+    return indexed
+
+
+def _scope_unit_ids(scope: Any) -> list[str]:
+    if not isinstance(scope, dict):
+        return []
+    unit_ids: list[str] = []
+    for key in ("unitId", "playUnitId", "parentUnitId"):
+        value = scope.get(key)
+        if isinstance(value, str) and value.strip():
+            safe_value = _safe_summary_text(value)
+            if safe_value not in unit_ids:
+                unit_ids.append(safe_value)
+    for key in ("unitIds", "playUnitIds", "affectedUnitIds"):
+        for value in _safe_string_list(scope.get(key)):
+            if value not in unit_ids:
+                unit_ids.append(value)
+    return unit_ids
+
+
+def _safe_string_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    strings = []
+    for item in value:
+        if isinstance(item, str) and item.strip():
+            strings.append(_safe_summary_text(item))
+    return strings
+
+
+_SUMMARY_LOCAL_PATH_RE = re.compile(
+    r"\b[A-Za-z]:[\\/](?:[^\\/:*?\"<>|\r\n]+[\\/])*[^\\/:*?\"<>|\r\n]+"
+)
+_SUMMARY_SECRET_RE = re.compile(
+    r"\b(?:sk-[A-Za-z0-9_-]{3,}|(?:api[_-]?key|access[_-]?token|token)\s*"
+    r"[:=]\s*[\"']?[A-Za-z0-9_-]{6,}[\"']?)\b",
+    re.IGNORECASE,
+)
+_SUMMARY_SENSITIVE_PROSE_RE = re.compile(
+    r"\b(?:private\s+player\s+note|raw\s+prompt(?:\s+excerpt)?|system\s+prompt|"
+    r"full[_\s-]*draft(?:[_\s-]*content)?)\b|"
+    r"\b(?:NEVER_[A-Z0-9_]*(?:PRIVATE|PLAYER|PROMPT|FULL_DRAFT)[A-Z0-9_]*|"
+    r"FULL_DRAFT_CONTENT_SENTINEL)\b",
+    re.IGNORECASE,
+)
+
+
+def _safe_summary_text(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        return "None."
+    text = " ".join(value.split())
+    if _SUMMARY_SENSITIVE_PROSE_RE.search(text):
+        return "[redacted-sensitive]"
+    text = _SUMMARY_LOCAL_PATH_RE.sub("[redacted-local-path]", text)
+    text = _SUMMARY_SECRET_RE.sub("[redacted-secret]", text)
+    return text
 
 
 def _member(

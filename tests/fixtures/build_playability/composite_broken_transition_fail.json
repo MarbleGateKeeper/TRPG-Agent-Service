@@ -1,0 +1,526 @@
+{
+  "expectedBlockerReasons": [
+    "invalid_play_unit_graph"
+  ],
+  "expectedBlockers": [
+    {
+      "reason": "invalid_play_unit_graph",
+      "errorReasons": [
+        "dangling_child_unit",
+        "dangling_exit_unit"
+      ]
+    }
+  ],
+  "name": "composite broken transition fail",
+  "productType": "scenario",
+  "workspace": {
+    "buildWorkbench": {
+      "playability": {
+        "contracts": [
+          {
+            "audiencePromise": {
+              "gmPromise": "The GM receives clear scenes, choices, and repair signals.",
+              "preparePromise": "Preparation evidence is scoped to deterministic records.",
+              "publicPitch": "A compact benchmark scenario for playability review.",
+              "runPromise": "The table can start from the listed play units."
+            },
+            "authorConfirmation": {
+              "confirmedBy": "fixture-author",
+              "status": "confirmed"
+            },
+            "compositionSummary": {
+              "primaryFacets": [
+                "relaxed"
+              ],
+              "secondaryFacets": [],
+              "variableFacets": []
+            },
+            "contentHash": "sha256:0354b7d92be2ee3a05d2be846ebcadcd2c53c2b75f7b6362b2546d89459b00a8",
+            "contractId": "playability:scenario:draft_composite_broken_transition_fail:1",
+            "draftId": "draft_composite_broken_transition_fail",
+            "draftVersion": 1,
+            "globalBoundaries": {
+              "forbiddenContent": [],
+              "pressureCeiling": "low",
+              "randomnessPolicy": "none",
+              "rulesWeightCeiling": "freeform",
+              "safetyTags": [],
+              "spoilerPolicy": "GM-only discoveries stay outside player-facing copy.",
+              "toneTags": [
+                "clear",
+                "table-ready"
+              ]
+            },
+            "productType": "scenario",
+            "requiredCapabilities": {
+              "supportsLongSessionRetrieval": false,
+              "supportsPrepare": true,
+              "supportsRandomization": false,
+              "supportsRuleRouting": false,
+              "supportsRun": true,
+              "supportsSeatPrivateMaterial": false,
+              "supportsStandaloneReuse": true
+            },
+            "sourceMode": {
+              "authored": true,
+              "hybrid": false,
+              "imported": false,
+              "proceduralGenerated": false,
+              "randomRequested": false,
+              "userSeeded": false
+            }
+          }
+        ],
+        "generationContracts": [],
+        "playUnitGraphs": [
+          {
+            "contentHash": "sha256:0354b7d92be2ee3a05d2be846ebcadcd2c53c2b75f7b6362b2546d89459b00a8",
+            "draftId": "draft_composite_broken_transition_fail",
+            "draftVersion": 1,
+            "graphId": "play-unit-graph:scenario:draft_composite_broken_transition_fail:1",
+            "productType": "scenario",
+            "units": [
+              {
+                "childUnitIds": [
+                  "missing_child"
+                ],
+                "entryConditions": [],
+                "evidenceRefs": [
+                  "draft://broken_root"
+                ],
+                "exitOutcomes": [
+                  {
+                    "outcome": "continue",
+                    "targetUnitId": "missing_child"
+                  }
+                ],
+                "facets": [
+                  "relaxed"
+                ],
+                "informationProfile": {
+                  "gatesProgress": false
+                },
+                "localRhythm": {
+                  "beats": [
+                    "arrive",
+                    "choose",
+                    "resolve"
+                  ]
+                },
+                "parentUnitId": null,
+                "pressureProfile": {
+                  "ceiling": "low"
+                },
+                "randomnessProfile": {
+                  "policy": "none"
+                },
+                "ruleProfile": {
+                  "weight": "freeform"
+                },
+                "stateEvolutionHooks": [
+                  {
+                    "delta": 1,
+                    "state": "broken_root_state"
+                  }
+                ],
+                "structuralRoles": [
+                  "root"
+                ],
+                "title": "Broken Root",
+                "unitId": "broken_root",
+                "unitKinds": [
+                  "composite"
+                ],
+                "visibilityProfile": {
+                  "gmOnly": false
+                }
+              }
+            ]
+          }
+        ],
+        "semanticGateReports": [
+          {
+            "applicability": [],
+            "blockers": [],
+            "compositeResults": [
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://child-purpose-coherence"
+                ],
+                "message": "child-purpose-coherence benchmark check.",
+                "obligationId": "child-purpose-coherence",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "composite",
+                  "unitId": "broken_root"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://entry-exit-coherence"
+                ],
+                "message": "entry-exit-coherence benchmark check.",
+                "obligationId": "entry-exit-coherence",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "composite",
+                  "unitId": "broken_root"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://facet-conflict-resolution"
+                ],
+                "message": "facet-conflict-resolution benchmark check.",
+                "obligationId": "facet-conflict-resolution",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "composite",
+                  "unitId": "broken_root"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://pressure-transition"
+                ],
+                "message": "pressure-transition benchmark check.",
+                "obligationId": "pressure-transition",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "composite",
+                  "unitId": "broken_root"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://information-flow"
+                ],
+                "message": "information-flow benchmark check.",
+                "obligationId": "information-flow",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "composite",
+                  "unitId": "broken_root"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://state-carryover"
+                ],
+                "message": "state-carryover benchmark check.",
+                "obligationId": "state-carryover",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "composite",
+                  "unitId": "broken_root"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://visibility-carryover"
+                ],
+                "message": "visibility-carryover benchmark check.",
+                "obligationId": "visibility-carryover",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "composite",
+                  "unitId": "broken_root"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://rhythm-composition"
+                ],
+                "message": "rhythm-composition benchmark check.",
+                "obligationId": "rhythm-composition",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "composite",
+                  "unitId": "broken_root"
+                },
+                "severity": "important",
+                "status": "pass"
+              }
+            ],
+            "contentHash": "sha256:0354b7d92be2ee3a05d2be846ebcadcd2c53c2b75f7b6362b2546d89459b00a8",
+            "contractResults": [
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://artifact-readability"
+                ],
+                "message": "artifact-readability benchmark check.",
+                "obligationId": "artifact-readability",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://contract-clarity"
+                ],
+                "message": "contract-clarity benchmark check.",
+                "obligationId": "contract-clarity",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://dependency-completeness"
+                ],
+                "message": "dependency-completeness benchmark check.",
+                "obligationId": "dependency-completeness",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://entry-affordance"
+                ],
+                "message": "entry-affordance benchmark check.",
+                "obligationId": "entry-affordance",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://prepare-handoff"
+                ],
+                "message": "prepare-handoff benchmark check.",
+                "obligationId": "prepare-handoff",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://run-operability"
+                ],
+                "message": "run-operability benchmark check.",
+                "obligationId": "run-operability",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://safety-boundaries"
+                ],
+                "message": "safety-boundaries benchmark check.",
+                "obligationId": "safety-boundaries",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://state-evolution-hooks"
+                ],
+                "message": "state-evolution-hooks benchmark check.",
+                "obligationId": "state-evolution-hooks",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://unit-graph-integrity"
+                ],
+                "message": "unit-graph-integrity benchmark check.",
+                "obligationId": "unit-graph-integrity",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://visibility-boundaries"
+                ],
+                "message": "visibility-boundaries benchmark check.",
+                "obligationId": "visibility-boundaries",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              }
+            ],
+            "contractSnapshotHash": "sha256:3f340b6553afd83152c9a4df9739ce57327eddf74f2da47d2d38f56ff508478b",
+            "crossGraphResults": [],
+            "draftId": "draft_composite_broken_transition_fail",
+            "draftVersion": 1,
+            "evaluatedAt": "2026-07-01T00:00:00Z",
+            "evidence": [
+              {
+                "id": "evidence://fixture",
+                "summary": "Deterministic fixture evidence."
+              }
+            ],
+            "generationResults": [],
+            "packageResults": [],
+            "productType": "scenario",
+            "reportId": "semantic-gates:scenario:draft_composite_broken_transition_fail:1",
+            "status": "pass",
+            "summary": {
+              "authorVisible": "Fixture is ready for review.",
+              "prepareVisible": "Fixture is ready for preparation.",
+              "repairPriority": [],
+              "runVisible": "Fixture is ready to run."
+            },
+            "unitResults": [
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://comfort-rhythm"
+                ],
+                "message": "comfort-rhythm benchmark check.",
+                "obligationId": "comfort-rhythm",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "unit",
+                  "unitId": "broken_root"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://downtime-texture"
+                ],
+                "message": "downtime-texture benchmark check.",
+                "obligationId": "downtime-texture",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "unit",
+                  "unitId": "broken_root"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://low-pressure-choice"
+                ],
+                "message": "low-pressure-choice benchmark check.",
+                "obligationId": "low-pressure-choice",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "unit",
+                  "unitId": "broken_root"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://non-punitive-failure"
+                ],
+                "message": "non-punitive-failure benchmark check.",
+                "obligationId": "non-punitive-failure",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "unit",
+                  "unitId": "broken_root"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://tone-stability"
+                ],
+                "message": "tone-stability benchmark check.",
+                "obligationId": "tone-stability",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "unit",
+                  "unitId": "broken_root"
+                },
+                "severity": "important",
+                "status": "pass"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "draftVersions": [
+      {
+        "content": {
+          "benchmarkFocus": "composite-broken-transition-fail",
+          "title": "Composite Broken Transition Fail"
+        },
+        "contentHash": "sha256:0354b7d92be2ee3a05d2be846ebcadcd2c53c2b75f7b6362b2546d89459b00a8",
+        "draftType": "scenario",
+        "id": "draft_composite_broken_transition_fail",
+        "version": 1
+      }
+    ]
+  }
+}

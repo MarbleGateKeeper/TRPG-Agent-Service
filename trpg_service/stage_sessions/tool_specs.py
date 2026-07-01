@@ -146,6 +146,26 @@ def default_stage_tool_specs() -> dict[str, str]:
             "unblocks sealing only when the report passes; the service does "
             "not pretend to perform the semantic audit in code."
         ),
+        "record_playability_contract": (
+            "Record internal build-world evidence for the current draft's "
+            "author-confirmed play promise, boundaries, and capabilities. "
+            "This is not a QQ command."
+        ),
+        "record_play_unit_graph": (
+            "Record internal build-world evidence for the current draft's "
+            "playable decomposition into mixed, scoped, or composite units. "
+            "This is not a QQ command."
+        ),
+        "record_generation_contract": (
+            "Record internal build-world evidence for generation and "
+            "randomization boundaries when random or procedural content "
+            "exists. This is not a QQ command."
+        ),
+        "record_build_semantic_gate_report": (
+            "Record internal build-world evidence for scoped semantic quality "
+            "results, supporting evidence, and author repair hints. This is "
+            "not a QQ command."
+        ),
         "record_rule_package_verification_report": (
             "Record an internal build-world rule-package source-verification "
             "report for the current draft after source verifier evidence has "
@@ -215,6 +235,11 @@ def default_stage_tool_specs() -> dict[str, str]:
             "this with visibility/private context so the raw terms are kept "
             "as internal per-seat safety and are not merged into public table "
             "summary text."
+        ),
+        "read_prepare_readiness_status": (
+            "read-only prepare-world readiness/status report before assembly "
+            "or sealing. Returns safe repair hints and diagnostics without "
+            "exposing raw private text."
         ),
         "record_table_confirmation": (
             "Record the final table confirmation after the AI has shown the "

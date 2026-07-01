@@ -19,6 +19,7 @@ class RunTurnOutput:
     safety_blocked: bool = False
     safety_reason: str | None = None
     run_state_invariant_context: RunStateInvariantContext = RunStateInvariantContext()
+    runtime_context_diagnostics: dict | None = None
 
 
 def split_run_state_patch(text: str) -> tuple[str, dict | None]:

@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import copy
 from pathlib import Path
 
 from trpg_service.runners.content_extensions import validate_content_extensions
@@ -6,6 +7,7 @@ from trpg_service.stage_sessions.prepare_character_validation import (
     validate_confirmed_prepare_characters,
 )
 from trpg_service.stage_sessions.prepare_draft_tools import StagePrepareDraftTools
+from trpg_service.stage_sessions.prepare_readiness import prepare_readiness_status
 from trpg_service.stage_sessions.prepare_safety import (
     safety_request_is_private,
     safety_source_event_ids,
@@ -19,11 +21,15 @@ class StagePrepareSessionTools:
     def tool_handlers(self) -> dict:
         return {
             "assemble_session_draft": self.assemble_session_draft,
+            "read_prepare_readiness_status": self.read_prepare_readiness_status,
             "record_table_confirmation": self.record_table_confirmation,
             "save_prepare_content_extension": self.save_prepare_content_extension,
             "save_safety_draft": self.save_safety_draft,
             "save_table_choices": self.save_table_choices,
         }
+
+    def read_prepare_readiness_status(self, request: dict, workspace: dict) -> dict:
+        return {"ok": True, "readiness": prepare_readiness_status(workspace)}
 
     def save_table_choices(self, request: dict, workspace: dict) -> dict:
         selected_difficulty = _request_string(request, "selectedDifficulty")
@@ -193,6 +199,18 @@ class StagePrepareSessionTools:
         return {"ok": True, "contentExtensionDraft": entry}
 
     def assemble_session_draft(self, request: dict, workspace: dict) -> dict:
+        readiness_workspace = self._readiness_workspace_for_assemble(request, workspace)
+        readiness = prepare_readiness_status(readiness_workspace)
+        readiness = _without_content_extension_payload_validation_blockers(readiness)
+        if not readiness.get("ready"):
+            return {
+                "ok": False,
+                "reason": "prepare_not_ready",
+                "readiness": readiness,
+            }
+        readiness_prepare_workspace = readiness_workspace.get("prepareWorkspace")
+        if not isinstance(readiness_prepare_workspace, dict):
+            readiness_prepare_workspace = {}
         prepare_workspace = workspace.get("prepareWorkspace")
         if not isinstance(prepare_workspace, dict):
             return {"ok": False, "reason": "missing_source_scenario"}
@@ -238,9 +256,14 @@ class StagePrepareSessionTools:
             safety = prepare_workspace.get("safetyDraft")
         if not isinstance(safety, dict) or not _request_string(safety, "stopSignal"):
             return {"ok": False, "reason": "missing_safety"}
+        safety_prepare_workspace = (
+            readiness_prepare_workspace
+            if isinstance(request.get("safety"), dict)
+            else prepare_workspace
+        )
         safety, safety_error = session_safety_from_workspace_safety(
             safety,
-            prepare_workspace,
+            safety_prepare_workspace,
         )
         if safety_error is not None:
             return safety_error
@@ -296,6 +319,37 @@ class StagePrepareSessionTools:
         if not result.get("ok"):
             return result
         return {"ok": True, "session": session, "draft": result["draft"]}
+
+    def _readiness_workspace_for_assemble(self, request: dict, workspace: dict) -> dict:
+        effective_workspace = copy.deepcopy(workspace) if isinstance(workspace, dict) else {}
+        prepare_workspace = effective_workspace.setdefault("prepareWorkspace", {})
+        if not isinstance(prepare_workspace, dict):
+            effective_workspace["prepareWorkspace"] = {}
+            prepare_workspace = effective_workspace["prepareWorkspace"]
+
+        table_choice_updates = {}
+        selected_difficulty = _request_string(request, "selectedDifficulty")
+        if selected_difficulty is not None:
+            table_choice_updates["selectedDifficulty"] = selected_difficulty
+        if isinstance(request.get("selectedOptionalRules"), list):
+            table_choice_updates["selectedOptionalRules"] = _string_list(
+                request.get("selectedOptionalRules")
+            )
+        if table_choice_updates:
+            table_choices = prepare_workspace.setdefault("tableChoices", {})
+            if not isinstance(table_choices, dict):
+                table_choices = {}
+                prepare_workspace["tableChoices"] = table_choices
+            table_choices.update(table_choice_updates)
+
+        safety = request.get("safety")
+        if isinstance(safety, dict):
+            prepare_workspace["safetyDraft"] = _readiness_safety_draft_from_request(
+                safety
+            )
+
+        _adapt_content_extensions_for_readiness(prepare_workspace)
+        return effective_workspace
 
     def _scenario_id(self, prepare_workspace: dict) -> str | None:
         source_scenario = prepare_workspace.get("sourceScenario")
@@ -520,6 +574,90 @@ def _string_list(value) -> list[str]:
     if not isinstance(value, list):
         return []
     return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+
+
+def _readiness_safety_draft_from_request(safety: dict) -> dict:
+    safety_draft = copy.deepcopy(safety)
+    per_player_terms = []
+    for entry in safety.get("perPlayer") or []:
+        if not isinstance(entry, dict):
+            continue
+        seat = _request_string(entry, "seat") or _request_string(entry, "seatId")
+        if seat is None:
+            continue
+        sentinel = {"seat": seat}
+        source_event_ids = _string_list(entry.get("sourceEventIds"))
+        if source_event_ids:
+            sentinel["sourceEventIds"] = source_event_ids
+        per_player_terms.append(sentinel)
+    if per_player_terms:
+        private_terms = [
+            copy.deepcopy(term)
+            for term in safety_draft.get("privateTerms") or []
+            if isinstance(term, dict)
+        ]
+        private_terms.extend(per_player_terms)
+        safety_draft["privateTerms"] = private_terms
+    safety_draft.pop("perPlayer", None)
+    return safety_draft
+
+
+def _adapt_content_extensions_for_readiness(prepare_workspace: dict) -> None:
+    content_extensions = prepare_workspace.get("contentExtensions")
+    if not isinstance(content_extensions, list):
+        return
+    prepare_workspace["contentExtensions"] = [
+        _readiness_content_extension_item(item) for item in content_extensions
+    ]
+
+
+def _readiness_content_extension_item(item):
+    if not isinstance(item, dict):
+        return item
+    if "id" not in item:
+        return {}
+    extension_id = item.get("id")
+    if isinstance(extension_id, str):
+        extension_id = extension_id.strip()
+    return {"id": extension_id}
+
+
+def _without_content_extension_payload_validation_blockers(readiness: dict) -> dict:
+    blockers = readiness.get("sealBlockers")
+    if not isinstance(blockers, list):
+        return readiness
+    filtered_blockers = [
+        blocker
+        for blocker in blockers
+        if not _is_content_extension_payload_validation_blocker(blocker)
+    ]
+    if len(filtered_blockers) == len(blockers):
+        return readiness
+    readiness = copy.deepcopy(readiness)
+    readiness["sealBlockers"] = filtered_blockers
+    readiness["ready"] = not filtered_blockers
+    readiness["repairHints"] = sorted(
+        {
+            blocker.get("repairHint", "review_prepare_blocker")
+            for blocker in filtered_blockers
+            if isinstance(blocker, dict)
+        }
+    )
+    diagnostics = readiness.get("diagnostics")
+    if isinstance(diagnostics, dict):
+        diagnostics["blockerCount"] = len(filtered_blockers)
+    else:
+        readiness["diagnostics"] = {"blockerCount": len(filtered_blockers)}
+    return readiness
+
+
+def _is_content_extension_payload_validation_blocker(blocker) -> bool:
+    if not isinstance(blocker, dict):
+        return False
+    return blocker.get("reason") in {
+        "content_extension_validation_failed",
+        "unreadable_source_scenario",
+    } and "extensionCount" in blocker
 
 
 def _lobby_option_ids(value) -> list[str]:

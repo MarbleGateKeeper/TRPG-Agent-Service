@@ -38,8 +38,15 @@ ALLOWED_MEMBER_ROLES = frozenset(
         "background-package",
         "provenance",
         "validation-report",
+        "playability-contract",
+        "play-unit-graph",
+        "semantic-gate-report",
+        "semantic-gate-summary",
+        "obligation-index",
+        "generation-contract",
         "audit-rule-trace",
         "audit-patch-trace",
+        "audit-runtime-context-diagnostics",
         "human-index",
     }
 )

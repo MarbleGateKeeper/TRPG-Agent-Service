@@ -1,7 +1,18 @@
+import copy
 import json
 from zipfile import ZipFile
 
 from trpg_service.stage_sessions.prepare_session_tools import StagePrepareSessionTools
+from trpg_service.stage_sessions.prepare_readiness import prepare_readiness_status
+from trpg_service.stage_sessions.tool_runner import (
+    stage_tool_specs_for_model,
+    tool_available_for_stage,
+)
+from trpg_service.stage_sessions.tool_specs import default_stage_tool_specs
+
+
+def blocker_reasons(result: dict) -> set[str]:
+    return {blocker["reason"] for blocker in result["readiness"]["sealBlockers"]}
 
 
 def write_rule_package_scenario_bundle(path):
@@ -83,7 +94,11 @@ def write_rule_package_scenario_bundle(path):
 def authored_prepare_workspace_with_confirmed_character():
     return {
         "prepareWorkspace": {
-            "sourceScenario": {"scenarioId": "dragon-gate"},
+            "sourceScenario": {
+                "artifactId": "art_dragon_gate",
+                "scenarioId": "dragon-gate",
+                "lobby": {"contentMode": "authored-scenario"},
+            },
             "playerCharacterDrafts": [
                 {
                     "pcId": "pc_drake",
@@ -95,8 +110,18 @@ def authored_prepare_workspace_with_confirmed_character():
                     },
                 }
             ],
+            "seatDrafts": [{"seatId": "s1", "pcId": "pc_drake"}],
             "tableChoices": {"selectedDifficulty": "normal"},
-            "safetyDraft": {"stopSignal": "pause"},
+            "safetyDraft": {
+                "stopSignal": "pause",
+                "privateTerms": [
+                    {
+                        "seat": "s1",
+                        "lines": ["memory erasure"],
+                        "sourceEventIds": ["m_private_safety"],
+                    }
+                ],
+            },
             "confirmationLedger": {
                 "playerCharacters": [
                     {
@@ -112,6 +137,47 @@ def authored_prepare_workspace_with_confirmed_character():
             },
         }
     }
+
+
+def test_read_prepare_readiness_status_is_read_only():
+    tools = StagePrepareSessionTools()
+    workspace = authored_prepare_workspace_with_confirmed_character()
+    before = copy.deepcopy(workspace)
+
+    result = tools.read_prepare_readiness_status({}, workspace)
+
+    assert result == {
+        "ok": True,
+        "readiness": prepare_readiness_status(workspace),
+    }
+    assert workspace == before
+
+
+def test_read_prepare_readiness_status_is_registered_as_prepare_session_handler():
+    tools = StagePrepareSessionTools()
+    handlers = tools.tool_handlers()
+
+    assert handlers["read_prepare_readiness_status"] == tools.read_prepare_readiness_status
+
+
+def test_read_prepare_readiness_status_is_available_only_for_prepare_world():
+    assert tool_available_for_stage("read_prepare_readiness_status", "prepare-world") is True
+    assert tool_available_for_stage("read_prepare_readiness_status", "build-world") is False
+    assert tool_available_for_stage("read_prepare_readiness_status", "run-world") is False
+
+
+def test_read_prepare_readiness_status_has_default_model_spec():
+    specs = default_stage_tool_specs()
+    handlers = {"read_prepare_readiness_status": lambda request, workspace: {}}
+
+    assert "read_prepare_readiness_status" in specs
+    assert "read-only" in specs["read_prepare_readiness_status"]
+    assert "readiness" in specs["read_prepare_readiness_status"]
+    assert "repair hints" in specs["read_prepare_readiness_status"]
+    assert "raw private text" in specs["read_prepare_readiness_status"]
+    model_specs = stage_tool_specs_for_model(handlers, specs)
+    assert [spec.name for spec in model_specs] == ["read_prepare_readiness_status"]
+    assert model_specs[0].description == specs["read_prepare_readiness_status"]
 
 
 def test_save_table_choices_merges_difficulty_and_optional_rules():
@@ -285,7 +351,9 @@ def test_save_prepare_content_extension_upserts_draft_and_confirmed_session_exte
     workspace = {
         "prepareWorkspace": {
             "sourceScenario": {
+                "artifactId": "art_dragon_gate",
                 "scenarioId": "dragon-gate",
+                "lobby": {"contentMode": "authored-scenario"},
                 "path": str(bundle_path),
             },
         }
@@ -451,9 +519,13 @@ def test_assemble_session_draft_builds_schema_shaped_session_from_workspace(tmp_
     workspace = {
         "prepareWorkspace": {
             "sourceScenario": {
+                "artifactId": "art_dragon_gate",
                 "scenarioId": "dragon-gate",
                 "path": str(bundle_path),
-                "lobby": {"briefSpoilerFree": "A dragon gate waits."},
+                "lobby": {
+                    "contentMode": "authored-scenario",
+                    "briefSpoilerFree": "A dragon gate waits.",
+                },
             },
             "playerCharacterDrafts": [
                 {
@@ -465,15 +537,6 @@ def test_assemble_session_draft_builds_schema_shaped_session_from_workspace(tmp_
                         "summary": "Drake's player confirmed the full card.",
                         "sourceEventIds": ["sev_confirm_pc"],
                     },
-                },
-                {
-                    "pcId": "pc_unready",
-                    "character": {
-                        "id": "pc_unready",
-                        "name": "Unready",
-                        "stats": {"fire": 1},
-                    },
-                    "reviewStatus": "draft",
                 },
             ],
             "seatDrafts": [
@@ -695,7 +758,11 @@ def test_assemble_session_draft_allows_request_overrides_for_table_choices():
     tools = StagePrepareSessionTools()
     workspace = {
         "prepareWorkspace": {
-            "sourceScenario": {"scenarioId": "dragon-gate"},
+            "sourceScenario": {
+                "artifactId": "art_dragon_gate",
+                "scenarioId": "dragon-gate",
+                "lobby": {"contentMode": "authored-scenario"},
+            },
             "playerCharacterDrafts": [
                 {
                     "pcId": "pc_drake",
@@ -707,6 +774,7 @@ def test_assemble_session_draft_allows_request_overrides_for_table_choices():
                     },
                 }
             ],
+            "seatDrafts": [{"seatId": "s1", "pcId": "pc_drake"}],
             "confirmationLedger": {
                 "playerCharacters": [
                     {
@@ -727,7 +795,16 @@ def test_assemble_session_draft_allows_request_overrides_for_table_choices():
         {
             "selectedDifficulty": "hard",
             "selectedOptionalRules": [],
-            "safety": {"stopSignal": "pause"},
+            "safety": {
+                "stopSignal": "pause",
+                "privateTerms": [
+                    {
+                        "seat": "s1",
+                        "lines": ["memory erasure"],
+                        "sourceEventIds": ["sev_private_safety"],
+                    }
+                ],
+            },
         },
         workspace,
     )
@@ -735,14 +812,110 @@ def test_assemble_session_draft_allows_request_overrides_for_table_choices():
     assert result["ok"] is True
     assert result["session"]["selectedDifficulty"] == "hard"
     assert result["session"]["selectedOptionalRules"] == []
-    assert result["session"]["safety"] == {"stopSignal": "pause"}
+    assert result["session"]["safety"] == {
+        "stopSignal": "pause",
+        "perPlayer": [{"seat": "s1", "lines": ["memory erasure"]}],
+    }
+    assert "tableChoices" not in workspace["prepareWorkspace"]
+    assert "safetyDraft" not in workspace["prepareWorkspace"]
+
+
+def test_assemble_session_draft_allows_request_per_player_safety_without_workspace_mutation():
+    tools = StagePrepareSessionTools()
+    workspace = authored_prepare_workspace_with_confirmed_character()
+    workspace["prepareWorkspace"].pop("safetyDraft")
+    before_prepare_workspace = copy.deepcopy(workspace["prepareWorkspace"])
+
+    result = tools.assemble_session_draft(
+        {
+            "draftId": "draft_request_safety",
+            "safety": {
+                "stopSignal": "pause",
+                "perPlayer": [
+                    {
+                        "seat": "s1",
+                        "lines": ["memory erasure"],
+                        "veils": ["body possession"],
+                    }
+                ],
+            },
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["session"]["safety"] == {
+        "stopSignal": "pause",
+        "perPlayer": [
+            {
+                "seat": "s1",
+                "lines": ["memory erasure"],
+                "veils": ["body possession"],
+            }
+        ],
+    }
+    assert "safetyDraft" not in workspace["prepareWorkspace"]
+    assert workspace["prepareWorkspace"]["tableChoices"] == before_prepare_workspace[
+        "tableChoices"
+    ]
+    assert workspace["draftVersions"][0]["content"] == result["session"]
+
+
+def test_assemble_session_draft_blocks_duplicate_user_binding_with_readiness_without_mutation():
+    tools = StagePrepareSessionTools()
+    workspace = authored_prepare_workspace_with_confirmed_character()
+    workspace["prepareWorkspace"]["seatDrafts"].append(
+        {"seatId": "s2", "pcId": "pc_riven"}
+    )
+    workspace["prepareWorkspace"]["playerCharacterDrafts"].append(
+        {
+            "pcId": "pc_riven",
+            "character": {"id": "pc_riven", "name": "Riven", "stats": {}},
+            "reviewStatus": "confirmed",
+            "confirmation": {
+                "summary": "Riven confirmed.",
+                "sourceEventIds": ["m_confirm_pc_riven"],
+            },
+        }
+    )
+    workspace["prepareWorkspace"]["confirmationLedger"]["playerCharacters"].append(
+        {
+            "pcId": "pc_riven",
+            "summary": "Riven confirmed.",
+            "sourceEventIds": ["m_confirm_pc_riven"],
+        }
+    )
+    workspace["prepareWorkspace"]["safetyDraft"]["privateTerms"].append(
+        {
+            "seat": "s2",
+            "lines": ["falling"],
+            "sourceEventIds": ["m_private_safety_riven"],
+        }
+    )
+    workspace["prepareWorkspace"]["seatBindings"] = [
+        {"platform": "napcat", "userId": "201", "seatId": "s1"},
+        {"platform": "napcat", "userId": "201", "seatId": "s2"},
+    ]
+    before = copy.deepcopy(workspace)
+
+    result = tools.assemble_session_draft({"draftId": "draft_duplicate"}, workspace)
+
+    assert result["ok"] is False
+    assert result["reason"] == "prepare_not_ready"
+    assert "duplicate_user_seat_binding" in blocker_reasons(result)
+    assert workspace == before
+    assert "draftVersions" not in workspace
 
 
 def test_assemble_session_draft_rejects_confirmed_character_without_confirmation():
     tools = StagePrepareSessionTools()
     workspace = {
         "prepareWorkspace": {
-            "sourceScenario": {"scenarioId": "dragon-gate"},
+            "sourceScenario": {
+                "artifactId": "art_dragon_gate",
+                "scenarioId": "dragon-gate",
+                "lobby": {"contentMode": "authored-scenario"},
+            },
             "playerCharacterDrafts": [
                 {
                     "pcId": "pc_drake",
@@ -750,8 +923,12 @@ def test_assemble_session_draft_rejects_confirmed_character_without_confirmation
                     "reviewStatus": "confirmed",
                 }
             ],
+            "seatDrafts": [{"seatId": "s1", "pcId": "pc_drake"}],
             "tableChoices": {"selectedDifficulty": "normal"},
-            "safetyDraft": {"stopSignal": "pause"},
+            "safetyDraft": {
+                "stopSignal": "pause",
+                "privateTerms": [{"seat": "s1", "sourceEventIds": ["sev_private_safety"]}],
+            },
             "confirmationLedger": {
                 "table": {
                     "summary": "Table confirmed.",
@@ -763,11 +940,9 @@ def test_assemble_session_draft_rejects_confirmed_character_without_confirmation
 
     result = tools.assemble_session_draft({}, workspace)
 
-    assert result == {
-        "ok": False,
-        "reason": "missing_character_confirmation",
-        "pcId": "pc_drake",
-    }
+    assert result["ok"] is False
+    assert result["reason"] == "prepare_not_ready"
+    assert "missing_character_confirmation" in blocker_reasons(result)
     assert "draftVersions" not in workspace
 
 
@@ -775,7 +950,11 @@ def test_assemble_session_draft_rejects_missing_table_confirmation():
     tools = StagePrepareSessionTools()
     workspace = {
         "prepareWorkspace": {
-            "sourceScenario": {"scenarioId": "dragon-gate"},
+            "sourceScenario": {
+                "artifactId": "art_dragon_gate",
+                "scenarioId": "dragon-gate",
+                "lobby": {"contentMode": "authored-scenario"},
+            },
             "playerCharacterDrafts": [
                 {
                     "pcId": "pc_drake",
@@ -787,8 +966,12 @@ def test_assemble_session_draft_rejects_missing_table_confirmation():
                     },
                 }
             ],
+            "seatDrafts": [{"seatId": "s1", "pcId": "pc_drake"}],
             "tableChoices": {"selectedDifficulty": "normal"},
-            "safetyDraft": {"stopSignal": "pause"},
+            "safetyDraft": {
+                "stopSignal": "pause",
+                "privateTerms": [{"seat": "s1", "sourceEventIds": ["sev_private_safety"]}],
+            },
             "confirmationLedger": {
                 "playerCharacters": [
                     {
@@ -803,7 +986,9 @@ def test_assemble_session_draft_rejects_missing_table_confirmation():
 
     result = tools.assemble_session_draft({}, workspace)
 
-    assert result == {"ok": False, "reason": "missing_table_confirmation"}
+    assert result["ok"] is False
+    assert result["reason"] == "prepare_not_ready"
+    assert "missing_table_confirmation" in blocker_reasons(result)
     assert "draftVersions" not in workspace
 
 
@@ -811,7 +996,11 @@ def test_assemble_session_draft_rejects_unresolved_private_safety_terms():
     tools = StagePrepareSessionTools()
     workspace = {
         "prepareWorkspace": {
-            "sourceScenario": {"scenarioId": "dragon-gate"},
+            "sourceScenario": {
+                "artifactId": "art_dragon_gate",
+                "scenarioId": "dragon-gate",
+                "lobby": {"contentMode": "authored-scenario"},
+            },
             "playerCharacterDrafts": [
                 {
                     "pcId": "pc_drake",
@@ -823,6 +1012,7 @@ def test_assemble_session_draft_rejects_unresolved_private_safety_terms():
                     },
                 }
             ],
+            "seatDrafts": [{"seatId": "s1", "pcId": "pc_drake"}],
             "tableChoices": {"selectedDifficulty": "normal"},
             "safetyDraft": {
                 "stopSignal": "pause",
@@ -852,12 +1042,52 @@ def test_assemble_session_draft_rejects_unresolved_private_safety_terms():
 
     result = tools.assemble_session_draft({}, workspace)
 
-    assert result == {
-        "ok": False,
-        "reason": "unresolved_private_safety_terms",
-        "userId": "201",
-    }
+    assert result["ok"] is False
+    assert result["reason"] == "prepare_not_ready"
+    assert "unresolved_private_safety_terms" in blocker_reasons(result)
     assert "draftVersions" not in workspace
+
+
+def test_assemble_session_draft_blocks_confirmed_extension_draft_without_payload():
+    tools = StagePrepareSessionTools()
+    workspace = authored_prepare_workspace_with_confirmed_character()
+    workspace["prepareWorkspace"]["contentExtensionDrafts"] = [
+        {
+            "extensionId": "custom.background.clockmaker",
+            "contentExtension": {
+                "id": "custom.background.clockmaker",
+                "type": "background",
+                "def": {"name": "Clockmaker"},
+            },
+            "reviewStatus": "confirmed",
+            "sourceEventIds": ["sev_extension"],
+        }
+    ]
+
+    result = tools.assemble_session_draft({"draftId": "draft_extension_gap"}, workspace)
+
+    assert result["ok"] is False
+    assert result["reason"] == "prepare_not_ready"
+    assert "invalid_content_extension_id" in blocker_reasons(result)
+    assert "draftVersions" not in workspace
+
+
+def test_assemble_session_draft_blocks_malformed_content_extensions_before_saving():
+    tools = StagePrepareSessionTools()
+
+    for content_extensions in ({"id": "custom.background.clockmaker"}, ["not-a-dict"]):
+        workspace = authored_prepare_workspace_with_confirmed_character()
+        workspace["prepareWorkspace"]["contentExtensions"] = content_extensions
+
+        result = tools.assemble_session_draft(
+            {"draftId": "draft_malformed_extension"},
+            workspace,
+        )
+
+        assert result["ok"] is False
+        assert result["reason"] == "prepare_not_ready"
+        assert "invalid_content_extension_id" in blocker_reasons(result)
+        assert "draftVersions" not in workspace
 
 
 def test_assemble_session_draft_rejects_invalid_confirmed_content_extension(tmp_path):
@@ -868,7 +1098,9 @@ def test_assemble_session_draft_rejects_invalid_confirmed_content_extension(tmp_
     workspace = {
         "prepareWorkspace": {
             "sourceScenario": {
+                "artifactId": "art_dragon_gate",
                 "scenarioId": "dragon-gate",
+                "lobby": {"contentMode": "authored-scenario"},
                 "path": str(bundle_path),
             },
             "playerCharacterDrafts": [
@@ -882,8 +1114,12 @@ def test_assemble_session_draft_rejects_invalid_confirmed_content_extension(tmp_
                     },
                 }
             ],
+            "seatDrafts": [{"seatId": "s1", "pcId": "pc_drake"}],
             "tableChoices": {"selectedDifficulty": "normal"},
-            "safetyDraft": {"stopSignal": "pause"},
+            "safetyDraft": {
+                "stopSignal": "pause",
+                "privateTerms": [{"seat": "s1", "sourceEventIds": ["sev_private_safety"]}],
+            },
             "contentExtensions": [
                 {
                     "id": "custom.background.banned",
@@ -944,7 +1180,9 @@ def test_assemble_session_draft_rejects_missing_source_without_mutation():
 
     result = tools.assemble_session_draft({}, workspace)
 
-    assert result == {"ok": False, "reason": "missing_source_scenario"}
+    assert result["ok"] is False
+    assert result["reason"] == "prepare_not_ready"
+    assert "missing_source_scenario" in blocker_reasons(result)
     assert "draftVersions" not in workspace
 
 
@@ -952,7 +1190,11 @@ def test_assemble_session_draft_rejects_missing_confirmed_characters():
     tools = StagePrepareSessionTools()
     workspace = {
         "prepareWorkspace": {
-            "sourceScenario": {"scenarioId": "dragon-gate"},
+            "sourceScenario": {
+                "artifactId": "art_dragon_gate",
+                "scenarioId": "dragon-gate",
+                "lobby": {"contentMode": "authored-scenario"},
+            },
             "playerCharacterDrafts": [
                 {
                     "pcId": "pc_drake",
@@ -967,10 +1209,9 @@ def test_assemble_session_draft_rejects_missing_confirmed_characters():
 
     result = tools.assemble_session_draft({}, workspace)
 
-    assert result == {
-        "ok": False,
-        "reason": "missing_confirmed_player_characters",
-    }
+    assert result["ok"] is False
+    assert result["reason"] == "prepare_not_ready"
+    assert "missing_confirmed_player_characters" in blocker_reasons(result)
     assert "draftVersions" not in workspace
 
 
@@ -978,7 +1219,11 @@ def test_assemble_session_draft_rejects_missing_selected_difficulty_without_muta
     tools = StagePrepareSessionTools()
     workspace = {
         "prepareWorkspace": {
-            "sourceScenario": {"scenarioId": "dragon-gate"},
+            "sourceScenario": {
+                "artifactId": "art_dragon_gate",
+                "scenarioId": "dragon-gate",
+                "lobby": {"contentMode": "authored-scenario"},
+            },
             "playerCharacterDrafts": [
                 {
                     "pcId": "pc_drake",
@@ -986,13 +1231,19 @@ def test_assemble_session_draft_rejects_missing_selected_difficulty_without_muta
                     "reviewStatus": "confirmed",
                 }
             ],
-            "safetyDraft": {"stopSignal": "pause"},
+            "seatDrafts": [{"seatId": "s1", "pcId": "pc_drake"}],
+            "safetyDraft": {
+                "stopSignal": "pause",
+                "privateTerms": [{"seat": "s1", "sourceEventIds": ["sev_private_safety"]}],
+            },
         }
     }
 
     result = tools.assemble_session_draft({}, workspace)
 
-    assert result == {"ok": False, "reason": "missing_selected_difficulty"}
+    assert result["ok"] is False
+    assert result["reason"] == "prepare_not_ready"
+    assert "missing_selected_difficulty" in blocker_reasons(result)
     assert "draftVersions" not in workspace
 
 
@@ -1000,7 +1251,11 @@ def test_assemble_session_draft_rejects_missing_safety_without_mutation():
     tools = StagePrepareSessionTools()
     workspace = {
         "prepareWorkspace": {
-            "sourceScenario": {"scenarioId": "dragon-gate"},
+            "sourceScenario": {
+                "artifactId": "art_dragon_gate",
+                "scenarioId": "dragon-gate",
+                "lobby": {"contentMode": "authored-scenario"},
+            },
             "playerCharacterDrafts": [
                 {
                     "pcId": "pc_drake",
@@ -1008,13 +1263,16 @@ def test_assemble_session_draft_rejects_missing_safety_without_mutation():
                     "reviewStatus": "confirmed",
                 }
             ],
+            "seatDrafts": [{"seatId": "s1", "pcId": "pc_drake"}],
             "tableChoices": {"selectedDifficulty": "normal"},
         }
     }
 
     result = tools.assemble_session_draft({}, workspace)
 
-    assert result == {"ok": False, "reason": "missing_safety"}
+    assert result["ok"] is False
+    assert result["reason"] == "prepare_not_ready"
+    assert "missing_safety" in blocker_reasons(result)
     assert "draftVersions" not in workspace
 
 
@@ -1023,8 +1281,10 @@ def test_assemble_session_draft_rejects_confirmed_character_with_invalid_stats()
     workspace = {
         "prepareWorkspace": {
             "sourceScenario": {
+                "artifactId": "art_dragon_gate",
                 "scenarioId": "dragon-gate",
                 "lobby": {
+                    "contentMode": "authored-scenario",
                     "statSchema": {
                         "dimensions": [
                             {"id": "fire", "name": "Fire"},
@@ -1048,19 +1308,18 @@ def test_assemble_session_draft_rejects_confirmed_character_with_invalid_stats()
                     "reviewStatus": "confirmed",
                 }
             ],
+            "seatDrafts": [{"seatId": "s1", "pcId": "pc_drake"}],
             "tableChoices": {"selectedDifficulty": "normal"},
-            "safetyDraft": {"stopSignal": "pause"},
+            "safetyDraft": {
+                "stopSignal": "pause",
+                "privateTerms": [{"seat": "s1", "sourceEventIds": ["sev_private_safety"]}],
+            },
         }
     }
 
     result = tools.assemble_session_draft({}, workspace)
 
-    assert result == {
-        "ok": False,
-        "reason": "character_stat_above_max",
-        "pcId": "pc_drake",
-        "statId": "fire",
-        "value": 3,
-        "max": 2,
-    }
+    assert result["ok"] is False
+    assert result["reason"] == "prepare_not_ready"
+    assert "character_stat_above_max" in blocker_reasons(result)
     assert "draftVersions" not in workspace

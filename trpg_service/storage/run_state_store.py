@@ -20,6 +20,7 @@ class DatabaseRunStateStore:
         envelopes: list[AudienceEnvelope],
         run_state_patch: dict | None = None,
         run_state_invariant_context: RunStateInvariantContext | None = None,
+        runtime_context_diagnostics: dict | None = None,
     ) -> None:
         with session_scope(self.engine) as session:
             register_next_run_after_turn(
@@ -30,4 +31,5 @@ class DatabaseRunStateStore:
                 envelopes=envelopes,
                 run_state_patch=run_state_patch,
                 run_state_invariant_context=run_state_invariant_context,
+                runtime_context_diagnostics=runtime_context_diagnostics,
             )

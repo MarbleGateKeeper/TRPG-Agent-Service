@@ -13,6 +13,7 @@ from trpg_service.artifact_packages import ArtifactPackageReader
 from trpg_service.artifact_packages import ArtifactPackageError
 from trpg_service.artifacts.hashing import sha256_file
 from trpg_service.build_workbench.readiness import build_workbench_readiness
+from trpg_service.build_workbench.playability import current_playability_snapshot
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.stage_sessions.build_bundle_preseal import BuildPresealPolicy
@@ -90,6 +91,7 @@ class StageBuildBundleTools:
         )
         seal_id = _request_string(request, "sealId") or f"stage-{uuid4().hex}"
         provenance = self._build_provenance(draft, workspace)
+        playability_snapshot = current_playability_snapshot(workspace, "scenario")
         bundle_path = writer.write_scenario_bundle(
             seal_id=seal_id,
             safe_id=safe_id,
@@ -98,6 +100,7 @@ class StageBuildBundleTools:
             scenario=scenario,
             build_provenance=provenance,
             dependencies=dependencies,
+            playability_snapshot=playability_snapshot,
         )
         manifest = _artifact_manifest_from_path(bundle_path)
         validation_report = self._validate_scenario_outputs(

@@ -180,6 +180,32 @@ def test_member_allows_schema_less_human_index():
     assert member.to_json_dict()["schema"] is None
 
 
+def test_member_allows_playability_quality_roles():
+    roles = [
+        "playability-contract",
+        "play-unit-graph",
+        "semantic-gate-report",
+        "semantic-gate-summary",
+        "obligation-index",
+        "generation-contract",
+    ]
+
+    for role in roles:
+        member = ArtifactMember(
+            id=f"quality.{role}",
+            path=f"quality/{role}.json",
+            role=role,
+            media_type="application/json",
+            schema=None,
+            sha256="1" * 64,
+            size_bytes=1,
+            visibility="group",
+            summary=f"{role} member.",
+            read_priority="read-first",
+        )
+        assert member.role == role
+
+
 def test_spec_members_are_isolated_from_original_list_mutation():
     member = ArtifactMember(
         id="scenario.main",

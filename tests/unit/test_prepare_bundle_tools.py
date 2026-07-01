@@ -379,7 +379,10 @@ def session_draft() -> dict:
         "playerCharacters": [{"id": "pc_drake", "name": "Drake", "stats": {}}],
         "selectedDifficulty": "normal",
         "selectedOptionalRules": [],
-        "safety": {"stopSignal": "pause"},
+        "safety": {
+            "stopSignal": "pause",
+            "perPlayer": [{"seat": "s1", "lines": ["memory erasure"]}],
+        },
     }
 
 
@@ -395,6 +398,56 @@ def confirmation_ledger() -> dict:
         "table": {
             "summary": "The table confirmed characters, difficulty, safety, and seats.",
             "sourceEventIds": ["sev_confirm_table"],
+        },
+    }
+
+
+def readiness_ready_prepare_workspace(scenario_artifact_id: str) -> dict:
+    return {
+        "sourceScenario": {"artifactId": scenario_artifact_id},
+        "playerCharacterDrafts": [
+            {
+                "pcId": "pc_drake",
+                "character": {"id": "pc_drake", "name": "Drake", "stats": {}},
+                "reviewStatus": "confirmed",
+                "confirmation": {
+                    "summary": "Drake's player confirmed the full card.",
+                    "sourceEventIds": ["sev_confirm_pc"],
+                },
+            }
+        ],
+        "seatDrafts": [{"seatId": "s1", "pcId": "pc_drake"}],
+        "tableChoices": {"selectedDifficulty": "normal", "selectedOptionalRules": []},
+        "safetyDraft": {
+            "stopSignal": "pause",
+            "privateTerms": [
+                {
+                    "seat": "s1",
+                    "lines": ["memory erasure"],
+                    "sourceEventIds": ["sev_private_safety"],
+                }
+            ],
+        },
+        "confirmationLedger": confirmation_ledger(),
+    }
+
+
+def toolkit_ready_prepare_workspace(scenario_artifact_id: str) -> dict:
+    return {
+        "sourceScenario": {"artifactId": scenario_artifact_id},
+        "tableGenSetup": {
+            "relationshipSeeds": [{"from": "s1", "to": "s2", "text": "old friends"}],
+            "toneAnswers": [{"promptId": "home", "answer": "the rain garden"}],
+            "initialWorld": {"places": ["rain garden"]},
+            "facilitatorAssignment": {"mode": "rotating"},
+            "sourceEventIds": ["m_tablegen"],
+        },
+        "safetyDraft": {"stopSignal": "pause"},
+        "confirmationLedger": {
+            "table": {
+                "summary": "The table confirmed the toolkit setup.",
+                "sourceEventIds": ["m_confirm"],
+            },
         },
     }
 
@@ -466,10 +519,7 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
         bundle_bridge=bundle_bridge,
     )
     workspace = {
-        "prepareWorkspace": {
-            "sourceScenario": {"artifactId": scenario_artifact_id},
-            "confirmationLedger": confirmation_ledger(),
-        },
+        "prepareWorkspace": readiness_ready_prepare_workspace(scenario_artifact_id),
         "draftVersions": [
             {
                 "id": "draft_session_1",
@@ -532,7 +582,10 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
         "validation.prepared-session",
         "index.human",
     }
-    assert sealed_session == session_draft()
+    assert sealed_session == {
+        **session_draft(),
+        "safety": {"stopSignal": "pause"},
+    }
     assert sealed_session["meta"]["scenarioId"] == "dragon-gate"
     assert run_public["activeScenario"]["scenarioId"] == "dragon-gate"
     assert run_gm["activeScenario"]["scenarioId"] == "dragon-gate"
@@ -583,19 +636,10 @@ def test_seal_prepared_bundle_rejects_missing_table_confirmation(tmp_path):
         validation_bridge=RecordingValidationBridge(ok=True),
         bundle_bridge=RecordingBundleBridge(ok=True),
     )
+    prepare_workspace = readiness_ready_prepare_workspace(scenario_artifact_id)
+    prepare_workspace["confirmationLedger"].pop("table")
     workspace = {
-        "prepareWorkspace": {
-            "sourceScenario": {"artifactId": scenario_artifact_id},
-            "confirmationLedger": {
-                "playerCharacters": [
-                    {
-                        "pcId": "pc_drake",
-                        "summary": "Drake confirmed.",
-                        "sourceEventIds": ["sev_confirm_pc"],
-                    }
-                ],
-            },
-        },
+        "prepareWorkspace": prepare_workspace,
         "draftVersions": [
             {
                 "id": "draft_session_1",
@@ -608,9 +652,228 @@ def test_seal_prepared_bundle_rejects_missing_table_confirmation(tmp_path):
 
     result = tools.seal_prepared_bundle({"draftId": "draft_session_1"}, workspace)
 
-    assert result == {"ok": False, "reason": "missing_table_confirmation"}
+    assert result["ok"] is False
+    assert result["reason"] == "prepare_readiness_blocked"
+    assert any(
+        blocker["reason"] == "missing_table_confirmation"
+        for blocker in result["readiness"]["sealBlockers"]
+    )
     assert prepared_artifacts(engine) == []
     assert "sealedPreparedBundle" not in workspace["prepareWorkspace"]
+
+
+def test_seal_prepared_bundle_blocks_duplicate_user_binding_with_readiness_without_registering(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-duplicate-user.db'}")
+    create_tables(engine)
+    scenario_path, scenario_manifest = write_scenario_bundle(
+        tmp_path / "dragon-gate.artifact-package.zip"
+    )
+    scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
+    tools = StagePrepareBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    prepare_workspace = readiness_ready_prepare_workspace(scenario_artifact_id)
+    prepare_workspace["playerCharacterDrafts"].append(
+        {
+            "pcId": "pc_riven",
+            "character": {"id": "pc_riven", "name": "Riven", "stats": {}},
+            "reviewStatus": "confirmed",
+            "confirmation": {
+                "summary": "Riven confirmed.",
+                "sourceEventIds": ["sev_confirm_pc_riven"],
+            },
+        }
+    )
+    prepare_workspace["confirmationLedger"]["playerCharacters"].append(
+        {
+            "pcId": "pc_riven",
+            "summary": "Riven confirmed.",
+            "sourceEventIds": ["sev_confirm_pc_riven"],
+        }
+    )
+    prepare_workspace["seatDrafts"].append({"seatId": "s2", "pcId": "pc_riven"})
+    prepare_workspace["safetyDraft"]["privateTerms"].append(
+        {
+            "seat": "s2",
+            "lines": ["falling"],
+            "sourceEventIds": ["sev_private_safety_riven"],
+        }
+    )
+    prepare_workspace["seatBindings"] = [
+        {"platform": "napcat", "userId": "201", "seatId": "s1"},
+        {"platform": "napcat", "userId": "201", "seatId": "s2"},
+    ]
+    workspace = {
+        "prepareWorkspace": prepare_workspace,
+        "draftVersions": [
+            {
+                "id": "draft_session_1",
+                "draftType": "session",
+                "version": 1,
+                "content": session_draft(),
+            }
+        ],
+    }
+    before = json.loads(json.dumps(workspace))
+
+    result = tools.seal_prepared_bundle({"draftId": "draft_session_1"}, workspace)
+
+    assert result["ok"] is False
+    assert result["reason"] == "prepare_readiness_blocked"
+    assert any(
+        blocker["reason"] == "duplicate_user_seat_binding"
+        for blocker in result["readiness"]["sealBlockers"]
+    )
+    assert prepared_artifacts(engine) == []
+    assert "sealedPreparedBundle" not in workspace["prepareWorkspace"]
+    assert workspace == before
+
+
+def test_seal_prepared_bundle_blocks_workspace_readiness_gaps_even_when_draft_is_complete(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-workspace-gaps.db'}")
+    create_tables(engine)
+    scenario_path, scenario_manifest = write_scenario_bundle(
+        tmp_path / "dragon-gate.artifact-package.zip"
+    )
+    scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
+    tools = StagePrepareBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+
+    cases = []
+    missing_difficulty = readiness_ready_prepare_workspace(scenario_artifact_id)
+    missing_difficulty.pop("tableChoices")
+    cases.append((missing_difficulty, "missing_selected_difficulty"))
+    missing_safety = readiness_ready_prepare_workspace(scenario_artifact_id)
+    missing_safety.pop("safetyDraft")
+    cases.append((missing_safety, "missing_safety"))
+    missing_characters = readiness_ready_prepare_workspace(scenario_artifact_id)
+    missing_characters.pop("playerCharacterDrafts")
+    missing_characters.pop("seatDrafts")
+    cases.append((missing_characters, "missing_confirmed_player_characters"))
+
+    for prepare_workspace, reason in cases:
+        workspace = {
+            "prepareWorkspace": prepare_workspace,
+            "draftVersions": [
+                {
+                    "id": f"draft_{reason}",
+                    "draftType": "session",
+                    "version": 1,
+                    "content": session_draft(),
+                }
+            ],
+        }
+
+        result = tools.seal_prepared_bundle({"draftId": f"draft_{reason}"}, workspace)
+
+        assert result["ok"] is False
+        assert result["reason"] == "prepare_readiness_blocked"
+        assert any(
+            blocker["reason"] == reason
+            for blocker in result["readiness"]["sealBlockers"]
+        )
+        assert prepared_artifacts(engine) == []
+        assert "sealedPreparedBundle" not in workspace["prepareWorkspace"]
+
+
+def test_seal_prepared_bundle_blocks_confirmed_extension_draft_without_payload(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-extension-gap.db'}")
+    create_tables(engine)
+    scenario_path, scenario_manifest = write_scenario_bundle(
+        tmp_path / "dragon-gate.artifact-package.zip"
+    )
+    scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
+    tools = StagePrepareBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    prepare_workspace = readiness_ready_prepare_workspace(scenario_artifact_id)
+    prepare_workspace["contentExtensionDrafts"] = [
+        {
+            "extensionId": "custom.background.clockmaker",
+            "contentExtension": {
+                "id": "custom.background.clockmaker",
+                "type": "background",
+                "def": {"name": "Clockmaker"},
+            },
+            "reviewStatus": "confirmed",
+            "sourceEventIds": ["sev_extension"],
+        }
+    ]
+    workspace = {
+        "prepareWorkspace": prepare_workspace,
+        "draftVersions": [
+            {
+                "id": "draft_session_1",
+                "draftType": "session",
+                "version": 1,
+                "content": session_draft(),
+            }
+        ],
+    }
+
+    result = tools.seal_prepared_bundle({"draftId": "draft_session_1"}, workspace)
+
+    assert result["ok"] is False
+    assert result["reason"] == "prepare_readiness_blocked"
+    assert any(
+        blocker["reason"] == "invalid_content_extension_id"
+        for blocker in result["readiness"]["sealBlockers"]
+    )
+    assert prepared_artifacts(engine) == []
+    assert "sealedPreparedBundle" not in workspace["prepareWorkspace"]
+
+
+def test_seal_prepared_bundle_blocks_malformed_content_extensions_structure(tmp_path):
+    engine = create_sqlite_engine(
+        f"sqlite:///{tmp_path / 'stage-seal-malformed-extension.db'}"
+    )
+    create_tables(engine)
+    scenario_path, scenario_manifest = write_scenario_bundle(
+        tmp_path / "dragon-gate.artifact-package.zip"
+    )
+    scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
+    tools = StagePrepareBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+
+    for content_extensions in ({"id": "custom.background.clockmaker"}, ["not-a-dict"]):
+        prepare_workspace = readiness_ready_prepare_workspace(scenario_artifact_id)
+        prepare_workspace["contentExtensions"] = content_extensions
+        workspace = {
+            "prepareWorkspace": prepare_workspace,
+            "draftVersions": [
+                {
+                    "id": "draft_session_1",
+                    "draftType": "session",
+                    "version": 1,
+                    "content": session_draft(),
+                }
+            ],
+        }
+
+        result = tools.seal_prepared_bundle({"draftId": "draft_session_1"}, workspace)
+
+        assert result["ok"] is False
+        assert result["reason"] == "prepare_readiness_blocked"
+        assert any(
+            blocker["reason"] == "invalid_content_extension_id"
+            for blocker in result["readiness"]["sealBlockers"]
+        )
+        assert prepared_artifacts(engine) == []
+        assert "sealedPreparedBundle" not in workspace["prepareWorkspace"]
 
 
 def test_seal_prepared_bundle_rejects_missing_private_safety_term(tmp_path):
@@ -627,26 +890,16 @@ def test_seal_prepared_bundle_rejects_missing_private_safety_term(tmp_path):
         bundle_bridge=RecordingBundleBridge(ok=True),
     )
     workspace = {
-        "prepareWorkspace": {
-            "sourceScenario": {"artifactId": scenario_artifact_id},
-            "confirmationLedger": confirmation_ledger(),
-            "safetyDraft": {
-                "stopSignal": "pause",
-                "privateTerms": [
-                    {
-                        "seat": "s1",
-                        "lines": ["memory erasure"],
-                        "sourceEventIds": ["sev_private_safety"],
-                    }
-                ],
-            },
-        },
+        "prepareWorkspace": readiness_ready_prepare_workspace(scenario_artifact_id),
         "draftVersions": [
             {
                 "id": "draft_session_1",
                 "draftType": "session",
                 "version": 1,
-                "content": session_draft(),
+                "content": {
+                    **session_draft(),
+                    "safety": {"stopSignal": "pause"},
+                },
             }
         ],
     }
@@ -684,10 +937,7 @@ def test_seal_prepared_bundle_rejects_incomplete_session_readiness(tmp_path):
 
     for session_doc, reason in cases:
         workspace = {
-            "prepareWorkspace": {
-                "sourceScenario": {"artifactId": scenario_artifact_id},
-                "confirmationLedger": confirmation_ledger(),
-            },
+            "prepareWorkspace": readiness_ready_prepare_workspace(scenario_artifact_id),
             "draftVersions": [
                 {
                     "id": f"draft_{reason}",
@@ -743,7 +993,12 @@ def test_seal_prepared_bundle_uses_source_mode_over_spoofed_workspace_lobby(tmp_
 
     result = tools.seal_prepared_bundle({"draftId": "draft_spoofed_toolkit"}, workspace)
 
-    assert result == {"ok": False, "reason": "missing_confirmed_player_characters"}
+    assert result["ok"] is False
+    assert result["reason"] == "prepare_readiness_blocked"
+    assert any(
+        blocker["reason"] == "missing_confirmed_player_characters"
+        for blocker in result["readiness"]["sealBlockers"]
+    )
     assert prepared_artifacts(engine) == []
     assert "sealedPreparedBundle" not in workspace["prepareWorkspace"]
 
@@ -762,10 +1017,7 @@ def test_seal_prepared_bundle_returns_unreadable_for_malformed_source_json(tmp_p
         bundle_bridge=RecordingBundleBridge(ok=True),
     )
     workspace = {
-        "prepareWorkspace": {
-            "sourceScenario": {"artifactId": scenario_artifact_id},
-            "confirmationLedger": confirmation_ledger(),
-        },
+        "prepareWorkspace": readiness_ready_prepare_workspace(scenario_artifact_id),
         "draftVersions": [
             {
                 "id": "draft_malformed_source",
@@ -799,18 +1051,7 @@ def test_seal_prepared_bundle_allows_toolkit_without_characters_or_difficulty(tm
         bundle_bridge=RecordingBundleBridge(ok=True),
     )
     workspace = {
-        "prepareWorkspace": {
-            "sourceScenario": {
-                "artifactId": scenario_artifact_id,
-                "lobby": {"contentMode": "toolkit-generator"},
-            },
-            "confirmationLedger": {
-                "table": {
-                    "summary": "The table confirmed the toolkit setup.",
-                    "sourceEventIds": ["m_confirm"],
-                },
-            },
-        },
+        "prepareWorkspace": toolkit_ready_prepare_workspace(scenario_artifact_id),
         "draftVersions": [
             {
                 "id": "draft_toolkit",
@@ -852,15 +1093,7 @@ def test_seal_prepared_bundle_allows_hybrid_table_generation_without_authored_ch
         bundle_bridge=RecordingBundleBridge(ok=True),
     )
     workspace = {
-        "prepareWorkspace": {
-            "sourceScenario": {"artifactId": scenario_artifact_id},
-            "confirmationLedger": {
-                "table": {
-                    "summary": "The table confirmed the hybrid setup.",
-                    "sourceEventIds": ["m_confirm"],
-                },
-            },
-        },
+        "prepareWorkspace": toolkit_ready_prepare_workspace(scenario_artifact_id),
         "draftVersions": [
             {
                 "id": "draft_hybrid",
@@ -924,7 +1157,12 @@ def test_seal_prepared_bundle_rejects_toolkit_without_table_generation_setup(tmp
 
     result = tools.seal_prepared_bundle({"draftId": "draft_toolkit"}, workspace)
 
-    assert result == {"ok": False, "reason": "missing_table_gen_setup"}
+    assert result["ok"] is False
+    assert result["reason"] == "prepare_readiness_blocked"
+    assert any(
+        blocker["reason"] == "missing_table_gen_setup"
+        for blocker in result["readiness"]["sealBlockers"]
+    )
     assert prepared_artifacts(engine) == []
     assert "sealedPreparedBundle" not in workspace["prepareWorkspace"]
 
@@ -950,10 +1188,7 @@ def test_seal_prepared_bundle_validates_prepare_content_extensions(tmp_path):
         "def": {"name": "Clockmaker", "features": ["Repair old gates"]},
     }
     workspace = {
-        "prepareWorkspace": {
-            "sourceScenario": {"artifactId": scenario_artifact_id},
-            "confirmationLedger": confirmation_ledger(),
-        },
+        "prepareWorkspace": readiness_ready_prepare_workspace(scenario_artifact_id),
         "draftVersions": [
             {
                 "id": "draft_session_1",
@@ -1003,10 +1238,7 @@ def test_seal_prepared_bundle_rejects_invalid_prepare_content_extensions(tmp_pat
         "def": {"name": "Banned", "features": ["Break gates"], "forbidden": True},
     }
     workspace = {
-        "prepareWorkspace": {
-            "sourceScenario": {"artifactId": scenario_artifact_id},
-            "confirmationLedger": confirmation_ledger(),
-        },
+        "prepareWorkspace": readiness_ready_prepare_workspace(scenario_artifact_id),
         "draftVersions": [
             {
                 "id": "draft_session_1",
@@ -1050,8 +1282,7 @@ def test_seal_prepared_bundle_records_prepare_seat_bindings_as_source_metadata(t
     )
     workspace = {
         "prepareWorkspace": {
-            "sourceScenario": {"artifactId": scenario_artifact_id},
-            "confirmationLedger": confirmation_ledger(),
+            **readiness_ready_prepare_workspace(scenario_artifact_id),
             "seatBindings": [
                 {"platform": "napcat", "userId": "200", "seatId": "s1"},
             ],
@@ -1120,7 +1351,12 @@ def test_seal_prepared_bundle_rejects_missing_source_scenario_without_registerin
 
     result = tools.seal_prepared_bundle({"draftId": "draft_session_1"}, workspace)
 
-    assert result == {"ok": False, "reason": "missing_source_scenario"}
+    assert result["ok"] is False
+    assert result["reason"] == "prepare_readiness_blocked"
+    assert any(
+        blocker["reason"] == "missing_source_scenario"
+        for blocker in result["readiness"]["sealBlockers"]
+    )
     assert prepared_artifacts(engine) == []
     assert "prepareWorkspace" not in workspace
 
@@ -1139,10 +1375,7 @@ def test_seal_prepared_bundle_rejects_validation_failure_without_registering(tmp
         bundle_bridge=RecordingBundleBridge(ok=True),
     )
     workspace = {
-        "prepareWorkspace": {
-            "sourceScenario": {"artifactId": scenario_artifact_id},
-            "confirmationLedger": confirmation_ledger(),
-        },
+        "prepareWorkspace": readiness_ready_prepare_workspace(scenario_artifact_id),
         "draftVersions": [
             {
                 "id": "draft_session_1",

@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 
+from trpg_service.build_workbench import playability
+from trpg_service.build_workbench.playability import canonical_content_hash
 from trpg_service.build_workbench.readiness import build_workbench_readiness
 from trpg_service.build_workbench.review_blocks import (
     derive_review_blocks,
@@ -131,6 +133,7 @@ def test_stale_block_is_blocking_when_draft_version_changes():
         )
     )
     workspace["buildWorkspace"] = _passing_scenario_build_workspace("draft_scn_2", 2)
+    _attach_passing_playability(workspace)
 
     readiness = build_workbench_readiness(workspace, "scenario")
 
@@ -138,10 +141,15 @@ def test_stale_block_is_blocking_when_draft_version_changes():
     assert {
         blocker["reason"]: blocker["reviewBlockId"]
         for blocker in readiness["blockers"]
+        if "reviewBlockId" in blocker
     } == {"stale_review_block": "rb:scenario:premise"}
     assert readiness["counts"] == {
         "requiredReviewBlocks": 1,
         "confirmedReviewBlocks": 0,
+        "playabilityBlockingIssues": 0,
+        "playabilityImportantWarnings": 0,
+        "playabilityNotApplicable": 0,
+        "playabilityAffectedUnits": 0,
     }
 
 
@@ -172,6 +180,7 @@ def test_reaccepting_stale_review_block_rebinds_to_latest_draft_metadata():
         )
     )
     workspace["buildWorkspace"] = _passing_scenario_build_workspace("draft_scn_2", 2)
+    _attach_passing_playability(workspace)
 
     stale_readiness = build_workbench_readiness(workspace, "scenario")
 
@@ -366,6 +375,7 @@ def test_readiness_blocks_unshown_unconfirmed_stale_and_open_patch():
         },
         "buildWorkspace": _passing_scenario_build_workspace("draft_scn_2", 2),
     }
+    _attach_passing_playability(workspace)
 
     readiness = build_workbench_readiness(workspace, "scenario")
 
@@ -387,6 +397,10 @@ def test_readiness_blocks_unshown_unconfirmed_stale_and_open_patch():
     assert readiness["counts"] == {
         "requiredReviewBlocks": 5,
         "confirmedReviewBlocks": 2,
+        "playabilityBlockingIssues": 0,
+        "playabilityImportantWarnings": 0,
+        "playabilityNotApplicable": 0,
+        "playabilityAffectedUnits": 0,
     }
 
 
@@ -498,6 +512,7 @@ def test_readiness_accepts_verified_v1_package_material_without_legacy_bundle_st
         "buildWorkspace": _passing_scenario_build_workspace("draft_scn_1", 1),
     }
     _accept_current_review_blocks(workspace)
+    _attach_passing_playability(workspace)
 
     readiness = build_workbench_readiness(workspace, "scenario")
 
@@ -507,6 +522,220 @@ def test_readiness_accepts_verified_v1_package_material_without_legacy_bundle_st
         blocker["reason"] == "unverified_selected_artifact"
         for blocker in readiness["blockers"]
     )
+
+
+def _playability_contract(draft: dict) -> dict:
+    return {
+        "contractId": f"playability:scenario:{draft['id']}:{draft['version']}",
+        "productType": "scenario",
+        "draftId": draft["id"],
+        "draftVersion": draft["version"],
+        "contentHash": draft["contentHash"],
+        "audiencePromise": {
+            "publicPitch": "A calm route through a lantern market.",
+            "gmPromise": "Gentle choices, textured places, and clear handoff.",
+            "preparePromise": "Ready places, boundaries, and optional hooks.",
+            "runPromise": "The table can begin with a welcoming scene.",
+        },
+        "sourceMode": {
+            "authored": True,
+            "imported": False,
+            "randomRequested": False,
+            "proceduralGenerated": False,
+            "userSeeded": False,
+            "hybrid": False,
+        },
+        "globalBoundaries": {
+            "pressureCeiling": "low",
+            "rulesWeightCeiling": "freeform",
+            "randomnessPolicy": "none",
+            "toneTags": ["gentle", "curious"],
+            "safetyTags": [],
+            "forbiddenContent": [],
+            "spoilerPolicy": "GM-facing secrets stay out of player-facing copy.",
+        },
+        "compositionSummary": {
+            "primaryFacets": ["relaxed"],
+            "secondaryFacets": [],
+            "variableFacets": [],
+        },
+        "requiredCapabilities": {
+            "supportsPrepare": True,
+            "supportsRun": True,
+            "supportsRandomization": False,
+            "supportsSeatPrivateMaterial": False,
+            "supportsRuleRouting": False,
+            "supportsLongSessionRetrieval": False,
+            "supportsStandaloneReuse": True,
+        },
+        "authorConfirmation": {
+            "status": "confirmed",
+            "confirmedBy": "author_1",
+        },
+    }
+
+
+def _play_unit(unit_id: str, facets: list[str]) -> dict:
+    return {
+        "unitId": unit_id,
+        "title": unit_id.replace("_", " ").title(),
+        "unitKinds": ["scene"],
+        "facets": [
+            {
+                "facetId": facet,
+                "weight": "primary",
+                "obligationProfile": {},
+                "evidenceRefs": [{"playUnitId": unit_id}],
+            }
+            for facet in facets
+        ],
+        "structuralRoles": ["entry"],
+        "parentUnitId": None,
+        "childUnitIds": [],
+        "entryConditions": [],
+        "exitOutcomes": [],
+        "localRhythm": {"beats": ["arrive", "choose", "depart"]},
+        "pressureProfile": {"ceiling": "low"},
+        "informationProfile": {"gatesProgress": False},
+        "ruleProfile": {"weight": "freeform"},
+        "randomnessProfile": {"policy": "none"},
+        "visibilityProfile": {"gmOnly": False},
+        "stateEvolutionHooks": [{"state": "visit", "delta": 1}],
+        "evidenceRefs": [f"draft://{unit_id}"],
+    }
+
+
+def _play_unit_graph(draft: dict, units: list[dict]) -> dict:
+    return {
+        "graphId": f"play-unit-graph:scenario:{draft['id']}:{draft['version']}",
+        "productType": "scenario",
+        "draftId": draft["id"],
+        "draftVersion": draft["version"],
+        "contentHash": draft["contentHash"],
+        "units": units,
+    }
+
+
+def _gate_result(
+    obligation_id: str,
+    *,
+    scope: dict | None = None,
+    status: str = "pass",
+) -> dict:
+    return {
+        "obligationId": obligation_id,
+        "scope": scope or {"kind": "contract"},
+        "status": status,
+        "severity": "important",
+        "appliesBecause": "Required by the selected playability obligation registry.",
+        "evidenceRefs": [f"evidence://{obligation_id}"],
+        "message": f"{obligation_id} was evaluated.",
+        "repairHint": "Adjust the draft or contract evidence for this obligation.",
+    }
+
+
+def _scoped_unit_obligation_ids(graph: dict, obligations: set[str]) -> set[str]:
+    scoped: set[str] = set()
+    for unit in graph.get("units") or []:
+        if not isinstance(unit, dict):
+            continue
+        facets = set()
+        for facet in unit.get("facets") or []:
+            if isinstance(facet, dict) and isinstance(facet.get("facetId"), str):
+                facets.add(facet["facetId"])
+            elif isinstance(facet, str):
+                facets.add(facet)
+        for facet in facets:
+            scoped.update(playability.FACET_OBLIGATION_GROUPS.get(facet, ()))
+        if (
+            unit.get("informationProfile", {}).get("gatesProgress") is True
+            and facets & {"investigation", "mystery"}
+        ):
+            scoped.add("clue-redundancy")
+    return scoped & obligations
+
+
+def _semantic_gate_report(draft: dict, contract: dict, graph: dict) -> dict:
+    obligations = playability.required_obligation_ids(contract, graph, None)
+    unit_scoped = _scoped_unit_obligation_ids(graph, obligations)
+    unit_id = graph["units"][0]["unitId"]
+    return {
+        "reportId": f"semantic-gates:scenario:{draft['id']}:{draft['version']}",
+        "productType": "scenario",
+        "draftId": draft["id"],
+        "draftVersion": draft["version"],
+        "contentHash": draft["contentHash"],
+        "contractSnapshotHash": canonical_content_hash(contract),
+        "status": "pass",
+        "evaluatedAt": "2026-07-01T00:00:00Z",
+        "contractResults": [
+            _gate_result(obligation_id)
+            for obligation_id in sorted(obligations - unit_scoped)
+        ],
+        "unitResults": [
+            _gate_result(
+                obligation_id,
+                scope={"kind": "unit", "unitId": unit_id},
+            )
+            for obligation_id in sorted(unit_scoped)
+        ],
+        "compositeResults": [],
+        "crossGraphResults": [],
+        "generationResults": [],
+        "packageResults": [],
+        "applicability": [],
+        "blockers": [],
+        "evidence": [{"id": "evidence://registry", "summary": "Registry check"}],
+        "summary": {
+            "authorVisible": "Ready for author review.",
+            "prepareVisible": "Ready for preparation.",
+            "runVisible": "Ready to run.",
+            "repairPriority": [],
+        },
+    }
+
+
+def _workspace_with_current_playability_failure() -> dict:
+    draft = _scenario_draft(
+        {"premise": "The lantern market is open."},
+        draft_id="draft_scn_playability",
+        version=4,
+    )
+    draft["contentHash"] = canonical_content_hash(draft["content"])
+    contract = _playability_contract(draft)
+    graph = _play_unit_graph(draft, [_play_unit("market_walk", ["relaxed"])])
+    report = _semantic_gate_report(draft, contract, graph)
+    report["status"] = "fail"
+    report["contractResults"][0]["status"] = "fail"
+    report["contractResults"][0]["severity"] = "blocking"
+    workspace = {
+        "draftVersions": [draft],
+        "buildWorkbench": {
+            "playability": {
+                "contracts": [contract],
+                "playUnitGraphs": [graph],
+                "semanticGateReports": [report],
+            }
+        },
+        "buildWorkspace": _passing_scenario_build_workspace(draft["id"], draft["version"]),
+    }
+    _accept_current_review_blocks(workspace)
+    return workspace
+
+
+def _attach_passing_playability(workspace: dict) -> None:
+    draft = workspace["draftVersions"][-1]
+    draft["contentHash"] = canonical_content_hash(draft["content"])
+    contract = _playability_contract(draft)
+    graph = _play_unit_graph(draft, [_play_unit("market_walk", ["relaxed"])])
+    report = _semantic_gate_report(draft, contract, graph)
+    workbench = workspace.setdefault("buildWorkbench", {})
+    workbench["playability"] = {
+        "contracts": [contract],
+        "playUnitGraphs": [graph],
+        "generationContracts": [],
+        "semanticGateReports": [report],
+    }
 
 
 def test_readiness_blocks_missing_build_confirmations_and_canon_fidelity():
@@ -627,6 +856,16 @@ def test_readiness_blocks_non_scenario_primary_product_type():
     } in readiness["blockers"]
 
 
+def test_build_workbench_readiness_includes_playability_counts_and_payload():
+    workspace = _workspace_with_current_playability_failure()
+
+    readiness = build_workbench_readiness(workspace, "scenario")
+
+    assert readiness["counts"]["playabilityBlockingIssues"] == 1
+    assert readiness["counts"]["playabilityImportantWarnings"] == 0
+    assert readiness["playability"]["qualityIssues"]["blocking"]
+
+
 def test_readiness_is_ready_when_scenario_reviews_ledgers_canon_and_materials_are_clear():
     workspace = {
         "draftVersions": [
@@ -652,16 +891,20 @@ def test_readiness_is_ready_when_scenario_reviews_ledgers_canon_and_materials_ar
         "buildWorkspace": _passing_scenario_build_workspace("draft_scn_ready", 3),
     }
     _accept_current_review_blocks(workspace)
+    _attach_passing_playability(workspace)
 
     readiness = build_workbench_readiness(workspace, "scenario")
 
-    assert readiness == {
-        "ready": True,
-        "productType": "scenario",
-        "blockers": [],
-        "counts": {
-            "requiredReviewBlocks": 1,
-            "confirmedReviewBlocks": 1,
-        },
-        "materials": {"expired": 0, "unverifiedArtifacts": 0},
+    assert readiness["ready"] is True
+    assert readiness["productType"] == "scenario"
+    assert readiness["blockers"] == []
+    assert readiness["counts"] == {
+        "requiredReviewBlocks": 1,
+        "confirmedReviewBlocks": 1,
+        "playabilityBlockingIssues": 0,
+        "playabilityImportantWarnings": 0,
+        "playabilityNotApplicable": 0,
+        "playabilityAffectedUnits": 0,
     }
+    assert readiness["materials"] == {"expired": 0, "unverifiedArtifacts": 0}
+    assert readiness["playability"]["qualityIssues"]["blocking"] == []

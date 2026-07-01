@@ -24,6 +24,7 @@ from trpg_service.diagnostics import (
     build_stage_session_diagnostics,
     storage_diagnostics,
 )
+from trpg_service.hardening_diagnostics import build_hardening_diagnostics
 from trpg_service.engine_bridge.bundle import BundleBridge
 from trpg_service.engine_bridge.rule_package import RulePackageVerificationBridge
 from trpg_service.engine_bridge.validate import ValidationBridge
@@ -248,6 +249,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             },
             "storage": storage_diagnostics(settings),
             "stageSessions": build_stage_session_diagnostics(app.state.engine),
+            "hardening": build_hardening_diagnostics(app.state.engine),
         }
 
     return app

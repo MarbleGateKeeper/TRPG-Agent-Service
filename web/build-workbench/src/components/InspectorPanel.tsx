@@ -93,6 +93,8 @@ export default function InspectorPanel({
   const disabled = isReadOnly || isMutating;
   const blockerCount = readiness.blockers.filter((blocker) => blocker.severity !== "warning").length;
   const warningCount = readiness.blockers.length - blockerCount;
+  const playabilityBlockerCount = readiness.counts.playabilityBlockingIssues ?? 0;
+  const playabilityWarningCount = readiness.counts.playabilityImportantWarnings ?? 0;
 
   async function runAction(action: () => Promise<void>, success: string) {
     setMessage("");
@@ -130,7 +132,8 @@ export default function InspectorPanel({
           <span>
             已确认 {readiness.counts.confirmedReviewBlocks ?? 0}/
             {readiness.counts.requiredReviewBlocks ?? 0} 项 - 修改建议 {patchProposals.length} 条 - 待检查材料{" "}
-            {readiness.materials.unverifiedArtifacts ?? 0} 个
+            {readiness.materials.unverifiedArtifacts ?? 0} 个 - 玩法质量 {playabilityBlockerCount} 项必须处理，
+            {playabilityWarningCount} 项重要提醒
           </span>
         </div>
         <div className={readiness.ready ? "meter-pass" : "meter-blocked"} />
@@ -151,6 +154,9 @@ export default function InspectorPanel({
           >
             <AlertTriangle size={14} />
             {readableBlockerLabel(blocker)}
+            {typeof blocker.message === "string" && blocker.message.trim() && typeof blocker.repairHint === "string" && blocker.repairHint.trim()
+              ? ` ${blocker.repairHint}`
+              : ""}
           </p>
         ))}
         {readiness.ready && (

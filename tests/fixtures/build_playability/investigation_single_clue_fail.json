@@ -1,0 +1,395 @@
+{
+  "expectedBlockerReasons": [
+    "playability_blocking_issue"
+  ],
+  "expectedBlockers": [
+    {
+      "reason": "playability_blocking_issue",
+      "obligationId": "clue-redundancy"
+    }
+  ],
+  "name": "investigation single clue fail",
+  "productType": "scenario",
+  "workspace": {
+    "buildWorkbench": {
+      "playability": {
+        "contracts": [
+          {
+            "audiencePromise": {
+              "gmPromise": "The GM receives clear scenes, choices, and repair signals.",
+              "preparePromise": "Preparation evidence is scoped to deterministic records.",
+              "publicPitch": "A compact benchmark scenario for playability review.",
+              "runPromise": "The table can start from the listed play units."
+            },
+            "authorConfirmation": {
+              "confirmedBy": "fixture-author",
+              "status": "confirmed"
+            },
+            "compositionSummary": {
+              "primaryFacets": [
+                "investigation"
+              ],
+              "secondaryFacets": [],
+              "variableFacets": []
+            },
+            "contentHash": "sha256:eb021da9c50b3940ac71d9788b1638206ad7f54b98141e7f1325c5aefa4d0337",
+            "contractId": "playability:scenario:draft_investigation_single_clue_fail:1",
+            "draftId": "draft_investigation_single_clue_fail",
+            "draftVersion": 1,
+            "globalBoundaries": {
+              "forbiddenContent": [],
+              "pressureCeiling": "low",
+              "randomnessPolicy": "none",
+              "rulesWeightCeiling": "freeform",
+              "safetyTags": [],
+              "spoilerPolicy": "GM-only discoveries stay outside player-facing copy.",
+              "toneTags": [
+                "clear",
+                "table-ready"
+              ]
+            },
+            "productType": "scenario",
+            "requiredCapabilities": {
+              "supportsLongSessionRetrieval": false,
+              "supportsPrepare": true,
+              "supportsRandomization": false,
+              "supportsRuleRouting": false,
+              "supportsRun": true,
+              "supportsSeatPrivateMaterial": false,
+              "supportsStandaloneReuse": true
+            },
+            "sourceMode": {
+              "authored": true,
+              "hybrid": false,
+              "imported": false,
+              "proceduralGenerated": false,
+              "randomRequested": false,
+              "userSeeded": false
+            }
+          }
+        ],
+        "generationContracts": [],
+        "playUnitGraphs": [
+          {
+            "contentHash": "sha256:eb021da9c50b3940ac71d9788b1638206ad7f54b98141e7f1325c5aefa4d0337",
+            "draftId": "draft_investigation_single_clue_fail",
+            "draftVersion": 1,
+            "graphId": "play-unit-graph:scenario:draft_investigation_single_clue_fail:1",
+            "productType": "scenario",
+            "units": [
+              {
+                "childUnitIds": [],
+                "entryConditions": [],
+                "evidenceRefs": [
+                  "draft://single_clue"
+                ],
+                "exitOutcomes": [],
+                "facets": [
+                  "investigation"
+                ],
+                "informationProfile": {
+                  "gatesProgress": true
+                },
+                "localRhythm": {
+                  "beats": [
+                    "arrive",
+                    "choose",
+                    "resolve"
+                  ]
+                },
+                "parentUnitId": null,
+                "pressureProfile": {
+                  "ceiling": "low"
+                },
+                "randomnessProfile": {
+                  "policy": "none"
+                },
+                "ruleProfile": {
+                  "weight": "freeform"
+                },
+                "stateEvolutionHooks": [
+                  {
+                    "delta": 1,
+                    "state": "single_clue_state"
+                  }
+                ],
+                "structuralRoles": [
+                  "entry"
+                ],
+                "title": "Single Clue",
+                "unitId": "single_clue",
+                "unitKinds": [
+                  "scene"
+                ],
+                "visibilityProfile": {
+                  "gmOnly": false
+                }
+              }
+            ]
+          }
+        ],
+        "semanticGateReports": [
+          {
+            "applicability": [],
+            "blockers": [],
+            "compositeResults": [],
+            "contentHash": "sha256:eb021da9c50b3940ac71d9788b1638206ad7f54b98141e7f1325c5aefa4d0337",
+            "contractResults": [
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://artifact-readability"
+                ],
+                "message": "artifact-readability benchmark check.",
+                "obligationId": "artifact-readability",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://contract-clarity"
+                ],
+                "message": "contract-clarity benchmark check.",
+                "obligationId": "contract-clarity",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://dependency-completeness"
+                ],
+                "message": "dependency-completeness benchmark check.",
+                "obligationId": "dependency-completeness",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://entry-affordance"
+                ],
+                "message": "entry-affordance benchmark check.",
+                "obligationId": "entry-affordance",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://prepare-handoff"
+                ],
+                "message": "prepare-handoff benchmark check.",
+                "obligationId": "prepare-handoff",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://run-operability"
+                ],
+                "message": "run-operability benchmark check.",
+                "obligationId": "run-operability",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://safety-boundaries"
+                ],
+                "message": "safety-boundaries benchmark check.",
+                "obligationId": "safety-boundaries",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://state-evolution-hooks"
+                ],
+                "message": "state-evolution-hooks benchmark check.",
+                "obligationId": "state-evolution-hooks",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://unit-graph-integrity"
+                ],
+                "message": "unit-graph-integrity benchmark check.",
+                "obligationId": "unit-graph-integrity",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://visibility-boundaries"
+                ],
+                "message": "visibility-boundaries benchmark check.",
+                "obligationId": "visibility-boundaries",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              }
+            ],
+            "contractSnapshotHash": "sha256:641d409472dba3ed8cf5a4a93c20ea55a70aa8aa67cbb12ea19d51bc54a6a94c",
+            "crossGraphResults": [],
+            "draftId": "draft_investigation_single_clue_fail",
+            "draftVersion": 1,
+            "evaluatedAt": "2026-07-01T00:00:00Z",
+            "evidence": [
+              {
+                "id": "evidence://fixture",
+                "summary": "Deterministic fixture evidence."
+              }
+            ],
+            "generationResults": [],
+            "packageResults": [],
+            "productType": "scenario",
+            "reportId": "semantic-gates:scenario:draft_investigation_single_clue_fail:1",
+            "status": "fail",
+            "summary": {
+              "authorVisible": "Fixture is ready for review.",
+              "prepareVisible": "Fixture is ready for preparation.",
+              "repairPriority": [],
+              "runVisible": "Fixture is ready to run."
+            },
+            "unitResults": [
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://clue-redundancy"
+                ],
+                "message": "clue-redundancy benchmark check.",
+                "obligationId": "clue-redundancy",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "unit",
+                  "unitId": "single_clue"
+                },
+                "severity": "blocking",
+                "status": "fail"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://fail-forward"
+                ],
+                "message": "fail-forward benchmark check.",
+                "obligationId": "fail-forward",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "unit",
+                  "unitId": "single_clue"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://information-availability"
+                ],
+                "message": "information-availability benchmark check.",
+                "obligationId": "information-availability",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "unit",
+                  "unitId": "single_clue"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://misdirection-boundaries"
+                ],
+                "message": "misdirection-boundaries benchmark check.",
+                "obligationId": "misdirection-boundaries",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "unit",
+                  "unitId": "single_clue"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://truth-model"
+                ],
+                "message": "truth-model benchmark check.",
+                "obligationId": "truth-model",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "unit",
+                  "unitId": "single_clue"
+                },
+                "severity": "important",
+                "status": "pass"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "draftVersions": [
+      {
+        "content": {
+          "benchmarkFocus": "investigation-single-clue-fail",
+          "title": "Investigation Single Clue Fail"
+        },
+        "contentHash": "sha256:eb021da9c50b3940ac71d9788b1638206ad7f54b98141e7f1325c5aefa4d0337",
+        "draftType": "scenario",
+        "id": "draft_investigation_single_clue_fail",
+        "version": 1
+      }
+    ]
+  }
+}

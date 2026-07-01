@@ -189,11 +189,17 @@ class RunTurnRunner:
             ),
             safety_terms,
         )
+        runtime_context_diagnostics = safe_prompt_payload(
+            budgeted_context.diagnostics.to_json_dict()
+        )
         if not self._needs_repair(response.text, output):
-            return self._with_rule_invariant_context(
-                output,
-                prepared_paths=prepared_paths,
-                tool_results=tool_results,
+            return self._with_runtime_context_diagnostics(
+                self._with_rule_invariant_context(
+                    output,
+                    prepared_paths=prepared_paths,
+                    tool_results=tool_results,
+                ),
+                runtime_context_diagnostics,
             )
 
         repair_response = await self.provider.complete(
@@ -213,10 +219,27 @@ class RunTurnRunner:
             ),
             safety_terms,
         )
-        return self._with_rule_invariant_context(
-            repaired_output,
-            prepared_paths=prepared_paths,
-            tool_results=tool_results,
+        return self._with_runtime_context_diagnostics(
+            self._with_rule_invariant_context(
+                repaired_output,
+                prepared_paths=prepared_paths,
+                tool_results=tool_results,
+            ),
+            runtime_context_diagnostics,
+        )
+
+    def _with_runtime_context_diagnostics(
+        self,
+        output: RunTurnOutput,
+        diagnostics: dict,
+    ) -> RunTurnOutput:
+        return RunTurnOutput(
+            envelopes=output.envelopes,
+            run_state_patch=output.run_state_patch,
+            safety_blocked=output.safety_blocked,
+            safety_reason=output.safety_reason,
+            run_state_invariant_context=output.run_state_invariant_context,
+            runtime_context_diagnostics=diagnostics,
         )
 
     def _prompt_messages(
@@ -444,6 +467,7 @@ class RunTurnRunner:
             safety_blocked=output.safety_blocked,
             safety_reason=output.safety_reason,
             run_state_invariant_context=context,
+            runtime_context_diagnostics=output.runtime_context_diagnostics,
         )
 
     def _safety_terms(

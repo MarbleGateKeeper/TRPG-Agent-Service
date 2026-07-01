@@ -1,0 +1,536 @@
+{
+  "expectedBlockerReasons": [],
+  "expectedBlockers": [],
+  "name": "hybrid opener sandbox procedural pass",
+  "productType": "scenario",
+  "workspace": {
+    "buildWorkbench": {
+      "playability": {
+        "contracts": [
+          {
+            "audiencePromise": {
+              "gmPromise": "The GM receives clear scenes, choices, and repair signals.",
+              "preparePromise": "Preparation evidence is scoped to deterministic records.",
+              "publicPitch": "A compact benchmark scenario for playability review.",
+              "runPromise": "The table can start from the listed play units."
+            },
+            "authorConfirmation": {
+              "confirmedBy": "fixture-author",
+              "status": "confirmed"
+            },
+            "compositionSummary": {
+              "primaryFacets": [
+                "relaxed",
+                "procedural"
+              ],
+              "secondaryFacets": [],
+              "variableFacets": []
+            },
+            "contentHash": "sha256:dbf0fefd5aba0c0af4e8efa39cfd2b1902765d76864b771f0f5eeebd9c7cd631",
+            "contractId": "playability:scenario:draft_hybrid_opener_sandbox_procedural_pass:1",
+            "draftId": "draft_hybrid_opener_sandbox_procedural_pass",
+            "draftVersion": 1,
+            "globalBoundaries": {
+              "forbiddenContent": [],
+              "pressureCeiling": "low",
+              "randomnessPolicy": "seeded",
+              "rulesWeightCeiling": "freeform",
+              "safetyTags": [],
+              "spoilerPolicy": "GM-only discoveries stay outside player-facing copy.",
+              "toneTags": [
+                "clear",
+                "table-ready"
+              ]
+            },
+            "productType": "scenario",
+            "requiredCapabilities": {
+              "supportsLongSessionRetrieval": false,
+              "supportsPrepare": true,
+              "supportsRandomization": true,
+              "supportsRuleRouting": false,
+              "supportsRun": true,
+              "supportsSeatPrivateMaterial": false,
+              "supportsStandaloneReuse": true
+            },
+            "sourceMode": {
+              "authored": true,
+              "hybrid": true,
+              "imported": false,
+              "proceduralGenerated": true,
+              "randomRequested": false,
+              "userSeeded": false
+            }
+          }
+        ],
+        "generationContracts": [
+          {
+            "contentHash": "sha256:dbf0fefd5aba0c0af4e8efa39cfd2b1902765d76864b771f0f5eeebd9c7cd631",
+            "draftId": "draft_hybrid_opener_sandbox_procedural_pass",
+            "draftVersion": 1,
+            "generationContractId": "generation:scenario:draft_hybrid_opener_sandbox_procedural_pass:1",
+            "generationMode": "prepare-fixed",
+            "inputSurface": {
+              "seed": "draft_hybrid_opener_sandbox_procedural_pass",
+              "source": "fixture"
+            },
+            "outputInvariants": [
+              "preserve named units"
+            ],
+            "outputScope": {
+              "mayGenerate": [
+                "bounded scene variations"
+              ],
+              "mustNotGenerate": [
+                "new core plot",
+                "seat-scoped content"
+              ]
+            },
+            "prepareFinalizationPolicy": {
+              "freezeOutputs": true
+            },
+            "productType": "scenario",
+            "provenancePolicy": {
+              "randomSource": "seeded-fixture",
+              "replayabilityRequired": true
+            },
+            "runTimeGenerationPolicy": {
+              "allowed": false
+            },
+            "safetyFiltering": [
+              "apply fixture boundaries"
+            ],
+            "sampleValidation": {
+              "required": true
+            }
+          }
+        ],
+        "playUnitGraphs": [
+          {
+            "contentHash": "sha256:dbf0fefd5aba0c0af4e8efa39cfd2b1902765d76864b771f0f5eeebd9c7cd631",
+            "draftId": "draft_hybrid_opener_sandbox_procedural_pass",
+            "draftVersion": 1,
+            "graphId": "play-unit-graph:scenario:draft_hybrid_opener_sandbox_procedural_pass:1",
+            "productType": "scenario",
+            "units": [
+              {
+                "childUnitIds": [],
+                "entryConditions": [],
+                "evidenceRefs": [
+                  "draft://sandbox_opener"
+                ],
+                "exitOutcomes": [],
+                "facets": [
+                  "relaxed",
+                  "procedural"
+                ],
+                "informationProfile": {
+                  "gatesProgress": false
+                },
+                "localRhythm": {
+                  "beats": [
+                    "arrive",
+                    "choose",
+                    "resolve"
+                  ]
+                },
+                "parentUnitId": null,
+                "pressureProfile": {
+                  "ceiling": "low"
+                },
+                "randomnessProfile": {
+                  "policy": "seeded"
+                },
+                "ruleProfile": {
+                  "weight": "freeform"
+                },
+                "stateEvolutionHooks": [
+                  {
+                    "delta": 1,
+                    "state": "sandbox_opener_state"
+                  }
+                ],
+                "structuralRoles": [
+                  "entry"
+                ],
+                "title": "Sandbox Opener",
+                "unitId": "sandbox_opener",
+                "unitKinds": [
+                  "scene"
+                ],
+                "visibilityProfile": {
+                  "gmOnly": false
+                }
+              }
+            ]
+          }
+        ],
+        "semanticGateReports": [
+          {
+            "applicability": [],
+            "blockers": [],
+            "compositeResults": [],
+            "contentHash": "sha256:dbf0fefd5aba0c0af4e8efa39cfd2b1902765d76864b771f0f5eeebd9c7cd631",
+            "contractResults": [
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://artifact-readability"
+                ],
+                "message": "artifact-readability benchmark check.",
+                "obligationId": "artifact-readability",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://contract-clarity"
+                ],
+                "message": "contract-clarity benchmark check.",
+                "obligationId": "contract-clarity",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://dependency-completeness"
+                ],
+                "message": "dependency-completeness benchmark check.",
+                "obligationId": "dependency-completeness",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://entry-affordance"
+                ],
+                "message": "entry-affordance benchmark check.",
+                "obligationId": "entry-affordance",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://prepare-handoff"
+                ],
+                "message": "prepare-handoff benchmark check.",
+                "obligationId": "prepare-handoff",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://run-operability"
+                ],
+                "message": "run-operability benchmark check.",
+                "obligationId": "run-operability",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://safety-boundaries"
+                ],
+                "message": "safety-boundaries benchmark check.",
+                "obligationId": "safety-boundaries",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://state-evolution-hooks"
+                ],
+                "message": "state-evolution-hooks benchmark check.",
+                "obligationId": "state-evolution-hooks",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://unit-graph-integrity"
+                ],
+                "message": "unit-graph-integrity benchmark check.",
+                "obligationId": "unit-graph-integrity",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://visibility-boundaries"
+                ],
+                "message": "visibility-boundaries benchmark check.",
+                "obligationId": "visibility-boundaries",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              }
+            ],
+            "contractSnapshotHash": "sha256:4155782d6b77bcf12c045d22a66ed83359e65166b3f321e53fed23a7142e149d",
+            "crossGraphResults": [],
+            "draftId": "draft_hybrid_opener_sandbox_procedural_pass",
+            "draftVersion": 1,
+            "evaluatedAt": "2026-07-01T00:00:00Z",
+            "evidence": [
+              {
+                "id": "evidence://fixture",
+                "summary": "Deterministic fixture evidence."
+              }
+            ],
+            "generationResults": [],
+            "packageResults": [],
+            "productType": "scenario",
+            "reportId": "semantic-gates:scenario:draft_hybrid_opener_sandbox_procedural_pass:1",
+            "status": "pass",
+            "summary": {
+              "authorVisible": "Fixture is ready for review.",
+              "prepareVisible": "Fixture is ready for preparation.",
+              "repairPriority": [],
+              "runVisible": "Fixture is ready to run."
+            },
+            "unitResults": [
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://comfort-rhythm"
+                ],
+                "message": "comfort-rhythm benchmark check.",
+                "obligationId": "comfort-rhythm",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "unit",
+                  "unitId": "sandbox_opener"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://downtime-texture"
+                ],
+                "message": "downtime-texture benchmark check.",
+                "obligationId": "downtime-texture",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "unit",
+                  "unitId": "sandbox_opener"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://generation-contract"
+                ],
+                "message": "generation-contract benchmark check.",
+                "obligationId": "generation-contract",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "unit",
+                  "unitId": "sandbox_opener"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://low-pressure-choice"
+                ],
+                "message": "low-pressure-choice benchmark check.",
+                "obligationId": "low-pressure-choice",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "unit",
+                  "unitId": "sandbox_opener"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://non-punitive-failure"
+                ],
+                "message": "non-punitive-failure benchmark check.",
+                "obligationId": "non-punitive-failure",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "unit",
+                  "unitId": "sandbox_opener"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://output-invariants"
+                ],
+                "message": "output-invariants benchmark check.",
+                "obligationId": "output-invariants",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "unit",
+                  "unitId": "sandbox_opener"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://parameter-surface"
+                ],
+                "message": "parameter-surface benchmark check.",
+                "obligationId": "parameter-surface",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "unit",
+                  "unitId": "sandbox_opener"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://reroll-policy"
+                ],
+                "message": "reroll-policy benchmark check.",
+                "obligationId": "reroll-policy",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "unit",
+                  "unitId": "sandbox_opener"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://safety-filtering"
+                ],
+                "message": "safety-filtering benchmark check.",
+                "obligationId": "safety-filtering",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "unit",
+                  "unitId": "sandbox_opener"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://sample-output-validation"
+                ],
+                "message": "sample-output-validation benchmark check.",
+                "obligationId": "sample-output-validation",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "unit",
+                  "unitId": "sandbox_opener"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://seed-or-provenance-policy"
+                ],
+                "message": "seed-or-provenance-policy benchmark check.",
+                "obligationId": "seed-or-provenance-policy",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "unit",
+                  "unitId": "sandbox_opener"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://tone-stability"
+                ],
+                "message": "tone-stability benchmark check.",
+                "obligationId": "tone-stability",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "unit",
+                  "unitId": "sandbox_opener"
+                },
+                "severity": "important",
+                "status": "pass"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "draftVersions": [
+      {
+        "content": {
+          "benchmarkFocus": "hybrid-opener-sandbox-procedural-pass",
+          "title": "Hybrid Opener Sandbox Procedural Pass"
+        },
+        "contentHash": "sha256:dbf0fefd5aba0c0af4e8efa39cfd2b1902765d76864b771f0f5eeebd9c7cd631",
+        "draftType": "scenario",
+        "id": "draft_hybrid_opener_sandbox_procedural_pass",
+        "version": 1
+      }
+    ]
+  }
+}

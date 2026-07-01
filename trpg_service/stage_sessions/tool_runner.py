@@ -39,7 +39,11 @@ STAGE_SPECIFIC_TOOLS = {
         {
             "record_build_clearance",
             "record_build_confirmation",
+            "record_build_semantic_gate_report",
             "record_canon_fidelity_report",
+            "record_generation_contract",
+            "record_play_unit_graph",
+            "record_playability_contract",
             "save_background_package_draft",
             "save_rule_package_draft",
             "save_scenario_draft",
@@ -55,6 +59,7 @@ STAGE_SPECIFIC_TOOLS = {
         {
             "assemble_session_draft",
             "assign_prepare_seat",
+            "read_prepare_readiness_status",
             "read_scenario_lobby",
             "record_table_confirmation",
             "save_player_character_draft",

@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 from trpg_service.config import Settings
@@ -111,6 +112,12 @@ def test_diagnostics_report_marks_local_napcat_without_token_as_warning():
         report["checks"]["storage"]
     )
     assert "sqlite:///data/trpg-service.db" not in str(report["checks"]["storage"])
+    assert "D:\\Workspace\\TRPG Discussion" not in json.dumps(
+        report,
+        ensure_ascii=False,
+    )
+    assert "path" not in report["checks"]["skillSource"]
+    assert report["checks"]["skillSource"]["configured"] is True
 
 
 def test_diagnostics_report_accepts_openai_responses_search_with_openai_credentials():
@@ -188,6 +195,89 @@ def test_diagnostics_report_exposes_disabled_model_response_cache():
     report = build_diagnostics_report(settings)
 
     assert report["checks"]["model"]["responseCacheEnabled"] is False
+
+
+def test_build_diagnostics_report_includes_redacted_hardening_section(tmp_path):
+    settings = Settings(
+        trpg_db_url=f"sqlite:///{tmp_path / 'diag.db'}",
+        model_provider="fake",
+        web_search_provider="bridge",
+    )
+
+    report = build_diagnostics_report(settings)
+
+    assert "hardening" in report
+    assert set(report["hardening"]) >= {"build", "prepare", "run", "sessions"}
+    assert str(tmp_path) not in json.dumps(report["hardening"], ensure_ascii=False)
+
+
+def test_build_diagnostics_report_includes_playability_hardening_summary(tmp_path):
+    db_path = tmp_path / "diag-playability.db"
+    engine = create_sqlite_engine(f"sqlite:///{db_path}")
+    create_tables(engine)
+    with session_scope(engine) as session:
+        session.add(
+            StageSessionRecord(
+                id="stg_diag_playability",
+                stage="build-world",
+                scope="group",
+                group_id="NeverLeakGroup",
+                user_id="NeverLeakUser",
+                status="active",
+                workspace={
+                    "draftVersions": [
+                        {
+                            "id": "draft_diag_playability",
+                            "draftType": "scenario",
+                            "version": 1,
+                            "content": {
+                                "privateDraft": "NeverLeak full draft content",
+                                "localPath": "F:\\secret\\draft.md",
+                                "apiKey": "sk-never-leak-api-key",
+                            },
+                        }
+                    ],
+                    "buildWorkbench": {
+                        "session": {"productType": "scenario"},
+                        "privateNotes": "NeverLeak playability notes",
+                        "playability": {
+                            "contracts": [],
+                            "playUnitGraphs": [],
+                            "generationContracts": [],
+                            "semanticGateReports": [],
+                        },
+                    },
+                },
+            )
+        )
+    settings = Settings(
+        trpg_db_url=f"sqlite:///{db_path}",
+        model_provider="fake",
+        web_search_provider="bridge",
+    )
+
+    report = build_diagnostics_report(settings)
+
+    assert report["hardening"]["build"]["playability"] == {
+        "missingContracts": 1,
+        "missingGraphs": 1,
+        "staleReports": 0,
+        "blockingIssues": 0,
+        "importantWarnings": 0,
+        "notApplicable": 0,
+        "generationContractMissing": 0,
+        "aiReadPlanOmissions": 0,
+        "affectedUnits": 0,
+        "topObligations": [],
+    }
+    serialized = json.dumps(report["hardening"], ensure_ascii=False)
+    for sentinel in (
+        "NeverLeak",
+        "F:\\secret",
+        "sk-never-leak-api-key",
+        "full draft content",
+    ):
+        assert sentinel not in serialized
 
 
 def test_stage_session_diagnostics_include_build_workbench_status_summary(tmp_path):

@@ -564,6 +564,7 @@ export default function App() {
         reviewBlocks={reviewBlocks}
         patchProposals={patchProposals}
         versions={currentPreview.versions}
+        playability={currentPreview.readiness.playability}
       />
       <aside className="right-rail" aria-label="确认和下载">
         {operationStatus && <p className="mutation-message">{operationStatus}</p>}

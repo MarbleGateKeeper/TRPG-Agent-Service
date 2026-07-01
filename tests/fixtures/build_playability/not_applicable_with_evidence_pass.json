@@ -1,0 +1,389 @@
+{
+  "expectedBlockerReasons": [],
+  "expectedBlockers": [],
+  "name": "not applicable with evidence pass",
+  "productType": "scenario",
+  "workspace": {
+    "buildWorkbench": {
+      "playability": {
+        "contracts": [
+          {
+            "audiencePromise": {
+              "gmPromise": "The GM receives clear scenes, choices, and repair signals.",
+              "preparePromise": "Preparation evidence is scoped to deterministic records.",
+              "publicPitch": "A compact benchmark scenario for playability review.",
+              "runPromise": "The table can start from the listed play units."
+            },
+            "authorConfirmation": {
+              "confirmedBy": "fixture-author",
+              "status": "confirmed"
+            },
+            "compositionSummary": {
+              "primaryFacets": [
+                "sightseeing"
+              ],
+              "secondaryFacets": [],
+              "variableFacets": []
+            },
+            "contentHash": "sha256:bbab1c01077921fc7a9dc32b96b7825bb05773db31446d2799ce175436ffc9de",
+            "contractId": "playability:scenario:draft_not_applicable_with_evidence_pass:1",
+            "draftId": "draft_not_applicable_with_evidence_pass",
+            "draftVersion": 1,
+            "globalBoundaries": {
+              "forbiddenContent": [],
+              "pressureCeiling": "low",
+              "randomnessPolicy": "none",
+              "rulesWeightCeiling": "freeform",
+              "safetyTags": [],
+              "spoilerPolicy": "GM-only discoveries stay outside player-facing copy.",
+              "toneTags": [
+                "clear",
+                "table-ready"
+              ]
+            },
+            "productType": "scenario",
+            "requiredCapabilities": {
+              "supportsLongSessionRetrieval": false,
+              "supportsPrepare": true,
+              "supportsRandomization": false,
+              "supportsRuleRouting": false,
+              "supportsRun": true,
+              "supportsSeatPrivateMaterial": false,
+              "supportsStandaloneReuse": true
+            },
+            "sourceMode": {
+              "authored": true,
+              "hybrid": false,
+              "imported": false,
+              "proceduralGenerated": false,
+              "randomRequested": false,
+              "userSeeded": false
+            }
+          }
+        ],
+        "generationContracts": [],
+        "playUnitGraphs": [
+          {
+            "contentHash": "sha256:bbab1c01077921fc7a9dc32b96b7825bb05773db31446d2799ce175436ffc9de",
+            "draftId": "draft_not_applicable_with_evidence_pass",
+            "draftVersion": 1,
+            "graphId": "play-unit-graph:scenario:draft_not_applicable_with_evidence_pass:1",
+            "productType": "scenario",
+            "units": [
+              {
+                "childUnitIds": [],
+                "entryConditions": [],
+                "evidenceRefs": [
+                  "draft://quiet_walk"
+                ],
+                "exitOutcomes": [],
+                "facets": [
+                  "sightseeing"
+                ],
+                "informationProfile": {
+                  "gatesProgress": false
+                },
+                "localRhythm": {
+                  "beats": [
+                    "arrive",
+                    "choose",
+                    "resolve"
+                  ]
+                },
+                "parentUnitId": null,
+                "pressureProfile": {
+                  "ceiling": "low"
+                },
+                "randomnessProfile": {
+                  "policy": "none"
+                },
+                "ruleProfile": {
+                  "weight": "freeform"
+                },
+                "stateEvolutionHooks": [
+                  {
+                    "delta": 1,
+                    "state": "quiet_walk_state"
+                  }
+                ],
+                "structuralRoles": [
+                  "entry"
+                ],
+                "title": "Quiet Walk",
+                "unitId": "quiet_walk",
+                "unitKinds": [
+                  "scene"
+                ],
+                "visibilityProfile": {
+                  "gmOnly": false
+                }
+              }
+            ]
+          }
+        ],
+        "semanticGateReports": [
+          {
+            "applicability": [
+              {
+                "appliesBecause": "This benchmark route intentionally has no optional interaction surface.",
+                "evidenceRefs": [
+                  "evidence://optional-interaction-hooks/not-applicable"
+                ],
+                "message": "optional-interaction-hooks is not applicable to this fixture scope.",
+                "obligationId": "optional-interaction-hooks",
+                "repairHint": "No repair is required for this fixture scope.",
+                "scope": {
+                  "kind": "unit",
+                  "unitId": "quiet_walk"
+                },
+                "severity": "advisory",
+                "status": "not-applicable"
+              }
+            ],
+            "blockers": [],
+            "compositeResults": [],
+            "contentHash": "sha256:bbab1c01077921fc7a9dc32b96b7825bb05773db31446d2799ce175436ffc9de",
+            "contractResults": [
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://artifact-readability"
+                ],
+                "message": "artifact-readability benchmark check.",
+                "obligationId": "artifact-readability",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://contract-clarity"
+                ],
+                "message": "contract-clarity benchmark check.",
+                "obligationId": "contract-clarity",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://dependency-completeness"
+                ],
+                "message": "dependency-completeness benchmark check.",
+                "obligationId": "dependency-completeness",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://entry-affordance"
+                ],
+                "message": "entry-affordance benchmark check.",
+                "obligationId": "entry-affordance",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://prepare-handoff"
+                ],
+                "message": "prepare-handoff benchmark check.",
+                "obligationId": "prepare-handoff",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://run-operability"
+                ],
+                "message": "run-operability benchmark check.",
+                "obligationId": "run-operability",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://safety-boundaries"
+                ],
+                "message": "safety-boundaries benchmark check.",
+                "obligationId": "safety-boundaries",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://state-evolution-hooks"
+                ],
+                "message": "state-evolution-hooks benchmark check.",
+                "obligationId": "state-evolution-hooks",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://unit-graph-integrity"
+                ],
+                "message": "unit-graph-integrity benchmark check.",
+                "obligationId": "unit-graph-integrity",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://visibility-boundaries"
+                ],
+                "message": "visibility-boundaries benchmark check.",
+                "obligationId": "visibility-boundaries",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "fixture"
+                },
+                "severity": "important",
+                "status": "pass"
+              }
+            ],
+            "contractSnapshotHash": "sha256:189702708b3e380577eb75ee0b8eb7c87951fbbccaf3528232cfc68b401d411e",
+            "crossGraphResults": [],
+            "draftId": "draft_not_applicable_with_evidence_pass",
+            "draftVersion": 1,
+            "evaluatedAt": "2026-07-01T00:00:00Z",
+            "evidence": [
+              {
+                "id": "evidence://fixture",
+                "summary": "Deterministic fixture evidence."
+              }
+            ],
+            "generationResults": [],
+            "packageResults": [],
+            "productType": "scenario",
+            "reportId": "semantic-gates:scenario:draft_not_applicable_with_evidence_pass:1",
+            "status": "pass",
+            "summary": {
+              "authorVisible": "Fixture is ready for review.",
+              "prepareVisible": "Fixture is ready for preparation.",
+              "repairPriority": [],
+              "runVisible": "Fixture is ready to run."
+            },
+            "unitResults": [
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://place-texture"
+                ],
+                "message": "place-texture benchmark check.",
+                "obligationId": "place-texture",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "unit",
+                  "unitId": "quiet_walk"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://point-of-interest-density"
+                ],
+                "message": "point-of-interest-density benchmark check.",
+                "obligationId": "point-of-interest-density",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "unit",
+                  "unitId": "quiet_walk"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://route-or-roaming-support"
+                ],
+                "message": "route-or-roaming-support benchmark check.",
+                "obligationId": "route-or-roaming-support",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "unit",
+                  "unitId": "quiet_walk"
+                },
+                "severity": "important",
+                "status": "pass"
+              },
+              {
+                "appliesBecause": "Required by the deterministic fixture benchmark.",
+                "evidenceRefs": [
+                  "evidence://sensory-and-cultural-layering"
+                ],
+                "message": "sensory-and-cultural-layering benchmark check.",
+                "obligationId": "sensory-and-cultural-layering",
+                "repairHint": "Adjust the fixture evidence for this obligation.",
+                "scope": {
+                  "kind": "unit",
+                  "unitId": "quiet_walk"
+                },
+                "severity": "important",
+                "status": "pass"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "draftVersions": [
+      {
+        "content": {
+          "benchmarkFocus": "not-applicable-with-evidence-pass",
+          "title": "Not Applicable With Evidence Pass"
+        },
+        "contentHash": "sha256:bbab1c01077921fc7a9dc32b96b7825bb05773db31446d2799ce175436ffc9de",
+        "draftType": "scenario",
+        "id": "draft_not_applicable_with_evidence_pass",
+        "version": 1
+      }
+    ]
+  }
+}

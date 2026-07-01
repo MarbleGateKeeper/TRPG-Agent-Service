@@ -120,6 +120,7 @@ async function normalizePreview(preview: WorkbenchPreviewPayload): Promise<Workb
       blockers: preview.readiness?.blockers ?? [],
       counts: preview.readiness?.counts ?? {},
       materials: preview.readiness?.materials ?? {},
+      playability: preview.readiness?.playability,
     },
   };
 }

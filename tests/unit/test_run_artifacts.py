@@ -183,6 +183,9 @@ def read_run_package(path: str | Path) -> dict:
             "public_log": json.loads(public_log_text),
             "public_log_text": public_log_text,
             "patch_trace": json.loads(archive.read("audit/patch-trace.json").decode("utf-8")),
+            "runtime_context_diagnostics": json.loads(
+                archive.read("audit/runtime-context-diagnostics.json").decode("utf-8")
+            ),
         }
 
 
@@ -229,6 +232,85 @@ def test_register_next_run_persists_patch_rejection_audit_trace(
     assert "value" not in trace_entry["rejectedEdits"][0]
     assert run.current_run_artifact_id == next_artifact.id
     assert run.turn_index == 1
+
+
+def test_register_next_run_persists_runtime_context_diagnostics_audit_summary(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
+
+    next_artifact = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="The room is quiet.")],
+        runtime_context_diagnostics={
+            "budget": {
+                "max_prompt_tokens": 12000,
+                "max_context_tokens": 9000,
+                "max_member_tokens": 1200,
+                "max_tool_rounds": 3,
+            },
+            "token_estimate": 4500,
+            "selected_member_ids": ["session.public", "private.s1.notes"],
+            "omitted_members": [
+                {
+                    "member_id": "private.s2.notes",
+                    "reason": "private_member_not_authorized",
+                    "estimated_tokens": 700,
+                    "privateText": "NeverLeak private text",
+                }
+            ],
+            "truncated_members": [
+                {
+                    "member_id": "rule.manifest",
+                    "reason": "over_member_budget",
+                    "estimated_tokens": 1500,
+                }
+            ],
+            "missing_refs": [
+                r"C:\Projects\TRPG-Service\NeverLeakLocal\file.json",
+            ],
+            "tool_round_count": 2,
+            "rawPrompt": "NeverLeak prompt",
+        },
+    )
+
+    package = read_run_package(next_artifact.path)
+    diagnostics = package["runtime_context_diagnostics"]
+    diagnostics_text = json.dumps(diagnostics, ensure_ascii=False)
+
+    assert diagnostics == {
+        "budget": {
+            "max_prompt_tokens": 12000,
+            "max_context_tokens": 9000,
+            "max_member_tokens": 1200,
+            "max_tool_rounds": 3,
+        },
+        "token_estimate": 4500,
+        "selected_member_ids": ["session.public", "private.s1.notes"],
+        "omitted_members": [
+            {
+                "member_id": "private.s2.notes",
+                "reason": "private_member_not_authorized",
+                "estimated_tokens": 700,
+            }
+        ],
+        "truncated_members": [
+            {
+                "member_id": "rule.manifest",
+                "reason": "over_member_budget",
+                "estimated_tokens": 1500,
+            }
+        ],
+        "missing_refs": ["[redacted-path]"],
+        "tool_round_count": 2,
+    }
+    assert "NeverLeak" not in diagnostics_text
+    assert "rawPrompt" not in diagnostics
 
 
 def test_register_next_run_allows_safe_visible_output_when_patch_is_rejected(

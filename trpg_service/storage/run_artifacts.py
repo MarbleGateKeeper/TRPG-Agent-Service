@@ -76,6 +76,7 @@ def register_initial_run_from_prepared_bundle(
         private_logs={},
         patch_trace=[],
         rule_trace=list(run_state.get("ruleTraceLog") or []),
+        runtime_context_diagnostics={},
         source={
             "type": "prepared-session-run-state",
             "sourceArtifactId": prepared_bundle_artifact_id,
@@ -100,6 +101,7 @@ def register_next_run_after_turn(
     envelopes: list[AudienceEnvelope],
     run_state_patch: dict | None = None,
     run_state_invariant_context: RunStateInvariantContext | None = None,
+    runtime_context_diagnostics: dict | None = None,
 ) -> ArtifactRecord | None:
     run = get_run(session, run_id)
     if run is None:
@@ -181,6 +183,9 @@ def register_next_run_after_turn(
         private_logs=private_logs,
         patch_trace=patch_trace,
         rule_trace=list(run_state.get("ruleTraceLog") or []),
+        runtime_context_diagnostics=_safe_runtime_context_diagnostics(
+            runtime_context_diagnostics
+        ),
         source={
             "type": "run-turn-live-save",
             "sourceArtifactId": current_artifact.id,
@@ -596,6 +601,137 @@ def _audit_edit_summary(edit) -> dict:
     return summary
 
 
+def _safe_runtime_context_diagnostics(value) -> dict:
+    if not isinstance(value, dict):
+        return {}
+    budget = value.get("budget")
+    if not isinstance(budget, dict):
+        budget = {}
+    result = {
+        "budget": {
+            "max_prompt_tokens": _positive_int(budget.get("max_prompt_tokens")),
+            "max_context_tokens": _positive_int(budget.get("max_context_tokens")),
+            "max_member_tokens": _positive_int(budget.get("max_member_tokens")),
+            "max_tool_rounds": _positive_int(budget.get("max_tool_rounds")),
+        },
+        "token_estimate": _positive_int(value.get("token_estimate")),
+        "selected_member_ids": _safe_string_list(value.get("selected_member_ids")),
+        "omitted_members": _safe_runtime_member_diagnostics(
+            value.get("omitted_members")
+        ),
+        "truncated_members": _safe_runtime_member_diagnostics(
+            value.get("truncated_members")
+        ),
+        "missing_refs": _safe_missing_refs(value.get("missing_refs")),
+        "tool_round_count": _positive_int(value.get("tool_round_count")),
+    }
+    result["budget"] = {
+        key: item for key, item in result["budget"].items() if item > 0
+    }
+    return {
+        key: item
+        for key, item in result.items()
+        if item not in ({}, [], 0)
+    }
+
+
+def _safe_runtime_member_diagnostics(value) -> list[dict]:
+    if not isinstance(value, list):
+        return []
+    diagnostics = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        member_id = _safe_member_ref(item.get("member_id"))
+        reason = _safe_reason_code(item.get("reason"))
+        if member_id is None or reason is None:
+            continue
+        diagnostic = {
+            "member_id": member_id,
+            "reason": reason,
+        }
+        estimated_tokens = _positive_int(item.get("estimated_tokens"))
+        if estimated_tokens > 0:
+            diagnostic["estimated_tokens"] = estimated_tokens
+        diagnostics.append(diagnostic)
+    return diagnostics
+
+
+def _safe_missing_refs(value) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    refs = []
+    for item in value:
+        if not isinstance(item, str):
+            continue
+        if _looks_like_local_path(item):
+            refs.append("[redacted-path]")
+            continue
+        safe_ref = _safe_member_ref(item)
+        if safe_ref is not None:
+            refs.append(safe_ref)
+    return refs
+
+
+def _safe_string_list(value) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    result = []
+    for item in value:
+        safe_item = _safe_member_ref(item)
+        if safe_item is not None:
+            result.append(safe_item)
+    return result
+
+
+def _safe_member_ref(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not value:
+        return None
+    if _looks_like_local_path(value):
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:#/-]{0,160}", value):
+        return None
+    return value
+
+
+def _safe_reason_code(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_.:-]{0,127}", value):
+        return None
+    return value
+
+
+def _positive_int(value) -> int:
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int) and value > 0:
+        return value
+    return 0
+
+
+def _looks_like_local_path(value: str) -> bool:
+    normalized = value.replace("\\", "/")
+    if re.search(r"(?i)(?:^|[^A-Z0-9])([A-Z]:/)", normalized):
+        return True
+    return normalized.startswith(
+        (
+            "/tmp/",
+            "/var/tmp/",
+            "/private/tmp/",
+            "/home/",
+            "/Users/",
+            "/mnt/",
+            "/workspace/",
+            "/workspaces/",
+        )
+    )
+
+
 def _public_input_messages(messages: list[dict]) -> list[dict]:
     public_messages: list[dict] = []
     for message in messages:
@@ -624,6 +760,7 @@ def _write_run_state_package(
     private_logs: dict[str, list[dict]],
     patch_trace: list,
     rule_trace: list,
+    runtime_context_diagnostics: dict,
     source: dict,
 ):
     public_state = _public_run_state(run_state, public_session_log)
@@ -685,6 +822,14 @@ def _write_run_state_package(
             visibility="audit",
             read_priority="audit-only",
         ),
+        _package_member(
+            "audit.runtime-context-diagnostics",
+            "audit/runtime-context-diagnostics.json",
+            "audit-runtime-context-diagnostics",
+            "Runtime context budget and retrieval diagnostics.",
+            visibility="audit",
+            read_priority="audit-only",
+        ),
     ]
     visibility_rules = [
         VisibilityRule(member="run.current-public", audience="group"),
@@ -692,8 +837,10 @@ def _write_run_state_package(
         VisibilityRule(member="run.current-gm", audience="gm"),
         VisibilityRule(member="audit.patch-trace", audience="audit"),
         VisibilityRule(member="audit.rule-trace", audience="audit"),
+        VisibilityRule(member="audit.runtime-context-diagnostics", audience="audit"),
         VisibilityRule(member="audit.patch-trace", audience="gm"),
         VisibilityRule(member="audit.rule-trace", audience="gm"),
+        VisibilityRule(member="audit.runtime-context-diagnostics", audience="gm"),
     ]
     member_contents = {
         "run.current-public": public_state,
@@ -701,6 +848,7 @@ def _write_run_state_package(
         "session-log.public": list(public_session_log),
         "audit.patch-trace": patch_trace,
         "audit.rule-trace": rule_trace,
+        "audit.runtime-context-diagnostics": runtime_context_diagnostics,
     }
     for seat_id, log_entries in sorted(private_logs.items()):
         if not log_entries:

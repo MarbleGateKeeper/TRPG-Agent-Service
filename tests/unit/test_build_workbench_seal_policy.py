@@ -16,6 +16,79 @@ def _content_hash(value) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _done_confirmation(draft_id: str, version: int, **extra) -> dict:
+    confirmation = {
+        "status": "accepted",
+        "summary": "Confirmed.",
+        "sourceEventIds": ["evt_confirm"],
+        "appliesToDraftId": draft_id,
+        "appliesToDraftVersion": version,
+    }
+    confirmation.update(extra)
+    return confirmation
+
+
+def _passing_scenario_build_workspace(draft_id: str, version: int) -> dict:
+    return {
+        "confirmationLedgers": {
+            "scenario": {
+                "productType": "scenario",
+                "milestones": {
+                    milestone: _done_confirmation(draft_id, version)
+                    for milestone in (
+                        "scope_budget",
+                        "diverse_skeleton",
+                        "default_timeline",
+                        "beats_details_sea",
+                        "player_packaging",
+                    )
+                },
+                "requiredConfirmations": [
+                    _done_confirmation(
+                        draft_id,
+                        version,
+                        kind="difficulty-presets",
+                    ),
+                    _done_confirmation(
+                        draft_id,
+                        version,
+                        kind="rules-full-mechanics",
+                    ),
+                ],
+                "clearanceItems": [],
+            }
+        },
+        "canonFidelityReports": {
+            "scenario": [
+                {
+                    "draftId": draft_id,
+                    "draftVersion": version,
+                    "status": "passed",
+                    "issues": [],
+                }
+            ]
+        },
+    }
+
+
+def _validated_scenario_workspace() -> dict:
+    draft_id = "draft_scn_ready"
+    version = 3
+    return {
+        "draftVersions": [
+            {
+                "id": draft_id,
+                "draftType": "scenario",
+                "version": version,
+                "content": {"notes": "No review-block field is ready yet."},
+                "validation": {"ok": True},
+            }
+        ],
+        "buildWorkbench": {"playability": {}},
+        "buildWorkspace": _passing_scenario_build_workspace(draft_id, version),
+    }
+
+
 def test_policy_blocks_non_scenario_primary_product():
     result = BuildSealPolicy().blockers({}, "rule-package")
 
@@ -296,3 +369,13 @@ def test_malformed_stored_required_block_without_id_does_not_crash():
         "requiredReviewBlocks": 0,
         "confirmedReviewBlocks": 0,
     }
+
+
+def test_build_seal_policy_blocks_scenario_without_playability_records():
+    workspace = _validated_scenario_workspace()
+
+    blockers = BuildSealPolicy().blockers(workspace, "scenario")
+
+    assert any(
+        blocker["reason"] == "missing_playability_contract" for blocker in blockers
+    )

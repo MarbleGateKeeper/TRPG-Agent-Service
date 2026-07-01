@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from trpg_service.build_workbench.playability import playability_readiness
 from trpg_service.build_workbench.seal_policy import BuildSealPolicy
 from trpg_service.stage_sessions.workspace_state import build_workbench
 
@@ -15,18 +16,23 @@ def build_workbench_readiness(workspace, product_type) -> dict:
     seal_policy = BuildSealPolicy()
     blockers = seal_policy.blockers(workspace, product_type)
     review_status = seal_policy.review_block_status(workspace, product_type)
+    playability = playability_readiness(workspace, product_type)
+    _extend_unique_blockers(blockers, playability["blockers"])
     material_summary, material_blockers = _material_readiness(workspace)
     blockers.extend(material_blockers)
 
+    counts = {
+        "requiredReviewBlocks": review_status["requiredReviewBlocks"],
+        "confirmedReviewBlocks": review_status["confirmedReviewBlocks"],
+    }
+    counts.update(playability["counts"])
     return {
         "ready": not blockers,
         "productType": product_type,
         "blockers": blockers,
-        "counts": {
-            "requiredReviewBlocks": review_status["requiredReviewBlocks"],
-            "confirmedReviewBlocks": review_status["confirmedReviewBlocks"],
-        },
+        "counts": counts,
         "materials": material_summary,
+        "playability": playability["playability"],
     }
 
 
@@ -76,6 +82,15 @@ def _material_readiness(workspace: dict) -> tuple[dict, list[dict]]:
         {"expired": expired, "unverifiedArtifacts": unverified_artifacts},
         blockers,
     )
+
+
+def _extend_unique_blockers(
+    blockers: list[dict],
+    candidates: list[dict],
+) -> None:
+    for candidate in candidates:
+        if candidate not in blockers:
+            blockers.append(candidate)
 
 
 def _selected_material_ids(workspace: dict) -> set[str]:

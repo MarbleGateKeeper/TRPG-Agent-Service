@@ -6,6 +6,8 @@ from sqlalchemy import select
 
 from trpg_service.artifacts.hashing import sha256_file
 from trpg_service.artifact_packages import ArtifactPackageReader, AudienceContext
+from trpg_service.build_workbench import playability
+from trpg_service.build_workbench.playability import canonical_content_hash
 from trpg_service.build_workbench.review_blocks import (
     derive_review_blocks,
     record_review_block_decision,
@@ -591,6 +593,251 @@ def accept_all_workbench_review_blocks(workspace: dict) -> None:
         }
 
 
+def _ready_workspace_with_current_playability_records(
+    *,
+    include_generation_contract: bool = False,
+) -> dict:
+    workspace = workbench_scenario_workspace()
+    draft = workspace["draftVersions"][0]
+    draft["content"]["debugFullDraftText"] = "NEVER_FULL_DRAFT_CONTENT"
+    draft["content"]["playerSetup"]["privateNotes"] = "NEVER_FULL_DRAFT_PLAYER_TEXT"
+    draft["contentHash"] = canonical_content_hash(draft["content"])
+    accept_all_workbench_review_blocks(workspace)
+
+    contract = _playability_contract(draft)
+    graph = _play_unit_graph(draft, requires_generation=include_generation_contract)
+    generation_contract = (
+        _generation_contract(draft) if include_generation_contract else None
+    )
+    report = _semantic_gate_report(
+        draft,
+        contract,
+        graph,
+        generation_contract=generation_contract,
+    )
+    workspace["buildWorkbench"]["playability"] = {
+        "contracts": [contract],
+        "playUnitGraphs": [graph],
+        "generationContracts": (
+            [generation_contract] if generation_contract is not None else []
+        ),
+        "semanticGateReports": [report],
+    }
+    return workspace
+
+
+def _playability_contract(draft: dict) -> dict:
+    return {
+        "contractId": f"playability:scenario:{draft['id']}:{draft['version']}",
+        "productType": "scenario",
+        "draftId": draft["id"],
+        "draftVersion": draft["version"],
+        "contentHash": draft["contentHash"],
+        "audiencePromise": {
+            "publicPitch": "A dragon gate sightseeing route with gentle choices.",
+            "gmPromise": "Gentle choices, textured places, and clear handoff.",
+            "preparePromise": "Ready places, boundaries, and optional hooks.",
+            "runPromise": "The table can begin with a welcoming gate scene.",
+        },
+        "sourceMode": {
+            "authored": True,
+            "imported": False,
+            "randomRequested": False,
+            "proceduralGenerated": False,
+            "userSeeded": False,
+            "hybrid": False,
+        },
+        "globalBoundaries": {
+            "pressureCeiling": "low",
+            "rulesWeightCeiling": "freeform",
+            "randomnessPolicy": "none",
+            "toneTags": ["gentle", "curious"],
+            "safetyTags": [],
+            "forbiddenContent": [],
+            "spoilerPolicy": "GM-facing secrets stay out of player-facing copy.",
+        },
+        "compositionSummary": {
+            "primaryFacets": ["relaxed", "sightseeing"],
+            "secondaryFacets": [],
+            "variableFacets": [],
+        },
+        "requiredCapabilities": {
+            "supportsPrepare": True,
+            "supportsRun": True,
+            "supportsRandomization": False,
+            "supportsSeatPrivateMaterial": False,
+            "supportsRuleRouting": False,
+            "supportsLongSessionRetrieval": False,
+            "supportsStandaloneReuse": True,
+        },
+        "authorConfirmation": {
+            "status": "confirmed",
+            "confirmedBy": "author_1",
+        },
+    }
+
+
+def _play_unit_graph(draft: dict, *, requires_generation: bool = False) -> dict:
+    return {
+        "graphId": f"play-unit-graph:scenario:{draft['id']}:{draft['version']}",
+        "productType": "scenario",
+        "draftId": draft["id"],
+        "draftVersion": draft["version"],
+        "contentHash": draft["contentHash"],
+        "units": [
+            {
+                "unitId": "gate-vault",
+                "title": "Gate Vault Arrival",
+                "unitKinds": ["scene"],
+                "facets": ["relaxed", "sightseeing"],
+                "structuralRoles": ["entry"],
+                "parentUnitId": None,
+                "childUnitIds": [],
+                "entryConditions": [],
+                "exitOutcomes": [],
+                "localRhythm": {"beats": ["arrive", "choose", "depart"]},
+                "pressureProfile": {"ceiling": "low"},
+                "informationProfile": {"gatesProgress": False},
+                "ruleProfile": {"weight": "freeform"},
+                "randomnessProfile": {
+                    "policy": "table-driven" if requires_generation else "none"
+                },
+                "visibilityProfile": {"gmOnly": False},
+                "stateEvolutionHooks": [{"state": "gate_attention", "delta": 1}],
+                "evidenceRefs": ["draft://gate-vault"],
+            }
+        ],
+    }
+
+
+def _generation_contract(draft: dict) -> dict:
+    return {
+        "generationContractId": f"generation:scenario:{draft['id']}:{draft['version']}",
+        "productType": "scenario",
+        "draftId": draft["id"],
+        "draftVersion": draft["version"],
+        "contentHash": draft["contentHash"],
+        "generationMode": "prepare-fixed",
+        "inputSurface": {"source": "author-request", "seed": "dragon-gate"},
+        "outputScope": {
+            "mayGenerate": ["gate color omens"],
+            "mustNotGenerate": ["new player backstory", "core plot replacement"],
+        },
+        "outputInvariants": ["preserve the gate vault", "keep pressure low"],
+        "safetyFiltering": ["apply table safety tags"],
+        "provenancePolicy": {
+            "randomSource": "seeded-table",
+            "replayabilityRequired": True,
+        },
+        "sampleValidation": {"required": True},
+        "prepareFinalizationPolicy": {"freezeOutputs": True},
+        "runTimeGenerationPolicy": {"allowed": False},
+    }
+
+
+def _semantic_gate_report(
+    draft: dict,
+    contract: dict,
+    graph: dict,
+    *,
+    generation_contract: dict | None = None,
+) -> dict:
+    required = playability.required_obligation_ids(
+        contract,
+        graph,
+        generation_contract,
+    )
+    unit_scoped = _scoped_unit_obligation_ids(graph, required)
+    unit_id = graph["units"][0]["unitId"]
+    contract_results = [
+        _gate_result(obligation_id)
+        for obligation_id in sorted(required - unit_scoped - {"entry-affordance"})
+    ]
+    for result in contract_results:
+        if result["obligationId"] == "state-evolution-hooks":
+            result["status"] = "warning"
+            result["severity"] = "important"
+            result["message"] = "State hooks pass but need one clearer visible trigger."
+            result["repairHint"] = "Consider adding one clearer state hook."
+    return {
+        "reportId": f"semantic-gates:scenario:{draft['id']}:{draft['version']}",
+        "productType": "scenario",
+        "draftId": draft["id"],
+        "draftVersion": draft["version"],
+        "contentHash": draft["contentHash"],
+        "contractSnapshotHash": canonical_content_hash(contract),
+        "status": "warning",
+        "evaluatedAt": "2026-07-01T00:00:00Z",
+        "contractResults": contract_results,
+        "unitResults": [
+            _gate_result(
+                "entry-affordance",
+                scope={"kind": "unit", "unitId": unit_id},
+            )
+        ]
+        + [
+            _gate_result(
+                obligation_id,
+                scope={"kind": "unit", "unitId": unit_id},
+            )
+            for obligation_id in sorted(unit_scoped)
+        ],
+        "compositeResults": [],
+        "crossGraphResults": [],
+        "generationResults": [],
+        "packageResults": [],
+        "applicability": [],
+        "blockers": [],
+        "evidence": [{"id": "evidence://registry", "summary": "Registry check"}],
+        "summary": {
+            "authorVisible": "Ready with one important state hook warning.",
+            "prepareVisible": "Prepare can use the play promise and summary.",
+            "runVisible": "Run can use the gate-vault unit and obligation index.",
+            "repairPriority": ["Consider adding one clearer state hook."],
+        },
+    }
+
+
+def _scoped_unit_obligation_ids(graph: dict, obligations: set[str]) -> set[str]:
+    scoped: set[str] = set()
+    for unit in graph.get("units") or []:
+        if not isinstance(unit, dict):
+            continue
+        facets = set()
+        for facet in unit.get("facets") or []:
+            if isinstance(facet, dict) and isinstance(facet.get("facetId"), str):
+                facets.add(facet["facetId"])
+            elif isinstance(facet, str):
+                facets.add(facet)
+        for facet in facets:
+            scoped.update(playability.FACET_OBLIGATION_GROUPS.get(facet, ()))
+        if (
+            unit.get("informationProfile", {}).get("gatesProgress") is True
+            and facets & {"investigation", "mystery"}
+        ):
+            scoped.add("clue-redundancy")
+    return scoped & obligations
+
+
+def _gate_result(
+    obligation_id: str,
+    *,
+    scope: dict | None = None,
+    status: str = "pass",
+    severity: str = "important",
+) -> dict:
+    return {
+        "obligationId": obligation_id,
+        "scope": scope or {"kind": "contract"},
+        "status": status,
+        "severity": severity,
+        "appliesBecause": "Required by the selected playability obligation registry.",
+        "evidenceRefs": [f"evidence://{obligation_id}"],
+        "message": f"{obligation_id} was evaluated.",
+        "repairHint": "Adjust the draft or contract evidence for this obligation.",
+    }
+
+
 def readiness_blocker_reasons(result: dict) -> set[str]:
     return {
         blocker.get("reason")
@@ -739,7 +986,7 @@ def test_seal_scenario_records_sealed_workbench_metadata(tmp_path):
         validation_bridge=RecordingValidationBridge(ok=True),
         bundle_bridge=RecordingBundleBridge(ok=True),
     )
-    workspace = workbench_scenario_workspace()
+    workspace = _ready_workspace_with_current_playability_records()
     workspace["buildWorkbench"]["session"].update(
         {
             "stageSessionId": "stg_build_meta",
@@ -747,7 +994,6 @@ def test_seal_scenario_records_sealed_workbench_metadata(tmp_path):
             "groupId": "group-build-meta",
         }
     )
-    accept_all_workbench_review_blocks(workspace)
 
     result = tools.seal_scenario_bundle(
         {"draftId": "draft_scn_1", "bundleId": "dragon-gate"},
@@ -1116,6 +1362,297 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
     assert "content/scenario.json" in index_md
     assert validator.calls[0]["path"].name == "dragon-gate.scn.json"
     assert bundle_bridge.calls == [bundle_path]
+
+
+def test_seal_scenario_bundle_writes_playability_quality_members(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = _ready_workspace_with_current_playability_records()
+    draft = workspace["draftVersions"][0]
+
+    result = tools.seal_scenario_bundle(
+        {"draftId": draft["id"], "sealId": "seal-playability"},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    package_path = Path(workspace["buildWorkspace"]["sealedScenarioBundle"]["path"])
+    reader = ArtifactPackageReader(package_path)
+    members_by_id = {member.id: member for member in reader.all_members()}
+    assert {
+        "quality.playability-contract",
+        "quality.play-unit-graph",
+        "quality.semantic-gate-report",
+        "quality.semantic-gate-summary",
+        "quality.obligation-index",
+    } <= set(members_by_id)
+    assert "quality.generation-contract" not in members_by_id
+
+    expected_members = {
+        "quality.playability-contract": (
+            "contract/playability-contract.json",
+            "playability-contract",
+            "read-first",
+            "group",
+        ),
+        "quality.play-unit-graph": (
+            "design/play-unit-graph.json",
+            "play-unit-graph",
+            "read-first",
+            "group",
+        ),
+        "quality.semantic-gate-report": (
+            "quality/semantic-gate-report.json",
+            "semantic-gate-report",
+            "audit-only",
+            "audit",
+        ),
+        "quality.semantic-gate-summary": (
+            "quality/semantic-gate-summary.md",
+            "semantic-gate-summary",
+            "read-first",
+            "group",
+        ),
+        "quality.obligation-index": (
+            "quality/obligation-index.json",
+            "obligation-index",
+            "read-first",
+            "group",
+        ),
+    }
+    for member_id, (path, role, read_priority, visibility) in expected_members.items():
+        member = members_by_id[member_id]
+        assert member.path == path
+        assert member.role == role
+        assert member.read_priority == read_priority
+        assert member.visibility == visibility
+
+    playability_records = workspace["buildWorkbench"]["playability"]
+    with ZipFile(package_path, "r") as archive:
+        ai_index = json.loads(archive.read("ai-index.json").decode("utf-8"))
+        visibility = json.loads(archive.read("visibility.json").decode("utf-8"))
+        packaged_contract = json.loads(
+            archive.read("contract/playability-contract.json").decode("utf-8")
+        )
+        packaged_graph = json.loads(
+            archive.read("design/play-unit-graph.json").decode("utf-8")
+        )
+        packaged_report = json.loads(
+            archive.read("quality/semantic-gate-report.json").decode("utf-8")
+        )
+        summary_md = archive.read("quality/semantic-gate-summary.md").decode("utf-8")
+        obligation_index = json.loads(
+            archive.read("quality/obligation-index.json").decode("utf-8")
+        )
+
+    assert packaged_contract == playability_records["contracts"][0]
+    assert packaged_graph == playability_records["playUnitGraphs"][0]
+    assert packaged_report == playability_records["semanticGateReports"][0]
+    assert ai_index["readProfiles"] == {
+        "prepare": {
+            "readFirst": [
+                "quality.playability-contract",
+                "quality.semantic-gate-summary",
+                "scenario.lobby",
+                "scenario.player-setup",
+            ],
+            "readOnDemand": ["quality.play-unit-graph"],
+        },
+        "run": {
+            "readFirst": [
+                "quality.playability-contract",
+                "quality.semantic-gate-summary",
+                "quality.play-unit-graph",
+                "quality.obligation-index",
+            ],
+            "readOnDemand": ["scenario.main"],
+        },
+        "audit": {"readFirst": ["quality.semantic-gate-report"]},
+    }
+    assert {
+        (rule["member"], rule["audience"])
+        for rule in visibility["rules"]
+    } >= {
+        ("quality.playability-contract", "group"),
+        ("quality.play-unit-graph", "group"),
+        ("quality.semantic-gate-report", "audit"),
+        ("quality.semantic-gate-report", "service"),
+        ("quality.semantic-gate-summary", "group"),
+        ("quality.obligation-index", "group"),
+    }
+    assert "# Semantic Gate Summary" in summary_md
+    assert "Play Promise" in summary_md
+    assert "Blocking Issues" in summary_md
+    assert "Important Warnings" in summary_md
+    assert "Repair Priorities" in summary_md
+    assert "Prepare Implications" in summary_md
+    assert "Run Implications" in summary_md
+    assert "state-evolution-hooks" in summary_md
+    assert (
+        obligation_index["obligations"]["entry-affordance"]["affectedUnitIds"]
+        == ["gate-vault"]
+    )
+    summary_and_index = summary_md + json.dumps(obligation_index, ensure_ascii=False)
+    assert "NEVER_FULL_DRAFT_CONTENT" not in summary_and_index
+    assert "NEVER_FULL_DRAFT_PLAYER_TEXT" not in summary_and_index
+
+
+def test_seal_scenario_bundle_rejects_private_quality_summary_without_leaking(
+    tmp_path,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = _ready_workspace_with_current_playability_records()
+    draft = workspace["draftVersions"][0]
+    playability_records = workspace["buildWorkbench"]["playability"]
+    contract = playability_records["contracts"][0]
+    report = playability_records["semanticGateReports"][0]
+    contract["audiencePromise"]["publicPitch"] = (
+        "private player note: NEVER_CONTRACT_PRIVATE_TEXT"
+    )
+    report["contractSnapshotHash"] = canonical_content_hash(contract)
+    warning = next(
+        result
+        for result in report["contractResults"]
+        if result["obligationId"] == "state-evolution-hooks"
+    )
+    warning["message"] = "private player note: NEVER_PRIVATE_PLAYER_TEXT"
+    warning["repairHint"] = "raw prompt excerpt: NEVER_RAW_PROMPT_TEXT"
+    report["summary"]["prepareVisible"] = "FULL_DRAFT_CONTENT_SENTINEL"
+    report["summary"]["runVisible"] = "private player note: NEVER_RUN_PRIVATE_TEXT"
+    report["summary"]["repairPriority"] = [
+        "private player note: NEVER_PRIORITY_PRIVATE_TEXT"
+    ]
+
+    result = tools.seal_scenario_bundle(
+        {"draftId": draft["id"], "sealId": "seal-redacted-summary"},
+        workspace,
+    )
+
+    assert result["ok"] is False
+    assert result["reason"] == "workbench_not_ready"
+    blocker_reasons = {
+        blocker["reason"]
+        for blocker in result["readiness"]["blockers"]
+        if isinstance(blocker, dict)
+    }
+    assert "invalid_playability_contract" in blocker_reasons
+    assert "invalid_semantic_gate_report" in blocker_reasons
+    assert "sealedScenarioBundle" not in workspace["buildWorkspace"]
+    result_text = json.dumps(result, ensure_ascii=False)
+    for forbidden in (
+        "NEVER_CONTRACT_PRIVATE_TEXT",
+        "NEVER_PRIVATE_PLAYER_TEXT",
+        "NEVER_RAW_PROMPT_TEXT",
+        "FULL_DRAFT_CONTENT_SENTINEL",
+        "NEVER_RUN_PRIVATE_TEXT",
+        "NEVER_PRIORITY_PRIVATE_TEXT",
+    ):
+        assert forbidden not in result_text
+
+
+def test_seal_scenario_bundle_rejects_private_scope_without_leaking(
+    tmp_path,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = _ready_workspace_with_current_playability_records()
+    draft = workspace["draftVersions"][0]
+    report = workspace["buildWorkbench"]["playability"]["semanticGateReports"][0]
+    warning = next(
+        result
+        for result in report["contractResults"]
+        if result["obligationId"] == "state-evolution-hooks"
+    )
+    warning["scope"] = {
+        "kind": "unit",
+        "unitId": "private player note: NEVER_SCOPE_PRIVATE_TEXT",
+        "memberId": "gate-vault-member",
+    }
+
+    result = tools.seal_scenario_bundle(
+        {"draftId": draft["id"], "sealId": "seal-redacted-scope"},
+        workspace,
+    )
+
+    assert result["ok"] is False
+    assert result["reason"] == "workbench_not_ready"
+    blocker_reasons = {
+        blocker["reason"]
+        for blocker in result["readiness"]["blockers"]
+        if isinstance(blocker, dict)
+    }
+    assert "invalid_semantic_gate_report" in blocker_reasons
+    assert "sealedScenarioBundle" not in workspace["buildWorkspace"]
+    result_text = json.dumps(result, ensure_ascii=False)
+    assert "NEVER_SCOPE_PRIVATE_TEXT" not in result_text
+    assert "gate-vault-member" not in result_text
+
+
+def test_seal_scenario_bundle_writes_generation_contract_when_present(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = _ready_workspace_with_current_playability_records(
+        include_generation_contract=True,
+    )
+    draft = workspace["draftVersions"][0]
+
+    result = tools.seal_scenario_bundle(
+        {"draftId": draft["id"], "sealId": "seal-generation"},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    package_path = Path(workspace["buildWorkspace"]["sealedScenarioBundle"]["path"])
+    reader = ArtifactPackageReader(package_path)
+    members_by_id = {member.id: member for member in reader.all_members()}
+    generation_member = members_by_id["quality.generation-contract"]
+    assert generation_member.path == "generation/generation-contract.json"
+    assert generation_member.role == "generation-contract"
+    assert generation_member.read_priority == "on-demand"
+    assert generation_member.visibility == "group"
+
+    with ZipFile(package_path, "r") as archive:
+        ai_index = json.loads(archive.read("ai-index.json").decode("utf-8"))
+        generation_contract = json.loads(
+            archive.read("generation/generation-contract.json").decode("utf-8")
+        )
+
+    assert generation_contract == (
+        workspace["buildWorkbench"]["playability"]["generationContracts"][0]
+    )
+    assert ai_index["readProfiles"]["prepare"]["readOnDemand"] == [
+        "quality.play-unit-graph",
+        "quality.generation-contract",
+    ]
+    assert ai_index["readProfiles"]["run"]["readOnDemand"] == [
+        "scenario.main",
+        "quality.generation-contract",
+    ]
 
 
 def test_seal_scenario_bundle_keeps_lobby_spoiler_safe_player_setup_separate(tmp_path):

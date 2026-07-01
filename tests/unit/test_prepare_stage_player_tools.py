@@ -1,4 +1,10 @@
+import copy
+
 from trpg_service.stage_sessions.prepare_player_tools import StagePreparePlayerTools
+from trpg_service.stage_sessions.prepare_seat_consistency import (
+    prepare_seat_conflicts,
+    validate_prepare_seat_assignment,
+)
 
 
 def test_save_player_character_draft_upserts_character_and_casting_pointer():
@@ -492,9 +498,270 @@ def test_assign_prepare_seat_upserts_schema_shaped_seat():
     ]
 
 
+def test_assign_prepare_seat_private_objective_update_preserves_existing_pc():
+    tools = StagePreparePlayerTools()
+    workspace = {
+        "prepareWorkspace": {
+            "playerCharacterDrafts": [
+                {"pcId": "pc1", "character": {"id": "pc1"}},
+            ],
+            "seatDrafts": [
+                {"seatId": "s1", "pcId": "pc1", "displayName": "Gate keeper"},
+            ],
+        }
+    }
+
+    result = tools.assign_prepare_seat(
+        {"seatId": "s1", "secretObjective": {"goal": "SECRET_OBJECTIVE_SENTINEL"}},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["seatDraft"] == {
+        "seatId": "s1",
+        "pcId": "pc1",
+        "displayName": "Gate keeper",
+        "secretObjective": {"goal": "SECRET_OBJECTIVE_SENTINEL"},
+        "sourceEventIds": [],
+    }
+    assert workspace["prepareWorkspace"]["seatDrafts"] == [result["seatDraft"]]
+    assert prepare_seat_conflicts(workspace["prepareWorkspace"]) == []
+
+
+def test_assign_prepare_seat_blank_pc_id_preserves_existing_pc_with_private_objective():
+    tools = StagePreparePlayerTools()
+    workspace = {
+        "prepareWorkspace": {
+            "playerCharacterDrafts": [{"pcId": "pc1", "character": {"id": "pc1"}}],
+            "seatDrafts": [
+                {
+                    "seatId": "s1",
+                    "pcId": "pc1",
+                    "secretObjective": {"goal": "SECRET_OBJECTIVE_SENTINEL"},
+                }
+            ],
+        }
+    }
+    request = {"seatId": "s1", "pcId": ""}
+
+    assert validate_prepare_seat_assignment(request, workspace) is None
+    result = tools.assign_prepare_seat(request, workspace)
+
+    assert result["ok"] is True
+    assert workspace["prepareWorkspace"]["seatDrafts"] == [
+        {
+            "seatId": "s1",
+            "pcId": "pc1",
+            "secretObjective": {"goal": "SECRET_OBJECTIVE_SENTINEL"},
+            "sourceEventIds": [],
+        }
+    ]
+    assert prepare_seat_conflicts(workspace["prepareWorkspace"]) == []
+
+
+def test_assign_prepare_seat_whitespace_pc_id_preserves_existing_pc_with_private_objective():
+    tools = StagePreparePlayerTools()
+    workspace = {
+        "prepareWorkspace": {
+            "playerCharacterDrafts": [{"pcId": "pc1", "character": {"id": "pc1"}}],
+            "seatDrafts": [
+                {
+                    "seatId": "s1",
+                    "pcId": "pc1",
+                    "secretObjective": {"goal": "SECRET_OBJECTIVE_SENTINEL"},
+                }
+            ],
+        }
+    }
+    request = {"seatId": "s1", "pcId": "   "}
+
+    assert validate_prepare_seat_assignment(request, workspace) is None
+    result = tools.assign_prepare_seat(request, workspace)
+
+    assert result["ok"] is True
+    assert workspace["prepareWorkspace"]["seatDrafts"] == [
+        {
+            "seatId": "s1",
+            "pcId": "pc1",
+            "secretObjective": {"goal": "SECRET_OBJECTIVE_SENTINEL"},
+            "sourceEventIds": [],
+        }
+    ]
+    assert prepare_seat_conflicts(workspace["prepareWorkspace"]) == []
+
+
+def test_assign_prepare_seat_display_name_update_preserves_existing_pc():
+    tools = StagePreparePlayerTools()
+    workspace = {
+        "prepareWorkspace": {
+            "playerCharacterDrafts": [
+                {"pcId": "pc1", "character": {"id": "pc1"}},
+            ],
+            "seatDrafts": [
+                {
+                    "seatId": "s1",
+                    "pcId": "pc1",
+                    "displayName": "Gate keeper",
+                    "sourceEventIds": ["evt_original"],
+                },
+            ],
+        }
+    }
+
+    result = tools.assign_prepare_seat(
+        {"seatId": "s1", "displayName": "North seat"},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert workspace["prepareWorkspace"]["seatDrafts"] == [
+        {
+            "seatId": "s1",
+            "pcId": "pc1",
+            "displayName": "North seat",
+            "sourceEventIds": ["evt_original"],
+        }
+    ]
+    assert prepare_seat_conflicts(workspace["prepareWorkspace"]) == []
+
+
+def test_assign_prepare_seat_blank_display_name_preserves_existing_display_name():
+    tools = StagePreparePlayerTools()
+    workspace = {
+        "prepareWorkspace": {
+            "playerCharacterDrafts": [
+                {"pcId": "pc1", "character": {"id": "pc1"}},
+            ],
+            "seatDrafts": [
+                {
+                    "seatId": "s1",
+                    "pcId": "pc1",
+                    "displayName": "Gate keeper",
+                    "sourceEventIds": ["evt_original"],
+                },
+            ],
+        }
+    }
+
+    result = tools.assign_prepare_seat(
+        {"seatId": "s1", "displayName": "   "},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert workspace["prepareWorkspace"]["seatDrafts"] == [
+        {
+            "seatId": "s1",
+            "pcId": "pc1",
+            "displayName": "Gate keeper",
+            "sourceEventIds": ["evt_original"],
+        }
+    ]
+    assert prepare_seat_conflicts(workspace["prepareWorkspace"]) == []
+
+
+def test_assign_prepare_seat_empty_secret_objective_preserves_existing_objective():
+    tools = StagePreparePlayerTools()
+    workspace = {
+        "prepareWorkspace": {
+            "playerCharacterDrafts": [
+                {"pcId": "pc1", "character": {"id": "pc1"}},
+            ],
+            "seatDrafts": [
+                {
+                    "seatId": "s1",
+                    "pcId": "pc1",
+                    "secretObjective": {"goal": "SECRET_OBJECTIVE_SENTINEL"},
+                    "sourceEventIds": ["evt_original"],
+                },
+            ],
+        }
+    }
+
+    result = tools.assign_prepare_seat(
+        {"seatId": "s1", "secretObjective": {}},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert workspace["prepareWorkspace"]["seatDrafts"] == [
+        {
+            "seatId": "s1",
+            "pcId": "pc1",
+            "secretObjective": {"goal": "SECRET_OBJECTIVE_SENTINEL"},
+            "sourceEventIds": ["evt_original"],
+        }
+    ]
+    assert prepare_seat_conflicts(workspace["prepareWorkspace"]) == []
+
+
+def test_assign_prepare_seat_empty_or_malformed_source_event_ids_preserves_existing_ids():
+    requests = [
+        {"seatId": "s1", "sourceEventIds": []},
+        {"seatId": "s1", "sourceEventIds": ["   ", "\t"]},
+        {"seatId": "s1", "sourceEventIds": {}},
+        {"seatId": "s1", "sourceEventIds": [None, 42, "   "]},
+    ]
+
+    for request in requests:
+        tools = StagePreparePlayerTools()
+        workspace = {
+            "prepareWorkspace": {
+                "playerCharacterDrafts": [
+                    {"pcId": "pc1", "character": {"id": "pc1"}},
+                ],
+                "seatDrafts": [
+                    {
+                        "seatId": "s1",
+                        "pcId": "pc1",
+                        "sourceEventIds": ["evt_original"],
+                    },
+                ],
+            }
+        }
+
+        result = tools.assign_prepare_seat(request, workspace)
+
+        assert result["ok"] is True
+        assert workspace["prepareWorkspace"]["seatDrafts"] == [
+            {
+                "seatId": "s1",
+                "pcId": "pc1",
+                "sourceEventIds": ["evt_original"],
+            }
+        ]
+        assert prepare_seat_conflicts(workspace["prepareWorkspace"]) == []
+
+
+def test_assign_prepare_seat_normalizes_non_dict_prepare_workspace():
+    tools = StagePreparePlayerTools()
+    workspace = {"prepareWorkspace": []}
+
+    result = tools.assign_prepare_seat(
+        {"seatId": "s1", "platform": "napcat", "userId": "u1"},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert workspace["prepareWorkspace"] == {
+        "seatDrafts": [{"seatId": "s1", "sourceEventIds": []}],
+        "seatBindings": [{"platform": "napcat", "userId": "u1", "seatId": "s1"}],
+    }
+    assert prepare_seat_conflicts(workspace["prepareWorkspace"]) == []
+
+
 def test_assign_prepare_seat_records_platform_binding_outside_session_seat():
     tools = StagePreparePlayerTools()
-    workspace = {}
+    workspace = {
+        "prepareWorkspace": {
+            "playerCharacterDrafts": [
+                {
+                    "pcId": "pc_drake",
+                    "character": {"id": "pc_drake", "name": "Drake", "stats": {}},
+                }
+            ]
+        }
+    }
 
     result = tools.assign_prepare_seat(
         {
@@ -529,6 +796,57 @@ def test_assign_prepare_seat_records_platform_binding_outside_session_seat():
     ]
 
 
+def test_assign_prepare_seat_accepts_seat_key_and_writes_canonical_seat_id():
+    tools = StagePreparePlayerTools()
+    workspace = {"prepareWorkspace": {"seatDrafts": [], "seatBindings": []}}
+
+    result = tools.assign_prepare_seat(
+        {"seatKey": "s1", "platform": "napcat", "userId": "u1"},
+        workspace,
+    )
+
+    assert result == {
+        "ok": True,
+        "seatDraft": {"seatId": "s1", "sourceEventIds": []},
+        "seatBinding": {"platform": "napcat", "userId": "u1", "seatId": "s1"},
+    }
+    assert workspace["prepareWorkspace"] == {
+        "seatDrafts": [{"seatId": "s1", "sourceEventIds": []}],
+        "seatBindings": [{"platform": "napcat", "userId": "u1", "seatId": "s1"}],
+    }
+    assert prepare_seat_conflicts(workspace["prepareWorkspace"]) == []
+
+
+def test_assign_prepare_seat_replaces_legacy_seat_key_draft_with_canonical_seat_id():
+    tools = StagePreparePlayerTools()
+    workspace = {
+        "prepareWorkspace": {
+            "seatDrafts": [
+                {"seatKey": "s1", "pcId": "pc1", "displayName": "Old"}
+            ],
+            "playerCharacterDrafts": [{"pcId": "pc1", "character": {"id": "pc1"}}],
+        }
+    }
+
+    result = tools.assign_prepare_seat(
+        {"seatKey": "s1", "displayName": "New"},
+        workspace,
+    )
+
+    assert result == {
+        "ok": True,
+        "seatDraft": {
+            "seatId": "s1",
+            "pcId": "pc1",
+            "displayName": "New",
+            "sourceEventIds": [],
+        },
+    }
+    assert "seatKey" not in result["seatDraft"]
+    assert workspace["prepareWorkspace"]["seatDrafts"] == [result["seatDraft"]]
+    assert prepare_seat_conflicts(workspace["prepareWorkspace"]) == []
+
+
 def test_assign_prepare_seat_rejects_missing_seat_without_mutation():
     tools = StagePreparePlayerTools()
     workspace = {}
@@ -537,3 +855,345 @@ def test_assign_prepare_seat_rejects_missing_seat_without_mutation():
 
     assert result == {"ok": False, "reason": "missing_seat_id"}
     assert workspace == {}
+
+
+def test_assign_prepare_seat_rejects_duplicate_user_binding_without_mutation():
+    tools = StagePreparePlayerTools()
+    workspace = {
+        "prepareWorkspace": {
+            "seatDrafts": [{"seatId": "s1", "pcId": "pc_drake"}],
+            "seatBindings": [{"platform": "napcat", "userId": "u1", "seatId": "s1"}],
+        }
+    }
+    before = copy.deepcopy(workspace)
+
+    result = tools.assign_prepare_seat(
+        {"seatId": "s2", "platform": "napcat", "userId": "u1"},
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "duplicate_user_seat_binding",
+        "userId": "u1",
+        "existingSeatId": "s1",
+        "seatId": "s2",
+    }
+    assert workspace == before
+
+
+def test_assign_prepare_seat_rejects_cross_platform_duplicate_seat_without_mutation():
+    tools = StagePreparePlayerTools()
+    workspace = {
+        "prepareWorkspace": {
+            "seatBindings": [
+                {"platform": "discord", "userId": "u1", "seatId": "s1"}
+            ],
+        }
+    }
+    before = copy.deepcopy(workspace)
+
+    result = tools.assign_prepare_seat(
+        {"seatId": "s1", "platform": "napcat", "userId": "u2"},
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "duplicate_seat_user_binding",
+        "seatId": "s1",
+        "existingPlatform": "discord",
+        "existingUserId": "u1",
+        "platform": "napcat",
+        "userId": "u2",
+    }
+    assert workspace == before
+
+
+def test_assign_prepare_seat_rejects_unknown_pc_without_mutation():
+    tools = StagePreparePlayerTools()
+    workspace = {
+        "prepareWorkspace": {
+            "playerCharacterDrafts": [{"pcId": "pc_drake", "character": {"id": "pc_drake"}}],
+            "seatDrafts": [],
+        }
+    }
+    before = copy.deepcopy(workspace)
+
+    result = tools.assign_prepare_seat(
+        {"seatId": "s1", "pcId": "pc_missing"},
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "unknown_pc_seat_assignment",
+        "seatId": "s1",
+        "pcId": "pc_missing",
+    }
+    assert workspace == before
+
+
+def test_assign_prepare_seat_rejects_private_objective_for_stale_existing_pc_without_mutation():
+    tools = StagePreparePlayerTools()
+    workspace = {
+        "prepareWorkspace": {
+            "playerCharacterDrafts": [{"pcId": "pc1"}],
+            "seatDrafts": [{"seatId": "s1", "pcId": "pc999"}],
+        }
+    }
+    before = copy.deepcopy(workspace)
+
+    result = tools.assign_prepare_seat(
+        {
+            "seatId": "s1",
+            "secretObjective": {"goal": "SECRET_OBJECTIVE_SENTINEL"},
+        },
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "unknown_pc_seat_assignment",
+        "seatId": "s1",
+        "pcId": "pc999",
+    }
+    assert "SECRET_OBJECTIVE_SENTINEL" not in str(result)
+    assert workspace == before
+
+
+def test_assign_prepare_seat_allows_confirmed_reassignment_and_updates_binding():
+    tools = StagePreparePlayerTools()
+    workspace = {
+        "prepareWorkspace": {
+            "seatBindings": [{"platform": "napcat", "userId": "u1", "seatId": "s1"}],
+        }
+    }
+
+    result = tools.assign_prepare_seat(
+        {
+            "seatId": "s2",
+            "platform": "napcat",
+            "userId": "u1",
+            "allowReassign": True,
+            "sourceEventIds": ["evt_reassign"],
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["seatBinding"] == {
+        "platform": "napcat",
+        "userId": "u1",
+        "seatId": "s2",
+    }
+    assert workspace["prepareWorkspace"]["seatBindings"] == [
+        {"platform": "napcat", "userId": "u1", "seatId": "s2"}
+    ]
+
+
+def test_assign_prepare_seat_replaces_legacy_platform_user_id_binding():
+    tools = StagePreparePlayerTools()
+    workspace = {
+        "prepareWorkspace": {
+            "seatBindings": [
+                {"platform": "napcat", "platformUserId": "u1", "seatId": "s1"}
+            ],
+        }
+    }
+
+    result = tools.assign_prepare_seat(
+        {
+            "seatId": "s2",
+            "platform": "napcat",
+            "userId": "u1",
+            "allowReassign": True,
+            "sourceEventIds": ["evt_reassign"],
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert workspace["prepareWorkspace"]["seatBindings"] == [
+        {"platform": "napcat", "userId": "u1", "seatId": "s2"}
+    ]
+    assert prepare_seat_conflicts(workspace["prepareWorkspace"]) == []
+
+
+def test_assign_prepare_seat_replaces_legacy_qq_user_id_binding():
+    tools = StagePreparePlayerTools()
+    workspace = {
+        "prepareWorkspace": {
+            "seatBindings": [
+                {"platform": "napcat", "qqUserId": "u1", "seatId": "s1"}
+            ],
+        }
+    }
+
+    result = tools.assign_prepare_seat(
+        {
+            "seatId": "s2",
+            "platform": "napcat",
+            "userId": "u1",
+            "allowReassign": True,
+            "sourceEventIds": ["evt_reassign"],
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert workspace["prepareWorkspace"]["seatBindings"] == [
+        {"platform": "napcat", "userId": "u1", "seatId": "s2"}
+    ]
+    assert prepare_seat_conflicts(workspace["prepareWorkspace"]) == []
+
+
+def test_assign_prepare_seat_preserves_cross_platform_same_user_binding():
+    tools = StagePreparePlayerTools()
+    workspace = {
+        "prepareWorkspace": {
+            "seatBindings": [
+                {"platform": "discord", "userId": "u1", "seatId": "sA"}
+            ]
+        }
+    }
+
+    result = tools.assign_prepare_seat(
+        {"seatId": "s1", "platform": "napcat", "userId": "u1"},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert workspace["prepareWorkspace"]["seatBindings"] == [
+        {"platform": "discord", "userId": "u1", "seatId": "sA"},
+        {"platform": "napcat", "userId": "u1", "seatId": "s1"},
+    ]
+    assert prepare_seat_conflicts(workspace["prepareWorkspace"]) == []
+
+
+
+def test_assign_prepare_seat_replaces_only_matching_platform_user_binding():
+    tools = StagePreparePlayerTools()
+    workspace = {
+        "prepareWorkspace": {
+            "seatBindings": [
+                {"platform": "discord", "userId": "u1", "seatId": "sA"},
+                {"platform": "napcat", "userId": "u1", "seatId": "s1"},
+            ]
+        }
+    }
+
+    result = tools.assign_prepare_seat(
+        {
+            "seatId": "s2",
+            "platform": "napcat",
+            "userId": "u1",
+            "allowReassign": True,
+            "sourceEventIds": ["evt_reassign"],
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert workspace["prepareWorkspace"]["seatBindings"] == [
+        {"platform": "discord", "userId": "u1", "seatId": "sA"},
+        {"platform": "napcat", "userId": "u1", "seatId": "s2"},
+    ]
+
+
+def test_assign_prepare_seat_reassignment_replaces_all_alias_equivalent_bindings():
+    tools = StagePreparePlayerTools()
+    workspace = {
+        "prepareWorkspace": {
+            "seatBindings": [
+                {"platform": "discord", "userId": "u1", "seatId": "sA"},
+                {"platform": "napcat", "platformUserId": "u1", "seatId": "s1"},
+                {"platform": "napcat", "userId": "u1", "seatId": "s2"},
+                {"platform": "napcat", "userId": "u2", "seatId": "sB"},
+            ]
+        }
+    }
+
+    result = tools.assign_prepare_seat(
+        {
+            "seatId": "s3",
+            "platform": "napcat",
+            "userId": "u1",
+            "allowReassign": True,
+            "sourceEventIds": ["evt_confirm"],
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["seatBinding"] == {
+        "platform": "napcat",
+        "userId": "u1",
+        "seatId": "s3",
+    }
+    assert workspace["prepareWorkspace"]["seatBindings"] == [
+        {"platform": "discord", "userId": "u1", "seatId": "sA"},
+        {"platform": "napcat", "userId": "u2", "seatId": "sB"},
+        {"platform": "napcat", "userId": "u1", "seatId": "s3"},
+    ]
+    assert prepare_seat_conflicts(workspace["prepareWorkspace"]) == []
+
+
+def test_assign_prepare_seat_normalizes_non_list_seat_bindings_before_mutation():
+    tools = StagePreparePlayerTools()
+    workspace = {"prepareWorkspace": {"seatDrafts": [], "seatBindings": {}}}
+
+    result = tools.assign_prepare_seat(
+        {"seatId": "s1", "platform": "napcat", "userId": "u1"},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert workspace["prepareWorkspace"]["seatDrafts"] == [
+        {"seatId": "s1", "sourceEventIds": []}
+    ]
+    assert workspace["prepareWorkspace"]["seatBindings"] == [
+        {"platform": "napcat", "userId": "u1", "seatId": "s1"}
+    ]
+    assert prepare_seat_conflicts(workspace["prepareWorkspace"]) == []
+
+
+def test_assign_prepare_seat_normalizes_non_list_seat_drafts_before_mutation():
+    tools = StagePreparePlayerTools()
+    workspace = {"prepareWorkspace": {"seatDrafts": {}, "seatBindings": []}}
+
+    result = tools.assign_prepare_seat({"seatId": "s1"}, workspace)
+
+    assert result["ok"] is True
+    assert workspace["prepareWorkspace"]["seatDrafts"] == [
+        {"seatId": "s1", "sourceEventIds": []}
+    ]
+    assert workspace["prepareWorkspace"]["seatBindings"] == []
+    assert prepare_seat_conflicts(workspace["prepareWorkspace"]) == []
+
+
+def test_assign_prepare_seat_rejects_non_dict_secret_objective_without_mutation():
+    tools = StagePreparePlayerTools()
+    workspace = {
+        "prepareWorkspace": {
+            "playerCharacterDrafts": [{"pcId": "pc_drake", "character": {"id": "pc_drake"}}],
+            "seatDrafts": [{"seatId": "s1", "pcId": "pc_drake"}],
+        }
+    }
+    before = copy.deepcopy(workspace)
+
+    result = tools.assign_prepare_seat(
+        {
+            "seatId": "s1",
+            "pcId": "pc_drake",
+            "secretObjective": "SECRET_OBJECTIVE_SENTINEL",
+        },
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "invalid_private_objective_assignment",
+        "seatId": "s1",
+    }
+    assert workspace == before

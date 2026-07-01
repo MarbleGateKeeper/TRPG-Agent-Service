@@ -195,6 +195,17 @@ def test_diagnostics_endpoint_reports_runtime_configuration_without_secrets(tmp_
     assert str(tmp_path) not in response.text
 
 
+def test_diagnostics_endpoint_includes_redacted_hardening_section(tmp_path):
+    client = TestClient(create_app(settings=make_settings(tmp_path)))
+
+    response = client.get("/diagnostics")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert set(payload["hardening"]) >= {"build", "prepare", "run", "sessions"}
+    assert str(tmp_path) not in response.text
+
+
 def test_diagnostics_endpoint_reports_model_runtime_after_service_model_call(tmp_path):
     settings = make_settings(
         tmp_path,

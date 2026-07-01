@@ -98,6 +98,7 @@ class RunStateStore(Protocol):
         envelopes: list[AudienceEnvelope],
         run_state_patch: dict | None = None,
         run_state_invariant_context: RunStateInvariantContext | None = None,
+        runtime_context_diagnostics: dict | None = None,
     ) -> None:
         raise NotImplementedError
 

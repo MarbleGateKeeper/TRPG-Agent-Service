@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from trpg_service.build_workbench.playability import playability_blockers
 from trpg_service.build_workbench.review_blocks import CONFIRMED_STATUSES
 from trpg_service.build_workbench.workspace_view import (
     current_review_blocks,
@@ -50,6 +51,7 @@ class BuildSealPolicy:
             preseal_policy.canon_fidelity_blockers(workspace, product_type, draft)
         )
         blockers.extend(self.preseal_clearance_blockers(workspace, product_type, draft))
+        blockers.extend(playability_blockers(workspace, product_type))
         blockers.extend(self.patch_blockers(workspace, product_type))
         return blockers
 

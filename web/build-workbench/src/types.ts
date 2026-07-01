@@ -168,12 +168,86 @@ export interface ReadinessBlocker {
   [key: string]: unknown;
 }
 
+export type PlayabilityIssueScope =
+  | string
+  | {
+      kind?: string;
+      unitId?: string;
+      productType?: string;
+      [key: string]: unknown;
+    };
+
+export interface PlayabilityIssue {
+  obligationId: string;
+  scope: PlayabilityIssueScope;
+  status: "pass" | "warning" | "fail" | "not-applicable" | (string & {});
+  severity: "blocking" | "important" | "advisory" | (string & {});
+  message: string;
+  repairHint?: string;
+  whyItMatters?: string;
+  appliesBecause?: string;
+  technicalEvidenceRefs?: string[];
+}
+
+export interface PlayabilityUnitSummary {
+  unitId: string;
+  title: string;
+  unitKinds: string[];
+  facets: string[];
+  structuralRoles: string[];
+  parentUnitId?: string | null;
+  childUnitIds: string[];
+  localRhythm?: Record<string, unknown>;
+  pressureProfile?: Record<string, unknown>;
+  informationProfile?: Record<string, unknown>;
+  ruleProfile?: Record<string, unknown>;
+  randomnessProfile?: Record<string, unknown>;
+  visibilityProfile?: Record<string, unknown>;
+}
+
+export interface PlayabilityReadiness {
+  playPromise?: {
+    publicPitch?: string;
+    gmPromise?: string;
+    preparePromise?: string;
+    runPromise?: string;
+    pressureCeiling?: string;
+    rulesWeightCeiling?: string;
+    randomnessPolicy?: string;
+    authorConfirmed?: boolean;
+  };
+  unitGraph?: {
+    units: PlayabilityUnitSummary[];
+    compositeCount: number;
+  };
+  qualityIssues?: {
+    blocking: PlayabilityIssue[];
+    important: PlayabilityIssue[];
+    advisory: PlayabilityIssue[];
+    notApplicable: PlayabilityIssue[];
+  };
+  randomness?: {
+    summary?: string;
+    generationMode?: string;
+    prepareFinalization?: string;
+    runTimeGeneration?: string;
+    outputInvariants?: string[];
+  } | null;
+  prepareRunPreview?: {
+    prepareVisible?: string;
+    runVisible?: string;
+    readFirstMembers?: string[];
+    missingReadPlanMembers?: string[];
+  };
+}
+
 export interface Readiness {
   ready: boolean;
   productType: ProductType;
   blockers: ReadinessBlocker[];
   counts: Record<string, number>;
   materials: Record<string, number>;
+  playability?: PlayabilityReadiness;
 }
 
 export interface WorkbenchVersion {

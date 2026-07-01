@@ -862,6 +862,203 @@ button {
   white-space: nowrap;
 }
 
+.playability-panel {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.playability-panel.empty-state {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(6, 17, 19, 0.58);
+  padding: 12px;
+}
+
+.playability-panel.empty-state svg {
+  flex: 0 0 auto;
+  color: var(--gold);
+}
+
+.playability-panel.empty-state strong,
+.playability-section-title h3,
+.playability-section-title h4 {
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.25;
+}
+
+.playability-panel.empty-state p,
+.playability-empty-line {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.playability-section {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(6, 17, 19, 0.46);
+  padding: 10px;
+}
+
+.playability-section-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.playability-section-title svg {
+  flex: 0 0 auto;
+  color: var(--gold);
+}
+
+.playability-section-title span {
+  margin-left: auto;
+  color: var(--cyan);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.playability-pitch {
+  margin: 8px 0 0;
+  color: #dcebe8;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.playability-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  margin-top: 9px;
+}
+
+.playability-facts div {
+  min-width: 0;
+  border-left: 2px solid rgba(64, 224, 208, 0.34);
+  background: rgba(9, 24, 27, 0.44);
+  padding: 7px 8px;
+}
+
+.playability-facts span,
+.playability-issue small,
+.play-unit-row small {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.playability-facts strong,
+.play-unit-row strong,
+.playability-issue strong {
+  display: block;
+  margin-top: 2px;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.play-unit-list {
+  display: grid;
+  gap: 7px;
+  margin-top: 9px;
+}
+
+.play-unit-row {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(9, 22, 25, 0.54);
+  padding: 8px;
+}
+
+.play-unit-row svg {
+  margin-top: 5px;
+  color: var(--cyan);
+}
+
+.play-unit-row p {
+  margin: 3px 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.playability-issues {
+  display: grid;
+  gap: 8px;
+  margin-top: 9px;
+}
+
+.playability-issue-group {
+  min-width: 0;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+.playability-issue-group:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.playability-issue-list {
+  display: grid;
+  gap: 7px;
+  margin-top: 7px;
+}
+
+.playability-issue {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(6, 17, 19, 0.52);
+  padding: 8px;
+}
+
+.playability-issue p {
+  margin: 5px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.issue-blocking .playability-section-title svg,
+.issue-blocking .playability-section-title span {
+  color: var(--rose);
+}
+
+.issue-important .playability-section-title svg,
+.issue-important .playability-section-title span {
+  color: var(--gold);
+}
+
+.issue-advisory .playability-section-title svg,
+.issue-advisory .playability-section-title span {
+  color: var(--cyan);
+}
+
+.issue-notApplicable .playability-section-title svg,
+.issue-notApplicable .playability-section-title span {
+  color: var(--green);
+}
+
 .right-rail {
   grid-area: inspector;
   display: grid;

@@ -3,6 +3,10 @@ from dataclasses import dataclass
 from trpg_service.stage_sessions.prepare_character_validation import (
     validate_prepare_character_entry,
 )
+from trpg_service.stage_sessions.prepare_seat_consistency import (
+    normalized_prepare_seat_id,
+    validate_prepare_seat_assignment,
+)
 
 
 @dataclass
@@ -91,30 +95,46 @@ class StagePreparePlayerTools:
         return {"ok": True, "playerCharacterDraft": entry}
 
     def assign_prepare_seat(self, request: dict, workspace: dict) -> dict:
-        seat_id = _request_string(request, "seatId")
-        if seat_id is None:
-            return {"ok": False, "reason": "missing_seat_id"}
-        entry = {
-            "seatId": seat_id,
-            "pcId": _request_string(request, "pcId"),
-            "displayName": _request_string(request, "displayName"),
-            "secretObjective": (
-                request.get("secretObjective")
-                if isinstance(request.get("secretObjective"), dict)
-                else None
-            ),
-            "sourceEventIds": _string_list(request.get("sourceEventIds")),
-        }
-        prepare_workspace = workspace.setdefault("prepareWorkspace", {})
-        seats = prepare_workspace.setdefault("seatDrafts", [])
-        existing = _find_by_key(seats, "seatId", seat_id)
-        if existing is not None and entry["secretObjective"] is None:
-            entry["secretObjective"] = existing.get("secretObjective")
-        _upsert_by_key(seats, "seatId", entry)
+        validation_error = validate_prepare_seat_assignment(request, workspace)
+        if validation_error is not None:
+            return validation_error
+        seat_id = normalized_prepare_seat_id(request)
+        prepare_workspace = workspace.get("prepareWorkspace")
+        if not isinstance(prepare_workspace, dict):
+            prepare_workspace = {}
+            workspace["prepareWorkspace"] = prepare_workspace
+        seat_binding = self._seat_binding(request, seat_id)
+        seats = _ensure_list(prepare_workspace, "seatDrafts")
+        bindings = (
+            _ensure_list(prepare_workspace, "seatBindings")
+            if seat_binding is not None
+            else None
+        )
+        existing = _find_by_seat_id(seats, seat_id)
+        entry = dict(existing) if existing is not None else {}
+        entry.pop("seatKey", None)
+        entry["seatId"] = seat_id
+        pc_id = _request_string(request, "pcId")
+        if pc_id is not None:
+            entry["pcId"] = pc_id
+        if "displayName" in request:
+            display_name = _request_string(request, "displayName")
+            if display_name is not None:
+                entry["displayName"] = display_name
+        if "secretObjective" in request:
+            secret_objective = request.get("secretObjective")
+            if isinstance(secret_objective, dict) and secret_objective:
+                entry["secretObjective"] = secret_objective
+        source_event_ids = _string_list(request.get("sourceEventIds"))
+        if source_event_ids:
+            entry["sourceEventIds"] = source_event_ids
+        elif "sourceEventIds" not in entry:
+            entry["sourceEventIds"] = []
+        entry = {field: data for field, data in entry.items() if data is not None}
+        _upsert_by_seat_id(seats, entry)
         result = {"ok": True, "seatDraft": entry}
-        if seat_binding := self._seat_binding(request, seat_id):
-            bindings = prepare_workspace.setdefault("seatBindings", [])
-            _upsert_by_key(bindings, "userId", seat_binding)
+        if seat_binding is not None:
+            _upsert_seat_binding(bindings, seat_binding)
             result["seatBinding"] = seat_binding
         return result
 
@@ -149,11 +169,7 @@ class StagePreparePlayerTools:
         )
 
     def _seat_binding(self, request: dict, seat_id: str) -> dict | None:
-        user_id = (
-            _request_string(request, "platformUserId")
-            or _request_string(request, "userId")
-            or _request_string(request, "qqUserId")
-        )
+        user_id = _binding_user_id(request)
         if user_id is None:
             return None
         platform = _request_string(request, "platform") or "napcat"
@@ -167,6 +183,13 @@ def _find_by_key(items: list, key: str, value: str) -> dict | None:
     return None
 
 
+def _find_by_seat_id(items: list, seat_id: str) -> dict | None:
+    for item in items:
+        if isinstance(item, dict) and normalized_prepare_seat_id(item) == seat_id:
+            return item
+    return None
+
+
 def _upsert_by_key(items: list, key: str, entry: dict) -> None:
     value = entry.get(key)
     for index, item in enumerate(items):
@@ -174,6 +197,48 @@ def _upsert_by_key(items: list, key: str, entry: dict) -> None:
             items[index] = {field: data for field, data in entry.items() if data is not None}
             return
     items.append({field: data for field, data in entry.items() if data is not None})
+
+
+def _upsert_by_seat_id(items: list, entry: dict) -> None:
+    seat_id = normalized_prepare_seat_id(entry)
+    for index, item in enumerate(items):
+        if isinstance(item, dict) and normalized_prepare_seat_id(item) == seat_id:
+            items[index] = {field: data for field, data in entry.items() if data is not None}
+            return
+    items.append({field: data for field, data in entry.items() if data is not None})
+
+
+def _upsert_seat_binding(items: list, entry: dict) -> None:
+    platform = entry.get("platform") or "napcat"
+    user_id = _binding_user_id(entry)
+    retained = []
+    for item in items:
+        if not isinstance(item, dict):
+            retained.append(item)
+            continue
+        item_platform = _request_string(item, "platform") or "napcat"
+        if item_platform == platform and _binding_user_id(item) == user_id:
+            continue
+        retained.append(item)
+    items[:] = retained
+    items.append({field: data for field, data in entry.items() if data is not None})
+
+
+def _ensure_list(container: dict, key: str) -> list:
+    value = container.get(key)
+    if isinstance(value, list):
+        return value
+    value = []
+    container[key] = value
+    return value
+
+
+def _binding_user_id(value: dict) -> str | None:
+    return (
+        _request_string(value, "platformUserId")
+        or _request_string(value, "userId")
+        or _request_string(value, "qqUserId")
+    )
 
 
 def _character_confirmation(request: dict) -> dict | None:

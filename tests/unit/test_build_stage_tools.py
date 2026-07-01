@@ -1,4 +1,12 @@
+import copy
+
+from trpg_service.build_workbench.playability import (
+    canonical_content_hash,
+    required_obligation_ids,
+)
 from trpg_service.stage_sessions.build_tools import StageBuildTools
+from trpg_service.stage_sessions.tool_runner import STAGE_SPECIFIC_TOOLS
+from trpg_service.stage_sessions.tool_specs import default_stage_tool_specs
 
 
 class RecordingValidationBridge:
@@ -61,6 +69,263 @@ def playable_scenario() -> dict:
             "dimensions": [{"id": "fire", "name": "Fire"}],
         },
     }
+
+
+def _validated_scenario_draft(
+    content: dict | None = None,
+    *,
+    draft_id: str = "draft_scn_1",
+    draft_type: str = "scenario",
+    version: int = 1,
+) -> dict:
+    scenario = content if content is not None else playable_scenario()
+    return {
+        "id": draft_id,
+        "draftType": draft_type,
+        "version": version,
+        "content": scenario,
+        "contentHash": canonical_content_hash(scenario),
+        "validation": {
+            "ok": True,
+            "schema": "scenario",
+            "errors": [],
+            "warnings": [],
+        },
+    }
+
+
+def _workspace_with_validated_scenario_draft(content: dict | None = None) -> dict:
+    return {
+        "draftVersions": [_validated_scenario_draft(content)],
+        "buildWorkbench": {
+            "playability": {
+                "contracts": [],
+                "playUnitGraphs": [],
+                "generationContracts": [],
+                "semanticGateReports": [],
+            },
+        },
+    }
+
+
+def _valid_playability_contract_for_draft(
+    draft: dict,
+    *,
+    randomized: bool = False,
+) -> dict:
+    return {
+        "contractId": f"playability:scenario:{draft['id']}:{draft['version']}",
+        "productType": "scenario",
+        "draftId": draft["id"],
+        "draftVersion": draft["version"],
+        "contentHash": draft["contentHash"],
+        "audiencePromise": {
+            "publicPitch": "A moonlit market route full of gentle choices.",
+            "gmPromise": "Clear places, safe boundaries, and usable state hooks.",
+            "preparePromise": "Ready entry context, safety notes, and seats.",
+            "runPromise": "The table can begin with a welcoming first scene.",
+        },
+        "sourceMode": {
+            "authored": True,
+            "imported": False,
+            "randomRequested": randomized,
+            "proceduralGenerated": randomized,
+            "userSeeded": False,
+            "hybrid": randomized,
+        },
+        "globalBoundaries": {
+            "pressureCeiling": "low",
+            "rulesWeightCeiling": "freeform",
+            "randomnessPolicy": "table-driven" if randomized else "none",
+            "toneTags": ["gentle", "curious"],
+            "safetyTags": [],
+            "forbiddenContent": [],
+            "spoilerPolicy": "GM-facing secrets stay out of player-facing copy.",
+        },
+        "compositionSummary": {
+            "primaryFacets": ["relaxed"],
+            "secondaryFacets": [],
+            "variableFacets": ["random-generation"] if randomized else [],
+        },
+        "requiredCapabilities": {
+            "supportsPrepare": True,
+            "supportsRun": True,
+            "supportsRandomization": randomized,
+            "supportsSeatPrivateMaterial": False,
+            "supportsRuleRouting": False,
+            "supportsLongSessionRetrieval": False,
+            "supportsStandaloneReuse": True,
+        },
+        "authorConfirmation": {
+            "status": "confirmed",
+            "confirmedBy": "author_1",
+        },
+    }
+
+
+def _valid_play_unit_graph_for_draft(
+    draft: dict,
+    *,
+    randomized: bool = False,
+) -> dict:
+    return {
+        "graphId": f"play-unit-graph:scenario:{draft['id']}:{draft['version']}",
+        "productType": "scenario",
+        "draftId": draft["id"],
+        "draftVersion": draft["version"],
+        "contentHash": draft["contentHash"],
+        "units": [
+            {
+                "unitId": "garden_walk",
+                "title": "Garden Walk",
+                "unitKinds": ["random-table" if randomized else "scene"],
+                "facets": ["relaxed", "random-generation"] if randomized else ["relaxed"],
+                "structuralRoles": ["entry"],
+                "parentUnitId": None,
+                "childUnitIds": [],
+                "entryConditions": [],
+                "exitOutcomes": [],
+                "localRhythm": {"beats": ["arrive", "choose", "depart"]},
+                "pressureProfile": {"ceiling": "low"},
+                "informationProfile": {"gatesProgress": False},
+                "ruleProfile": {"weight": "freeform"},
+                "randomnessProfile": {
+                    "policy": "table-driven" if randomized else "none"
+                },
+                "visibilityProfile": {"gmOnly": False},
+                "stateEvolutionHooks": [{"state": "visit", "delta": 1}],
+                "evidenceRefs": ["draft://garden_walk"],
+            }
+        ],
+    }
+
+
+def _valid_generation_contract_for_draft(draft: dict) -> dict:
+    return {
+        "generationContractId": f"generation:scenario:{draft['id']}:{draft['version']}",
+        "productType": "scenario",
+        "draftId": draft["id"],
+        "draftVersion": draft["version"],
+        "contentHash": draft["contentHash"],
+        "generationMode": "table-driven",
+        "inputSurface": {"source": "author-request", "seed": "garden"},
+        "outputScope": {
+            "mayGenerate": ["gentle garden details"],
+            "mustNotGenerate": ["new core plot", "player backstory"],
+        },
+        "outputInvariants": ["preserve the calm tone", "keep the first route usable"],
+        "safetyFiltering": ["apply table safety tags"],
+        "provenancePolicy": {
+            "randomSource": "seeded-table",
+            "replayabilityRequired": True,
+        },
+        "sampleValidation": {"required": True},
+        "prepareFinalizationPolicy": {"freezeOutputs": True},
+        "runTimeGenerationPolicy": {"allowed": False},
+    }
+
+
+def _gate_result(obligation_id: str, scope: dict | None = None) -> dict:
+    return {
+        "obligationId": obligation_id,
+        "scope": scope if scope is not None else {"kind": "contract"},
+        "status": "pass",
+        "severity": "important",
+        "appliesBecause": "Required by the current playability evidence.",
+        "evidenceRefs": [f"evidence://{obligation_id}"],
+        "message": f"{obligation_id} was checked.",
+        "repairHint": "No repair is required for this focused test.",
+    }
+
+
+def _valid_semantic_report_for_records(
+    draft: dict,
+    contract: dict,
+    graph: dict,
+    generation_contract: dict | None = None,
+) -> dict:
+    obligations = required_obligation_ids(contract, graph, generation_contract)
+    scoped = _stage_scoped_gate_results(graph, obligations)
+    return {
+        "reportId": f"semantic-gates:scenario:{draft['id']}:{draft['version']}",
+        "productType": "scenario",
+        "draftId": draft["id"],
+        "draftVersion": draft["version"],
+        "contentHash": draft["contentHash"],
+        "contractSnapshotHash": canonical_content_hash(contract),
+        "status": "pass",
+        "evaluatedAt": "2026-07-01T00:00:00Z",
+        "contractResults": [
+            _gate_result(obligation_id)
+            for obligation_id in obligations - scoped["scopedObligationIds"]
+        ],
+        "unitResults": scoped["unitResults"],
+        "compositeResults": [],
+        "crossGraphResults": [],
+        "generationResults": [],
+        "packageResults": [],
+        "applicability": [],
+        "blockers": [],
+        "evidence": [{"id": "evidence://focused", "summary": "Focused test evidence"}],
+        "summary": {
+            "authorVisible": "Ready for author review.",
+            "prepareVisible": "Ready for preparation.",
+            "runVisible": "Ready to run.",
+            "repairPriority": [],
+        },
+    }
+
+
+def _stage_scoped_gate_results(graph: dict, obligations: set[str]) -> dict:
+    unit_results = []
+    scoped_ids: set[str] = set()
+    relaxed_obligations = {
+        "comfort-rhythm",
+        "low-pressure-choice",
+        "non-punitive-failure",
+        "downtime-texture",
+        "tone-stability",
+    }
+    generation_obligations = {
+        "generation-contract",
+        "parameter-surface",
+        "output-invariants",
+        "seed-or-provenance-policy",
+        "reroll-policy",
+        "sample-output-validation",
+        "safety-filtering",
+    }
+    for unit in graph.get("units") or []:
+        if not isinstance(unit, dict):
+            continue
+        unit_id = unit.get("unitId")
+        if not isinstance(unit_id, str) or not unit_id:
+            continue
+        facets = set(unit.get("facets") or [])
+        unit_obligations = set()
+        if "relaxed" in facets:
+            unit_obligations.update(relaxed_obligations)
+        if "random-generation" in facets:
+            unit_obligations.update(generation_obligations)
+        for obligation_id in sorted(unit_obligations & obligations):
+            scoped_ids.add(obligation_id)
+            unit_results.append(
+                _gate_result(
+                    obligation_id,
+                    {"kind": "unit", "unitId": unit_id},
+                )
+            )
+    return {"unitResults": unit_results, "scopedObligationIds": scoped_ids}
+
+
+def _workspace_with_current_contract_and_graph(*, randomized: bool = False) -> dict:
+    workspace = _workspace_with_validated_scenario_draft()
+    draft = workspace["draftVersions"][0]
+    contract = _valid_playability_contract_for_draft(draft, randomized=randomized)
+    graph = _valid_play_unit_graph_for_draft(draft, randomized=randomized)
+    workspace["buildWorkbench"]["playability"]["contracts"].append(contract)
+    workspace["buildWorkbench"]["playability"]["playUnitGraphs"].append(graph)
+    return workspace
 
 
 def test_save_scenario_draft_records_build_workspace_and_draft_version():
@@ -394,3 +659,440 @@ def test_validate_rule_package_draft_rejects_missing_draft():
         "draftId": "missing",
     }
     assert workspace == {"draftVersions": []}
+
+
+def test_record_playability_contract_validates_and_stores_deep_copy():
+    workspace = _workspace_with_validated_scenario_draft()
+    draft = workspace["draftVersions"][0]
+    contract = _valid_playability_contract_for_draft(draft)
+
+    result = StageBuildTools().record_playability_contract(
+        {"draftId": draft["id"], "contract": contract},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["recordType"] == "playabilityContract"
+    assert result["draftId"] == draft["id"]
+    assert result["version"] == draft["version"]
+    assert result["contract"] == contract
+    stored = workspace["buildWorkbench"]["playability"]["contracts"][0]
+    assert stored == contract
+    assert stored is not contract
+    assert stored["audiencePromise"] is not contract["audiencePromise"]
+
+    contract["audiencePromise"]["publicPitch"] = "mutated after record"
+
+    assert stored["audiencePromise"]["publicPitch"] == (
+        "A moonlit market route full of gentle choices."
+    )
+
+
+def test_record_playability_contract_rejects_stale_contract_without_storing():
+    workspace = _workspace_with_validated_scenario_draft()
+    draft = workspace["draftVersions"][0]
+    contract = _valid_playability_contract_for_draft(draft)
+    contract["contentHash"] = canonical_content_hash({"older": True})
+
+    result = StageBuildTools().record_playability_contract(
+        {"draftId": draft["id"], "productType": "scenario", "contract": contract},
+        workspace,
+    )
+
+    assert result["ok"] is False
+    assert result["reason"] == "invalid_playability_contract"
+    assert "stale_content_hash" in {error["reason"] for error in result["errors"]}
+    assert workspace["buildWorkbench"]["playability"]["contracts"] == []
+
+
+def test_record_playability_contract_uses_latest_matching_draft_version():
+    old_draft = _validated_scenario_draft({"title": "old"}, version=1)
+    current_draft = _validated_scenario_draft({"title": "current"}, version=2)
+    workspace = {
+        "draftVersions": [old_draft, current_draft],
+        "buildWorkbench": {"playability": {"contracts": []}},
+    }
+    tools = StageBuildTools()
+
+    stale_result = tools.record_playability_contract(
+        {
+            "draftId": old_draft["id"],
+            "productType": "scenario",
+            "contract": _valid_playability_contract_for_draft(old_draft),
+        },
+        workspace,
+    )
+    current_result = tools.record_playability_contract(
+        {
+            "draftId": current_draft["id"],
+            "productType": "scenario",
+            "contract": _valid_playability_contract_for_draft(current_draft),
+        },
+        workspace,
+    )
+
+    assert stale_result["ok"] is False
+    assert stale_result["reason"] == "invalid_playability_contract"
+    assert "stale_draft_version" in {
+        error["reason"] for error in stale_result["errors"]
+    }
+    assert current_result["ok"] is True
+    assert current_result["version"] == 2
+    stored_contracts = workspace["buildWorkbench"]["playability"]["contracts"]
+    assert len(stored_contracts) == 1
+    assert stored_contracts[0]["draftVersion"] == 2
+
+
+def test_validate_scenario_draft_uses_latest_matching_draft_version():
+    old_draft = _validated_scenario_draft({"title": "old"}, version=1)
+    current_draft = _validated_scenario_draft(playable_scenario(), version=2)
+    workspace = {"draftVersions": [old_draft, current_draft]}
+    validator = RecordingValidationBridge(ok=True)
+
+    result = StageBuildTools(validation_bridge=validator).validate_scenario_draft(
+        {"draftId": "draft_scn_1"},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["version"] == 2
+    assert validator.calls == [
+        {
+            "payload": current_draft["content"],
+            "schema": "scenario",
+        }
+    ]
+
+
+def test_record_playability_contract_supports_background_package_product_type():
+    draft = _validated_scenario_draft(
+        {"meta": {"id": "old-city"}},
+        draft_id="draft_bg_1",
+        draft_type="background-package",
+    )
+    workspace = {
+        "draftVersions": [draft],
+        "buildWorkbench": {"playability": {"contracts": []}},
+    }
+    contract = _valid_playability_contract_for_draft(draft)
+    contract["contractId"] = "playability:background-package:draft_bg_1:1"
+    contract["productType"] = "background-package"
+
+    result = StageBuildTools().record_playability_contract(
+        {
+            "draftId": draft["id"],
+            "productType": "background-package",
+            "contract": contract,
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["recordType"] == "playabilityContract"
+    assert workspace["buildWorkbench"]["playability"]["contracts"] == [contract]
+
+
+def test_record_play_unit_graph_stores_by_graph_id_and_upserts_duplicate():
+    workspace = _workspace_with_validated_scenario_draft()
+    draft = workspace["draftVersions"][0]
+    graph = _valid_play_unit_graph_for_draft(draft)
+    tools = StageBuildTools()
+
+    first = tools.record_play_unit_graph(
+        {"draftId": draft["id"], "productType": "scenario", "playUnitGraph": graph},
+        workspace,
+    )
+    updated_graph = copy.deepcopy(graph)
+    updated_graph["units"][0]["title"] = "Updated Garden Walk"
+    second = tools.record_play_unit_graph(
+        {"draftId": draft["id"], "productType": "scenario", "graph": updated_graph},
+        workspace,
+    )
+
+    assert first["ok"] is True
+    assert second["ok"] is True
+    assert second["recordType"] == "playUnitGraph"
+    stored_graphs = workspace["buildWorkbench"]["playability"]["playUnitGraphs"]
+    assert len(stored_graphs) == 1
+    assert stored_graphs[0]["graphId"] == graph["graphId"]
+    assert stored_graphs[0]["units"][0]["title"] == "Updated Garden Walk"
+
+
+def test_record_play_unit_graph_passes_through_validation_failure_without_storing():
+    workspace = _workspace_with_validated_scenario_draft()
+    draft = workspace["draftVersions"][0]
+    graph = _valid_play_unit_graph_for_draft(draft)
+    graph["units"][0]["childUnitIds"].append("missing_unit")
+
+    result = StageBuildTools().record_play_unit_graph(
+        {"draftId": draft["id"], "productType": "scenario", "playUnitGraph": graph},
+        workspace,
+    )
+
+    assert result["ok"] is False
+    assert result["reason"] == "invalid_play_unit_graph"
+    assert "dangling_child_unit" in {error["reason"] for error in result["errors"]}
+    assert workspace["buildWorkbench"]["playability"]["playUnitGraphs"] == []
+
+
+def test_record_generation_contract_stores_when_random_content_exists():
+    workspace = _workspace_with_current_contract_and_graph(randomized=True)
+    draft = workspace["draftVersions"][0]
+    generation_contract = _valid_generation_contract_for_draft(draft)
+
+    result = StageBuildTools().record_generation_contract(
+        {
+            "draftId": draft["id"],
+            "productType": "scenario",
+            "generationContract": generation_contract,
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["recordType"] == "generationContract"
+    assert result["generationContract"] == generation_contract
+    stored = workspace["buildWorkbench"]["playability"]["generationContracts"][0]
+    assert stored["generationContractId"] == generation_contract["generationContractId"]
+    assert stored is not generation_contract
+
+
+def test_record_generation_contract_passes_through_validation_failure_without_storing():
+    workspace = _workspace_with_current_contract_and_graph(randomized=True)
+    draft = workspace["draftVersions"][0]
+    generation_contract = _valid_generation_contract_for_draft(draft)
+    generation_contract["outputInvariants"] = []
+
+    result = StageBuildTools().record_generation_contract(
+        {
+            "draftId": draft["id"],
+            "productType": "scenario",
+            "generationContract": generation_contract,
+        },
+        workspace,
+    )
+
+    assert result["ok"] is False
+    assert result["reason"] == "invalid_generation_contract"
+    assert {"reason": "missing_output_invariants"} in result["errors"]
+    assert workspace["buildWorkbench"]["playability"]["generationContracts"] == []
+
+
+def test_record_generation_contract_upserts_by_generation_contract_id():
+    workspace = _workspace_with_current_contract_and_graph(randomized=True)
+    draft = workspace["draftVersions"][0]
+    generation_contract = _valid_generation_contract_for_draft(draft)
+    tools = StageBuildTools()
+
+    first = tools.record_generation_contract(
+        {
+            "draftId": draft["id"],
+            "productType": "scenario",
+            "generationContract": generation_contract,
+        },
+        workspace,
+    )
+    updated_contract = copy.deepcopy(generation_contract)
+    updated_contract["generationMode"] = "hybrid"
+    second = tools.record_generation_contract(
+        {
+            "draftId": draft["id"],
+            "productType": "scenario",
+            "generationContract": updated_contract,
+        },
+        workspace,
+    )
+
+    assert first["ok"] is True
+    assert second["ok"] is True
+    stored_contracts = workspace["buildWorkbench"]["playability"]["generationContracts"]
+    assert len(stored_contracts) == 1
+    assert stored_contracts[0]["generationContractId"] == (
+        generation_contract["generationContractId"]
+    )
+    assert stored_contracts[0]["generationMode"] == "hybrid"
+
+
+def test_record_build_semantic_gate_report_rejects_missing_current_dependencies():
+    workspace = _workspace_with_validated_scenario_draft()
+    draft = workspace["draftVersions"][0]
+    contract = _valid_playability_contract_for_draft(draft)
+    graph = _valid_play_unit_graph_for_draft(draft)
+    report = _valid_semantic_report_for_records(draft, contract, graph)
+
+    result = StageBuildTools().record_build_semantic_gate_report(
+        {"draftId": draft["id"], "productType": "scenario", "report": report},
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "missing_playability_contract",
+        "draftId": draft["id"],
+    }
+    assert workspace["buildWorkbench"]["playability"]["semanticGateReports"] == []
+
+
+def test_record_build_semantic_gate_report_rejects_missing_graph_dependency():
+    workspace = _workspace_with_validated_scenario_draft()
+    draft = workspace["draftVersions"][0]
+    contract = _valid_playability_contract_for_draft(draft)
+    graph = _valid_play_unit_graph_for_draft(draft)
+    report = _valid_semantic_report_for_records(draft, contract, graph)
+    workspace["buildWorkbench"]["playability"]["contracts"].append(contract)
+
+    result = StageBuildTools().record_build_semantic_gate_report(
+        {"draftId": draft["id"], "productType": "scenario", "report": report},
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "missing_play_unit_graph",
+        "draftId": draft["id"],
+    }
+    assert workspace["buildWorkbench"]["playability"]["semanticGateReports"] == []
+
+
+def test_record_build_semantic_gate_report_rejects_missing_generation_contract():
+    workspace = _workspace_with_current_contract_and_graph(randomized=True)
+    draft = workspace["draftVersions"][0]
+    playability = workspace["buildWorkbench"]["playability"]
+    contract = playability["contracts"][0]
+    graph = playability["playUnitGraphs"][0]
+    report = _valid_semantic_report_for_records(draft, contract, graph)
+
+    result = StageBuildTools().record_build_semantic_gate_report(
+        {"draftId": draft["id"], "productType": "scenario", "report": report},
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "missing_generation_contract",
+        "draftId": draft["id"],
+    }
+    assert playability["semanticGateReports"] == []
+
+
+def test_record_build_semantic_gate_report_rejects_stale_report():
+    workspace = _workspace_with_current_contract_and_graph()
+    draft = workspace["draftVersions"][0]
+    playability = workspace["buildWorkbench"]["playability"]
+    contract = playability["contracts"][0]
+    graph = playability["playUnitGraphs"][0]
+    report = _valid_semantic_report_for_records(draft, contract, graph)
+    report["contentHash"] = canonical_content_hash({"older": True})
+
+    result = StageBuildTools().record_build_semantic_gate_report(
+        {"draftId": draft["id"], "productType": "scenario", "report": report},
+        workspace,
+    )
+
+    assert result["ok"] is False
+    assert result["reason"] == "invalid_semantic_gate_report"
+    assert "stale_content_hash" in {error["reason"] for error in result["errors"]}
+    assert playability["semanticGateReports"] == []
+
+
+def test_record_build_semantic_gate_report_stores_after_contract_and_graph_are_recorded():
+    workspace = _workspace_with_validated_scenario_draft()
+    draft = workspace["draftVersions"][0]
+    contract = _valid_playability_contract_for_draft(draft)
+    graph = _valid_play_unit_graph_for_draft(draft)
+    report = _valid_semantic_report_for_records(draft, contract, graph)
+    tools = StageBuildTools()
+
+    tools.record_playability_contract(
+        {"draftId": draft["id"], "productType": "scenario", "contract": contract},
+        workspace,
+    )
+    tools.record_play_unit_graph(
+        {"draftId": draft["id"], "productType": "scenario", "playUnitGraph": graph},
+        workspace,
+    )
+    result = tools.record_build_semantic_gate_report(
+        {"draftId": draft["id"], "productType": "scenario", "semanticGateReport": report},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["recordType"] == "semanticGateReport"
+    assert result["draftId"] == draft["id"]
+    assert result["version"] == draft["version"]
+    assert result["semanticGateReport"] == report
+    stored = workspace["buildWorkbench"]["playability"]["semanticGateReports"][0]
+    assert stored["reportId"] == report["reportId"]
+    assert stored is not report
+
+
+def test_record_build_semantic_gate_report_upserts_by_report_id():
+    workspace = _workspace_with_current_contract_and_graph()
+    draft = workspace["draftVersions"][0]
+    playability = workspace["buildWorkbench"]["playability"]
+    contract = playability["contracts"][0]
+    graph = playability["playUnitGraphs"][0]
+    report = _valid_semantic_report_for_records(draft, contract, graph)
+    tools = StageBuildTools()
+
+    first = tools.record_build_semantic_gate_report(
+        {"draftId": draft["id"], "productType": "scenario", "report": report},
+        workspace,
+    )
+    updated_report = copy.deepcopy(report)
+    updated_report["summary"]["authorVisible"] = "Updated author summary."
+    second = tools.record_build_semantic_gate_report(
+        {"draftId": draft["id"], "productType": "scenario", "report": updated_report},
+        workspace,
+    )
+
+    assert first["ok"] is True
+    assert second["ok"] is True
+    stored_reports = playability["semanticGateReports"]
+    assert len(stored_reports) == 1
+    assert stored_reports[0]["reportId"] == report["reportId"]
+    assert stored_reports[0]["summary"]["authorVisible"] == "Updated author summary."
+
+
+def test_record_build_semantic_gate_report_stores_when_required_generation_contract_exists():
+    workspace = _workspace_with_current_contract_and_graph(randomized=True)
+    draft = workspace["draftVersions"][0]
+    playability = workspace["buildWorkbench"]["playability"]
+    contract = playability["contracts"][0]
+    graph = playability["playUnitGraphs"][0]
+    generation_contract = _valid_generation_contract_for_draft(draft)
+    playability["generationContracts"].append(generation_contract)
+    report = _valid_semantic_report_for_records(
+        draft,
+        contract,
+        graph,
+        generation_contract,
+    )
+
+    result = StageBuildTools().record_build_semantic_gate_report(
+        {"draftId": draft["id"], "productType": "scenario", "report": report},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["recordType"] == "semanticGateReport"
+    assert playability["semanticGateReports"] == [report]
+
+
+def test_build_world_stage_exposes_playability_record_tools_and_specs():
+    tool_names = {
+        "record_playability_contract",
+        "record_play_unit_graph",
+        "record_generation_contract",
+        "record_build_semantic_gate_report",
+    }
+
+    assert tool_names <= set(StageBuildTools().tool_handlers())
+    assert tool_names <= STAGE_SPECIFIC_TOOLS["build-world"]
+
+    specs = default_stage_tool_specs()
+    for tool_name in tool_names:
+        assert tool_name in specs
+        description = specs[tool_name]
+        assert "internal build-world evidence" in description
+        assert "not a QQ command" in description

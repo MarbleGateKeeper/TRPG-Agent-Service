@@ -68,8 +68,17 @@ class RecordingRunStateStore:
         envelopes,
         run_state_patch=None,
         run_state_invariant_context=None,
+        runtime_context_diagnostics=None,
     ):
-        self.persisted_turns.append((run_id, messages, envelopes, run_state_patch))
+        self.persisted_turns.append(
+            (
+                run_id,
+                messages,
+                envelopes,
+                run_state_patch,
+                runtime_context_diagnostics,
+            )
+        )
 
 
 def prompt_content(request) -> str:
@@ -356,6 +365,25 @@ async def test_go_settles_batch_and_returns_public_and_private_actions():
     assert actions[1]["params"]["message"] == "You feel watched."
     assert [item.status for item in runtime.outbox.items.values()] == ["pending", "pending"]
     assert [action["echo"] for action in actions] == list(runtime.outbox.items)
+
+
+@pytest.mark.asyncio
+async def test_go_persists_runtime_context_diagnostics_with_turn():
+    run_state_store = RecordingRunStateStore()
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": "〔公开〕The room answers."}),
+        run_state_store=run_state_store,
+    )
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I listen.", user_id=200, message_id=301))
+
+    await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
+
+    persisted = run_state_store.persisted_turns[0]
+    runtime_diagnostics = persisted[4]
+    assert runtime_diagnostics["budget"]["max_tool_rounds"] == 3
+    assert runtime_diagnostics["tool_round_count"] == 0
+    assert "selected_member_ids" in runtime_diagnostics
 
 
 @pytest.mark.asyncio

@@ -102,6 +102,13 @@ const blockerLabels: Record<string, string> = {
   open_patch_proposal: "还有修改建议没有应用或拒绝。",
   material_expired: "有材料已过期，需要重新上传或登记。",
   unverified_selected_artifact: "有材料还没有通过检查。",
+  missing_playability_contract: "还没有确认玩法承诺",
+  missing_play_unit_graph: "还没有整理剧本段落",
+  missing_generation_contract: "还没有记录随机生成边界",
+  missing_semantic_gate_report: "还没有完成玩法质量检查",
+  invalid_semantic_gate_report: "玩法质量检查记录不完整",
+  playability_blocking_issue: "有玩法质量问题必须处理",
+  playability_ai_read_plan_omission: "准备或运行阶段读不到必要信息",
 };
 
 export function productTypeLabel(productType?: ProductType | string | null): string {

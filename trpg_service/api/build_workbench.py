@@ -358,6 +358,14 @@ def _workbench_readiness(workspace: dict, product_type: str = "scenario") -> dic
     return readiness
 
 
+def _ensure_preview_readiness(
+    payload: dict,
+    workspace: dict,
+    product_type: str = "scenario",
+) -> None:
+    payload["readiness"] = _workbench_readiness(workspace, product_type)
+
+
 def _review_block_by_id(workspace: dict, block_id: str) -> dict | None:
     for block in derive_review_blocks(workspace):
         if block.get("id") == block_id:
@@ -659,8 +667,7 @@ def preview(request: Request) -> dict:
         context.workspace,
         events,
     )
-    if not isinstance(payload.get("readiness"), dict) or not payload["readiness"]:
-        payload["readiness"] = _workbench_readiness(context.workspace, "scenario")
+    _ensure_preview_readiness(payload, context.workspace, "scenario")
     payload["materials"] = deepcopy(payload.get("sourceMaterials", []))
     return _redact_paths(payload)
 
@@ -864,8 +871,7 @@ async def send_message(request: Request) -> dict:
         refreshed.workspace,
         events,
     )
-    if not isinstance(preview_payload.get("readiness"), dict) or not preview_payload["readiness"]:
-        preview_payload["readiness"] = _workbench_readiness(refreshed.workspace, "scenario")
+    _ensure_preview_readiness(preview_payload, refreshed.workspace, "scenario")
     preview_payload["materials"] = deepcopy(preview_payload.get("sourceMaterials", []))
     logger.info(
         "build_workbench_message_completed stageSessionId=%s publicReplies=%s "
@@ -1045,6 +1051,7 @@ async def seal(request: Request):
         sealed_context.workspace,
         events,
     )
+    _ensure_preview_readiness(preview_payload, sealed_context.workspace, "scenario")
     preview_payload["materials"] = deepcopy(preview_payload.get("sourceMaterials", []))
     return _redact_paths(
         {

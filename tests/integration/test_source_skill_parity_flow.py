@@ -7,6 +7,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from trpg_service.ai.providers.base import ModelResponse
+from trpg_service.build_workbench.playability import (
+    canonical_content_hash,
+    required_obligation_ids,
+)
 from trpg_service.config import Settings
 from trpg_service.main import create_app
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
@@ -195,8 +199,198 @@ def stage_build_playable_scenario() -> dict:
     }
 
 
+def playability_contract_for_scenario(scenario: dict) -> dict:
+    content_hash = canonical_content_hash(scenario)
+    return {
+        "contractId": "playability:scenario:draft_scn_1:1",
+        "productType": "scenario",
+        "draftId": "draft_scn_1",
+        "draftVersion": 1,
+        "contentHash": content_hash,
+        "sourceMode": {
+            "authored": True,
+            "imported": False,
+            "randomRequested": False,
+            "proceduralGenerated": False,
+            "userSeeded": False,
+            "hybrid": False,
+        },
+        "audiencePromise": {
+            "publicPitch": "A public dragon gate vote asks the table to choose a side.",
+            "gmPromise": "The GM has a clear council situation and fair social pressure.",
+            "preparePromise": "Prepare-world can seat an envoy and confirm safety.",
+            "runPromise": "Run-world can start at the council doors and track the vote.",
+        },
+        "globalBoundaries": {
+            "toneTags": ["political", "mythic"],
+            "safetyTags": [],
+            "forbiddenContent": [],
+            "spoilerPolicy": "Keep council secrets out of player-facing setup.",
+            "pressureCeiling": "medium",
+            "rulesWeightCeiling": "light",
+            "randomnessPolicy": "none",
+        },
+        "compositionSummary": {
+            "primaryFacets": ["social", "political-intrigue"],
+            "secondaryFacets": [],
+            "variableFacets": [],
+        },
+        "requiredCapabilities": {
+            "supportsPrepare": True,
+            "supportsRun": True,
+            "supportsRandomization": False,
+            "supportsSeatPrivateMaterial": False,
+            "supportsRuleRouting": False,
+            "supportsLongSessionRetrieval": False,
+            "supportsStandaloneReuse": True,
+        },
+        "authorConfirmation": {
+            "status": "confirmed",
+            "confirmedBy": "source-parity-script",
+        },
+    }
+
+
+def play_unit_graph_for_scenario(scenario: dict) -> dict:
+    content_hash = canonical_content_hash(scenario)
+    return {
+        "graphId": "play-unit-graph:scenario:draft_scn_1:1",
+        "productType": "scenario",
+        "draftId": "draft_scn_1",
+        "draftVersion": 1,
+        "contentHash": content_hash,
+        "units": [
+            {
+                "unitId": "council_vote",
+                "title": "Council Vote",
+                "unitKinds": ["scene"],
+                "facets": [
+                    {
+                        "facetId": "social",
+                        "weight": "primary",
+                        "obligationProfile": {},
+                        "evidenceRefs": [{"playUnitId": "council_vote"}],
+                    },
+                    {
+                        "facetId": "political-intrigue",
+                        "weight": "primary",
+                        "obligationProfile": {},
+                        "evidenceRefs": [{"playUnitId": "council_vote"}],
+                    },
+                ],
+                "structuralRoles": ["opener", "finale"],
+                "parentUnitId": None,
+                "childUnitIds": [],
+                "entryConditions": [{"kind": "start"}],
+                "exitOutcomes": [{"kind": "decision", "stateHookId": "gate_vote"}],
+                "localRhythm": {
+                    "granularity": "scene",
+                    "elasticity": "compressible",
+                    "pacingFunction": "peak",
+                    "tableControl": {
+                        "canSkip": False,
+                        "canExtend": True,
+                        "canRepeat": False,
+                        "mustClose": True,
+                    },
+                },
+                "pressureProfile": {"ceiling": "medium"},
+                "informationProfile": {"gatesProgress": False},
+                "ruleProfile": {"rulesWeight": "light"},
+                "randomnessProfile": {"mode": "none"},
+                "visibilityProfile": {"defaultAudience": "group"},
+                "stateEvolutionHooks": [
+                    {"hookId": "gate_vote", "kind": "decision"}
+                ],
+                "evidenceRefs": [{"draftPath": ["strongStart", 0]}],
+            }
+        ],
+    }
+
+
+def semantic_gate_report_for_scenario(
+    scenario: dict,
+    contract: dict,
+    graph: dict,
+) -> dict:
+    content_hash = canonical_content_hash(scenario)
+    obligations = sorted(required_obligation_ids(contract, graph))
+    unit_obligations = {
+        "npc-agency",
+        "relationship-hooks",
+        "leverage-map",
+        "conversation-stakes",
+        "reaction-model",
+    }
+    contract_results = [
+        {
+            "obligationId": obligation_id,
+            "scope": {"kind": "contract"},
+            "status": "pass",
+            "severity": "important",
+            "appliesBecause": "Required by the scripted source-skill parity scenario.",
+            "evidenceRefs": [f"evidence://source-parity/{obligation_id}"],
+            "message": f"{obligation_id} was checked for the dragon gate scenario.",
+            "repairHint": "No repair is required for this parity fixture.",
+        }
+        for obligation_id in obligations
+        if obligation_id not in unit_obligations
+    ]
+    unit_results = [
+        {
+            "obligationId": obligation_id,
+            "scope": {"kind": "unit", "unitId": "council_vote"},
+            "status": "pass",
+            "severity": "important",
+            "appliesBecause": "Required by the scripted source-skill parity scenario.",
+            "evidenceRefs": [f"evidence://source-parity/{obligation_id}"],
+            "message": f"{obligation_id} was checked for the dragon gate scenario.",
+            "repairHint": "No repair is required for this parity fixture.",
+        }
+        for obligation_id in obligations
+        if obligation_id in unit_obligations
+    ]
+    return {
+        "reportId": "semantic-gates:scenario:draft_scn_1:1",
+        "productType": "scenario",
+        "draftId": "draft_scn_1",
+        "draftVersion": 1,
+        "contentHash": content_hash,
+        "contractSnapshotHash": canonical_content_hash(contract),
+        "status": "pass",
+        "evaluatedAt": "2026-07-01T00:00:00Z",
+        "contractResults": contract_results,
+        "unitResults": unit_results,
+        "compositeResults": [],
+        "crossGraphResults": [],
+        "generationResults": [],
+        "packageResults": [],
+        "applicability": [],
+        "blockers": [],
+        "evidence": [
+            {
+                "id": "evidence://source-parity",
+                "summary": "Scripted parity fixture covers playability gates.",
+            }
+        ],
+        "summary": {
+            "authorVisible": "The dragon gate scenario is playable and ready.",
+            "prepareVisible": "Prepare an envoy seat and confirm table safety.",
+            "runVisible": "Start at the council doors and track the vote state.",
+            "repairPriority": [],
+        },
+    }
+
+
 def build_world_responses() -> list[str]:
     scenario = stage_build_playable_scenario()
+    playability_contract = playability_contract_for_scenario(scenario)
+    play_unit_graph = play_unit_graph_for_scenario(scenario)
+    semantic_gate_report = semantic_gate_report_for_scenario(
+        scenario,
+        playability_contract,
+        play_unit_graph,
+    )
     return [
         json.dumps(
             {
@@ -321,6 +515,34 @@ def build_world_responses() -> list[str]:
                         },
                         "issues": [],
                     },
+                    {
+                        "id": "playability_contract",
+                        "tool": "record_playability_contract",
+                        "draftId": "draft_scn_1",
+                        "productType": "scenario",
+                        "contract": playability_contract,
+                    },
+                    {
+                        "id": "play_unit_graph",
+                        "tool": "record_play_unit_graph",
+                        "draftId": "draft_scn_1",
+                        "productType": "scenario",
+                        "playUnitGraph": play_unit_graph,
+                    },
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        json.dumps(
+            {
+                "toolRequests": [
+                    {
+                        "id": "semantic_gate_report",
+                        "tool": "record_build_semantic_gate_report",
+                        "draftId": "draft_scn_1",
+                        "productType": "scenario",
+                        "report": semantic_gate_report,
+                    },
                 ]
             },
             ensure_ascii=False,
@@ -413,6 +635,15 @@ def prepare_world_responses(scenario_artifact_id: str) -> list[str]:
                         "lines": [],
                         "veils": [],
                         "sourceEventIds": ["102"],
+                    },
+                    {
+                        "id": "private_safety_1",
+                        "tool": "save_safety_draft",
+                        "visibility": "private",
+                        "seat": "s1",
+                        "lines": ["memory erasure"],
+                        "veils": [],
+                        "sourceEventIds": ["102-private"],
                     },
                     {
                         "id": "table_confirm_1",
@@ -527,10 +758,15 @@ def consume_build_workbench_link(client: TestClient, private_link: dict) -> dict
     return {"stageSessionId": stage_session_id, "token": token}
 
 
-def accept_current_review_blocks(client: TestClient, token: str) -> None:
+def accept_current_review_blocks(
+    client: TestClient,
+    token: str,
+    workspace: dict | None = None,
+) -> None:
     headers = {"X-Build-Workbench-Token": token}
     response = client.get("/build-workbench/api/review-blocks", headers=headers)
     assert response.status_code == 200
+    accepted_blocks = []
     for block in response.json()["reviewBlocks"]:
         block_id = block["id"]
         shown = client.post(
@@ -549,6 +785,10 @@ def accept_current_review_blocks(client: TestClient, token: str) -> None:
             headers=headers,
         )
         assert accepted.status_code == 200
+        review_block = accepted.json()["reviewBlock"]
+        accepted_blocks.append(review_block)
+    if workspace is not None:
+        workspace.setdefault("buildWorkbench", {})["reviewBlocks"] = accepted_blocks
 
 
 def receive_stage_entry_output(websocket) -> dict:
@@ -588,7 +828,11 @@ def test_source_skill_parity_flow_uses_ai_led_stage_sessions_and_real_artifact_h
             headers={"X-Build-Workbench-Token": workbench_auth["token"]},
         )
         assert build_response.status_code == 200
-        accept_current_review_blocks(client, workbench_auth["token"])
+        accept_current_review_blocks(
+            client,
+            workbench_auth["token"],
+            app.state.stage_session_service.workspace,
+        )
         seal_response = client.post(
             "/build-workbench/api/messages",
             json={
@@ -642,6 +886,7 @@ def test_source_skill_parity_flow_uses_ai_led_stage_sessions_and_real_artifact_h
     assert prepared["action"] == "send_group_msg"
     assert entered["action"] == "send_group_msg"
     assert [request.purpose for request in provider.requests] == [
+        "build-world",
         "build-world",
         "build-world",
         "build-world",

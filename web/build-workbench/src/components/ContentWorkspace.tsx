@@ -1,11 +1,13 @@
 import { useMemo, useState } from "react";
 import { AlertTriangle, Check, FileText, GitPullRequest, History } from "lucide-react";
 import { patchStatusLabel, productTypeLabel, reviewBlockLabel, sectionLabel, statusLabel } from "../copy";
+import PlayabilityPanel from "./PlayabilityPanel";
 import WorldLoomGraph from "./WorldLoomGraph";
 import type {
   ContentBlock,
   MaterialItem,
   PatchProposal,
+  PlayabilityReadiness,
   ReviewBlock,
   WorkbenchVersion,
   WorldLayer,
@@ -19,13 +21,15 @@ interface ContentWorkspaceProps {
   reviewBlocks: ReviewBlock[];
   patchProposals: PatchProposal[];
   versions: WorkbenchVersion[];
+  playability?: PlayabilityReadiness;
 }
 
-const tabs = ["body", "structured", "diff", "versions", "sources"] as const;
+const tabs = ["body", "playability", "structured", "diff", "versions", "sources"] as const;
 type WorkspaceTab = (typeof tabs)[number];
 
 const tabLabels: Record<WorkspaceTab, string> = {
   body: "正文",
+  playability: "玩法",
   structured: "检查",
   diff: "修改建议",
   versions: "版本",
@@ -82,6 +86,7 @@ export default function ContentWorkspace({
   reviewBlocks,
   patchProposals,
   versions,
+  playability,
 }: ContentWorkspaceProps) {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("body");
   const linkedReviews = useMemo(
@@ -172,6 +177,8 @@ export default function ContentWorkspace({
             </div>
           </div>
         )}
+
+        {activeTab === "playability" && <PlayabilityPanel playability={playability} />}
 
         {activeTab === "diff" && (
           <div className="diff-panel">

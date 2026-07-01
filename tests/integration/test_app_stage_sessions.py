@@ -586,11 +586,45 @@ def prepared_stage_workspace(source_artifact_id: str) -> dict:
         "playerCharacters": [{"id": "pc_1", "name": "Lin", "stats": {}}],
         "selectedDifficulty": "normal",
         "selectedOptionalRules": [],
-        "safety": {"stopSignal": "pause"},
+        "safety": {
+            "stopSignal": "pause",
+            "perPlayer": [
+                {
+                    "seat": "s1",
+                    "lines": ["memory erasure"],
+                }
+            ],
+        },
     }
     return {
         "prepareWorkspace": {
             "sourceScenario": {"artifactId": source_artifact_id},
+            "playerCharacterDrafts": [
+                {
+                    "pcId": "pc_1",
+                    "character": {"id": "pc_1", "name": "Lin", "stats": {}},
+                    "reviewStatus": "confirmed",
+                    "confirmation": {
+                        "summary": "Lin is confirmed.",
+                        "sourceEventIds": ["evt_pc"],
+                    },
+                }
+            ],
+            "seatDrafts": [{"seatId": "s1", "pcId": "pc_1"}],
+            "tableChoices": {
+                "selectedDifficulty": "normal",
+                "selectedOptionalRules": [],
+            },
+            "safetyDraft": {
+                "stopSignal": "pause",
+                "privateTerms": [
+                    {
+                        "seat": "s1",
+                        "lines": ["memory erasure"],
+                        "sourceEventIds": ["evt_private_safety"],
+                    }
+                ],
+            },
             "confirmationLedger": {
                 "playerCharacters": [
                     {
@@ -1089,7 +1123,6 @@ def test_app_stage_session_structured_delivery_routes_public_private_and_audit(
                             "id": "seat_1",
                             "tool": "assign_prepare_seat",
                             "seatId": "s1",
-                            "pcId": "pc_lan",
                             "platform": "napcat",
                             "userId": "201",
                         }
@@ -1183,7 +1216,6 @@ def test_app_prepare_private_safety_uses_private_stage_context_and_seat_binding(
                             "id": "seat_1",
                             "tool": "assign_prepare_seat",
                             "seatId": "s1",
-                            "pcId": "pc_lan",
                             "platform": "napcat",
                             "userId": "201",
                         }

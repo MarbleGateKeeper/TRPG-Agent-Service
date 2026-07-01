@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import copy
 import json
 from pathlib import Path
 import re
@@ -35,6 +36,7 @@ from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact, get_artifact
 from trpg_service.stage_sessions.build_bundle_registration import stage_artifact_payload
+from trpg_service.stage_sessions.prepare_readiness import prepare_readiness_status
 from trpg_service.stage_sessions.prepare_safety import missing_private_safety_term_error
 
 
@@ -51,7 +53,12 @@ class StagePrepareBundleTools:
     def seal_prepared_bundle(self, request: dict, workspace: dict) -> dict:
         source_artifact_id = self._source_scenario_artifact_id(workspace)
         if source_artifact_id is None:
-            return {"ok": False, "reason": "missing_source_scenario"}
+            readiness = prepare_readiness_status(workspace)
+            return {
+                "ok": False,
+                "reason": "prepare_readiness_blocked",
+                "readiness": readiness,
+            }
         draft = self._session_draft(request, workspace)
         if draft is None:
             return {
@@ -97,6 +104,23 @@ class StagePrepareBundleTools:
                     "error": str(exc),
                 }
 
+            scenario_id = self._scenario_id(
+                scenario_bundle.manifest,
+                scenario_bundle.scenario,
+            )
+            readiness_workspace = self._readiness_workspace_for_seal(
+                workspace,
+                scenario_id=scenario_id,
+                source_lobby=scenario_bundle.lobby,
+            )
+            readiness = prepare_readiness_status(readiness_workspace)
+            readiness = _without_content_extension_payload_validation_blockers(readiness)
+            if not readiness.get("ready"):
+                return {
+                    "ok": False,
+                    "reason": "prepare_readiness_blocked",
+                    "readiness": readiness,
+                }
             readiness_error = self._readiness_error(
                 session_doc,
                 workspace,
@@ -109,10 +133,6 @@ class StagePrepareBundleTools:
             if self.validation_bridge is None or self.bundle_bridge is None:
                 return {"ok": False, "reason": "missing_validation_bridge"}
 
-            scenario_id = self._scenario_id(
-                scenario_bundle.manifest,
-                scenario_bundle.scenario,
-            )
             session_scenario_id = (session_doc.get("meta") or {}).get("scenarioId")
             if session_scenario_id and session_scenario_id != scenario_id:
                 return {
@@ -219,6 +239,27 @@ class StagePrepareBundleTools:
             "validationReport": validation_report,
             "contentExtensionValidation": content_extension_validation,
         }
+
+    def _readiness_workspace_for_seal(
+        self,
+        workspace: dict,
+        *,
+        scenario_id: str,
+        source_lobby: dict,
+    ) -> dict:
+        effective_workspace = copy.deepcopy(workspace) if isinstance(workspace, dict) else {}
+        prepare_workspace = effective_workspace.setdefault("prepareWorkspace", {})
+        if not isinstance(prepare_workspace, dict):
+            effective_workspace["prepareWorkspace"] = {}
+            prepare_workspace = effective_workspace["prepareWorkspace"]
+        source_scenario = prepare_workspace.setdefault("sourceScenario", {})
+        if not isinstance(source_scenario, dict):
+            source_scenario = {}
+            prepare_workspace["sourceScenario"] = source_scenario
+        source_scenario["scenarioId"] = scenario_id
+        source_scenario["lobby"] = copy.deepcopy(source_lobby)
+        _adapt_content_extensions_for_readiness(prepare_workspace)
+        return effective_workspace
 
     def _source_scenario_artifact_id(self, workspace: dict) -> str | None:
         prepare_workspace = workspace.get("prepareWorkspace")
@@ -801,6 +842,64 @@ def _string_list(value) -> list[str]:
     if not isinstance(value, list):
         return []
     return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+
+
+def _adapt_content_extensions_for_readiness(prepare_workspace: dict) -> None:
+    content_extensions = prepare_workspace.get("contentExtensions")
+    if not isinstance(content_extensions, list):
+        return
+    prepare_workspace["contentExtensions"] = [
+        _readiness_content_extension_item(item) for item in content_extensions
+    ]
+
+
+def _readiness_content_extension_item(item):
+    if not isinstance(item, dict):
+        return item
+    if "id" not in item:
+        return {}
+    extension_id = item.get("id")
+    if isinstance(extension_id, str):
+        extension_id = extension_id.strip()
+    return {"id": extension_id}
+
+
+def _without_content_extension_payload_validation_blockers(readiness: dict) -> dict:
+    blockers = readiness.get("sealBlockers")
+    if not isinstance(blockers, list):
+        return readiness
+    filtered_blockers = [
+        blocker
+        for blocker in blockers
+        if not _is_content_extension_payload_validation_blocker(blocker)
+    ]
+    if len(filtered_blockers) == len(blockers):
+        return readiness
+    readiness = copy.deepcopy(readiness)
+    readiness["sealBlockers"] = filtered_blockers
+    readiness["ready"] = not filtered_blockers
+    readiness["repairHints"] = sorted(
+        {
+            blocker.get("repairHint", "review_prepare_blocker")
+            for blocker in filtered_blockers
+            if isinstance(blocker, dict)
+        }
+    )
+    diagnostics = readiness.get("diagnostics")
+    if isinstance(diagnostics, dict):
+        diagnostics["blockerCount"] = len(filtered_blockers)
+    else:
+        readiness["diagnostics"] = {"blockerCount": len(filtered_blockers)}
+    return readiness
+
+
+def _is_content_extension_payload_validation_blocker(blocker) -> bool:
+    if not isinstance(blocker, dict):
+        return False
+    return blocker.get("reason") in {
+        "content_extension_validation_failed",
+        "unreadable_source_scenario",
+    } and "extensionCount" in blocker
 
 
 def _runtime_source_context(workspace: dict) -> dict:

@@ -7,6 +7,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.engine import Engine
 
 from trpg_service.config import Settings, resolve_web_search_openai_config
+from trpg_service.hardening_diagnostics import build_hardening_diagnostics
 from trpg_service.storage.db import create_sqlite_engine, session_scope
 from trpg_service.storage.models import (
     InboundQueueRecord,
@@ -38,6 +39,9 @@ def build_diagnostics_report(settings: Settings) -> dict[str, Any]:
         "ok": all(check["status"] != "error" for check in checks.values()),
         "checks": checks,
         "stageSessions": build_stage_session_diagnostics(
+            create_sqlite_engine(settings.trpg_db_url)
+        ),
+        "hardening": build_hardening_diagnostics(
             create_sqlite_engine(settings.trpg_db_url)
         ),
     }
@@ -545,12 +549,12 @@ def _skill_source_check(settings: Settings) -> dict[str, Any]:
     exists = settings.trpg_skill_source.exists()
     return {
         "status": "ok" if exists else "error",
-        "path": str(settings.trpg_skill_source),
+        "configured": bool(str(settings.trpg_skill_source).strip()),
         "exists": exists,
         "message": (
-            "Original Skill source path is readable."
+            "Original Skill source is readable."
             if exists
-            else "Original Skill source path does not exist."
+            else "Original Skill source does not exist."
         ),
     }
 
