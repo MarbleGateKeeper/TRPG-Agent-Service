@@ -1,3 +1,4 @@
+import hashlib
 import json
 import re
 from copy import deepcopy
@@ -43,6 +44,30 @@ from trpg_service.storage.repositories import (
 class PersistTurnResult:
     artifact_id: str | None
     held: bool = False
+
+
+def _turn_idempotency_key(
+    run_id: str,
+    expected_turn_index: int,
+    messages: list[dict],
+) -> str:
+    message_ids = sorted(
+        str(message.get("messageId"))
+        for message in messages
+        if isinstance(message, dict) and message.get("messageId") is not None
+    )
+    canonical = json.dumps(
+        {
+            "runId": run_id,
+            "expectedTurnIndex": expected_turn_index,
+            "messageIds": message_ids,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return f"sha256:{digest}"
 
 
 def register_initial_run_from_prepared_bundle(

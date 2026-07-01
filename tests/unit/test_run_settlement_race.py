@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
+from trpg_service.storage.run_artifacts import _turn_idempotency_key
 from trpg_service.storage.repositories import (
     acquire_run_settlement_lease,
     add_artifact,
@@ -204,3 +205,23 @@ def test_lease_normalizes_non_utc_now_before_storing_and_comparing(tmp_path):
         )
         assert second is True
         assert run.lease_token == "tok-2"
+
+
+def test_turn_idempotency_key_is_stable_and_order_independent():
+    a = _turn_idempotency_key("run_1", 41, [
+        {"seat": "s1", "channel": "public", "text": "b", "messageId": "m2"},
+        {"seat": "s2", "channel": "public", "text": "a", "messageId": "m1"},
+    ])
+    b = _turn_idempotency_key("run_1", 41, [
+        {"seat": "s2", "channel": "public", "text": "a", "messageId": "m1"},
+        {"seat": "s1", "channel": "public", "text": "b", "messageId": "m2"},
+    ])
+    assert a == b
+    assert a.startswith("sha256:")
+
+
+def test_turn_idempotency_key_changes_with_turn_index_and_run():
+    base = _turn_idempotency_key("run_1", 41, [{"messageId": "m1"}])
+    assert base != _turn_idempotency_key("run_1", 42, [{"messageId": "m1"}])
+    assert base != _turn_idempotency_key("run_2", 41, [{"messageId": "m1"}])
+    assert base != _turn_idempotency_key("run_1", 41, [{"messageId": "m9"}])
