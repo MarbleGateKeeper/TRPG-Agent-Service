@@ -129,6 +129,37 @@ async def test_openai_provider_extracts_native_tool_calls():
 
 
 @pytest.mark.asyncio
+async def test_openai_provider_preserves_usage_from_response():
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "ok",
+                        }
+                    }
+                ],
+                "usage": {"prompt_tokens": 42, "completion_tokens": 7},
+            },
+            request=request,
+        )
+    )
+    provider = OpenAICompatibleProvider(
+        base_url="https://api.example.test/v1",
+        api_key="key",
+        model="model-a",
+        transport=transport,
+    )
+
+    response = await provider.complete(ModelRequest(purpose="run", messages=[]))
+
+    assert response.usage == {"prompt_tokens": 42, "completion_tokens": 7}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("arguments", "expected_code"),
     [

@@ -44,6 +44,19 @@ class ToolCallProvider:
         )
 
 
+class UsageProvider:
+    def __init__(self):
+        self.requests = []
+
+    async def complete(self, request: ModelRequest) -> ModelResponse:
+        self.requests.append(request)
+        return ModelResponse(
+            text="metered response",
+            raw={"call": len(self.requests)},
+            usage={"prompt_tokens": 42},
+        )
+
+
 @pytest.mark.asyncio
 async def test_cached_provider_reuses_identical_model_request():
     inner = CountingProvider()
@@ -86,6 +99,21 @@ async def test_cached_provider_does_not_reuse_different_request_payload():
     assert len(inner.requests) == 2
 
 
+def test_cache_key_includes_max_output_tokens():
+    base = ModelRequest(
+        purpose="run",
+        messages=[{"role": "user", "content": "same action"}],
+        max_output_tokens=500,
+    )
+    different_output_cap = ModelRequest(
+        purpose="run",
+        messages=[{"role": "user", "content": "same action"}],
+        max_output_tokens=1500,
+    )
+
+    assert cache_key_for_request(base) != cache_key_for_request(different_output_cap)
+
+
 @pytest.mark.asyncio
 async def test_cached_provider_preserves_native_tool_calls_on_cache_hits():
     inner = ToolCallProvider()
@@ -114,6 +142,24 @@ async def test_cached_provider_preserves_native_tool_calls_on_cache_hits():
         )
     ]
     assert second.tool_calls == first.tool_calls
+    assert len(inner.requests) == 1
+    assert second.raw["cache"]["hit"] is True
+
+
+@pytest.mark.asyncio
+async def test_cached_provider_preserves_usage_on_cache_hits():
+    inner = UsageProvider()
+    provider = CachedModelProvider(inner, cache=InMemoryModelResponseCache())
+    request = ModelRequest(
+        purpose="run",
+        messages=[{"role": "user", "content": "same action"}],
+    )
+
+    first = await provider.complete(request)
+    second = await provider.complete(request)
+
+    assert first.usage == {"prompt_tokens": 42}
+    assert second.usage == {"prompt_tokens": 42}
     assert len(inner.requests) == 1
     assert second.raw["cache"]["hit"] is True
 

@@ -59,6 +59,7 @@ def cache_key_for_request(request: ModelRequest) -> str:
         "tools": _tool_specs_for_cache(request.tools),
         "tool_choice": request.tool_choice,
         "response_format": request.response_format,
+        "max_output_tokens": request.max_output_tokens,
     }
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return sha256(encoded.encode("utf-8")).hexdigest()
@@ -105,6 +106,7 @@ def _copy_response(response: ModelResponse) -> ModelResponse:
         text=response.text,
         raw=deepcopy(response.raw),
         tool_calls=deepcopy(response.tool_calls),
+        usage=deepcopy(response.usage),
     )
 
 
