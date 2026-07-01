@@ -155,7 +155,7 @@ class ProviderTokenizer:
         if callable(counter):
             try:
                 tokens = int(counter(_stable_text(value)))
-            except (TypeError, ValueError):
+            except Exception:
                 tokens = 0
             if tokens > 0:
                 base = self._heuristic.count(value)

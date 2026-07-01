@@ -28,6 +28,11 @@ class _InvalidCountingProvider:
         return 0
 
 
+class _FailingCountingProvider:
+    def count_tokens(self, text: str) -> int:
+        raise RuntimeError("count endpoint down")
+
+
 def test_heuristic_counts_cjk_above_bytes_over_four():
     payload = {"scene": "观测台的钟声再次响起，守望者被惊动了" * 8}
 
@@ -127,6 +132,14 @@ def test_provider_tokenizer_falls_back_for_invalid_provider_count():
     from trpg_service.runners.tokenizer import ProviderTokenizer
 
     result = ProviderTokenizer(_InvalidCountingProvider()).count("守望者")
+
+    assert result.method == "heuristic_cjk"
+
+
+def test_provider_tokenizer_falls_back_when_provider_count_raises():
+    from trpg_service.runners.tokenizer import ProviderTokenizer
+
+    result = ProviderTokenizer(_FailingCountingProvider()).count("守望者")
 
     assert result.method == "heuristic_cjk"
 
