@@ -1,3 +1,4 @@
+import errno
 import zipfile
 from pathlib import Path
 
@@ -30,7 +31,10 @@ def _member(member_id: str, path: str) -> ArtifactMember:
     )
 
 
-def _spec(package_id: str = "run_1.turn-0001.run-state") -> ArtifactPackageSpec:
+def _spec(
+    package_id: str = "run_1.turn-0001.run-state",
+    ok: bool = True,
+) -> ArtifactPackageSpec:
     manifest = ArtifactManifest(
         artifact_format_version="1.0",
         package_kind="artifact-package",
@@ -54,7 +58,7 @@ def _spec(package_id: str = "run_1.turn-0001.run-state") -> ArtifactPackageSpec:
             rules=[VisibilityRule(member="run.current-public", audience="group")],
         ),
         provenance={"type": "test"},
-        member_contents={"run.current-public": {"ok": True}},
+        member_contents={"run.current-public": {"ok": ok}},
     )
 
 
@@ -88,6 +92,80 @@ def test_write_uses_deterministic_zip_entry_metadata(tmp_path):
         assert {info.compress_type for info in archive.infolist()} == {
             zipfile.ZIP_DEFLATED
         }
+        assert {info.create_system for info in archive.infolist()} == {0}
+        assert {info.external_attr for info in archive.infolist()} == {0o600 << 16}
+
+
+def test_directory_fsync_failure_after_replace_does_not_fail_write(tmp_path, monkeypatch):
+    import trpg_service.artifact_packages.writer as writer_module
+
+    writer = ArtifactPackageWriter(tmp_path)
+    original = writer.write(_spec(ok=True))
+    original_bytes = original.path.read_bytes()
+
+    real_open = writer_module.os.open
+    real_fsync = writer_module.os.fsync
+    real_close = writer_module.os.close
+    fake_o_directory = 0x10000
+    dir_fd = 87654321
+
+    monkeypatch.setattr(writer_module.os, "O_DIRECTORY", fake_o_directory, raising=False)
+
+    def fake_open(path, flags, *args, **kwargs):
+        if Path(path) == tmp_path and flags & fake_o_directory:
+            return dir_fd
+        return real_open(path, flags, *args, **kwargs)
+
+    def fake_fsync(fd):
+        if fd == dir_fd:
+            raise OSError(errno.EINVAL, "simulated unsupported directory fsync")
+        return real_fsync(fd)
+
+    def fake_close(fd):
+        if fd == dir_fd:
+            return None
+        return real_close(fd)
+
+    monkeypatch.setattr(writer_module.os, "open", fake_open)
+    monkeypatch.setattr(writer_module.os, "fsync", fake_fsync)
+    monkeypatch.setattr(writer_module.os, "close", fake_close)
+
+    written = writer.write(_spec(ok=False))
+
+    assert written.path == original.path
+    assert written.path.read_bytes() != original_bytes
+    with zipfile.ZipFile(written.path, "r") as archive:
+        assert archive.testzip() is None
+        assert b'"ok": false' in archive.read("runtime/current-public.json")
+
+
+def test_atomic_write_orders_file_fsync_replace_then_directory_fsync(tmp_path, monkeypatch):
+    import trpg_service.artifact_packages.writer as writer_module
+
+    events = []
+    real_replace = writer_module.os.replace
+
+    def fake_fsync_file(path):
+        assert Path(path).name.endswith(".tmp")
+        events.append("fsync_file")
+
+    def fake_replace(src, dst):
+        assert Path(src).name.endswith(".tmp")
+        assert Path(dst).name == "run_1.turn-0001.run-state.artifact-package.zip"
+        events.append("replace")
+        real_replace(src, dst)
+
+    def fake_fsync_dir(path):
+        assert Path(path) == tmp_path
+        events.append("fsync_dir")
+
+    monkeypatch.setattr(writer_module, "_fsync_file", fake_fsync_file)
+    monkeypatch.setattr(writer_module.os, "replace", fake_replace)
+    monkeypatch.setattr(writer_module, "_fsync_dir", fake_fsync_dir)
+
+    ArtifactPackageWriter(tmp_path).write(_spec())
+
+    assert events == ["fsync_file", "replace", "fsync_dir"]
 
 
 def test_write_leaves_no_orphan_temp_file(tmp_path):

@@ -56,7 +56,10 @@ def _fsync_dir(path: Path) -> None:
         return
 
     try:
-        os.fsync(fd)
+        try:
+            os.fsync(fd)
+        except OSError:
+            return
     finally:
         os.close(fd)
 
