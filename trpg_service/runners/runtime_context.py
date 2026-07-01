@@ -14,6 +14,7 @@ from trpg_service.artifact_packages import (
     AudienceContext,
 )
 from trpg_service.artifact_packages.paths import member_ref_matches
+from trpg_service.runners.tokenizer import HeuristicTokenizer, Tokenizer
 
 
 OVER_CONTEXT_BUDGET = "over_context_budget"
@@ -29,6 +30,7 @@ _REDACTED_LOCAL_PATH = "[redacted-local-path]"
 _REDACTED_LOCAL_PATH_KEY = "[redacted-local-path-key]"
 _REDACTED_PRIVATE_TEXT = "[redacted-private-text]"
 _WINDOWS_DRIVE_PATH_RE = re.compile(r"(?i)(?:^|[^A-Z0-9])([A-Z]:[\\/])")
+_DEFAULT_TOKENIZER = HeuristicTokenizer()
 
 
 @dataclass(frozen=True)
@@ -2437,16 +2439,11 @@ def _copy_context(
     return BudgetedRuntimeContext(**values)
 
 
-def estimate_tokens(value: Any) -> int:
-    """Return a deterministic local estimate, not a provider tokenizer count."""
+def estimate_tokens(value: Any, tokenizer: Tokenizer | None = None) -> int:
+    """Return a token estimate from the shared CJK-aware Tokenizer."""
 
-    stable_json = json.dumps(
-        _to_json_safe(value),
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-    return max(1, (len(stable_json.encode("utf-8")) + 3) // 4)
+    counter = tokenizer or _DEFAULT_TOKENIZER
+    return counter.count(_to_json_safe(value)).tokens
 
 
 def safe_prompt_payload(value: Any) -> dict[str, Any]:

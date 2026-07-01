@@ -259,6 +259,14 @@ def test_estimate_tokens_is_deterministic_for_same_json_payload():
     assert first > 0
 
 
+def test_estimate_tokens_uses_cjk_aware_tokenizer():
+    cjk = {"text": "观测台的钟声" * 40}
+    stable = json.dumps(cjk, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    bytes_over_four = max(1, (len(stable.encode("utf-8")) + 3) // 4)
+
+    assert estimate_tokens(cjk) > bytes_over_four
+
+
 def _member(
     member_id: str,
     *,
