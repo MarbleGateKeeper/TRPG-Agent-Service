@@ -4,13 +4,6 @@ from trpg_service.runners.run_context import RUN_WORLD_SOURCE_DISCIPLINE
 from trpg_service.runners.runtime_context import BudgetedRuntimeContext
 
 
-_RULE_PACKAGE_CONTRACT = (
-    "Vendored rule-engine package entries expose "
-    "resolve(request, state) and run_examples(); "
-    "the model decides when to request resolve_rule, "
-    "then the service executes the package and persists "
-    "valid returned edits/trace."
-)
 _REPAIR_SYSTEM_PROMPT = (
     "Repair the previous TRPG run-turn output so it strictly follows the service "
     "contract. Preserve the same fictional facts and audience routing intent. "
@@ -38,59 +31,6 @@ class RunTurnPromptBuilder:
                         "runtimeContext": budgeted_context.to_prompt_payload(),
                     }
                 ),
-            },
-        ]
-
-    def prompt_messages_from_legacy_context(
-        self,
-        *,
-        run_id: str,
-        input_artifact_ids: list[str],
-        prepared_contexts: list,
-        current_run_state: dict | None,
-        messages: list[dict],
-        tool_results: list[dict],
-    ) -> list[dict]:
-        prepared_bundle_static_contexts = [
-            {
-                "manifest": context.manifest,
-                "scenario": context.scenario,
-                "session": context.session,
-                "rulePackageContract": _RULE_PACKAGE_CONTRACT,
-                "rulePackages": context.rule_packages,
-            }
-            for context in prepared_contexts
-        ]
-        dynamic_context = {
-            "runId": run_id,
-            "inputArtifactIds": input_artifact_ids,
-            "currentRunStates": [
-                context.run_state if current_run_state is None else current_run_state
-                for context in prepared_contexts
-            ],
-            "messages": prompt_safe_messages(messages),
-            "toolResults": tool_results,
-            "materialToolResults": tool_results,
-            "ruleToolResults": [
-                result for result in tool_results if result.get("tool") == "resolve_rule"
-            ],
-        }
-        return [
-            {
-                "role": "system",
-                "content": _system_prompt(),
-            },
-            {
-                "role": "user",
-                "content": _stable_json(
-                    {
-                        "preparedBundleStaticContext": prepared_bundle_static_contexts,
-                    }
-                ),
-            },
-            {
-                "role": "user",
-                "content": _stable_json(dynamic_context),
             },
         ]
 

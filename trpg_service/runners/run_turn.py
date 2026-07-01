@@ -28,6 +28,7 @@ from trpg_service.runners.runtime_context import (
     ResolvedRuntimeContext,
     RuntimeContextBudget,
     RuntimeContextDiagnostics,
+    RuntimeContextMemberDiagnostic,
     RuntimeContextRequest,
     RuntimeContextResolver,
     calibrate_default_tokenizer,
@@ -55,6 +56,15 @@ _WITHHELD_AUDIENCE_TEXT = "Unroutable audience-labelled output withheld."
 _MENTIONED_ID_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_.:-]{1,80}\b")
 _DEFAULT_MAX_OUTPUT_TOKENS = 1500
 _MIN_REPAIR_EXCERPT_CHARS = 0
+_LEGACY_RULE_PACKAGE_CONTRACT = (
+    "Vendored rule-engine package entries expose "
+    "resolve(request, state) and run_examples(); "
+    "the model decides when to request resolve_rule, "
+    "then the service executes the package and persists "
+    "valid returned edits/trace."
+)
+_LEGACY_OVER_MEMBER_BUDGET = "legacy_over_member_budget"
+_LEGACY_OVER_CONTEXT_BUDGET = "legacy_over_context_budget"
 
 
 class RunTurnPromptBudgetError(RuntimeError):
@@ -292,14 +302,7 @@ class RunTurnRunner:
             )
             budgeted_context = resolved_context.context
             prompt_messages = self._prompt_messages(
-                run_id=run_id,
-                input_artifact_ids=input_artifact_ids,
-                prepared_contexts=prepared_contexts,
-                current_run_state=current_run_state,
-                messages=messages,
-                material_tool_results=tool_results,
                 budgeted_context=budgeted_context,
-                prompt_mode=_prompt_mode(resolved_context),
             )
             measurement = _measure_prompt(prompt_messages)
             if measurement["estimated"] <= effective_budget.max_prompt_tokens:
@@ -367,24 +370,8 @@ class RunTurnRunner:
 
     def _prompt_messages(
         self,
-        run_id: str,
-        input_artifact_ids: list[str],
-        prepared_contexts: list,
-        current_run_state: dict | None,
-        messages: list[dict],
-        material_tool_results: list[dict],
         budgeted_context: BudgetedRuntimeContext,
-        prompt_mode: str,
     ) -> list[dict]:
-        if prompt_mode == "legacy_compatible" and prepared_contexts:
-            return self.prompt_builder.prompt_messages_from_legacy_context(
-                run_id=run_id,
-                input_artifact_ids=input_artifact_ids,
-                prepared_contexts=prepared_contexts,
-                current_run_state=current_run_state,
-                messages=messages,
-                tool_results=material_tool_results,
-            )
         return self.prompt_builder.prompt_messages(budgeted_context=budgeted_context)
 
     def _load_legacy_prepared_contexts(self, prepared_bundle_paths: list) -> list:
@@ -452,6 +439,11 @@ class RunTurnRunner:
         budget: RuntimeContextBudget,
     ) -> BudgetedRuntimeContext:
         run_state = current_run_state or _legacy_initial_run_state(prepared_contexts) or {}
+        source_artifacts, truncated_members = _legacy_source_artifacts(
+            input_artifact_ids=input_artifact_ids,
+            prepared_contexts=prepared_contexts,
+            budget=budget,
+        )
         diagnostics = RuntimeContextDiagnostics(
             budget=budget,
             token_estimate=0,
@@ -459,11 +451,12 @@ class RunTurnRunner:
                 f"legacy-prepared-context-{index}"
                 for index, _context in enumerate(prepared_contexts)
             ),
+            truncated_members=truncated_members,
             tool_round_count=len(tool_results),
         )
-        return BudgetedRuntimeContext(
+        context = BudgetedRuntimeContext(
             run_id=run_id,
-            source_artifacts=(),
+            source_artifacts=source_artifacts,
             current_position=(
                 run_state.get("position")
                 if isinstance(run_state, dict) and isinstance(run_state.get("position"), dict)
@@ -485,6 +478,7 @@ class RunTurnRunner:
             tool_results=tuple(tool_results[-budget.max_tool_rounds:]),
             diagnostics=diagnostics,
         )
+        return _fit_legacy_context_to_budget(context, budget=budget)
 
     def _model_request_metadata(
         self,
@@ -615,10 +609,6 @@ class RunTurnRunner:
         )
 
 
-def _prompt_mode(resolved_context: ResolvedRuntimeContext) -> str:
-    return "runtime_context" if resolved_context.uses_artifact_package_v1 else "legacy_compatible"
-
-
 def _measure_prompt(prompt_messages: list[dict]) -> dict:
     count = count_tokens({"messages": prompt_messages})
     return {
@@ -694,6 +684,296 @@ def _legacy_initial_run_state(prepared_contexts: list) -> dict | None:
         if isinstance(run_state, dict):
             return run_state
     return None
+
+
+def _legacy_source_artifacts(
+    *,
+    input_artifact_ids: list[str],
+    prepared_contexts: list,
+    budget: RuntimeContextBudget,
+) -> tuple[tuple[dict, ...], tuple[RuntimeContextMemberDiagnostic, ...]]:
+    if not prepared_contexts:
+        return (
+            tuple(
+                {
+                    "artifactId": artifact_id,
+                    "domainType": "prepared-session",
+                }
+                for artifact_id in input_artifact_ids
+                if isinstance(artifact_id, str) and artifact_id
+            ),
+            (),
+        )
+
+    artifacts: list[dict] = []
+    truncated_members: list[RuntimeContextMemberDiagnostic] = []
+    for index, context in enumerate(prepared_contexts):
+        artifact_id = (
+            input_artifact_ids[index]
+            if index < len(input_artifact_ids) and input_artifact_ids[index]
+            else f"legacy-prepared-context-{index}"
+        )
+        field_budget = _legacy_static_field_budget(budget)
+        artifact = {
+            "artifactId": artifact_id,
+            "domainType": "prepared-session",
+            "bundleType": getattr(context, "bundle_type", "prepared"),
+        }
+        manifest = getattr(context, "manifest", None)
+        if isinstance(manifest, dict):
+            artifact["manifest"] = _fit_legacy_prompt_value(
+                f"{artifact_id}.manifest",
+                manifest,
+                field_budget,
+                truncated_members,
+            )
+        scenario = getattr(context, "scenario", None)
+        if isinstance(scenario, dict):
+            artifact["scenario"] = _fit_legacy_prompt_value(
+                f"{artifact_id}.scenario",
+                scenario,
+                field_budget,
+                truncated_members,
+            )
+        session = getattr(context, "session", None)
+        if isinstance(session, dict):
+            artifact["session"] = _fit_legacy_prompt_value(
+                f"{artifact_id}.session",
+                session,
+                field_budget,
+                truncated_members,
+            )
+        rule_packages = getattr(context, "rule_packages", None)
+        if isinstance(rule_packages, list) and rule_packages:
+            artifact["rulePackageContract"] = _LEGACY_RULE_PACKAGE_CONTRACT
+            artifact["rulePackages"] = _fit_legacy_prompt_value(
+                f"{artifact_id}.rulePackages",
+                rule_packages,
+                field_budget,
+                truncated_members,
+            )
+        artifacts.append(artifact)
+    return tuple(artifacts), tuple(truncated_members)
+
+
+def _legacy_static_field_budget(budget: RuntimeContextBudget) -> int:
+    if budget.max_context_tokens <= 0:
+        return 1
+    return max(1, min(budget.max_member_tokens, budget.max_context_tokens // 4))
+
+
+def _fit_legacy_prompt_value(
+    member_id: str,
+    value,
+    max_tokens: int,
+    truncated_members: list[RuntimeContextMemberDiagnostic],
+):
+    safe_value = safe_prompt_payload({"value": value}).get("value")
+    estimated_tokens = count_tokens(safe_value).tokens
+    if estimated_tokens > max_tokens:
+        truncated_members.append(
+            RuntimeContextMemberDiagnostic(
+                member_id=member_id,
+                reason=_LEGACY_OVER_MEMBER_BUDGET,
+                estimated_tokens=estimated_tokens,
+            )
+        )
+    return _truncate_legacy_prompt_value(safe_value, max_tokens)
+
+
+def _truncate_legacy_prompt_value(value, max_tokens: int):
+    if max_tokens <= 0:
+        return {}
+    if count_tokens(value).tokens <= max_tokens:
+        return value
+    if isinstance(value, str):
+        return _truncate_legacy_string(value, max_tokens)
+    if isinstance(value, list):
+        result = []
+        for item in value:
+            remaining = max(1, max_tokens - count_tokens(result).tokens)
+            item_budget = max(1, min(remaining, max_tokens // 2))
+            candidate_item = _truncate_legacy_prompt_value(item, item_budget)
+            candidate = [*result, candidate_item]
+            if count_tokens(candidate).tokens <= max_tokens:
+                result.append(candidate_item)
+        return result
+    if isinstance(value, dict):
+        return _truncate_legacy_dict(value, max_tokens)
+    return value
+
+
+def _truncate_legacy_dict(value: dict, max_tokens: int) -> dict:
+    result: dict = {}
+    essential_keys = (
+        "id",
+        "scenarioId",
+        "package",
+        "version",
+        "type",
+        "name",
+        "seatId",
+        "pcId",
+        "meta",
+        "playerSetup",
+        "playerCharacters",
+        "seats",
+        "selectedDifficulty",
+        "safety",
+        "summary",
+        "rulePackageContract",
+        "rulePackages",
+        "members",
+        "rulesDocText",
+    )
+    ordered_keys = [
+        key for key in essential_keys if key in value
+    ] + [
+        key for key in value if key not in essential_keys
+    ]
+    for key in ordered_keys:
+        remaining = max(1, max_tokens - count_tokens(result).tokens)
+        candidate_value = _truncate_legacy_prompt_value(value[key], remaining)
+        candidate = {**result, key: candidate_value}
+        if count_tokens(candidate).tokens <= max_tokens:
+            result[key] = candidate_value
+    return result
+
+
+def _truncate_legacy_string(value: str, max_tokens: int) -> str:
+    words = value.split()
+    if not words:
+        return ""
+    result = words[0]
+    if count_tokens(result).tokens > max_tokens:
+        return result[: max(1, max_tokens)]
+    for word in words[1:]:
+        candidate = f"{result} {word}"
+        if count_tokens(candidate).tokens > max_tokens:
+            break
+        result = candidate
+    if result != value:
+        marker = " [truncated]"
+        candidate = f"{result}{marker}"
+        if count_tokens(candidate).tokens <= max_tokens:
+            return candidate
+    return result
+
+
+def _fit_legacy_context_to_budget(
+    context: BudgetedRuntimeContext,
+    *,
+    budget: RuntimeContextBudget,
+) -> BudgetedRuntimeContext:
+    base = _with_legacy_token_estimate(context)
+    if base.diagnostics.token_estimate <= budget.max_context_tokens:
+        return base
+
+    omitted = (
+        *base.diagnostics.omitted_members,
+        RuntimeContextMemberDiagnostic(
+            member_id="legacy-runtime-context",
+            reason=_LEGACY_OVER_CONTEXT_BUDGET,
+            estimated_tokens=base.diagnostics.token_estimate,
+        ),
+    )
+    candidates = (
+        replace(
+            base,
+            recent_history=(),
+            tool_results=(),
+            diagnostics=replace(base.diagnostics, omitted_members=omitted),
+        ),
+        replace(
+            base,
+            source_artifacts=_minimal_legacy_source_artifacts(base.source_artifacts),
+            recent_history=(),
+            run_state_view=_legacy_message_count_view(base.run_state_view),
+            tool_results=(),
+            diagnostics=replace(base.diagnostics, omitted_members=omitted),
+        ),
+        replace(
+            base,
+            source_artifacts=_minimal_legacy_source_artifacts(base.source_artifacts),
+            current_position={},
+            table_state={},
+            recent_history=(),
+            run_state_view={},
+            tool_results=(),
+            diagnostics=replace(base.diagnostics, omitted_members=omitted),
+        ),
+    )
+    result = base
+    for candidate in candidates:
+        result = _with_legacy_token_estimate(candidate)
+        if result.diagnostics.token_estimate <= budget.max_context_tokens:
+            return result
+    return result
+
+
+def _minimal_legacy_source_artifacts(source_artifacts: tuple[dict, ...]) -> tuple[dict, ...]:
+    minimal_artifacts = []
+    for artifact in source_artifacts:
+        minimal: dict = {
+            "artifactId": artifact.get("artifactId"),
+            "domainType": artifact.get("domainType"),
+            "bundleType": artifact.get("bundleType"),
+        }
+        scenario = artifact.get("scenario")
+        if isinstance(scenario, dict):
+            minimal["scenario"] = _legacy_static_summary(
+                scenario,
+                keys=("meta", "playerSetup"),
+            )
+        session = artifact.get("session")
+        if isinstance(session, dict):
+            minimal["session"] = _legacy_static_summary(
+                session,
+                keys=("meta", "playerCharacters", "seats", "safety"),
+            )
+        if "rulePackageContract" in artifact:
+            minimal["rulePackageContract"] = artifact["rulePackageContract"]
+        if "rulePackages" in artifact:
+            minimal["rulePackages"] = _legacy_static_summary(
+                {"rulePackages": artifact["rulePackages"]},
+                keys=("rulePackages",),
+            ).get("rulePackages", [])
+        minimal_artifacts.append(
+            {
+                key: value
+                for key, value in minimal.items()
+                if value not in (None, {}, [])
+            }
+        )
+    return tuple(minimal_artifacts)
+
+
+def _legacy_static_summary(value: dict, *, keys: tuple[str, ...]) -> dict:
+    return {key: value[key] for key in keys if key in value}
+
+
+def _legacy_message_count_view(run_state_view: dict) -> dict:
+    if not isinstance(run_state_view, dict):
+        return {}
+    messages = run_state_view.get("messages")
+    if isinstance(messages, list | tuple):
+        return {"messageCount": len(messages)}
+    return {}
+
+
+def _with_legacy_token_estimate(
+    context: BudgetedRuntimeContext,
+) -> BudgetedRuntimeContext:
+    result = context
+    for _ in range(6):
+        token_estimate = count_tokens(result.to_prompt_payload()).tokens
+        if token_estimate == result.diagnostics.token_estimate:
+            return result
+        result = replace(
+            result,
+            diagnostics=replace(result.diagnostics, token_estimate=token_estimate),
+        )
+    return result
 
 
 def _load_rule_abis(prepared_paths: list) -> tuple[RuleAbi, ...]:

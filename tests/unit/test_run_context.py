@@ -449,51 +449,56 @@ def test_load_prepared_bundle_context_indexes_vendored_rule_packages(tmp_path):
     ]
 
 
-def test_run_turn_prompt_builder_legacy_adapter_keeps_static_context_separate_from_current_state():
-    builder = RunTurnPromptBuilder()
-    bundle_state = {"position": {"location": "observatory"}}
-    current_state = {"position": {"location": "sealed wing"}}
-    context = SimpleNamespace(
-        manifest={"scenarioId": "demo"},
-        scenario={"playerSetup": {"briefSpoilerFree": "A locked observatory waits."}},
-        session={"playerCharacters": [{"id": "pc1", "name": "Lin"}]},
-        run_state=bundle_state,
-        rule_packages=[],
+@pytest.mark.asyncio
+async def test_run_turn_runner_legacy_context_keeps_static_context_separate_from_current_state(
+    tmp_path,
+):
+    bundle = write_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    current_run = tmp_path / "current.run.json"
+    current_run.write_text(
+        json.dumps(
+            {
+                "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
+                "activeScenario": {"scenarioId": "demo"},
+                "worldState": {"overlay": {}},
+                "position": {"scene": "later", "location": "sealed wing"},
+            }
+        ),
+        encoding="utf-8",
     )
+    provider = RecordingProvider()
 
-    messages = builder.prompt_messages_from_legacy_context(
+    await RunTurnRunner(provider=provider).run_turn_output(
         run_id="run_1",
         input_artifact_ids=["art_1", "run_art_1"],
-        prepared_contexts=[context],
-        current_run_state=current_state,
         messages=[{"seat": "s1", "channel": "public", "text": "I listen."}],
-        tool_results=[],
+        prepared_bundle_paths=[bundle],
+        current_run_state_path=current_run,
     )
 
-    static_context = json.loads(messages[1]["content"])
-    dynamic_context = json.loads(messages[2]["content"])
-    assert static_context["preparedBundleStaticContext"][0]["scenario"] == context.scenario
-    assert "sealed wing" not in messages[1]["content"]
-    assert dynamic_context["currentRunStates"] == [current_state]
-    assert dynamic_context["materialToolResults"] == []
+    runtime_context = _runtime_context_payload(provider.requests[0].messages)
+    source_artifact = runtime_context["sourceArtifacts"][0]
+    source_text = json.dumps(source_artifact, ensure_ascii=False, sort_keys=True)
+    assert source_artifact["scenario"]["playerSetup"] == {
+        "briefSpoilerFree": "A locked observatory waits."
+    }
+    assert "sealed wing" not in source_text
+    assert runtime_context["currentPosition"] == {
+        "scene": "later",
+        "location": "sealed wing",
+    }
+    assert runtime_context["toolResults"] == []
 
 
-def test_run_turn_prompt_builder_legacy_adapter_excludes_message_ids_from_prompt():
-    builder = RunTurnPromptBuilder()
-    context = SimpleNamespace(
-        manifest={"scenarioId": "demo"},
-        scenario={"playerSetup": {"briefSpoilerFree": "A locked observatory waits."}},
-        session={"playerCharacters": [{"id": "pc1", "name": "Lin"}]},
-        run_state={"position": {"location": "observatory"}},
-        rule_packages=[],
-    )
+@pytest.mark.asyncio
+async def test_run_turn_runner_legacy_context_excludes_message_ids_from_prompt(tmp_path):
+    bundle = write_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
     sentinel = "MSG_ID_SENTINEL_NEVER_PROMPT"
+    provider = RecordingProvider()
 
-    messages = builder.prompt_messages_from_legacy_context(
+    await RunTurnRunner(provider=provider).run_turn_output(
         run_id="run_1",
         input_artifact_ids=["art_1", "run_art_1"],
-        prepared_contexts=[context],
-        current_run_state=None,
         messages=[
             {
                 "seat": "s1",
@@ -502,13 +507,14 @@ def test_run_turn_prompt_builder_legacy_adapter_excludes_message_ids_from_prompt
                 "messageId": sentinel,
             }
         ],
-        tool_results=[],
+        prepared_bundle_paths=[bundle],
     )
 
+    messages = provider.requests[0].messages
     prompt_text = "\n".join(message["content"] for message in messages)
-    dynamic_context = json.loads(messages[2]["content"])
+    runtime_context = _runtime_context_payload(messages)
     assert sentinel not in prompt_text
-    assert dynamic_context["messages"] == [
+    assert runtime_context["runStateView"]["messages"] == [
         {"seat": "s1", "channel": "public", "text": "I listen."}
     ]
 
@@ -1215,21 +1221,25 @@ async def test_run_turn_runner_keeps_prepared_context_as_stable_prompt_prefix(tm
 
     first_messages = provider.requests[0].messages
     second_messages = provider.requests[1].messages
-    assert len(first_messages) == 3
+    assert len(first_messages) == 2
     assert first_messages[0] == second_messages[0]
-    assert first_messages[1] == second_messages[1]
-    static_context = json.loads(first_messages[1]["content"])
-    dynamic_context = json.loads(first_messages[2]["content"])
-    assert "preparedBundleStaticContext" in static_context
-    assert dynamic_context["runId"] == "run_1"
-    assert "preparedBundleStaticContext" in first_messages[1]["content"]
-    assert "A locked observatory waits." in first_messages[1]["content"]
-    assert "Lin" in first_messages[1]["content"]
-    assert "first chamber" not in first_messages[1]["content"]
-    assert "second chamber" not in first_messages[1]["content"]
-    assert "first chamber" in first_messages[2]["content"]
-    assert "second chamber" in second_messages[2]["content"]
-    assert first_messages[2] != second_messages[2]
+    first_context = _runtime_context_payload(first_messages)
+    second_context = _runtime_context_payload(second_messages)
+    source_text = json.dumps(
+        first_context["sourceArtifacts"],
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    assert first_context["sourceArtifacts"] == second_context["sourceArtifacts"]
+    assert first_context["runId"] == "run_1"
+    assert "preparedBundleStaticContext" not in first_messages[1]["content"]
+    assert "A locked observatory waits." in source_text
+    assert "Lin" in source_text
+    assert "first chamber" not in source_text
+    assert "second chamber" not in source_text
+    assert first_context["currentPosition"]["location"] == "first chamber"
+    assert second_context["currentPosition"]["location"] == "second chamber"
+    assert first_context["currentPosition"] != second_context["currentPosition"]
 
 
 @pytest.mark.asyncio
@@ -1407,9 +1417,8 @@ async def test_run_turn_runner_lets_model_request_material_before_narrating(tmp_
             "reason": "Need the referenced rule note before resolving the action.",
         }
     ]
-    second_prompt = provider.requests[1].messages[2]["content"]
+    second_prompt = provider.requests[1].messages[1]["content"]
     assert "toolResults" in second_prompt
-    assert "materialToolResults" in second_prompt
     assert "shadows answer first" in second_prompt
     assert output.envelopes[0].kind == "public"
     assert output.envelopes[0].text == "The lens follows the eclipse rule from the note."
@@ -1477,7 +1486,7 @@ async def test_run_turn_runner_lets_model_request_web_search_before_narrating(tm
             "reason": "Need a reference before resolving the improvised action.",
         }
     ]
-    second_prompt = provider.requests[1].messages[2]["content"]
+    second_prompt = provider.requests[1].messages[1]["content"]
     assert "我按某个民俗里的月食钟楼传说去敲钟" in second_prompt
     assert "toolResults" in second_prompt
     assert "Eclipse folklore often frames delayed bells" in second_prompt
@@ -1525,8 +1534,8 @@ async def test_run_turn_runner_lets_model_request_rule_resolution_before_narrati
     )
 
     assert len(provider.requests) == 2
-    second_prompt = provider.requests[1].messages[2]["content"]
-    assert "ruleToolResults" in second_prompt
+    second_prompt = provider.requests[1].messages[1]["content"]
+    assert "toolResults" in second_prompt
     assert "req_rule" in second_prompt
     assert "clean-success" in second_prompt
     assert "opening" in second_prompt
@@ -1610,9 +1619,9 @@ async def test_run_turn_runner_allows_chained_model_tool_requests(tmp_path):
             "query": "rusted observatory lock omen",
         }
     ]
-    third_prompt = provider.requests[2].messages[2]["content"]
+    third_prompt = provider.requests[2].messages[1]["content"]
     assert "Rusted observatory locks are read as delayed warnings" in third_prompt
-    assert "ruleToolResults" in third_prompt
+    assert "toolResults" in third_prompt
     assert "clean-success" in third_prompt
     assert output.envelopes[0].text == "The searched omen and clean check open the lock."
     assert output.run_state_patch == {
@@ -1870,10 +1879,14 @@ async def test_run_turn_runner_uses_current_run_state_over_bundle_initial_state(
         current_run_state_path=current_run,
     )
 
-    user_content = provider.requests[0].messages[2]["content"]
+    user_content = provider.requests[0].messages[1]["content"]
+    runtime_context = _runtime_context_payload(provider.requests[0].messages)
     assert "sealed wing" in user_content
     assert "The sealed wing was opened." in user_content
-    assert "'location': 'observatory'" not in user_content
+    assert runtime_context["currentPosition"] == {
+        "scene": "later",
+        "location": "sealed wing",
+    }
 
 
 @pytest.mark.asyncio
