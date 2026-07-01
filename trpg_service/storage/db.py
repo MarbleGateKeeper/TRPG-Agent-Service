@@ -24,6 +24,11 @@ ARTIFACT_PACKAGE_COLUMNS = {
     "owner_user_id": "VARCHAR(64)",
     "stage_session_id": "VARCHAR(64)",
 }
+RUN_DURABILITY_COLUMNS = {
+    "last_applied_turn_key": "VARCHAR(80)",
+    "lease_token": "VARCHAR(64)",
+    "lease_expires_at": "DATETIME",
+}
 
 
 def create_sqlite_engine(url: str) -> Engine:
@@ -38,6 +43,7 @@ def create_sqlite_engine(url: str) -> Engine:
 def create_tables(engine: Engine) -> None:
     Base.metadata.create_all(engine)
     _migrate_artifact_package_columns(engine)
+    _migrate_run_durability_columns(engine)
     _migrate_active_build_workbench_index(engine)
     _migrate_build_workbench_token_indexes(engine)
 
@@ -104,6 +110,28 @@ def _migrate_artifact_package_columns(engine: Engine) -> None:
         for column_name, column_type in missing_columns.items():
             connection.execute(
                 text(f"ALTER TABLE artifacts ADD COLUMN {column_name} {column_type}")
+            )
+
+
+def _migrate_run_durability_columns(engine: Engine) -> None:
+    if engine.dialect.name != "sqlite":
+        return
+    if not _sqlite_table_exists(engine, "runs"):
+        return
+
+    existing_columns = _sqlite_table_columns(engine, "runs")
+    missing_columns = {
+        column_name: column_type
+        for column_name, column_type in RUN_DURABILITY_COLUMNS.items()
+        if column_name not in existing_columns
+    }
+    if not missing_columns:
+        return
+
+    with engine.begin() as connection:
+        for column_name, column_type in missing_columns.items():
+            connection.execute(
+                text(f"ALTER TABLE runs ADD COLUMN {column_name} {column_type}")
             )
 
 
