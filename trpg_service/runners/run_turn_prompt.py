@@ -61,7 +61,7 @@ class RunTurnPromptBuilder:
                 context.run_state if current_run_state is None else current_run_state
                 for context in prepared_contexts
             ],
-            "messages": messages,
+            "messages": prompt_safe_messages(messages),
             "toolResults": tool_results,
             "materialToolResults": tool_results,
             "ruleToolResults": [
@@ -113,6 +113,17 @@ class RunTurnPromptBuilder:
                 ),
             },
         ]
+
+
+def prompt_safe_messages(messages: list[dict]) -> list[dict]:
+    safe_messages: list[dict] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        safe_messages.append(
+            {key: value for key, value in message.items() if key != "messageId"}
+        )
+    return safe_messages
 
 
 def _stable_json(value) -> str:

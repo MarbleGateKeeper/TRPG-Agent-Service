@@ -35,7 +35,10 @@ from trpg_service.runners.runtime_context import (
 from trpg_service.runners.rule_tools import resolve_rule_request
 from trpg_service.runners.run_turn_output import RunTurnOutput, split_run_state_patch
 from trpg_service.runners.run_turn_parser import parse_run_turn_output
-from trpg_service.runners.run_turn_prompt import RunTurnPromptBuilder
+from trpg_service.runners.run_turn_prompt import (
+    RunTurnPromptBuilder,
+    prompt_safe_messages,
+)
 from trpg_service.runners.run_turn_safety import (
     SafetyTerms,
     apply_safety_gate,
@@ -91,6 +94,7 @@ class RunTurnRunner:
     ) -> RunTurnOutput:
         prepared_paths = prepared_bundle_paths or []
         prepared_contexts = self._load_legacy_prepared_contexts(prepared_paths)
+        prompt_messages_input = prompt_safe_messages(messages)
         current_run_state = (
             load_run_state(current_run_state_path) if current_run_state_path is not None else None
         )
@@ -101,7 +105,7 @@ class RunTurnRunner:
             prepared_bundle_paths=prepared_paths,
             prepared_contexts=prepared_contexts,
             current_run_state=current_run_state,
-            messages=messages,
+            messages=prompt_messages_input,
             tool_results=[],
             budget=budget,
         )
@@ -111,7 +115,7 @@ class RunTurnRunner:
             input_artifact_ids=input_artifact_ids,
             prepared_contexts=prepared_contexts,
             current_run_state=current_run_state,
-            messages=messages,
+            messages=prompt_messages_input,
             material_tool_results=[],
             budgeted_context=budgeted_context,
             prompt_mode=_prompt_mode(resolved_context),
@@ -152,7 +156,7 @@ class RunTurnRunner:
                 prepared_bundle_paths=prepared_paths,
                 prepared_contexts=prepared_contexts,
                 current_run_state=current_run_state,
-                messages=messages,
+                messages=prompt_messages_input,
                 tool_results=tool_results,
                 budget=budget,
             )
@@ -162,7 +166,7 @@ class RunTurnRunner:
                 input_artifact_ids=input_artifact_ids,
                 prepared_contexts=prepared_contexts,
                 current_run_state=current_run_state,
-                messages=messages,
+                messages=prompt_messages_input,
                 material_tool_results=tool_results,
                 budgeted_context=budgeted_context,
                 prompt_mode=_prompt_mode(resolved_context),

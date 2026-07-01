@@ -36,6 +36,7 @@ def make_settings(tmp_path, **overrides) -> Settings:
 def make_memory_runtime_app(tmp_path, **overrides):
     app = create_app(settings=make_settings(tmp_path, **overrides))
     app.state.floor_runtime.context_resolver = None
+    app.state.floor_runtime.run_state_store = None
     return app
 
 
@@ -1151,6 +1152,7 @@ def test_napcat_websocket_persists_outbox_actions_and_receipts(tmp_path):
     settings = make_settings(tmp_path)
     app = create_app(settings=settings)
     app.state.floor_runtime.context_resolver = None
+    app.state.floor_runtime.run_state_store = None
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
@@ -1209,6 +1211,7 @@ def test_napcat_websocket_replays_only_pending_outbox_after_restart(tmp_path):
     settings = make_settings(tmp_path, trpg_db_url=db_url)
     app = create_app(settings=settings)
     app.state.floor_runtime.context_resolver = None
+    app.state.floor_runtime.run_state_store = None
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
@@ -1248,6 +1251,7 @@ def test_napcat_websocket_replays_only_pending_outbox_after_restart(tmp_path):
 
     restarted_app = create_app(settings=make_settings(tmp_path, trpg_db_url=db_url))
     restarted_app.state.floor_runtime.context_resolver = None
+    restarted_app.state.floor_runtime.run_state_store = None
     restarted_client = TestClient(restarted_app)
 
     with restarted_client.websocket_connect("/ws/napcat") as websocket:
@@ -1408,6 +1412,7 @@ def test_napcat_websocket_deduplicates_replayed_inbound_message_ids_after_restar
     db_url = f"sqlite:///{tmp_path / 'service.db'}"
     app = create_app(settings=make_settings(tmp_path, trpg_db_url=db_url))
     app.state.floor_runtime.context_resolver = None
+    app.state.floor_runtime.run_state_store = None
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:
@@ -1436,6 +1441,7 @@ def test_napcat_websocket_deduplicates_replayed_inbound_message_ids_after_restar
 
     restarted_app = create_app(settings=make_settings(tmp_path, trpg_db_url=db_url))
     restarted_app.state.floor_runtime.context_resolver = None
+    restarted_app.state.floor_runtime.run_state_store = None
     restarted_app.state.floor_runtime.provider = RecordingProvider()
     restarted_client = TestClient(restarted_app)
 
@@ -1482,6 +1488,7 @@ def test_napcat_websocket_uses_configured_fake_provider_response(tmp_path):
     )
     app = create_app(settings=settings)
     app.state.floor_runtime.context_resolver = None
+    app.state.floor_runtime.run_state_store = None
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat") as websocket:

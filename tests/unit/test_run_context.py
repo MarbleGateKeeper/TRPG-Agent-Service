@@ -478,6 +478,41 @@ def test_run_turn_prompt_builder_legacy_adapter_keeps_static_context_separate_fr
     assert dynamic_context["materialToolResults"] == []
 
 
+def test_run_turn_prompt_builder_legacy_adapter_excludes_message_ids_from_prompt():
+    builder = RunTurnPromptBuilder()
+    context = SimpleNamespace(
+        manifest={"scenarioId": "demo"},
+        scenario={"playerSetup": {"briefSpoilerFree": "A locked observatory waits."}},
+        session={"playerCharacters": [{"id": "pc1", "name": "Lin"}]},
+        run_state={"position": {"location": "observatory"}},
+        rule_packages=[],
+    )
+    sentinel = "MSG_ID_SENTINEL_NEVER_PROMPT"
+
+    messages = builder.prompt_messages_from_legacy_context(
+        run_id="run_1",
+        input_artifact_ids=["art_1", "run_art_1"],
+        prepared_contexts=[context],
+        current_run_state=None,
+        messages=[
+            {
+                "seat": "s1",
+                "channel": "public",
+                "text": "I listen.",
+                "messageId": sentinel,
+            }
+        ],
+        tool_results=[],
+    )
+
+    prompt_text = "\n".join(message["content"] for message in messages)
+    dynamic_context = json.loads(messages[2]["content"])
+    assert sentinel not in prompt_text
+    assert dynamic_context["messages"] == [
+        {"seat": "s1", "channel": "public", "text": "I listen."}
+    ]
+
+
 def test_run_turn_prompt_builder_consumes_budgeted_runtime_context():
     builder = RunTurnPromptBuilder()
     budgeted_context = BudgetedRuntimeContext(

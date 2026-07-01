@@ -3,6 +3,7 @@ import pytest
 from trpg_service.adapters.napcat.onebot_events import normalize_event
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.ai.providers.fake import FakeModelProvider
+from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.floor.runtime import FloorRuntime, RuntimeContext
 from trpg_service.runners.locks import RunLockRegistry
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
@@ -83,6 +84,29 @@ class RecordingRunStateStore:
                 runtime_context_diagnostics,
             )
         )
+        return PersistTurnResult(artifact_id="art_recorded", held=False)
+
+
+class FailingRunStateStore(RecordingRunStateStore):
+    def persist_turn(
+        self,
+        run_id,
+        messages,
+        envelopes,
+        run_state_patch=None,
+        run_state_invariant_context=None,
+        runtime_context_diagnostics=None,
+    ):
+        self.persisted_turns.append(
+            (
+                run_id,
+                messages,
+                envelopes,
+                run_state_patch,
+                runtime_context_diagnostics,
+            )
+        )
+        return None
 
 
 class HoldingRunStateStore(RecordingRunStateStore):
@@ -411,7 +435,11 @@ async def test_go_persists_runtime_context_diagnostics_with_turn():
             "channel": "public",
             "text": "I listen.",
             "messageId": "301",
-        }
+        },
+        {
+            "channel": "settlement",
+            "messageId": "302",
+        },
     ]
     runtime_diagnostics = persisted[4]
     assert runtime_diagnostics["budget"]["max_tool_rounds"] == 3
@@ -436,6 +464,71 @@ async def test_go_reopens_batch_and_delivers_nothing_when_state_store_holds():
     assert len(run_state_store.persisted_turns) == 1
     assert runtime.batcher.open_batches["run_1"].message_ids == ["301"]
     assert runtime.outbox.items == {}
+
+
+@pytest.mark.asyncio
+async def test_go_reopens_batch_and_delivers_nothing_when_persistence_returns_none():
+    run_state_store = FailingRunStateStore()
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": "〔公开〕The door opens."}),
+        run_state_store=run_state_store,
+    )
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I listen.", user_id=200, message_id=301))
+
+    actions = await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
+
+    assert actions == []
+    assert len(runtime.provider.requests) == 1
+    assert len(run_state_store.persisted_turns) == 1
+    assert runtime.batcher.open_batches["run_1"].message_ids == ["301"]
+    assert runtime.outbox.items == {}
+
+
+@pytest.mark.asyncio
+async def test_trigger_only_go_turns_advance_by_trigger_id_and_replay_dedups(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'trigger_only.db'}")
+    create_tables(engine)
+    artifact_root = tmp_path / "artifacts"
+    with session_scope(engine) as session:
+        run, _artifact = create_run_from_state(session, tmp_path, base_run_state())
+        run_id = run.id
+        table_id = run.table_id
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": "〔公开〕A quiet beat."}),
+        table_id=table_id,
+        run_id=run_id,
+        run_state_store=DatabaseRunStateStore(engine, artifact_root),
+    )
+
+    first_actions = await runtime.handle_event(
+        group_message("/go", user_id=200, message_id=301)
+    )
+    second_actions = await runtime.handle_event(
+        group_message("/go", user_id=200, message_id=302)
+    )
+
+    with session_scope(engine) as session:
+        after_second = get_run(session, run_id)
+        current_after_second = after_second.current_run_artifact_id
+        turn_after_second = after_second.turn_index
+    replay = DatabaseRunStateStore(engine, artifact_root).persist_turn(
+        run_id,
+        [{"channel": "settlement", "messageId": "302"}],
+        [AudienceEnvelope(kind="public", text="A quiet beat.")],
+    )
+    with session_scope(engine) as session:
+        after_replay = get_run(session, run_id)
+        turn_after_replay = after_replay.turn_index
+        current_after_replay = after_replay.current_run_artifact_id
+
+    assert first_actions
+    assert second_actions
+    assert turn_after_second == 2
+    assert replay is not None
+    assert replay.artifact_id == current_after_second
+    assert turn_after_replay == turn_after_second
+    assert current_after_replay == current_after_second
 
 
 @pytest.mark.asyncio

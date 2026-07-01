@@ -82,6 +82,14 @@ class RunSettlementController:
             for message_id in batch.message_ids
             if message_id in messages
         ]
+        persistence_messages = list(turn_messages)
+        if trigger.message_id is not None:
+            persistence_messages.append(
+                {
+                    "channel": "settlement",
+                    "messageId": str(trigger.message_id),
+                }
+            )
         try:
             run_turn_output = await RunTurnRunner(
                 provider=provider,
@@ -135,13 +143,13 @@ class RunSettlementController:
         if run_state_store is not None:
             persisted = run_state_store.persist_turn(
                 context.run_id,
-                turn_messages,
+                persistence_messages,
                 envelopes,
                 run_turn_output.run_state_patch,
                 run_turn_output.run_state_invariant_context,
                 run_turn_output.runtime_context_diagnostics,
             )
-            if persisted is not None and getattr(persisted, "held", False):
+            if persisted is None or getattr(persisted, "held", False):
                 batcher.reopen(batch)
                 return []
         plan = create_delivery_plan(context.table_id, envelopes)

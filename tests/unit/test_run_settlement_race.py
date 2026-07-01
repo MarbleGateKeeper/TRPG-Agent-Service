@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from sqlalchemy import inspect
@@ -17,6 +18,7 @@ from trpg_service.storage.repositories import (
     advance_run_current_artifact,
     create_run,
     create_table,
+    get_artifact,
     get_run,
     release_run_settlement_lease,
 )
@@ -311,3 +313,65 @@ def test_replayed_turn_key_is_a_no_op_and_returns_existing_artifact(tmp_path):
 
     assert turn_after_replay == turn_after_first == 1
     assert current_after_replay == current_after_first
+
+
+def test_cas_loser_writes_distinct_orphan_without_overwriting_winner_package(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'cas_loser_orphan.db'}")
+    create_tables(engine)
+    artifact_root = tmp_path / "artifacts"
+    artifact_root.mkdir()
+    with session_scope(engine) as session:
+        run, _ = create_run_from_state(session, tmp_path, base_run_state())
+        run_id = run.id
+
+    with Session(engine) as stale_session:
+        stale_run = get_run(stale_session, run_id)
+        assert stale_run.turn_index == 0
+
+        with session_scope(engine) as winner_session:
+            winner = register_next_run_after_turn(
+                session=winner_session,
+                artifact_root=artifact_root,
+                run_id=run_id,
+                messages=[
+                    {
+                        "seat": "s1",
+                        "channel": "public",
+                        "text": "winner",
+                        "messageId": "m_winner",
+                    }
+                ],
+                envelopes=[AudienceEnvelope(kind="public", text="Winner bytes.")],
+            )
+            assert winner is not None
+            assert winner.artifact_id is not None
+            winner_artifact = get_artifact(winner_session, winner.artifact_id)
+            winner_path = Path(winner_artifact.path)
+            winner_bytes = winner_path.read_bytes()
+            winner_sha = winner_artifact.sha256
+
+        loser = register_next_run_after_turn(
+            session=stale_session,
+            artifact_root=artifact_root,
+            run_id=run_id,
+            messages=[
+                {
+                    "seat": "s1",
+                    "channel": "public",
+                    "text": "loser",
+                    "messageId": "m_loser",
+                }
+            ],
+            envelopes=[AudienceEnvelope(kind="public", text="Loser bytes.")],
+        )
+        stale_session.commit()
+
+    package_paths = sorted((artifact_root / "runs" / run_id).glob("*.artifact-package.zip"))
+    assert loser is None
+    assert len(package_paths) >= 2
+    assert winner_path in package_paths
+    assert winner_path.read_bytes() == winner_bytes
+    with session_scope(engine) as session:
+        current_artifact = get_artifact(session, get_run(session, run_id).current_run_artifact_id)
+        assert current_artifact.path == str(winner_path)
+        assert current_artifact.sha256 == winner_sha

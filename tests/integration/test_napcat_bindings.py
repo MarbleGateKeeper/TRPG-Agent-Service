@@ -493,6 +493,7 @@ def test_create_and_list_napcat_group_binding_api(tmp_path):
 
 def test_napcat_runtime_uses_group_binding_for_table_and_run(tmp_path):
     app = create_app(settings=Settings(trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}"))
+    app.state.floor_runtime.run_state_store = None
     client = TestClient(app)
     table_id, run_id = create_table_and_run(client)
     client.post(
@@ -603,6 +604,7 @@ def test_napcat_leave_releases_joined_seat_and_private_context(tmp_path):
 
 def test_napcat_private_message_uses_joined_group_run_context(tmp_path):
     app = create_app(settings=Settings(trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}"))
+    app.state.floor_runtime.run_state_store = None
     client = TestClient(app)
     table_id, run_id = create_table_and_run(client)
     client.post(
@@ -653,6 +655,7 @@ def test_napcat_private_message_uses_joined_group_run_context(tmp_path):
 
 def test_napcat_swap_transfers_joined_seat_to_mentioned_user(tmp_path):
     app = create_app(settings=Settings(trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}"))
+    app.state.floor_runtime.run_state_store = None
     client = TestClient(app)
     table_id, run_id = create_table_and_run(client)
     client.post(
@@ -804,6 +807,7 @@ def test_napcat_private_message_uses_persisted_seat_binding_after_restart(tmp_pa
         websocket.receive_json()
 
     restarted_app = create_app(settings=Settings(trpg_db_url=db_url))
+    restarted_app.state.floor_runtime.run_state_store = None
     restarted_client = TestClient(restarted_app)
 
     with restarted_client.websocket_connect("/ws/napcat") as websocket:
@@ -871,6 +875,7 @@ def test_napcat_swapped_seat_binding_survives_restart(tmp_path):
         websocket.receive_json()
 
     restarted_app = create_app(settings=Settings(trpg_db_url=db_url))
+    restarted_app.state.floor_runtime.run_state_store = None
     restarted_client = TestClient(restarted_app)
 
     with restarted_client.websocket_connect("/ws/napcat") as websocket:

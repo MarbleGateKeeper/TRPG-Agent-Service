@@ -276,7 +276,7 @@ def register_next_run_after_turn(
     try:
         written = _write_run_state_package(
             target_dir=target_dir,
-            package_id=f"{run_id}.turn-{turn_seq:04d}.run-state",
+            package_id=f"{run_id}.turn-{turn_seq:04d}.{lease_token}.run-state",
             title=f"{run_id} turn {turn_seq} run state",
             run_state=run_state,
             public_session_log=session_log,
