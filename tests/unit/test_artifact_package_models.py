@@ -206,6 +206,23 @@ def test_member_allows_playability_quality_roles():
         assert member.role == role
 
 
+def test_member_allows_audit_state_evolution_role():
+    member = ArtifactMember(
+        id="audit.state-evolution",
+        path="audit/state-evolution.json",
+        role="audit-state-evolution",
+        media_type="application/json",
+        schema=None,
+        sha256="1" * 64,
+        size_bytes=1,
+        visibility="audit",
+        summary="Run state evolution outcome.",
+        read_priority="audit-only",
+    )
+
+    assert member.role == "audit-state-evolution"
+
+
 def test_spec_members_are_isolated_from_original_list_mutation():
     member = ArtifactMember(
         id="scenario.main",

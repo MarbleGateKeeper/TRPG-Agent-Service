@@ -189,6 +189,11 @@ def read_run_package(path: str | Path) -> dict:
         }
 
 
+def read_state_evolution(path) -> dict:
+    with ZipFile(Path(path), "r") as archive:
+        return json.loads(archive.read("audit/state-evolution.json").decode("utf-8"))
+
+
 def base_run_state(**overrides) -> dict:
     run_state = {
         "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
@@ -232,6 +237,109 @@ def test_register_next_run_persists_patch_rejection_audit_trace(
     assert "value" not in trace_entry["rejectedEdits"][0]
     assert run.current_run_artifact_id == next_artifact.id
     assert run.turn_index == 1
+
+
+def test_register_next_run_records_state_did_not_evolve_on_narration_safe_reject(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
+
+    next_artifact = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="The door stays closed.")],
+        run_state_patch={
+            "edits": [{"op": "set", "path": "meta.schemaVersion", "value": "999"}]
+        },
+    )
+
+    assert next_artifact is not None
+    package = read_run_package(next_artifact.path)
+    assert package["patch_trace"][0]["status"] == "rejected"
+    assert package["public_log"]
+    evolution = read_state_evolution(next_artifact.path)
+    assert evolution["stateEvolved"] is False
+    assert evolution["reason"] == "run_state_patch_rejected"
+    assert evolution["patchSupplied"] is True
+    assert evolution["rejectedReasonCodes"] == [RUN_STATE_PATCH_FORBIDDEN_PATH]
+    assert evolution["safeVisibleOutputAllowed"] is True
+    assert evolution["turn"] == 1
+
+
+def test_register_next_run_records_no_patch_supplied_divergence(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
+
+    next_artifact = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="A quiet beat.")],
+    )
+
+    assert next_artifact is not None
+    evolution = read_state_evolution(next_artifact.path)
+    assert evolution["stateEvolved"] is False
+    assert evolution["reason"] == "no_patch_supplied"
+    assert evolution["patchSupplied"] is False
+    assert evolution["rejectedReasonCodes"] == []
+
+
+def test_register_next_run_records_state_evolved_true_on_accepted_patch(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
+
+    next_artifact = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="Rain starts.")],
+        run_state_patch={
+            "edits": [{"op": "set", "path": "worldState.overlay.weather", "value": "rain"}]
+        },
+    )
+
+    assert next_artifact is not None
+    package = read_run_package(next_artifact.path)
+    assert package["gm_state"]["worldState"]["overlay"]["weather"] == "rain"
+    evolution = read_state_evolution(next_artifact.path)
+    assert evolution["stateEvolved"] is True
+    assert evolution["reason"] == "state_evolved"
+    assert evolution["rejectedReasonCodes"] == []
+
+
+def test_state_evolution_member_never_contains_player_text(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    sentinel = "PRIVATE_SENTINEL_DO_NOT_PUBLISH"
+    run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
+
+    next_artifact = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[{"seat": "s1", "channel": "public", "text": sentinel}],
+        envelopes=[AudienceEnvelope(kind="public", text=sentinel)],
+        run_state_patch={"edits": [{"op": "add", "path": "pending", "value": sentinel}]},
+    )
+
+    assert next_artifact is not None
+    evolution_text = json.dumps(read_state_evolution(next_artifact.path), ensure_ascii=False)
+    assert sentinel not in evolution_text
 
 
 def test_register_next_run_persists_runtime_context_diagnostics_audit_summary(

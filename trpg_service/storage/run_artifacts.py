@@ -121,6 +121,15 @@ def register_next_run_after_turn(
         run_state.get("contentExtensions")
     )
     turn_seq = run.turn_index + 1
+    state_evolution = {
+        "turn": turn_seq,
+        "stateEvolved": False,
+        "reason": "no_patch_supplied",
+        "patchSupplied": run_state_patch is not None,
+        "rejectedReasonCodes": [],
+        "safeVisibleOutputAllowed": True,
+        "strictHold": False,
+    }
     patch_trace = []
     invariant_context = _run_state_invariant_context(
         session,
@@ -138,7 +147,12 @@ def register_next_run_after_turn(
             validation,
             prefiltered_rejections=invariant_context.rejected_patch_traces,
         )
+        state_evolution["safeVisibleOutputAllowed"] = (
+            validation.safe_visible_output_allowed
+        )
         if not validation.ok:
+            state_evolution["reason"] = "run_state_patch_rejected"
+            state_evolution["rejectedReasonCodes"] = list(validation.reasons)
             if not validation.safe_visible_output_allowed:
                 return None
         elif validation.accepted_patch:
@@ -154,8 +168,10 @@ def register_next_run_after_turn(
                 run_state,
             ):
                 return None
+            state_evolution["stateEvolved"] = True
+            state_evolution["reason"] = "state_evolved"
         elif validation.accepted_patch is None:
-            return None
+            state_evolution["reason"] = "accepted_empty"
     _append_private_package_logs(private_logs, envelopes, turn_seq, run_state)
     session_log = list(public_session_log)
     public_entry = (
@@ -186,6 +202,7 @@ def register_next_run_after_turn(
         runtime_context_diagnostics=_safe_runtime_context_diagnostics(
             runtime_context_diagnostics
         ),
+        state_evolution=state_evolution,
         source={
             "type": "run-turn-live-save",
             "sourceArtifactId": current_artifact.id,
@@ -635,6 +652,23 @@ def _safe_runtime_context_diagnostics(value) -> dict:
     }
 
 
+def _safe_state_evolution(value: dict) -> dict:
+    reason_codes = [
+        code
+        for code in value.get("rejectedReasonCodes", [])
+        if _safe_reason_code(code) is not None
+    ]
+    return {
+        "turn": _positive_int(value.get("turn")),
+        "stateEvolved": bool(value.get("stateEvolved")),
+        "reason": _safe_reason_code(value.get("reason")) or "state_evolved",
+        "patchSupplied": bool(value.get("patchSupplied")),
+        "rejectedReasonCodes": reason_codes,
+        "safeVisibleOutputAllowed": bool(value.get("safeVisibleOutputAllowed")),
+        "strictHold": bool(value.get("strictHold")),
+    }
+
+
 def _safe_runtime_member_diagnostics(value) -> list[dict]:
     if not isinstance(value, list):
         return []
@@ -762,6 +796,7 @@ def _write_run_state_package(
     rule_trace: list,
     runtime_context_diagnostics: dict,
     source: dict,
+    state_evolution: dict | None = None,
 ):
     public_state = _public_run_state(run_state, public_session_log)
     gm_state = deepcopy(run_state)
@@ -850,6 +885,24 @@ def _write_run_state_package(
         "audit.rule-trace": rule_trace,
         "audit.runtime-context-diagnostics": runtime_context_diagnostics,
     }
+    if state_evolution is not None:
+        members.append(
+            _package_member(
+                "audit.state-evolution",
+                "audit/state-evolution.json",
+                "audit-state-evolution",
+                "Run state evolution outcome for the settled turn.",
+                visibility="audit",
+                read_priority="audit-only",
+            )
+        )
+        visibility_rules.extend(
+            [
+                VisibilityRule(member="audit.state-evolution", audience="audit"),
+                VisibilityRule(member="audit.state-evolution", audience="gm"),
+            ]
+        )
+        member_contents["audit.state-evolution"] = _safe_state_evolution(state_evolution)
     for seat_id, log_entries in sorted(private_logs.items()):
         if not log_entries:
             continue
@@ -887,6 +940,11 @@ def _write_run_state_package(
                         "session-log.public",
                         "audit.patch-trace",
                         "audit.rule-trace",
+                        *(
+                            ["audit.state-evolution"]
+                            if state_evolution is not None
+                            else []
+                        ),
                     ],
                     "readOnDemand": [
                         member.id
