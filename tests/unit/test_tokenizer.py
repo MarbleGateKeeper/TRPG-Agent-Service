@@ -18,6 +18,16 @@ class _JsonPayload:
         return {"kind": "json-payload", "enabled": True}
 
 
+class _CountingProvider:
+    def count_tokens(self, text: str) -> int:
+        return 999
+
+
+class _InvalidCountingProvider:
+    def count_tokens(self, text: str) -> int:
+        return 0
+
+
 def test_heuristic_counts_cjk_above_bytes_over_four():
     payload = {"scene": "观测台的钟声再次响起，守望者被惊动了" * 8}
 
@@ -94,3 +104,39 @@ def test_heuristic_ignores_invalid_calibration_inputs():
     tokenizer.calibrate(reported=10, estimated=-1)
 
     assert tokenizer.calibration_factor == 1.25
+
+
+def test_provider_tokenizer_prefers_provider_count():
+    from trpg_service.runners.tokenizer import ProviderTokenizer
+
+    result = ProviderTokenizer(_CountingProvider()).count("anything")
+
+    assert result.tokens == 999
+    assert result.method == "provider_count"
+
+
+def test_provider_tokenizer_falls_back_to_heuristic():
+    from trpg_service.runners.tokenizer import ProviderTokenizer
+
+    result = ProviderTokenizer(object()).count("守望者")
+
+    assert result.method == "heuristic_cjk"
+
+
+def test_provider_tokenizer_falls_back_for_invalid_provider_count():
+    from trpg_service.runners.tokenizer import ProviderTokenizer
+
+    result = ProviderTokenizer(_InvalidCountingProvider()).count("守望者")
+
+    assert result.method == "heuristic_cjk"
+
+
+def test_calibration_moves_toward_reported_usage():
+    tokenizer = HeuristicTokenizer()
+    before = tokenizer.count("守望者的钟声").tokens
+
+    tokenizer.calibrate(reported=before * 2, estimated=before)
+    after = tokenizer.count("守望者的钟声").tokens
+
+    assert tokenizer.calibration_factor > 1.0
+    assert after > before

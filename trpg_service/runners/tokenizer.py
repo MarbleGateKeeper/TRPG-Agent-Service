@@ -136,3 +136,34 @@ class HeuristicTokenizer:
             cjk_chars=cjk_chars,
             ascii_chars=ascii_chars,
         )
+
+
+class ProviderTokenizer:
+    def __init__(self, provider: Any, calibration_factor: float = 1.0):
+        self._provider = provider
+        self._heuristic = HeuristicTokenizer(calibration_factor)
+
+    @property
+    def calibration_factor(self) -> float:
+        return self._heuristic.calibration_factor
+
+    def calibrate(self, *, reported: int, estimated: int) -> None:
+        self._heuristic.calibrate(reported=reported, estimated=estimated)
+
+    def count(self, value: Any) -> TokenCount:
+        counter = getattr(self._provider, "count_tokens", None)
+        if callable(counter):
+            try:
+                tokens = int(counter(_stable_text(value)))
+            except (TypeError, ValueError):
+                tokens = 0
+            if tokens > 0:
+                base = self._heuristic.count(value)
+                return TokenCount(
+                    tokens=tokens,
+                    method="provider_count",
+                    calibration_factor=self.calibration_factor,
+                    cjk_chars=base.cjk_chars,
+                    ascii_chars=base.ascii_chars,
+                )
+        return self._heuristic.count(value)
