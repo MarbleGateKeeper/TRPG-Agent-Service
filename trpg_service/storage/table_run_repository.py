@@ -83,18 +83,21 @@ def advance_run_current_artifact(
             turn_index=expected_turn_index + 1,
             last_applied_turn_key=turn_key,
         )
+        .execution_options(synchronize_session=False)
     )
     session.flush()
+    session.refresh(run)
     if result.rowcount == 1:
-        session.refresh(run)
         return True
     return False
 
 
-def _aware(value: datetime | None) -> datetime | None:
+def _aware_utc(value: datetime | None) -> datetime | None:
     if value is None:
         return None
-    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
 
 
 def acquire_run_settlement_lease(
@@ -104,15 +107,22 @@ def acquire_run_settlement_lease(
     now: datetime,
     ttl: timedelta,
 ) -> bool:
-    session.refresh(run)
-    expires_at = _aware(run.lease_expires_at)
-    if run.lease_token is not None and expires_at is not None and expires_at > now:
-        return False
-    run.lease_token = lease_token
-    run.lease_expires_at = now + ttl
+    now = _aware_utc(now)
+    expires_at = now + ttl
+    result = session.execute(
+        update(RunRecord)
+        .where(RunRecord.id == run.id)
+        .where(
+            (RunRecord.lease_token.is_(None))
+            | (RunRecord.lease_expires_at.is_(None))
+            | (RunRecord.lease_expires_at <= now)
+        )
+        .values(lease_token=lease_token, lease_expires_at=expires_at)
+        .execution_options(synchronize_session=False)
+    )
     session.flush()
     session.refresh(run)
-    return True
+    return result.rowcount == 1
 
 
 def release_run_settlement_lease(
@@ -120,9 +130,11 @@ def release_run_settlement_lease(
     run: RunRecord,
     lease_token: str,
 ) -> None:
-    session.refresh(run)
-    if run.lease_token != lease_token:
-        return
-    run.lease_token = None
-    run.lease_expires_at = None
+    session.execute(
+        update(RunRecord)
+        .where(RunRecord.id == run.id, RunRecord.lease_token == lease_token)
+        .values(lease_token=None, lease_expires_at=None)
+        .execution_options(synchronize_session=False)
+    )
     session.flush()
+    session.refresh(run)

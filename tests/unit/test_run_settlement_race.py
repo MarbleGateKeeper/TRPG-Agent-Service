@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import inspect
+from sqlalchemy.orm import Session
 
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
@@ -65,6 +66,34 @@ def test_advance_rejects_stale_expected_turn_index(tmp_path):
         assert refreshed.current_run_artifact_id == "art_a"
 
 
+def test_advance_refreshes_stale_losing_run_object(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stale_identity.db'}")
+    create_tables(engine)
+    with session_scope(engine) as session:
+        run = _seed_run(session, tmp_path)
+        run_id = run.id
+
+    with Session(engine) as stale_session:
+        stale_run = get_run(stale_session, run_id)
+        assert stale_run.turn_index == 0
+
+        with session_scope(engine) as winner_session:
+            winner_run = get_run(winner_session, run_id)
+            assert advance_run_current_artifact(winner_session, winner_run, "art_winner", 0, "winner")
+
+        lost = advance_run_current_artifact(stale_session, stale_run, "art_loser", 0, "loser")
+        assert lost is False
+        assert stale_run.turn_index == 1
+        assert stale_run.current_run_artifact_id == "art_winner"
+        assert stale_run.last_applied_turn_key == "winner"
+
+    with session_scope(engine) as session:
+        refreshed = get_run(session, run_id)
+        assert refreshed.turn_index == 1
+        assert refreshed.current_run_artifact_id == "art_winner"
+        assert refreshed.last_applied_turn_key == "winner"
+
+
 def test_lease_blocks_second_acquire_until_expiry(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'lease.db'}")
     create_tables(engine)
@@ -78,6 +107,89 @@ def test_lease_blocks_second_acquire_until_expiry(tmp_path):
         later = now + timedelta(seconds=31)
         third = acquire_run_settlement_lease(session, run, "tok-3", later, ttl=timedelta(seconds=30))
         assert third is True
+        wrong_expiry = get_run(session, run.id).lease_expires_at
+        release_run_settlement_lease(session, run, "wrong-token")
+        refreshed = get_run(session, run.id)
+        assert refreshed.lease_token == "tok-3"
+        assert refreshed.lease_expires_at == wrong_expiry
         release_run_settlement_lease(session, run, "tok-3")
         refreshed = get_run(session, run.id)
         assert refreshed.lease_token is None
+        assert refreshed.lease_expires_at is None
+
+
+def test_lease_second_session_observes_existing_unexpired_lease(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'lease_two_sessions.db'}")
+    create_tables(engine)
+    now = datetime(2026, 7, 1, tzinfo=timezone.utc)
+    with session_scope(engine) as session:
+        run = _seed_run(session, tmp_path)
+        run_id = run.id
+
+    with session_scope(engine) as first_session:
+        first_run = get_run(first_session, run_id)
+        assert acquire_run_settlement_lease(
+            first_session, first_run, "tok-1", now, ttl=timedelta(seconds=30)
+        )
+
+    with session_scope(engine) as second_session:
+        second_run = get_run(second_session, run_id)
+        second = acquire_run_settlement_lease(
+            second_session, second_run, "tok-2", now, ttl=timedelta(seconds=30)
+        )
+        assert second is False
+        assert second_run.lease_token == "tok-1"
+
+    with session_scope(engine) as session:
+        refreshed = get_run(session, run_id)
+        assert refreshed.lease_token == "tok-1"
+
+
+def test_release_with_stale_owner_token_preserves_newer_lease(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'release_stale_owner.db'}")
+    create_tables(engine)
+    now = datetime(2026, 7, 1, tzinfo=timezone.utc)
+    with session_scope(engine) as session:
+        run = _seed_run(session, tmp_path)
+        run_id = run.id
+
+    with Session(engine) as old_session:
+        old_run = get_run(old_session, run_id)
+        assert acquire_run_settlement_lease(
+            old_session, old_run, "tok-old", now, ttl=timedelta(seconds=1)
+        )
+        old_session.commit()
+        old_session.refresh(old_run)
+
+        with session_scope(engine) as new_session:
+            new_run = get_run(new_session, run_id)
+            later = now + timedelta(seconds=2)
+            assert acquire_run_settlement_lease(
+                new_session, new_run, "tok-new", later, ttl=timedelta(seconds=30)
+            )
+
+        release_run_settlement_lease(old_session, old_run, "tok-old")
+
+    with session_scope(engine) as session:
+        refreshed = get_run(session, run_id)
+        assert refreshed.lease_token == "tok-new"
+        assert refreshed.lease_expires_at is not None
+
+
+def test_lease_normalizes_non_utc_now_before_storing_and_comparing(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'lease_tz.db'}")
+    create_tables(engine)
+    plus_eight = timezone(timedelta(hours=8))
+    non_utc_now = datetime(2026, 7, 1, 8, 0, 0, tzinfo=plus_eight)
+    after_actual_expiry = datetime(2026, 7, 1, 0, 0, 31, tzinfo=timezone.utc)
+    with session_scope(engine) as session:
+        run = _seed_run(session, tmp_path)
+        first = acquire_run_settlement_lease(
+            session, run, "tok-1", non_utc_now, ttl=timedelta(seconds=30)
+        )
+        assert first is True
+        second = acquire_run_settlement_lease(
+            session, run, "tok-2", after_actual_expiry, ttl=timedelta(seconds=30)
+        )
+        assert second is True
+        assert run.lease_token == "tok-2"
