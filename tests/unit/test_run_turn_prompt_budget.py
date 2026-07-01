@@ -249,7 +249,7 @@ async def test_usage_prompt_tokens_calibrates_default_tokenizer_and_records_meth
     tokenizer = CustomMethodTokenizer()
     monkeypatch.setattr(runtime_context_module, "_DEFAULT_TOKENIZER", tokenizer)
     package = _prepared_session_package(tmp_path)
-    provider = UsageProvider(usage_prompt_tokens=9000)
+    provider = UsageProvider(usage_prompt_tokens=2000)
     before = tokenizer.calibration_factor
 
     output = await RunTurnRunner(provider=provider).run_turn_output(
@@ -263,6 +263,6 @@ async def test_usage_prompt_tokens_calibrates_default_tokenizer_and_records_meth
         t for t in output.runtime_context_diagnostics["prompt_token_totals"]
         if t["call"] == "primary"
     )
-    assert primary["reported"] == 9000
+    assert primary["reported"] == 2000
     assert primary["method"] == "custom_test_tokenizer"
     assert tokenizer.calibration_factor != before

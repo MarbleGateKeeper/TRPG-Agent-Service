@@ -111,6 +111,26 @@ def test_heuristic_ignores_invalid_calibration_inputs():
     assert tokenizer.calibration_factor == 1.25
 
 
+def test_heuristic_ignores_bool_calibration_inputs():
+    tokenizer = HeuristicTokenizer(calibration_factor=1.25)
+
+    tokenizer.calibrate(reported=True, estimated=10)
+    tokenizer.calibrate(reported=10, estimated=True)
+    tokenizer.calibrate(reported=False, estimated=10)
+    tokenizer.calibrate(reported=10, estimated=False)
+
+    assert tokenizer.calibration_factor == 1.25
+
+
+def test_heuristic_ignores_extreme_calibration_ratios():
+    tokenizer = HeuristicTokenizer(calibration_factor=1.25)
+
+    tokenizer.calibrate(reported=1000, estimated=10)
+    tokenizer.calibrate(reported=10, estimated=1000)
+
+    assert tokenizer.calibration_factor == 1.25
+
+
 def test_provider_tokenizer_prefers_provider_count():
     from trpg_service.runners.tokenizer import ProviderTokenizer
 

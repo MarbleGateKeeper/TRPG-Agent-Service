@@ -14,6 +14,8 @@ except ImportError:  # pragma: no cover - exercised by the tiktoken-absent test
 
 _CJK_TOKENS_PER_CHAR = 1.6
 _ASCII_CHARS_PER_TOKEN = 4.0
+_MIN_CALIBRATION_RATIO = 0.5
+_MAX_CALIBRATION_RATIO = 2.0
 
 
 @dataclass(frozen=True)
@@ -112,11 +114,21 @@ class HeuristicTokenizer:
         return self._calibration_factor
 
     def calibrate(self, *, reported: int, estimated: int) -> None:
-        if reported > 0 and estimated > 0:
-            raw = reported / estimated
-            self._calibration_factor = round(
-                (self._calibration_factor + raw) / 2.0, 4
-            )
+        if (
+            isinstance(reported, bool)
+            or isinstance(estimated, bool)
+            or not isinstance(reported, int)
+            or not isinstance(estimated, int)
+            or reported <= 0
+            or estimated <= 0
+        ):
+            return
+        raw = reported / estimated
+        if not (_MIN_CALIBRATION_RATIO <= raw <= _MAX_CALIBRATION_RATIO):
+            return
+        self._calibration_factor = round(
+            (self._calibration_factor + raw) / 2.0, 4
+        )
 
     def count(self, value: Any) -> TokenCount:
         text = _stable_text(value)

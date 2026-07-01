@@ -460,7 +460,7 @@ def test_register_next_run_persists_runtime_context_diagnostics_audit_summary(
         runtime_context_diagnostics={
             "budget": {
                 "max_prompt_tokens": 12000,
-                "max_context_tokens": 9000,
+                "max_context_tokens": 0,
                 "max_member_tokens": 1200,
                 "max_tool_rounds": 3,
             },
@@ -485,7 +485,31 @@ def test_register_next_run_persists_runtime_context_diagnostics_audit_summary(
                 r"C:\Projects\TRPG-Service\NeverLeakLocal\file.json",
             ],
             "tool_round_count": 2,
+            "prompt_token_totals": [
+                {
+                    "call": "primary",
+                    "estimated": 123,
+                    "reported": 140,
+                    "method": "heuristic_cjk",
+                    "rawPrompt": "NeverLeak prompt total",
+                },
+                {
+                    "call": "repair",
+                    "estimated": 88,
+                    "reported": None,
+                    "method": "heuristic_cjk",
+                    "privateText": "NeverLeak private prompt total",
+                },
+                {
+                    "call": "invalid",
+                    "estimated": True,
+                    "reported": True,
+                    "method": "heuristic_cjk",
+                },
+            ],
+            "repair_pass_count": 0,
             "rawPrompt": "NeverLeak prompt",
+            "privateText": "NeverLeak private text",
         },
     )
     next_artifact = persisted_artifact(db_session, next_artifact)
@@ -497,7 +521,7 @@ def test_register_next_run_persists_runtime_context_diagnostics_audit_summary(
     assert diagnostics == {
         "budget": {
             "max_prompt_tokens": 12000,
-            "max_context_tokens": 9000,
+            "max_context_tokens": 0,
             "max_member_tokens": 1200,
             "max_tool_rounds": 3,
         },
@@ -519,9 +543,25 @@ def test_register_next_run_persists_runtime_context_diagnostics_audit_summary(
         ],
         "missing_refs": ["[redacted-path]"],
         "tool_round_count": 2,
+        "prompt_token_totals": [
+            {
+                "call": "primary",
+                "estimated": 123,
+                "reported": 140,
+                "method": "heuristic_cjk",
+            },
+            {
+                "call": "repair",
+                "estimated": 88,
+                "reported": None,
+                "method": "heuristic_cjk",
+            },
+        ],
+        "repair_pass_count": 0,
     }
     assert "NeverLeak" not in diagnostics_text
     assert "rawPrompt" not in diagnostics
+    assert "privateText" not in diagnostics
 
 
 def test_register_next_run_allows_safe_visible_output_when_patch_is_rejected(

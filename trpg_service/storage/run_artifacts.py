@@ -723,13 +723,19 @@ def _safe_runtime_context_diagnostics(value) -> dict:
     budget = value.get("budget")
     if not isinstance(budget, dict):
         budget = {}
+    safe_budget = {
+        "max_prompt_tokens": _positive_int_or_none(budget.get("max_prompt_tokens")),
+        "max_context_tokens": _non_negative_int(budget.get("max_context_tokens")),
+        "max_member_tokens": _positive_int_or_none(budget.get("max_member_tokens")),
+        "max_tool_rounds": _positive_int_or_none(budget.get("max_tool_rounds")),
+    }
+    safe_budget = {
+        key: item
+        for key, item in safe_budget.items()
+        if item is not None and item >= 0
+    }
     result = {
-        "budget": {
-            "max_prompt_tokens": _positive_int(budget.get("max_prompt_tokens")),
-            "max_context_tokens": _positive_int(budget.get("max_context_tokens")),
-            "max_member_tokens": _positive_int(budget.get("max_member_tokens")),
-            "max_tool_rounds": _positive_int(budget.get("max_tool_rounds")),
-        },
+        "budget": safe_budget,
         "token_estimate": _positive_int(value.get("token_estimate")),
         "selected_member_ids": _safe_string_list(value.get("selected_member_ids")),
         "omitted_members": _safe_runtime_member_diagnostics(
@@ -741,14 +747,52 @@ def _safe_runtime_context_diagnostics(value) -> dict:
         "missing_refs": _safe_missing_refs(value.get("missing_refs")),
         "tool_round_count": _positive_int(value.get("tool_round_count")),
     }
-    result["budget"] = {
-        key: item for key, item in result["budget"].items() if item > 0
-    }
-    return {
+    prompt_token_totals = _safe_prompt_token_totals(
+        value.get("prompt_token_totals")
+    )
+    if prompt_token_totals:
+        result["prompt_token_totals"] = prompt_token_totals
+    repair_pass_count = _non_negative_int(value.get("repair_pass_count"))
+    if repair_pass_count is not None:
+        result["repair_pass_count"] = repair_pass_count
+    filtered = {
         key: item
         for key, item in result.items()
         if item not in ({}, [], 0)
     }
+    if repair_pass_count is not None:
+        filtered["repair_pass_count"] = repair_pass_count
+    return filtered
+
+
+def _safe_prompt_token_totals(value) -> list[dict]:
+    if not isinstance(value, list):
+        return []
+    totals = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        call = _safe_reason_code(item.get("call"))
+        estimated = _non_negative_int(item.get("estimated"))
+        method = _safe_reason_code(item.get("method"))
+        reported = item.get("reported")
+        if call is None or estimated is None or method is None:
+            continue
+        if reported is None:
+            safe_reported = None
+        else:
+            safe_reported = _positive_int(reported)
+            if safe_reported <= 0:
+                continue
+        totals.append(
+            {
+                "call": call,
+                "estimated": estimated,
+                "reported": safe_reported,
+                "method": method,
+            }
+        )
+    return totals
 
 
 def _safe_state_evolution(value: dict) -> dict:
@@ -859,6 +903,22 @@ def _positive_int(value) -> int:
     if isinstance(value, int) and value > 0:
         return value
     return 0
+
+
+def _positive_int_or_none(value) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) and value > 0:
+        return value
+    return None
+
+
+def _non_negative_int(value) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) and value >= 0:
+        return value
+    return None
 
 
 def _looks_like_local_path(value: str) -> bool:
