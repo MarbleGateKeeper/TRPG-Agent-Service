@@ -152,6 +152,8 @@ class RunSettlementController:
             if persisted is None or getattr(persisted, "held", False):
                 batcher.reopen(batch)
                 return []
+            if not getattr(persisted, "delivery_allowed", True):
+                return []
         plan = create_delivery_plan(context.table_id, envelopes)
         record_controls(run_controls, context.run_id, plan.controls)
         user_id_by_seat = {

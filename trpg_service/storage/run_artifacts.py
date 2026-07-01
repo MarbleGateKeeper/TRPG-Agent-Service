@@ -46,10 +46,15 @@ from trpg_service.storage.repositories import (
 class PersistTurnResult:
     artifact_id: str | None
     held: bool = False
+    delivery_allowed: bool = True
 
 
 def _existing_current_artifact_result(session: Session, run) -> PersistTurnResult:
-    return PersistTurnResult(artifact_id=run.current_run_artifact_id, held=False)
+    return PersistTurnResult(
+        artifact_id=run.current_run_artifact_id,
+        held=False,
+        delivery_allowed=False,
+    )
 
 
 def _turn_idempotency_key(

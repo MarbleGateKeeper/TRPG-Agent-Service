@@ -532,6 +532,62 @@ async def test_trigger_only_go_turns_advance_by_trigger_id_and_replay_dedups(tmp
 
 
 @pytest.mark.asyncio
+async def test_replayed_runtime_settlement_suppresses_duplicate_delivery(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'runtime_replay.db'}")
+    create_tables(engine)
+    artifact_root = tmp_path / "artifacts"
+    with session_scope(engine) as session:
+        run, _artifact = create_run_from_state(session, tmp_path, base_run_state())
+        run_id = run.id
+        table_id = run.table_id
+
+    first_runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": "〔公开〕A quiet beat."}),
+        table_id=table_id,
+        run_id=run_id,
+        run_state_store=DatabaseRunStateStore(engine, artifact_root),
+    )
+    await first_runtime.handle_event(group_message("/join", user_id=200, message_id=299))
+    await first_runtime.handle_event(
+        group_message("I listen.", user_id=200, message_id=300)
+    )
+    first_actions = await first_runtime.handle_event(
+        group_message("/go", user_id=200, message_id=301)
+    )
+    with session_scope(engine) as session:
+        after_first = get_run(session, run_id)
+        current_after_first = after_first.current_run_artifact_id
+        turn_after_first = after_first.turn_index
+
+    replay_runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": "〔公开〕A divergent replay beat."}),
+        table_id=table_id,
+        run_id=run_id,
+        run_state_store=DatabaseRunStateStore(engine, artifact_root),
+    )
+    await replay_runtime.handle_event(group_message("/join", user_id=200, message_id=399))
+    await replay_runtime.handle_event(
+        group_message("I listen.", user_id=200, message_id=300)
+    )
+    replay_actions = await replay_runtime.handle_event(
+        group_message("/go", user_id=200, message_id=301)
+    )
+    with session_scope(engine) as session:
+        after_replay = get_run(session, run_id)
+        turn_after_replay = after_replay.turn_index
+        current_after_replay = after_replay.current_run_artifact_id
+
+    assert first_actions
+    assert len(replay_runtime.provider.requests) == 1
+    assert replay_actions == []
+    assert replay_runtime.outbox.items == {}
+    assert run_id not in replay_runtime.batcher.open_batches
+    assert turn_after_first == 1
+    assert turn_after_replay == turn_after_first
+    assert current_after_replay == current_after_first
+
+
+@pytest.mark.asyncio
 async def test_go_with_unsafe_run_state_patch_reopens_batch_and_delivers_nothing(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'unsafe.db'}")
     create_tables(engine)
