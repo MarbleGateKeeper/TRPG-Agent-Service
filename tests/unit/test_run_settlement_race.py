@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 
@@ -225,3 +226,38 @@ def test_turn_idempotency_key_changes_with_turn_index_and_run():
     assert base != _turn_idempotency_key("run_1", 42, [{"messageId": "m1"}])
     assert base != _turn_idempotency_key("run_2", 41, [{"messageId": "m1"}])
     assert base != _turn_idempotency_key("run_1", 41, [{"messageId": "m9"}])
+
+
+def test_turn_idempotency_key_rejects_non_string_message_ids():
+    with pytest.raises(ValueError, match="messageId"):
+        _turn_idempotency_key("run_1", 41, [{"messageId": 1}])
+    with pytest.raises(ValueError, match="messageId"):
+        _turn_idempotency_key("run_1", 41, [{"messageId": True}])
+
+
+def test_turn_idempotency_key_rejects_missing_or_null_message_ids():
+    for messages in ([{"text": "attack"}], [{"messageId": None}], ["not-a-dict"]):
+        with pytest.raises(ValueError, match="messageId"):
+            _turn_idempotency_key("run_1", 41, messages)
+
+
+def test_turn_idempotency_key_allows_empty_message_list():
+    key = _turn_idempotency_key("run_1", 41, [])
+    assert key.startswith("sha256:")
+
+
+def test_turn_idempotency_key_ignores_text_seat_channel_and_prompt_like_fields():
+    a = _turn_idempotency_key("run_1", 41, [
+        {"messageId": "m1", "seat": "s1", "channel": "public", "text": "A", "prompt": "P"}
+    ])
+    b = _turn_idempotency_key("run_1", 41, [
+        {
+            "messageId": "m1",
+            "seat": "s9",
+            "channel": "private",
+            "text": "B",
+            "prompt": "Q",
+            "narration": "N",
+        }
+    ])
+    assert a == b

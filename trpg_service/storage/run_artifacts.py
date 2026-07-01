@@ -51,11 +51,19 @@ def _turn_idempotency_key(
     expected_turn_index: int,
     messages: list[dict],
 ) -> str:
-    message_ids = sorted(
-        str(message.get("messageId"))
-        for message in messages
-        if isinstance(message, dict) and message.get("messageId") is not None
-    )
+    message_ids = []
+    for message in messages:
+        if not isinstance(message, dict):
+            raise ValueError(
+                "turn idempotency messages must be dicts with string messageId"
+            )
+        message_id = message.get("messageId")
+        if not isinstance(message_id, str) or not message_id:
+            raise ValueError(
+                "turn idempotency messages must include non-empty string messageId"
+            )
+        message_ids.append(message_id)
+    message_ids = sorted(message_ids)
     canonical = json.dumps(
         {
             "runId": run_id,
