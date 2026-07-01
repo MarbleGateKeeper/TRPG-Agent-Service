@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import unicodedata
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, fields, is_dataclass
 from typing import Any, Protocol
 
 try:  # optional dependency; degrade gracefully if absent
@@ -39,7 +41,49 @@ class Tokenizer(Protocol):
 def _stable_text(value: Any) -> str:
     if isinstance(value, str):
         return value
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return json.dumps(
+        _to_json_safe(value), ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+
+
+def _to_json_safe(value: Any) -> Any:
+    if value is None or isinstance(value, bool | int | float | str):
+        return value
+    if isinstance(value, os.PathLike):
+        return os.fspath(value)
+    if hasattr(value, "to_json_dict") and callable(value.to_json_dict):
+        return _to_json_safe(value.to_json_dict())
+    if is_dataclass(value):
+        return {
+            item.name: _to_json_safe(getattr(value, item.name))
+            for item in fields(value)
+        }
+    if isinstance(value, Mapping):
+        safe_dict: dict[str, Any] = {}
+        for raw_key, raw_value in sorted(
+            value.items(),
+            key=lambda item: (str(item[0]), type(item[0]).__name__, repr(item[0])),
+        ):
+            key = _deduplicated_key(str(raw_key), existing_keys=safe_dict.keys())
+            safe_dict[key] = _to_json_safe(raw_value)
+        return safe_dict
+    if isinstance(value, tuple | list):
+        return [_to_json_safe(item) for item in value]
+    if isinstance(value, set | frozenset):
+        return [_to_json_safe(item) for item in sorted(value, key=repr)]
+    return str(value)
+
+
+def _deduplicated_key(base_key: str, *, existing_keys) -> str:
+    existing = set(existing_keys)
+    if base_key not in existing:
+        return base_key
+    suffix = 2
+    candidate = f"{base_key}-{suffix}"
+    while candidate in existing:
+        suffix += 1
+        candidate = f"{base_key}-{suffix}"
+    return candidate
 
 
 def _is_cjk(char: str) -> bool:
@@ -59,6 +103,8 @@ class HeuristicTokenizer:
     method_name = "heuristic_cjk"
 
     def __init__(self, calibration_factor: float = 1.0):
+        if calibration_factor <= 0:
+            raise ValueError("calibration_factor must be greater than 0")
         self._calibration_factor = calibration_factor
 
     @property
