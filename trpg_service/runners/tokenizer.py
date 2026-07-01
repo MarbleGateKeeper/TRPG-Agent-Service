@@ -48,6 +48,7 @@ def _is_cjk(char: str) -> bool:
     name = unicodedata.name(char, "")
     return (
         "CJK" in name
+        or "FULLWIDTH" in name
         or "HIRAGANA" in name
         or "KATAKANA" in name
         or "HANGUL" in name

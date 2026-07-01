@@ -28,3 +28,12 @@ def test_heuristic_degrades_without_tiktoken(monkeypatch):
 
     assert result.tokens >= 1
     assert result.method == "heuristic_cjk"
+
+
+def test_heuristic_counts_fullwidth_punctuation_as_cjk():
+    fullwidth_string = "．［］｛｝＃"
+
+    result = HeuristicTokenizer().count(fullwidth_string)
+
+    assert result.cjk_chars >= len(fullwidth_string)
+    assert result.ascii_chars == 0
