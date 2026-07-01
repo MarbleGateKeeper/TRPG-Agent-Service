@@ -58,10 +58,36 @@ def _spec(package_id: str = "run_1.turn-0001.run-state") -> ArtifactPackageSpec:
     )
 
 
-def test_write_is_byte_identical_across_two_writes(tmp_path):
+def test_write_is_byte_identical_across_two_writes(tmp_path, monkeypatch):
+    clock = {"now": 1782864000.0}
+    monkeypatch.delenv("SOURCE_DATE_EPOCH", raising=False)
+    monkeypatch.setattr(zipfile.time, "time", lambda: clock["now"])
+
     first = ArtifactPackageWriter(tmp_path / "a").write(_spec())
+    clock["now"] += 4.0
     second = ArtifactPackageWriter(tmp_path / "b").write(_spec())
+
     assert first.path.read_bytes() == second.path.read_bytes()
+
+
+def test_write_uses_deterministic_zip_entry_metadata(tmp_path):
+    first = ArtifactPackageWriter(tmp_path / "a").write(_spec())
+
+    with zipfile.ZipFile(first.path, "r") as archive:
+        assert archive.namelist() == [
+            "artifact.json",
+            "members.json",
+            "ai-index.json",
+            "visibility.json",
+            "provenance.json",
+            "runtime/current-public.json",
+        ]
+        assert {info.date_time for info in archive.infolist()} == {
+            (1980, 1, 1, 0, 0, 0)
+        }
+        assert {info.compress_type for info in archive.infolist()} == {
+            zipfile.ZIP_DEFLATED
+        }
 
 
 def test_write_leaves_no_orphan_temp_file(tmp_path):

@@ -9,7 +9,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from trpg_service.artifact_packages.models import (
     ArtifactMember,
@@ -19,6 +19,7 @@ from trpg_service.artifact_packages.paths import validate_file_name, validate_me
 
 
 _ORPHAN_TEMP_GLOB = "*.artifact-package.zip.*.tmp"
+_ZIP_ENTRY_DATE_TIME = (1980, 1, 1, 0, 0, 0)
 
 
 @dataclass(frozen=True)
@@ -62,6 +63,18 @@ def _fsync_dir(path: Path) -> None:
 
 def _json_bytes(value: Any) -> bytes:
     return json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8")
+
+
+def _zip_info(name: str) -> ZipInfo:
+    info = ZipInfo(name, date_time=_ZIP_ENTRY_DATE_TIME)
+    info.compress_type = ZIP_DEFLATED
+    info.create_system = 0
+    info.external_attr = 0o600 << 16
+    return info
+
+
+def _zip_writestr(archive: ZipFile, name: str, data: bytes) -> None:
+    archive.writestr(_zip_info(name), data)
 
 
 def _member_content_bytes(content: Any) -> bytes:
@@ -116,16 +129,17 @@ class ArtifactPackageWriter:
             written_members.append(_member_with_digest(member, payload))
 
         def build_archive(archive: ZipFile) -> None:
-            archive.writestr("artifact.json", _json_bytes(spec.manifest.to_json_dict()))
-            archive.writestr(
+            _zip_writestr(archive, "artifact.json", _json_bytes(spec.manifest.to_json_dict()))
+            _zip_writestr(
+                archive,
                 "members.json",
                 _json_bytes({"members": [member.to_json_dict() for member in written_members]}),
             )
-            archive.writestr("ai-index.json", _json_bytes(spec.ai_index))
-            archive.writestr("visibility.json", _json_bytes(spec.visibility.to_json_dict()))
-            archive.writestr("provenance.json", _json_bytes(spec.provenance))
+            _zip_writestr(archive, "ai-index.json", _json_bytes(spec.ai_index))
+            _zip_writestr(archive, "visibility.json", _json_bytes(spec.visibility.to_json_dict()))
+            _zip_writestr(archive, "provenance.json", _json_bytes(spec.provenance))
             for member in written_members:
-                archive.writestr(member.path, member_payloads[member.id])
+                _zip_writestr(archive, member.path, member_payloads[member.id])
 
         self._atomic_write_zip(package_path, build_archive)
 
