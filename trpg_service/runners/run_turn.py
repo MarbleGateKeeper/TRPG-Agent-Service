@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 import json
 import re
@@ -29,7 +30,8 @@ from trpg_service.runners.runtime_context import (
     RuntimeContextDiagnostics,
     RuntimeContextRequest,
     RuntimeContextResolver,
-    estimate_tokens,
+    calibrate_default_tokenizer,
+    count_tokens,
     is_artifact_package_v1,
     safe_prompt_payload,
 )
@@ -52,7 +54,17 @@ _RUN_STATE_PATCH_FENCE = "```trpg-run-state-patch"
 _WITHHELD_AUDIENCE_TEXT = "Unroutable audience-labelled output withheld."
 _MENTIONED_ID_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_.:-]{1,80}\b")
 _DEFAULT_MAX_OUTPUT_TOKENS = 1500
-_PROMPT_MEASURE_METHOD = "heuristic_cjk"
+_MIN_REPAIR_EXCERPT_CHARS = 0
+
+
+class RunTurnPromptBudgetError(RuntimeError):
+    def __init__(self, *, max_prompt_tokens: int, estimated_tokens: int):
+        self.max_prompt_tokens = max_prompt_tokens
+        self.estimated_tokens = estimated_tokens
+        super().__init__(
+            "run-turn prompt budget exhausted: "
+            f"estimate {estimated_tokens} exceeds max_prompt_tokens {max_prompt_tokens}"
+        )
 
 
 class RunTurnRunner:
@@ -104,7 +116,7 @@ class RunTurnRunner:
             load_run_state(current_run_state_path) if current_run_state_path is not None else None
         )
         budget = RuntimeContextBudget()
-        resolved_context = self._resolve_runtime_context(
+        resolved_context, prompt_messages, prompt_measurement = self._bounded_run_prompt(
             run_id=run_id,
             input_artifact_ids=input_artifact_ids,
             prepared_bundle_paths=prepared_paths,
@@ -115,17 +127,6 @@ class RunTurnRunner:
             budget=budget,
         )
         budgeted_context = resolved_context.context
-        prompt_messages = self._prompt_messages(
-            run_id=run_id,
-            input_artifact_ids=input_artifact_ids,
-            prepared_contexts=prepared_contexts,
-            current_run_state=current_run_state,
-            messages=prompt_messages_input,
-            material_tool_results=[],
-            budgeted_context=budgeted_context,
-            prompt_mode=_prompt_mode(resolved_context),
-        )
-        prompt_measurement = _measure_prompt(prompt_messages)
         response = await self.provider.complete(
             ModelRequest(
                 purpose="run",
@@ -163,7 +164,7 @@ class RunTurnRunner:
             if not new_tool_results:
                 break
             tool_results.extend(new_tool_results)
-            resolved_context = self._resolve_runtime_context(
+            resolved_context, prompt_messages, prompt_measurement = self._bounded_run_prompt(
                 run_id=run_id,
                 input_artifact_ids=input_artifact_ids,
                 prepared_bundle_paths=prepared_paths,
@@ -174,17 +175,6 @@ class RunTurnRunner:
                 budget=budget,
             )
             budgeted_context = resolved_context.context
-            prompt_messages = self._prompt_messages(
-                run_id=run_id,
-                input_artifact_ids=input_artifact_ids,
-                prepared_contexts=prepared_contexts,
-                current_run_state=current_run_state,
-                messages=prompt_messages_input,
-                material_tool_results=tool_results,
-                budgeted_context=budgeted_context,
-                prompt_mode=_prompt_mode(resolved_context),
-            )
-            prompt_measurement = _measure_prompt(prompt_messages)
             response = await self.provider.complete(
                 ModelRequest(
                     purpose="run",
@@ -230,11 +220,14 @@ class RunTurnRunner:
                     tool_results=tool_results,
                 ),
                 runtime_context_diagnostics,
-            )
+        )
 
         repair_pass_count += 1
-        repair_messages = self._repair_messages(prompt_messages, response.text)
-        prompt_measurement = _measure_prompt(repair_messages)
+        repair_messages, prompt_measurement = self._bounded_repair_messages(
+            prompt_messages,
+            response.text,
+            budget=budgeted_context.diagnostics.budget,
+        )
         repair_response = await self.provider.complete(
             ModelRequest(
                 purpose="run",
@@ -271,6 +264,91 @@ class RunTurnRunner:
                 tool_results=tool_results,
             ),
             runtime_context_diagnostics,
+        )
+
+    def _bounded_run_prompt(
+        self,
+        *,
+        run_id: str,
+        input_artifact_ids: list[str],
+        prepared_bundle_paths: list,
+        prepared_contexts: list,
+        current_run_state: dict | None,
+        messages: list[dict],
+        tool_results: list[dict],
+        budget: RuntimeContextBudget,
+    ) -> tuple[ResolvedRuntimeContext, list[dict], dict]:
+        effective_budget = budget
+        for _ in range(12):
+            resolved_context = self._resolve_runtime_context(
+                run_id=run_id,
+                input_artifact_ids=input_artifact_ids,
+                prepared_bundle_paths=prepared_bundle_paths,
+                prepared_contexts=prepared_contexts,
+                current_run_state=current_run_state,
+                messages=messages,
+                tool_results=tool_results,
+                budget=effective_budget,
+            )
+            budgeted_context = resolved_context.context
+            prompt_messages = self._prompt_messages(
+                run_id=run_id,
+                input_artifact_ids=input_artifact_ids,
+                prepared_contexts=prepared_contexts,
+                current_run_state=current_run_state,
+                messages=messages,
+                material_tool_results=tool_results,
+                budgeted_context=budgeted_context,
+                prompt_mode=_prompt_mode(resolved_context),
+            )
+            measurement = _measure_prompt(prompt_messages)
+            if measurement["estimated"] <= effective_budget.max_prompt_tokens:
+                return resolved_context, prompt_messages, measurement
+            next_context_limit = _next_prompt_fit_context_limit(
+                budgeted_context,
+                measurement=measurement,
+                budget=effective_budget,
+            )
+            if next_context_limit is None:
+                break
+            effective_budget = replace(
+                effective_budget,
+                max_context_tokens=next_context_limit,
+            )
+        raise RunTurnPromptBudgetError(
+            max_prompt_tokens=budget.max_prompt_tokens,
+            estimated_tokens=measurement["estimated"],
+        )
+
+    def _bounded_repair_messages(
+        self,
+        original_messages: list[dict],
+        previous_output: str,
+        *,
+        budget: RuntimeContextBudget,
+    ) -> tuple[list[dict], dict]:
+        max_excerpt_chars = 4000
+        while True:
+            repair_messages = self._repair_messages(
+                original_messages,
+                previous_output,
+                max_excerpt_chars=max_excerpt_chars,
+            )
+            measurement = _measure_prompt(repair_messages)
+            if measurement["estimated"] <= budget.max_prompt_tokens:
+                return repair_messages, measurement
+            if max_excerpt_chars <= _MIN_REPAIR_EXCERPT_CHARS:
+                break
+            next_excerpt_chars = int(
+                max_excerpt_chars * budget.max_prompt_tokens / measurement["estimated"]
+            ) - 1
+            max_excerpt_chars = max(
+                _MIN_REPAIR_EXCERPT_CHARS,
+                min(max_excerpt_chars - 1, next_excerpt_chars),
+            )
+        raise RunTurnPromptBudgetError(
+            max_prompt_tokens=budget.max_prompt_tokens,
+            estimated_tokens=measurement["estimated"],
         )
 
     def _with_runtime_context_diagnostics(
@@ -447,8 +525,18 @@ class RunTurnRunner:
             for envelope in output.envelopes
         )
 
-    def _repair_messages(self, original_messages: list[dict], previous_output: str) -> list[dict]:
-        return self.prompt_builder.repair_messages(original_messages, previous_output)
+    def _repair_messages(
+        self,
+        original_messages: list[dict],
+        previous_output: str,
+        *,
+        max_excerpt_chars: int = 4000,
+    ) -> list[dict]:
+        return self.prompt_builder.repair_messages(
+            original_messages,
+            previous_output,
+            max_excerpt_chars=max_excerpt_chars,
+        )
 
     def _apply_safety_gate(
         self,
@@ -532,10 +620,37 @@ def _prompt_mode(resolved_context: ResolvedRuntimeContext) -> str:
 
 
 def _measure_prompt(prompt_messages: list[dict]) -> dict:
+    count = count_tokens({"messages": prompt_messages})
     return {
-        "estimated": estimate_tokens({"messages": prompt_messages}),
-        "method": _PROMPT_MEASURE_METHOD,
+        "estimated": count.tokens,
+        "method": count.method,
     }
+
+
+def _next_prompt_fit_context_limit(
+    budgeted_context: BudgetedRuntimeContext,
+    *,
+    measurement: dict,
+    budget: RuntimeContextBudget,
+) -> int | None:
+    if budget.max_context_tokens <= 0:
+        return None
+    context_estimate = max(0, budgeted_context.diagnostics.token_estimate)
+    prompt_overhead = max(0, measurement["estimated"] - context_estimate)
+    target_from_overhead = budget.max_prompt_tokens - prompt_overhead
+    target_from_overage = context_estimate - (
+        measurement["estimated"] - budget.max_prompt_tokens
+    )
+    next_limit = min(
+        budget.max_context_tokens - 1,
+        target_from_overhead,
+        target_from_overage,
+    )
+    if next_limit < 0:
+        next_limit = 0
+    if next_limit >= budget.max_context_tokens:
+        return None
+    return next_limit
 
 
 def _record_prompt_total(
@@ -548,6 +663,11 @@ def _record_prompt_total(
     response_usage = getattr(response, "usage", None)
     usage = response_usage if isinstance(response_usage, dict) else {}
     reported = usage.get("prompt_tokens")
+    if isinstance(reported, int) and reported > 0:
+        calibrate_default_tokenizer(
+            reported=reported,
+            estimated=measurement["estimated"],
+        )
     prompt_token_totals.append(
         {
             "call": call,

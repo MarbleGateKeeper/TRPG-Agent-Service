@@ -14,7 +14,7 @@ from trpg_service.artifact_packages import (
     AudienceContext,
 )
 from trpg_service.artifact_packages.paths import member_ref_matches
-from trpg_service.runners.tokenizer import HeuristicTokenizer, Tokenizer
+from trpg_service.runners.tokenizer import HeuristicTokenizer, TokenCount, Tokenizer
 
 
 OVER_CONTEXT_BUDGET = "over_context_budget"
@@ -2439,11 +2439,23 @@ def _copy_context(
     return BudgetedRuntimeContext(**values)
 
 
+def count_tokens(value: Any, tokenizer: Tokenizer | None = None) -> TokenCount:
+    """Return detailed token count metadata from the shared CJK-aware Tokenizer."""
+
+    counter = tokenizer or _DEFAULT_TOKENIZER
+    return counter.count(_to_json_safe(value))
+
+
 def estimate_tokens(value: Any, tokenizer: Tokenizer | None = None) -> int:
     """Return a token estimate from the shared CJK-aware Tokenizer."""
 
-    counter = tokenizer or _DEFAULT_TOKENIZER
-    return counter.count(_to_json_safe(value)).tokens
+    return count_tokens(value, tokenizer=tokenizer).tokens
+
+
+def calibrate_default_tokenizer(*, reported: int, estimated: int) -> None:
+    calibrate = getattr(_DEFAULT_TOKENIZER, "calibrate", None)
+    if callable(calibrate):
+        calibrate(reported=reported, estimated=estimated)
 
 
 def safe_prompt_payload(value: Any) -> dict[str, Any]:
@@ -2627,6 +2639,8 @@ __all__ = [
     "RuntimeContextRequest",
     "RuntimeContextResolver",
     "bounded_runtime_context_fallback",
+    "calibrate_default_tokenizer",
+    "count_tokens",
     "estimate_tokens",
     "fallback_source_artifacts",
     "is_artifact_package_v1",
