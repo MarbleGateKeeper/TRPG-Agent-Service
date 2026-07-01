@@ -454,7 +454,7 @@ def test_hardening_diagnostics_redacts_end_to_end_persisted_sources(tmp_path):
             session=session,
             artifact_root=artifact_root,
             run_id=run.id,
-            messages=[{"text": PROMPT_SENTINEL}],
+            messages=[{"text": PROMPT_SENTINEL, "messageId": "m_prompt_sentinel"}],
             envelopes=[
                 AudienceEnvelope(
                     kind="public",

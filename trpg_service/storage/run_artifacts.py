@@ -3,7 +3,7 @@ import json
 import re
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
@@ -30,13 +30,15 @@ from trpg_service.runners.run_state_validation import (
     RunStateInvariantContext,
     RunStatePatchValidator,
 )
-from trpg_service.storage.models import ArtifactRecord
+from trpg_service.storage.models import ArtifactRecord, new_id, utcnow
 from trpg_service.storage.repositories import (
+    acquire_run_settlement_lease,
     add_artifact,
+    advance_run_current_artifact,
     get_artifact,
     get_run,
     get_table,
-    update_run_current_artifact,
+    release_run_settlement_lease,
 )
 
 
@@ -44,6 +46,10 @@ from trpg_service.storage.repositories import (
 class PersistTurnResult:
     artifact_id: str | None
     held: bool = False
+
+
+def _existing_current_artifact_result(session: Session, run) -> PersistTurnResult:
+    return PersistTurnResult(artifact_id=run.current_run_artifact_id, held=False)
 
 
 def _turn_idempotency_key(
@@ -147,6 +153,19 @@ def register_next_run_after_turn(
     run = get_run(session, run_id)
     if run is None:
         return None
+    expected_turn_index = run.turn_index
+    turn_seq = expected_turn_index + 1
+    turn_key = _turn_idempotency_key(run_id, expected_turn_index, messages)
+    if run.last_applied_turn_key is not None and run.last_applied_turn_key == turn_key:
+        return _existing_current_artifact_result(session, run)
+    if expected_turn_index > 0 and run.last_applied_turn_key is not None:
+        replay_turn_key = _turn_idempotency_key(
+            run_id,
+            expected_turn_index - 1,
+            messages,
+        )
+        if run.last_applied_turn_key == replay_turn_key:
+            return _existing_current_artifact_result(session, run)
     current_artifact = get_artifact(session, run.current_run_artifact_id)
     if current_artifact is None or current_artifact.kind not in {"run-json", "artifact-package"}:
         return None
@@ -161,9 +180,9 @@ def register_next_run_after_turn(
     before_content_extensions = _content_extension_fingerprints(
         run_state.get("contentExtensions")
     )
-    turn_seq = run.turn_index + 1
     state_evolution = {
         "turn": turn_seq,
+        "turnIdempotencyKey": turn_key,
         "stateEvolved": False,
         "reason": "no_patch_supplied",
         "patchSupplied": run_state_patch is not None,
@@ -239,40 +258,56 @@ def register_next_run_after_turn(
         return None
 
     target_dir = Path(artifact_root) / "runs" / run_id
-    written = _write_run_state_package(
-        target_dir=target_dir,
-        package_id=f"{run_id}.turn-{run.turn_index + 1:04d}.run-state",
-        title=f"{run_id} turn {run.turn_index + 1} run state",
-        run_state=run_state,
-        public_session_log=session_log,
-        private_logs=private_logs,
-        patch_trace=patch_trace,
-        rule_trace=list(run_state.get("ruleTraceLog") or []),
-        runtime_context_diagnostics=_safe_runtime_context_diagnostics(
-            runtime_context_diagnostics
-        ),
-        state_evolution=state_evolution,
-        source={
-            "type": "run-turn-live-save",
-            "sourceArtifactId": current_artifact.id,
-            "runId": run_id,
-            "turn": run.turn_index + 1,
-        },
-    )
+    source = {
+        "type": "run-turn-live-save",
+        "sourceArtifactId": current_artifact.id,
+        "runId": run_id,
+        "turn": turn_seq,
+    }
+    lease_token = new_id("lease")
+    if not acquire_run_settlement_lease(
+        session,
+        run,
+        lease_token,
+        utcnow(),
+        timedelta(seconds=30),
+    ):
+        return None
+    try:
+        written = _write_run_state_package(
+            target_dir=target_dir,
+            package_id=f"{run_id}.turn-{turn_seq:04d}.run-state",
+            title=f"{run_id} turn {turn_seq} run state",
+            run_state=run_state,
+            public_session_log=session_log,
+            private_logs=private_logs,
+            patch_trace=patch_trace,
+            rule_trace=list(run_state.get("ruleTraceLog") or []),
+            runtime_context_diagnostics=_safe_runtime_context_diagnostics(
+                runtime_context_diagnostics
+            ),
+            state_evolution=state_evolution,
+            source=source,
+        )
 
-    artifact = _register_run_state_package_artifact(
-        session=session,
-        path=written.path,
-        project_id=current_artifact.project_id,
-        source={
-            "type": "run-turn-live-save",
-            "sourceArtifactId": current_artifact.id,
-            "runId": run_id,
-            "turn": run.turn_index + 1,
-        },
-    )
-    artifact = add_artifact(session, artifact)
-    update_run_current_artifact(session, run, artifact.id)
+        artifact = _register_run_state_package_artifact(
+            session=session,
+            path=written.path,
+            project_id=current_artifact.project_id,
+            source=source,
+        )
+        artifact = add_artifact(session, artifact)
+        advanced = advance_run_current_artifact(
+            session,
+            run,
+            artifact.id,
+            expected_turn_index,
+            turn_key,
+        )
+        if not advanced:
+            return None
+    finally:
+        release_run_settlement_lease(session, run, lease_token)
     return PersistTurnResult(artifact_id=artifact.id, held=False)
 
 
@@ -717,7 +752,7 @@ def _safe_state_evolution(value: dict) -> dict:
         for code in value.get("rejectedReasonCodes", [])
         if _safe_reason_code(code) is not None
     ]
-    return {
+    result = {
         "turn": _positive_int(value.get("turn")),
         "stateEvolved": bool(value.get("stateEvolved")),
         "reason": _safe_reason_code(value.get("reason")) or "state_evolved",
@@ -726,6 +761,20 @@ def _safe_state_evolution(value: dict) -> dict:
         "safeVisibleOutputAllowed": bool(value.get("safeVisibleOutputAllowed")),
         "strictHold": bool(value.get("strictHold")),
     }
+    turn_idempotency_key = _safe_turn_idempotency_key(
+        value.get("turnIdempotencyKey")
+    )
+    if turn_idempotency_key is not None:
+        result["turnIdempotencyKey"] = turn_idempotency_key
+    return result
+
+
+def _safe_turn_idempotency_key(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    if re.fullmatch(r"sha256:[a-f0-9]{64}", value):
+        return value
+    return None
 
 
 def _safe_runtime_member_diagnostics(value) -> list[dict]:

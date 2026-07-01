@@ -6,7 +6,11 @@ from sqlalchemy.orm import Session
 
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
-from trpg_service.storage.run_artifacts import _turn_idempotency_key
+from trpg_service.floor.audience import AudienceEnvelope
+from trpg_service.storage.run_artifacts import (
+    _turn_idempotency_key,
+    register_next_run_after_turn,
+)
 from trpg_service.storage.repositories import (
     acquire_run_settlement_lease,
     add_artifact,
@@ -16,6 +20,7 @@ from trpg_service.storage.repositories import (
     get_run,
     release_run_settlement_lease,
 )
+from tests.unit.test_run_artifacts import base_run_state, create_run_from_state
 
 
 def test_run_durability_columns_exist_and_migration_is_idempotent(tmp_path):
@@ -261,3 +266,48 @@ def test_turn_idempotency_key_ignores_text_seat_channel_and_prompt_like_fields()
         }
     ])
     assert a == b
+
+
+def test_replayed_turn_key_is_a_no_op_and_returns_existing_artifact(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'dedup.db'}")
+    create_tables(engine)
+    artifact_root = tmp_path / "artifacts"
+    artifact_root.mkdir()
+    with session_scope(engine) as session:
+        run, _ = create_run_from_state(session, tmp_path, base_run_state())
+        run_id = run.id
+
+    messages = [{"seat": "s1", "channel": "public", "text": "go", "messageId": "m1"}]
+    envelopes = [AudienceEnvelope(kind="public", text="A beat.")]
+
+    with session_scope(engine) as session:
+        first = register_next_run_after_turn(
+            session=session,
+            artifact_root=artifact_root,
+            run_id=run_id,
+            messages=messages,
+            envelopes=envelopes,
+        )
+        assert first is not None
+        assert first.artifact_id is not None
+    with session_scope(engine) as session:
+        current_after_first = get_run(session, run_id).current_run_artifact_id
+        turn_after_first = get_run(session, run_id).turn_index
+
+    with session_scope(engine) as session:
+        replay = register_next_run_after_turn(
+            session=session,
+            artifact_root=artifact_root,
+            run_id=run_id,
+            messages=messages,
+            envelopes=envelopes,
+        )
+        assert replay is not None
+        assert replay.artifact_id == current_after_first
+    with session_scope(engine) as session:
+        run_after_replay = get_run(session, run_id)
+        turn_after_replay = run_after_replay.turn_index
+        current_after_replay = run_after_replay.current_run_artifact_id
+
+    assert turn_after_replay == turn_after_first == 1
+    assert current_after_replay == current_after_first

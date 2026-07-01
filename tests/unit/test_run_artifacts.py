@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from zipfile import ZipFile
@@ -29,6 +30,7 @@ from trpg_service.storage.repositories import (
     get_artifact,
 )
 from trpg_service.storage.run_artifacts import (
+    _safe_state_evolution,
     register_initial_run_from_prepared_bundle,
     register_next_run_after_turn,
 )
@@ -320,6 +322,26 @@ def test_register_next_run_records_no_patch_supplied_divergence(
     assert evolution["reason"] == "no_patch_supplied"
     assert evolution["patchSupplied"] is False
     assert evolution["rejectedReasonCodes"] == []
+    assert re.fullmatch(r"sha256:[a-f0-9]{64}", evolution["turnIdempotencyKey"])
+
+
+def test_safe_state_evolution_preserves_sha256_shaped_turn_idempotency_key():
+    key = "sha256:" + "a" * 64
+
+    evolution = _safe_state_evolution(
+        {
+            "turn": 1,
+            "stateEvolved": False,
+            "reason": "no_patch_supplied",
+            "patchSupplied": False,
+            "turnIdempotencyKey": key,
+            "rejectedReasonCodes": [],
+            "safeVisibleOutputAllowed": True,
+            "strictHold": False,
+        }
+    )
+
+    assert evolution["turnIdempotencyKey"] == key
 
 
 def test_register_next_run_records_empty_patch_object_as_accepted_empty(
@@ -406,7 +428,14 @@ def test_state_evolution_member_never_contains_player_text(
         session=db_session,
         artifact_root=artifact_root,
         run_id=run.id,
-        messages=[{"seat": "s1", "channel": "public", "text": sentinel}],
+        messages=[
+            {
+                "seat": "s1",
+                "channel": "public",
+                "text": sentinel,
+                "messageId": "m_sentinel",
+            }
+        ],
         envelopes=[AudienceEnvelope(kind="public", text=sentinel)],
         run_state_patch={"edits": [{"op": "add", "path": "pending", "value": sentinel}]},
     )
@@ -506,7 +535,14 @@ def test_register_next_run_allows_safe_visible_output_when_patch_is_rejected(
         session=db_session,
         artifact_root=artifact_root,
         run_id=run.id,
-        messages=[{"seat": "s1", "channel": "public", "text": "I wait."}],
+        messages=[
+            {
+                "seat": "s1",
+                "channel": "public",
+                "text": "I wait.",
+                "messageId": "m_wait",
+            }
+        ],
         envelopes=[AudienceEnvelope(kind="public", text="The room remains quiet.")],
         run_state_patch={"edits": [{"op": "set", "path": "pending", "value": "bad"}]},
     )
@@ -539,8 +575,18 @@ def test_register_next_run_redacts_private_input_messages_from_public_members(
         artifact_root=artifact_root,
         run_id=run.id,
         messages=[
-            {"seat": "s1", "channel": "public", "text": "I open the door."},
-            {"seat": "s2", "channel": "private", "text": sentinel},
+            {
+                "seat": "s1",
+                "channel": "public",
+                "text": "I open the door.",
+                "messageId": "m_open",
+            },
+            {
+                "seat": "s2",
+                "channel": "private",
+                "text": sentinel,
+                "messageId": "m_private",
+            },
         ],
         envelopes=[AudienceEnvelope(kind="public", text="The door opens.")],
     )
@@ -588,7 +634,14 @@ def test_register_next_run_rejects_model_rule_trace_for_rule_controlled_patch(
         session=db_session,
         artifact_root=artifact_root,
         run_id=run.id,
-        messages=[{"seat": "s1", "channel": "public", "text": "The foe strikes."}],
+        messages=[
+            {
+                "seat": "s1",
+                "channel": "public",
+                "text": "The foe strikes.",
+                "messageId": "m_foe",
+            }
+        ],
         envelopes=[AudienceEnvelope(kind="public", text="The blow lands.")],
         run_state_patch={
             "edits": [{"op": "set", "path": "party.0.stats.hp", "value": 4}],
@@ -634,7 +687,14 @@ def test_register_next_run_rejects_controlled_edit_when_declared_rule_abi_is_inv
         session=db_session,
         artifact_root=artifact_root,
         run_id=run.id,
-        messages=[{"seat": "s1", "channel": "public", "text": "The foe strikes."}],
+        messages=[
+            {
+                "seat": "s1",
+                "channel": "public",
+                "text": "The foe strikes.",
+                "messageId": "m_foe",
+            }
+        ],
         envelopes=[AudienceEnvelope(kind="public", text="The blow lands.")],
         run_state_patch={
             "edits": [{"op": "set", "path": "party.0.stats.hp", "value": 4}]
@@ -1509,7 +1569,14 @@ def test_register_next_run_keeps_private_outputs_out_of_public_session_log(
         session=db_session,
         artifact_root=artifact_root,
         run_id=run.id,
-        messages=[{"seat": "s1", "channel": "public", "text": "I open the door."}],
+        messages=[
+            {
+                "seat": "s1",
+                "channel": "public",
+                "text": "I open the door.",
+                "messageId": "m_open",
+            }
+        ],
         envelopes=[
             AudienceEnvelope(kind="public", text="The hall chills."),
             AudienceEnvelope(kind="private", seat_keys=["s2"], text="Your hidden mark burns."),

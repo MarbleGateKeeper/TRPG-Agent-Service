@@ -77,6 +77,7 @@ class RunSettlementController:
                 "seat": messages[message_id].seat_key,
                 "channel": messages[message_id].channel,
                 "text": messages[message_id].text,
+                "messageId": message_id,
             }
             for message_id in batch.message_ids
             if message_id in messages

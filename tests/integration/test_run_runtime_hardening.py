@@ -552,7 +552,14 @@ async def test_private_seat_context_does_not_leak_to_public_prompt_or_log(
         session=db_session,
         artifact_root=artifact_root,
         run_id=run.id,
-        messages=[{"seat": "s1", "channel": "public", "text": "I listen."}],
+        messages=[
+            {
+                "seat": "s1",
+                "channel": "public",
+                "text": "I listen.",
+                "messageId": "m_listen",
+            }
+        ],
         envelopes=output.envelopes,
         run_state_patch=output.run_state_patch,
         run_state_invariant_context=output.run_state_invariant_context,
@@ -600,7 +607,14 @@ async def test_safe_narration_advances_with_rejected_patch_audit_trace(
         session=db_session,
         artifact_root=artifact_root,
         run_id=run.id,
-        messages=[{"seat": "s1", "channel": "public", "text": "I force the door."}],
+        messages=[
+            {
+                "seat": "s1",
+                "channel": "public",
+                "text": "I force the door.",
+                "messageId": "m_force_door",
+            }
+        ],
         envelopes=output.envelopes,
         run_state_patch=output.run_state_patch,
         run_state_invariant_context=output.run_state_invariant_context,
@@ -655,7 +669,14 @@ async def test_rule_governed_numeric_edit_requires_rule_tool_output(
         session=db_session,
         artifact_root=artifact_root,
         run_id=run.id,
-        messages=[{"seat": "s1", "channel": "public", "text": "The foe hits me."}],
+        messages=[
+            {
+                "seat": "s1",
+                "channel": "public",
+                "text": "The foe hits me.",
+                "messageId": "m_foe_hits",
+            }
+        ],
         envelopes=output.envelopes,
         run_state_patch={
             "edits": [{"op": "set", "path": "party.0.stats.hp", "value": 4}],
@@ -705,7 +726,14 @@ async def test_production_path_persists_missing_rule_audit_from_sanitized_runner
         session=db_session,
         artifact_root=artifact_root,
         run_id=run.id,
-        messages=[{"seat": "s1", "channel": "public", "text": "The foe hits me."}],
+        messages=[
+            {
+                "seat": "s1",
+                "channel": "public",
+                "text": "The foe hits me.",
+                "messageId": "m_foe_hits",
+            }
+        ],
         envelopes=output.envelopes,
         run_state_patch=output.run_state_patch,
         run_state_invariant_context=output.run_state_invariant_context,
@@ -795,7 +823,14 @@ async def test_rule_output_schema_failure_does_not_update_run_state(
         session=db_session,
         artifact_root=artifact_root,
         run_id=run.id,
-        messages=[{"seat": "s1", "channel": "public", "text": "Resolve damage."}],
+        messages=[
+            {
+                "seat": "s1",
+                "channel": "public",
+                "text": "Resolve damage.",
+                "messageId": "m_resolve_damage",
+            }
+        ],
         envelopes=output.envelopes,
         run_state_patch={
             "edits": [{"op": "set", "path": "party.0.stats.hp", "value": 1}]

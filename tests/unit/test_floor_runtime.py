@@ -405,6 +405,14 @@ async def test_go_persists_runtime_context_diagnostics_with_turn():
     await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
 
     persisted = run_state_store.persisted_turns[0]
+    assert persisted[1] == [
+        {
+            "seat": "s1",
+            "channel": "public",
+            "text": "I listen.",
+            "messageId": "301",
+        }
+    ]
     runtime_diagnostics = persisted[4]
     assert runtime_diagnostics["budget"]["max_tool_rounds"] == 3
     assert runtime_diagnostics["tool_round_count"] == 0
