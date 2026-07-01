@@ -92,7 +92,7 @@ def advance_run_current_artifact(
     return False
 
 
-def _aware_utc(value: datetime | None) -> datetime | None:
+def _aware(value: datetime | None) -> datetime | None:
     if value is None:
         return None
     if value.tzinfo is None:
@@ -107,7 +107,7 @@ def acquire_run_settlement_lease(
     now: datetime,
     ttl: timedelta,
 ) -> bool:
-    now = _aware_utc(now)
+    now = _aware(now)
     expires_at = now + ttl
     result = session.execute(
         update(RunRecord)

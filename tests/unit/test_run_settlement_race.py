@@ -26,6 +26,17 @@ def test_run_durability_columns_exist_and_migration_is_idempotent(tmp_path):
     assert {"last_applied_turn_key", "lease_token", "lease_expires_at"} <= columns
 
 
+def test_aware_normalizes_datetime_inputs_to_utc():
+    from trpg_service.storage.table_run_repository import _aware
+
+    plus_eight = timezone(timedelta(hours=8))
+    aware = datetime(2026, 7, 1, 8, 0, 0, tzinfo=plus_eight)
+    naive = datetime(2026, 7, 1, 0, 0, 0)
+
+    assert _aware(aware) == datetime(2026, 7, 1, 0, 0, 0, tzinfo=timezone.utc)
+    assert _aware(naive) == datetime(2026, 7, 1, 0, 0, 0, tzinfo=timezone.utc)
+
+
 def _seed_run(session, tmp_path):
     art = add_artifact(session, ArtifactRecord(
         kind="run-json", project_id=None, path=str(tmp_path / "r.json"),
