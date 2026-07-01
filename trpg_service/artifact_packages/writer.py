@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
+import os
 import re
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from trpg_service.artifact_packages.models import (
@@ -15,9 +18,46 @@ from trpg_service.artifact_packages.models import (
 from trpg_service.artifact_packages.paths import validate_file_name, validate_member_path
 
 
+_ORPHAN_TEMP_GLOB = "*.artifact-package.zip.*.tmp"
+
+
 @dataclass(frozen=True)
 class WrittenArtifactPackage:
     path: Path
+
+
+def _fsync_file(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        try:
+            os.fsync(fd)
+            return
+        except OSError as exc:
+            if os.name != "nt" or exc.errno != errno.EBADF:
+                raise
+    finally:
+        os.close(fd)
+
+    fd = os.open(path, os.O_RDWR)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _fsync_dir(path: Path) -> None:
+    if not hasattr(os, "O_DIRECTORY"):
+        return
+
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return
+
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def _json_bytes(value: Any) -> bytes:
@@ -75,7 +115,7 @@ class ArtifactPackageWriter:
             member_payloads[member.id] = payload
             written_members.append(_member_with_digest(member, payload))
 
-        with ZipFile(package_path, "w", compression=ZIP_DEFLATED) as archive:
+        def build_archive(archive: ZipFile) -> None:
             archive.writestr("artifact.json", _json_bytes(spec.manifest.to_json_dict()))
             archive.writestr(
                 "members.json",
@@ -87,4 +127,29 @@ class ArtifactPackageWriter:
             for member in written_members:
                 archive.writestr(member.path, member_payloads[member.id])
 
+        self._atomic_write_zip(package_path, build_archive)
+
         return WrittenArtifactPackage(path=package_path)
+
+    def _atomic_write_zip(
+        self,
+        target_path: Path,
+        build_archive: Callable[[ZipFile], None],
+    ) -> None:
+        fd, raw_tmp_path = tempfile.mkstemp(
+            prefix=f"{target_path.name}.",
+            suffix=".tmp",
+            dir=str(self.root),
+        )
+        os.close(fd)
+        tmp_path = Path(raw_tmp_path)
+
+        try:
+            with ZipFile(tmp_path, "w", compression=ZIP_DEFLATED) as archive:
+                build_archive(archive)
+            _fsync_file(tmp_path)
+            os.replace(tmp_path, target_path)
+            _fsync_dir(self.root)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
