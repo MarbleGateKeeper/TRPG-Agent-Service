@@ -15,6 +15,9 @@ RUN_STATE_PATCH_PARTY_RANGE_VIOLATION = "run_state_patch_party_range_violation"
 RUN_STATE_PATCH_INVALID_MEMORY_SHAPE = "run_state_patch_invalid_memory_shape"
 MISSING_MANDATORY_RULE_CALL = "missing_mandatory_rule_call"
 
+_VISIBLE_OUTPUT_UNSAFE_REASONS = frozenset(
+    {RUN_STATE_PATCH_UNKNOWN_REFERENCE}
+)  # Fabricated references can be leak/safety-tainted; hold narration.
 _PATCH_KEYS = frozenset({"edits", "ruleTrace"})
 _EDIT_OPS = frozenset({"add", "set"})
 _ALLOWED_CHILD_PREFIXES = (
@@ -34,6 +37,7 @@ class RunStatePatchIssue:
     path: str | None = None
     message: str = ""
     edit: dict | None = None
+    visible_output_unsafe: bool = False
 
 
 @dataclass(frozen=True)
@@ -611,12 +615,17 @@ def _clock_id_for_tick_path(
 
 
 def _rejected_result(issues: list[RunStatePatchIssue]) -> RunStatePatchValidationResult:
+    safe_visible_output_allowed = not any(
+        issue.reason in _VISIBLE_OUTPUT_UNSAFE_REASONS or issue.visible_output_unsafe
+        for issue in issues
+    )
     return RunStatePatchValidationResult(
         ok=False,
         accepted_patch=None,
         rejected_edits=_rejected_edits(issues),
         reasons=_unique_reasons(issues),
         audit_trace=_rejection_trace(issues),
+        safe_visible_output_allowed=safe_visible_output_allowed,
     )
 
 

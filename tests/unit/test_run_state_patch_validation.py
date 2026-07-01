@@ -122,6 +122,19 @@ def test_patch_validator_rejects_forbidden_meta_and_session_paths():
     assert result.safe_visible_output_allowed is True
 
 
+def test_rejected_forbidden_path_keeps_visible_output_allowed():
+    patch = {"edits": [{"op": "set", "path": "meta.schemaVersion", "value": "999"}]}
+    result = RunStatePatchValidator().validate(
+        run_state=make_run_state(),
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+    assert result.ok is False
+    assert result.reasons == (RUN_STATE_PATCH_FORBIDDEN_PATH,)
+    # Forbidden-path is a schema-shaped rejection: v1 intent keeps narration safe.
+    assert result.safe_visible_output_allowed is True
+
+
 def test_patch_validator_rejects_malformed_patch_and_edit_shapes():
     patch = {
         "edits": [
@@ -190,6 +203,19 @@ def test_patch_validator_rejects_unknown_scene_reference():
     assert result.accepted_patch is None
     assert result.rejected_edits == tuple(patch["edits"])
     assert result.reasons == (RUN_STATE_PATCH_UNKNOWN_REFERENCE,)
+
+
+def test_rejected_unknown_reference_marks_visible_output_unsafe():
+    patch = {"edits": [{"op": "set", "path": "position.scene", "value": "scene_unknown"}]}
+    result = RunStatePatchValidator().validate(
+        run_state=make_run_state(),
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+    assert result.ok is False
+    assert result.reasons == (RUN_STATE_PATCH_UNKNOWN_REFERENCE,)
+    # Fabricated reference is a leak/safety-tainted class -> hold narration.
+    assert result.safe_visible_output_allowed is False
 
 
 def test_patch_validator_rejects_non_scalar_scene_reference_without_raising():
@@ -336,6 +362,17 @@ def test_patch_validator_accepts_valid_party_leaf_and_stats_parent_edits():
     assert result.accepted_patch == patch
     assert result.rejected_edits == ()
     assert result.reasons == ()
+
+
+def test_accepted_patch_keeps_visible_output_allowed():
+    patch = {"edits": [{"op": "set", "path": "position.scene", "value": "scene_tower"}]}
+    result = RunStatePatchValidator().validate(
+        run_state=make_run_state(),
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+    assert result.ok is True
+    assert result.safe_visible_output_allowed is True
 
 
 def test_patch_validator_rejects_whole_member_party_edits_ignored_by_patch_applier():
