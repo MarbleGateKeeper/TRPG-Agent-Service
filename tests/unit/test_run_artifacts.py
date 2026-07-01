@@ -194,6 +194,14 @@ def read_state_evolution(path) -> dict:
         return json.loads(archive.read("audit/state-evolution.json").decode("utf-8"))
 
 
+def read_package_metadata(path: str | Path) -> dict:
+    with ZipFile(Path(path), "r") as archive:
+        return {
+            "ai_index": json.loads(archive.read("ai-index.json").decode("utf-8")),
+            "visibility": json.loads(archive.read("visibility.json").decode("utf-8")),
+        }
+
+
 def base_run_state(**overrides) -> dict:
     run_state = {
         "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
@@ -268,6 +276,17 @@ def test_register_next_run_records_state_did_not_evolve_on_narration_safe_reject
     assert evolution["rejectedReasonCodes"] == [RUN_STATE_PATCH_FORBIDDEN_PATH]
     assert evolution["safeVisibleOutputAllowed"] is True
     assert evolution["turn"] == 1
+    metadata = read_package_metadata(next_artifact.path)
+    read_profiles = metadata["ai_index"]["readProfiles"]
+    assert "audit.state-evolution" in read_profiles["run"]["readOnDemand"]
+    assert "audit.state-evolution" in read_profiles["audit"]["readFirst"]
+    state_evolution_rules = [
+        rule
+        for rule in metadata["visibility"]["rules"]
+        if rule["member"] == "audit.state-evolution"
+    ]
+    assert {rule["audience"] for rule in state_evolution_rules} == {"audit", "gm"}
+    assert all(rule["audience"] != "group" for rule in state_evolution_rules)
 
 
 def test_register_next_run_records_no_patch_supplied_divergence(

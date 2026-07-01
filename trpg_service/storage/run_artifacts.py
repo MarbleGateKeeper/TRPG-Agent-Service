@@ -932,7 +932,14 @@ def _write_run_state_package(
             "readProfiles": {
                 "run": {
                     "readFirst": ["run.current-public", "session-log.public"],
-                    "readOnDemand": ["run.current-gm"],
+                    "readOnDemand": [
+                        "run.current-gm",
+                        *(
+                            ["audit.state-evolution"]
+                            if state_evolution is not None
+                            else []
+                        ),
+                    ],
                 },
                 "audit": {
                     "readFirst": [
