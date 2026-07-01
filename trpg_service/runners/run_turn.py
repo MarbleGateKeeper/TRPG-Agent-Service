@@ -29,6 +29,7 @@ from trpg_service.runners.runtime_context import (
     RuntimeContextDiagnostics,
     RuntimeContextRequest,
     RuntimeContextResolver,
+    estimate_tokens,
     is_artifact_package_v1,
     safe_prompt_payload,
 )
@@ -50,6 +51,8 @@ from trpg_service.runners.tool_loop import has_tool_requests, run_tool_requests
 _RUN_STATE_PATCH_FENCE = "```trpg-run-state-patch"
 _WITHHELD_AUDIENCE_TEXT = "Unroutable audience-labelled output withheld."
 _MENTIONED_ID_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_.:-]{1,80}\b")
+_DEFAULT_MAX_OUTPUT_TOKENS = 1500
+_PROMPT_MEASURE_METHOD = "heuristic_cjk"
 
 
 class RunTurnRunner:
@@ -95,6 +98,8 @@ class RunTurnRunner:
         prepared_paths = prepared_bundle_paths or []
         prepared_contexts = self._load_legacy_prepared_contexts(prepared_paths)
         prompt_messages_input = prompt_safe_messages(messages)
+        prompt_token_totals: list[dict] = []
+        repair_pass_count = 0
         current_run_state = (
             load_run_state(current_run_state_path) if current_run_state_path is not None else None
         )
@@ -120,6 +125,7 @@ class RunTurnRunner:
             budgeted_context=budgeted_context,
             prompt_mode=_prompt_mode(resolved_context),
         )
+        prompt_measurement = _measure_prompt(prompt_messages)
         response = await self.provider.complete(
             ModelRequest(
                 purpose="run",
@@ -129,7 +135,14 @@ class RunTurnRunner:
                     run_id=run_id,
                     budgeted_context=budgeted_context,
                 ),
+                max_output_tokens=_DEFAULT_MAX_OUTPUT_TOKENS,
             )
+        )
+        _record_prompt_total(
+            prompt_token_totals,
+            call="primary",
+            measurement=prompt_measurement,
+            response=response,
         )
         tool_results: list[dict] = []
         rule_resolver = self.rule_resolver or (
@@ -171,6 +184,7 @@ class RunTurnRunner:
                 budgeted_context=budgeted_context,
                 prompt_mode=_prompt_mode(resolved_context),
             )
+            prompt_measurement = _measure_prompt(prompt_messages)
             response = await self.provider.complete(
                 ModelRequest(
                     purpose="run",
@@ -181,7 +195,14 @@ class RunTurnRunner:
                         budgeted_context=budgeted_context,
                         material_tool_round=tool_round,
                     ),
+                    max_output_tokens=_DEFAULT_MAX_OUTPUT_TOKENS,
                 )
+            )
+            _record_prompt_total(
+                prompt_token_totals,
+                call=f"tool_round_{tool_round}",
+                measurement=prompt_measurement,
+                response=response,
             )
         safety_terms = self._safety_terms(prepared_contexts, resolved_context)
         output = self._apply_safety_gate(
@@ -197,6 +218,11 @@ class RunTurnRunner:
             budgeted_context.diagnostics.to_json_dict()
         )
         if not self._needs_repair(response.text, output):
+            _extend_runtime_context_diagnostics(
+                runtime_context_diagnostics,
+                prompt_token_totals=prompt_token_totals,
+                repair_pass_count=repair_pass_count,
+            )
             return self._with_runtime_context_diagnostics(
                 self._with_rule_invariant_context(
                     output,
@@ -206,13 +232,23 @@ class RunTurnRunner:
                 runtime_context_diagnostics,
             )
 
+        repair_pass_count += 1
+        repair_messages = self._repair_messages(prompt_messages, response.text)
+        prompt_measurement = _measure_prompt(repair_messages)
         repair_response = await self.provider.complete(
             ModelRequest(
                 purpose="run",
-                messages=self._repair_messages(prompt_messages, response.text),
+                messages=repair_messages,
                 temperature=0.2,
                 metadata={"repairOf": run_id},
+                max_output_tokens=_DEFAULT_MAX_OUTPUT_TOKENS,
             )
+        )
+        _record_prompt_total(
+            prompt_token_totals,
+            call="repair",
+            measurement=prompt_measurement,
+            response=repair_response,
         )
         repaired_output = self._apply_safety_gate(
             self._parse_output(
@@ -222,6 +258,11 @@ class RunTurnRunner:
                 resolved_context.pc_id_to_seat_key,
             ),
             safety_terms,
+        )
+        _extend_runtime_context_diagnostics(
+            runtime_context_diagnostics,
+            prompt_token_totals=prompt_token_totals,
+            repair_pass_count=repair_pass_count,
         )
         return self._with_runtime_context_diagnostics(
             self._with_rule_invariant_context(
@@ -488,6 +529,43 @@ class RunTurnRunner:
 
 def _prompt_mode(resolved_context: ResolvedRuntimeContext) -> str:
     return "runtime_context" if resolved_context.uses_artifact_package_v1 else "legacy_compatible"
+
+
+def _measure_prompt(prompt_messages: list[dict]) -> dict:
+    return {
+        "estimated": estimate_tokens({"messages": prompt_messages}),
+        "method": _PROMPT_MEASURE_METHOD,
+    }
+
+
+def _record_prompt_total(
+    prompt_token_totals: list[dict],
+    *,
+    call: str,
+    measurement: dict,
+    response,
+) -> None:
+    response_usage = getattr(response, "usage", None)
+    usage = response_usage if isinstance(response_usage, dict) else {}
+    reported = usage.get("prompt_tokens")
+    prompt_token_totals.append(
+        {
+            "call": call,
+            "estimated": measurement["estimated"],
+            "reported": reported if isinstance(reported, int) else None,
+            "method": measurement["method"],
+        }
+    )
+
+
+def _extend_runtime_context_diagnostics(
+    diagnostics: dict,
+    *,
+    prompt_token_totals: list[dict],
+    repair_pass_count: int,
+) -> None:
+    diagnostics["prompt_token_totals"] = list(prompt_token_totals)
+    diagnostics["repair_pass_count"] = repair_pass_count
 
 
 def _legacy_initial_run_state(prepared_contexts: list) -> dict | None:

@@ -11,6 +11,13 @@ _RULE_PACKAGE_CONTRACT = (
     "then the service executes the package and persists "
     "valid returned edits/trace."
 )
+_REPAIR_SYSTEM_PROMPT = (
+    "Repair the previous TRPG run-turn output so it strictly follows the service "
+    "contract. Preserve the same fictional facts and audience routing intent. "
+    "Use only valid labels: 〔公开〕, 〔私·sN〕, 〔私·s1,s2〕, 〔仅GM〕, "
+    "〔待·sN〕, 〔毕〕, or 〔阶段毕〕. If a trpg-run-state-patch block is present, "
+    "it must be one valid fenced JSON object. Return only the repaired output."
+)
 
 
 class RunTurnPromptBuilder:
@@ -91,24 +98,22 @@ class RunTurnPromptBuilder:
         self,
         original_messages: list[dict],
         previous_output: str,
+        *,
+        max_excerpt_chars: int = 4000,
     ) -> list[dict]:
+        excerpt = previous_output[:max_excerpt_chars]
         return [
             {
                 "role": "system",
-                "content": (
-                    "Repair the previous TRPG run-turn output so it strictly follows the service "
-                    "contract. Preserve the same fictional facts and audience routing intent. "
-                    "Use only valid labels: \u3014\u516c\u5f00\u3015, \u3014\u79c1\xb7sN\u3015, \u3014\u79c1\xb7s1,s2\u3015, \u3014\u4ec5GM\u3015, "
-                    "\u3014\u5f85\xb7sN\u3015, \u3014\u6bd5\u3015, or \u3014\u9636\u6bb5\u6bd5\u3015. If a trpg-run-state-patch block is present, "
-                    "it must be one valid fenced JSON object. Return only the repaired output."
-                ),
+                "content": _REPAIR_SYSTEM_PROMPT,
             },
             {
                 "role": "user",
-                "content": repr(
+                "content": _stable_json(
                     {
-                        "Original request": original_messages,
-                        "Previous output": previous_output,
+                        "instruction": "Return only the repaired output.",
+                        "previousOutputExcerpt": excerpt,
+                        "previousOutputTruncated": len(previous_output) > max_excerpt_chars,
                     }
                 ),
             },

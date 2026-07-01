@@ -2306,8 +2306,12 @@ async def test_run_turn_runner_repairs_malformed_sensitive_audience_label_before
     assert output.envelopes[0].seat_keys == ["s1"]
     assert output.envelopes[0].text == "Secret that must not leak."
     repair_prompt = provider.requests[1].messages[1]["content"]
-    assert "Previous output" in repair_prompt
-    assert "〔私·s1 Secret that must not leak." in repair_prompt
+    repair_payload = json.loads(repair_prompt)
+    assert repair_payload == {
+        "instruction": "Return only the repaired output.",
+        "previousOutputExcerpt": "〔私·s1 Secret that must not leak.",
+        "previousOutputTruncated": False,
+    }
 
 
 @pytest.mark.asyncio
