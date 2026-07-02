@@ -235,11 +235,11 @@ def _validate_edit_semantics(
     if memory_issue is not None:
         issues.append(memory_issue)
 
-    foreshadow_issue = _validate_foreshadow_shape(edit, path_tokens)
+    foreshadow_issue = _validate_foreshadow_shape(run_state, edit, path_tokens)
     if foreshadow_issue is not None:
         issues.append(foreshadow_issue)
 
-    pending_issue = _validate_pending_shape(edit, path_tokens)
+    pending_issue = _validate_pending_shape(run_state, edit, path_tokens)
     if pending_issue is not None:
         issues.append(pending_issue)
 
@@ -341,6 +341,7 @@ def _validate_memory_shape(
 
 
 def _validate_foreshadow_shape(
+    run_state: dict,
     edit: dict,
     path_tokens: tuple[str | int, ...],
 ) -> RunStatePatchIssue | None:
@@ -349,10 +350,14 @@ def _validate_foreshadow_shape(
     for record in _memory_records_from_edit(edit, path_tokens):
         if not _foreshadow_record_ok(record):
             return _invalid_record_issue(edit, "foreshadowState")
+    candidate = _memory_record_from_child_edit(run_state, edit, path_tokens)
+    if candidate is not None and not _foreshadow_record_ok(candidate):
+        return _invalid_record_issue(edit, "foreshadowState")
     return None
 
 
 def _validate_pending_shape(
+    run_state: dict,
     edit: dict,
     path_tokens: tuple[str | int, ...],
 ) -> RunStatePatchIssue | None:
@@ -361,6 +366,9 @@ def _validate_pending_shape(
     for record in _memory_records_from_edit(edit, path_tokens):
         if not _pending_record_ok(record):
             return _invalid_record_issue(edit, "pending")
+    candidate = _memory_record_from_child_edit(run_state, edit, path_tokens)
+    if candidate is not None and not _pending_record_ok(candidate):
+        return _invalid_record_issue(edit, "pending")
     return None
 
 
@@ -380,6 +388,28 @@ def _memory_records_from_edit(
     if at_list_item and op == "set" and isinstance(value, dict):
         return [value]
     return []
+
+
+def _memory_record_from_child_edit(
+    run_state: dict,
+    edit: dict,
+    path_tokens: tuple[str | int, ...],
+) -> dict | None:
+    if edit["op"] != "set" or len(path_tokens) != 3:
+        return None
+    if not isinstance(path_tokens[1], int) or not isinstance(path_tokens[2], str):
+        return None
+
+    records = run_state.get(path_tokens[0])
+    if not isinstance(records, list) or not 0 <= path_tokens[1] < len(records):
+        return None
+    record = records[path_tokens[1]]
+    if not isinstance(record, dict):
+        return None
+
+    candidate = dict(record)
+    candidate[path_tokens[2]] = edit["value"]
+    return candidate
 
 
 def _foreshadow_record_ok(record: dict) -> bool:

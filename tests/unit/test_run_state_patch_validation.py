@@ -911,6 +911,119 @@ def test_patch_validator_accepts_well_formed_pending_record():
     assert result.reasons == ()
 
 
+def test_patch_validator_rejects_pending_kind_child_edit_to_empty_string():
+    run_state = make_run_state()
+    run_state["pending"] = [{"id": "pending1", "kind": "followup", "status": "open"}]
+    patch = {
+        "edits": [
+            {"op": "set", "path": "pending[0].kind", "value": ""},
+        ],
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=run_state,
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is False
+    assert result.accepted_patch is None
+    assert result.rejected_edits == tuple(patch["edits"])
+    assert result.reasons == (RUN_STATE_PATCH_INVALID_MEMORY_SHAPE,)
+
+
+def test_patch_validator_rejects_pending_status_child_edit_outside_enum():
+    for status in ("queued", None):
+        run_state = make_run_state()
+        run_state["pending"] = [
+            {"id": "pending1", "kind": "followup", "status": "open"}
+        ]
+        patch = {
+            "edits": [
+                {"op": "set", "path": "pending[0].status", "value": status},
+            ],
+        }
+
+        result = RunStatePatchValidator().validate(
+            run_state=run_state,
+            patch=patch,
+            context=make_context(make_known_refs()),
+        )
+
+        assert_result_contract(result)
+        assert result.ok is False
+        assert result.accepted_patch is None
+        assert result.rejected_edits == tuple(patch["edits"])
+        assert result.reasons == (RUN_STATE_PATCH_INVALID_MEMORY_SHAPE,)
+
+
+def test_patch_validator_rejects_foreshadow_status_child_edit_outside_enum():
+    run_state = make_run_state()
+    run_state["foreshadowState"] = [{"id": "shadow1", "status": "planted"}]
+    patch = {
+        "edits": [
+            {"op": "set", "path": "foreshadowState[0].status", "value": "queued"},
+        ],
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=run_state,
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is False
+    assert result.accepted_patch is None
+    assert result.rejected_edits == tuple(patch["edits"])
+    assert result.reasons == (RUN_STATE_PATCH_INVALID_MEMORY_SHAPE,)
+
+
+def test_patch_validator_accepts_valid_memory_invariant_child_edits():
+    for root, path, existing, value in (
+        (
+            "pending",
+            "pending[0].status",
+            {"id": "pending1", "kind": "followup", "status": "open"},
+            "resolved",
+        ),
+        (
+            "pending",
+            "pending.0.status",
+            {"id": "pending1", "kind": "followup", "status": "open"},
+            "cancelled",
+        ),
+        (
+            "foreshadowState",
+            "foreshadowState[0].status",
+            {"id": "shadow1", "status": "planted"},
+            "revealed",
+        ),
+        (
+            "foreshadowState",
+            "foreshadowState.0.status",
+            {"id": "shadow1", "status": "planted"},
+            "resolved",
+        ),
+    ):
+        run_state = make_run_state()
+        run_state[root] = [existing]
+        patch = {"edits": [{"op": "set", "path": path, "value": value}]}
+
+        result = RunStatePatchValidator().validate(
+            run_state=run_state,
+            patch=patch,
+            context=make_context(make_known_refs()),
+        )
+
+        assert_result_contract(result)
+        assert result.ok is True
+        assert result.accepted_patch == patch
+        assert result.rejected_edits == ()
+        assert result.reasons == ()
+
+
 def test_patch_validator_rejects_non_indexed_memory_child_paths():
     for path in ("pending.foo", "focusMemory.foo", "foreshadowState.foo"):
         patch = {
@@ -935,7 +1048,7 @@ def test_patch_validator_rejects_non_indexed_memory_child_paths():
 def test_patch_validator_accepts_existing_indexed_memory_child_edits():
     for path in ("pending.0.note", "pending[0].note"):
         run_state = make_run_state()
-        run_state["pending"] = [{"id": "p1"}]
+        run_state["pending"] = [{"id": "p1", "kind": "followup"}]
         patch = {
             "edits": [
                 {"op": "set", "path": path, "value": "watch the gate"},
