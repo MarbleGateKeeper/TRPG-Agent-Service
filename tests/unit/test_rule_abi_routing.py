@@ -753,6 +753,49 @@ def test_classify_numeric_edit_flags_non_numeric_as_plain():
     assert kind == "plain"
 
 
+@pytest.mark.parametrize("op", ["remove", "noop", None])
+def test_classify_numeric_edit_flags_unsupported_or_missing_ops_as_plain(op):
+    edit = {"path": "party.0.stats.gold", "value": 50}
+    if op is not None:
+        edit["op"] = op
+
+    kind = classify_numeric_edit(
+        edit=edit,
+        rule_abis=[],
+    )
+
+    assert kind == "plain"
+
+
+def test_classify_numeric_edit_flags_boolean_as_plain():
+    kind = classify_numeric_edit(
+        edit={"op": "set", "path": "party.0.stats.gold", "value": True},
+        rule_abis=[],
+    )
+    assert kind == "plain"
+
+
+def test_classify_numeric_edit_flags_nested_numeric_dict_as_derived():
+    kind = classify_numeric_edit(
+        edit={
+            "op": "set",
+            "path": "party.0.stats",
+            "value": {"gold": 50, "title": "delver"},
+        },
+        rule_abis=[],
+    )
+    assert kind == "derived-numeric"
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+def test_classify_numeric_edit_flags_non_finite_numbers_as_plain(value):
+    kind = classify_numeric_edit(
+        edit={"op": "set", "path": "party.0.stats.gold", "value": value},
+        rule_abis=[],
+    )
+    assert kind == "plain"
+
+
 def test_numeric_fallback_routing_reports_derived_numeric_paths():
     routing = numeric_fallback_routing(
         patch={
@@ -775,6 +818,19 @@ def test_numeric_fallback_routing_excludes_rule_governed_numeric_paths():
     )
     assert routing.derived_numeric_paths == ()
     assert routing.rule_governed_paths == ("party.0.stats.hp",)
+
+
+def test_numeric_fallback_routing_emits_duplicate_numeric_paths_once():
+    routing = numeric_fallback_routing(
+        patch={
+            "edits": [
+                {"op": "set", "path": "party.0.stats.gold", "value": 50},
+                {"op": "add", "path": "party.0.stats.gold", "value": 25},
+            ]
+        },
+        rule_abis=[],
+    )
+    assert routing.derived_numeric_paths == ("party.0.stats.gold",)
 
 
 def _routing_abi(*, controlled_paths: tuple[str, ...]) -> RuleAbi:

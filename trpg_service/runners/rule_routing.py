@@ -80,6 +80,8 @@ def rule_routing_decision(
 def classify_numeric_edit(edit: dict, rule_abis: Sequence[RuleAbi]) -> str:
     if not isinstance(edit, dict):
         return "plain"
+    if edit.get("op") not in {"add", "set"}:
+        return "plain"
     path = edit.get("path")
     if not isinstance(path, str) or not path.strip():
         return "plain"
@@ -209,7 +211,7 @@ def _edit_carries_number(value) -> bool:
     if isinstance(value, bool):
         return False
     if isinstance(value, Real):
-        return True
+        return _is_json_compatible(value)
     if isinstance(value, dict):
         return any(_edit_carries_number(child) for child in value.values())
     return False
