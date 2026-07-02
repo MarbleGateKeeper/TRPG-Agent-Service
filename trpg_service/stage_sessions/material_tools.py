@@ -423,6 +423,16 @@ class StageMaterialTools:
                 result.json,
                 _BUNDLE_TEXT_MEMBER_LIMIT,
             )
+            return _bounded_artifact_package_json_result_payload(
+                {
+                    "requestId": request_id,
+                    "status": "readable",
+                    "artifactId": artifact.id,
+                    "kind": artifact.kind,
+                    "member": member_payload,
+                },
+                _BUNDLE_TEXT_MEMBER_LIMIT,
+            )
         elif result.text is not None:
             member_payload["text"] = result.text
             member_payload["offset"] = offset
@@ -664,6 +674,114 @@ def _bounded_artifact_package_json_member_payload(
     return payload
 
 
+def _bounded_artifact_package_json_result_payload(payload: dict, limit: int) -> dict:
+    if _json_tool_result_size(payload) <= limit:
+        return payload
+
+    result = dict(payload)
+    member = dict(result.get("member") or {})
+    result["member"] = member
+    member["truncated"] = True
+    member["truncationReason"] = TOOL_RESULT_TRUNCATED
+
+    _cap_string_field(result, "requestId", max(1, limit // 8))
+    _cap_string_field(result, "artifactId", max(1, limit // 8))
+    _cap_string_field(result, "kind", max(1, limit // 16))
+    _cap_string_field(member, "id", max(1, limit // 4))
+    _cap_string_field(member, "role", max(1, limit // 16))
+    _cap_string_field(member, "mediaType", max(1, limit // 16))
+    _cap_string_field(member, "summary", max(1, limit // 4))
+    _cap_string_field(member, "readPriority", max(1, limit // 16))
+    _cap_string_field(member, "visibility", max(1, limit // 16))
+
+    json_value = member.get("json", {"_truncated": True})
+    member["json"] = {}
+    json_limit = max(1, limit - _json_tool_result_size(result))
+    bounded_json, _json_truncated = _bounded_json_tool_result(json_value, json_limit)
+    member["json"] = bounded_json
+    if _json_tool_result_size(result) <= limit:
+        return result
+
+    member["json"] = {"_truncated": True}
+    _truncate_result_string_field_to_fit(result, "requestId", limit)
+    _truncate_result_string_field_to_fit(result, "artifactId", limit)
+    _truncate_result_string_field_to_fit(result, "kind", limit)
+    _truncate_member_string_field_to_fit(result, "summary", limit)
+    _truncate_member_string_field_to_fit(result, "id", limit)
+    _truncate_member_string_field_to_fit(result, "role", limit)
+    _truncate_member_string_field_to_fit(result, "mediaType", limit)
+    _truncate_member_string_field_to_fit(result, "readPriority", limit)
+    _truncate_member_string_field_to_fit(result, "visibility", limit)
+    if _json_tool_result_size(result) <= limit:
+        return result
+
+    for field in ("summary", "readPriority", "sizeBytes", "visibility"):
+        member.pop(field, None)
+        if _json_tool_result_size(result) <= limit:
+            return result
+
+    fallback = _minimal_artifact_package_json_result_payload(result)
+    if _json_tool_result_size(fallback) <= limit:
+        return fallback
+
+    fallback["requestId"] = None
+    fallback["artifactId"] = ""
+    fallback["kind"] = "artifact-package"
+    fallback["member"]["id"] = ""
+    fallback["member"]["role"] = ""
+    fallback["member"]["mediaType"] = ""
+    if _json_tool_result_size(fallback) <= limit:
+        return fallback
+    return {
+        "requestId": None,
+        "status": "readable",
+        "artifactId": "",
+        "kind": "artifact-package",
+        "member": {
+            "id": "",
+            "role": "",
+            "mediaType": "",
+            "json": {"_truncated": True},
+            "truncated": True,
+            "truncationReason": TOOL_RESULT_TRUNCATED,
+        },
+    }
+
+
+def _minimal_artifact_package_json_result_payload(payload: dict) -> dict:
+    member = payload.get("member") if isinstance(payload.get("member"), dict) else {}
+    return {
+        "requestId": payload.get("requestId"),
+        "status": payload.get("status", "readable"),
+        "artifactId": payload.get("artifactId", ""),
+        "kind": payload.get("kind", "artifact-package"),
+        "member": {
+            "id": member.get("id", ""),
+            "role": member.get("role", ""),
+            "mediaType": member.get("mediaType", ""),
+            "json": {"_truncated": True},
+            "truncated": True,
+            "truncationReason": TOOL_RESULT_TRUNCATED,
+        },
+    }
+
+
+def _cap_string_field(payload: dict, field: str, limit: int) -> None:
+    value = payload.get(field)
+    if isinstance(value, str):
+        payload[field] = _truncate_string_for_tool_result(value, min(len(value), limit))
+
+
+def _truncate_result_string_field_to_fit(payload: dict, field: str, limit: int) -> None:
+    _truncate_string_field_to_fit(payload, field, limit, size_payload=payload)
+
+
+def _truncate_member_string_field_to_fit(payload: dict, field: str, limit: int) -> None:
+    member = payload.get("member")
+    if isinstance(member, dict):
+        _truncate_string_field_to_fit(member, field, limit, size_payload=payload)
+
+
 def _truncate_string_for_tool_result(value: str, limit: int) -> str:
     if limit <= 0:
         return ""
@@ -675,9 +793,16 @@ def _truncate_string_for_tool_result(value: str, limit: int) -> str:
     return value[: limit - len(marker)].rstrip() + marker
 
 
-def _truncate_string_field_to_fit(payload: dict, field: str, limit: int) -> None:
+def _truncate_string_field_to_fit(
+    payload: dict,
+    field: str,
+    limit: int,
+    *,
+    size_payload: dict | None = None,
+) -> None:
+    measured_payload = payload if size_payload is None else size_payload
     value = payload.get(field)
-    if not isinstance(value, str) or _json_tool_result_size(payload) <= limit:
+    if not isinstance(value, str) or _json_tool_result_size(measured_payload) <= limit:
         return
     low = 0
     high = len(value)
@@ -685,7 +810,7 @@ def _truncate_string_field_to_fit(payload: dict, field: str, limit: int) -> None
     while low <= high:
         middle = (low + high) // 2
         payload[field] = _truncate_string_for_tool_result(value, middle)
-        if _json_tool_result_size(payload) <= limit:
+        if _json_tool_result_size(measured_payload) <= limit:
             best = payload[field]
             low = middle + 1
         else:

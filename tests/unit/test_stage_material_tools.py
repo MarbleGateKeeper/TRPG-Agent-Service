@@ -257,6 +257,7 @@ def write_v1_scenario_package(root: Path) -> Path:
 def write_v1_large_json_package(
     root: Path,
     *,
+    member_id: str = "scenario.large",
     summary: str = "Large scenario.",
 ) -> Path:
     spec = ArtifactPackageSpec(
@@ -268,7 +269,7 @@ def write_v1_large_json_package(
             id="scenario.large-json",
             title="Large JSON Scenario",
             stage=PackageStage(produced_by="build", handoff_to="prepare"),
-            primary_member_id="scenario.large",
+            primary_member_id=member_id,
             created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
             source={
                 "stageSessionId": "stg_large",
@@ -280,7 +281,7 @@ def write_v1_large_json_package(
         ),
         members=[
             ArtifactMember(
-                id="scenario.large",
+                id=member_id,
                 path="content/large-scenario.json",
                 role="scenario",
                 media_type="application/json",
@@ -293,15 +294,15 @@ def write_v1_large_json_package(
                 chunking=None,
             )
         ],
-        ai_index={"readProfiles": {"prepare": {"readFirst": ["scenario.large"]}}},
+        ai_index={"readProfiles": {"prepare": {"readFirst": [member_id]}}},
         visibility=VisibilityPolicy(
             default="deny",
-            rules=[VisibilityRule(member="scenario.large", audience="group")],
+            rules=[VisibilityRule(member=member_id, audience="group")],
         ),
         provenance={"producingStage": "build"},
         member_contents={
-            "scenario.large": {
-                "id": "scenario.large",
+            member_id: {
+                "id": member_id,
                 "body": (
                     "JSON_HEAD "
                     + ("oversized body " * 2000)
@@ -995,6 +996,113 @@ def test_read_material_caps_artifact_package_json_member_with_large_summary(tmp_
     assert len(serialized_member) <= _BUNDLE_TEXT_MEMBER_LIMIT
     assert "SUMMARY_SENTINEL_TAIL" not in serialized_member
     assert "JSON_FULL_SENTINEL_TAIL" not in serialized_member
+
+
+def test_read_material_caps_artifact_package_json_result_with_large_member_metadata(
+    tmp_path,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'read-v1-large-id.db'}")
+    create_tables(engine)
+    member_id = (
+        "scenario.large."
+        + ("oversized-member-id-" * 900)
+        + "MEMBER_ID_SENTINEL_TAIL"
+    )
+    package_path = write_v1_large_json_package(
+        tmp_path / "packages",
+        member_id=member_id,
+    )
+    artifact_id = add_contract_artifact(
+        engine,
+        artifact_id="art_v1_large_member_id",
+        kind="artifact-package",
+        path=str(package_path),
+        manifest=None,
+        bundle_status="not-bundle",
+        source={"type": "build-world-stage", "groupId": "100", "ownerUserId": "200"},
+    )
+    tools = StageMaterialTools(engine=engine)
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}
+
+    result = tools.read_material(
+        {
+            "id": "read_large_member_id",
+            "materialRef": {
+                "kind": "artifact",
+                "artifactId": artifact_id,
+                "memberId": member_id,
+            },
+        },
+        workspace,
+    )
+
+    serialized_result = json.dumps(result, ensure_ascii=False)
+    member = result["member"]
+    assert result["status"] == "readable"
+    assert result["artifactId"] == artifact_id
+    assert result["kind"] == "artifact-package"
+    assert member["id"].startswith("scenario.large.")
+    assert member["truncated"] is True
+    assert member["truncationReason"] == TOOL_RESULT_TRUNCATED
+    assert isinstance(member["json"], dict)
+    assert len(serialized_result) <= _BUNDLE_TEXT_MEMBER_LIMIT
+    assert "MEMBER_ID_SENTINEL_TAIL" not in serialized_result
+    assert "JSON_FULL_SENTINEL_TAIL" not in serialized_result
+
+
+def test_read_material_caps_artifact_package_json_result_with_large_request_wrapper(
+    tmp_path,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'read-v1-large-wrapper.db'}")
+    create_tables(engine)
+    package_path = write_v1_large_json_package(tmp_path / "packages")
+    artifact_id = (
+        "art_v1_large_wrapper_"
+        + ("oversized-artifact-id-" * 500)
+        + "ARTIFACT_ID_SENTINEL_TAILa"
+    )
+    stored_artifact_id = add_contract_artifact(
+        engine,
+        artifact_id=artifact_id,
+        kind="artifact-package",
+        path=str(package_path),
+        manifest=None,
+        bundle_status="not-bundle",
+        source={"type": "build-world-stage", "groupId": "100", "ownerUserId": "200"},
+    )
+    request_id = (
+        "read_large_wrapper_"
+        + ("oversized-request-id-" * 500)
+        + "REQUEST_ID_SENTINEL_TAIL"
+    )
+    tools = StageMaterialTools(engine=engine)
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}
+
+    result = tools.read_material(
+        {
+            "id": request_id,
+            "materialRef": {
+                "kind": "artifact",
+                "artifactId": stored_artifact_id,
+                "memberId": "scenario.large",
+            },
+        },
+        workspace,
+    )
+
+    serialized_result = json.dumps(result, ensure_ascii=False)
+    member = result["member"]
+    assert result["status"] == "readable"
+    assert result["requestId"].startswith("read_large_wrapper_")
+    assert result["artifactId"].startswith("art_v1_large_wrapper_")
+    assert result["kind"] == "artifact-package"
+    assert member["truncated"] is True
+    assert member["truncationReason"] == TOOL_RESULT_TRUNCATED
+    assert isinstance(member["json"], dict)
+    assert len(serialized_result) <= _BUNDLE_TEXT_MEMBER_LIMIT
+    assert "REQUEST_ID_SENTINEL_TAIL" not in serialized_result
+    assert "ARTIFACT_ID_SENTINEL_TAIL" not in serialized_result
+    assert "JSON_FULL_SENTINEL_TAIL" not in serialized_result
 
 
 def test_read_material_marks_truncated_artifact_package_binary_member_with_reason(tmp_path):
