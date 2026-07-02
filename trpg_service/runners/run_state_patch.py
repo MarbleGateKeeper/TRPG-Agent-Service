@@ -56,7 +56,7 @@ def _apply_edit(run_state: dict, edit: dict) -> None:
     if parent is None:
         return
     if op == "set":
-        if isinstance(parent, list) and not _is_memory_list_item_set_path(path):
+        if isinstance(parent, list) and not _is_memory_root_item_set_path(path):
             return
         parent[key] = edit.get("value")
     elif op == "add":
@@ -73,9 +73,11 @@ def _path_is_allowed(path: str) -> bool:
     return any(path == prefix or path.startswith(prefix) for prefix in _ALLOWED_EDIT_PREFIXES)
 
 
-def _is_memory_list_item_set_path(path: str) -> bool:
+def _is_memory_root_item_set_path(path: str) -> bool:
     parts = _parse_patch_path(path)
-    return bool(parts and parts[0] in _MEMORY_LIST_ITEM_SET_ROOTS)
+    if not parts or parts[0] not in _MEMORY_LIST_ITEM_SET_ROOTS:
+        return False
+    return len(parts) == 2 and _list_index_from_path_part(parts[1]) is not None
 
 
 def _resolve_parent(root: dict, path: str) -> tuple[dict | list | None, str | int]:

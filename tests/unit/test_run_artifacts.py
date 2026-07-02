@@ -230,6 +230,42 @@ def test_apply_run_state_patch_ignores_non_memory_whole_list_item_sets():
         ]
 
 
+def test_apply_run_state_patch_ignores_nested_memory_final_list_item_sets():
+    for root, path in (
+        ("pending", "pending[0].notes[0]"),
+        ("pending", "pending.0.notes.0"),
+        ("focusMemory", "focusMemory[0].notes[0]"),
+        ("focusMemory", "focusMemory.0.notes.0"),
+        ("foreshadowState", "foreshadowState[0].notes[0]"),
+        ("foreshadowState", "foreshadowState.0.notes.0"),
+    ):
+        run_state = {
+            root: [
+                {
+                    "id": "memory1",
+                    "kind": "followup",
+                    "status": "open",
+                    "notes": [{"id": "note1", "text": "old"}],
+                }
+            ]
+        }
+
+        apply_run_state_patch(
+            run_state,
+            {
+                "edits": [
+                    {
+                        "op": "set",
+                        "path": path,
+                        "value": {"id": "note2", "text": "new"},
+                    },
+                ]
+            },
+        )
+
+        assert run_state[root][0]["notes"] == [{"id": "note1", "text": "old"}]
+
+
 def test_apply_run_state_patch_ignores_list_index_adds_without_raising():
     run_state = {
         "pending": [{"id": "pending1", "kind": "followup"}],
