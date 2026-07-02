@@ -1051,6 +1051,37 @@ def test_apply_safety_gate_rebuild_preserves_seat_authorization():
     assert blocked.safety_blocked is True
 
 
+def test_apply_safety_gate_catches_declared_paraphrase_and_nfkc_variant():
+    terms = SafetyTerms(lines=["处刑"], patterns=[{"target": "line", "alias": ["了结"]}])
+    paraphrase = apply_safety_gate(
+        RunTurnOutput(envelopes=[AudienceEnvelope(kind="public", text="干脆把他了结掉。")]),
+        terms,
+    )
+    assert paraphrase.safety_blocked is True
+    assert paraphrase.safety_reason == "session-safety-line"
+
+    fullwidth = apply_safety_gate(
+        RunTurnOutput(envelopes=[AudienceEnvelope(kind="public", text="现场是 处 刑。")]),
+        terms,
+    )
+    assert fullwidth.safety_blocked is True
+
+    private = apply_safety_gate(
+        RunTurnOutput(
+            envelopes=[
+                AudienceEnvelope(
+                    kind="private",
+                    text="现场是 处 刑。",
+                    seat_keys=["s1"],
+                    owner_content="secretObjective",
+                )
+            ]
+        ),
+        terms,
+    )
+    assert private.envelopes[0].owner_content == "secretObjective"
+
+
 def test_run_turn_runner_rebuilds_preserve_seat_authorization():
     auth = SeatAuthorization(
         known_seats=frozenset({"s1"}),

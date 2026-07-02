@@ -1,4 +1,10 @@
 from trpg_service.floor.audience import AudienceEnvelope
+from trpg_service.runners.safety_matching import (
+    CompiledSafetyTerm,
+    compile_safety_term,
+    nfkc_normalize,
+    term_matches,
+)
 from trpg_service.runners.run_turn_output import RunTurnOutput
 
 
@@ -14,20 +20,36 @@ _VEIL_SAFETY_MESSAGE = (
 
 
 class SafetyTerms:
-    def __init__(self, lines: list[str] | None = None, veils: list[str] | None = None):
-        self.lines = _normalized_terms(lines or [])
-        self.veils = _normalized_terms(veils or [])
+    def __init__(
+        self,
+        lines: list[str] | None = None,
+        veils: list[str] | None = None,
+        patterns: list[dict] | None = None,
+    ):
+        self.lines = _compile_terms(lines or [])
+        self.veils = _compile_terms(veils or [])
+        for pattern in _pattern_list(patterns):
+            compiled = compile_safety_term(pattern)
+            if not compiled.literals:
+                continue
+            target = pattern.get("target")
+            if target in {"line", "lines"}:
+                self.lines.append(compiled)
+            elif target in {"veil", "veils"}:
+                self.veils.append(compiled)
 
 
 def safety_terms_from_contexts(prepared_contexts: list) -> SafetyTerms:
     lines: list[str] = []
     veils: list[str] = []
+    patterns: list[dict] = []
     for context in prepared_contexts:
         safety = context.session.get("safety") if isinstance(context.session, dict) else None
         if not isinstance(safety, dict):
             continue
         lines.extend(_string_list(safety.get("lines")))
         veils.extend(_string_list(safety.get("veils")))
+        patterns.extend(_pattern_list(safety.get("patterns")))
         per_player = safety.get("perPlayer")
         if isinstance(per_player, list):
             for entry in per_player:
@@ -35,7 +57,8 @@ def safety_terms_from_contexts(prepared_contexts: list) -> SafetyTerms:
                     continue
                 lines.extend(_string_list(entry.get("lines")))
                 veils.extend(_string_list(entry.get("veils")))
-    return SafetyTerms(lines=lines, veils=veils)
+                patterns.extend(_pattern_list(entry.get("patterns")))
+    return SafetyTerms(lines=lines, veils=veils, patterns=patterns)
 
 
 def apply_safety_gate(
@@ -60,6 +83,7 @@ def apply_safety_gate(
         safety_blocked=safety_reason is not None,
         safety_reason=safety_reason,
         run_state_invariant_context=output.run_state_invariant_context,
+        runtime_context_diagnostics=output.runtime_context_diagnostics,
     )
 
 
@@ -69,24 +93,26 @@ def _safety_checked_envelope(
 ) -> tuple[AudienceEnvelope, str | None]:
     if envelope.kind not in {"public", "private"}:
         return envelope, None
-    text = envelope.text.casefold()
-    if any(term in text for term in safety_terms.lines):
+    normalized = nfkc_normalize(envelope.text)
+    if any(term_matches(normalized, term) for term in safety_terms.lines):
         return (
             AudienceEnvelope(
                 kind=envelope.kind,
                 text=_LINE_SAFETY_MESSAGE,
                 seat_keys=envelope.seat_keys,
                 control=envelope.control,
+                owner_content=envelope.owner_content,
             ),
             "session-safety-line",
         )
-    if any(term in text for term in safety_terms.veils):
+    if any(term_matches(normalized, term) for term in safety_terms.veils):
         return (
             AudienceEnvelope(
                 kind=envelope.kind,
                 text=_VEIL_SAFETY_MESSAGE,
                 seat_keys=envelope.seat_keys,
                 control=envelope.control,
+                owner_content=envelope.owner_content,
             ),
             "session-safety-veil",
         )
@@ -99,11 +125,15 @@ def _string_list(value) -> list[str]:
     return [item for item in value if isinstance(item, str)]
 
 
-def _normalized_terms(values: list[str]) -> list[str]:
-    return list(
-        dict.fromkeys(
-            value.strip().casefold()
-            for value in values
-            if isinstance(value, str) and value.strip()
-        )
-    )
+def _compile_terms(values: list[str]) -> list[CompiledSafetyTerm]:
+    return [
+        compiled
+        for compiled in (compile_safety_term(value) for value in values)
+        if compiled.literals
+    ]
+
+
+def _pattern_list(value) -> list[dict]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
