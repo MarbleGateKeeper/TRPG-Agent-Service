@@ -1045,6 +1045,37 @@ def test_patch_validator_rejects_non_indexed_memory_child_paths():
         assert result.reasons == (RUN_STATE_PATCH_FORBIDDEN_PATH,)
 
 
+def test_patch_validator_rejects_memory_paths_descending_through_scalar_fields():
+    for root, path, existing in (
+        ("pending", "pending[0].id.foo", {"id": "p1", "kind": "followup"}),
+        ("pending", "pending.0.kind.foo", {"id": "p1", "kind": "followup"}),
+        (
+            "foreshadowState",
+            "foreshadowState[0].status.foo",
+            {"id": "shadow1", "status": "planted"},
+        ),
+    ):
+        run_state = make_run_state()
+        run_state[root] = [existing]
+        patch = {
+            "edits": [
+                {"op": "set", "path": path, "value": "bar"},
+            ],
+        }
+
+        result = RunStatePatchValidator().validate(
+            run_state=run_state,
+            patch=patch,
+            context=make_context(make_known_refs()),
+        )
+
+        assert_result_contract(result)
+        assert result.ok is False
+        assert result.accepted_patch is None
+        assert result.rejected_edits == tuple(patch["edits"])
+        assert result.reasons == (RUN_STATE_PATCH_FORBIDDEN_PATH,)
+
+
 def test_patch_validator_accepts_existing_indexed_memory_child_edits():
     for path in ("pending.0.note", "pending[0].note"):
         run_state = make_run_state()

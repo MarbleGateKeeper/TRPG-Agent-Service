@@ -300,7 +300,35 @@ def _is_allowed_memory_path(
     memory = run_state.get(path_tokens[0])
     if not isinstance(memory, list) or not 0 <= path_tokens[1] < len(memory):
         return False
-    return len(path_tokens) > 2 or op == "set"
+    if len(path_tokens) == 2:
+        return op == "set"
+    return _memory_parent_path_applies(memory[path_tokens[1]], path_tokens[2:])
+
+
+def _memory_parent_path_applies(
+    record: Any,
+    child_tokens: tuple[str | int, ...],
+) -> bool:
+    if not child_tokens:
+        return False
+
+    current = record
+    for token in child_tokens[:-1]:
+        if isinstance(current, dict):
+            if not isinstance(token, str) or not token:
+                return False
+            current = current.get(token, {})
+            continue
+
+        if isinstance(current, list):
+            if not isinstance(token, int) or not 0 <= token < len(current):
+                return False
+            current = current[token]
+            continue
+
+        return False
+
+    return isinstance(current, dict) and isinstance(child_tokens[-1], str)
 
 
 def _validate_memory_shape(
