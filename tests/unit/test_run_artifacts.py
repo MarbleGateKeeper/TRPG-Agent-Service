@@ -573,6 +573,139 @@ def test_nested_allowed_append_lists_are_compacted_with_audit_member(
     assert trimmed_path not in audit_text
 
 
+def test_nested_memory_entry_append_lists_are_compacted_with_audit_member(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    trimmed_path = r"D:\Workspace\TRIMMED_MEMORY_ENTRY_SENTINEL\notes.json"
+    trimmed_secret = "TRIMMED_MEMORY_ENTRY_SECRET_SHOULD_NOT_LEAK"
+    run, _artifact = create_run_from_state(
+        db_session,
+        tmp_path,
+        base_run_state(
+            pending=[
+                {
+                    "id": "kept-pending",
+                    "notes": [
+                        {
+                            "id": f"old-pending-note-{index}",
+                            "note": trimmed_secret,
+                            "sourcePath": trimmed_path,
+                        }
+                        for index in range(4)
+                    ],
+                }
+            ],
+            focusMemory=[
+                {
+                    "id": "kept-focus",
+                    "notes": [
+                        {
+                            "id": f"old-focus-note-{index}",
+                            "note": trimmed_secret,
+                            "sourcePath": trimmed_path,
+                        }
+                        for index in range(4)
+                    ],
+                }
+            ],
+            foreshadowState=[
+                {
+                    "id": "kept-foreshadow",
+                    "notes": [
+                        {
+                            "id": f"old-foreshadow-note-{index}",
+                            "note": trimmed_secret,
+                            "sourcePath": trimmed_path,
+                        }
+                        for index in range(4)
+                    ],
+                }
+            ],
+        ),
+    )
+
+    final_artifact = None
+    for turn in range(1, KEEP_WINDOW + 7):
+        result = register_next_run_after_turn(
+            session=db_session,
+            artifact_root=artifact_root,
+            run_id=run.id,
+            messages=[
+                {
+                    "seat": "s1",
+                    "channel": "public",
+                    "text": f"Append nested memory note turn {turn}",
+                    "messageId": f"m_memory_nested_append_{turn}",
+                }
+            ],
+            envelopes=[AudienceEnvelope(kind="public", text=f"Outcome {turn}")],
+            run_state_patch={
+                "edits": [
+                    {
+                        "op": "add",
+                        "path": "pending[0].notes",
+                        "value": {
+                            "id": f"pending-note-{turn}",
+                            "text": "pending nested note " + ("x" * 250),
+                        },
+                    },
+                    {
+                        "op": "add",
+                        "path": "focusMemory[0].notes",
+                        "value": {
+                            "id": f"focus-note-{turn}",
+                            "text": "focus nested note " + ("y" * 250),
+                        },
+                    },
+                    {
+                        "op": "add",
+                        "path": "foreshadowState[0].notes",
+                        "value": {
+                            "id": f"foreshadow-note-{turn}",
+                            "text": "foreshadow nested note " + ("z" * 250),
+                        },
+                    },
+                ]
+            },
+        )
+        final_artifact = persisted_artifact(db_session, result)
+
+    assert final_artifact is not None
+    package = read_run_package(final_artifact.path)
+    gm_state = package["gm_state"]
+    assert len(gm_state["pending"]) == 1
+    assert len(gm_state["focusMemory"]) == 1
+    assert len(gm_state["foreshadowState"]) == 1
+    assert len(gm_state["pending"][0]["notes"]) <= KEEP_WINDOW
+    assert len(gm_state["focusMemory"][0]["notes"]) <= KEEP_WINDOW
+    assert len(gm_state["foreshadowState"][0]["notes"]) <= KEEP_WINDOW
+    assert len(package["public_state_text"]) < DOCUMENTED_CEILING_BYTES
+    assert trimmed_secret not in json.dumps(gm_state, ensure_ascii=False)
+    assert trimmed_path not in json.dumps(gm_state, ensure_ascii=False)
+
+    audit = package["run_state_compaction"]
+    assert audit is not None
+    records = {record["path"]: record for record in audit["compactedRoots"]}
+    assert {
+        "pending.0.notes",
+        "focusMemory.0.notes",
+        "foreshadowState.0.notes",
+    } <= set(records)
+    for path in (
+        "pending.0.notes",
+        "focusMemory.0.notes",
+        "foreshadowState.0.notes",
+    ):
+        assert records[path]["root"] == path.split(".")[0]
+        assert records[path]["droppedCount"] > 0
+        assert records[path]["keptCount"] <= KEEP_WINDOW
+    audit_text = json.dumps(audit, ensure_ascii=False)
+    assert trimmed_secret not in audit_text
+    assert trimmed_path not in audit_text
+
+
 def test_history_summary_records_per_log_raw_boundaries_for_dense_logs(
     db_session,
     artifact_root,

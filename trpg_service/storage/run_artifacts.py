@@ -1435,6 +1435,14 @@ def _compact_run_state_append_roots(
             keep_window,
             compacted_roots,
         )
+        value = run_state.get(root)
+        if isinstance(value, list):
+            _compact_run_state_descendant_lists(
+                value,
+                (root,),
+                keep_window,
+                compacted_roots,
+            )
     for prefix in _RUN_STATE_RECURSIVE_COMPACT_PREFIXES:
         value = _value_at_run_state_path(run_state, prefix)
         if isinstance(value, dict | list):
