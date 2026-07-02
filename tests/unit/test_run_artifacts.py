@@ -1820,6 +1820,129 @@ def test_register_next_run_numeric_fallback_trace_drops_private_free_text(
     ]
 
 
+def test_register_next_run_numeric_fallback_trace_omits_huge_result(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
+    huge_result = 10**10000
+
+    result = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="The huge result is ignored.")],
+        numeric_fallback_trace=[
+            {
+                "status": "fallback-resolved",
+                "editPath": "party[0].stats.gold",
+                "expression": "2d6+1",
+                "seed": (
+                    "sha256:"
+                    "dddddddddddddddddddddddddddddddd"
+                    "dddddddddddddddddddddddddddddddd:0"
+                ),
+                "seedMaterial": {
+                    "runId": run.id,
+                    "turnSeq": 1,
+                    "editPath": "party[0].stats.gold",
+                    "nonceIndex": 0,
+                },
+                "result": huge_result,
+                "rolls": [4, 4],
+                "routingReason": "no_rule_package_governs_path",
+            }
+        ],
+    )
+    artifact = persisted_artifact(db_session, result)
+
+    package = read_run_package(artifact.path)
+    assert package["numeric_fallback"] == [
+        {
+            "status": "fallback-resolved",
+            "editPath": "party[0].stats.gold",
+            "expression": "2d6+1",
+            "seed": (
+                "sha256:"
+                "dddddddddddddddddddddddddddddddd"
+                "dddddddddddddddddddddddddddddddd:0"
+            ),
+            "seedMaterial": {
+                "runId": run.id,
+                "turnSeq": 1,
+                "editPath": "party[0].stats.gold",
+                "nonceIndex": 0,
+            },
+            "rolls": [4, 4],
+            "routingReason": "no_rule_package_governs_path",
+        }
+    ]
+
+
+def test_register_next_run_numeric_fallback_trace_keeps_parser_valid_hyphen_path(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
+    edit_path = "party[0].stats.stress-level"
+
+    result = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="Stress is resolved.")],
+        numeric_fallback_trace=[
+            {
+                "status": "fallback-resolved",
+                "editPath": edit_path,
+                "expression": "d20",
+                "seed": (
+                    "sha256:"
+                    "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+                    "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee:0"
+                ),
+                "seedMaterial": {
+                    "runId": run.id,
+                    "turnSeq": 1,
+                    "editPath": edit_path,
+                    "nonceIndex": 0,
+                },
+                "result": 13,
+                "rolls": [13],
+                "routingReason": "no_rule_package_governs_path",
+            }
+        ],
+    )
+    artifact = persisted_artifact(db_session, result)
+
+    package = read_run_package(artifact.path)
+    assert package["numeric_fallback"] == [
+        {
+            "status": "fallback-resolved",
+            "editPath": edit_path,
+            "expression": "d20",
+            "seed": (
+                "sha256:"
+                "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+                "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee:0"
+            ),
+            "seedMaterial": {
+                "runId": run.id,
+                "turnSeq": 1,
+                "editPath": edit_path,
+                "nonceIndex": 0,
+            },
+            "result": 13,
+            "rolls": [13],
+            "routingReason": "no_rule_package_governs_path",
+        }
+    ]
+
+
 def test_register_next_run_omits_numeric_fallback_member_when_no_trace(
     db_session,
     artifact_root,

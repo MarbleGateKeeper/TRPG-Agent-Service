@@ -33,6 +33,7 @@ from trpg_service.runners.run_state_validation import (
     DefaultRangePolicy,
     RunStateInvariantContext,
     RunStatePatchValidator,
+    _parse_patch_path as _parse_run_state_patch_path,
 )
 from trpg_service.runners.tokenizer import HeuristicTokenizer, Tokenizer
 from trpg_service.storage.models import ArtifactRecord, new_id, utcnow
@@ -75,6 +76,9 @@ _HISTORY_HIGHLIGHT_EXCERPT_CHARS = 160
 _NUMERIC_FALLBACK_STATUSES = frozenset({"fallback-resolved", "fallback-rejected"})
 _NUMERIC_FALLBACK_SEED_RE = re.compile(r"^sha256:[a-f0-9]{64}(?::\d{1,10})?$")
 _NUMERIC_FALLBACK_RUN_ID_RE = re.compile(r"^run_[a-f0-9]{32}$")
+_NUMERIC_FALLBACK_MAX_ABS_RESULT = 1_000_000
+_NUMERIC_FALLBACK_MAX_ROLLS = 100
+_NUMERIC_FALLBACK_MAX_ROLL = 1000
 _RUN_STATE_TRACE_ROOTS = frozenset(
     {
         "activeScenario",
@@ -90,10 +94,6 @@ _RUN_STATE_TRACE_ROOTS = frozenset(
         "sessionLog",
         "worldState",
     }
-)
-_RUN_STATE_TRACE_PATH_RE = re.compile(
-    r"^[A-Za-z_][A-Za-z0-9_]*"
-    r"(?:(?:\.[A-Za-z_][A-Za-z0-9_]*)|(?:\.\d{1,9})|(?:\[\d{1,9}\]))*$"
 )
 
 
@@ -1391,9 +1391,10 @@ def _safe_run_state_trace_path(value) -> str | None:
     value = value.strip()
     if _contains_local_path_marker(value):
         return None
-    if not _RUN_STATE_TRACE_PATH_RE.fullmatch(value):
+    tokens = _parse_run_state_patch_path(value)
+    if tokens is None:
         return None
-    root = re.split(r"[.\[]", value, maxsplit=1)[0]
+    root = tokens[0]
     if root not in _RUN_STATE_TRACE_ROOTS:
         return None
     return value
@@ -1431,7 +1432,11 @@ def _safe_numeric_fallback_run_id(value) -> str | None:
 def _safe_finite_number(value) -> int | float | None:
     if isinstance(value, bool):
         return None
-    if isinstance(value, int | float) and math.isfinite(value):
+    if isinstance(value, int):
+        if abs(value) <= _NUMERIC_FALLBACK_MAX_ABS_RESULT:
+            return value
+        return None
+    if isinstance(value, float) and math.isfinite(value):
         return value
     return None
 
@@ -1439,7 +1444,14 @@ def _safe_finite_number(value) -> int | float | None:
 def _safe_numeric_rolls(value) -> list[int] | None:
     if not isinstance(value, list):
         return None
-    if not all(isinstance(roll, int) and not isinstance(roll, bool) for roll in value):
+    if len(value) > _NUMERIC_FALLBACK_MAX_ROLLS:
+        return None
+    if not all(
+        isinstance(roll, int)
+        and not isinstance(roll, bool)
+        and 0 <= roll <= _NUMERIC_FALLBACK_MAX_ROLL
+        for roll in value
+    ):
         return None
     return list(value)
 
