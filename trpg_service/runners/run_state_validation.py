@@ -72,12 +72,12 @@ class DefaultRangePolicy:
 class RunStateInvariantContext:
     known_scene_ids: frozenset[str] = frozenset()
     known_location_ids: frozenset[str] = frozenset()
-    default_range_policy: DefaultRangePolicy = DefaultRangePolicy()
     rule_controlled_paths: frozenset[str] = frozenset()
     successful_rule_trace_paths: frozenset[str] = frozenset()
     rule_controlled_paths_by_package: frozenset[tuple[str, str]] = frozenset()
     successful_rule_edit_traces: frozenset[tuple[str, str]] = frozenset()
     rejected_patch_traces: tuple[dict, ...] = ()
+    default_range_policy: DefaultRangePolicy = DefaultRangePolicy()
 
 
 class RunStatePatchValidator:

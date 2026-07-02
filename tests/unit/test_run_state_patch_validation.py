@@ -72,6 +72,18 @@ def assert_result_contract(result) -> None:
     assert isinstance(result.safe_visible_output_allowed, bool)
 
 
+def test_invariant_context_preserves_positional_rule_trace_fields():
+    context = RunStateInvariantContext(
+        frozenset({"scene_gate"}),
+        frozenset({"gate"}),
+        frozenset({"party[0].stats.hp"}),
+        frozenset(),
+    )
+
+    assert context.rule_controlled_paths == frozenset({"party[0].stats.hp"})
+    assert isinstance(context.default_range_policy, DefaultRangePolicy)
+
+
 def test_patch_validator_accepts_valid_position_and_overlay_edits():
     run_state = make_run_state()
     patch = {
