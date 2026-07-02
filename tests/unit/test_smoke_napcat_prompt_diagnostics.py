@@ -160,6 +160,34 @@ def test_read_run_prompt_diagnostics_rejects_over_budget_primary_estimate(tmp_pa
     assert diagnostics["calls"] == ["primary"]
 
 
+def test_read_run_prompt_diagnostics_does_not_echo_malformed_sentinel_values(tmp_path):
+    sentinel = "PRIVATE_SENTINEL"
+    package_path = _write_diagnostics_package(
+        tmp_path / "run-state.zip",
+        {
+            "prompt_token_totals": [
+                {"call": "primary", "estimated": sentinel},
+                {"call": sentinel, "estimated": 1},
+                {"call": {"leak": sentinel}, "estimated": 1},
+            ],
+            "budget": {"max_prompt_tokens": sentinel},
+            "repair_pass_count": sentinel,
+        },
+    )
+    app, artifact_id = _register_artifact(tmp_path, package_path)
+
+    diagnostics = _read_run_prompt_diagnostics(app, artifact_id)
+    report_text = json.dumps(diagnostics, ensure_ascii=False)
+
+    assert diagnostics["available"] is True
+    assert diagnostics["budgeted"] is False
+    assert diagnostics["primaryEstimated"] is None
+    assert diagnostics["maxPromptTokens"] is None
+    assert diagnostics["repairPassCount"] is None
+    assert diagnostics["calls"] == ["primary"]
+    assert sentinel not in report_text
+
+
 def test_read_run_prompt_diagnostics_accepts_valid_bounded_primary_estimate(tmp_path):
     package_path = _write_diagnostics_package(
         tmp_path / "run-state.zip",

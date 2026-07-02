@@ -433,10 +433,18 @@ def _read_run_prompt_diagnostics(app: Any, current_run_artifact_id: str | None) 
         ),
         None,
     )
+    max_tool_rounds = budget.get("max_tool_rounds")
     calls = [
-        total.get("call")
+        safe_call
         for total in totals
-        if isinstance(total, dict) and isinstance(total.get("call"), str)
+        if isinstance(total, dict)
+        for safe_call in [
+            _safe_prompt_call_label(
+                total.get("call"),
+                max_tool_rounds=max_tool_rounds,
+            )
+        ]
+        if safe_call is not None
     ]
     estimated = primary.get("estimated") if isinstance(primary, dict) else None
     max_prompt_tokens = budget.get("max_prompt_tokens")
@@ -455,11 +463,33 @@ def _read_run_prompt_diagnostics(app: Any, current_run_artifact_id: str | None) 
     return {
         "available": True,
         "budgeted": budgeted,
-        "primaryEstimated": estimated,
-        "maxPromptTokens": max_prompt_tokens,
-        "repairPassCount": repair_pass_count,
+        "primaryEstimated": estimated if estimated_valid else None,
+        "maxPromptTokens": max_prompt_tokens if max_prompt_tokens_valid else None,
+        "repairPassCount": repair_pass_count if repair_pass_count_valid else None,
         "calls": calls,
     }
+
+
+def _safe_prompt_call_label(value, *, max_tool_rounds) -> str | None:
+    if type(value) is not str:
+        return None
+    if value in {"primary", "repair"}:
+        return value
+    prefix = "tool_round_"
+    if not value.startswith(prefix):
+        return None
+    suffix = value[len(prefix) :]
+    if not suffix.isdecimal():
+        return None
+    round_number = int(suffix)
+    if round_number < 1:
+        return None
+    if type(max_tool_rounds) is int and max_tool_rounds > 0:
+        if round_number > max_tool_rounds:
+            return None
+    else:
+        return None
+    return value
 
 
 def _drive_run(client: Any, websocket, prepared_bundle_id: str) -> dict:
