@@ -1438,6 +1438,67 @@ async def test_run_turn_runner_applies_v1_session_safety_lines(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_run_turn_runner_applies_v1_session_safety_patterns(tmp_path):
+    package = _prepared_session_package(
+        tmp_path,
+        session_safety={
+            "lines": ["处刑"],
+            "patterns": [{"target": "line", "alias": ["了结"]}],
+        },
+    )
+    provider = RecordingProvider(
+        "〔公开〕干脆把他了结掉。\n"
+        "```trpg-run-state-patch\n"
+        '{"edits":[{"op":"add","path":"worldState.overlay.events",'
+        '"value":{"id":"evt_unsafe","summary":"paraphrase revealed."}}]}\n'
+        "```"
+    )
+    output = await RunTurnRunner(provider=provider).run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["prepared.storm-gate"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I inspect."}],
+        prepared_bundle_paths=[package],
+        current_run_state_path=_write_json(
+            tmp_path / "current.run.json",
+            current_artifact_package_run_state(),
+        ),
+    )
+    assert output.safety_blocked is True
+    assert output.safety_reason == "session-safety-line"
+    assert output.run_state_patch is None
+
+
+def test_v1_safety_terms_extracts_declared_patterns(tmp_path):
+    package = _prepared_session_package(
+        tmp_path,
+        session_safety={
+            "lines": ["hard line"],
+            "veils": ["soft veil"],
+            "patterns": [
+                {"target": "line", "alias": ["paraphrase"]},
+                "malformed",
+            ],
+            "perPlayer": [
+                {
+                    "seat": "s1",
+                    "patterns": [{"target": "veil", "aliases": ["fade out"]}],
+                },
+                "malformed",
+            ],
+        },
+    )
+
+    lines, veils, patterns = runtime_context_module.v1_safety_terms([package])
+
+    assert lines == ("hard line",)
+    assert veils == ("soft veil",)
+    assert patterns == (
+        {"target": "line", "alias": ["paraphrase"]},
+        {"target": "veil", "aliases": ["fade out"]},
+    )
+
+
+@pytest.mark.asyncio
 async def test_run_turn_runner_keeps_v1_builder_failure_on_runtime_context_prompt(
     tmp_path,
     monkeypatch,

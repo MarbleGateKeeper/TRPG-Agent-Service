@@ -553,6 +553,7 @@ class RunTurnRunner:
         return SafetyTerms(
             lines=list(resolved_context.safety_lines),
             veils=list(resolved_context.safety_veils),
+            patterns=list(resolved_context.safety_patterns),
         )
 
 

@@ -181,11 +181,13 @@ class ResolvedRuntimeContext:
     pc_id_to_seat_key: dict[str, str] = field(default_factory=dict)
     safety_lines: tuple[str, ...] = ()
     safety_veils: tuple[str, ...] = ()
+    safety_patterns: tuple[dict, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "pc_id_to_seat_key", dict(self.pc_id_to_seat_key))
         object.__setattr__(self, "safety_lines", tuple(self.safety_lines))
         object.__setattr__(self, "safety_veils", tuple(self.safety_veils))
+        object.__setattr__(self, "safety_patterns", tuple(self.safety_patterns))
 
 
 class RuntimeContextResolver:
@@ -276,13 +278,14 @@ class RuntimeContextResolver:
                 budget=request.budget,
                 reason="runtime_context_no_source_artifacts",
             )
-        safety_lines, safety_veils = v1_safety_terms(paths)
+        safety_lines, safety_veils, safety_patterns = v1_safety_terms(paths)
         return ResolvedRuntimeContext(
             context=context,
             uses_artifact_package_v1=has_v1_packages,
             pc_id_to_seat_key=pc_id_to_seat_key_from_context(context),
             safety_lines=safety_lines,
             safety_veils=safety_veils,
+            safety_patterns=safety_patterns,
         )
 
 
@@ -2292,9 +2295,10 @@ def package_initial_run_state(prepared_package_paths: Sequence[str | Path]) -> d
 
 def v1_safety_terms(
     prepared_package_paths: Sequence[str | Path],
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[dict, ...]]:
     lines: list[str] = []
     veils: list[str] = []
+    patterns: list[dict] = []
     audience = AudienceContext(group_id="run", roles=frozenset({"group", "gm", "audit"}))
     for path in prepared_package_paths:
         if not is_artifact_package_v1(path):
@@ -2312,6 +2316,7 @@ def v1_safety_terms(
             continue
         lines.extend(_string_list(safety.get("lines")))
         veils.extend(_string_list(safety.get("veils")))
+        patterns.extend(_dict_list(safety.get("patterns")))
         per_player = safety.get("perPlayer")
         if isinstance(per_player, list):
             for entry in per_player:
@@ -2319,7 +2324,8 @@ def v1_safety_terms(
                     continue
                 lines.extend(_string_list(entry.get("lines")))
                 veils.extend(_string_list(entry.get("veils")))
-    return tuple(lines), tuple(veils)
+                patterns.extend(_dict_list(entry.get("patterns")))
+    return tuple(lines), tuple(veils), tuple(patterns)
 
 
 def pc_id_to_seat_key_from_context(context: BudgetedRuntimeContext) -> dict[str, str]:
@@ -2644,6 +2650,12 @@ def _string_list(value: Any) -> list[str]:
     if not isinstance(value, list):
         return []
     return [item for item in value if isinstance(item, str)]
+
+
+def _dict_list(value: Any) -> list[dict]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
 
 
 def _looks_like_run_state_view_member_id(member_id: str) -> bool:
