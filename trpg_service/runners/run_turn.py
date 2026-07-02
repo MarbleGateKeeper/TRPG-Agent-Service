@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 import json
 import re
@@ -22,7 +22,6 @@ from trpg_service.runners.rule_routing import (
 )
 from trpg_service.runners.run_context import (
     RunContextError,
-    load_prepared_bundle_context,
     load_run_state,
 )
 from trpg_service.runners.numeric_fallback_trace import (
@@ -61,6 +60,11 @@ _RUN_STATE_PATCH_FENCE = "```trpg-run-state-patch"
 _WITHHELD_AUDIENCE_TEXT = "Unroutable audience-labelled output withheld."
 _MENTIONED_ID_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_.:-]{1,80}\b")
 _MIN_REPAIR_EXCERPT_CHARS = 0
+
+
+@dataclass(frozen=True)
+class _PreparedSessionContext:
+    session: dict
 
 
 class RunTurnPromptBudgetError(RuntimeError):
@@ -624,7 +628,38 @@ def _extend_runtime_context_diagnostics(
 def _load_prepared_contexts(prepared_paths: list) -> list | None:
     if not prepared_paths:
         return None
-    return [load_prepared_bundle_context(path) for path in prepared_paths]
+    return [_session_context_from_prepared_package(path) for path in prepared_paths]
+
+
+def _session_context_from_prepared_package(path) -> _PreparedSessionContext:
+    audience = _run_audience()
+    try:
+        reader = ArtifactPackageReader(path)
+        if not package_satisfies_contract(reader, PREPARED_SESSION_TO_RUN_V1, audience):
+            raise RunContextError("prepared package does not satisfy prepared-session-to-run-v1")
+        session_member = _session_public_member(reader, audience)
+        session = reader.read_member(session_member.id, audience).json
+    except (ArtifactPackageError, OSError, ValueError) as exc:
+        raise RunContextError(f"prepared package is unreadable: {exc}") from exc
+    if not isinstance(session, dict):
+        raise RunContextError("prepared package session member must be a JSON object")
+    return _PreparedSessionContext(session=session)
+
+
+def _session_public_member(reader: ArtifactPackageReader, audience: AudienceContext):
+    manifest = reader.manifest()
+    members_by_id = {member.id: member for member in reader.all_members()}
+    primary_member = members_by_id.get(manifest.primary_member_id)
+    if primary_member is not None and primary_member.role == "session-public":
+        return primary_member
+    for member in reader.members(audience):
+        if member.role == "session-public":
+            return member
+    raise RunContextError("prepared package is missing a visible session-public member")
+
+
+def _run_audience() -> AudienceContext:
+    return AudienceContext(group_id="run", roles=frozenset({"group", "gm", "audit"}))
 
 
 def _reject_non_v1_prepared_bundle_paths(prepared_bundle_paths: list) -> None:
@@ -644,7 +679,7 @@ def _is_prepared_session_run_package(path) -> bool:
         return package_satisfies_contract(
             ArtifactPackageReader(path),
             PREPARED_SESSION_TO_RUN_V1,
-            AudienceContext(group_id="run", roles=frozenset({"group", "gm", "audit"})),
+            _run_audience(),
         )
     except (OSError, ValueError):
         return False

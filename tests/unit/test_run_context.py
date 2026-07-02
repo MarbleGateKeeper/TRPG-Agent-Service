@@ -46,6 +46,7 @@ from tests.unit.test_runtime_context_budget import (
     _current_run_state as current_artifact_package_run_state,
     _prepared_session_package,
 )
+from tests.unit.test_run_stage_tools import write_prepared_session_package
 
 
 def _prompt_payload(messages: list[dict]) -> dict:
@@ -2916,9 +2917,8 @@ async def test_run_turn_runner_attaches_seat_authorization_from_prepared_paths(m
     )
     monkeypatch.setattr(
         run_turn_module,
-        "load_prepared_bundle_context",
+        "_session_context_from_prepared_package",
         lambda prepared_path: context,
-        raising=False,
     )
     provider = RecordingProvider(
         json.dumps(
@@ -2945,6 +2945,94 @@ async def test_run_turn_runner_attaches_seat_authorization_from_prepared_paths(m
     assert output.seat_authorization.known_seats == {"s1", "s2"}
     assert output.seat_authorization.owner_seats("secretObjective") == {"s1"}
     assert output.seat_authorization.owner_seats("privateSafety") == {"s2"}
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_attaches_seat_authorization_from_renamed_session_member_ids(
+    tmp_path,
+):
+    package, _ = write_prepared_session_package(
+        tmp_path / "renamed.artifact-package.zip",
+        member_ids={
+            "session": "session.renamed",
+            "scenario": "scenario.renamed",
+            "run_public": "run.renamed-public",
+            "run_gm": "run.renamed-gm",
+        },
+    )
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "deliveries": [
+                    {
+                        "audience": "public",
+                        "text": "The room answers.",
+                    }
+                ]
+            }
+        )
+    )
+
+    output = await RunTurnRunner(provider=provider).run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=[],
+        messages=[],
+        prepared_bundle_paths=[package],
+    )
+
+    assert output.seat_authorization is not None
+    assert output.seat_authorization.known_seats == {"s1"}
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_repair_path_preserves_seat_authorization_from_renamed_package(
+    tmp_path,
+):
+    package, _ = write_prepared_session_package(
+        tmp_path / "renamed-repair.artifact-package.zip",
+        member_ids={
+            "session": "session.renamed",
+            "scenario": "scenario.renamed",
+            "run_public": "run.renamed-public",
+            "run_gm": "run.renamed-gm",
+        },
+    )
+    provider = SequencedProvider(
+        [
+            "〔公开〕The bell advances.\n"
+            "```trpg-run-state-patch\n"
+            '{"edits":['
+            "```",
+            json.dumps(
+                {
+                    "deliveries": [
+                        {
+                            "audience": "public",
+                            "text": "The room answers.",
+                        },
+                        {
+                            "audience": "private",
+                            "target": "s1",
+                            "text": "Only Drake sees it.",
+                        },
+                    ]
+                }
+            ),
+        ]
+    )
+
+    output = await RunTurnRunner(provider=provider).run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=[],
+        messages=[],
+        prepared_bundle_paths=[package],
+    )
+
+    assert len(provider.requests) == 2
+    assert output.seat_authorization is not None
+    assert output.seat_authorization.known_seats == {"s1"}
+    assert output.envelopes[1].kind == "private"
+    assert output.envelopes[1].seat_keys == ["s1"]
 
 
 @pytest.mark.asyncio
