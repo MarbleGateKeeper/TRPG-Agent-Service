@@ -65,6 +65,8 @@ _MIN_REPAIR_EXCERPT_CHARS = 0
 @dataclass(frozen=True)
 class _PreparedSessionContext:
     session: dict
+    run_state: dict | None = None
+    source: dict | None = None
 
 
 class RunTurnPromptBudgetError(RuntimeError):
@@ -100,6 +102,7 @@ class RunTurnRunner:
         input_artifact_ids: list[str],
         messages: list[dict],
         prepared_bundle_paths: list | None = None,
+        prepared_bundle_sources: list[dict | None] | None = None,
         current_run_state_path: str | Path | None = None,
     ) -> list[AudienceEnvelope]:
         output = await self.run_turn_output(
@@ -107,6 +110,7 @@ class RunTurnRunner:
             input_artifact_ids=input_artifact_ids,
             messages=messages,
             prepared_bundle_paths=prepared_bundle_paths,
+            prepared_bundle_sources=prepared_bundle_sources,
             current_run_state_path=current_run_state_path,
         )
         return output.envelopes
@@ -117,11 +121,15 @@ class RunTurnRunner:
         input_artifact_ids: list[str],
         messages: list[dict],
         prepared_bundle_paths: list | None = None,
+        prepared_bundle_sources: list[dict | None] | None = None,
         current_run_state_path: str | Path | None = None,
     ) -> RunTurnOutput:
         prepared_paths = prepared_bundle_paths or []
         _reject_non_v1_prepared_bundle_paths(prepared_paths)
-        prepared_contexts = _load_prepared_contexts(prepared_paths)
+        prepared_contexts = _load_prepared_contexts(
+            prepared_paths,
+            prepared_sources=prepared_bundle_sources,
+        )
         prompt_messages_input = prompt_safe_messages(messages)
         prompt_token_totals: list[dict] = []
         repair_pass_count = 0
@@ -626,25 +634,51 @@ def _extend_runtime_context_diagnostics(
     diagnostics["repair_pass_count"] = repair_pass_count
 
 
-def _load_prepared_contexts(prepared_paths: list) -> list | None:
+def _load_prepared_contexts(
+    prepared_paths: list,
+    *,
+    prepared_sources: list[dict | None] | None = None,
+) -> list | None:
     if not prepared_paths:
         return None
-    return [_session_context_from_prepared_package(path) for path in prepared_paths]
+    sources = prepared_sources or []
+    return [
+        _session_context_from_prepared_package(
+            path,
+            source=sources[index] if index < len(sources) else None,
+        )
+        for index, path in enumerate(prepared_paths)
+    ]
 
 
-def _session_context_from_prepared_package(path) -> _PreparedSessionContext:
+def _session_context_from_prepared_package(
+    path,
+    *,
+    source: dict | None = None,
+) -> _PreparedSessionContext:
     audience = _run_audience()
     try:
         reader = ArtifactPackageReader(path)
         if not package_satisfies_contract(reader, PREPARED_SESSION_TO_RUN_V1, audience):
             raise RunContextError("prepared package does not satisfy prepared-session-to-run-v1")
+        manifest_source = reader.manifest().to_json_dict().get("source")
+        if source is None and isinstance(manifest_source, dict):
+            source = manifest_source
         session_member = _session_public_member(reader, audience)
         session = reader.read_member(session_member.id, audience).json
+        run_gm_member = _run_gm_member(reader)
+        run_state = (
+            reader.read_member(run_gm_member.id, audience).json
+            if run_gm_member is not None
+            else None
+        )
     except (ArtifactPackageError, OSError, ValueError) as exc:
         raise RunContextError(f"prepared package is unreadable: {exc}") from exc
     if not isinstance(session, dict):
         raise RunContextError("prepared package session member must be a JSON object")
-    return _PreparedSessionContext(session=session)
+    if run_state is not None and not isinstance(run_state, dict):
+        run_state = None
+    return _PreparedSessionContext(session=session, run_state=run_state, source=source)
 
 
 def _session_public_member(reader: ArtifactPackageReader, audience: AudienceContext):
@@ -657,6 +691,13 @@ def _session_public_member(reader: ArtifactPackageReader, audience: AudienceCont
         if member.role == "session-public":
             return member
     raise RunContextError("prepared package is missing a visible session-public member")
+
+
+def _run_gm_member(reader: ArtifactPackageReader):
+    for member in reader.all_members():
+        if member.role == "run-gm":
+            return member
+    return None
 
 
 def _run_audience() -> AudienceContext:

@@ -103,6 +103,10 @@ class RunSettlementController:
                     artifact_path_resolver,
                     context.input_artifact_ids,
                 ),
+                prepared_bundle_sources=prepared_bundle_sources(
+                    artifact_path_resolver,
+                    context.input_artifact_ids,
+                ),
                 current_run_state_path=current_run_state_path(
                     artifact_path_resolver,
                     context.input_artifact_ids,
@@ -216,6 +220,19 @@ def prepared_bundle_paths(artifact_path_resolver, artifact_ids: list[str]) -> li
         for artifact_id in artifact_ids
         if (path := artifact_path_resolver(artifact_id)) is not None
     ]
+
+
+def prepared_bundle_sources(artifact_path_resolver, artifact_ids: list[str]) -> list[dict | None]:
+    if artifact_path_resolver is None or not hasattr(artifact_path_resolver, "resolve"):
+        return []
+    sources: list[dict | None] = []
+    for artifact_id in artifact_ids:
+        resolved = artifact_path_resolver.resolve(artifact_id)
+        if resolved is None or not _is_prepared_handoff_artifact(resolved):
+            continue
+        source = getattr(resolved, "source", None)
+        sources.append(source if isinstance(source, dict) else None)
+    return sources
 
 
 def current_run_state_path(artifact_path_resolver, artifact_ids: list[str]) -> Path | None:

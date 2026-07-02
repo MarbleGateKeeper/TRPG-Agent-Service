@@ -10,6 +10,8 @@ from trpg_service.floor.seat_authorization import (
 @dataclass
 class _Ctx:
     session: dict
+    run_state: dict | None = None
+    source: dict | None = None
 
 
 def _contexts():
@@ -72,6 +74,48 @@ def test_authorization_private_safety_ignores_blank_seat_and_falls_back_to_seat_
         ]
     )
     assert auth.owner_seats("privateSafety") == {"s6"}
+
+
+def test_authorization_uses_run_state_party_seat_ids_as_known_seats_only():
+    auth = seat_authorization_from_contexts(
+        [
+            _Ctx(
+                session={"playerCharacters": [{"id": "pc_a", "name": "Lin"}]},
+                run_state={
+                    "party": [
+                        {"id": "pc_a", "seatId": "s1"},
+                        {"id": "pc_b", "seat": " s2 "},
+                        {"id": "pc_c", "seatId": "   "},
+                    ]
+                },
+            )
+        ]
+    )
+
+    assert auth.known_seats == {"s1", "s2"}
+    assert auth.owner_seats("secretObjective") == set()
+    assert auth.owner_seats("privateSafety") == set()
+
+
+def test_authorization_uses_prepare_seat_bindings_as_known_seats_only():
+    auth = seat_authorization_from_contexts(
+        [
+            _Ctx(
+                session={"playerCharacters": [{"id": "pc_a", "name": "Lin"}]},
+                source={
+                    "prepareSeatBindings": {
+                        "200": "s1",
+                        "201": " s2 ",
+                        "202": "   ",
+                    }
+                },
+            )
+        ]
+    )
+
+    assert auth.known_seats == {"s1", "s2"}
+    assert auth.owner_seats("secretObjective") == set()
+    assert auth.owner_seats("privateSafety") == set()
 
 
 def test_unknown_seat_is_rejected():

@@ -3382,7 +3382,7 @@ async def test_run_turn_runner_attaches_seat_authorization_from_prepared_paths(m
     monkeypatch.setattr(
         run_turn_module,
         "_session_context_from_prepared_package",
-        lambda prepared_path: context,
+        lambda prepared_path, **_: context,
     )
     provider = RecordingProvider(
         json.dumps(
@@ -3446,6 +3446,73 @@ async def test_run_turn_runner_attaches_seat_authorization_from_renamed_session_
 
     assert output.seat_authorization is not None
     assert output.seat_authorization.known_seats == {"s1"}
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_authorizes_known_seats_from_initial_run_state_party(
+    tmp_path,
+):
+    package = _prepared_session_package(
+        tmp_path,
+        initial_gm_run_state={
+            "party": [{"id": "pc1", "name": "Lin", "seatId": "s1"}],
+            "sessionLog": [],
+        },
+    )
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "deliveries": [
+                    {
+                        "audience": "public",
+                        "text": "The room answers.",
+                    }
+                ]
+            }
+        )
+    )
+
+    output = await RunTurnRunner(provider=provider).run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=[],
+        messages=[],
+        prepared_bundle_paths=[package],
+    )
+
+    assert output.seat_authorization is not None
+    assert output.seat_authorization.known_seats == {"s1"}
+    assert output.seat_authorization.owner_seats("secretObjective") == set()
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_authorizes_known_seats_from_prepared_artifact_source(
+    tmp_path,
+):
+    package = _prepared_session_package(tmp_path)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "deliveries": [
+                    {
+                        "audience": "public",
+                        "text": "The room answers.",
+                    }
+                ]
+            }
+        )
+    )
+
+    output = await RunTurnRunner(provider=provider).run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=[],
+        messages=[],
+        prepared_bundle_paths=[package],
+        prepared_bundle_sources=[{"prepareSeatBindings": {"200": "s1"}}],
+    )
+
+    assert output.seat_authorization is not None
+    assert output.seat_authorization.known_seats == {"s1"}
+    assert output.seat_authorization.owner_seats("secretObjective") == set()
 
 
 @pytest.mark.asyncio

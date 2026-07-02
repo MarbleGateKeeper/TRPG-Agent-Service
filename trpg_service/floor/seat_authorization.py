@@ -20,6 +20,14 @@ def seat_authorization_from_contexts(prepared_contexts: list) -> SeatAuthorizati
         if not isinstance(session, dict):
             continue
 
+        source = getattr(context, "source", None)
+        if isinstance(source, dict):
+            _add_prepare_seat_binding_seats(source, known_seats)
+
+        run_state = getattr(context, "run_state", None)
+        if isinstance(run_state, dict):
+            _add_run_state_party_seats(run_state, known_seats)
+
         seats = session.get("seats")
         if isinstance(seats, list):
             for seat in seats:
@@ -98,3 +106,29 @@ def _normalized_seat_key(value) -> str | None:
         return None
     stripped = value.strip()
     return stripped or None
+
+
+def _add_run_state_party_seats(run_state: dict, known_seats: set[str]) -> None:
+    party = run_state.get("party")
+    if not isinstance(party, list):
+        return
+    for member in party:
+        if not isinstance(member, dict):
+            continue
+        seat_id = (
+            _normalized_seat_key(member.get("seatId"))
+            or _normalized_seat_key(member.get("seat"))
+            or _normalized_seat_key(member.get("seatKey"))
+        )
+        if seat_id is not None:
+            known_seats.add(seat_id)
+
+
+def _add_prepare_seat_binding_seats(source: dict, known_seats: set[str]) -> None:
+    bindings = source.get("prepareSeatBindings")
+    if not isinstance(bindings, dict):
+        return
+    for seat_value in bindings.values():
+        seat_id = _normalized_seat_key(seat_value)
+        if seat_id is not None:
+            known_seats.add(seat_id)
