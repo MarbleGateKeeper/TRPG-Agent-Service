@@ -11,6 +11,7 @@ RUN_STATE_PATCH_INVALID_SHAPE = "run_state_patch_invalid_shape"
 RUN_STATE_PATCH_FORBIDDEN_PATH = "run_state_patch_forbidden_path"
 RUN_STATE_PATCH_UNKNOWN_REFERENCE = "run_state_patch_unknown_reference"
 RUN_STATE_PATCH_CLOCK_REGRESSION = "run_state_patch_clock_regression"
+RUN_STATE_PATCH_PROGRESS_REGRESSION = "run_state_patch_progress_regression"
 RUN_STATE_PATCH_PARTY_RANGE_VIOLATION = "run_state_patch_party_range_violation"
 RUN_STATE_PATCH_INVALID_MEMORY_SHAPE = "run_state_patch_invalid_memory_shape"
 MISSING_MANDATORY_RULE_CALL = "missing_mandatory_rule_call"
@@ -244,6 +245,10 @@ def _validate_edit_semantics(
     if clock_issue is not None:
         issues.append(clock_issue)
 
+    progress_issue = _validate_campaign_progress_monotonicity(run_state, edit, path_tokens)
+    if progress_issue is not None:
+        issues.append(progress_issue)
+
     party_issue = _validate_party_resource_range(run_state, edit, path_tokens, context)
     if party_issue is not None:
         issues.append(party_issue)
@@ -426,6 +431,32 @@ def _validate_clock_monotonicity(
                 message="Run State Patch must not regress known clock ticks.",
                 edit=edit,
             )
+    return None
+
+
+def _validate_campaign_progress_monotonicity(
+    run_state: dict,
+    edit: dict,
+    path_tokens: tuple[str | int, ...],
+) -> RunStatePatchIssue | None:
+    if len(path_tokens) != 2 or path_tokens[0] != "campaignProgress":
+        return None
+    counter = path_tokens[1]
+    value = edit["value"]
+    if not isinstance(counter, str) or not _is_number(value):
+        return None
+
+    campaign_progress = run_state.get("campaignProgress", {})
+    if not isinstance(campaign_progress, dict):
+        return None
+    current_value = campaign_progress.get(counter)
+    if _is_number(current_value) and value < current_value:
+        return RunStatePatchIssue(
+            reason=RUN_STATE_PATCH_PROGRESS_REGRESSION,
+            path=edit["path"],
+            message="Run State Patch must not regress campaign progress counters.",
+            edit=edit,
+        )
     return None
 
 

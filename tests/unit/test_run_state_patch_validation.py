@@ -9,6 +9,7 @@ from trpg_service.runners.run_state_validation import (
     RUN_STATE_PATCH_INVALID_SHAPE,
     RUN_STATE_PATCH_INVALID_MEMORY_SHAPE,
     RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,
+    RUN_STATE_PATCH_PROGRESS_REGRESSION,
     RUN_STATE_PATCH_UNKNOWN_REFERENCE,
     RunStateInvariantContext,
     RunStatePatchValidator,
@@ -38,6 +39,12 @@ def make_run_state() -> dict:
 def make_run_state_without_ranges() -> dict:
     run_state = make_run_state()
     run_state["party"][0].pop("resourceRanges", None)
+    return run_state
+
+
+def make_run_state_with_progress() -> dict:
+    run_state = make_run_state()
+    run_state["campaignProgress"] = {"act": 2, "milestone": "gate-opened"}
     return run_state
 
 
@@ -348,6 +355,61 @@ def test_patch_validator_rejects_indexed_clock_tick_regression():
         assert result.accepted_patch is None
         assert result.rejected_edits == tuple(patch["edits"])
         assert result.reasons == (RUN_STATE_PATCH_CLOCK_REGRESSION,)
+
+
+def test_patch_validator_rejects_campaign_progress_regression():
+    run_state = make_run_state_with_progress()
+    patch = {"edits": [{"op": "set", "path": "campaignProgress.act", "value": 1}]}
+
+    result = RunStatePatchValidator().validate(
+        run_state=run_state,
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is False
+    assert result.accepted_patch is None
+    assert result.rejected_edits == tuple(patch["edits"])
+    assert result.reasons == (RUN_STATE_PATCH_PROGRESS_REGRESSION,)
+
+
+def test_patch_validator_accepts_non_decreasing_campaign_progress():
+    run_state = make_run_state_with_progress()
+    patch = {"edits": [{"op": "set", "path": "campaignProgress.act", "value": 3}]}
+
+    result = RunStatePatchValidator().validate(
+        run_state=run_state,
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is True
+    assert result.reasons == ()
+
+
+def test_patch_validator_accepts_non_numeric_progress_string_write():
+    run_state = make_run_state_with_progress()
+    patch = {
+        "edits": [
+            {
+                "op": "set",
+                "path": "campaignProgress.milestone",
+                "value": "tower-reached",
+            }
+        ]
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=run_state,
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is True
+    assert result.reasons == ()
 
 
 def test_patch_validator_rejects_party_resource_outside_declared_range():
