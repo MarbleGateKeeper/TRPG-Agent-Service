@@ -46,9 +46,25 @@ def safety_terms_from_contexts(prepared_contexts: list) -> SafetyTerms:
     for context in prepared_contexts:
         run_state_safety = _run_state_safety(context)
         if run_state_safety is not None:
-            _extend_public_safety_terms(run_state_safety, lines, veils, patterns)
+            has_public_terms = _extend_public_safety_terms(
+                run_state_safety,
+                lines,
+                veils,
+                patterns,
+            )
+            legacy_safety = _context_session_safety(context)
+            if legacy_safety is not None:
+                if has_public_terms:
+                    _extend_per_player_safety_terms(
+                        legacy_safety,
+                        lines,
+                        veils,
+                        patterns,
+                    )
+                else:
+                    _extend_legacy_safety_terms(legacy_safety, lines, veils, patterns)
             continue
-        safety = context.session.get("safety") if isinstance(context.session, dict) else None
+        safety = _context_session_safety(context)
         if not isinstance(safety, dict):
             continue
         _extend_legacy_safety_terms(safety, lines, veils, patterns)
@@ -128,15 +144,25 @@ def _run_state_safety(context) -> dict | None:
     return None
 
 
+def _context_session_safety(context) -> dict | None:
+    session = getattr(context, "session", None)
+    safety = session.get("safety") if isinstance(session, dict) else None
+    return safety if isinstance(safety, dict) else None
+
+
 def _extend_public_safety_terms(
     safety: dict,
     lines: list[str],
     veils: list[str],
     patterns: list[dict],
-) -> None:
-    lines.extend(_string_list(safety.get("lines")))
-    veils.extend(_string_list(safety.get("veils")))
-    patterns.extend(_pattern_list(safety.get("patterns")))
+) -> bool:
+    public_lines = _string_list(safety.get("lines"))
+    public_veils = _string_list(safety.get("veils"))
+    public_patterns = _pattern_list(safety.get("patterns"))
+    lines.extend(public_lines)
+    veils.extend(public_veils)
+    patterns.extend(public_patterns)
+    return bool(public_lines or public_veils or public_patterns)
 
 
 def _extend_legacy_safety_terms(
@@ -146,6 +172,15 @@ def _extend_legacy_safety_terms(
     patterns: list[dict],
 ) -> None:
     _extend_public_safety_terms(safety, lines, veils, patterns)
+    _extend_per_player_safety_terms(safety, lines, veils, patterns)
+
+
+def _extend_per_player_safety_terms(
+    safety: dict,
+    lines: list[str],
+    veils: list[str],
+    patterns: list[dict],
+) -> None:
     per_player = safety.get("perPlayer")
     if isinstance(per_player, list):
         for entry in per_player:

@@ -281,8 +281,17 @@ class RuntimeContextResolver:
         run_state_safety_terms = _run_state_safety_terms(resolved_run_state)
         if run_state_safety_terms is None:
             safety_lines, safety_veils, safety_patterns = v1_safety_terms(paths)
+        elif _safety_terms_have_terms(run_state_safety_terms):
+            safety_lines, safety_veils, safety_patterns = _combine_safety_terms(
+                run_state_safety_terms,
+                _v1_safety_terms(
+                    paths,
+                    include_public=False,
+                    include_per_player=True,
+                ),
+            )
         else:
-            safety_lines, safety_veils, safety_patterns = run_state_safety_terms
+            safety_lines, safety_veils, safety_patterns = v1_safety_terms(paths)
         return ResolvedRuntimeContext(
             context=context,
             uses_artifact_package_v1=has_v1_packages,
@@ -2300,6 +2309,19 @@ def package_initial_run_state(prepared_package_paths: Sequence[str | Path]) -> d
 def v1_safety_terms(
     prepared_package_paths: Sequence[str | Path],
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[dict, ...]]:
+    return _v1_safety_terms(
+        prepared_package_paths,
+        include_public=True,
+        include_per_player=True,
+    )
+
+
+def _v1_safety_terms(
+    prepared_package_paths: Sequence[str | Path],
+    *,
+    include_public: bool,
+    include_per_player: bool,
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[dict, ...]]:
     lines: list[str] = []
     veils: list[str] = []
     patterns: list[dict] = []
@@ -2318,7 +2340,11 @@ def v1_safety_terms(
         safety = payload.get("safety") if isinstance(payload, dict) else None
         if not isinstance(safety, dict):
             continue
-        block_lines, block_veils, block_patterns = _safety_terms_from_block(safety)
+        block_lines, block_veils, block_patterns = _safety_terms_from_block(
+            safety,
+            include_public=include_public,
+            include_per_player=include_per_player,
+        )
         lines.extend(block_lines)
         veils.extend(block_veils)
         patterns.extend(block_patterns)
@@ -2336,6 +2362,24 @@ def _run_state_safety_terms(
     return _public_safety_terms_from_block(safety)
 
 
+def _safety_terms_have_terms(
+    safety_terms: tuple[tuple[str, ...], tuple[str, ...], tuple[dict, ...]],
+) -> bool:
+    lines, veils, patterns = safety_terms
+    return bool(lines or veils or patterns)
+
+
+def _combine_safety_terms(
+    primary: tuple[tuple[str, ...], tuple[str, ...], tuple[dict, ...]],
+    fallback: tuple[tuple[str, ...], tuple[str, ...], tuple[dict, ...]],
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[dict, ...]]:
+    return (
+        (*primary[0], *fallback[0]),
+        (*primary[1], *fallback[1]),
+        (*primary[2], *fallback[2]),
+    )
+
+
 def _public_safety_terms_from_block(
     safety: dict,
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[dict, ...]]:
@@ -2348,11 +2392,21 @@ def _public_safety_terms_from_block(
 
 def _safety_terms_from_block(
     safety: dict,
+    *,
+    include_public: bool = True,
+    include_per_player: bool = True,
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[dict, ...]]:
-    block_lines, block_veils, block_patterns = _public_safety_terms_from_block(safety)
-    lines = list(block_lines)
-    veils = list(block_veils)
-    patterns = list(block_patterns)
+    if include_public:
+        block_lines, block_veils, block_patterns = _public_safety_terms_from_block(safety)
+        lines = list(block_lines)
+        veils = list(block_veils)
+        patterns = list(block_patterns)
+    else:
+        lines = []
+        veils = []
+        patterns = []
+    if not include_per_player:
+        return tuple(lines), tuple(veils), tuple(patterns)
     per_player = safety.get("perPlayer")
     if isinstance(per_player, list):
         for entry in per_player:

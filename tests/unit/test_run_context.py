@@ -1544,6 +1544,102 @@ def test_safety_terms_from_contexts_preserves_legacy_per_player_fallback():
     )
 
 
+def test_safety_terms_from_contexts_uses_legacy_per_player_when_run_state_stop_signal_only():
+    context = SimpleNamespace(
+        run_state={"safety": {"stopSignal": "X"}},
+        session={
+            "safety": {
+                "perPlayer": [{"seat": "s1", "lines": ["private-only"]}]
+            }
+        },
+    )
+
+    terms = safety_terms_from_contexts([context])
+
+    assert any(
+        term_matches(nfkc_normalize("private-only"), term)
+        for term in terms.lines
+    )
+
+
+def test_safety_terms_from_contexts_combines_run_state_public_with_legacy_per_player():
+    context = SimpleNamespace(
+        run_state={"safety": {"lines": ["public line"]}},
+        session={
+            "safety": {
+                "lines": ["legacy-only"],
+                "perPlayer": [{"seat": "s1", "lines": ["private-only"]}],
+            }
+        },
+    )
+
+    terms = safety_terms_from_contexts([context])
+
+    assert any(
+        term_matches(nfkc_normalize("A public line appears."), term)
+        for term in terms.lines
+    )
+    assert any(
+        term_matches(nfkc_normalize("private-only"), term)
+        for term in terms.lines
+    )
+    assert not any(
+        term_matches(nfkc_normalize("legacy-only"), term)
+        for term in terms.lines
+    )
+
+
+def test_runtime_resolver_uses_legacy_per_player_when_run_state_stop_signal_only(
+    tmp_path,
+):
+    package = _prepared_session_package(
+        tmp_path,
+        session_safety={
+            "perPlayer": [{"seat": "s1", "lines": ["private-only"]}]
+        },
+    )
+    current_run_state = current_artifact_package_run_state()
+    current_run_state["safety"] = {"stopSignal": "X"}
+
+    resolved = runtime_context_module.RuntimeContextResolver().resolve(
+        request=runtime_context_module.RuntimeContextRequest(
+            run_id="run_1",
+            input_artifact_ids=("prepared.storm-gate",),
+            current_seat_id="s1",
+        ),
+        prepared_package_paths=[package],
+        current_run_state=current_run_state,
+        messages=(),
+    )
+
+    assert "private-only" in resolved.safety_lines
+
+
+def test_runtime_resolver_combines_run_state_public_with_legacy_per_player(tmp_path):
+    package = _prepared_session_package(
+        tmp_path,
+        session_safety={
+            "lines": ["legacy-only"],
+            "perPlayer": [{"seat": "s1", "lines": ["private-only"]}],
+        },
+    )
+    current_run_state = current_artifact_package_run_state()
+    current_run_state["safety"] = {"lines": ["public line"]}
+
+    resolved = runtime_context_module.RuntimeContextResolver().resolve(
+        request=runtime_context_module.RuntimeContextRequest(
+            run_id="run_1",
+            input_artifact_ids=("prepared.storm-gate",),
+            current_seat_id="s1",
+        ),
+        prepared_package_paths=[package],
+        current_run_state=current_run_state,
+        messages=(),
+    )
+
+    assert resolved.safety_lines == ("public line", "private-only")
+
+
 @pytest.mark.asyncio
 async def test_run_turn_runner_applies_current_run_state_safety_patterns(tmp_path):
     package = _prepared_session_package(tmp_path)
@@ -1625,6 +1721,42 @@ async def test_run_turn_runner_keeps_current_run_state_safety_public_lines_with_
 
     assert output.safety_blocked is True
     assert output.safety_reason == "session-safety-line"
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_uses_legacy_per_player_when_run_state_stop_signal_only(
+    tmp_path,
+):
+    package = _prepared_session_package(
+        tmp_path,
+        session_safety={
+            "perPlayer": [{"seat": "s1", "lines": ["private-only"]}]
+        },
+    )
+    current_run_state = current_artifact_package_run_state()
+    current_run_state["safety"] = {"stopSignal": "X"}
+    provider = RecordingProvider(
+        "〔公开〕The narration says private-only aloud.\n"
+        "```trpg-run-state-patch\n"
+        '{"edits":[{"op":"add","path":"worldState.overlay.events",'
+        '"value":{"id":"evt_unsafe","summary":"unsafe fallback text."}}]}\n'
+        "```"
+    )
+
+    output = await RunTurnRunner(provider=provider).run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["prepared.storm-gate"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I inspect."}],
+        prepared_bundle_paths=[package],
+        current_run_state_path=_write_json(
+            tmp_path / "current.run.json",
+            current_run_state,
+        ),
+    )
+
+    assert output.safety_blocked is True
+    assert output.safety_reason == "session-safety-line"
+    assert output.run_state_patch is None
 
 
 def test_v1_safety_terms_extracts_declared_patterns(tmp_path):
