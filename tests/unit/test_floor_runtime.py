@@ -999,6 +999,36 @@ async def test_safety_signal_interrupts_open_batch_without_model_call():
 
 
 @pytest.mark.asyncio
+async def test_safety_signal_matches_fullwidth_xcard_without_model_call():
+    provider = RecordingProvider()
+    runtime = FloorRuntime(provider=provider)
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I open the red door.", user_id=200, message_id=301))
+
+    actions = await runtime.handle_event(group_message("ＸＣＡＲＤ", user_id=200, message_id=302))
+
+    assert len(actions) == 1
+    assert actions[0]["action"] == "send_group_msg"
+    assert "暂停" in actions[0]["params"]["message"]
+    assert provider.requests == []
+    assert runtime.run_controls["run_1"].safety.active is True
+
+
+def test_spacing_stop_signal_matches_declared_fullwidth_variant():
+    runtime = FloorRuntime(provider=RecordingProvider())
+    runtime.stop_signals_by_artifact_id["prepared_1"] = "ＨＯＬＤ　ＮＯＷ"
+    context = RuntimeContext(
+        table_id="table_1",
+        run_id="run_1",
+        input_artifact_ids=["prepared_1"],
+        platform_group_id="100",
+    )
+
+    assert runtime._is_safety_signal("hold now", context) is True
+    assert runtime._is_safety_signal("continue the story", context) is False
+
+
+@pytest.mark.asyncio
 async def test_go_is_blocked_while_safety_pause_is_active_until_resume():
     provider = RecordingProvider()
     runtime = FloorRuntime(provider=provider)

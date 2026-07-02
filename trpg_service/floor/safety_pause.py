@@ -9,9 +9,16 @@ from zipfile import ZipFile
 
 from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
 from trpg_service.adapters.napcat.onebot_api import onebot_action
+from trpg_service.runners.safety_matching import normalize_stop_signal
 
 if TYPE_CHECKING:
     from trpg_service.floor.runtime import RuntimeContext
+
+
+_STRUCTURED_STOP_SIGNALS = frozenset(
+    normalize_stop_signal(value)
+    for value in {"/x-card", "/xcard", "x-card", "xcard", "x", "叫停", "暂停", "暫停"}
+)
 
 
 @dataclass
@@ -198,26 +205,18 @@ class SafetyPauseController:
         return None
 
     def _is_safety_signal(self, text: str, context: RuntimeContext) -> bool:
-        normalized = text.strip().lower()
-        if normalized in {
-            "/x-card",
-            "/xcard",
-            "x-card",
-            "xcard",
-            "x",
-            "叫停",
-            "暂停",
-            "暫停",
-        }:
+        normalized = normalize_stop_signal(text)
+        if normalized in _STRUCTURED_STOP_SIGNALS:
             return True
         return normalized in self._session_stop_signals(context)
 
     def _session_stop_signals(self, context: RuntimeContext) -> set[str]:
         return {
-            stop_signal.strip().lower()
+            normalized
             for artifact_id in context.input_artifact_ids
             if (stop_signal := self._prepared_bundle_stop_signal(artifact_id))
             and stop_signal.strip()
+            if (normalized := normalize_stop_signal(stop_signal))
         }
 
     def _prepared_bundle_stop_signal(self, artifact_id: str) -> str | None:
