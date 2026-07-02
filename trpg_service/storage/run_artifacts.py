@@ -816,6 +816,8 @@ def _sanitize_history_summary_string(value: str) -> str:
     text = value.strip()
     if not text:
         return ""
+    if _contains_local_path_marker(text):
+        return "[redacted-path]"
     text = re.sub(
         r"(?i)[A-Z]:[\\/][^\s\"',}\]]+",
         "[redacted-path]",
@@ -832,6 +834,20 @@ def _sanitize_history_summary_string(value: str) -> str:
     if _looks_like_local_path(text):
         return "[redacted-path]"
     return text
+
+
+def _contains_local_path_marker(value: str) -> bool:
+    if re.search(r"(?i)(?:^|[^A-Z0-9])[A-Z]:[\\/]", value):
+        return True
+    return bool(
+        re.search(
+            (
+                r"(?:^|[\s\"'[:,{])(?:/tmp|/var/tmp|/private/tmp|/home|"
+                r"/Users|/mnt|/workspace|/workspaces)/"
+            ),
+            value,
+        )
+    )
 
 
 def _safe_private_log_seat_id(value: str) -> str | None:

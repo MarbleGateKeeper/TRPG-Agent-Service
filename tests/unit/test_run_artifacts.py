@@ -429,8 +429,8 @@ def test_history_summary_redacts_local_paths_from_recap_and_highlights(
     artifact_root,
     tmp_path,
 ):
-    windows_recap_path = r"C:\Users\TestUser\TRPG_RECAP_SENTINEL\turn1.txt"
-    posix_recap_path = "/tmp/TRPG_RECAP_SENTINEL/turn2.txt"
+    windows_recap_path = r"C:\Projects\TRPG-Service\NeverLeak\file.json"
+    posix_recap_path = "/home/test-user/My Project/NeverLeak/file.json"
     windows_highlight_path = r"C:\Users\TestUser\TRPG_HIGHLIGHT_SENTINEL\phase.json"
     posix_highlight_path = "/home/test-user/TRPG_HIGHLIGHT_SENTINEL/thread.md"
     dict_highlight_path = "/tmp/TRPG_HIGHLIGHT_SENTINEL/thread-dict.json"
@@ -491,6 +491,10 @@ def test_history_summary_redacts_local_paths_from_recap_and_highlights(
         assert raw_path not in history_summary_text
     assert "TRPG_RECAP_SENTINEL" not in history_summary_text
     assert "TRPG_HIGHLIGHT_SENTINEL" not in history_summary_text
+    assert "Agent Works" not in history_summary_text
+    assert "TRPG Service Workspace" not in history_summary_text
+    assert "My Project" not in history_summary_text
+    assert "NeverLeak" not in history_summary_text
 
 
 def test_register_next_run_persists_patch_rejection_audit_trace(
