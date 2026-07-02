@@ -623,6 +623,62 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
     )
 
 
+def test_seal_carries_public_safety_into_initial_run_state(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-safety.db'}")
+    create_tables(engine)
+    scenario_path, scenario_manifest = write_scenario_bundle(
+        tmp_path / "dragon-gate.artifact-package.zip"
+    )
+    scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
+    tools = StagePrepareBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    draft = session_draft()
+    draft["safety"] = {
+        **draft["safety"],
+        "lines": ["活体解剖"],
+        "veils": ["刑讯细节"],
+        "patterns": [{"target": "line", "alias": ["了结"]}],
+        "stopSignalCommands": ["/x-card", "/xcard"],
+    }
+    workspace = {
+        "prepareWorkspace": readiness_ready_prepare_workspace(scenario_artifact_id),
+        "draftVersions": [
+            {
+                "id": "draft_session_1",
+                "draftType": "session",
+                "version": 1,
+                "title": "Dragon Gate table",
+                "content": draft,
+            }
+        ],
+    }
+
+    result = tools.seal_prepared_bundle({"draftId": "draft_session_1"}, workspace)
+
+    assert result["ok"] is True
+    [artifact] = prepared_artifacts(engine)
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        run_gm = json.loads(archive.read("runtime/initial-gm.json").decode("utf-8"))
+        run_public = json.loads(archive.read("runtime/initial-public.json").decode("utf-8"))
+        private_s1 = json.loads(
+            archive.read("private/session-seat-s1.json").decode("utf-8")
+        )
+    assert run_gm["safety"] == {
+        "stopSignal": "pause",
+        "lines": ["活体解剖"],
+        "veils": ["刑讯细节"],
+        "patterns": [{"target": "line", "alias": ["了结"]}],
+        "stopSignalCommands": ["/x-card", "/xcard"],
+    }
+    assert run_public["safety"] == run_gm["safety"]
+    assert "perPlayer" not in run_gm["safety"]
+    assert private_s1["privateSafety"]["lines"] == ["memory erasure"]
+
+
 def test_seal_prepared_bundle_rejects_missing_table_confirmation(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-confirm.db'}")
     create_tables(engine)

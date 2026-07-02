@@ -469,6 +469,15 @@ class StagePrepareBundleTools:
         }
         if session_doc.get("contentExtensions"):
             run_state["contentExtensions"] = session_doc["contentExtensions"]
+        safety = session_doc.get("safety")
+        if isinstance(safety, dict):
+            public_safety = {
+                key: value for key, value in safety.items() if key != "perPlayer"
+            }
+            if public_safety:
+                run_state["safety"] = json.loads(
+                    json.dumps(public_safety, ensure_ascii=False)
+                )
         return run_state
 
     def _run_party(self, session_doc: dict) -> list[dict]:
