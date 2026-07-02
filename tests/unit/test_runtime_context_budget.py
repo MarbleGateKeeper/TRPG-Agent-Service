@@ -1867,6 +1867,7 @@ def test_runtime_context_builder_authorizes_private_member_by_visibility_without
     payload = context.to_prompt_payload()
     payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
 
+    assert payload["privateSeatContext"]["seatId"] == "s1"
     assert payload["privateSeatContext"]["seatNotes"] == "PRIVATE_S1_SENTINEL"
     assert "private.s1.notes" in payload["diagnostics"]["selected_member_ids"]
     assert "PRIVATE_S2_SENTINEL" not in payload_json

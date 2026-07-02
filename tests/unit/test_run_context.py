@@ -2205,6 +2205,45 @@ async def test_run_turn_runner_stamps_private_output_with_selected_owner_seat(
 
 
 @pytest.mark.asyncio
+async def test_run_turn_runner_stamps_visibility_authorized_private_output_without_payload_seat_id(
+    tmp_path,
+):
+    package = _prepared_session_package(
+        tmp_path,
+        private_s1_member_id="private.s1.notes",
+        read_first_private_seats=True,
+        private_s1_missing_seat_id=True,
+    )
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "deliveries": [
+                    {
+                        "audience": "private",
+                        "seatKeys": ["s2"],
+                        "text": "This came from a seat-visible s1 private context.",
+                    }
+                ]
+            },
+            ensure_ascii=False,
+        )
+    )
+    runner = RunTurnRunner(provider=provider)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["prepared.storm-gate"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I listen."}],
+        prepared_bundle_paths=[package],
+    )
+
+    private = output.envelopes[0]
+    assert private.kind == "private"
+    assert private.seat_keys == ["s2"]
+    assert private.owner_seat_id == "s1"
+
+
+@pytest.mark.asyncio
 async def test_run_turn_runner_prompt_describes_internal_patch_contract(tmp_path):
     provider = RecordingProvider()
     runner = RunTurnRunner(provider=provider)

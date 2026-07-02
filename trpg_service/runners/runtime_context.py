@@ -1377,6 +1377,8 @@ def _read_authorized_private_member(
         payload_seat_id = private_payload.get("seatId")
         if "seatId" in private_payload and payload_seat_id != request.current_seat_id:
             return None
+        if "seatId" not in private_payload and request.current_seat_id is not None:
+            return {**private_payload, "seatId": request.current_seat_id}
         return private_payload
     return None
 
