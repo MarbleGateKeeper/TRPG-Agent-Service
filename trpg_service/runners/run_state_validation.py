@@ -51,9 +51,28 @@ class RunStatePatchValidationResult:
 
 
 @dataclass(frozen=True)
+class DefaultRangePolicy:
+    resource_floor: Real = 0
+    allow_negative: bool = False
+    default_ceiling: Real | None = None
+    per_resource: frozenset[tuple[str, str, Real]] = frozenset()
+
+    def bounds_for(self, resource_name: str) -> tuple[Real | None, Real | None]:
+        overrides = {(name, edge): value for name, edge, value in self.per_resource}
+        min_value = overrides.get((resource_name, "min"))
+        max_value = overrides.get((resource_name, "max"))
+        if min_value is None and not self.allow_negative:
+            min_value = self.resource_floor
+        if max_value is None and self.default_ceiling is not None:
+            max_value = self.default_ceiling
+        return min_value, max_value
+
+
+@dataclass(frozen=True)
 class RunStateInvariantContext:
     known_scene_ids: frozenset[str] = frozenset()
     known_location_ids: frozenset[str] = frozenset()
+    default_range_policy: DefaultRangePolicy = DefaultRangePolicy()
     rule_controlled_paths: frozenset[str] = frozenset()
     successful_rule_trace_paths: frozenset[str] = frozenset()
     rule_controlled_paths_by_package: frozenset[tuple[str, str]] = frozenset()
@@ -225,7 +244,7 @@ def _validate_edit_semantics(
     if clock_issue is not None:
         issues.append(clock_issue)
 
-    party_issue = _validate_party_resource_range(run_state, edit, path_tokens)
+    party_issue = _validate_party_resource_range(run_state, edit, path_tokens, context)
     if party_issue is not None:
         issues.append(party_issue)
 
@@ -414,6 +433,7 @@ def _validate_party_resource_range(
     run_state: dict,
     edit: dict,
     path_tokens: tuple[str | int, ...],
+    context: RunStateInvariantContext,
 ) -> RunStatePatchIssue | None:
     if len(path_tokens) < 2 or path_tokens[0] != "party":
         return None
@@ -451,7 +471,13 @@ def _validate_party_resource_range(
                 edit=edit,
             )
         for resource_name, stat_value in value.items():
-            issue = _validate_party_resource_value(member, edit, resource_name, stat_value)
+            issue = _validate_party_resource_value(
+                member,
+                edit,
+                resource_name,
+                stat_value,
+                context.default_range_policy,
+            )
             if issue is not None:
                 return issue
         return None
@@ -459,7 +485,13 @@ def _validate_party_resource_range(
         return None
 
     resource_name = path_tokens[3]
-    return _validate_party_resource_value(member, edit, resource_name, edit["value"])
+    return _validate_party_resource_value(
+        member,
+        edit,
+        resource_name,
+        edit["value"],
+        context.default_range_policy,
+    )
 
 
 def _validate_party_resource_value(
@@ -467,13 +499,17 @@ def _validate_party_resource_value(
     edit: dict,
     resource_name: str,
     value: Any,
+    default_range_policy: DefaultRangePolicy,
 ) -> RunStatePatchIssue | None:
     resource_range = member.get("resourceRanges", {}).get(resource_name)
     if not isinstance(resource_range, dict):
-        return None
+        if not _is_number(value):
+            return None
+        min_value, max_value = default_range_policy.bounds_for(resource_name)
+    else:
+        min_value = resource_range.get("min")
+        max_value = resource_range.get("max")
 
-    min_value = resource_range.get("min")
-    max_value = resource_range.get("max")
     if not _is_number(value):
         return RunStatePatchIssue(
             reason=RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,

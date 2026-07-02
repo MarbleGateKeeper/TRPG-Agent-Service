@@ -2,6 +2,7 @@ from copy import deepcopy
 
 from trpg_service.runners.rule_routing import successful_rule_trace_paths
 from trpg_service.runners.run_state_validation import (
+    DefaultRangePolicy,
     MISSING_MANDATORY_RULE_CALL,
     RUN_STATE_PATCH_CLOCK_REGRESSION,
     RUN_STATE_PATCH_FORBIDDEN_PATH,
@@ -32,6 +33,12 @@ def make_run_state() -> dict:
         ],
         "sessionLog": [],
     }
+
+
+def make_run_state_without_ranges() -> dict:
+    run_state = make_run_state()
+    run_state["party"][0].pop("resourceRanges", None)
+    return run_state
 
 
 def make_known_refs() -> dict:
@@ -341,6 +348,38 @@ def test_patch_validator_rejects_party_resource_outside_declared_range():
     assert result.accepted_patch is None
     assert result.rejected_edits == tuple(patch["edits"])
     assert result.reasons == (RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,)
+
+
+def test_patch_validator_applies_default_floor_when_no_authored_range():
+    run_state = make_run_state_without_ranges()
+    patch = {"edits": [{"op": "set", "path": "party[0].stats.hp", "value": -5}]}
+
+    result = RunStatePatchValidator().validate(
+        run_state=run_state,
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is False
+    assert result.accepted_patch is None
+    assert result.rejected_edits == tuple(patch["edits"])
+    assert result.reasons == (RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,)
+
+
+def test_patch_validator_accepts_default_floor_boundary_value():
+    run_state = make_run_state_without_ranges()
+    patch = {"edits": [{"op": "set", "path": "party[0].stats.hp", "value": 0}]}
+
+    result = RunStatePatchValidator().validate(
+        run_state=run_state,
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is True
+    assert result.reasons == ()
 
 
 def test_patch_validator_accepts_valid_party_leaf_and_stats_parent_edits():
