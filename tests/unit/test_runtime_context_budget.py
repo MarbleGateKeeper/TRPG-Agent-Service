@@ -892,6 +892,43 @@ def _build_prepared_context(
     )
 
 
+def test_table_state_capped_at_injection_even_under_budget(tmp_path):
+    package_path = _prepared_session_package(tmp_path)
+    run_state = {
+        "position": {"scene": "scene_gate"},
+        "tableState": {
+            "party": [
+                {
+                    "pcId": f"pc{i}",
+                    "seatId": f"s{i}",
+                    "name": "N",
+                    "backstory": "x" * 500,
+                }
+                for i in range(30)
+            ],
+            "bespoke": "y" * 5000,
+        },
+        "sessionLog": [],
+    }
+    budget = RuntimeContextBudget()
+
+    context = _build_prepared_context(
+        package_path,
+        current_run_state=run_state,
+        budget=budget,
+    )
+    payload = context.to_prompt_payload()
+    table = payload["tableState"]
+
+    assert all(set(member) <= {"pcId", "seatId", "name"} for member in table["party"])
+    assert estimate_tokens(table) <= budget.max_member_tokens
+    assert any(
+        member["member_id"] == "tableState"
+        and member["reason"] == OVER_MEMBER_BUDGET
+        for member in payload["diagnostics"]["truncated_members"]
+    )
+
+
 def test_runtime_context_builder_excludes_private_input_messages_from_run_state_view(tmp_path):
     package_path = _prepared_session_package(tmp_path)
     private_sentinel = "PRIVATE_INPUT_SENTINEL_DO_NOT_PROMPT"

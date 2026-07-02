@@ -283,7 +283,6 @@ class RuntimeContextBuilder:
         run_state = current_run_state or {}
         current_position = _dict_value(run_state.get("position"))
         current_scene_id = _string_value(current_position.get("scene"))
-        table_state = _dict_value(run_state.get("tableState"))
         recent_history = tuple(
             _take_last(
                 _sequence_value(run_state.get("sessionLog")),
@@ -299,6 +298,11 @@ class RuntimeContextBuilder:
         selected_chunk_ids: list[str] = []
         omitted_members: list[RuntimeContextMemberDiagnostic] = []
         truncated_members: list[RuntimeContextMemberDiagnostic] = []
+        table_state = _fit_table_state(
+            _dict_value(run_state.get("tableState")),
+            budget.max_member_tokens,
+            truncated_members,
+        )
         missing_refs: list[str] = []
         member_summaries: dict[str, dict[str, Any]] = {}
         current_scene: dict[str, Any] | None = None
@@ -2412,6 +2416,42 @@ def _compact_table_state(value: dict) -> dict:
         if key in value:
             compacted[key] = value[key]
     return compacted
+
+
+def _fit_table_state(
+    table_state: dict,
+    max_member_tokens: int,
+    truncated_members: list[RuntimeContextMemberDiagnostic],
+) -> dict:
+    if not isinstance(table_state, dict):
+        return {}
+    fitted: dict[str, Any] = {}
+    for key, value in table_state.items():
+        if key != "party":
+            fitted[key] = value
+            continue
+        if not isinstance(value, list):
+            continue
+        compact_party: list[dict[str, Any]] = []
+        for member in value:
+            if not isinstance(member, dict):
+                continue
+            compact_member = {
+                identity_key: member[identity_key]
+                for identity_key in ("pcId", "seatId", "name")
+                if identity_key in member
+            }
+            if compact_member:
+                compact_party.append(compact_member)
+        if compact_party:
+            fitted["party"] = compact_party
+    payload = _fit_member_payload(
+        "tableState",
+        fitted,
+        max_member_tokens,
+        truncated_members,
+    )
+    return payload if isinstance(payload, dict) else {}
 
 
 def _with_stable_token_estimate(
