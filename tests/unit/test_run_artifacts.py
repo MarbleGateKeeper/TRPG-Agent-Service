@@ -137,6 +137,49 @@ def test_apply_run_state_patch_updates_existing_party_members_by_index():
     ]
 
 
+def test_apply_run_state_patch_replaces_existing_memory_items_by_index():
+    run_state = {
+        "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
+        "activeScenario": {"scenarioId": "demo"},
+        "worldState": {"basePins": [], "overlay": {}},
+        "pending": [
+            {"id": "pending1", "kind": "followup", "status": "open"},
+            {"id": "pending2", "kind": "reminder", "status": "open"},
+        ],
+    }
+
+    apply_run_state_patch(
+        run_state,
+        {
+            "edits": [
+                {
+                    "op": "set",
+                    "path": "pending[0]",
+                    "value": {
+                        "id": "pending1",
+                        "kind": "followup",
+                        "status": "resolved",
+                    },
+                },
+                {
+                    "op": "set",
+                    "path": "pending.1",
+                    "value": {
+                        "id": "pending2",
+                        "kind": "reminder",
+                        "status": "cancelled",
+                    },
+                },
+            ]
+        },
+    )
+
+    assert run_state["pending"] == [
+        {"id": "pending1", "kind": "followup", "status": "resolved"},
+        {"id": "pending2", "kind": "reminder", "status": "cancelled"},
+    ]
+
+
 def test_apply_run_state_patch_ignores_invalid_party_indexes():
     run_state = {
         "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
@@ -393,6 +436,7 @@ def test_non_log_append_roots_are_compacted_with_audit_member(
                         "path": "pending",
                         "value": {
                             "id": f"pending-{turn}",
+                            "kind": "thread",
                             "text": "pending public thread " + ("x" * 700),
                         },
                     },

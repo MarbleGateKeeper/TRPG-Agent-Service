@@ -392,13 +392,17 @@ def _foreshadow_record_ok(record: dict) -> bool:
 
 
 def _pending_record_ok(record: dict) -> bool:
-    status = record.get("status")
+    if "status" in record:
+        status = record["status"]
+        status_ok = isinstance(status, str) and status in _PENDING_STATUSES
+    else:
+        status_ok = True
     return (
         isinstance(record.get("id"), str)
         and bool(record["id"])
         and isinstance(record.get("kind"), str)
         and bool(record["kind"])
-        and (status is None or status in _PENDING_STATUSES)
+        and status_ok
     )
 
 

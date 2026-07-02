@@ -68,9 +68,9 @@ def _path_is_allowed(path: str) -> bool:
     return any(path == prefix or path.startswith(prefix) for prefix in _ALLOWED_EDIT_PREFIXES)
 
 
-def _resolve_parent(root: dict, path: str) -> tuple[dict | None, str]:
+def _resolve_parent(root: dict, path: str) -> tuple[dict | list | None, str | int]:
     parts = _parse_patch_path(path)
-    if not parts or not isinstance(parts[-1], str):
+    if not parts:
         return None, ""
 
     current = root
@@ -94,7 +94,12 @@ def _resolve_parent(root: dict, path: str) -> tuple[dict | None, str]:
 
         return None, ""
 
-    if not isinstance(current, dict):
+    if isinstance(current, list):
+        list_index = _list_index_from_path_part(parts[-1])
+        if list_index is None or list_index >= len(current):
+            return None, ""
+        return current, list_index
+    if not isinstance(current, dict) or not isinstance(parts[-1], str):
         return None, ""
     return current, parts[-1]
 

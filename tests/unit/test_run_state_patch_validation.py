@@ -1,6 +1,7 @@
 from copy import deepcopy
 
 from trpg_service.runners.rule_routing import successful_rule_trace_paths
+from trpg_service.runners.run_state_patch import apply_run_state_patch
 from trpg_service.runners.run_state_validation import (
     DefaultRangePolicy,
     MISSING_MANDATORY_RULE_CALL,
@@ -721,6 +722,34 @@ def test_patch_validator_rejects_foreshadow_status_outside_enum():
     assert result.reasons == (RUN_STATE_PATCH_INVALID_MEMORY_SHAPE,)
 
 
+def test_patch_validator_accepts_root_add_well_formed_foreshadow_record():
+    patch = {
+        "edits": [
+            {
+                "op": "add",
+                "path": "foreshadowState",
+                "value": {"id": "shadow1", "status": "planted"},
+            },
+        ],
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=make_run_state(),
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is True
+    assert result.accepted_patch == patch
+    assert result.rejected_edits == ()
+    assert result.reasons == ()
+
+    run_state = make_run_state()
+    apply_run_state_patch(run_state, result.accepted_patch)
+    assert run_state["foreshadowState"] == [{"id": "shadow1", "status": "planted"}]
+
+
 def test_patch_validator_accepts_well_formed_foreshadow_record():
     run_state = make_run_state()
     run_state["foreshadowState"] = [{"id": "shadow1", "status": "planted"}]
@@ -745,6 +774,9 @@ def test_patch_validator_accepts_well_formed_foreshadow_record():
     assert result.accepted_patch == patch
     assert result.rejected_edits == ()
     assert result.reasons == ()
+
+    apply_run_state_patch(run_state, result.accepted_patch)
+    assert run_state["foreshadowState"] == [{"id": "shadow1", "status": "revealed"}]
 
 
 def test_patch_validator_rejects_pending_record_missing_kind():
@@ -771,6 +803,85 @@ def test_patch_validator_rejects_pending_record_missing_kind():
     assert result.accepted_patch is None
     assert result.rejected_edits == tuple(patch["edits"])
     assert result.reasons == (RUN_STATE_PATCH_INVALID_MEMORY_SHAPE,)
+
+
+def test_patch_validator_rejects_root_add_pending_record_missing_kind():
+    patch = {
+        "edits": [
+            {
+                "op": "add",
+                "path": "pending",
+                "value": {"id": "pending1", "status": "open"},
+            },
+        ],
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=make_run_state(),
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is False
+    assert result.accepted_patch is None
+    assert result.rejected_edits == tuple(patch["edits"])
+    assert result.reasons == (RUN_STATE_PATCH_INVALID_MEMORY_SHAPE,)
+
+
+def test_patch_validator_rejects_root_add_pending_record_invalid_present_status():
+    for status in (None, "queued"):
+        patch = {
+            "edits": [
+                {
+                    "op": "add",
+                    "path": "pending",
+                    "value": {"id": "pending1", "kind": "followup", "status": status},
+                },
+            ],
+        }
+
+        result = RunStatePatchValidator().validate(
+            run_state=make_run_state(),
+            patch=patch,
+            context=make_context(make_known_refs()),
+        )
+
+        assert_result_contract(result)
+        assert result.ok is False
+        assert result.accepted_patch is None
+        assert result.rejected_edits == tuple(patch["edits"])
+        assert result.reasons == (RUN_STATE_PATCH_INVALID_MEMORY_SHAPE,)
+
+
+def test_patch_validator_accepts_root_add_well_formed_pending_record():
+    patch = {
+        "edits": [
+            {
+                "op": "add",
+                "path": "pending",
+                "value": {"id": "pending1", "kind": "followup", "status": "open"},
+            },
+        ],
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=make_run_state(),
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is True
+    assert result.accepted_patch == patch
+    assert result.rejected_edits == ()
+    assert result.reasons == ()
+
+    run_state = make_run_state()
+    apply_run_state_patch(run_state, result.accepted_patch)
+    assert run_state["pending"] == [
+        {"id": "pending1", "kind": "followup", "status": "open"}
+    ]
 
 
 def test_patch_validator_accepts_well_formed_pending_record():
