@@ -1,5 +1,6 @@
 import hashlib
 import json
+import math
 import re
 from copy import deepcopy
 from dataclasses import dataclass
@@ -28,6 +29,7 @@ from trpg_service.runners.rule_abi import load_rule_abis_from_package
 from trpg_service.runners.runtime_context import RuntimeContextBudget
 from trpg_service.runners.run_state_patch import apply_run_state_patch
 from trpg_service.runners.run_state_validation import (
+    DefaultRangePolicy,
     RunStateInvariantContext,
     RunStatePatchValidator,
 )
@@ -176,6 +178,7 @@ def register_next_run_after_turn(
     run_state_invariant_context: RunStateInvariantContext | None = None,
     runtime_context_diagnostics: dict | None = None,
     strict_state: bool = False,
+    numeric_fallback_trace: list[dict] | None = None,
 ) -> PersistTurnResult | None:
     run = get_run(session, run_id)
     if run is None:
@@ -328,6 +331,9 @@ def register_next_run_after_turn(
                 runtime_context_diagnostics
             ),
             state_evolution=state_evolution,
+            numeric_fallback_trace=_safe_numeric_fallback_trace(
+                numeric_fallback_trace
+            ),
             source=source,
         )
 
@@ -896,6 +902,17 @@ def _run_state_invariant_context(
     rejected_patch_traces = tuple(
         supplied_context.rejected_patch_traces if supplied_context is not None else ()
     )
+    default_range_policy = (
+        supplied_context.default_range_policy
+        if supplied_context is not None
+        else DefaultRangePolicy()
+    )
+    numeric_edit_paths = frozenset(
+        supplied_context.numeric_edit_paths if supplied_context is not None else ()
+    )
+    numeric_fallback_traces = frozenset(
+        supplied_context.numeric_fallback_traces if supplied_context is not None else ()
+    )
     table = get_table(session, run.table_id)
     if table is not None and table.prepared_bundle_artifact_id:
         prepared_artifact = get_artifact(session, table.prepared_bundle_artifact_id)
@@ -919,6 +936,9 @@ def _run_state_invariant_context(
         rule_controlled_paths_by_package=frozenset(rule_controlled_paths_by_package),
         successful_rule_edit_traces=frozenset(successful_rule_edit_traces),
         rejected_patch_traces=rejected_patch_traces,
+        default_range_policy=default_range_policy,
+        numeric_edit_paths=numeric_edit_paths,
+        numeric_fallback_traces=numeric_fallback_traces,
     )
 
 
@@ -1278,6 +1298,89 @@ def _safe_state_evolution(value: dict) -> dict:
     return result
 
 
+def _safe_numeric_fallback_trace(value) -> list[dict]:
+    if not isinstance(value, list):
+        return []
+    traces = []
+    for entry in value:
+        if not isinstance(entry, dict):
+            continue
+        status = _safe_numeric_trace_string(entry.get("status"))
+        edit_path = _safe_numeric_trace_string(entry.get("editPath"))
+        if status is None or edit_path is None:
+            continue
+        clean = {
+            "status": status,
+            "editPath": edit_path,
+        }
+        expression = _safe_numeric_trace_string(entry.get("expression"))
+        if expression is not None:
+            clean["expression"] = expression
+        seed = _safe_numeric_trace_string(entry.get("seed"))
+        if seed is not None:
+            clean["seed"] = seed
+        seed_material = _safe_numeric_seed_material(entry.get("seedMaterial"))
+        if seed_material:
+            clean["seedMaterial"] = seed_material
+        result = _safe_finite_number(entry.get("result"))
+        if result is not None:
+            clean["result"] = result
+        rolls = _safe_numeric_rolls(entry.get("rolls"))
+        if rolls is not None:
+            clean["rolls"] = rolls
+        routing_reason = _safe_numeric_trace_string(entry.get("routingReason"))
+        if routing_reason is not None:
+            clean["routingReason"] = routing_reason
+        traces.append(clean)
+    return traces
+
+
+def _safe_numeric_seed_material(value) -> dict:
+    if not isinstance(value, dict):
+        return {}
+    result = {}
+    run_id = _safe_numeric_trace_string(value.get("runId"))
+    if run_id is not None:
+        result["runId"] = run_id
+    turn_seq = _non_negative_int(value.get("turnSeq"))
+    if turn_seq is not None:
+        result["turnSeq"] = turn_seq
+    edit_path = _safe_numeric_trace_string(value.get("editPath"))
+    if edit_path is not None:
+        result["editPath"] = edit_path
+    nonce_index = _non_negative_int(value.get("nonceIndex"))
+    if nonce_index is not None:
+        result["nonceIndex"] = nonce_index
+    return result
+
+
+def _safe_numeric_trace_string(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not value or len(value) > 512:
+        return None
+    if _contains_local_path_marker(value):
+        return None
+    return value
+
+
+def _safe_finite_number(value) -> int | float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int | float) and math.isfinite(value):
+        return value
+    return None
+
+
+def _safe_numeric_rolls(value) -> list[int] | None:
+    if not isinstance(value, list):
+        return None
+    if not all(isinstance(roll, int) and not isinstance(roll, bool) for roll in value):
+        return None
+    return list(value)
+
+
 def _safe_turn_idempotency_key(value) -> str | None:
     if not isinstance(value, str):
         return None
@@ -1567,9 +1670,11 @@ def _write_run_state_package(
     source: dict,
     history_summary: dict | None = None,
     state_evolution: dict | None = None,
+    numeric_fallback_trace: list | None = None,
 ):
     package_run_state = deepcopy(run_state)
     run_state_compaction = _compact_run_state_append_roots(package_run_state)
+    numeric_fallback_trace = _safe_numeric_fallback_trace(numeric_fallback_trace)
     public_state = _public_run_state(package_run_state, public_session_log)
     gm_state = deepcopy(package_run_state)
     gm_state["sessionLog"] = list(public_session_log)
@@ -1698,6 +1803,24 @@ def _write_run_state_package(
             ]
         )
         member_contents["audit.state-evolution"] = _safe_state_evolution(state_evolution)
+    if numeric_fallback_trace:
+        members.append(
+            _package_member(
+                "audit.numeric-fallback",
+                "audit/numeric-fallback.json",
+                "audit-rule-trace",
+                "Deterministic numeric fallback resolution trace.",
+                visibility="audit",
+                read_priority="audit-only",
+            )
+        )
+        visibility_rules.extend(
+            [
+                VisibilityRule(member="audit.numeric-fallback", audience="audit"),
+                VisibilityRule(member="audit.numeric-fallback", audience="gm"),
+            ]
+        )
+        member_contents["audit.numeric-fallback"] = numeric_fallback_trace
     if run_state_compaction is not None:
         members.append(
             _package_member(
@@ -1773,6 +1896,11 @@ def _write_run_state_package(
                         *(
                             ["audit.state-evolution"]
                             if state_evolution is not None
+                            else []
+                        ),
+                        *(
+                            ["audit.numeric-fallback"]
+                            if numeric_fallback_trace
                             else []
                         ),
                         *(

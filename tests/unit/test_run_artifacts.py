@@ -340,6 +340,11 @@ def read_run_package(path: str | Path) -> dict:
             if "runtime/history-summary.json" in names
             else None
         )
+        numeric_fallback_text = (
+            archive.read("audit/numeric-fallback.json").decode("utf-8")
+            if "audit/numeric-fallback.json" in names
+            else None
+        )
         return {
             "gm_state": json.loads(archive.read("runtime/current-gm.json").decode("utf-8")),
             "public_state": json.loads(public_state_text),
@@ -360,6 +365,11 @@ def read_run_package(path: str | Path) -> dict:
             "run_state_compaction": (
                 json.loads(archive.read("audit/run-state-compaction.json").decode("utf-8"))
                 if "audit/run-state-compaction.json" in names
+                else None
+            ),
+            "numeric_fallback": (
+                json.loads(numeric_fallback_text)
+                if numeric_fallback_text is not None
                 else None
             ),
         }
@@ -1578,6 +1588,122 @@ def test_register_next_run_does_not_mutate_state_with_rejected_patch(
     assert trace_entry["rejectedEdits"] == [
         {"op": "set", "path": "party.0.stats.hp"}
     ]
+
+
+def test_register_next_run_applies_default_resource_floor_without_authored_range(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run_state = base_run_state(
+        party=[
+            {
+                "id": "pc1",
+                "stats": {"hp": 5},
+            }
+        ]
+    )
+    run, _artifact = create_run_from_state(db_session, tmp_path, run_state)
+
+    result = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="Lin refuses the wound.")],
+        run_state_patch={
+            "edits": [{"op": "set", "path": "party[0].stats.hp", "value": -5}]
+        },
+    )
+    artifact = persisted_artifact(db_session, result)
+    package = read_run_package(artifact.path)
+    assert package["gm_state"]["party"][0]["stats"]["hp"] == 5
+    trace_entry = package["patch_trace"][0]
+    assert trace_entry["status"] == "rejected"
+    assert RUN_STATE_PATCH_PARTY_RANGE_VIOLATION in trace_entry["reasons"]
+    assert trace_entry["rejectedEdits"] == [
+        {"op": "set", "path": "party[0].stats.hp"}
+    ]
+
+
+def test_register_next_run_persists_numeric_fallback_trace(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
+
+    result = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="The purse is counted.")],
+        numeric_fallback_trace=[
+            {
+                "status": "resolved",
+                "editPath": "party[0].stats.gold",
+                "expression": "2d6+1",
+                "seed": "sha256:abc123",
+                "seedMaterial": {
+                    "runId": run.id,
+                    "turnSeq": 1,
+                    "editPath": "party[0].stats.gold",
+                    "nonceIndex": 0,
+                    "privateNote": "drop-me",
+                },
+                "result": 9,
+                "rolls": [4, 4],
+                "routingReason": "no_rule_package_governs_path",
+                "privateNote": "drop-me",
+            },
+            {
+                "status": "missing-edit-path",
+                "expression": "1d4",
+                "result": 2,
+            },
+        ],
+    )
+    artifact = persisted_artifact(db_session, result)
+
+    package = read_run_package(artifact.path)
+    assert package["numeric_fallback"] == [
+        {
+            "status": "resolved",
+            "editPath": "party[0].stats.gold",
+            "expression": "2d6+1",
+            "seed": "sha256:abc123",
+            "seedMaterial": {
+                "runId": run.id,
+                "turnSeq": 1,
+                "editPath": "party[0].stats.gold",
+                "nonceIndex": 0,
+            },
+            "result": 9,
+            "rolls": [4, 4],
+            "routingReason": "no_rule_package_governs_path",
+        }
+    ]
+
+
+def test_register_next_run_omits_numeric_fallback_member_when_no_trace(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
+
+    result = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="No dice are rolled.")],
+    )
+    artifact = persisted_artifact(db_session, result)
+
+    package = read_run_package(artifact.path)
+    assert package["numeric_fallback"] is None
 
 
 def test_register_next_run_rejects_patch_with_private_text_in_public_state(
