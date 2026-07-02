@@ -2002,6 +2002,12 @@ def bounded_runtime_context_fallback(
             estimated_tokens=0,
         ),
     )
+    truncated_members: list[RuntimeContextMemberDiagnostic] = []
+    table_state = _fit_table_state(
+        _dict_value(run_state.get("tableState")),
+        budget.max_member_tokens,
+        truncated_members,
+    )
     base_context = BudgetedRuntimeContext(
         run_id=run_id,
         source_artifacts=tuple(
@@ -2015,11 +2021,7 @@ def bounded_runtime_context_fallback(
             if isinstance(run_state.get("position"), dict)
             else {}
         ),
-        table_state=(
-            run_state.get("tableState")
-            if isinstance(run_state.get("tableState"), dict)
-            else {}
-        ),
+        table_state=table_state,
         recent_history=tuple(
             (run_state.get("sessionLog") or [])[-budget.max_recent_log_entries:]
             if isinstance(run_state.get("sessionLog"), list)
@@ -2037,6 +2039,7 @@ def bounded_runtime_context_fallback(
             token_estimate=0,
             selected_member_ids=(),
             omitted_members=base_omissions,
+            truncated_members=tuple(_dedupe_diagnostics(truncated_members)),
             tool_round_count=len(tool_results),
         ),
     )
@@ -2220,17 +2223,18 @@ def _fallback_diagnostics(
         RuntimeContextMemberDiagnostic(member_id=field_id, reason="fallback_field_omitted")
         for field_id in omitted_field_ids
     )
-    truncated = [
+    truncated = list(diagnostics.truncated_members)
+    truncated.extend(
         RuntimeContextMemberDiagnostic(member_id=field_id, reason="fallback_field_truncated")
         for field_id in truncated_field_ids
-    ]
+    )
     return RuntimeContextDiagnostics(
         budget=diagnostics.budget,
         token_estimate=0,
         selected_member_ids=diagnostics.selected_member_ids,
         selected_chunk_ids=diagnostics.selected_chunk_ids,
         omitted_members=tuple(omitted),
-        truncated_members=tuple(truncated),
+        truncated_members=tuple(_dedupe_diagnostics(truncated)),
         missing_refs=diagnostics.missing_refs,
         tool_round_count=diagnostics.tool_round_count,
     )
@@ -2397,25 +2401,30 @@ def _compact_table_state(value: dict) -> dict:
     if not isinstance(value, dict):
         return {}
     compacted: dict[str, Any] = {}
-    party = value.get("party")
-    if isinstance(party, list):
-        compact_party: list[dict[str, Any]] = []
-        for member in party:
-            if not isinstance(member, dict):
-                continue
-            compact_member = {
-                key: member[key]
-                for key in ("pcId", "seatId", "name")
-                if key in member
-            }
-            if compact_member:
-                compact_party.append(compact_member)
-        if compact_party:
-            compacted["party"] = compact_party
+    compact_party = _compact_table_state_party(value.get("party"))
+    if compact_party:
+        compacted["party"] = compact_party
     for key in ("activeSeatId", "turn", "round"):
         if key in value:
             compacted[key] = value[key]
     return compacted
+
+
+def _compact_table_state_party(party: Any) -> list[dict[str, Any]]:
+    if not isinstance(party, list):
+        return []
+    compact_party: list[dict[str, Any]] = []
+    for member in party:
+        if not isinstance(member, dict):
+            continue
+        compact_member = {
+            key: member[key]
+            for key in ("pcId", "seatId", "name")
+            if key in member
+        }
+        if compact_member:
+            compact_party.append(compact_member)
+    return compact_party
 
 
 def _fit_table_state(
@@ -2434,7 +2443,7 @@ def _fit_table_state(
                 estimated_tokens=original_tokens,
             )
         )
-    fitted = _compact_table_state(table_state)
+    fitted = _fit_table_state_core(table_state, max_member_tokens)
     core_keys = {"party", "activeSeatId", "turn", "round"}
     for key, value in table_state.items():
         if key in core_keys:
@@ -2448,10 +2457,30 @@ def _fit_table_state(
         candidate = {**fitted, key: compact_value}
         if estimate_tokens(candidate) <= max_member_tokens:
             fitted[key] = compact_value
-    if estimate_tokens(fitted) <= max_member_tokens:
-        return fitted
-    payload = _truncate_value_to_token_budget(fitted, max_member_tokens)
-    return payload if isinstance(payload, dict) else {}
+    return fitted
+
+
+def _fit_table_state_core(
+    table_state: dict[str, Any],
+    max_member_tokens: int,
+) -> dict[str, Any]:
+    core: dict[str, Any] = {}
+    for key in ("activeSeatId", "turn", "round"):
+        if key not in table_state:
+            continue
+        candidate = {**core, key: table_state[key]}
+        if estimate_tokens(candidate) <= max_member_tokens:
+            core[key] = table_state[key]
+    compact_party: list[dict[str, Any]] = []
+    for compact_member in _compact_table_state_party(table_state.get("party")):
+        candidate_party = [*compact_party, compact_member]
+        candidate = {**core, "party": candidate_party}
+        if estimate_tokens(candidate) > max_member_tokens:
+            break
+        compact_party.append(compact_member)
+    if compact_party:
+        core["party"] = compact_party
+    return core
 
 
 def _with_stable_token_estimate(

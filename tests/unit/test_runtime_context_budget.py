@@ -976,6 +976,123 @@ def test_table_state_cap_preserves_core_fields_when_bespoke_precedes_party(tmp_p
     )
 
 
+def test_table_state_cap_handles_core_over_budget_without_partial_party_rows(tmp_path):
+    package_path = _prepared_session_package(tmp_path)
+    run_state = {
+        "position": {"scene": "scene_gate"},
+        "tableState": {
+            "party": [
+                {
+                    "pcId": f"pc{i}",
+                    "seatId": f"s{i}",
+                    "name": "N",
+                    "backstory": "x" * 200,
+                }
+                for i in range(20)
+            ],
+            "activeSeatId": "s1",
+            "turn": 7,
+            "round": 2,
+            "bespoke": "alpha " * 1000,
+        },
+        "sessionLog": [],
+    }
+    budget = RuntimeContextBudget(max_member_tokens=25)
+
+    context = _build_prepared_context(
+        package_path,
+        current_run_state=run_state,
+        budget=budget,
+    )
+    payload = context.to_prompt_payload()
+    table = payload["tableState"]
+
+    assert estimate_tokens(table) <= budget.max_member_tokens
+    assert list(table) == ["activeSeatId", "turn", "round", "party"]
+    assert table["activeSeatId"] == "s1"
+    assert table["turn"] == 7
+    assert table["round"] == 2
+    if "party" in table:
+        original_identity_sets = [
+            {"pcId": f"pc{i}", "seatId": f"s{i}", "name": "N"}
+            for i in range(20)
+        ]
+        assert table["party"]
+        assert all(member in original_identity_sets for member in table["party"])
+        assert all(
+            set(member) == {"pcId", "seatId", "name"}
+            for member in table["party"]
+        )
+    assert any(
+        member["member_id"] == "tableState"
+        and member["reason"] == OVER_MEMBER_BUDGET
+        for member in payload["diagnostics"]["truncated_members"]
+    )
+
+
+def test_runtime_context_fallback_caps_table_state_at_injection():
+    budget = RuntimeContextBudget(max_member_tokens=55)
+    current_run_state = {
+        "position": {"scene": "scene_gate"},
+        "tableState": {
+            "party": [
+                {
+                    "pcId": "pc1",
+                    "seatId": "s1",
+                    "name": "Lin",
+                    "backstory": "BACKSTORY_HEAD " + ("x " * 200)
+                    + "BACKSTORY_TAIL_SENTINEL",
+                },
+                {
+                    "pcId": "pc2",
+                    "seatId": "s2",
+                    "name": "Mira",
+                    "backstory": "BACKSTORY_HEAD " + ("z " * 200)
+                    + "BACKSTORY_TAIL_SENTINEL",
+                },
+            ],
+            "activeSeatId": "s1",
+            "turn": 4,
+            "round": 1,
+            "bespoke": "BESPOKE_HEAD " + ("y " * 500) + "BESPOKE_TAIL_SENTINEL",
+        },
+        "sessionLog": [],
+    }
+
+    context = runtime_context_module.bounded_runtime_context_fallback(
+        run_id="run_1",
+        input_artifact_ids=["prepared.v1"],
+        prepared_package_paths=[],
+        current_run_state=current_run_state,
+        messages=[],
+        tool_results=[],
+        budget=budget,
+        reason="runtime_context_budget_exhausted",
+    )
+    payload = context.to_prompt_payload()
+    table = payload["tableState"]
+    payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+    assert estimate_tokens(table) <= budget.max_member_tokens
+    assert table["party"] == [
+        {"pcId": "pc1", "seatId": "s1", "name": "Lin"},
+        {"pcId": "pc2", "seatId": "s2", "name": "Mira"},
+    ]
+    assert "BACKSTORY_TAIL_SENTINEL" not in payload_json
+    assert "BESPOKE_TAIL_SENTINEL" not in payload_json
+    diagnostics = payload["diagnostics"]
+    assert any(
+        member["member_id"] == "artifact-package-v1-runtime-context"
+        and member["reason"] == "runtime_context_budget_exhausted"
+        for member in diagnostics["omitted_members"]
+    )
+    assert any(
+        member["member_id"] == "tableState"
+        and member["reason"] == OVER_MEMBER_BUDGET
+        for member in diagnostics["truncated_members"]
+    )
+
+
 def test_runtime_context_builder_excludes_private_input_messages_from_run_state_view(tmp_path):
     package_path = _prepared_session_package(tmp_path)
     private_sentinel = "PRIVATE_INPUT_SENTINEL_DO_NOT_PROMPT"
