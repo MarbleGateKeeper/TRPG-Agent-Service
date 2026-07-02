@@ -85,7 +85,10 @@ def classify_numeric_edit(edit: dict, rule_abis: Sequence[RuleAbi]) -> str:
     path = edit.get("path")
     if not isinstance(path, str) or not path.strip():
         return "plain"
-    if not _edit_carries_number(edit.get("value")):
+    value = edit.get("value")
+    if not _is_json_compatible(value):
+        return "plain"
+    if not _edit_carries_number(value):
         return "plain"
     for controlled_path, _package_id in _controlled_paths_by_package(rule_abis):
         if _paths_overlap(path, controlled_path):

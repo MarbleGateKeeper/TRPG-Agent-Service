@@ -787,6 +787,19 @@ def test_classify_numeric_edit_flags_nested_numeric_dict_as_derived():
     assert kind == "derived-numeric"
 
 
+@pytest.mark.parametrize("bad_value", [float("nan"), object()])
+def test_classify_numeric_edit_flags_malformed_numeric_dict_as_plain(bad_value):
+    kind = classify_numeric_edit(
+        edit={
+            "op": "set",
+            "path": "party.0.stats",
+            "value": {"gold": 50, "bad": bad_value},
+        },
+        rule_abis=[],
+    )
+    assert kind == "plain"
+
+
 @pytest.mark.parametrize("value", [float("nan"), float("inf")])
 def test_classify_numeric_edit_flags_non_finite_numbers_as_plain(value):
     kind = classify_numeric_edit(
@@ -818,6 +831,24 @@ def test_numeric_fallback_routing_excludes_rule_governed_numeric_paths():
     )
     assert routing.derived_numeric_paths == ()
     assert routing.rule_governed_paths == ("party.0.stats.hp",)
+
+
+def test_numeric_fallback_routing_uses_parent_child_overlap_for_rule_governed_path():
+    abi = _routing_abi(controlled_paths=("party.*.stats.hp",))
+    routing = numeric_fallback_routing(
+        patch={"edits": [{"op": "set", "path": "party.0.stats", "value": {"hp": 6}}]},
+        rule_abis=[abi],
+    )
+
+    assert (
+        classify_numeric_edit(
+            edit={"op": "set", "path": "party.0.stats", "value": {"hp": 6}},
+            rule_abis=[abi],
+        )
+        == "rule-governed"
+    )
+    assert routing.rule_governed_paths == ("party.0.stats",)
+    assert routing.derived_numeric_paths == ()
 
 
 def test_numeric_fallback_routing_emits_duplicate_numeric_paths_once():
