@@ -6,6 +6,7 @@ from pathlib import Path
 
 from trpg_service.adapters.napcat.deliveries import action_for_delivery
 from trpg_service.floor.delivery_plan import Control, create_delivery_plan
+from trpg_service.floor.seat_authorization import seat_authorization_with_known_seats
 from trpg_service.runners.locks import RunAlreadyLockedError
 from trpg_service.runners.run_turn import RunTurnRunner
 from trpg_service.floor.safety_pause import RunControlState
@@ -159,17 +160,21 @@ class RunSettlementController:
                 return []
             if not getattr(persisted, "delivery_allowed", True):
                 return []
-        plan = create_delivery_plan(
-            context.table_id,
-            envelopes,
-            seat_authorization=run_turn_output.seat_authorization,
-        )
-        record_controls(run_controls, context.run_id, plan.controls)
         user_id_by_seat = {
             seat.seat_key: seat.platform_user_id
             for seat in seats.seats.get(context.table_id, [])
             if seat.platform_user_id is not None
         }
+        seat_authorization = seat_authorization_with_known_seats(
+            run_turn_output.seat_authorization,
+            user_id_by_seat.keys(),
+        )
+        plan = create_delivery_plan(
+            context.table_id,
+            envelopes,
+            seat_authorization=seat_authorization,
+        )
+        record_controls(run_controls, context.run_id, plan.controls)
         actions: list[dict] = []
         for delivery in plan.deliveries:
             action = action_for_delivery(

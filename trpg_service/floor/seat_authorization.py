@@ -90,6 +90,25 @@ def authorize_private_seat_keys(
     return authorized, rejected
 
 
+def seat_authorization_with_known_seats(
+    authorization: SeatAuthorization | None,
+    seat_keys: Iterable[str],
+) -> SeatAuthorization | None:
+    additional = {
+        seat_id
+        for seat_key in seat_keys
+        if (seat_id := _normalized_seat_key(seat_key)) is not None
+    }
+    if not additional:
+        return authorization
+    if authorization is None:
+        return SeatAuthorization(known_seats=frozenset(additional), owners_by_content={})
+    return SeatAuthorization(
+        known_seats=frozenset({*authorization.known_seats, *additional}),
+        owners_by_content=dict(authorization.owners_by_content),
+    )
+
+
 def _dedupe_preserving_order(seat_keys: Iterable[str]) -> list[str]:
     seen: set[str] = set()
     deduped: list[str] = []

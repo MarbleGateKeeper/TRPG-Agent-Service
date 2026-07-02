@@ -4,6 +4,7 @@ from trpg_service.floor.seat_authorization import (
     SeatAuthorization,
     authorize_private_seat_keys,
     seat_authorization_from_contexts,
+    seat_authorization_with_known_seats,
 )
 
 
@@ -148,6 +149,25 @@ def test_known_seat_without_owned_content_is_authorized():
     authorized, rejected = authorize_private_seat_keys(["s2"], auth, owner_content=None)
     assert authorized == ["s2"]
     assert rejected == []
+
+
+def test_runtime_known_seats_extend_authorization_without_changing_owners():
+    auth = SeatAuthorization(
+        known_seats=frozenset({"s1"}),
+        owners_by_content={"secretObjective": frozenset({"s1"})},
+    )
+
+    extended = seat_authorization_with_known_seats(auth, ["s2", " ", "s1"])
+
+    assert extended.known_seats == {"s1", "s2"}
+    assert extended.owner_seats("secretObjective") == {"s1"}
+    authorized, rejected = authorize_private_seat_keys(
+        ["s2"],
+        extended,
+        owner_content="secretObjective",
+    )
+    assert authorized == []
+    assert rejected == [("s2", "wrong_seat_owner")]
 
 
 def test_empty_owner_content_still_enforces_ownership():
