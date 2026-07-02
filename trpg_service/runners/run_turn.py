@@ -222,6 +222,7 @@ class RunTurnRunner:
                 tool_results,
                 resolved_context.pc_id_to_seat_key,
                 prepared_contexts=prepared_contexts,
+                private_owner_seat_id=_private_owner_seat_id(resolved_context.context),
             ),
             safety_terms,
         )
@@ -271,6 +272,7 @@ class RunTurnRunner:
                 tool_results,
                 resolved_context.pc_id_to_seat_key,
                 prepared_contexts=prepared_contexts,
+                private_owner_seat_id=_private_owner_seat_id(resolved_context.context),
             ),
             safety_terms,
         )
@@ -436,12 +438,14 @@ class RunTurnRunner:
         tool_results: list[dict] | None = None,
         pc_id_to_seat_key: dict[str, str] | None = None,
         prepared_contexts: list | None = None,
+        private_owner_seat_id: str | None = None,
     ) -> RunTurnOutput:
         return parse_run_turn_output(
             text,
             prepared_contexts=prepared_contexts,
             tool_results=tool_results,
             pc_id_to_seat_key=pc_id_to_seat_key,
+            private_owner_seat_id=private_owner_seat_id,
         )
 
     def _needs_repair(self, raw_text: str, output: RunTurnOutput) -> bool:
@@ -851,6 +855,17 @@ def _current_seat_id(messages: list[dict]) -> str | None:
             if isinstance(value, str) and value:
                 return value
     return None
+
+
+def _private_owner_seat_id(context: BudgetedRuntimeContext) -> str | None:
+    private_context = context.private_seat_context
+    if not isinstance(private_context, dict):
+        return None
+    value = private_context.get("seatId")
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    return stripped or None
 
 
 def _mentioned_ids(messages: list[dict]) -> list[str]:

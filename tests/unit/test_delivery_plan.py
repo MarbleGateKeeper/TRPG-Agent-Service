@@ -40,6 +40,32 @@ def _auth():
     )
 
 
+def test_delivery_plan_enforces_service_selected_private_owner_seat():
+    auth = SeatAuthorization(
+        known_seats=frozenset({"s1", "s2"}),
+        owners_by_content={"secretObjective": frozenset({"s1", "s2"})},
+    )
+    envelopes = [
+        AudienceEnvelope(
+            kind="private",
+            text="Only the selected seat owns this.",
+            seat_keys=["s2", "s1"],
+            owner_content="secretObjective",
+            owner_seat_id="s1",
+        )
+    ]
+
+    plan = create_delivery_plan("grp_2201", envelopes, seat_authorization=auth)
+
+    private = [d for d in plan.deliveries if d.kind == "seat-private"]
+    audit = [d for d in plan.deliveries if d.kind == "audit-only"]
+    assert [d.seat_key for d in private] == ["s1"]
+    assert audit[0].metadata["reason"] == "wrong_seat_owner"
+    assert audit[0].metadata["requestedSeat"] == "s2"
+    assert audit[0].metadata["authorizedSeats"] == ["s1"]
+    assert audit[0].metadata["ownerSeat"] == "s1"
+
+
 def test_delivery_plan_rejects_unknown_seat_to_audit_only():
     envelopes = [AudienceEnvelope(kind="private", text="Secret", seat_keys=["s9"])]
 

@@ -574,6 +574,50 @@ async def test_go_threads_seat_authorization_to_delivery_plan(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_go_audits_private_delivery_to_non_owner_seat(monkeypatch):
+    auth = SeatAuthorization(
+        known_seats=frozenset({"s1", "s2"}),
+        owners_by_content={"secretObjective": frozenset({"s1", "s2"})},
+    )
+
+    class OwnerRunner:
+        def __init__(self, **kwargs):
+            pass
+
+        async def run_turn_output(self, **kwargs):
+            return RunTurnOutput(
+                envelopes=[
+                    AudienceEnvelope(
+                        kind="private",
+                        text="Only s1 owns this.",
+                        seat_keys=["s2"],
+                        owner_content="secretObjective",
+                        owner_seat_id="s1",
+                    )
+                ],
+                seat_authorization=auth,
+            )
+
+    monkeypatch.setattr("trpg_service.floor.run_settlement.RunTurnRunner", OwnerRunner)
+    runtime = FloorRuntime(provider=FakeModelProvider({"run": "unused"}))
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("/join", user_id=201, message_id=301))
+    await runtime.handle_event(group_message("I inspect the seal.", user_id=200, message_id=302))
+
+    actions = await runtime.handle_event(group_message("/go", user_id=200, message_id=303))
+
+    assert actions == []
+    [item] = list(runtime.outbox.items.values())
+    assert item.status == "sent"
+    assert item.action is None
+    assert item.delivery.kind == "audit-only"
+    assert item.delivery.metadata["reason"] == "wrong_seat_owner"
+    assert item.delivery.metadata["requestedSeat"] == "s2"
+    assert item.delivery.metadata["authorizedSeats"] == ["s1"]
+    assert item.delivery.metadata["ownerSeat"] == "s1"
+
+
+@pytest.mark.asyncio
 async def test_go_reopens_batch_and_delivers_nothing_when_state_store_holds():
     run_state_store = HoldingRunStateStore()
     runtime = FloorRuntime(

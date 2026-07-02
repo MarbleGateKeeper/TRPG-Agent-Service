@@ -1,7 +1,10 @@
 import json
 
 from trpg_service.floor.audience import AudienceEnvelope, parse_audience_text
-from trpg_service.floor.seat_authorization import seat_authorization_from_contexts
+from trpg_service.floor.seat_authorization import (
+    seat_authorization_from_contexts,
+    seat_authorization_with_known_seats,
+)
 from trpg_service.runners.rule_patch import merge_rule_tool_patch
 from trpg_service.runners.run_turn_output import RunTurnOutput, split_run_state_patch
 from trpg_service.runners.tool_loop import strip_json_fence
@@ -12,18 +15,26 @@ def parse_run_turn_output(
     prepared_contexts: list | None = None,
     tool_results: list[dict] | None = None,
     pc_id_to_seat_key: dict[str, str] | None = None,
+    private_owner_seat_id: str | None = None,
 ) -> RunTurnOutput:
+    private_owner_seat_id = _normalized_private_owner_seat_id(private_owner_seat_id)
     seat_authorization = (
         seat_authorization_from_contexts(prepared_contexts)
         if prepared_contexts is not None
         else None
     )
+    if private_owner_seat_id is not None:
+        seat_authorization = seat_authorization_with_known_seats(
+            seat_authorization,
+            [private_owner_seat_id],
+        )
     structured = _parse_structured_output(
         text,
         pc_id_to_seat_key={
             **_pc_id_to_seat_key(prepared_contexts or []),
             **(pc_id_to_seat_key or {}),
         },
+        private_owner_seat_id=private_owner_seat_id,
     )
     if structured is not None:
         patch = merge_rule_tool_patch(structured.run_state_patch, tool_results or [])
@@ -36,7 +47,10 @@ def parse_run_turn_output(
     visible_text, patch = split_run_state_patch(text)
     patch = merge_rule_tool_patch(patch, tool_results or [])
     return RunTurnOutput(
-        envelopes=parse_audience_text(visible_text),
+        envelopes=_stamp_private_owner_seat(
+            parse_audience_text(visible_text),
+            private_owner_seat_id,
+        ),
         seat_authorization=seat_authorization,
         run_state_patch=patch,
     )
@@ -45,6 +59,7 @@ def parse_run_turn_output(
 def _parse_structured_output(
     text: str,
     pc_id_to_seat_key: dict[str, str] | None = None,
+    private_owner_seat_id: str | None = None,
 ) -> RunTurnOutput | None:
     try:
         parsed = json.loads(strip_json_fence(text))
@@ -62,6 +77,7 @@ def _parse_structured_output(
         envelopes=_structured_deliveries_to_envelopes(
             deliveries,
             pc_id_to_seat_key=pc_id_to_seat_key or {},
+            private_owner_seat_id=private_owner_seat_id,
         ),
         run_state_patch=patch,
     )
@@ -70,6 +86,7 @@ def _parse_structured_output(
 def _structured_deliveries_to_envelopes(
     deliveries: list,
     pc_id_to_seat_key: dict[str, str] | None = None,
+    private_owner_seat_id: str | None = None,
 ) -> list[AudienceEnvelope]:
     pc_id_to_seat_key = pc_id_to_seat_key or {}
     envelopes: list[AudienceEnvelope] = []
@@ -87,11 +104,21 @@ def _structured_deliveries_to_envelopes(
         elif audience == "private":
             if text and seat_keys:
                 envelopes.append(
-                    AudienceEnvelope(kind="private", text=text, seat_keys=seat_keys)
+                    AudienceEnvelope(
+                        kind="private",
+                        text=text,
+                        seat_keys=seat_keys,
+                        owner_seat_id=private_owner_seat_id,
+                    )
                 )
             elif text:
                 envelopes.append(
-                    AudienceEnvelope(kind="private", text=text, seat_keys=[])
+                    AudienceEnvelope(
+                        kind="private",
+                        text=text,
+                        seat_keys=[],
+                        owner_seat_id=private_owner_seat_id,
+                    )
                 )
         elif audience == "gm-only":
             if text:
@@ -103,6 +130,30 @@ def _structured_deliveries_to_envelopes(
         elif audience == "phase-finished":
             envelopes.append(AudienceEnvelope(control="phase-finished"))
     return envelopes
+
+
+def _stamp_private_owner_seat(
+    envelopes: list[AudienceEnvelope],
+    private_owner_seat_id: str | None,
+) -> list[AudienceEnvelope]:
+    if private_owner_seat_id is None:
+        return envelopes
+    stamped: list[AudienceEnvelope] = []
+    for envelope in envelopes:
+        if envelope.kind != "private":
+            stamped.append(envelope)
+            continue
+        stamped.append(
+            AudienceEnvelope(
+                kind=envelope.kind,
+                text=envelope.text,
+                seat_keys=envelope.seat_keys,
+                control=envelope.control,
+                owner_content=envelope.owner_content,
+                owner_seat_id=private_owner_seat_id,
+            )
+        )
+    return stamped
 
 
 def _normalized_audience(value) -> str:
@@ -179,6 +230,13 @@ def _target_values(value) -> list[str]:
     if not isinstance(value, list):
         return []
     return [str(item).strip() for item in value if str(item).strip()]
+
+
+def _normalized_private_owner_seat_id(value: str | None) -> str | None:
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    return stripped or None
 
 
 def _pc_id_to_seat_key(prepared_contexts: list) -> dict[str, str]:

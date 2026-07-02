@@ -45,6 +45,7 @@ def _rejected_private_delivery(
     rejected: list[tuple[str, str]],
     authorization: SeatAuthorization | None,
     owner_content: str | None,
+    owner_seat_id: str | None,
 ) -> Delivery:
     requested_seat, reason = rejected[0]
     metadata = {
@@ -58,7 +59,10 @@ def _rejected_private_delivery(
     }
     if authorization is not None:
         metadata["knownSeats"] = sorted(authorization.known_seats)
-    if (
+    if reason == "wrong_seat_owner" and owner_seat_id is not None:
+        metadata["authorizedSeats"] = [owner_seat_id]
+        metadata["ownerSeat"] = owner_seat_id
+    elif (
         reason == "wrong_seat_owner"
         and authorization is not None
         and owner_content is not None
@@ -96,7 +100,7 @@ def create_delivery_plan(
             if not envelope.seat_keys:
                 deliveries.append(_missing_private_target_delivery(table_id))
                 continue
-            if seat_authorization is None:
+            if seat_authorization is None and envelope.owner_seat_id is None:
                 for seat_key in envelope.seat_keys:
                     deliveries.append(_private_delivery(table_id, seat_key, envelope.text))
                 continue
@@ -104,6 +108,7 @@ def create_delivery_plan(
                 envelope.seat_keys,
                 seat_authorization,
                 owner_content=envelope.owner_content,
+                owner_seat_id=envelope.owner_seat_id,
             )
             for seat_key in authorized_keys:
                 deliveries.append(_private_delivery(table_id, seat_key, envelope.text))
@@ -114,6 +119,7 @@ def create_delivery_plan(
                         rejected_keys,
                         seat_authorization,
                         envelope.owner_content,
+                        envelope.owner_seat_id,
                     )
                 )
         elif envelope.kind == "gm-only":

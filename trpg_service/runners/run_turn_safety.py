@@ -112,6 +112,7 @@ def _safety_checked_envelope(
                 seat_keys=envelope.seat_keys,
                 control=envelope.control,
                 owner_content=envelope.owner_content,
+                owner_seat_id=envelope.owner_seat_id,
             ),
             "session-safety-line",
         )
@@ -123,6 +124,7 @@ def _safety_checked_envelope(
                 seat_keys=envelope.seat_keys,
                 control=envelope.control,
                 owner_content=envelope.owner_content,
+                owner_seat_id=envelope.owner_seat_id,
             ),
             "session-safety-veil",
         )

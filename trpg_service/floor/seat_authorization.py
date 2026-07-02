@@ -67,13 +67,22 @@ def authorize_private_seat_keys(
     authorization: SeatAuthorization | None,
     *,
     owner_content: str | None,
+    owner_seat_id: str | None = None,
 ) -> tuple[list[str], list[tuple[str, str]]]:
     deduped_seat_keys = _dedupe_preserving_order(seat_keys)
+    concrete_owner_seat = _normalized_seat_key(owner_seat_id)
     if authorization is None:
-        return deduped_seat_keys, []
+        if concrete_owner_seat is None:
+            return deduped_seat_keys, []
+        return _authorize_against_owner_seat(
+            deduped_seat_keys,
+            concrete_owner_seat,
+        )
 
-    owner_seats = (
-        authorization.owner_seats(owner_content) if owner_content is not None else None
+    owner_seats = _owner_seats_for_authorization(
+        authorization,
+        owner_content=owner_content,
+        owner_seat_id=concrete_owner_seat,
     )
     authorized: list[str] = []
     rejected: list[tuple[str, str]] = []
@@ -88,6 +97,33 @@ def authorize_private_seat_keys(
         authorized.append(seat_key)
 
     return authorized, rejected
+
+
+def _authorize_against_owner_seat(
+    seat_keys: list[str],
+    owner_seat_id: str,
+) -> tuple[list[str], list[tuple[str, str]]]:
+    authorized: list[str] = []
+    rejected: list[tuple[str, str]] = []
+    for seat_key in seat_keys:
+        if seat_key == owner_seat_id:
+            authorized.append(seat_key)
+        else:
+            rejected.append((seat_key, "wrong_seat_owner"))
+    return authorized, rejected
+
+
+def _owner_seats_for_authorization(
+    authorization: SeatAuthorization,
+    *,
+    owner_content: str | None,
+    owner_seat_id: str | None,
+) -> set[str] | None:
+    if owner_seat_id is not None:
+        return {owner_seat_id}
+    if owner_content is not None:
+        return authorization.owner_seats(owner_content)
+    return None
 
 
 def seat_authorization_with_known_seats(

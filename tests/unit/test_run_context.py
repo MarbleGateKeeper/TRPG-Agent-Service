@@ -1079,12 +1079,14 @@ def test_apply_safety_gate_catches_declared_paraphrase_and_nfkc_variant():
                     text="现场是 处 刑。",
                     seat_keys=["s1"],
                     owner_content="secretObjective",
+                    owner_seat_id="s1",
                 )
             ]
         ),
         terms,
     )
     assert private.envelopes[0].owner_content == "secretObjective"
+    assert private.envelopes[0].owner_seat_id == "s1"
 
 
 def test_run_turn_runner_rebuilds_preserve_seat_authorization():
@@ -2164,6 +2166,42 @@ async def test_run_turn_runner_prompt_treats_private_seat_context_as_private_by_
     assert "Secret objectives are private per seat" in system_content
     assert "〔私·sN〕" in system_content
     assert "Do not reveal private seat content in public output" in system_content
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_stamps_private_output_with_selected_owner_seat(
+    tmp_path,
+):
+    package = _prepared_session_package(tmp_path)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "deliveries": [
+                    {
+                        "audience": "private",
+                        "seatKeys": ["s2"],
+                        "text": "This came from the s1 private context.",
+                    }
+                ]
+            },
+            ensure_ascii=False,
+        )
+    )
+    runner = RunTurnRunner(provider=provider)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["prepared.storm-gate"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I listen."}],
+        prepared_bundle_paths=[package],
+    )
+
+    private = output.envelopes[0]
+    assert private.kind == "private"
+    assert private.seat_keys == ["s2"]
+    assert private.owner_seat_id == "s1"
+    assert output.seat_authorization is not None
+    assert "s1" in output.seat_authorization.known_seats
 
 
 @pytest.mark.asyncio

@@ -144,6 +144,23 @@ def test_owning_seat_for_owned_content_is_authorized():
     assert rejected == []
 
 
+def test_concrete_owner_seat_overrides_broad_owner_content_owners():
+    auth = SeatAuthorization(
+        known_seats=frozenset({"s1", "s2"}),
+        owners_by_content={"secretObjective": frozenset({"s1", "s2"})},
+    )
+
+    authorized, rejected = authorize_private_seat_keys(
+        ["s2", "s1"],
+        auth,
+        owner_content="secretObjective",
+        owner_seat_id="s1",
+    )
+
+    assert authorized == ["s1"]
+    assert rejected == [("s2", "wrong_seat_owner")]
+
+
 def test_known_seat_without_owned_content_is_authorized():
     auth = seat_authorization_from_contexts(_contexts())
     authorized, rejected = authorize_private_seat_keys(["s2"], auth, owner_content=None)
