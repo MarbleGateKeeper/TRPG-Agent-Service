@@ -69,6 +69,15 @@ def _rejected_private_delivery(
     )
 
 
+def _private_delivery(table_id: str, seat_key: str, text: str) -> Delivery:
+    return Delivery(
+        kind="seat-private",
+        table_id=table_id,
+        seat_key=seat_key,
+        text=text,
+    )
+
+
 def create_delivery_plan(
     table_id: str,
     envelopes: list[AudienceEnvelope],
@@ -83,20 +92,17 @@ def create_delivery_plan(
             if not envelope.seat_keys:
                 deliveries.append(_missing_private_target_delivery(table_id))
                 continue
+            if seat_authorization is None:
+                for seat_key in envelope.seat_keys:
+                    deliveries.append(_private_delivery(table_id, seat_key, envelope.text))
+                continue
             authorized_keys, rejected_keys = authorize_private_seat_keys(
                 envelope.seat_keys,
                 seat_authorization,
                 owner_content=envelope.owner_content,
             )
             for seat_key in authorized_keys:
-                deliveries.append(
-                    Delivery(
-                        kind="seat-private",
-                        table_id=table_id,
-                        seat_key=seat_key,
-                        text=envelope.text,
-                    )
-                )
+                deliveries.append(_private_delivery(table_id, seat_key, envelope.text))
             if rejected_keys:
                 deliveries.append(
                     _rejected_private_delivery(

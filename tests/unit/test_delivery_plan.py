@@ -98,3 +98,14 @@ def test_delivery_plan_without_authorization_is_unchanged():
 
     assert plan.deliveries[0].kind == "seat-private"
     assert plan.deliveries[0].seat_key == "s2"
+
+
+def test_delivery_plan_without_authorization_preserves_duplicate_private_targets():
+    envelopes = [
+        AudienceEnvelope(kind="private", text="Secret", seat_keys=["s2", "s2"])
+    ]
+
+    plan = create_delivery_plan("grp_2201", envelopes)
+
+    private = [d for d in plan.deliveries if d.kind == "seat-private"]
+    assert [d.seat_key for d in private] == ["s2", "s2"]
