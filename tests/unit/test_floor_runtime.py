@@ -6,6 +6,7 @@ from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.floor.runtime import FloorRuntime, RuntimeContext
 from trpg_service.runners.locks import RunLockRegistry
+from trpg_service.runners.numeric_fallback import SeedMaterial, resolve_numeric
 from trpg_service.runners.run_turn_output import RunTurnOutput
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.repositories import get_run
@@ -482,14 +483,15 @@ async def test_go_persists_prompt_token_totals():
 async def test_go_persists_numeric_fallback_trace_with_turn(monkeypatch):
     run_state_store = RecordingRunStateStore()
     trace = [
-        {
-            "path": "party.0.stats.gold",
-            "expression": "uniform(1,100)",
-            "status": "resolved",
-            "result": 50,
-            "seed": "sha256:abc",
-            "runId": "run_1",
-        }
+        resolve_numeric(
+            "uniform(1,100)",
+            SeedMaterial(
+                run_id="run_1",
+                turn_seq=1,
+                edit_path="party.0.stats.gold",
+                nonce_index=0,
+            ),
+        ).to_trace()
     ]
 
     class TraceRunner:

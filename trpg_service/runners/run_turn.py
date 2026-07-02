@@ -666,7 +666,9 @@ def _numeric_fallback_trace_paths(trace: list[dict]) -> tuple[str, ...]:
     for entry in trace:
         if not isinstance(entry, dict):
             continue
-        path = entry.get("path")
+        if entry.get("status") != "fallback-resolved":
+            continue
+        path = entry.get("editPath")
         if isinstance(path, str) and path.strip() and path not in paths:
             paths.append(path)
     return tuple(paths)

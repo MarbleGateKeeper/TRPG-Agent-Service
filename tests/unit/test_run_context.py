@@ -21,6 +21,7 @@ from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.runners.run_turn import RunTurnRunner
 from trpg_service.runners.run_context import RunContextError, load_prepared_bundle_context
+from trpg_service.runners.numeric_fallback import SeedMaterial, resolve_numeric
 from trpg_service.runners.run_state_validation import (
     MISSING_MANDATORY_RULE_CALL,
     MISSING_NUMERIC_RESOLUTION,
@@ -966,11 +967,15 @@ def test_apply_safety_gate_drops_patch_when_line_is_hit():
             ],
             run_state_patch={"edits": [{"op": "set", "path": "position.scene"}]},
             numeric_fallback_trace=[
-                {
-                    "path": "party.0.stats.gold",
-                    "expression": "uniform(1,100)",
-                    "status": "resolved",
-                }
+                resolve_numeric(
+                    "uniform(1,100)",
+                    SeedMaterial(
+                        run_id="run_1",
+                        turn_seq=1,
+                        edit_path="party.0.stats.gold",
+                        nonce_index=0,
+                    ),
+                ).to_trace()
             ],
         ),
         SafetyTerms(lines=["eye injury"]),
@@ -2342,6 +2347,114 @@ async def test_run_turn_runner_marks_ungoverned_numeric_edit_for_fail_loud_valid
     assert validation.ok is False
     assert validation.reasons == (MISSING_NUMERIC_RESOLUTION,)
     assert validation.rejected_edits == tuple(output.run_state_patch["edits"])
+
+
+def test_run_turn_runner_accepts_real_resolved_numeric_fallback_trace():
+    trace = resolve_numeric(
+        "uniform(1,100)",
+        SeedMaterial(
+            run_id="run_1",
+            turn_seq=1,
+            edit_path="party.0.stats.gold",
+            nonce_index=0,
+        ),
+    ).to_trace()
+    patch = {
+        "edits": [
+            {"op": "set", "path": "party.0.stats.gold", "value": trace["result"]}
+        ]
+    }
+    runner = RunTurnRunner(provider=RecordingProvider())
+
+    output = runner._with_rule_invariant_context(
+        RunTurnOutput(
+            envelopes=[AudienceEnvelope(kind="public", text="The purse is heavier.")],
+            run_state_patch=patch,
+            numeric_fallback_trace=[trace],
+        ),
+        prepared_paths=[],
+        tool_results=[],
+    )
+    validation = RunStatePatchValidator().validate(
+        run_state=_runner_validation_state(),
+        patch=output.run_state_patch,
+        context=output.run_state_invariant_context,
+    )
+
+    assert trace["status"] == "fallback-resolved"
+    assert "editPath" in trace
+    assert output.run_state_invariant_context.numeric_edit_paths == frozenset(
+        {"party.0.stats.gold"}
+    )
+    assert output.run_state_invariant_context.numeric_fallback_traces == frozenset(
+        {"party.0.stats.gold"}
+    )
+    assert validation.ok is True
+
+
+def test_run_turn_runner_rejected_numeric_fallback_trace_does_not_authorize_edit():
+    trace = resolve_numeric(
+        "uniform(100,1)",
+        SeedMaterial(
+            run_id="run_1",
+            turn_seq=1,
+            edit_path="party.0.stats.gold",
+            nonce_index=0,
+        ),
+    ).to_trace()
+    patch = {"edits": [{"op": "set", "path": "party.0.stats.gold", "value": 50}]}
+    runner = RunTurnRunner(provider=RecordingProvider())
+
+    output = runner._with_rule_invariant_context(
+        RunTurnOutput(
+            envelopes=[AudienceEnvelope(kind="public", text="The purse is heavier.")],
+            run_state_patch=patch,
+            numeric_fallback_trace=[trace],
+        ),
+        prepared_paths=[],
+        tool_results=[],
+    )
+    validation = RunStatePatchValidator().validate(
+        run_state=_runner_validation_state(),
+        patch=output.run_state_patch,
+        context=output.run_state_invariant_context,
+    )
+
+    assert trace["status"] == "fallback-rejected"
+    assert output.run_state_invariant_context.numeric_fallback_traces == frozenset()
+    assert validation.ok is False
+    assert validation.reasons == (MISSING_NUMERIC_RESOLUTION,)
+
+
+def test_run_turn_runner_legacy_path_resolved_trace_does_not_authorize_edit():
+    patch = {"edits": [{"op": "set", "path": "party.0.stats.gold", "value": 50}]}
+    runner = RunTurnRunner(provider=RecordingProvider())
+
+    output = runner._with_rule_invariant_context(
+        RunTurnOutput(
+            envelopes=[AudienceEnvelope(kind="public", text="The purse is heavier.")],
+            run_state_patch=patch,
+            numeric_fallback_trace=[
+                {
+                    "status": "resolved",
+                    "path": "party.0.stats.gold",
+                    "expression": "uniform(1,100)",
+                    "result": 50,
+                }
+            ],
+        ),
+        prepared_paths=[],
+        tool_results=[],
+    )
+    validation = RunStatePatchValidator().validate(
+        run_state=_runner_validation_state(),
+        patch=output.run_state_patch,
+        context=output.run_state_invariant_context,
+    )
+
+    assert output.run_state_invariant_context.numeric_fallback_traces == frozenset()
+    assert validation.ok is False
+    assert validation.reasons == (MISSING_NUMERIC_RESOLUTION,)
 
 
 @pytest.mark.asyncio
