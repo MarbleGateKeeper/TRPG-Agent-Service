@@ -418,14 +418,11 @@ class StageMaterialTools:
             }
         member_payload = _artifact_package_member_summary(result.member)
         if result.json is not None:
-            bounded_json, truncated = _bounded_json_tool_result(
+            member_payload = _bounded_artifact_package_json_member_payload(
+                member_payload,
                 result.json,
                 _BUNDLE_TEXT_MEMBER_LIMIT,
             )
-            member_payload["json"] = bounded_json
-            member_payload["truncated"] = truncated
-            if truncated:
-                member_payload["truncationReason"] = TOOL_RESULT_TRUNCATED
         elif result.text is not None:
             member_payload["text"] = result.text
             member_payload["offset"] = offset
@@ -627,6 +624,73 @@ def _bounded_json_tool_result(value, limit: int) -> tuple[object, bool]:
     if _json_tool_result_size(bounded) > limit:
         return {"_truncated": True}, True
     return bounded, True
+
+
+def _bounded_artifact_package_json_member_payload(
+    member_payload: dict,
+    json_value,
+    limit: int,
+) -> dict:
+    payload = dict(member_payload)
+    payload["json"] = json_value
+    if _json_tool_result_size(payload) <= limit:
+        payload["truncated"] = False
+        return payload
+
+    payload["truncated"] = True
+    payload["truncationReason"] = TOOL_RESULT_TRUNCATED
+    summary = payload.get("summary")
+    if isinstance(summary, str):
+        payload["summary"] = _truncate_string_for_tool_result(
+            summary,
+            min(len(summary), max(1, limit // 4)),
+        )
+
+    metadata = {**payload, "json": {}}
+    json_limit = max(1, limit - _json_tool_result_size(metadata))
+    bounded_json, _json_truncated = _bounded_json_tool_result(json_value, json_limit)
+    payload["json"] = bounded_json
+    if _json_tool_result_size(payload) <= limit:
+        return payload
+
+    if isinstance(summary, str):
+        _truncate_string_field_to_fit(payload, "summary", limit)
+    if _json_tool_result_size(payload) <= limit:
+        return payload
+
+    payload["json"] = {"_truncated": True}
+    if isinstance(payload.get("summary"), str):
+        _truncate_string_field_to_fit(payload, "summary", limit)
+    return payload
+
+
+def _truncate_string_for_tool_result(value: str, limit: int) -> str:
+    if limit <= 0:
+        return ""
+    if len(value) <= limit:
+        return value
+    marker = " [truncated]"
+    if limit <= len(marker):
+        return value[:limit]
+    return value[: limit - len(marker)].rstrip() + marker
+
+
+def _truncate_string_field_to_fit(payload: dict, field: str, limit: int) -> None:
+    value = payload.get(field)
+    if not isinstance(value, str) or _json_tool_result_size(payload) <= limit:
+        return
+    low = 0
+    high = len(value)
+    best = ""
+    while low <= high:
+        middle = (low + high) // 2
+        payload[field] = _truncate_string_for_tool_result(value, middle)
+        if _json_tool_result_size(payload) <= limit:
+            best = payload[field]
+            low = middle + 1
+        else:
+            high = middle - 1
+    payload[field] = best
 
 
 def _json_tool_result_size(value) -> int:

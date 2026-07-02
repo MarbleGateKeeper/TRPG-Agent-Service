@@ -385,6 +385,7 @@ def _prepared_session_package(
     group_private_json_read_ref: str | None = None,
     include_invisible_read_first_member: bool = False,
     bad_index_refs: bool = False,
+    extra_bad_index_ref_count: int = 0,
     include_missing_read_on_demand_ref: bool = False,
     bad_relevant_pointer: bool = False,
     omit_group_id: bool = False,
@@ -767,6 +768,16 @@ def _prepared_session_package(
                 "memberId": "scenario.bad-index-ref",
                 "jsonPointer": "/npcs/0",
                 "summary": "Bad missing entity ref",
+            }
+        )
+    for index in range(extra_bad_index_ref_count):
+        entity_index.append(
+            {
+                "id": f"bad_extra_entity_ref_{index}",
+                "type": "npc",
+                "memberId": f"scenario.bad-extra-ref-{index}",
+                "jsonPointer": "/npcs/0",
+                "summary": "Bad extra missing entity ref",
             }
         )
     if private_entity_ref_member_id is not None:
@@ -2379,6 +2390,56 @@ def test_runtime_context_builder_records_unusable_index_member_refs(tmp_path):
         member["member_id"] == "scenario.bad-chunk-ref"
         and member["reason"] == AI_INDEX_MISSING_REF
         for member in diagnostics["truncated_members"]
+    )
+
+
+def test_runtime_context_builder_bounds_ai_index_missing_ref_diagnostics_under_budget(
+    tmp_path,
+):
+    missing_ref_count = 24
+    package_path = _prepared_session_package(
+        tmp_path,
+        extra_bad_index_ref_count=missing_ref_count,
+    )
+    budget = RuntimeContextBudget(
+        max_prompt_tokens=400,
+        max_context_tokens=1800,
+        max_member_tokens=80,
+        max_recent_log_entries=1,
+    )
+
+    context = _build_prepared_context(
+        package_path,
+        budget=budget,
+        mentioned_ids=(),
+    )
+    payload = context.to_prompt_payload()
+    diagnostics = payload["diagnostics"]
+    ai_index_diagnostics = [
+        member
+        for member in diagnostics["truncated_members"]
+        if member["reason"] == AI_INDEX_MISSING_REF
+    ]
+
+    assert estimate_tokens(payload) <= budget.max_context_tokens
+    assert all(
+        f"scenario.bad-extra-ref-{index}" in diagnostics["missing_refs"]
+        for index in range(missing_ref_count)
+    )
+    assert len(ai_index_diagnostics) <= 9
+    assert any(
+        member["member_id"] == "ai-index.missing-ref-overflow"
+        for member in ai_index_diagnostics
+    )
+    assert any(
+        member["member_id"] == "scenario.bad-extra-ref-0"
+        for member in ai_index_diagnostics
+    )
+    assert any(
+        member.reason == AI_INDEX_MISSING_REF
+        and member.member_id == "ai-index.missing-ref-overflow"
+        and member.estimated_tokens == missing_ref_count - 8
+        for member in context.diagnostics.truncated_members
     )
 
 

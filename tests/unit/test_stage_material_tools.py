@@ -254,7 +254,11 @@ def write_v1_scenario_package(root: Path) -> Path:
     ).path
 
 
-def write_v1_large_json_package(root: Path) -> Path:
+def write_v1_large_json_package(
+    root: Path,
+    *,
+    summary: str = "Large scenario.",
+) -> Path:
     spec = ArtifactPackageSpec(
         manifest=ArtifactManifest(
             artifact_format_version="1.0",
@@ -284,7 +288,7 @@ def write_v1_large_json_package(root: Path) -> Path:
                 sha256="",
                 size_bytes=0,
                 visibility="group",
-                summary="Large scenario.",
+                summary=summary,
                 read_priority="read-first",
                 chunking=None,
             )
@@ -949,6 +953,48 @@ def test_read_material_caps_artifact_package_json_member_with_reason(tmp_path):
     assert member["truncationReason"] == TOOL_RESULT_TRUNCATED
     assert len(serialized_json) <= _BUNDLE_TEXT_MEMBER_LIMIT
     assert "JSON_FULL_SENTINEL_TAIL" not in serialized_json
+
+
+def test_read_material_caps_artifact_package_json_member_with_large_summary(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'read-v1-large-summary.db'}")
+    create_tables(engine)
+    package_path = write_v1_large_json_package(
+        tmp_path / "packages",
+        summary="SUMMARY_HEAD " + ("oversized summary " * 2000) + "SUMMARY_SENTINEL_TAIL",
+    )
+    artifact_id = add_contract_artifact(
+        engine,
+        artifact_id="art_v1_large_summary",
+        kind="artifact-package",
+        path=str(package_path),
+        manifest=None,
+        bundle_status="not-bundle",
+        source={"type": "build-world-stage", "groupId": "100", "ownerUserId": "200"},
+    )
+    tools = StageMaterialTools(engine=engine)
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}
+
+    result = tools.read_material(
+        {
+            "id": "read_large_summary",
+            "materialRef": {
+                "kind": "artifact",
+                "artifactId": artifact_id,
+                "memberId": "scenario.large",
+            },
+        },
+        workspace,
+    )
+
+    member = result["member"]
+    serialized_member = json.dumps(member, ensure_ascii=False)
+    assert result["status"] == "readable"
+    assert member["truncated"] is True
+    assert member["truncationReason"] == TOOL_RESULT_TRUNCATED
+    assert isinstance(member["json"], dict)
+    assert len(serialized_member) <= _BUNDLE_TEXT_MEMBER_LIMIT
+    assert "SUMMARY_SENTINEL_TAIL" not in serialized_member
+    assert "JSON_FULL_SENTINEL_TAIL" not in serialized_member
 
 
 def test_read_material_marks_truncated_artifact_package_binary_member_with_reason(tmp_path):

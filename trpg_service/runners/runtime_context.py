@@ -24,6 +24,8 @@ AI_INDEX_MISSING_REF = "ai_index_missing_ref"
 UNSUPPORTED_MEDIA_TYPE = "unsupported_media_type"
 TOOL_RESULT_TRUNCATED = "tool_result_truncated"
 RULE_DOC_SUMMARY_ONLY = "rule_doc_summary_only"
+_AI_INDEX_MISSING_REF_DIAGNOSTIC_LIMIT = 8
+_AI_INDEX_MISSING_REF_OVERFLOW_MEMBER_ID = "ai-index.missing-ref-overflow"
 
 _REDACTED_LOCAL_PATH = "[redacted-local-path]"
 _REDACTED_LOCAL_PATH_KEY = "[redacted-local-path-key]"
@@ -1518,10 +1520,47 @@ def _append_ai_index_missing_diagnostic(
     truncated_members: list[RuntimeContextMemberDiagnostic],
     member_id: str,
 ) -> None:
+    if any(
+        member.member_id == member_id and member.reason == AI_INDEX_MISSING_REF
+        for member in truncated_members
+    ):
+        return
+    normal_count = sum(
+        1
+        for member in truncated_members
+        if member.reason == AI_INDEX_MISSING_REF
+        and member.member_id != _AI_INDEX_MISSING_REF_OVERFLOW_MEMBER_ID
+    )
+    if normal_count >= _AI_INDEX_MISSING_REF_DIAGNOSTIC_LIMIT:
+        _append_ai_index_missing_overflow_diagnostic(truncated_members)
+        return
     truncated_members.append(
         RuntimeContextMemberDiagnostic(
             member_id=member_id,
             reason=AI_INDEX_MISSING_REF,
+        )
+    )
+
+
+def _append_ai_index_missing_overflow_diagnostic(
+    truncated_members: list[RuntimeContextMemberDiagnostic],
+) -> None:
+    for index, member in enumerate(truncated_members):
+        if (
+            member.member_id == _AI_INDEX_MISSING_REF_OVERFLOW_MEMBER_ID
+            and member.reason == AI_INDEX_MISSING_REF
+        ):
+            truncated_members[index] = RuntimeContextMemberDiagnostic(
+                member_id=_AI_INDEX_MISSING_REF_OVERFLOW_MEMBER_ID,
+                reason=AI_INDEX_MISSING_REF,
+                estimated_tokens=member.estimated_tokens + 1,
+            )
+            return
+    truncated_members.append(
+        RuntimeContextMemberDiagnostic(
+            member_id=_AI_INDEX_MISSING_REF_OVERFLOW_MEMBER_ID,
+            reason=AI_INDEX_MISSING_REF,
+            estimated_tokens=1,
         )
     )
 
