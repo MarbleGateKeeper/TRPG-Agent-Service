@@ -36,6 +36,10 @@ def compile_safety_term(term: Any) -> CompiledSafetyTerm:
     elif isinstance(term, dict):
         literals.extend(_aliases_from_value(term.get("alias")))
         literals.extend(_aliases_from_value(term.get("aliases")))
+        literals.extend(_pattern_literals_from_value(term.get("pattern")))
+        literals.extend(_pattern_literals_from_value(term.get("patterns")))
+        literals.extend(_pattern_literals_from_value(term.get("regex")))
+        literals.extend(_pattern_literals_from_value(term.get("regexes")))
 
     return _compile_literals(literals)
 
@@ -69,6 +73,26 @@ def _aliases_from_value(value: Any) -> list[str]:
     if isinstance(value, list):
         return [item for item in value if isinstance(item, str)]
     return []
+
+
+def _pattern_literals_from_value(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return _pattern_literals(value)
+    if isinstance(value, list):
+        literals: list[str] = []
+        for item in value:
+            if isinstance(item, str):
+                literals.extend(_pattern_literals(item))
+        return literals
+    return []
+
+
+def _pattern_literals(pattern: str) -> list[str]:
+    return [
+        alternative.strip()
+        for alternative in pattern.split("|")
+        if alternative.strip()
+    ]
 
 
 def _compile_literals(values: list[str]) -> CompiledSafetyTerm:

@@ -42,6 +42,20 @@ def test_declared_pattern_catches_paraphrase():
     assert term_matches(nfkc_normalize("干脆把他了结掉"), term) is True
 
 
+def test_declared_pattern_field_catches_alternatives():
+    term = compile_safety_term({"pattern": "处刑|处决|了结"})
+    assert term_matches(nfkc_normalize("干脆把他了结掉"), term) is True
+    assert term_matches(nfkc_normalize("处 决"), term) is True
+    assert term_matches(nfkc_normalize("他要把人关起来"), term) is False
+
+
+def test_declared_patterns_field_catches_alternatives():
+    term = compile_safety_term({"patterns": ["blood|gore", "eye injury"]})
+    assert term_matches(nfkc_normalize("blood on the door"), term) is True
+    assert term_matches(nfkc_normalize("a classic story"), term) is False
+    assert term_matches(nfkc_normalize("an eye injury appears"), term) is True
+
+
 def test_normalize_stop_signal_folds_fullwidth():
     assert normalize_stop_signal("叫  停") == normalize_stop_signal("叫停")
     assert normalize_stop_signal("/X-CARD") == "/x-card"

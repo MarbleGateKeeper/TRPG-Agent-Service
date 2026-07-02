@@ -1089,6 +1089,18 @@ def test_apply_safety_gate_catches_declared_paraphrase_and_nfkc_variant():
     assert private.envelopes[0].owner_seat_id == "s1"
 
 
+def test_apply_safety_gate_catches_declared_pattern_field():
+    terms = SafetyTerms(patterns=[{"target": "line", "pattern": "处刑|处决|了结"}])
+
+    blocked = apply_safety_gate(
+        RunTurnOutput(envelopes=[AudienceEnvelope(kind="public", text="干脆把他了结掉。")]),
+        terms,
+    )
+
+    assert blocked.safety_blocked is True
+    assert blocked.safety_reason == "session-safety-line"
+
+
 def test_run_turn_runner_rebuilds_preserve_seat_authorization():
     auth = SeatAuthorization(
         known_seats=frozenset({"s1"}),
