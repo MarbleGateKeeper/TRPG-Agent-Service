@@ -103,6 +103,8 @@ def seat_authorization_with_known_seats(
         return authorization
     if authorization is None:
         return SeatAuthorization(known_seats=frozenset(additional), owners_by_content={})
+    if additional.issubset(authorization.known_seats):
+        return authorization
     return SeatAuthorization(
         known_seats=frozenset({*authorization.known_seats, *additional}),
         owners_by_content=dict(authorization.owners_by_content),

@@ -868,7 +868,7 @@ async def test_replayed_go_message_id_does_not_settle_batch_twice():
 
 
 @pytest.mark.asyncio
-async def test_unbound_private_delivery_does_not_fall_back_to_group():
+async def test_unbound_private_delivery_is_audited_without_group_fallback():
     runtime = FloorRuntime(provider=FakeModelProvider({"run": "〔私·s2〕Hidden text."}))
     await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
     await runtime.handle_event(group_message("I listen.", user_id=200, message_id=301))
@@ -877,9 +877,11 @@ async def test_unbound_private_delivery_does_not_fall_back_to_group():
 
     assert actions == []
     [item] = list(runtime.outbox.items.values())
-    assert item.status == "failed"
+    assert item.status == "sent"
     assert item.action is None
-    assert item.error == "missing delivery target"
+    assert item.delivery.kind == "audit-only"
+    assert item.delivery.metadata["reason"] == "unknown_seat"
+    assert item.response == {"status": "ok", "auditOnly": True}
 
 
 @pytest.mark.asyncio
