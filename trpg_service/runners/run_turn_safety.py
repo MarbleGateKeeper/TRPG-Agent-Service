@@ -44,20 +44,14 @@ def safety_terms_from_contexts(prepared_contexts: list) -> SafetyTerms:
     veils: list[str] = []
     patterns: list[dict] = []
     for context in prepared_contexts:
+        run_state_safety = _run_state_safety(context)
+        if run_state_safety is not None:
+            _extend_safety_terms(run_state_safety, lines, veils, patterns)
+            continue
         safety = context.session.get("safety") if isinstance(context.session, dict) else None
         if not isinstance(safety, dict):
             continue
-        lines.extend(_string_list(safety.get("lines")))
-        veils.extend(_string_list(safety.get("veils")))
-        patterns.extend(_pattern_list(safety.get("patterns")))
-        per_player = safety.get("perPlayer")
-        if isinstance(per_player, list):
-            for entry in per_player:
-                if not isinstance(entry, dict):
-                    continue
-                lines.extend(_string_list(entry.get("lines")))
-                veils.extend(_string_list(entry.get("veils")))
-                patterns.extend(_pattern_list(entry.get("patterns")))
+        _extend_safety_terms(safety, lines, veils, patterns)
     return SafetyTerms(lines=lines, veils=veils, patterns=patterns)
 
 
@@ -123,6 +117,34 @@ def _string_list(value) -> list[str]:
     if not isinstance(value, list):
         return []
     return [item for item in value if isinstance(item, str)]
+
+
+def _run_state_safety(context) -> dict | None:
+    run_state = getattr(context, "run_state", None)
+    if isinstance(run_state, dict):
+        safety = run_state.get("safety")
+        if isinstance(safety, dict):
+            return safety
+    return None
+
+
+def _extend_safety_terms(
+    safety: dict,
+    lines: list[str],
+    veils: list[str],
+    patterns: list[dict],
+) -> None:
+    lines.extend(_string_list(safety.get("lines")))
+    veils.extend(_string_list(safety.get("veils")))
+    patterns.extend(_pattern_list(safety.get("patterns")))
+    per_player = safety.get("perPlayer")
+    if isinstance(per_player, list):
+        for entry in per_player:
+            if not isinstance(entry, dict):
+                continue
+            lines.extend(_string_list(entry.get("lines")))
+            veils.extend(_string_list(entry.get("veils")))
+            patterns.extend(_pattern_list(entry.get("patterns")))
 
 
 def _compile_terms(values: list[str]) -> list[CompiledSafetyTerm]:

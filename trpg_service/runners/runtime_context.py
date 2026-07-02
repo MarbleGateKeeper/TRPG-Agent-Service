@@ -278,7 +278,11 @@ class RuntimeContextResolver:
                 budget=request.budget,
                 reason="runtime_context_no_source_artifacts",
             )
-        safety_lines, safety_veils, safety_patterns = v1_safety_terms(paths)
+        run_state_safety_terms = _run_state_safety_terms(resolved_run_state)
+        if run_state_safety_terms is None:
+            safety_lines, safety_veils, safety_patterns = v1_safety_terms(paths)
+        else:
+            safety_lines, safety_veils, safety_patterns = run_state_safety_terms
         return ResolvedRuntimeContext(
             context=context,
             uses_artifact_package_v1=has_v1_packages,
@@ -2314,17 +2318,41 @@ def v1_safety_terms(
         safety = payload.get("safety") if isinstance(payload, dict) else None
         if not isinstance(safety, dict):
             continue
-        lines.extend(_string_list(safety.get("lines")))
-        veils.extend(_string_list(safety.get("veils")))
-        patterns.extend(_dict_list(safety.get("patterns")))
-        per_player = safety.get("perPlayer")
-        if isinstance(per_player, list):
-            for entry in per_player:
-                if not isinstance(entry, dict):
-                    continue
-                lines.extend(_string_list(entry.get("lines")))
-                veils.extend(_string_list(entry.get("veils")))
-                patterns.extend(_dict_list(entry.get("patterns")))
+        block_lines, block_veils, block_patterns = _safety_terms_from_block(safety)
+        lines.extend(block_lines)
+        veils.extend(block_veils)
+        patterns.extend(block_patterns)
+    return tuple(lines), tuple(veils), tuple(patterns)
+
+
+def _run_state_safety_terms(
+    run_state: dict | None,
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[dict, ...]] | None:
+    if not isinstance(run_state, dict):
+        return None
+    safety = run_state.get("safety")
+    if not isinstance(safety, dict):
+        return None
+    return _safety_terms_from_block(safety)
+
+
+def _safety_terms_from_block(
+    safety: dict,
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[dict, ...]]:
+    lines: list[str] = []
+    veils: list[str] = []
+    patterns: list[dict] = []
+    lines.extend(_string_list(safety.get("lines")))
+    veils.extend(_string_list(safety.get("veils")))
+    patterns.extend(_dict_list(safety.get("patterns")))
+    per_player = safety.get("perPlayer")
+    if isinstance(per_player, list):
+        for entry in per_player:
+            if not isinstance(entry, dict):
+                continue
+            lines.extend(_string_list(entry.get("lines")))
+            veils.extend(_string_list(entry.get("veils")))
+            patterns.extend(_dict_list(entry.get("patterns")))
     return tuple(lines), tuple(veils), tuple(patterns)
 
 

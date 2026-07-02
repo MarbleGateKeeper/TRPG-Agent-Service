@@ -39,7 +39,12 @@ from trpg_service.runners.runtime_context import (
 from trpg_service.runners.run_turn_output import RunTurnOutput
 from trpg_service.runners.run_turn_parser import parse_run_turn_output
 from trpg_service.runners.run_turn_prompt import RunTurnPromptBuilder
-from trpg_service.runners.run_turn_safety import SafetyTerms, apply_safety_gate
+from trpg_service.runners.run_turn_safety import (
+    SafetyTerms,
+    apply_safety_gate,
+    safety_terms_from_contexts,
+)
+from trpg_service.runners.safety_matching import nfkc_normalize, term_matches
 from trpg_service.runners.run_turn_output import split_run_state_patch
 from trpg_service.runners.rule_patch import merge_rule_tool_patch
 from tests.unit.test_runtime_context_budget import (
@@ -1463,6 +1468,65 @@ async def test_run_turn_runner_applies_v1_session_safety_patterns(tmp_path):
             current_artifact_package_run_state(),
         ),
     )
+    assert output.safety_blocked is True
+    assert output.safety_reason == "session-safety-line"
+    assert output.run_state_patch is None
+
+
+def test_safety_terms_from_contexts_prefers_run_state_safety_block():
+    context = SimpleNamespace(
+        run_state={
+            "safety": {
+                "lines": ["活体解剖"],
+                "patterns": [{"target": "veil", "alias": ["刑讯细节"]}],
+            }
+        },
+        session={"safety": {"lines": ["legacy-only"]}},
+    )
+
+    terms = safety_terms_from_contexts([context])
+
+    assert any(
+        term_matches(nfkc_normalize("这是活体解剖过程"), term)
+        for term in terms.lines
+    )
+    assert not any(
+        term_matches(nfkc_normalize("legacy-only"), term)
+        for term in terms.lines
+    )
+    assert any(
+        term_matches(nfkc_normalize("刑讯细节被描述"), term)
+        for term in terms.veils
+    )
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_applies_current_run_state_safety_patterns(tmp_path):
+    package = _prepared_session_package(tmp_path)
+    current_run_state = current_artifact_package_run_state()
+    current_run_state["safety"] = {
+        "lines": ["活体解剖"],
+        "patterns": [{"target": "line", "alias": ["刑讯细节"]}],
+    }
+    provider = RecordingProvider(
+        "〔公开〕这些刑讯细节被完整描述。\n"
+        "```trpg-run-state-patch\n"
+        '{"edits":[{"op":"add","path":"worldState.overlay.events",'
+        '"value":{"id":"evt_unsafe","summary":"unsafe paraphrase revealed."}}]}\n'
+        "```"
+    )
+
+    output = await RunTurnRunner(provider=provider).run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["prepared.storm-gate"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I inspect."}],
+        prepared_bundle_paths=[package],
+        current_run_state_path=_write_json(
+            tmp_path / "current.run.json",
+            current_run_state,
+        ),
+    )
+
     assert output.safety_blocked is True
     assert output.safety_reason == "session-safety-line"
     assert output.run_state_patch is None
