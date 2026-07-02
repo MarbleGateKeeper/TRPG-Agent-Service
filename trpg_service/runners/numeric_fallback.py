@@ -72,10 +72,13 @@ def is_numeric_fallback_expression(expression: object) -> bool:
 
 
 def resolve_numeric(
-    expression: str,
+    expression: object,
     seed_material: SeedMaterial,
     routing_reason: str = DEFAULT_ROUTING_REASON,
 ) -> NumericFallbackResult:
+    if not isinstance(expression, str):
+        expression = ""
+
     seed_hex = seed_material.digest(expression)
     seed = f"sha256:{seed_hex}:{seed_material.nonce_index}"
 
@@ -90,9 +93,6 @@ def resolve_numeric(
             rolls=(),
             routing_reason=routing_reason,
         )
-
-    if not isinstance(expression, str):
-        return _rejected()
 
     rng = random.Random(int(seed_hex, 16))
     dice = _parse_dice(expression)
@@ -137,9 +137,11 @@ def _parse_dice(expression: str) -> tuple[int, int, int] | None:
     match = _DICE_RE.match(expression)
     if match is None:
         return None
-    count = int(match.group("count") or "1")
-    sides = int(match.group("sides"))
-    modifier = int(match.group("modifier") or "0")
+    count = _parse_int_token(match.group("count") or "1")
+    sides = _parse_int_token(match.group("sides"))
+    modifier = _parse_int_token(match.group("modifier") or "0")
+    if count is None or sides is None or modifier is None:
+        return None
     return count, sides, modifier
 
 
@@ -147,4 +149,17 @@ def _parse_uniform(expression: str) -> tuple[int, int] | None:
     match = _UNIFORM_RE.match(expression)
     if match is None:
         return None
-    return int(match.group("low")), int(match.group("high"))
+    low = _parse_int_token(match.group("low"))
+    high = _parse_int_token(match.group("high"))
+    if low is None or high is None:
+        return None
+    return low, high
+
+
+def _parse_int_token(value: str, *, max_digits: int = 12) -> int | None:
+    if len(value.lstrip("+-")) > max_digits:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None

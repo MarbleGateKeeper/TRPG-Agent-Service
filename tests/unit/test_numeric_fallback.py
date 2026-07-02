@@ -1,5 +1,3 @@
-import pytest
-
 from trpg_service.runners.numeric_fallback import (
     SeedMaterial,
     is_numeric_fallback_expression,
@@ -78,6 +76,44 @@ def test_resolve_numeric_rejects_unbounded_or_malformed_expression():
 
     bad = resolve_numeric("hp = whatever", _material())
     assert bad.status == "fallback-rejected"
+
+
+def test_resolve_numeric_huge_dice_count_token_fails_closed():
+    result = resolve_numeric(("9" * 5000) + "d6", _material())
+
+    assert result.status == "fallback-rejected"
+    assert result.result is None
+
+
+def test_resolve_numeric_huge_dice_sides_token_fails_closed():
+    result = resolve_numeric("1d" + ("9" * 5000), _material())
+
+    assert result.status == "fallback-rejected"
+    assert result.result is None
+
+
+def test_resolve_numeric_huge_uniform_bound_token_fails_closed():
+    result = resolve_numeric("uniform(1," + ("9" * 5000) + ")", _material())
+
+    assert result.status == "fallback-rejected"
+    assert result.result is None
+
+
+def test_resolve_numeric_non_string_expression_fails_closed():
+    result = resolve_numeric(123, _material())
+
+    assert result.status == "fallback-rejected"
+    assert result.result is None
+    assert result.expression == ""
+
+
+def test_resolve_numeric_dice_contract_boundaries():
+    assert resolve_numeric("100d1000", _material()).status == "fallback-resolved"
+    assert resolve_numeric("101d1000", _material()).status == "fallback-rejected"
+    assert resolve_numeric("100d1001", _material()).status == "fallback-rejected"
+    assert resolve_numeric("0d6", _material()).status == "fallback-rejected"
+    assert resolve_numeric("d0", _material()).status == "fallback-rejected"
+    assert resolve_numeric("uniform(10,1)", _material()).status == "fallback-rejected"
 
 
 def test_is_numeric_fallback_expression_detects_dice_and_rng():
