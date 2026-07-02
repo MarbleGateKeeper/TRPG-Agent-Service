@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 
 from trpg_service.floor.seat_authorization import (
+    SeatAuthorization,
     authorize_private_seat_keys,
     seat_authorization_from_contexts,
 )
@@ -36,6 +37,43 @@ def test_authorization_lists_known_seats_and_owners():
     assert auth.owner_seats("privateSafety") == {"s2"}
 
 
+def test_authorization_ignores_blank_seat_ids_and_strips_valid_ids():
+    auth = seat_authorization_from_contexts(
+        [
+            _Ctx(
+                session={
+                    "seats": [
+                        {"seatId": "", "secretObjective": "ignore blank"},
+                        {"seatId": "   ", "secretObjective": "ignore whitespace"},
+                        {"seatId": " s5 ", "secretObjective": "find the key"},
+                    ],
+                }
+            )
+        ]
+    )
+    assert auth.known_seats == {"s5"}
+    assert auth.owner_seats("secretObjective") == {"s5"}
+
+
+def test_authorization_private_safety_ignores_blank_seat_and_falls_back_to_seat_id():
+    auth = seat_authorization_from_contexts(
+        [
+            _Ctx(
+                session={
+                    "seats": [{"seatId": "s6"}],
+                    "safety": {
+                        "perPlayer": [
+                            {"seat": "   ", "seatId": " s6 ", "lines": ["提及生父"]},
+                            {"seat": "", "seatId": "   ", "lines": ["ignore"]},
+                        ]
+                    },
+                }
+            )
+        ]
+    )
+    assert auth.owner_seats("privateSafety") == {"s6"}
+
+
 def test_unknown_seat_is_rejected():
     auth = seat_authorization_from_contexts(_contexts())
     authorized, rejected = authorize_private_seat_keys(["s9"], auth, owner_content=None)
@@ -66,3 +104,15 @@ def test_known_seat_without_owned_content_is_authorized():
     authorized, rejected = authorize_private_seat_keys(["s2"], auth, owner_content=None)
     assert authorized == ["s2"]
     assert rejected == []
+
+
+def test_empty_owner_content_still_enforces_ownership():
+    auth = SeatAuthorization(
+        known_seats=frozenset({"s1", "s2"}),
+        owners_by_content={"": frozenset({"s1"})},
+    )
+
+    authorized, rejected = authorize_private_seat_keys(["s2"], auth, owner_content="")
+
+    assert authorized == []
+    assert rejected == [("s2", "wrong_seat_owner")]

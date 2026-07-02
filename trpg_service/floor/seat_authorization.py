@@ -25,8 +25,8 @@ def seat_authorization_from_contexts(prepared_contexts: list) -> SeatAuthorizati
             for seat in seats:
                 if not isinstance(seat, dict):
                     continue
-                seat_id = seat.get("seatId")
-                if not isinstance(seat_id, str):
+                seat_id = _normalized_seat_key(seat.get("seatId"))
+                if seat_id is None:
                     continue
                 known_seats.add(seat_id)
                 if "secretObjective" in seat:
@@ -39,10 +39,10 @@ def seat_authorization_from_contexts(prepared_contexts: list) -> SeatAuthorizati
                 for entry in per_player:
                     if not isinstance(entry, dict):
                         continue
-                    seat_id = entry.get("seat")
-                    if not isinstance(seat_id, str):
-                        seat_id = entry.get("seatId")
-                    if isinstance(seat_id, str):
+                    seat_id = _normalized_seat_key(entry.get("seat"))
+                    if seat_id is None:
+                        seat_id = _normalized_seat_key(entry.get("seatId"))
+                    if seat_id is not None:
                         owners_by_content.setdefault("privateSafety", set()).add(seat_id)
 
     return SeatAuthorization(
@@ -64,7 +64,9 @@ def authorize_private_seat_keys(
     if authorization is None:
         return deduped_seat_keys, []
 
-    owner_seats = authorization.owner_seats(owner_content) if owner_content else None
+    owner_seats = (
+        authorization.owner_seats(owner_content) if owner_content is not None else None
+    )
     authorized: list[str] = []
     rejected: list[tuple[str, str]] = []
 
@@ -89,3 +91,10 @@ def _dedupe_preserving_order(seat_keys: Iterable[str]) -> list[str]:
         seen.add(seat_key)
         deduped.append(seat_key)
     return deduped
+
+
+def _normalized_seat_key(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    return stripped or None
