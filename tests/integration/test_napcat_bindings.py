@@ -1686,10 +1686,10 @@ def test_napcat_go_applies_run_state_patch_without_sending_patch_text(tmp_path):
             fake_run_response=(
                 "〔公开〕The bell advances.\n"
                 "```trpg-run-state-patch\n"
-                '{"edits":[{"op":"add","path":"worldState.overlay.clocks",'
-                '"value":{"id":"bell","ticks":1}},'
+                '{"edits":[{"op":"set","path":"worldState.overlay.weather",'
+                '"value":"bell-ringing"},'
                 '{"op":"set","path":"position.location","value":"bell tower"}],'
-                '"ruleTrace":[{"seq":1,"ruleRef":"clock.advance","trace":{"ticks":1}}]}\n'
+                '"ruleTrace":[{"ruleRef":"bell.advance","trace":{"event":"bell"}}]}\n'
                 "```"
             ),
         )
@@ -1749,10 +1749,10 @@ def test_napcat_go_applies_run_state_patch_without_sending_patch_text(tmp_path):
 
     assert public["params"]["message"] == "The bell advances."
     assert "trpg-run-state-patch" not in public["params"]["message"]
-    assert next_run_state["worldState"]["overlay"]["clocks"] == [{"id": "bell", "ticks": 1}]
+    assert next_run_state["worldState"]["overlay"]["weather"] == "bell-ringing"
     assert next_run_state["position"]["location"] == "bell tower"
     assert next_run_state["ruleTraceLog"] == [
-        {"seq": 1, "ruleRef": "clock.advance", "trace": {"ticks": 1}}
+        {"seq": 1, "ruleRef": "bell.advance", "trace": {"event": "bell"}}
     ]
 
 
