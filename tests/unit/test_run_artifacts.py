@@ -430,7 +430,8 @@ def test_history_summary_redacts_local_paths_from_recap_and_highlights(
     tmp_path,
 ):
     windows_recap_path = r"C:\Projects\TRPG-Service\NeverLeak\file.json"
-    posix_recap_path = "/home/test-user/My Project/NeverLeak/file.json"
+    posix_recap_path = "source=/home/test-user/My Project/NeverLeak/file.json"
+    assigned_tmp_path = "path=/tmp/My Project/file.json"
     windows_highlight_path = r"C:\Users\TestUser\TRPG_HIGHLIGHT_SENTINEL\phase.json"
     posix_highlight_path = "/home/test-user/TRPG_HIGHLIGHT_SENTINEL/thread.md"
     dict_highlight_path = "/tmp/TRPG_HIGHLIGHT_SENTINEL/thread-dict.json"
@@ -444,6 +445,7 @@ def test_history_summary_redacts_local_paths_from_recap_and_highlights(
                 "notes": {"source": posix_highlight_path},
                 "openThreads": [
                     windows_highlight_path,
+                    assigned_tmp_path,
                     {"sourcePath": dict_highlight_path},
                 ],
             },
@@ -483,6 +485,7 @@ def test_history_summary_redacts_local_paths_from_recap_and_highlights(
     for raw_path in (
         windows_recap_path,
         posix_recap_path,
+        assigned_tmp_path,
         windows_highlight_path,
         posix_highlight_path,
         dict_highlight_path,
@@ -495,6 +498,8 @@ def test_history_summary_redacts_local_paths_from_recap_and_highlights(
     assert "TRPG Service Workspace" not in history_summary_text
     assert "My Project" not in history_summary_text
     assert "NeverLeak" not in history_summary_text
+    assert "Project/NeverLeak" not in history_summary_text
+    assert "Project/file.json" not in history_summary_text
 
 
 def test_register_next_run_persists_patch_rejection_audit_trace(

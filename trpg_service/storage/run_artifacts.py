@@ -842,7 +842,7 @@ def _contains_local_path_marker(value: str) -> bool:
     return bool(
         re.search(
             (
-                r"(?:^|[\s\"'[:,{])(?:/tmp|/var/tmp|/private/tmp|/home|"
+                r"(?:^|[^A-Za-z0-9_./~-])(?:/tmp|/var/tmp|/private/tmp|/home|"
                 r"/Users|/mnt|/workspace|/workspaces)/"
             ),
             value,
