@@ -1641,10 +1641,14 @@ def test_register_next_run_persists_numeric_fallback_trace(
         envelopes=[AudienceEnvelope(kind="public", text="The purse is counted.")],
         numeric_fallback_trace=[
             {
-                "status": "resolved",
+                "status": "fallback-resolved",
                 "editPath": "party[0].stats.gold",
                 "expression": "2d6+1",
-                "seed": "sha256:abc123",
+                "seed": (
+                    "sha256:"
+                    "0123456789abcdef0123456789abcdef"
+                    "0123456789abcdef0123456789abcdef:0"
+                ),
                 "seedMaterial": {
                     "runId": run.id,
                     "turnSeq": 1,
@@ -1669,10 +1673,14 @@ def test_register_next_run_persists_numeric_fallback_trace(
     package = read_run_package(artifact.path)
     assert package["numeric_fallback"] == [
         {
-            "status": "resolved",
+            "status": "fallback-resolved",
             "editPath": "party[0].stats.gold",
             "expression": "2d6+1",
-            "seed": "sha256:abc123",
+            "seed": (
+                "sha256:"
+                "0123456789abcdef0123456789abcdef"
+                "0123456789abcdef0123456789abcdef:0"
+            ),
             "seedMaterial": {
                 "runId": run.id,
                 "turnSeq": 1,
@@ -1683,6 +1691,132 @@ def test_register_next_run_persists_numeric_fallback_trace(
             "rolls": [4, 4],
             "routingReason": "no_rule_package_governs_path",
         }
+    ]
+
+
+def test_register_next_run_numeric_fallback_trace_drops_private_free_text(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
+    sentinel = "PRIVATE_SENTINEL_DO_NOT_PUBLISH"
+    secret_note = "secret table note"
+
+    result = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="The safe trace is audited.")],
+        numeric_fallback_trace=[
+            {
+                "status": "fallback-resolved",
+                "editPath": "party[0].stats.gold",
+                "expression": "2d6+1",
+                "seed": (
+                    "sha256:"
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:0"
+                ),
+                "seedMaterial": {
+                    "runId": run.id,
+                    "turnSeq": 1,
+                    "editPath": "party[0].stats.gold",
+                    "nonceIndex": 0,
+                },
+                "result": 9,
+                "rolls": [4, 4],
+                "routingReason": "no_rule_package_governs_path",
+            },
+            {
+                "status": sentinel,
+                "editPath": "party[0].stats.gold",
+                "expression": "d20",
+                "seed": (
+                    "sha256:"
+                    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:1"
+                ),
+                "seedMaterial": {
+                    "runId": run.id,
+                    "turnSeq": 1,
+                    "editPath": "party[0].stats.gold",
+                    "nonceIndex": 1,
+                },
+                "result": 12,
+                "rolls": [12],
+                "routingReason": "no_rule_package_governs_path",
+            },
+            {
+                "status": "fallback-resolved",
+                "editPath": sentinel,
+                "expression": "d20",
+                "seed": (
+                    "sha256:"
+                    "cccccccccccccccccccccccccccccccc"
+                    "cccccccccccccccccccccccccccccccc:2"
+                ),
+                "seedMaterial": {
+                    "runId": f"{sentinel} {secret_note}",
+                    "turnSeq": 1,
+                    "editPath": secret_note,
+                    "nonceIndex": 2,
+                },
+                "result": 12,
+                "rolls": [12],
+                "routingReason": f"{sentinel} {secret_note}",
+            },
+            {
+                "status": "fallback-resolved",
+                "editPath": "party[0].stats.gold",
+                "expression": f"{sentinel} {secret_note}",
+                "seed": f"{sentinel} {secret_note}",
+                "seedMaterial": {
+                    "runId": sentinel,
+                    "turnSeq": 1,
+                    "editPath": sentinel,
+                    "nonceIndex": 3,
+                },
+                "result": 7,
+                "rolls": [7],
+                "routingReason": f"{sentinel} {secret_note}",
+            },
+        ],
+    )
+    artifact = persisted_artifact(db_session, result)
+
+    package = read_run_package(artifact.path)
+    persisted_trace = package["numeric_fallback"]
+    persisted_text = json.dumps(persisted_trace, ensure_ascii=False)
+    assert sentinel not in persisted_text
+    assert secret_note not in persisted_text
+    assert persisted_trace == [
+        {
+            "status": "fallback-resolved",
+            "editPath": "party[0].stats.gold",
+            "expression": "2d6+1",
+            "seed": (
+                "sha256:"
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:0"
+            ),
+            "seedMaterial": {
+                "runId": run.id,
+                "turnSeq": 1,
+                "editPath": "party[0].stats.gold",
+                "nonceIndex": 0,
+            },
+            "result": 9,
+            "rolls": [4, 4],
+            "routingReason": "no_rule_package_governs_path",
+        },
+        {
+            "status": "fallback-resolved",
+            "editPath": "party[0].stats.gold",
+            "result": 7,
+            "rolls": [7],
+        },
     ]
 
 

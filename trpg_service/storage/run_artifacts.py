@@ -24,6 +24,7 @@ from trpg_service.artifact_packages.models import (
 from trpg_service.artifact_packages.reader import ArtifactPackageReader
 from trpg_service.artifact_packages.writer import ArtifactPackageWriter
 from trpg_service.floor.audience import AudienceEnvelope
+from trpg_service.runners.numeric_fallback import is_numeric_fallback_expression
 from trpg_service.runners.content_extensions import validate_content_extensions
 from trpg_service.runners.rule_abi import load_rule_abis_from_package
 from trpg_service.runners.runtime_context import RuntimeContextBudget
@@ -71,6 +72,29 @@ _HISTORY_RECAP_LIMIT = 10
 _HISTORY_RECAP_EXCERPT_CHARS = 180
 _HISTORY_HIGHLIGHT_LIMIT = 8
 _HISTORY_HIGHLIGHT_EXCERPT_CHARS = 160
+_NUMERIC_FALLBACK_STATUSES = frozenset({"fallback-resolved", "fallback-rejected"})
+_NUMERIC_FALLBACK_SEED_RE = re.compile(r"^sha256:[a-f0-9]{64}(?::\d{1,10})?$")
+_NUMERIC_FALLBACK_RUN_ID_RE = re.compile(r"^run_[a-f0-9]{32}$")
+_RUN_STATE_TRACE_ROOTS = frozenset(
+    {
+        "activeScenario",
+        "campaignProgress",
+        "contentExtensions",
+        "focusMemory",
+        "foreshadowState",
+        "meta",
+        "party",
+        "pending",
+        "position",
+        "ruleTraceLog",
+        "sessionLog",
+        "worldState",
+    }
+)
+_RUN_STATE_TRACE_PATH_RE = re.compile(
+    r"^[A-Za-z_][A-Za-z0-9_]*"
+    r"(?:(?:\.[A-Za-z_][A-Za-z0-9_]*)|(?:\.\d{1,9})|(?:\[\d{1,9}\]))*$"
+)
 
 
 def _existing_current_artifact_result(session: Session, run) -> PersistTurnResult:
@@ -1305,18 +1329,18 @@ def _safe_numeric_fallback_trace(value) -> list[dict]:
     for entry in value:
         if not isinstance(entry, dict):
             continue
-        status = _safe_numeric_trace_string(entry.get("status"))
-        edit_path = _safe_numeric_trace_string(entry.get("editPath"))
+        status = _safe_numeric_fallback_status(entry.get("status"))
+        edit_path = _safe_run_state_trace_path(entry.get("editPath"))
         if status is None or edit_path is None:
             continue
         clean = {
             "status": status,
             "editPath": edit_path,
         }
-        expression = _safe_numeric_trace_string(entry.get("expression"))
+        expression = _safe_numeric_fallback_expression(entry.get("expression"))
         if expression is not None:
             clean["expression"] = expression
-        seed = _safe_numeric_trace_string(entry.get("seed"))
+        seed = _safe_numeric_fallback_seed(entry.get("seed"))
         if seed is not None:
             clean["seed"] = seed
         seed_material = _safe_numeric_seed_material(entry.get("seedMaterial"))
@@ -1328,7 +1352,7 @@ def _safe_numeric_fallback_trace(value) -> list[dict]:
         rolls = _safe_numeric_rolls(entry.get("rolls"))
         if rolls is not None:
             clean["rolls"] = rolls
-        routing_reason = _safe_numeric_trace_string(entry.get("routingReason"))
+        routing_reason = _safe_reason_code(entry.get("routingReason"))
         if routing_reason is not None:
             clean["routingReason"] = routing_reason
         traces.append(clean)
@@ -1339,28 +1363,67 @@ def _safe_numeric_seed_material(value) -> dict:
     if not isinstance(value, dict):
         return {}
     result = {}
-    run_id = _safe_numeric_trace_string(value.get("runId"))
-    if run_id is not None:
-        result["runId"] = run_id
+    run_id = _safe_numeric_fallback_run_id(value.get("runId"))
+    edit_path = _safe_run_state_trace_path(value.get("editPath"))
+    if run_id is None or edit_path is None:
+        return {}
+    result["runId"] = run_id
     turn_seq = _non_negative_int(value.get("turnSeq"))
     if turn_seq is not None:
         result["turnSeq"] = turn_seq
-    edit_path = _safe_numeric_trace_string(value.get("editPath"))
-    if edit_path is not None:
-        result["editPath"] = edit_path
+    result["editPath"] = edit_path
     nonce_index = _non_negative_int(value.get("nonceIndex"))
     if nonce_index is not None:
         result["nonceIndex"] = nonce_index
     return result
 
 
-def _safe_numeric_trace_string(value) -> str | None:
+def _safe_numeric_fallback_status(value) -> str | None:
     if not isinstance(value, str):
         return None
     value = value.strip()
-    if not value or len(value) > 512:
+    return value if value in _NUMERIC_FALLBACK_STATUSES else None
+
+
+def _safe_run_state_trace_path(value) -> str | None:
+    if not isinstance(value, str):
         return None
+    value = value.strip()
     if _contains_local_path_marker(value):
+        return None
+    if not _RUN_STATE_TRACE_PATH_RE.fullmatch(value):
+        return None
+    root = re.split(r"[.\[]", value, maxsplit=1)[0]
+    if root not in _RUN_STATE_TRACE_ROOTS:
+        return None
+    return value
+
+
+def _safe_numeric_fallback_expression(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not is_numeric_fallback_expression(value):
+        return None
+    return value
+
+
+def _safe_numeric_fallback_seed(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not _NUMERIC_FALLBACK_SEED_RE.fullmatch(value):
+        return None
+    return value
+
+
+def _safe_numeric_fallback_run_id(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if _contains_local_path_marker(value):
+        return None
+    if not _NUMERIC_FALLBACK_RUN_ID_RE.fullmatch(value):
         return None
     return value
 
