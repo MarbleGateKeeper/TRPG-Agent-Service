@@ -28,6 +28,8 @@ _ALLOWED_CHILD_PREFIXES = (
     ("party",),
 )
 _MEMORY_ROOTS = frozenset({"pending", "focusMemory", "foreshadowState"})
+_FORESHADOW_STATUSES = frozenset({"planted", "revealed", "resolved", "dropped"})
+_PENDING_STATUSES = frozenset({"open", "resolved", "cancelled"})
 _REFERENCE_SCENE_KEYS = frozenset({"scene", "sceneId", "sceneRef"})
 _REFERENCE_LOCATION_KEYS = frozenset({"location", "locationId", "locationRef"})
 
@@ -219,7 +221,7 @@ def _validate_edit_semantics(
     path = edit["path"]
     issues: list[RunStatePatchIssue] = []
 
-    if not _is_allowed_runtime_path(run_state, path_tokens):
+    if not _is_allowed_runtime_path(run_state, path_tokens, edit):
         return [
             RunStatePatchIssue(
                 reason=RUN_STATE_PATCH_FORBIDDEN_PATH,
@@ -232,6 +234,14 @@ def _validate_edit_semantics(
     memory_issue = _validate_memory_shape(edit, path_tokens)
     if memory_issue is not None:
         issues.append(memory_issue)
+
+    foreshadow_issue = _validate_foreshadow_shape(edit, path_tokens)
+    if foreshadow_issue is not None:
+        issues.append(foreshadow_issue)
+
+    pending_issue = _validate_pending_shape(edit, path_tokens)
+    if pending_issue is not None:
+        issues.append(pending_issue)
 
     content_extension_issue = _validate_content_extensions_shape(edit, path_tokens)
     if content_extension_issue is not None:
@@ -260,12 +270,16 @@ def _validate_edit_semantics(
     return issues
 
 
-def _is_allowed_runtime_path(run_state: dict, path_tokens: tuple[str | int, ...]) -> bool:
-    if not isinstance(path_tokens[-1], str):
-        return False
+def _is_allowed_runtime_path(
+    run_state: dict,
+    path_tokens: tuple[str | int, ...],
+    edit: dict,
+) -> bool:
     root = path_tokens[0]
     if root in _MEMORY_ROOTS:
-        return _is_allowed_memory_path(run_state, path_tokens)
+        return _is_allowed_memory_path(run_state, path_tokens, edit["op"])
+    if not isinstance(path_tokens[-1], str):
+        return False
     if root == "contentExtensions":
         return len(path_tokens) == 1
     return any(
@@ -274,13 +288,19 @@ def _is_allowed_runtime_path(run_state: dict, path_tokens: tuple[str | int, ...]
     )
 
 
-def _is_allowed_memory_path(run_state: dict, path_tokens: tuple[str | int, ...]) -> bool:
+def _is_allowed_memory_path(
+    run_state: dict,
+    path_tokens: tuple[str | int, ...],
+    op: str,
+) -> bool:
     if len(path_tokens) == 1:
         return True
-    if len(path_tokens) < 3 or not isinstance(path_tokens[1], int):
+    if len(path_tokens) < 2 or not isinstance(path_tokens[1], int):
         return False
     memory = run_state.get(path_tokens[0])
-    return isinstance(memory, list) and 0 <= path_tokens[1] < len(memory)
+    if not isinstance(memory, list) or not 0 <= path_tokens[1] < len(memory):
+        return False
+    return len(path_tokens) > 2 or op == "set"
 
 
 def _validate_memory_shape(
@@ -318,6 +338,77 @@ def _validate_memory_shape(
             edit=edit,
         )
     return None
+
+
+def _validate_foreshadow_shape(
+    edit: dict,
+    path_tokens: tuple[str | int, ...],
+) -> RunStatePatchIssue | None:
+    if path_tokens[0] != "foreshadowState":
+        return None
+    for record in _memory_records_from_edit(edit, path_tokens):
+        if not _foreshadow_record_ok(record):
+            return _invalid_record_issue(edit, "foreshadowState")
+    return None
+
+
+def _validate_pending_shape(
+    edit: dict,
+    path_tokens: tuple[str | int, ...],
+) -> RunStatePatchIssue | None:
+    if path_tokens[0] != "pending":
+        return None
+    for record in _memory_records_from_edit(edit, path_tokens):
+        if not _pending_record_ok(record):
+            return _invalid_record_issue(edit, "pending")
+    return None
+
+
+def _memory_records_from_edit(
+    edit: dict,
+    path_tokens: tuple[str | int, ...],
+) -> list[dict]:
+    op = edit["op"]
+    value = edit["value"]
+    at_root = len(path_tokens) == 1
+    at_list_item = len(path_tokens) == 2 and isinstance(path_tokens[1], int)
+
+    if at_root and op == "add" and isinstance(value, dict):
+        return [value]
+    if at_root and op == "set" and _is_list_of_objects(value):
+        return list(value)
+    if at_list_item and op == "set" and isinstance(value, dict):
+        return [value]
+    return []
+
+
+def _foreshadow_record_ok(record: dict) -> bool:
+    return (
+        isinstance(record.get("id"), str)
+        and bool(record["id"])
+        and isinstance(record.get("status"), str)
+        and record["status"] in _FORESHADOW_STATUSES
+    )
+
+
+def _pending_record_ok(record: dict) -> bool:
+    status = record.get("status")
+    return (
+        isinstance(record.get("id"), str)
+        and bool(record["id"])
+        and isinstance(record.get("kind"), str)
+        and bool(record["kind"])
+        and (status is None or status in _PENDING_STATUSES)
+    )
+
+
+def _invalid_record_issue(edit: dict, kind: str) -> RunStatePatchIssue:
+    return RunStatePatchIssue(
+        reason=RUN_STATE_PATCH_INVALID_MEMORY_SHAPE,
+        path=edit["path"],
+        message=f"Memory {kind} records must include required fields and valid statuses.",
+        edit=edit,
+    )
 
 
 def _validate_content_extensions_shape(

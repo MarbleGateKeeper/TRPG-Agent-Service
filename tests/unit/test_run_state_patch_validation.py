@@ -281,7 +281,7 @@ def test_patch_validator_rejects_nested_unknown_scene_and_location_references():
         {
             "op": "set",
             "path": "pending",
-            "value": [{"scene": "scene_unknown"}],
+            "value": [{"id": "pending1", "kind": "followup", "scene": "scene_unknown"}],
         },
         {
             "op": "set",
@@ -671,6 +671,133 @@ def test_patch_validator_rejects_malformed_memory_shapes():
     assert result.accepted_patch is None
     assert result.rejected_edits == tuple(patch["edits"])
     assert result.reasons == (RUN_STATE_PATCH_INVALID_MEMORY_SHAPE,)
+
+
+def test_patch_validator_rejects_foreshadow_record_missing_id():
+    patch = {
+        "edits": [
+            {
+                "op": "add",
+                "path": "foreshadowState",
+                "value": {"status": "planted"},
+            },
+        ],
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=make_run_state(),
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is False
+    assert result.accepted_patch is None
+    assert result.rejected_edits == tuple(patch["edits"])
+    assert result.reasons == (RUN_STATE_PATCH_INVALID_MEMORY_SHAPE,)
+
+
+def test_patch_validator_rejects_foreshadow_status_outside_enum():
+    patch = {
+        "edits": [
+            {
+                "op": "set",
+                "path": "foreshadowState",
+                "value": [{"id": "shadow1", "status": "queued"}],
+            },
+        ],
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=make_run_state(),
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is False
+    assert result.accepted_patch is None
+    assert result.rejected_edits == tuple(patch["edits"])
+    assert result.reasons == (RUN_STATE_PATCH_INVALID_MEMORY_SHAPE,)
+
+
+def test_patch_validator_accepts_well_formed_foreshadow_record():
+    run_state = make_run_state()
+    run_state["foreshadowState"] = [{"id": "shadow1", "status": "planted"}]
+    patch = {
+        "edits": [
+            {
+                "op": "set",
+                "path": "foreshadowState[0]",
+                "value": {"id": "shadow1", "status": "revealed"},
+            },
+        ],
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=run_state,
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is True
+    assert result.accepted_patch == patch
+    assert result.rejected_edits == ()
+    assert result.reasons == ()
+
+
+def test_patch_validator_rejects_pending_record_missing_kind():
+    run_state = make_run_state()
+    run_state["pending"] = [{"id": "pending1", "kind": "followup"}]
+    patch = {
+        "edits": [
+            {
+                "op": "set",
+                "path": "pending[0]",
+                "value": {"id": "pending1", "status": "open"},
+            },
+        ],
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=run_state,
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is False
+    assert result.accepted_patch is None
+    assert result.rejected_edits == tuple(patch["edits"])
+    assert result.reasons == (RUN_STATE_PATCH_INVALID_MEMORY_SHAPE,)
+
+
+def test_patch_validator_accepts_well_formed_pending_record():
+    patch = {
+        "edits": [
+            {
+                "op": "set",
+                "path": "pending",
+                "value": [
+                    {"id": "pending1", "kind": "followup", "status": "open"},
+                    {"id": "pending2", "kind": "reminder"},
+                ],
+            },
+        ],
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=make_run_state(),
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is True
+    assert result.accepted_patch == patch
+    assert result.rejected_edits == ()
+    assert result.reasons == ()
 
 
 def test_patch_validator_rejects_non_indexed_memory_child_paths():
