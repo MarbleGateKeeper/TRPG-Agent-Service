@@ -180,6 +180,56 @@ def test_apply_run_state_patch_replaces_existing_memory_items_by_index():
     ]
 
 
+def test_apply_run_state_patch_ignores_non_memory_whole_list_item_sets():
+    for path in (
+        "party[0]",
+        "party.0",
+        "worldState.overlay.clocks[0]",
+        "worldState.overlay.clocks.0",
+    ):
+        run_state = {
+            "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
+            "activeScenario": {"scenarioId": "demo"},
+            "worldState": {
+                "basePins": [],
+                "overlay": {"clocks": [{"id": "clock_door", "ticks": 2, "max": 6}]},
+            },
+            "party": [
+                {
+                    "id": "pc1",
+                    "name": "Lin",
+                    "stats": {"hp": 5},
+                    "resourceRanges": {"hp": {"min": 0, "max": 10}},
+                }
+            ],
+        }
+
+        apply_run_state_patch(
+            run_state,
+            {
+                "edits": [
+                    {
+                        "op": "set",
+                        "path": path,
+                        "value": {"id": "replacement", "ticks": 99, "stats": {"hp": 99}},
+                    },
+                ]
+            },
+        )
+
+        assert run_state["party"] == [
+            {
+                "id": "pc1",
+                "name": "Lin",
+                "stats": {"hp": 5},
+                "resourceRanges": {"hp": {"min": 0, "max": 10}},
+            }
+        ]
+        assert run_state["worldState"]["overlay"]["clocks"] == [
+            {"id": "clock_door", "ticks": 2, "max": 6}
+        ]
+
+
 def test_apply_run_state_patch_ignores_list_index_adds_without_raising():
     run_state = {
         "pending": [{"id": "pending1", "kind": "followup"}],

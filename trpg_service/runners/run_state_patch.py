@@ -8,6 +8,7 @@ _ALLOWED_EDIT_PREFIXES = (
     "party.",
     "contentExtensions",
 )
+_MEMORY_LIST_ITEM_SET_ROOTS = frozenset({"pending", "focusMemory", "foreshadowState"})
 
 
 def apply_run_state_patch(run_state: dict, patch: dict, turn_seq: int | None = None) -> None:
@@ -55,6 +56,8 @@ def _apply_edit(run_state: dict, edit: dict) -> None:
     if parent is None:
         return
     if op == "set":
+        if isinstance(parent, list) and not _is_memory_list_item_set_path(path):
+            return
         parent[key] = edit.get("value")
     elif op == "add":
         if not isinstance(parent, dict):
@@ -68,6 +71,11 @@ def _path_is_allowed(path: str) -> bool:
     if path.startswith("party["):
         return True
     return any(path == prefix or path.startswith(prefix) for prefix in _ALLOWED_EDIT_PREFIXES)
+
+
+def _is_memory_list_item_set_path(path: str) -> bool:
+    parts = _parse_patch_path(path)
+    return bool(parts and parts[0] in _MEMORY_LIST_ITEM_SET_ROOTS)
 
 
 def _resolve_parent(root: dict, path: str) -> tuple[dict | list | None, str | int]:
