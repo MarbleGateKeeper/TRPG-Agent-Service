@@ -25,11 +25,13 @@ from trpg_service.artifact_packages.writer import ArtifactPackageWriter
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.runners.content_extensions import validate_content_extensions
 from trpg_service.runners.rule_abi import load_rule_abis_from_package
+from trpg_service.runners.runtime_context import RuntimeContextBudget
 from trpg_service.runners.run_state_patch import apply_run_state_patch
 from trpg_service.runners.run_state_validation import (
     RunStateInvariantContext,
     RunStatePatchValidator,
 )
+from trpg_service.runners.tokenizer import HeuristicTokenizer, Tokenizer
 from trpg_service.storage.models import ArtifactRecord, new_id, utcnow
 from trpg_service.storage.repositories import (
     acquire_run_settlement_lease,
@@ -47,6 +49,14 @@ class PersistTurnResult:
     artifact_id: str | None
     held: bool = False
     delivery_allowed: bool = True
+
+
+_RUN_HISTORY_KEEP_WINDOW = RuntimeContextBudget().max_recent_log_entries
+_RUN_HISTORY_TOKENIZER = HeuristicTokenizer()
+_HISTORY_RECAP_LIMIT = 10
+_HISTORY_RECAP_EXCERPT_CHARS = 180
+_HISTORY_HIGHLIGHT_LIMIT = 8
+_HISTORY_HIGHLIGHT_EXCERPT_CHARS = 160
 
 
 def _existing_current_artifact_result(session: Session, run) -> PersistTurnResult:
@@ -177,7 +187,12 @@ def register_next_run_after_turn(
     if current_artifact.kind == "artifact-package" and current_artifact.domain_type != "run-state":
         return None
     try:
-        run_state, public_session_log, private_logs = _read_current_run_artifact(
+        (
+            run_state,
+            public_session_log,
+            private_logs,
+            history_summary,
+        ) = _read_current_run_artifact(
             current_artifact,
         )
     except (ArtifactPackageError, BadZipFile, OSError, KeyError, json.JSONDecodeError):
@@ -258,6 +273,14 @@ def register_next_run_after_turn(
     )
     session_log.append(public_entry)
     run_state["sessionLog"] = session_log
+    history_summary = _roll_history_summary(
+        run_state,
+        keep_window=_RUN_HISTORY_KEEP_WINDOW,
+        tokenizer=_RUN_HISTORY_TOKENIZER,
+        previous_summary=history_summary,
+        private_logs=private_logs,
+    )
+    session_log = list(run_state.get("sessionLog") or [])
 
     if not _is_valid_run_state(run_state):
         return None
@@ -288,6 +311,7 @@ def register_next_run_after_turn(
             private_logs=private_logs,
             patch_trace=patch_trace,
             rule_trace=list(run_state.get("ruleTraceLog") or []),
+            history_summary=history_summary,
             runtime_context_diagnostics=_safe_runtime_context_diagnostics(
                 runtime_context_diagnostics
             ),
@@ -330,12 +354,18 @@ def _package_audience() -> AudienceContext:
 
 def _read_current_run_artifact(
     artifact: ArtifactRecord,
-) -> tuple[dict, list[dict], dict[str, list[dict]]]:
+) -> tuple[dict, list[dict], dict[str, list[dict]], dict | None]:
     if artifact.kind == "artifact-package":
         reader = ArtifactPackageReader(artifact.path)
         audience = _package_audience()
         run_state = reader.read_member("run.current-gm", audience).json
         public_log = reader.read_member("session-log.public", audience).json
+        history_summary = None
+        member_ids = {member.id for member in reader.all_members()}
+        if "run.history-summary" in member_ids:
+            result = reader.read_member("run.history-summary", audience)
+            if isinstance(result.json, dict):
+                history_summary = result.json
         private_logs: dict[str, list[dict]] = {}
         for member in reader.all_members():
             if member.role != "run-seat-private-log":
@@ -345,7 +375,12 @@ def _read_current_run_artifact(
                 continue
             result = reader.read_member(member.id, audience)
             private_logs[seat_id] = result.json if isinstance(result.json, list) else []
-        return run_state, public_log if isinstance(public_log, list) else [], private_logs
+        return (
+            run_state,
+            public_log if isinstance(public_log, list) else [],
+            private_logs,
+            history_summary,
+        )
 
     current_path = Path(artifact.path)
     run_state = json.loads(current_path.read_text(encoding="utf-8"))
@@ -353,6 +388,7 @@ def _read_current_run_artifact(
         run_state,
         list(run_state.get("sessionLog") or []),
         _private_logs_from_legacy_state(run_state),
+        None,
     )
 
 
@@ -400,6 +436,345 @@ def _append_private_package_logs(
             private_logs.setdefault(safe_seat_id, []).append(
                 {"seq": turn_seq, "note": envelope.text}
             )
+
+
+def _roll_history_summary(
+    run_state: dict,
+    *,
+    keep_window: int,
+    tokenizer: Tokenizer,
+    previous_summary: dict | None = None,
+    private_logs: dict[str, list[dict]] | None = None,
+) -> dict | None:
+    keep_window = max(1, int(keep_window))
+    private_logs = private_logs if private_logs is not None else {}
+    session_overflow, kept_session_log = _split_history_log(
+        run_state.get("sessionLog"),
+        keep_window,
+    )
+    run_state["sessionLog"] = kept_session_log
+
+    rule_overflow, kept_rule_trace = _split_history_log(
+        run_state.get("ruleTraceLog"),
+        keep_window,
+    )
+    if "ruleTraceLog" in run_state or kept_rule_trace:
+        run_state["ruleTraceLog"] = kept_rule_trace
+
+    private_overflows: dict[str, list[dict]] = {}
+    for seat_id, log_entries in list(private_logs.items()):
+        overflow, kept = _split_history_log(log_entries, keep_window)
+        private_logs[seat_id] = kept
+        safe_seat_id = _safe_private_log_seat_id(seat_id)
+        if overflow and safe_seat_id is not None:
+            private_overflows[safe_seat_id] = overflow
+
+    if (
+        not session_overflow
+        and not rule_overflow
+        and not private_overflows
+        and not isinstance(previous_summary, dict)
+    ):
+        return None
+
+    previous = previous_summary if isinstance(previous_summary, dict) else {}
+    ranges = _history_summary_ranges(
+        previous,
+        session_overflow,
+        rule_overflow,
+        private_overflows,
+    )
+    if ranges is None:
+        return None
+    covers_from, covers_to = ranges
+    kept_raw_from = _first_history_seq(kept_session_log) or (covers_to + 1)
+    previous_folded_logs = previous.get("foldedLogs")
+    folded_logs = previous_folded_logs if isinstance(previous_folded_logs, dict) else {}
+    summary_folded_logs = {
+        "sessionLog": _folded_log_summary(
+            folded_logs.get("sessionLog"),
+            session_overflow,
+        ),
+        "ruleTraceLog": _folded_log_summary(
+            folded_logs.get("ruleTraceLog"),
+            rule_overflow,
+        ),
+        "privateLogs": _private_folded_log_summary(
+            folded_logs.get("privateLogs"),
+            private_overflows,
+        ),
+    }
+    previous_recap = [
+        _history_excerpt(item, limit=_HISTORY_RECAP_EXCERPT_CHARS)
+        for item in previous.get("recap", [])
+        if isinstance(item, str) and item.strip()
+    ]
+    recap = _bounded_history_recaps(
+        [
+            *previous_recap,
+            *_history_recap_lines(session_overflow),
+        ],
+        covers_from=covers_from,
+        covers_to=covers_to,
+    )
+    if not recap:
+        recap = [
+            f"Turns {covers_from}-{covers_to}: folded raw run logs into summary."
+        ]
+    state_highlights = _history_state_highlights(run_state)
+    if not state_highlights:
+        state_highlights = _safe_history_highlights(previous.get("stateHighlights"))
+    payload = {
+        "memberId": "run.history-summary",
+        "coversTurns": {"from": covers_from, "to": covers_to},
+        "keptRawFrom": kept_raw_from,
+        "summaryTokens": 0,
+        "recap": recap,
+        "stateHighlights": state_highlights,
+        "foldedLogs": summary_folded_logs,
+        "method": "extractive",
+    }
+    measured_payload = {key: value for key, value in payload.items() if key != "summaryTokens"}
+    payload["summaryTokens"] = tokenizer.count(measured_payload).tokens
+    return payload
+
+
+def _split_history_log(value, keep_window: int) -> tuple[list[dict], list[dict]]:
+    if not isinstance(value, list):
+        return [], []
+    entries = [entry for entry in value if isinstance(entry, dict)]
+    if len(entries) <= keep_window:
+        return [], list(entries)
+    return entries[:-keep_window], entries[-keep_window:]
+
+
+def _history_summary_ranges(
+    previous: dict,
+    session_overflow: list[dict],
+    rule_overflow: list[dict],
+    private_overflows: dict[str, list[dict]],
+) -> tuple[int, int] | None:
+    ranges: list[tuple[int, int]] = []
+    previous_covers = previous.get("coversTurns")
+    if isinstance(previous_covers, dict):
+        previous_from = _positive_history_int(previous_covers.get("from"))
+        previous_to = _positive_history_int(previous_covers.get("to"))
+        if previous_from is not None and previous_to is not None:
+            ranges.append((previous_from, previous_to))
+    for entries in (session_overflow, rule_overflow, *private_overflows.values()):
+        entry_range = _history_seq_range(entries)
+        if entry_range is not None:
+            ranges.append(entry_range)
+    if not ranges:
+        return None
+    return min(start for start, _end in ranges), max(end for _start, end in ranges)
+
+
+def _history_seq_range(entries: list[dict]) -> tuple[int, int] | None:
+    seqs = [_history_seq(entry) for entry in entries]
+    seqs = [seq for seq in seqs if seq is not None]
+    if not seqs:
+        return None
+    return min(seqs), max(seqs)
+
+
+def _first_history_seq(entries: list[dict]) -> int | None:
+    seq_range = _history_seq_range(entries)
+    if seq_range is None:
+        return None
+    return seq_range[0]
+
+
+def _history_seq(entry: dict) -> int | None:
+    for key in ("seq", "turn"):
+        value = entry.get(key)
+        if isinstance(value, int) and value > 0:
+            return value
+    return None
+
+
+def _positive_history_int(value) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) and value > 0:
+        return value
+    return None
+
+
+def _folded_log_summary(previous, overflow: list[dict]) -> dict:
+    result = _safe_folded_log_summary(previous)
+    if not overflow:
+        return result
+    overflow_range = _history_seq_range(overflow)
+    result["count"] = result.get("count", 0) + len(overflow)
+    if overflow_range is not None:
+        start, end = overflow_range
+        result["from"] = min(result["from"], start) if "from" in result else start
+        result["to"] = max(result["to"], end) if "to" in result else end
+    return result
+
+
+def _safe_folded_log_summary(value) -> dict:
+    if not isinstance(value, dict):
+        return {"count": 0}
+    result = {"count": _positive_history_int(value.get("count")) or 0}
+    start = _positive_history_int(value.get("from"))
+    end = _positive_history_int(value.get("to"))
+    if start is not None:
+        result["from"] = start
+    if end is not None:
+        result["to"] = end
+    return result
+
+
+def _private_folded_log_summary(previous, private_overflows: dict[str, list[dict]]) -> dict:
+    previous_logs = previous if isinstance(previous, dict) else {}
+    result = {
+        seat_id: _safe_folded_log_summary(summary)
+        for seat_id, summary in previous_logs.items()
+        if _safe_private_log_seat_id(str(seat_id)) is not None
+    }
+    for seat_id, overflow in sorted(private_overflows.items()):
+        result[seat_id] = _folded_log_summary(result.get(seat_id), overflow)
+    return result
+
+
+def _history_recap_lines(entries: list[dict]) -> list[str]:
+    lines = []
+    for entry in entries:
+        seq = _history_seq(entry)
+        recap = entry.get("recap")
+        if not isinstance(recap, str) or not recap.strip():
+            outputs = entry.get("outputs")
+            if isinstance(outputs, list):
+                recap = " ".join(
+                    output.get("text", "")
+                    for output in outputs
+                    if isinstance(output, dict) and output.get("kind") == "public"
+                )
+        excerpt = _history_excerpt(recap, limit=_HISTORY_RECAP_EXCERPT_CHARS)
+        if not excerpt:
+            continue
+        if seq is None:
+            lines.append(f"Folded turn: {excerpt}")
+        else:
+            lines.append(f"Turn {seq}: {excerpt}")
+    return lines
+
+
+def _bounded_history_recaps(
+    lines: list[str],
+    *,
+    covers_from: int,
+    covers_to: int,
+) -> list[str]:
+    clean_lines = [
+        _history_excerpt(line, limit=_HISTORY_RECAP_EXCERPT_CHARS)
+        for line in lines
+        if isinstance(line, str) and line.strip()
+    ]
+    if len(clean_lines) <= _HISTORY_RECAP_LIMIT:
+        return clean_lines
+    first_count = 3
+    last_count = _HISTORY_RECAP_LIMIT - first_count - 1
+    omitted = len(clean_lines) - first_count - last_count
+    return [
+        *clean_lines[:first_count],
+        f"Turns {covers_from}-{covers_to}: {omitted} folded recap line(s) omitted.",
+        *clean_lines[-last_count:],
+    ]
+
+
+def _history_state_highlights(run_state: dict) -> dict:
+    highlights: dict[str, object] = {}
+    progress = run_state.get("campaignProgress")
+    if isinstance(progress, dict):
+        campaign_progress = _campaign_progress_highlight(progress)
+        if campaign_progress:
+            highlights["campaignProgress"] = campaign_progress
+        open_threads = _open_thread_highlights(progress)
+        if open_threads:
+            highlights["openThreads"] = open_threads
+    pending = run_state.get("pending")
+    if "openThreads" not in highlights and isinstance(pending, list):
+        pending_threads = _compact_highlight_list(pending)
+        if pending_threads:
+            highlights["openThreads"] = pending_threads
+    return _safe_history_highlights(highlights)
+
+
+def _campaign_progress_highlight(progress: dict) -> str | None:
+    for key in ("phase", "act", "stage", "status"):
+        value = progress.get(key)
+        if isinstance(value, str) and value.strip():
+            return _history_excerpt(value, limit=_HISTORY_HIGHLIGHT_EXCERPT_CHARS)
+    if progress:
+        return _history_excerpt(
+            json.dumps(progress, ensure_ascii=False, sort_keys=True),
+            limit=_HISTORY_HIGHLIGHT_EXCERPT_CHARS,
+        )
+    return None
+
+
+def _open_thread_highlights(progress: dict) -> list[str]:
+    threads: list[object] = []
+    for key in ("openThreads", "open_threads", "threads", "pendingThreads"):
+        value = progress.get(key)
+        if isinstance(value, list):
+            threads.extend(value)
+    return _compact_highlight_list(threads)
+
+
+def _compact_highlight_list(values: list) -> list[str]:
+    result: list[str] = []
+    for item in values:
+        if isinstance(item, str):
+            text = item
+        elif isinstance(item, dict):
+            text = (
+                item.get("title")
+                or item.get("name")
+                or item.get("id")
+                or item.get("summary")
+                or json.dumps(item, ensure_ascii=False, sort_keys=True)
+            )
+        else:
+            text = str(item)
+        excerpt = _history_excerpt(text, limit=_HISTORY_HIGHLIGHT_EXCERPT_CHARS)
+        if excerpt:
+            result.append(excerpt)
+        if len(result) >= _HISTORY_HIGHLIGHT_LIMIT:
+            break
+    return result
+
+
+def _safe_history_highlights(value) -> dict:
+    if not isinstance(value, dict):
+        return {}
+    result: dict[str, object] = {}
+    campaign_progress = value.get("campaignProgress")
+    if isinstance(campaign_progress, str):
+        excerpt = _history_excerpt(
+            campaign_progress,
+            limit=_HISTORY_HIGHLIGHT_EXCERPT_CHARS,
+        )
+        if excerpt:
+            result["campaignProgress"] = excerpt
+    open_threads = value.get("openThreads")
+    if isinstance(open_threads, list):
+        compact_threads = _compact_highlight_list(open_threads)
+        if compact_threads:
+            result["openThreads"] = compact_threads
+    return result
+
+
+def _history_excerpt(value, *, limit: int) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = re.sub(r"\s+", " ", value).strip()
+    if len(text) <= limit:
+        return text
+    return f"{text[: max(0, limit - 3)].rstrip()}..."
 
 
 def _safe_private_log_seat_id(value: str) -> str | None:
@@ -969,6 +1344,7 @@ def _write_run_state_package(
     rule_trace: list,
     runtime_context_diagnostics: dict,
     source: dict,
+    history_summary: dict | None = None,
     state_evolution: dict | None = None,
 ):
     public_state = _public_run_state(run_state, public_session_log)
@@ -990,6 +1366,11 @@ def _write_run_state_package(
                 "publicMemberId": "run.current-public",
                 "gmMemberId": "run.current-gm",
                 "publicSessionLogMemberId": "session-log.public",
+                **(
+                    {"historySummaryMemberId": "run.history-summary"}
+                    if history_summary is not None
+                    else {}
+                ),
             }
         },
         dependencies=[],
@@ -1058,6 +1439,24 @@ def _write_run_state_package(
         "audit.rule-trace": rule_trace,
         "audit.runtime-context-diagnostics": runtime_context_diagnostics,
     }
+    if history_summary is not None:
+        members.append(
+            _package_member(
+                "run.history-summary",
+                "runtime/history-summary.json",
+                "run-history-summary",
+                "Rolling summary of folded run history.",
+                visibility="gm",
+                read_priority="on-demand",
+            )
+        )
+        visibility_rules.extend(
+            [
+                VisibilityRule(member="run.history-summary", audience="audit"),
+                VisibilityRule(member="run.history-summary", audience="gm"),
+            ]
+        )
+        member_contents["run.history-summary"] = history_summary
     if state_evolution is not None:
         members.append(
             _package_member(
@@ -1108,6 +1507,11 @@ def _write_run_state_package(
                     "readOnDemand": [
                         "run.current-gm",
                         *(
+                            ["run.history-summary"]
+                            if history_summary is not None
+                            else []
+                        ),
+                        *(
                             ["audit.state-evolution"]
                             if state_evolution is not None
                             else []
@@ -1120,6 +1524,11 @@ def _write_run_state_package(
                         "session-log.public",
                         "audit.patch-trace",
                         "audit.rule-trace",
+                        *(
+                            ["run.history-summary"]
+                            if history_summary is not None
+                            else []
+                        ),
                         *(
                             ["audit.state-evolution"]
                             if state_evolution is not None

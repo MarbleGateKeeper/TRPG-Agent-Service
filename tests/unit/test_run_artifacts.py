@@ -14,6 +14,7 @@ from trpg_service.artifact_packages import (
     VisibilityRule,
 )
 from trpg_service.floor.audience import AudienceEnvelope
+from trpg_service.runners.runtime_context import RuntimeContextBudget
 from trpg_service.runners.run_state_patch import apply_run_state_patch
 from trpg_service.runners.run_state_validation import (
     MISSING_MANDATORY_RULE_CALL,
@@ -34,6 +35,9 @@ from trpg_service.storage.run_artifacts import (
     register_initial_run_from_prepared_bundle,
     register_next_run_after_turn,
 )
+
+KEEP_WINDOW = RuntimeContextBudget().max_recent_log_entries
+DOCUMENTED_CEILING_BYTES = 20_000
 
 
 def test_apply_run_state_patch_allows_overlay_and_rule_trace():
@@ -181,15 +185,28 @@ def create_run_from_state(db_session, tmp_path: Path, run_state: dict):
 
 def read_run_package(path: str | Path) -> dict:
     with ZipFile(Path(path), "r") as archive:
+        names = archive.namelist()
         public_state_text = archive.read("runtime/current-public.json").decode("utf-8")
         public_log_text = archive.read("runtime/session-log-public.json").decode("utf-8")
+        history_summary_text = (
+            archive.read("runtime/history-summary.json").decode("utf-8")
+            if "runtime/history-summary.json" in names
+            else None
+        )
         return {
             "gm_state": json.loads(archive.read("runtime/current-gm.json").decode("utf-8")),
             "public_state": json.loads(public_state_text),
             "public_state_text": public_state_text,
             "public_log": json.loads(public_log_text),
             "public_log_text": public_log_text,
+            "history_summary": (
+                json.loads(history_summary_text)
+                if history_summary_text is not None
+                else None
+            ),
+            "history_summary_text": history_summary_text,
             "patch_trace": json.loads(archive.read("audit/patch-trace.json").decode("utf-8")),
+            "rule_trace": json.loads(archive.read("audit/rule-trace.json").decode("utf-8")),
             "runtime_context_diagnostics": json.loads(
                 archive.read("audit/runtime-context-diagnostics.json").decode("utf-8")
             ),
@@ -227,6 +244,96 @@ def base_run_state(**overrides) -> dict:
     }
     run_state.update(overrides)
     return run_state
+
+
+def test_long_campaign_stays_bounded(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    secret = "PRIVATE_HISTORY_SECRET_DO_NOT_LEAK"
+    run, _artifact = create_run_from_state(
+        db_session,
+        tmp_path,
+        base_run_state(
+            party=[{"id": "pc1", "seatId": "s1", "name": "Lin"}],
+            campaignProgress={
+                "phase": "act-2",
+                "openThreads": ["hidden lock", "warden oath"],
+            },
+        ),
+    )
+
+    final_artifact = None
+    for turn in range(1, 41):
+        result = register_next_run_after_turn(
+            session=db_session,
+            artifact_root=artifact_root,
+            run_id=run.id,
+            messages=[
+                {
+                    "seat": "s1",
+                    "channel": "public",
+                    "text": f"Public input turn {turn} " + ("x" * 120),
+                    "messageId": f"m_turn_{turn}",
+                }
+            ],
+            envelopes=[
+                AudienceEnvelope(
+                    kind="public",
+                    text=f"Public outcome turn {turn} " + ("y" * 120),
+                ),
+                AudienceEnvelope(
+                    kind="private",
+                    seat_keys=["s1"],
+                    text=f"{secret} turn {turn}",
+                ),
+            ],
+            run_state_patch={
+                "ruleTrace": [
+                    {
+                        "requestId": f"rule_{turn}",
+                        "rulePackId": "obsidian-d6",
+                        "ruleRef": "obsidian-d6.check",
+                        "trace": {"total": turn},
+                    }
+                ]
+            },
+        )
+        final_artifact = persisted_artifact(db_session, result)
+
+    assert final_artifact is not None
+    package = read_run_package(final_artifact.path)
+    assert len(package["public_log"]) <= KEEP_WINDOW
+    assert len(package["gm_state"]["sessionLog"]) <= KEEP_WINDOW
+    assert len(package["rule_trace"]) <= KEEP_WINDOW
+    assert len(package["gm_state"]["ruleTraceLog"]) <= KEEP_WINDOW
+    with ZipFile(final_artifact.path) as archive:
+        names = archive.namelist()
+        private_log = json.loads(archive.read("private/seat-s1-log.json").decode("utf-8"))
+    assert len(private_log) <= KEEP_WINDOW
+    assert any("history-summary" in name for name in names)
+    assert package["history_summary"] is not None
+    assert package["history_summary"]["memberId"] == "run.history-summary"
+    assert package["history_summary"]["coversTurns"] == {"from": 1, "to": 32}
+    assert package["history_summary"]["keptRawFrom"] == 33
+    assert package["history_summary"]["method"] == "extractive"
+    assert package["history_summary"]["summaryTokens"] > 0
+    assert len(package["public_state_text"]) < DOCUMENTED_CEILING_BYTES
+    assert secret not in package["public_state_text"]
+    assert secret not in package["public_log_text"]
+    assert secret not in (package["history_summary_text"] or "")
+
+    metadata = read_package_metadata(final_artifact.path)
+    summary_rules = [
+        rule
+        for rule in metadata["visibility"]["rules"]
+        if rule["member"] == "run.history-summary"
+    ]
+    assert {rule["audience"] for rule in summary_rules} == {"audit", "gm"}
+    assert all(rule["audience"] != "group" for rule in summary_rules)
+    audit_profile = metadata["ai_index"]["readProfiles"]["audit"]
+    assert "run.history-summary" in audit_profile["readFirst"]
 
 
 def test_register_next_run_persists_patch_rejection_audit_trace(

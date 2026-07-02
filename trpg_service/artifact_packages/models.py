@@ -30,6 +30,7 @@ ALLOWED_MEMBER_ROLES = frozenset(
         "session-seat-private",
         "run-public",
         "run-gm",
+        "run-history-summary",
         "run-seat-private-log",
         "rule-package-manifest",
         "rule-entry",
