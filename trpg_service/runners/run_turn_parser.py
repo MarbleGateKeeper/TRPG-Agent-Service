@@ -24,6 +24,7 @@ def parse_run_turn_output(
         return RunTurnOutput(
             envelopes=structured.envelopes,
             run_state_patch=patch,
+            numeric_fallback_trace=list(structured.numeric_fallback_trace),
         )
     visible_text, patch = split_run_state_patch(text)
     patch = merge_rule_tool_patch(patch, tool_results or [])

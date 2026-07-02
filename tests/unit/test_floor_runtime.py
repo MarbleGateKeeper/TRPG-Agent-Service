@@ -6,6 +6,7 @@ from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.floor.runtime import FloorRuntime, RuntimeContext
 from trpg_service.runners.locks import RunLockRegistry
+from trpg_service.runners.run_turn_output import RunTurnOutput
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.repositories import get_run
 from trpg_service.storage.run_state_store import DatabaseRunStateStore, PersistTurnResult
@@ -74,6 +75,7 @@ class RecordingRunStateStore:
         run_state_patch=None,
         run_state_invariant_context=None,
         runtime_context_diagnostics=None,
+        numeric_fallback_trace=None,
     ):
         self.persisted_turns.append(
             (
@@ -82,6 +84,7 @@ class RecordingRunStateStore:
                 envelopes,
                 run_state_patch,
                 runtime_context_diagnostics,
+                numeric_fallback_trace,
             )
         )
         return PersistTurnResult(artifact_id="art_recorded", held=False)
@@ -96,6 +99,7 @@ class FailingRunStateStore(RecordingRunStateStore):
         run_state_patch=None,
         run_state_invariant_context=None,
         runtime_context_diagnostics=None,
+        numeric_fallback_trace=None,
     ):
         self.persisted_turns.append(
             (
@@ -104,6 +108,7 @@ class FailingRunStateStore(RecordingRunStateStore):
                 envelopes,
                 run_state_patch,
                 runtime_context_diagnostics,
+                numeric_fallback_trace,
             )
         )
         return None
@@ -118,14 +123,16 @@ class HoldingRunStateStore(RecordingRunStateStore):
         run_state_patch=None,
         run_state_invariant_context=None,
         runtime_context_diagnostics=None,
+        numeric_fallback_trace=None,
     ):
         super().persist_turn(
-            run_id,
-            messages,
-            envelopes,
-            run_state_patch,
-            run_state_invariant_context,
-            runtime_context_diagnostics,
+            run_id=run_id,
+            messages=messages,
+            envelopes=envelopes,
+            run_state_patch=run_state_patch,
+            run_state_invariant_context=run_state_invariant_context,
+            runtime_context_diagnostics=runtime_context_diagnostics,
+            numeric_fallback_trace=numeric_fallback_trace,
         )
         return PersistTurnResult(artifact_id=None, held=True)
 
@@ -469,6 +476,49 @@ async def test_go_persists_prompt_token_totals():
     )
     assert primary["estimated"] <= runtime_diagnostics["budget"]["max_prompt_tokens"]
     assert runtime_diagnostics["repair_pass_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_go_persists_numeric_fallback_trace_with_turn(monkeypatch):
+    run_state_store = RecordingRunStateStore()
+    trace = [
+        {
+            "path": "party.0.stats.gold",
+            "expression": "uniform(1,100)",
+            "status": "resolved",
+            "result": 50,
+            "seed": "sha256:abc",
+            "runId": "run_1",
+        }
+    ]
+
+    class TraceRunner:
+        def __init__(self, **kwargs):
+            pass
+
+        async def run_turn_output(self, **kwargs):
+            return RunTurnOutput(
+                envelopes=[AudienceEnvelope(kind="public", text="The purse is heavier.")],
+                run_state_patch={
+                    "edits": [
+                        {"op": "set", "path": "party.0.stats.gold", "value": 50}
+                    ]
+                },
+                numeric_fallback_trace=trace,
+            )
+
+    monkeypatch.setattr("trpg_service.floor.run_settlement.RunTurnRunner", TraceRunner)
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": "unused"}),
+        run_state_store=run_state_store,
+    )
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I count the coins.", user_id=200, message_id=301))
+
+    await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
+
+    persisted = run_state_store.persisted_turns[0]
+    assert persisted[5] == trace
 
 
 @pytest.mark.asyncio

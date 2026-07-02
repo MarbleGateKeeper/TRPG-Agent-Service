@@ -1,6 +1,6 @@
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.runners.run_state_validation import RunStateInvariantContext
@@ -16,6 +16,7 @@ _PATCH_BLOCK_PATTERN = re.compile(
 class RunTurnOutput:
     envelopes: list[AudienceEnvelope]
     run_state_patch: dict | None = None
+    numeric_fallback_trace: list[dict] = field(default_factory=list)
     safety_blocked: bool = False
     safety_reason: str | None = None
     run_state_invariant_context: RunStateInvariantContext = RunStateInvariantContext()

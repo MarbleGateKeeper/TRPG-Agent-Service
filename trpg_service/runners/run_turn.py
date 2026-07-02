@@ -14,6 +14,7 @@ from trpg_service.ai.providers.base import ModelProvider, ModelRequest
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.runners.rule_abi import RuleAbi, load_rule_abis_from_package
 from trpg_service.runners.rule_routing import (
+    numeric_fallback_routing,
     RuleRoutingDecision,
     rule_routing_decision,
     successful_rule_edit_traces,
@@ -352,6 +353,7 @@ class RunTurnRunner:
         return RunTurnOutput(
             envelopes=output.envelopes,
             run_state_patch=output.run_state_patch,
+            numeric_fallback_trace=list(output.numeric_fallback_trace),
             safety_blocked=output.safety_blocked,
             safety_reason=output.safety_reason,
             run_state_invariant_context=output.run_state_invariant_context,
@@ -462,7 +464,13 @@ class RunTurnRunner:
             rule_abis=rule_abis,
             tool_results=tool_results,
         )
+        numeric_routing = numeric_fallback_routing(
+            patch=output.run_state_patch,
+            rule_abis=rule_abis,
+        )
         context = RunStateInvariantContext(
+            known_scene_ids=output.run_state_invariant_context.known_scene_ids,
+            known_location_ids=output.run_state_invariant_context.known_location_ids,
             rule_controlled_paths=frozenset(controlled_paths),
             successful_rule_trace_paths=successful_rule_trace_paths(
                 tool_results=tool_results
@@ -473,11 +481,21 @@ class RunTurnRunner:
             successful_rule_edit_traces=successful_rule_edit_traces(
                 tool_results=tool_results
             ),
+            rejected_patch_traces=output.run_state_invariant_context.rejected_patch_traces,
+            default_range_policy=output.run_state_invariant_context.default_range_policy,
+            numeric_edit_paths=frozenset(numeric_routing.derived_numeric_paths),
+            numeric_fallback_traces=frozenset(
+                (
+                    *output.run_state_invariant_context.numeric_fallback_traces,
+                    *_numeric_fallback_trace_paths(output.numeric_fallback_trace),
+                )
+            ),
         )
         if (
             not decision.required
             and not controlled_paths
             and not context.successful_rule_trace_paths
+            and not context.numeric_edit_paths
         ):
             context = output.run_state_invariant_context
         patch, rejected_patch_traces = _strip_missing_mandatory_rule_edits(
@@ -496,10 +514,14 @@ class RunTurnRunner:
                     *context.rejected_patch_traces,
                     *rejected_patch_traces,
                 ),
+                default_range_policy=context.default_range_policy,
+                numeric_edit_paths=context.numeric_edit_paths,
+                numeric_fallback_traces=context.numeric_fallback_traces,
             )
         return RunTurnOutput(
             envelopes=output.envelopes,
             run_state_patch=patch,
+            numeric_fallback_trace=list(output.numeric_fallback_trace),
             safety_blocked=output.safety_blocked,
             safety_reason=output.safety_reason,
             run_state_invariant_context=context,
@@ -636,6 +658,17 @@ def _rule_controlled_paths_by_package(
             pair = (abi.package_id, controlled_path)
             if controlled_path and pair not in paths:
                 paths.append(pair)
+    return tuple(paths)
+
+
+def _numeric_fallback_trace_paths(trace: list[dict]) -> tuple[str, ...]:
+    paths: list[str] = []
+    for entry in trace:
+        if not isinstance(entry, dict):
+            continue
+        path = entry.get("path")
+        if isinstance(path, str) and path.strip() and path not in paths:
+            paths.append(path)
     return tuple(paths)
 
 

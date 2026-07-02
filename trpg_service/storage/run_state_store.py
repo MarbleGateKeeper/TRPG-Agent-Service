@@ -28,6 +28,7 @@ class DatabaseRunStateStore:
         run_state_patch: dict | None = None,
         run_state_invariant_context: RunStateInvariantContext | None = None,
         runtime_context_diagnostics: dict | None = None,
+        numeric_fallback_trace: list[dict] | None = None,
     ) -> PersistTurnResult | None:
         with session_scope(self.engine) as session:
             return register_next_run_after_turn(
@@ -39,5 +40,6 @@ class DatabaseRunStateStore:
                 run_state_patch=run_state_patch,
                 run_state_invariant_context=run_state_invariant_context,
                 runtime_context_diagnostics=runtime_context_diagnostics,
+                numeric_fallback_trace=numeric_fallback_trace,
                 strict_state=self.strict_state,
             )

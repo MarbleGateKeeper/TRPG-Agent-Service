@@ -23,6 +23,7 @@ from trpg_service.runners.run_turn import RunTurnRunner
 from trpg_service.runners.run_context import RunContextError, load_prepared_bundle_context
 from trpg_service.runners.run_state_validation import (
     MISSING_MANDATORY_RULE_CALL,
+    MISSING_NUMERIC_RESOLUTION,
     RunStatePatchValidator,
 )
 import trpg_service.runners.runtime_context as runtime_context_module
@@ -964,6 +965,13 @@ def test_apply_safety_gate_drops_patch_when_line_is_hit():
                 )
             ],
             run_state_patch={"edits": [{"op": "set", "path": "position.scene"}]},
+            numeric_fallback_trace=[
+                {
+                    "path": "party.0.stats.gold",
+                    "expression": "uniform(1,100)",
+                    "status": "resolved",
+                }
+            ],
         ),
         SafetyTerms(lines=["eye injury"]),
     )
@@ -971,6 +979,7 @@ def test_apply_safety_gate_drops_patch_when_line_is_hit():
     assert output.safety_blocked is True
     assert output.safety_reason == "session-safety-line"
     assert output.run_state_patch is None
+    assert output.numeric_fallback_trace == []
     assert "eye injury" not in output.envelopes[0].text.lower()
 
 
@@ -2249,9 +2258,9 @@ async def test_run_turn_runner_strips_missing_rule_patch_without_blocking_narrat
                 "runStatePatch": {
                     "edits": [
                         {
-                            "op": "add",
-                            "path": "worldState.overlay.clocks",
-                            "value": {"id": "bell", "ticks": 1},
+                            "op": "set",
+                            "path": "position.scene",
+                            "value": "scene_gate",
                         },
                         {"op": "set", "path": "party.0.stats.hp", "value": 4},
                     ],
@@ -2284,9 +2293,9 @@ async def test_run_turn_runner_strips_missing_rule_patch_without_blocking_narrat
     assert output.run_state_patch is not None
     assert output.run_state_patch["edits"] == [
         {
-            "op": "add",
-            "path": "worldState.overlay.clocks",
-            "value": {"id": "bell", "ticks": 1},
+            "op": "set",
+            "path": "position.scene",
+            "value": "scene_gate",
         }
     ]
     assert {
@@ -2295,6 +2304,44 @@ async def test_run_turn_runner_strips_missing_rule_patch_without_blocking_narrat
         "path": "party.0.stats.hp",
     }.items() <= output.run_state_patch["ruleTrace"][-1].items()
     assert validation.ok is True
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_marks_ungoverned_numeric_edit_for_fail_loud_validation():
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "deliveries": [
+                    {"audience": "public", "text": "The purse is heavier."}
+                ],
+                "runStatePatch": {
+                    "edits": [
+                        {"op": "set", "path": "party.0.stats.gold", "value": 50}
+                    ]
+                },
+            }
+        )
+    )
+    runner = RunTurnRunner(provider=provider)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["run_art"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I count the coins."}],
+    )
+    validation = RunStatePatchValidator().validate(
+        run_state=_runner_validation_state(),
+        patch=output.run_state_patch,
+        context=output.run_state_invariant_context,
+    )
+
+    assert output.run_state_invariant_context.numeric_edit_paths == frozenset(
+        {"party.0.stats.gold"}
+    )
+    assert output.run_state_invariant_context.numeric_fallback_traces == frozenset()
+    assert validation.ok is False
+    assert validation.reasons == (MISSING_NUMERIC_RESOLUTION,)
+    assert validation.rejected_edits == tuple(output.run_state_patch["edits"])
 
 
 @pytest.mark.asyncio

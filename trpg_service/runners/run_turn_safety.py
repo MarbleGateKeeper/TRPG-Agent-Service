@@ -53,6 +53,9 @@ def apply_safety_gate(
     return RunTurnOutput(
         envelopes=checked_envelopes,
         run_state_patch=None if safety_reason is not None else output.run_state_patch,
+        numeric_fallback_trace=(
+            [] if safety_reason is not None else list(output.numeric_fallback_trace)
+        ),
         safety_blocked=safety_reason is not None,
         safety_reason=safety_reason,
         run_state_invariant_context=output.run_state_invariant_context,

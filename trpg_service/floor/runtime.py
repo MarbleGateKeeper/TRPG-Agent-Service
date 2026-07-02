@@ -103,6 +103,7 @@ class RunStateStore(Protocol):
         run_state_patch: dict | None = None,
         run_state_invariant_context: RunStateInvariantContext | None = None,
         runtime_context_diagnostics: dict | None = None,
+        numeric_fallback_trace: list[dict] | None = None,
     ) -> "PersistTurnResult | None":
         raise NotImplementedError
 
