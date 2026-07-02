@@ -942,7 +942,7 @@ def _content_extension_validation_failure(
             Path(source_path),
             confirmed_extensions,
             stage="prepare",
-            state={},
+            state={"prepareWorkspace": prepare_workspace},
         )
     except Exception:
         return {

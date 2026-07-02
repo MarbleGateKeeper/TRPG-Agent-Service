@@ -91,6 +91,69 @@ def write_rule_package_scenario_bundle(path):
     return path
 
 
+def write_state_sensitive_rule_package_scenario_bundle(path):
+    rule_dir = "deps/state-gated-core@0.1.0.ruleengine"
+    rule_manifest_file = f"{rule_dir}/state-gated-core.ruleengine.json"
+    manifest = {
+        "bundleType": "scenario",
+        "schemaVersion": "0.1",
+        "scenarioId": "dragon-gate",
+        "producedBy": "build",
+        "handoffTo": "prepare",
+        "primary": {"role": "scenario", "file": "dragon-gate.scn.json"},
+        "vendoredDependencies": [
+            {
+                "role": "rule-engine",
+                "package": "state-gated-core",
+                "version": "0.1.0",
+                "file": rule_manifest_file,
+                "members": [
+                    f"{rule_dir}/engine.py",
+                    f"{rule_dir}/content-schema.json",
+                ],
+            }
+        ],
+    }
+    scenario = {
+        "meta": {"scenarioId": "dragon-gate", "contentMode": "authored-scenario"},
+        "playerSetup": {"briefSpoilerFree": "A dragon gate waits."},
+    }
+    rule_manifest = {
+        "meta": {"id": "state-gated-core", "version": "0.1.0"},
+        "entry": "engine.py",
+        "contentSchema": "content-schema.json",
+    }
+    content_schema = {
+        "types": {
+            "background": {
+                "shape": {
+                    "required": ["name", "features"],
+                    "fields": {
+                        "name": {"type": "string"},
+                        "features": {"type": "array", "minItems": 1},
+                    },
+                },
+                "runtimeExtensible": {"stage": "prepare", "createGate": "can_create"},
+            }
+        }
+    }
+    engine = (
+        "def validate_content(content_type, item):\n"
+        "    return []\n\n"
+        "def can_create(item, state):\n"
+        "    if state.get('prepareWorkspace') or state.get('session'):\n"
+        "        return []\n"
+        "    return ['missing state']\n"
+    )
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr("dragon-gate.scn.json", json.dumps(scenario))
+        archive.writestr(rule_manifest_file, json.dumps(rule_manifest))
+        archive.writestr(f"{rule_dir}/engine.py", engine)
+        archive.writestr(f"{rule_dir}/content-schema.json", json.dumps(content_schema))
+    return path
+
+
 def authored_prepare_workspace_with_confirmed_character():
     return {
         "prepareWorkspace": {
@@ -655,6 +718,31 @@ def test_assemble_session_draft_preserves_character_refs_to_confirmed_content_ex
     assert result["session"]["playerCharacters"][0]["mechanics"] == [
         {"contentRef": "ext_career_skycartographer"}
     ]
+
+
+def test_assemble_session_draft_allows_state_sensitive_confirmed_content_extension(
+    tmp_path,
+):
+    tools = StagePrepareSessionTools()
+    bundle_path = write_state_sensitive_rule_package_scenario_bundle(
+        tmp_path / "dragon-gate.state-sensitive.scenario-bundle.zip"
+    )
+    extension = {
+        "id": "custom.background.clockmaker",
+        "type": "background",
+        "rulePackage": "state-gated-core",
+        "stage": "prepare",
+        "def": {"name": "Clockmaker", "features": ["Repair old gates"]},
+    }
+    workspace = authored_prepare_workspace_with_confirmed_character()
+    workspace["prepareWorkspace"]["sourceScenario"]["path"] = str(bundle_path)
+    workspace["prepareWorkspace"]["contentExtensions"] = [extension]
+
+    result = tools.assemble_session_draft({"draftId": "draft_state_sensitive"}, workspace)
+
+    assert result["ok"] is True
+    assert result["session"]["contentExtensions"] == [extension]
+    assert result["draft"]["id"] == "draft_state_sensitive"
 
 
 def test_assemble_session_draft_ignores_non_mechanics_content_ref_metadata():
