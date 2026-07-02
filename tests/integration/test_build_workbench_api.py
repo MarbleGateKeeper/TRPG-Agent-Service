@@ -26,6 +26,9 @@ from trpg_service.build_workbench.review_blocks import (
     record_review_block_decision,
     record_review_block_shown,
 )
+from trpg_service.build_workbench.lifecycle import (
+    workbench_permissions as lifecycle_workbench_permissions,
+)
 from trpg_service.build_workbench.playability import (
     canonical_content_hash,
     required_obligation_ids,
@@ -144,6 +147,21 @@ def authenticate_owner(client: TestClient, token: str) -> dict:
     )
     assert response.status_code == 200
     return response.json()
+
+
+def freeze_workbench_time(monkeypatch, timestamp: datetime) -> None:
+    monkeypatch.setattr(
+        "trpg_service.build_workbench.tokens.utcnow",
+        lambda: timestamp,
+    )
+    monkeypatch.setattr(
+        "trpg_service.build_workbench.sessions.utcnow",
+        lambda: timestamp,
+    )
+    monkeypatch.setattr(
+        "trpg_service.build_workbench.facade.workbench_permissions",
+        lambda session_data: lifecycle_workbench_permissions(session_data, now=timestamp),
+    )
 
 
 def scenario_content(**overrides) -> dict:
@@ -954,14 +972,11 @@ def test_review_block_decision_refreshes_idle_expiry_and_owner_token(
     session_data["lastActivityAt"] = "2026-06-17T00:00:00+00:00"
     session_data["activeIdleExpiresAt"] = "2026-07-02T00:00:00+00:00"
     create_stage_session(client, workspace=workspace)
+    touch_time = datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc)
+    freeze_workbench_time(monkeypatch, touch_time)
     token = issue_owner_token(client)
     authenticate_owner(client, token)
-    touch_time = datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc)
     expected_expiry = "2026-07-11T12:00:00+00:00"
-    monkeypatch.setattr(
-        "trpg_service.build_workbench.sessions.utcnow",
-        lambda: touch_time,
-    )
 
     response = client.post(
         "/build-workbench/api/review-blocks/rb:scenario:premise/decision",
@@ -1617,17 +1632,13 @@ def test_seal_success_keeps_seal_time_artifact_retention(tmp_path, monkeypatch):
     active_session["activeIdleExpiresAt"] = "2026-07-02T00:00:00+00:00"
     active_session["artifactRetentionExpiresAt"] = "2026-07-02T00:00:00+00:00"
     create_stage_session(client, workspace=workspace)
+    seal_time = datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc)
+    freeze_workbench_time(monkeypatch, seal_time)
     token = issue_owner_token(client)
     authenticate_owner(client, token)
     artifact_id = "art_sealed_success"
     sealed_path = tmp_path / "artifacts" / "sealed.scenario-bundle.zip"
-    seal_time = datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc)
     expected_retention = "2026-07-27T12:00:00+00:00"
-
-    monkeypatch.setattr(
-        "trpg_service.build_workbench.sessions.utcnow",
-        lambda: seal_time,
-    )
 
     class FakeBundleTools:
         def seal_scenario_bundle(self, request, workspace):
@@ -1728,13 +1739,10 @@ def test_seal_endpoint_updates_sealed_artifact_metadata_to_final_retention(
     session_data["activeIdleExpiresAt"] = "2026-07-02T00:00:00+00:00"
     session_data["artifactRetentionExpiresAt"] = "2026-07-02T00:00:00+00:00"
     create_stage_session(client, workspace=workspace)
+    seal_time = datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc)
+    freeze_workbench_time(monkeypatch, seal_time)
     token = issue_owner_token(client)
     authenticate_owner(client, token)
-    seal_time = datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc)
-    monkeypatch.setattr(
-        "trpg_service.build_workbench.sessions.utcnow",
-        lambda: seal_time,
-    )
 
     response = client.post(
         "/build-workbench/api/seal",

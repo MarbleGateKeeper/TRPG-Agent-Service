@@ -198,6 +198,11 @@ def _prepared_session_package(
             visibility="gm",
         ),
         _member(
+            "validation.prepared-session",
+            "audit/validation-prepared-session.json",
+            "validation-report",
+        ),
+        _member(
             "session.private-seat-s1",
             "private/session-seat-s1.json",
             "session-seat-private",
@@ -248,6 +253,7 @@ def _prepared_session_package(
         "scenario.carried": scenario,
         "run.initial-public": _run_state(),
         "run.initial-gm": _run_state(),
+        "validation.prepared-session": {"ok": True},
         "session.private-seat-s1": {
             "seatId": "s1",
             "seatNotes": "PRIVATE_S1_SENTINEL",
@@ -306,6 +312,7 @@ def _prepared_session_package(
         VisibilityRule(member="scenario.carried", audience="group"),
         VisibilityRule(member="run.initial-public", audience="group"),
         VisibilityRule(member="run.initial-gm", audience="gm"),
+        VisibilityRule(member="validation.prepared-session", audience="group"),
         VisibilityRule(
             member="session.private-seat-s1",
             audience="seat",
@@ -333,6 +340,7 @@ def _prepared_session_package(
                         "scenario.carried",
                         "run.initial-public",
                         "run.initial-gm",
+                        "validation.prepared-session",
                         "dependency.rule.1.manifest",
                     ],
                     "readOnDemand": read_on_demand,
