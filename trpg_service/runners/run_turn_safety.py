@@ -156,9 +156,9 @@ def _extend_public_safety_terms(
     veils: list[str],
     patterns: list[dict],
 ) -> bool:
-    public_lines = _string_list(safety.get("lines"))
-    public_veils = _string_list(safety.get("veils"))
-    public_patterns = _pattern_list(safety.get("patterns"))
+    public_lines = _gateable_strings(safety.get("lines"))
+    public_veils = _gateable_strings(safety.get("veils"))
+    public_patterns = _gateable_patterns(safety.get("patterns"))
     lines.extend(public_lines)
     veils.extend(public_veils)
     patterns.extend(public_patterns)
@@ -197,6 +197,28 @@ def _compile_terms(values: list[str]) -> list[CompiledSafetyTerm]:
         for compiled in (compile_safety_term(value) for value in values)
         if compiled.literals
     ]
+
+
+def _gateable_strings(value) -> list[str]:
+    return [
+        item
+        for item in _string_list(value)
+        if compile_safety_term(item).literals
+    ]
+
+
+def _gateable_patterns(value) -> list[dict]:
+    return [
+        item
+        for item in _pattern_list(value)
+        if _is_gateable_pattern(item)
+    ]
+
+
+def _is_gateable_pattern(pattern: dict) -> bool:
+    if pattern.get("target") not in {"line", "lines", "veil", "veils"}:
+        return False
+    return bool(compile_safety_term(pattern).literals)
 
 
 def _pattern_list(value) -> list[dict]:

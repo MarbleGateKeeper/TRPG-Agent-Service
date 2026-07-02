@@ -14,6 +14,7 @@ from trpg_service.artifact_packages import (
     AudienceContext,
 )
 from trpg_service.artifact_packages.paths import member_ref_matches
+from trpg_service.runners.safety_matching import compile_safety_term
 from trpg_service.runners.tokenizer import HeuristicTokenizer, TokenCount, Tokenizer
 
 
@@ -2359,7 +2360,7 @@ def _run_state_safety_terms(
     safety = run_state.get("safety")
     if not isinstance(safety, dict):
         return None
-    return _public_safety_terms_from_block(safety)
+    return _gateable_public_safety_terms_from_block(safety)
 
 
 def _safety_terms_have_terms(
@@ -2390,6 +2391,16 @@ def _public_safety_terms_from_block(
     )
 
 
+def _gateable_public_safety_terms_from_block(
+    safety: dict,
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[dict, ...]]:
+    return (
+        tuple(_gateable_strings(safety.get("lines"))),
+        tuple(_gateable_strings(safety.get("veils"))),
+        tuple(_gateable_patterns(safety.get("patterns"))),
+    )
+
+
 def _safety_terms_from_block(
     safety: dict,
     *,
@@ -2416,6 +2427,28 @@ def _safety_terms_from_block(
             veils.extend(_string_list(entry.get("veils")))
             patterns.extend(_dict_list(entry.get("patterns")))
     return tuple(lines), tuple(veils), tuple(patterns)
+
+
+def _gateable_strings(value: Any) -> list[str]:
+    return [
+        item
+        for item in _string_list(value)
+        if compile_safety_term(item).literals
+    ]
+
+
+def _gateable_patterns(value: Any) -> list[dict]:
+    return [
+        item
+        for item in _dict_list(value)
+        if _is_gateable_pattern(item)
+    ]
+
+
+def _is_gateable_pattern(pattern: dict) -> bool:
+    if pattern.get("target") not in {"line", "lines", "veil", "veils"}:
+        return False
+    return bool(compile_safety_term(pattern).literals)
 
 
 def pc_id_to_seat_key_from_context(context: BudgetedRuntimeContext) -> dict[str, str]:
