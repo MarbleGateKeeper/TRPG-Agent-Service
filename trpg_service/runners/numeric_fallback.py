@@ -77,7 +77,7 @@ def resolve_numeric(
     routing_reason: str = DEFAULT_ROUTING_REASON,
 ) -> NumericFallbackResult:
     seed_hex = seed_material.digest(expression)
-    seed = f"sha256:{seed_hex}"
+    seed = f"sha256:{seed_hex}:{seed_material.nonce_index}"
 
     def _rejected() -> NumericFallbackResult:
         return NumericFallbackResult(

@@ -51,6 +51,13 @@ def test_resolve_numeric_varies_with_turn_seq():
     assert first.seed != second.seed
 
 
+def test_resolve_numeric_seed_trace_includes_nonce_suffix():
+    result = resolve_numeric("d20", _material(nonce_index=3))
+
+    assert result.seed.endswith(":3")
+    assert result.to_trace()["seed"].endswith(":3")
+
+
 def test_resolve_numeric_supports_uniform_expression():
     result = resolve_numeric("uniform(1,100)", _material())
     assert 1 <= result.result <= 100
