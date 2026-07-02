@@ -942,7 +942,7 @@ def _content_extension_validation_failure(
             Path(source_path),
             confirmed_extensions,
             stage="prepare",
-            state={"prepareWorkspace": prepare_workspace},
+            state=_content_extension_validation_state(prepare_workspace),
         )
     except Exception:
         return {
@@ -957,6 +957,85 @@ def _content_extension_validation_failure(
         "extensionCount": extension_count,
         "errorCount": len(result.errors),
     }
+
+
+def _content_extension_validation_state(prepare_workspace: dict) -> dict:
+    source = prepare_workspace.get("sourceScenario")
+    if not isinstance(source, dict):
+        source = {}
+    lobby = source.get("lobby")
+    if not isinstance(lobby, dict):
+        lobby = {}
+    table_choices = prepare_workspace.get("tableChoices")
+    if not isinstance(table_choices, dict):
+        table_choices = {}
+
+    source_state = {}
+    for key in ("artifactId", "scenarioId"):
+        value = _safe_string(source, key)
+        if value is not None:
+            source_state[key] = value
+    content_mode = _safe_string(lobby, "contentMode")
+    if content_mode in SOURCE_CONTENT_MODES:
+        source_state["contentMode"] = content_mode
+
+    selected_optional_rules, _ = _safe_string_list(
+        table_choices.get("selectedOptionalRules")
+    )
+    return {
+        "prepareReadiness": {
+            "sourceScenario": source_state,
+            "tableChoices": {
+                "selectedDifficulty": _safe_string(
+                    table_choices,
+                    "selectedDifficulty",
+                ),
+                "selectedOptionalRules": selected_optional_rules,
+            },
+            "characters": {
+                "confirmedPcIds": _readiness_confirmed_pc_ids(prepare_workspace),
+            },
+            "seats": {"seatIds": _readiness_seat_ids(prepare_workspace)},
+            "contentExtensions": {
+                "confirmedExtensionIds": _readiness_confirmed_content_extension_ids(
+                    prepare_workspace,
+                ),
+            },
+        }
+    }
+
+
+def _readiness_confirmed_pc_ids(prepare_workspace: dict) -> list[str]:
+    pc_ids = []
+    for draft in _dict_items(prepare_workspace.get("playerCharacterDrafts")):
+        review_status = _safe_string(draft, "reviewStatus") or "draft"
+        if review_status != "confirmed":
+            continue
+        pc_id = _safe_id_string(draft, "pcId")
+        character = draft.get("character")
+        if pc_id is None and isinstance(character, dict):
+            pc_id = _safe_id_string(character, "id")
+        if pc_id is not None:
+            pc_ids.append(pc_id)
+    return _unique_sorted(pc_ids)
+
+
+def _readiness_seat_ids(prepare_workspace: dict) -> list[str]:
+    seat_ids = []
+    for seat in _dict_items(prepare_workspace.get("seatDrafts")):
+        seat_id = _safe_id_string(seat, "seatId")
+        if seat_id is not None:
+            seat_ids.append(seat_id)
+    return _unique_sorted(seat_ids)
+
+
+def _readiness_confirmed_content_extension_ids(prepare_workspace: dict) -> list[str]:
+    extension_ids = []
+    for extension in _dict_items(prepare_workspace.get("contentExtensions")):
+        extension_id = _safe_id_string(extension, "id")
+        if extension_id is not None:
+            extension_ids.append(extension_id)
+    return _unique_sorted(extension_ids)
 
 
 def _unique_sorted(values: list[str]) -> list[str]:

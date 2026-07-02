@@ -141,9 +141,15 @@ def write_state_sensitive_rule_package_scenario_bundle(path):
         "def validate_content(content_type, item):\n"
         "    return []\n\n"
         "def can_create(item, state):\n"
-        "    if state.get('prepareWorkspace') or state.get('session'):\n"
+        "    readiness = state.get('prepareReadiness') or {}\n"
+        "    source = readiness.get('sourceScenario') or {}\n"
+        "    if source.get('scenarioId') == 'dragon-gate':\n"
         "        return []\n"
-        "    return ['missing state']\n"
+        "    session = state.get('session') or {}\n"
+        "    meta = session.get('meta') or {}\n"
+        "    if meta.get('scenarioId') == 'dragon-gate':\n"
+        "        return []\n"
+        "    return ['missing sanitized readiness or session state']\n"
     )
     with ZipFile(path, "w") as archive:
         archive.writestr("manifest.json", json.dumps(manifest))

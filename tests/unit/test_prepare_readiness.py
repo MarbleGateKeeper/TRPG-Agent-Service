@@ -1716,7 +1716,7 @@ def test_prepare_readiness_blocks_confirmed_content_extension_without_readable_s
     assert "CONFIRMED_DEF_SENTINEL" not in serialized
 
 
-def test_prepare_readiness_content_extension_validation_receives_minimal_state(
+def test_prepare_readiness_content_extension_validation_receives_minimal_validator_state(
     monkeypatch,
 ):
     captured = {}
@@ -1756,7 +1756,22 @@ def test_prepare_readiness_content_extension_validation_receives_minimal_state(
     serialized_report = json.dumps(report, sort_keys=True)
 
     assert captured["stage"] == "prepare"
-    assert captured["state"] == {}
+    assert captured["state"] == {
+        "prepareReadiness": {
+            "sourceScenario": {
+                "artifactId": "art_safe",
+                "scenarioId": "scn",
+                "contentMode": "authored-scenario",
+            },
+            "tableChoices": {
+                "selectedDifficulty": "standard",
+                "selectedOptionalRules": ["rule_a"],
+            },
+            "characters": {"confirmedPcIds": ["pc1"]},
+            "seats": {"seatIds": ["s1"]},
+            "contentExtensions": {"confirmedExtensionIds": ["ext_safe"]},
+        }
+    }
     for forbidden in (
         "USER_ID_SENTINEL",
         "SECRET_OBJECTIVE_SENTINEL",
