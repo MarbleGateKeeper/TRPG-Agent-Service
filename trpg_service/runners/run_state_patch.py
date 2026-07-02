@@ -57,6 +57,8 @@ def _apply_edit(run_state: dict, edit: dict) -> None:
     if op == "set":
         parent[key] = edit.get("value")
     elif op == "add":
+        if not isinstance(parent, dict):
+            return
         existing = parent.setdefault(key, [])
         if isinstance(existing, list):
             existing.append(edit.get("value"))

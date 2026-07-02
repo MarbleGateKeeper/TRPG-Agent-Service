@@ -180,6 +180,24 @@ def test_apply_run_state_patch_replaces_existing_memory_items_by_index():
     ]
 
 
+def test_apply_run_state_patch_ignores_list_index_adds_without_raising():
+    run_state = {
+        "pending": [{"id": "pending1", "kind": "followup"}],
+    }
+
+    apply_run_state_patch(
+        run_state,
+        {
+            "edits": [
+                {"op": "add", "path": "pending[0]", "value": {"id": "bad-bracket"}},
+                {"op": "add", "path": "pending.0", "value": {"id": "bad-dot"}},
+            ]
+        },
+    )
+
+    assert run_state == {"pending": [{"id": "pending1", "kind": "followup"}]}
+
+
 def test_apply_run_state_patch_ignores_invalid_party_indexes():
     run_state = {
         "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
