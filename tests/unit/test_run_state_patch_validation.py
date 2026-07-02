@@ -5,6 +5,7 @@ from trpg_service.runners.run_state_patch import apply_run_state_patch
 from trpg_service.runners.run_state_validation import (
     DefaultRangePolicy,
     MISSING_MANDATORY_RULE_CALL,
+    MISSING_NUMERIC_RESOLUTION,
     RUN_STATE_PATCH_CLOCK_REGRESSION,
     RUN_STATE_PATCH_FORBIDDEN_PATH,
     RUN_STATE_PATCH_INVALID_SHAPE,
@@ -40,6 +41,12 @@ def make_run_state() -> dict:
 def make_run_state_without_ranges() -> dict:
     run_state = make_run_state()
     run_state["party"][0].pop("resourceRanges", None)
+    return run_state
+
+
+def make_run_state_without_ranges_for_gold() -> dict:
+    run_state = make_run_state_without_ranges()
+    run_state["party"][0]["stats"]["gold"] = 10
     return run_state
 
 
@@ -1221,6 +1228,88 @@ def test_patch_validator_rejects_rule_controlled_edit_without_rule_trace():
     assert_result_contract(result)
     assert result.ok is False
     assert result.accepted_patch is None
+    assert result.rejected_edits == tuple(patch["edits"])
+    assert result.reasons == (MISSING_MANDATORY_RULE_CALL,)
+
+
+def test_patch_validator_rejects_derived_numeric_edit_without_any_trace():
+    run_state = make_run_state_without_ranges_for_gold()
+    patch = {"edits": [{"op": "set", "path": "party[0].stats.gold", "value": 50}]}
+
+    result = RunStatePatchValidator().validate(
+        run_state=run_state,
+        patch=patch,
+        context=RunStateInvariantContext(
+            known_scene_ids=frozenset(make_known_refs()["scenes"]),
+            known_location_ids=frozenset(make_known_refs()["locations"]),
+            numeric_edit_paths=frozenset({"party[0].stats.gold"}),
+        ),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is False
+    assert result.rejected_edits == tuple(patch["edits"])
+    assert result.reasons == (MISSING_NUMERIC_RESOLUTION,)
+
+
+def test_patch_validator_accepts_derived_numeric_edit_with_fallback_trace():
+    run_state = make_run_state_without_ranges_for_gold()
+    patch = {"edits": [{"op": "set", "path": "party[0].stats.gold", "value": 50}]}
+
+    result = RunStatePatchValidator().validate(
+        run_state=run_state,
+        patch=patch,
+        context=RunStateInvariantContext(
+            known_scene_ids=frozenset(make_known_refs()["scenes"]),
+            known_location_ids=frozenset(make_known_refs()["locations"]),
+            numeric_edit_paths=frozenset({"party[0].stats.gold"}),
+            numeric_fallback_traces=frozenset({"party[0].stats.gold"}),
+        ),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is True
+    assert result.reasons == ()
+
+
+def test_patch_validator_accepts_derived_numeric_edit_with_rule_trace():
+    run_state = make_run_state_without_ranges_for_gold()
+    patch = {"edits": [{"op": "set", "path": "party[0].stats.gold", "value": 50}]}
+
+    result = RunStatePatchValidator().validate(
+        run_state=run_state,
+        patch=patch,
+        context=RunStateInvariantContext(
+            known_scene_ids=frozenset(make_known_refs()["scenes"]),
+            known_location_ids=frozenset(make_known_refs()["locations"]),
+            numeric_edit_paths=frozenset({"party[0].stats.gold"}),
+            successful_rule_trace_paths=frozenset({"party[0].stats.gold"}),
+        ),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is True
+    assert result.reasons == ()
+
+
+def test_patch_validator_rule_governed_path_ignores_fallback_trace():
+    run_state = make_run_state_without_ranges_for_gold()
+    patch = {"edits": [{"op": "set", "path": "party[0].stats.gold", "value": 50}]}
+
+    result = RunStatePatchValidator().validate(
+        run_state=run_state,
+        patch=patch,
+        context=RunStateInvariantContext(
+            known_scene_ids=frozenset(make_known_refs()["scenes"]),
+            known_location_ids=frozenset(make_known_refs()["locations"]),
+            rule_controlled_paths=frozenset({"party[0].stats.gold"}),
+            numeric_edit_paths=frozenset({"party[0].stats.gold"}),
+            numeric_fallback_traces=frozenset({"party[0].stats.gold"}),
+        ),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is False
     assert result.rejected_edits == tuple(patch["edits"])
     assert result.reasons == (MISSING_MANDATORY_RULE_CALL,)
 

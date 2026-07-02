@@ -15,6 +15,7 @@ RUN_STATE_PATCH_PROGRESS_REGRESSION = "run_state_patch_progress_regression"
 RUN_STATE_PATCH_PARTY_RANGE_VIOLATION = "run_state_patch_party_range_violation"
 RUN_STATE_PATCH_INVALID_MEMORY_SHAPE = "run_state_patch_invalid_memory_shape"
 MISSING_MANDATORY_RULE_CALL = "missing_mandatory_rule_call"
+MISSING_NUMERIC_RESOLUTION = "missing_numeric_resolution"
 
 _VISIBLE_OUTPUT_UNSAFE_REASONS = frozenset(
     {RUN_STATE_PATCH_UNKNOWN_REFERENCE}
@@ -81,6 +82,8 @@ class RunStateInvariantContext:
     successful_rule_edit_traces: frozenset[tuple[str, str]] = frozenset()
     rejected_patch_traces: tuple[dict, ...] = ()
     default_range_policy: DefaultRangePolicy = DefaultRangePolicy()
+    numeric_edit_paths: frozenset[str] = frozenset()
+    numeric_fallback_traces: frozenset[str] = frozenset()
 
 
 class RunStatePatchValidator:
@@ -266,6 +269,10 @@ def _validate_edit_semantics(
     rule_issue = _validate_rule_trace_requirement(edit, context)
     if rule_issue is not None:
         issues.append(rule_issue)
+
+    numeric_issue = _validate_numeric_trace_requirement(edit, context)
+    if numeric_issue is not None:
+        issues.append(numeric_issue)
 
     return issues
 
@@ -759,6 +766,48 @@ def _validate_rule_trace_requirement(
         return None
 
     return _missing_rule_call_issue(edit)
+
+
+def _validate_numeric_trace_requirement(
+    edit: dict,
+    context: RunStateInvariantContext,
+) -> RunStatePatchIssue | None:
+    if not context.numeric_edit_paths:
+        return None
+
+    edit_path = edit["path"]
+    if not any(
+        _paths_overlap(edit_path, numeric_path)
+        for numeric_path in context.numeric_edit_paths
+    ):
+        return None
+
+    if any(
+        _paths_overlap(edit_path, controlled_path)
+        for controlled_path in context.rule_controlled_paths
+    ) or any(
+        _paths_overlap(edit_path, controlled_path)
+        for _package_id, controlled_path in context.rule_controlled_paths_by_package
+    ):
+        return None
+
+    has_rule_trace = any(
+        _paths_overlap(edit_path, trace_path)
+        for trace_path in context.successful_rule_trace_paths
+    )
+    has_fallback_trace = any(
+        _paths_overlap(edit_path, trace_path)
+        for trace_path in context.numeric_fallback_traces
+    )
+    if has_rule_trace or has_fallback_trace:
+        return None
+
+    return RunStatePatchIssue(
+        reason=MISSING_NUMERIC_RESOLUTION,
+        path=edit_path,
+        message="Run State Patch persists a derived number without a rule or fallback trace.",
+        edit=edit,
+    )
 
 
 def _missing_rule_call_issue(edit: dict) -> RunStatePatchIssue:
