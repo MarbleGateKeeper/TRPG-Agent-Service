@@ -1943,6 +1943,114 @@ def test_register_next_run_numeric_fallback_trace_keeps_parser_valid_hyphen_path
     ]
 
 
+def test_register_next_run_numeric_fallback_trace_rejects_embedded_local_path_tokens(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
+    safe_path = "party[0].stats.gold"
+    tmp_path_token = "party[0].stats./tmp/secret"
+    home_path_token = "worldState.overlay./home/user/secret"
+
+    result = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="Only safe trace is audited.")],
+        numeric_fallback_trace=[
+            {
+                "status": "fallback-resolved",
+                "editPath": safe_path,
+                "expression": "2d6+1",
+                "seed": (
+                    "sha256:"
+                    "ffffffffffffffffffffffffffffffff"
+                    "ffffffffffffffffffffffffffffffff:0"
+                ),
+                "seedMaterial": {
+                    "runId": run.id,
+                    "turnSeq": 1,
+                    "editPath": safe_path,
+                    "nonceIndex": 0,
+                },
+                "result": 9,
+                "rolls": [4, 4],
+                "routingReason": "no_rule_package_governs_path",
+            },
+            {
+                "status": "fallback-resolved",
+                "editPath": tmp_path_token,
+                "expression": "d20",
+                "seed": (
+                    "sha256:"
+                    "11111111111111111111111111111111"
+                    "11111111111111111111111111111111:1"
+                ),
+                "seedMaterial": {
+                    "runId": run.id,
+                    "turnSeq": 1,
+                    "editPath": tmp_path_token,
+                    "nonceIndex": 1,
+                },
+                "result": 12,
+                "rolls": [12],
+                "routingReason": "no_rule_package_governs_path",
+            },
+            {
+                "status": "fallback-resolved",
+                "editPath": home_path_token,
+                "expression": "d20",
+                "seed": (
+                    "sha256:"
+                    "22222222222222222222222222222222"
+                    "22222222222222222222222222222222:2"
+                ),
+                "seedMaterial": {
+                    "runId": run.id,
+                    "turnSeq": 1,
+                    "editPath": home_path_token,
+                    "nonceIndex": 2,
+                },
+                "result": 11,
+                "rolls": [11],
+                "routingReason": "no_rule_package_governs_path",
+            },
+        ],
+    )
+    artifact = persisted_artifact(db_session, result)
+
+    package = read_run_package(artifact.path)
+    persisted_trace = package["numeric_fallback"]
+    persisted_text = json.dumps(persisted_trace, ensure_ascii=False)
+    assert "/tmp" not in persisted_text
+    assert "/home" not in persisted_text
+    assert "/Users" not in persisted_text
+    assert "secret" not in persisted_text
+    assert persisted_trace == [
+        {
+            "status": "fallback-resolved",
+            "editPath": safe_path,
+            "expression": "2d6+1",
+            "seed": (
+                "sha256:"
+                "ffffffffffffffffffffffffffffffff"
+                "ffffffffffffffffffffffffffffffff:0"
+            ),
+            "seedMaterial": {
+                "runId": run.id,
+                "turnSeq": 1,
+                "editPath": safe_path,
+                "nonceIndex": 0,
+            },
+            "result": 9,
+            "rolls": [4, 4],
+            "routingReason": "no_rule_package_governs_path",
+        }
+    ]
+
+
 def test_register_next_run_omits_numeric_fallback_member_when_no_trace(
     db_session,
     artifact_root,

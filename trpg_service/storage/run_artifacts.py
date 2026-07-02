@@ -1397,7 +1397,33 @@ def _safe_run_state_trace_path(value) -> str | None:
     root = tokens[0]
     if root not in _RUN_STATE_TRACE_ROOTS:
         return None
+    if any(
+        _path_token_contains_local_path_marker(token)
+        for token in tokens
+        if isinstance(token, str)
+    ):
+        return None
     return value
+
+
+def _path_token_contains_local_path_marker(token: str) -> bool:
+    normalized = token.replace("\\", "/")
+    if _contains_local_path_marker(token):
+        return True
+    if re.search(r"(?i)(?:^|[^A-Z0-9])[A-Z]:/", normalized):
+        return True
+    return normalized.startswith(
+        (
+            "/tmp/",
+            "/var/tmp/",
+            "/private/tmp/",
+            "/home/",
+            "/Users/",
+            "/mnt/",
+            "/workspace/",
+            "/workspaces/",
+        )
+    )
 
 
 def _safe_numeric_fallback_expression(value) -> str | None:
