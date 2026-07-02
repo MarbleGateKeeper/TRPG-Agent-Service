@@ -59,6 +59,11 @@ _RUN_STATE_COMPACTED_ROOTS = (
     "foreshadowState",
     "contentExtensions",
 )
+_RUN_STATE_RECURSIVE_COMPACT_PREFIXES = (
+    ("worldState", "overlay"),
+    ("campaignProgress",),
+    ("position",),
+)
 _RUN_HISTORY_TOKENIZER = HeuristicTokenizer()
 _HISTORY_RECAP_LIMIT = 10
 _HISTORY_RECAP_EXCERPT_CHARS = 180
@@ -1423,19 +1428,32 @@ def _compact_run_state_append_roots(
         value = run_state.get(root)
         if not isinstance(value, list):
             continue
-        original_count = len(value)
-        if original_count <= keep_window:
-            continue
-        kept = value[-keep_window:]
-        run_state[root] = kept
-        compacted_roots.append(
-            {
-                "root": root,
-                "originalCount": original_count,
-                "droppedCount": original_count - len(kept),
-                "keptCount": len(kept),
-            }
+        _compact_run_state_list_at_path(
+            run_state,
+            root,
+            (root,),
+            keep_window,
+            compacted_roots,
         )
+    for prefix in _RUN_STATE_RECURSIVE_COMPACT_PREFIXES:
+        value = _value_at_run_state_path(run_state, prefix)
+        if isinstance(value, dict | list):
+            _compact_run_state_descendant_lists(
+                value,
+                prefix,
+                keep_window,
+                compacted_roots,
+            )
+    party = run_state.get("party")
+    if isinstance(party, list):
+        for index, member in enumerate(party):
+            if isinstance(member, dict | list):
+                _compact_run_state_descendant_lists(
+                    member,
+                    ("party", index),
+                    keep_window,
+                    compacted_roots,
+                )
     if not compacted_roots:
         return None
     return {
@@ -1444,6 +1462,87 @@ def _compact_run_state_append_roots(
         "keepWindow": keep_window,
         "compactedRoots": compacted_roots,
     }
+
+
+def _value_at_run_state_path(value: dict, path: tuple[str | int, ...]):
+    current = value
+    for part in path:
+        if isinstance(current, dict) and isinstance(part, str):
+            current = current.get(part)
+            continue
+        if isinstance(current, list) and isinstance(part, int) and 0 <= part < len(current):
+            current = current[part]
+            continue
+        return None
+    return current
+
+
+def _compact_run_state_descendant_lists(
+    value,
+    path: tuple[str | int, ...],
+    keep_window: int,
+    compacted_roots: list[dict],
+) -> None:
+    if isinstance(value, dict):
+        for key in list(value.keys()):
+            child = value.get(key)
+            child_path = (*path, key)
+            if isinstance(child, list):
+                _compact_run_state_list_at_path(
+                    value,
+                    key,
+                    child_path,
+                    keep_window,
+                    compacted_roots,
+                )
+                child = value.get(key)
+            if isinstance(child, dict | list):
+                _compact_run_state_descendant_lists(
+                    child,
+                    child_path,
+                    keep_window,
+                    compacted_roots,
+                )
+        return
+    if isinstance(value, list):
+        for index, child in enumerate(value):
+            if isinstance(child, dict | list):
+                _compact_run_state_descendant_lists(
+                    child,
+                    (*path, index),
+                    keep_window,
+                    compacted_roots,
+                )
+
+
+def _compact_run_state_list_at_path(
+    parent: dict,
+    key: str,
+    path: tuple[str | int, ...],
+    keep_window: int,
+    compacted_roots: list[dict],
+) -> None:
+    value = parent.get(key)
+    if not isinstance(value, list):
+        return
+    original_count = len(value)
+    if original_count <= keep_window:
+        return
+    kept = value[-keep_window:]
+    parent[key] = kept
+    compacted_roots.append(
+        {
+            "root": str(path[0]),
+            "path": _run_state_audit_path(path),
+            "originalCount": original_count,
+            "droppedCount": original_count - len(kept),
+            "keptCount": len(kept),
+        }
+    )
+
+
+def _run_state_audit_path(path: tuple[str | int, ...]) -> str:
+    return ".".join(str(part) for part in path)
 
 
 def _write_run_state_package(

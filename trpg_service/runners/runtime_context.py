@@ -2355,6 +2355,12 @@ def bounded_runtime_context_fallback(
         budget.max_member_tokens,
         truncated_members,
     )
+    selected_tool_results = tuple(list(tool_results)[-budget.max_tool_rounds:])
+    selected_tools = _fit_tool_results(
+        selected_tool_results,
+        budget.max_member_tokens,
+        truncated_members,
+    )
     base_context = BudgetedRuntimeContext(
         run_id=run_id,
         source_artifacts=tuple(
@@ -2380,7 +2386,7 @@ def bounded_runtime_context_fallback(
                 budget.max_recent_log_entries,
             )
         },
-        tool_results=tuple(list(tool_results)[-budget.max_tool_rounds:]),
+        tool_results=selected_tools,
         diagnostics=RuntimeContextDiagnostics(
             budget=budget,
             token_estimate=0,

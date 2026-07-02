@@ -444,6 +444,135 @@ def test_non_log_append_roots_are_compacted_with_audit_member(
     )
 
 
+def test_nested_allowed_append_lists_are_compacted_with_audit_member(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    trimmed_path = r"D:\Workspace\TRIMMED_NESTED_RUN_STATE_SENTINEL\overlay.json"
+    trimmed_secret = "TRIMMED_NESTED_RUN_STATE_SECRET_SHOULD_NOT_LEAK"
+    run, _artifact = create_run_from_state(
+        db_session,
+        tmp_path,
+        base_run_state(
+            worldState={
+                "basePins": [],
+                "overlay": {
+                    "events": [
+                        {
+                            "id": f"old-event-{index}",
+                            "note": trimmed_secret,
+                            "sourcePath": trimmed_path,
+                        }
+                        for index in range(4)
+                    ]
+                },
+            },
+            campaignProgress={
+                "openThreads": [
+                    {
+                        "id": f"old-thread-{index}",
+                        "note": trimmed_secret,
+                        "sourcePath": trimmed_path,
+                    }
+                    for index in range(4)
+                ]
+            },
+            party=[
+                {
+                    "id": "pc1",
+                    "seatId": "s1",
+                    "name": "Lin",
+                    "conditions": [
+                        {
+                            "id": f"old-condition-{index}",
+                            "note": trimmed_secret,
+                            "sourcePath": trimmed_path,
+                        }
+                        for index in range(4)
+                    ],
+                }
+            ],
+        ),
+    )
+
+    final_artifact = None
+    for turn in range(1, KEEP_WINDOW + 7):
+        result = register_next_run_after_turn(
+            session=db_session,
+            artifact_root=artifact_root,
+            run_id=run.id,
+            messages=[
+                {
+                    "seat": "s1",
+                    "channel": "public",
+                    "text": f"Append nested state turn {turn}",
+                    "messageId": f"m_nested_append_{turn}",
+                }
+            ],
+            envelopes=[AudienceEnvelope(kind="public", text=f"Outcome {turn}")],
+            run_state_patch={
+                "edits": [
+                    {
+                        "op": "add",
+                        "path": "worldState.overlay.events",
+                        "value": {
+                            "id": f"event-{turn}",
+                            "text": "overlay event " + ("x" * 250),
+                        },
+                    },
+                    {
+                        "op": "add",
+                        "path": "campaignProgress.openThreads",
+                        "value": {
+                            "id": f"thread-{turn}",
+                            "text": "open thread " + ("y" * 250),
+                        },
+                    },
+                    {
+                        "op": "add",
+                        "path": "party.0.conditions",
+                        "value": {
+                            "id": f"condition-{turn}",
+                            "text": "party condition " + ("z" * 250),
+                        },
+                    },
+                ]
+            },
+        )
+        final_artifact = persisted_artifact(db_session, result)
+
+    assert final_artifact is not None
+    package = read_run_package(final_artifact.path)
+    gm_state = package["gm_state"]
+    assert len(gm_state["worldState"]["overlay"]["events"]) <= KEEP_WINDOW
+    assert len(gm_state["campaignProgress"]["openThreads"]) <= KEEP_WINDOW
+    assert len(gm_state["party"][0]["conditions"]) <= KEEP_WINDOW
+    assert len(package["public_state_text"]) < DOCUMENTED_CEILING_BYTES
+    assert trimmed_secret not in json.dumps(gm_state, ensure_ascii=False)
+    assert trimmed_path not in json.dumps(gm_state, ensure_ascii=False)
+
+    audit = package["run_state_compaction"]
+    assert audit is not None
+    records = {record["path"]: record for record in audit["compactedRoots"]}
+    assert {
+        "worldState.overlay.events",
+        "campaignProgress.openThreads",
+        "party.0.conditions",
+    } <= set(records)
+    for path in (
+        "worldState.overlay.events",
+        "campaignProgress.openThreads",
+        "party.0.conditions",
+    ):
+        assert records[path]["root"] == path.split(".")[0]
+        assert records[path]["droppedCount"] > 0
+        assert records[path]["keptCount"] <= KEEP_WINDOW
+    audit_text = json.dumps(audit, ensure_ascii=False)
+    assert trimmed_secret not in audit_text
+    assert trimmed_path not in audit_text
+
+
 def test_history_summary_records_per_log_raw_boundaries_for_dense_logs(
     db_session,
     artifact_root,

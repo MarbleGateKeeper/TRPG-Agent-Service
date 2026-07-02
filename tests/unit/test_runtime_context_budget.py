@@ -1014,6 +1014,42 @@ def test_tool_results_are_individually_capped_before_prompt_injection(tmp_path):
     )
 
 
+def test_fallback_context_caps_tool_results_even_when_total_context_fits():
+    budget = RuntimeContextBudget(max_context_tokens=9000, max_member_tokens=120)
+    large_payload = "fallback工具结果无空格" * 500 + "FALLBACK_TOOL_FULL_SENTINEL_TAIL"
+    tool_result = {
+        "requestId": "fallback_web_1",
+        "tool": "search_web",
+        "status": "readable",
+        "results": [{"title": "Fallback Storm Gate", "snippet": large_payload}],
+    }
+
+    context = runtime_context_module.bounded_runtime_context_fallback(
+        run_id="run_1",
+        input_artifact_ids=["prepared.v1"],
+        prepared_package_paths=[],
+        current_run_state={"sessionLog": []},
+        messages=[],
+        tool_results=[tool_result],
+        budget=budget,
+        reason="artifact_package_unreadable",
+    )
+    payload = context.to_prompt_payload()
+    fitted_tool_result = payload["toolResults"][0]
+    fitted_json = json.dumps(fitted_tool_result, ensure_ascii=False)
+
+    assert fitted_tool_result["requestId"] == "fallback_web_1"
+    assert fitted_tool_result["truncated"] is True
+    assert fitted_tool_result["truncationReason"] == TOOL_RESULT_TRUNCATED
+    assert "FALLBACK_TOOL_FULL_SENTINEL_TAIL" not in fitted_json
+    assert estimate_tokens(fitted_tool_result) <= budget.max_member_tokens
+    assert any(
+        member["member_id"] == "toolResult:fallback_web_1"
+        and member["reason"] == TOOL_RESULT_TRUNCATED
+        for member in payload["diagnostics"]["truncated_members"]
+    )
+
+
 def test_table_state_cap_preserves_core_fields_when_bespoke_precedes_party(tmp_path):
     package_path = _prepared_session_package(tmp_path)
     run_state = {
