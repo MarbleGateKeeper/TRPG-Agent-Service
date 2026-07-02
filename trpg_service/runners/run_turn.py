@@ -4,7 +4,12 @@ from pathlib import Path
 import json
 import re
 
-from trpg_service.artifact_packages.models import ArtifactPackageError
+from trpg_service.artifact_packages.contracts import (
+    PREPARED_SESSION_TO_RUN_V1,
+    package_satisfies_contract,
+)
+from trpg_service.artifact_packages.models import ArtifactPackageError, AudienceContext
+from trpg_service.artifact_packages.reader import ArtifactPackageReader
 from trpg_service.ai.providers.base import ModelProvider, ModelRequest
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.runners.rule_abi import RuleAbi, load_rule_abis_from_package
@@ -578,11 +583,25 @@ def _extend_runtime_context_diagnostics(
 
 def _reject_non_v1_prepared_bundle_paths(prepared_bundle_paths: list) -> None:
     for path in prepared_bundle_paths:
-        if not is_artifact_package_v1(path):
+        if not _is_prepared_session_run_package(path):
             raise RunContextError(
-                "run_turn_output requires artifact-package-v1 prepared packages; "
-                f"rejected non-v1 prepared bundle: {path}"
+                "run_turn_output requires artifact-package-v1 prepared-session "
+                "run handoff packages satisfying prepared-session-to-run-v1; "
+                f"rejected prepared bundle path: {path}"
             )
+
+
+def _is_prepared_session_run_package(path) -> bool:
+    if not is_artifact_package_v1(path):
+        return False
+    try:
+        return package_satisfies_contract(
+            ArtifactPackageReader(path),
+            PREPARED_SESSION_TO_RUN_V1,
+            AudienceContext(group_id="run", roles=frozenset({"group", "gm", "audit"})),
+        )
+    except (OSError, ValueError):
+        return False
 
 
 def _load_rule_abis(prepared_paths: list) -> tuple[RuleAbi, ...]:

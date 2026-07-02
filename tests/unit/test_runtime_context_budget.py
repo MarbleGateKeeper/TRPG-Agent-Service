@@ -375,6 +375,7 @@ def _prepared_session_package(
     group_private_json_read_ref: str | None = None,
     include_invisible_read_first_member: bool = False,
     bad_index_refs: bool = False,
+    include_missing_read_on_demand_ref: bool = False,
     bad_relevant_pointer: bool = False,
     omit_group_id: bool = False,
     npc_entity_id: str = "npc_warden",
@@ -460,6 +461,13 @@ def _prepared_session_package(
             visibility="gm",
             summary="Initial GM run state.",
             read_priority="read-first",
+        ),
+        _member(
+            "validation.prepared-session",
+            path="audit/validation-prepared-session.json",
+            role="validation-report",
+            visibility="group",
+            summary="Prepared-session validation passed.",
         ),
         _member(
             private_s1_member_id,
@@ -564,6 +572,7 @@ def _prepared_session_package(
         VisibilityRule(member="scenario.carried", audience="group"),
         VisibilityRule(member="run.initial-public", audience="group"),
         VisibilityRule(member="run.initial-gm", audience="gm"),
+        VisibilityRule(member="validation.prepared-session", audience="group"),
         VisibilityRule(
             member=private_s1_member_id,
             audience="seat",
@@ -599,6 +608,7 @@ def _prepared_session_package(
         "scenario.carried": scenario_content,
         "run.initial-public": {"weather": "storm", "clock": "night"},
         "run.initial-gm": initial_gm_run_state or {"gmOnly": "The gate ward is unstable."},
+        "validation.prepared-session": {"ok": True},
         "rule.manifest": rule_manifest,
     }
     if unsupported_private_media:
@@ -788,18 +798,20 @@ def _prepared_session_package(
                 "summary": "Private scene chunk ref",
             }
         )
+    read_on_demand_refs = [
+        private_s1_read_ref or read_on_demand_private_selector,
+        *([] if read_first_rule_only else ["rule.manifest"]),
+        *(
+            ["background.optional"]
+            if include_optional_background
+            else []
+        ),
+    ]
+    if include_missing_read_on_demand_ref:
+        read_on_demand_refs.append("scenario.missing-required")
     run_read_profile = {
         "readFirst": "session.public" if malformed_run_read_first else read_first_refs,
-        "readOnDemand": "rule.manifest" if malformed_run_read_on_demand else [
-            private_s1_read_ref or read_on_demand_private_selector,
-            *([] if read_first_rule_only else ["rule.manifest"]),
-            *(
-                ["background.optional"]
-                if include_optional_background
-                else []
-            ),
-            "scenario.missing-required",
-        ],
+        "readOnDemand": "rule.manifest" if malformed_run_read_on_demand else read_on_demand_refs,
         "optionalRefs": [private_s1_read_ref or read_on_demand_private_selector],
     }
     read_profiles = {"run": run_read_profile}
@@ -1828,7 +1840,10 @@ def test_runtime_context_builder_dereferences_generic_chunk_ref_for_current_scen
 
 
 def test_runtime_context_builder_records_missing_ai_index_refs(tmp_path):
-    package_path = _prepared_session_package(tmp_path)
+    package_path = _prepared_session_package(
+        tmp_path,
+        include_missing_read_on_demand_ref=True,
+    )
 
     context = _build_prepared_context(package_path)
     payload = context.to_prompt_payload()
@@ -1977,6 +1992,7 @@ def test_runtime_context_builder_preserves_compact_diagnostics_when_budget_is_ti
         tmp_path,
         include_unsupported_media=True,
         large_unsupported_summary=True,
+        include_missing_read_on_demand_ref=True,
     )
     budget = RuntimeContextBudget(
         max_prompt_tokens=400,
@@ -2007,7 +2023,10 @@ def test_runtime_context_builder_preserves_compact_diagnostics_when_budget_is_ti
 
 
 def test_runtime_context_builder_preserves_all_compact_diagnostics_when_budget_is_tight(tmp_path):
-    package_path = _prepared_session_package(tmp_path)
+    package_path = _prepared_session_package(
+        tmp_path,
+        include_missing_read_on_demand_ref=True,
+    )
     budget = RuntimeContextBudget(
         max_prompt_tokens=400,
         max_context_tokens=283,

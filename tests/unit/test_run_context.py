@@ -481,6 +481,233 @@ def write_obsidian_runtime_rule_package(
     return ArtifactPackageWriter(path.parent).write(spec, file_name=path.name).path
 
 
+def write_obsidian_prepared_session_rule_package(
+    path: Path,
+    *,
+    include_edits: bool = False,
+) -> Path:
+    engine_body = (
+        "def resolve(request, state):\n"
+        "    result = {\n"
+        "        'total': request.get('rollTotal'),\n"
+        "        'outcome': 'clean-success' if request.get('rollTotal', 0) >= 10 else 'cost',\n"
+        "    }\n"
+        "    scene = state.get('position', {}).get('scene')\n"
+        "    if scene is not None:\n"
+        "        result['scene'] = scene\n"
+    )
+    if include_edits:
+        engine_body += (
+            "    result['edits'] = [\n"
+            "        {\n"
+            "            'op': 'add',\n"
+            "            'path': 'worldState.overlay.clocks',\n"
+            "            'value': {'id': 'rule-clock', 'ticks': 1},\n"
+            "        }\n"
+            "    ]\n"
+            "    result['trace'] = {\n"
+            "        'ruleRef': 'obsidian-d6.check',\n"
+            "        'trace': {'total': request.get('rollTotal')},\n"
+            "    }\n"
+        )
+    engine_body += "    return result\n"
+    return write_prepared_session_rule_package(
+        path,
+        package_id="obsidian-d6",
+        title="Obsidian D6",
+        entry_text=engine_body,
+        controlled_paths=["worldState.overlay.clocks"],
+        request_schema={
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string"},
+                "actor": {"type": "string"},
+                "stat": {"type": "string"},
+                "rollTotal": {"type": "integer"},
+            },
+        },
+        result_schema={
+            "type": "object",
+            "properties": {
+                "total": {"type": "integer"},
+                "outcome": {"type": "string"},
+                "scene": {"type": "string"},
+                "edits": {"type": "array"},
+                "trace": {
+                    "type": "object",
+                    "properties": {
+                        "ruleRef": {"type": "string"},
+                        "trace": {
+                            "type": "object",
+                            "properties": {"total": {"type": "integer"}},
+                        },
+                    },
+                },
+            },
+        },
+    )
+
+
+def write_risk_die_prepared_session_rule_package(path: Path) -> Path:
+    return write_prepared_session_rule_package(
+        path,
+        package_id="risk-die",
+        title="Risk Die",
+        entry_text="def resolve(request, state):\n    return {'edits': [], 'trace': {}}\n",
+        controlled_paths=["party.*.stats.hp"],
+        request_schema={"type": "object", "properties": {}},
+        result_schema={
+            "type": "object",
+            "properties": {
+                "edits": {"type": "array"},
+                "trace": {"type": "object"},
+            },
+        },
+    )
+
+
+def write_prepared_session_rule_package(
+    path: Path,
+    *,
+    package_id: str,
+    title: str,
+    entry_text: str,
+    controlled_paths: list[str],
+    request_schema: dict,
+    result_schema: dict,
+) -> Path:
+    rule_root = f"rules/{package_id}"
+    rule_manifest_path = f"{rule_root}/rule.json"
+    rule_entry_path = f"{rule_root}/engine.py"
+    request_schema_path = f"{rule_root}/schemas/request.schema.json"
+    result_schema_path = f"{rule_root}/schemas/result.schema.json"
+    rule_engine = {
+        "runtime": {
+            "language": "python",
+            "entryMemberId": "rule.entry",
+            "timeoutMs": 5000,
+            "network": "deny",
+            "filesystem": "package-readonly",
+        },
+        "exports": {
+            "resolve": {
+                "requestSchemaMemberId": "rule.request-schema",
+                "resultSchemaMemberId": "rule.result-schema",
+            }
+        },
+        "controlledPaths": controlled_paths,
+    }
+    manifest = ArtifactManifest(
+        artifact_format_version="1.0",
+        package_kind="artifact-package",
+        domain_type="prepared-session",
+        schema_version="1.0",
+        id=f"prepared.{package_id}",
+        title=f"{title} Prepared Session",
+        stage=PackageStage(produced_by="prepare", handoff_to="run"),
+        primary_member_id="session.public",
+        created_at=datetime(2026, 6, 29, tzinfo=timezone.utc),
+        source={"type": "unit-test", "groupId": "run"},
+        capabilities={"canRun": True},
+        dependencies=[
+            {
+                "role": "rule-engine",
+                "package": package_id,
+                "version": "1.0",
+                "file": rule_manifest_path,
+                "members": [
+                    rule_manifest_path,
+                    rule_entry_path,
+                    request_schema_path,
+                    result_schema_path,
+                ],
+                "ruleEngine": rule_engine,
+            }
+        ],
+    )
+    spec = ArtifactPackageSpec(
+        manifest=manifest,
+        members=[
+            _prepared_member("session.public", "content/session-public.json", "session-public"),
+            _prepared_member("scenario.carried", "content/scenario.json", "scenario"),
+            _prepared_member("run.initial-public", "runtime/initial-public.json", "run-public"),
+            _prepared_member("run.initial-gm", "runtime/initial-gm.json", "run-gm"),
+            _prepared_member(
+                "validation.prepared-session",
+                "audit/validation-prepared-session.json",
+                "validation-report",
+            ),
+            _runtime_rule_member("rule.manifest", rule_manifest_path, "rule-package-manifest"),
+            _runtime_rule_member("rule.entry", rule_entry_path, "rule-entry"),
+            _runtime_rule_member(
+                "rule.request-schema",
+                request_schema_path,
+                "rule-schema",
+            ),
+            _runtime_rule_member(
+                "rule.result-schema",
+                result_schema_path,
+                "rule-schema",
+            ),
+        ],
+        ai_index={
+            "readProfiles": {
+                "run": {
+                    "readFirst": [
+                        "session.public",
+                        "scenario.carried",
+                        "run.initial-public",
+                        "run.initial-gm",
+                        "validation.prepared-session",
+                    ],
+                    "readOnDemand": [],
+                }
+            }
+        },
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[
+                VisibilityRule(member="session.public", audience="group"),
+                VisibilityRule(member="scenario.carried", audience="group"),
+                VisibilityRule(member="run.initial-public", audience="group"),
+                VisibilityRule(member="run.initial-gm", audience="gm"),
+                VisibilityRule(member="validation.prepared-session", audience="group"),
+                VisibilityRule(member="rule.*", audience="group"),
+                VisibilityRule(member="rule.*", audience="service"),
+                VisibilityRule(member="rule.*", audience="audit"),
+            ],
+        ),
+        provenance={"type": "unit-test"},
+        member_contents={
+            "session.public": {"sessionId": "sess_1", "summary": "Rule test session."},
+            "scenario.carried": {"id": "scenario.rule-test"},
+            "run.initial-public": {},
+            "run.initial-gm": {},
+            "validation.prepared-session": {"ok": True},
+            "rule.manifest": {"meta": {"id": package_id, "version": "1.0", "title": title}},
+            "rule.entry": entry_text,
+            "rule.request-schema": request_schema,
+            "rule.result-schema": result_schema,
+        },
+    )
+    return ArtifactPackageWriter(path.parent).write(spec, file_name=path.name).path
+
+
+def _prepared_member(member_id: str, path: str, role: str) -> ArtifactMember:
+    return ArtifactMember(
+        id=member_id,
+        path=path,
+        role=role,
+        media_type="application/json",
+        schema=None,
+        sha256="",
+        size_bytes=0,
+        visibility="group",
+        summary=member_id,
+        read_priority="read-first",
+    )
+
+
 def _runtime_rule_member(member_id: str, path: str, role: str) -> ArtifactMember:
     return ArtifactMember(
         id=member_id,
@@ -1579,8 +1806,8 @@ async def test_run_turn_runner_lets_model_request_web_search_before_narrating(tm
 
 @pytest.mark.asyncio
 async def test_run_turn_runner_lets_model_request_rule_resolution_before_narrating(tmp_path):
-    package = write_obsidian_runtime_rule_package(
-        tmp_path / "obsidian-d6.artifact-package.zip"
+    package = write_obsidian_prepared_session_rule_package(
+        tmp_path / "obsidian-d6-prepared.artifact-package.zip"
     )
     provider = SequencedProvider(
         [
@@ -1630,8 +1857,8 @@ async def test_run_turn_runner_lets_model_request_rule_resolution_before_narrati
 
 @pytest.mark.asyncio
 async def test_run_turn_runner_allows_chained_model_tool_requests(tmp_path):
-    package = write_obsidian_runtime_rule_package(
-        tmp_path / "obsidian-d6.artifact-package.zip",
+    package = write_obsidian_prepared_session_rule_package(
+        tmp_path / "obsidian-d6-prepared.artifact-package.zip",
         include_edits=True,
     )
     provider = SequencedProvider(
@@ -1732,8 +1959,8 @@ async def test_run_turn_runner_allows_chained_model_tool_requests(tmp_path):
 
 @pytest.mark.asyncio
 async def test_run_turn_runner_merges_rule_engine_edits_and_trace_into_patch(tmp_path):
-    package = write_obsidian_runtime_rule_package(
-        tmp_path / "obsidian-d6.artifact-package.zip",
+    package = write_obsidian_prepared_session_rule_package(
+        tmp_path / "obsidian-d6-prepared.artifact-package.zip",
         include_edits=True,
     )
     provider = SequencedProvider(
@@ -1797,8 +2024,8 @@ async def test_run_turn_runner_merges_rule_engine_edits_and_trace_into_patch(tmp
 async def test_run_turn_runner_preserves_model_rule_trace_when_merging_rule_engine_trace(
     tmp_path,
 ):
-    package = write_obsidian_runtime_rule_package(
-        tmp_path / "obsidian-d6.artifact-package.zip",
+    package = write_obsidian_prepared_session_rule_package(
+        tmp_path / "obsidian-d6-prepared.artifact-package.zip",
         include_edits=True,
     )
     provider = SequencedProvider(
@@ -1879,8 +2106,8 @@ async def test_run_turn_runner_preserves_model_rule_trace_when_merging_rule_engi
 
 @pytest.mark.asyncio
 async def test_run_turn_runner_repairs_malformed_model_patch_even_with_rule_patch(tmp_path):
-    package = write_obsidian_runtime_rule_package(
-        tmp_path / "obsidian-d6.artifact-package.zip",
+    package = write_obsidian_prepared_session_rule_package(
+        tmp_path / "obsidian-d6-prepared.artifact-package.zip",
         include_edits=True,
     )
     provider = SequencedProvider(
@@ -2010,7 +2237,9 @@ async def test_run_turn_runner_extracts_patch_without_delivering_it():
 
 @pytest.mark.asyncio
 async def test_run_turn_runner_strips_missing_rule_patch_without_blocking_narration(tmp_path):
-    package = write_runtime_rule_package(tmp_path / "risk-die.artifact-package.zip")
+    package = write_risk_die_prepared_session_rule_package(
+        tmp_path / "risk-die-prepared.artifact-package.zip"
+    )
     provider = RecordingProvider(
         json.dumps(
             {
@@ -2070,7 +2299,9 @@ async def test_run_turn_runner_strips_missing_rule_patch_without_blocking_narrat
 
 @pytest.mark.asyncio
 async def test_run_turn_runner_persists_rule_tool_edits_with_trace(tmp_path):
-    package = write_runtime_rule_package(tmp_path / "risk-die.artifact-package.zip")
+    package = write_risk_die_prepared_session_rule_package(
+        tmp_path / "risk-die-prepared.artifact-package.zip"
+    )
     provider = SequencedProvider(
         [
             json.dumps(
