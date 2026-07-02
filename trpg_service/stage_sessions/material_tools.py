@@ -24,6 +24,10 @@ from trpg_service.artifact_packages.contracts import (
     package_satisfies_contract,
 )
 from trpg_service.materials import UrlMaterialFetcher
+from trpg_service.runners.runtime_context import (
+    TOOL_RESULT_TRUNCATED,
+    _truncate_value_to_token_budget,
+)
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import get_artifact
@@ -282,17 +286,19 @@ class StageMaterialTools:
                 offset = _non_negative_int(material_ref.get("offset"), default=0)
                 limit = _positive_int(material_ref.get("limit"), default=12000)
                 fragment = text[offset : offset + limit]
-                return {
-                    "requestId": request_id,
-                    "status": "readable",
-                    "artifactId": artifact.id,
-                    "kind": artifact.kind,
-                    "fileName": path.name,
-                    "offset": offset,
-                    "limit": limit,
-                    "truncated": offset + limit < len(text),
-                    "text": fragment,
-                }
+                return _with_truncation_reason(
+                    {
+                        "requestId": request_id,
+                        "status": "readable",
+                        "artifactId": artifact.id,
+                        "kind": artifact.kind,
+                        "fileName": path.name,
+                        "offset": offset,
+                        "limit": limit,
+                        "truncated": offset + limit < len(text),
+                        "text": fragment,
+                    }
+                )
             if artifact.kind == "artifact-package":
                 return self._read_artifact_package_material(
                     request_id,
@@ -412,16 +418,25 @@ class StageMaterialTools:
             }
         member_payload = _artifact_package_member_summary(result.member)
         if result.json is not None:
-            member_payload["json"] = result.json
+            bounded_json, truncated = _bounded_json_tool_result(
+                result.json,
+                _BUNDLE_TEXT_MEMBER_LIMIT,
+            )
+            member_payload["json"] = bounded_json
+            member_payload["truncated"] = truncated
+            if truncated:
+                member_payload["truncationReason"] = TOOL_RESULT_TRUNCATED
         elif result.text is not None:
             member_payload["text"] = result.text
             member_payload["offset"] = offset
             member_payload["limit"] = limit or _BUNDLE_TEXT_MEMBER_LIMIT
             member_payload["truncated"] = offset + len(result.bytes) < result.member.size_bytes
+            _annotate_truncation_reason(member_payload)
         else:
             member_payload["status"] = "binary"
             member_payload["bytesRead"] = len(result.bytes)
             member_payload["truncated"] = offset + len(result.bytes) < result.member.size_bytes
+            _annotate_truncation_reason(member_payload)
         return {
             "requestId": request_id,
             "status": "readable",
@@ -561,13 +576,15 @@ class StageMaterialTools:
         offset = max(0, offset)
         limit = max(1, limit)
         fragment = text[offset : offset + limit]
-        return {
-            **result,
-            "text": fragment,
-            "offset": offset,
-            "limit": limit,
-            "truncated": offset + limit < len(text),
-        }
+        return _with_truncation_reason(
+            {
+                **result,
+                "text": fragment,
+                "offset": offset,
+                "limit": limit,
+                "truncated": offset + limit < len(text),
+            }
+        )
 
     def _get_artifact(self, artifact_id: str):
         if self.engine is None:
@@ -597,6 +614,33 @@ def _positive_int(value, default: int, maximum: int | None = None) -> int:
     if maximum is not None:
         return min(parsed, maximum)
     return parsed
+
+
+def _bounded_json_tool_result(value, limit: int) -> tuple[object, bool]:
+    if _json_tool_result_size(value) <= limit:
+        return value, False
+    token_budget = max(1, limit // 4)
+    bounded = _truncate_value_to_token_budget(value, token_budget)
+    while _json_tool_result_size(bounded) > limit and token_budget > 1:
+        token_budget = max(1, token_budget // 2)
+        bounded = _truncate_value_to_token_budget(value, token_budget)
+    if _json_tool_result_size(bounded) > limit:
+        return {"_truncated": True}, True
+    return bounded, True
+
+
+def _json_tool_result_size(value) -> int:
+    return len(json.dumps(value, ensure_ascii=False))
+
+
+def _with_truncation_reason(payload: dict) -> dict:
+    _annotate_truncation_reason(payload)
+    return payload
+
+
+def _annotate_truncation_reason(payload: dict) -> None:
+    if payload.get("truncated") is True:
+        payload["truncationReason"] = TOOL_RESULT_TRUNCATED
 
 
 def _contract_name(value) -> str:

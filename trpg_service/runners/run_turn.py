@@ -55,7 +55,6 @@ from trpg_service.runners.tool_loop import has_tool_requests, run_tool_requests
 _RUN_STATE_PATCH_FENCE = "```trpg-run-state-patch"
 _WITHHELD_AUDIENCE_TEXT = "Unroutable audience-labelled output withheld."
 _MENTIONED_ID_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_.:-]{1,80}\b")
-_DEFAULT_MAX_OUTPUT_TOKENS = 1500
 _MIN_REPAIR_EXCERPT_CHARS = 0
 
 
@@ -137,7 +136,7 @@ class RunTurnRunner:
                     run_id=run_id,
                     budgeted_context=budgeted_context,
                 ),
-                max_output_tokens=_DEFAULT_MAX_OUTPUT_TOKENS,
+                max_output_tokens=budget.max_output_tokens,
             )
         )
         _record_prompt_total(
@@ -185,7 +184,7 @@ class RunTurnRunner:
                         budgeted_context=budgeted_context,
                         material_tool_round=tool_round,
                     ),
-                    max_output_tokens=_DEFAULT_MAX_OUTPUT_TOKENS,
+                    max_output_tokens=budget.max_output_tokens,
                 )
             )
             _record_prompt_total(
@@ -233,7 +232,7 @@ class RunTurnRunner:
                 messages=repair_messages,
                 temperature=0.2,
                 metadata={"repairOf": run_id},
-                max_output_tokens=_DEFAULT_MAX_OUTPUT_TOKENS,
+                max_output_tokens=budgeted_context.diagnostics.budget.max_output_tokens,
             )
         )
         _record_prompt_total(

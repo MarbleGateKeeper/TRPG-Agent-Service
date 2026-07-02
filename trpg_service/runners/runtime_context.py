@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import os
 import re
 from pathlib import Path
@@ -40,6 +39,7 @@ class RuntimeContextBudget:
     max_member_tokens: int = 1200
     max_recent_log_entries: int = 8
     max_tool_rounds: int = 3
+    max_output_tokens: int = 1500
 
     def to_json_dict(self) -> dict[str, int]:
         return {
@@ -48,6 +48,7 @@ class RuntimeContextBudget:
             "max_member_tokens": self.max_member_tokens,
             "max_recent_log_entries": self.max_recent_log_entries,
             "max_tool_rounds": self.max_tool_rounds,
+            "max_output_tokens": self.max_output_tokens,
         }
 
 
@@ -346,7 +347,10 @@ class RuntimeContextBuilder:
                     plan=plan,
                 )
             )
-            missing_refs.extend(_new_items(plan_missing_refs, missing_refs))
+            new_plan_missing_refs = _new_items(plan_missing_refs, missing_refs)
+            missing_refs.extend(new_plan_missing_refs)
+            for missing_ref in new_plan_missing_refs:
+                _append_ai_index_missing_diagnostic(truncated_members, missing_ref)
             for member_id in forbidden_plan_member_ids:
                 member = members_by_id.get(member_id)
                 omitted_members.append(
@@ -436,6 +440,7 @@ class RuntimeContextBuilder:
                         scenario_cache[member_id] = scenario_data
                         _record_unusable_index_pointer(
                             missing_refs,
+                            truncated_members,
                             current_scene_entry,
                             scenario_data,
                         )
@@ -444,7 +449,11 @@ class RuntimeContextBuilder:
                             current_scene_entry,
                         )
                     if current_scene is None:
-                        _append_index_missing_ref(missing_refs, current_scene_entry)
+                        _append_index_missing_ref(
+                            missing_refs,
+                            truncated_members,
+                            current_scene_entry,
+                        )
                     else:
                         current_scene = _payload_with_member_id(
                             current_scene,
@@ -486,6 +495,7 @@ class RuntimeContextBuilder:
                         current_scene_id=current_scene_id,
                         scenario_cache=scenario_cache,
                         missing_refs=missing_refs,
+                        truncated_members=truncated_members,
                         members_by_id=members_by_id,
                         omitted_members=omitted_members,
                     )
@@ -906,6 +916,8 @@ def _member_prompt_summary(
     max_member_tokens: int,
     truncated_members: list[RuntimeContextMemberDiagnostic],
 ) -> dict[str, Any]:
+    if member.role == "rule-doc":
+        _append_rule_doc_summary_only(truncated_members, member.id)
     summary: dict[str, Any] = {
         "id": member.id,
         "role": member.role,
@@ -1111,6 +1123,7 @@ def _find_scene_from_chunk_refs(
     current_scene_id: str | None,
     scenario_cache: dict[str, Any],
     missing_refs: list[str],
+    truncated_members: list[RuntimeContextMemberDiagnostic],
     members_by_id: dict[str, ArtifactMember],
     omitted_members: list[RuntimeContextMemberDiagnostic],
 ) -> tuple[dict[str, Any] | None, str | None, str | None]:
@@ -1118,12 +1131,20 @@ def _find_scene_from_chunk_refs(
         return None, None, None
     for chunk in chunk_refs:
         if not isinstance(chunk, dict):
-            _append_unique(missing_refs, "chunkRefs")
+            _append_ai_index_missing_ref(
+                missing_refs,
+                truncated_members,
+                "chunkRefs",
+            )
             continue
         chunk_id = _chunk_id(chunk)
         member_id = chunk.get("memberId")
         if not isinstance(member_id, str):
-            _append_unique(missing_refs, chunk_id or "chunkRefs")
+            _append_ai_index_missing_ref(
+                missing_refs,
+                truncated_members,
+                chunk_id or "chunkRefs",
+            )
             continue
         member = members_by_id.get(member_id)
         if _member_requires_private_seat_handling(member):
@@ -1148,7 +1169,11 @@ def _find_scene_from_chunk_refs(
             and isinstance(pointer, str)
             and _json_pointer_get(member_payload, pointer) is None
         ):
-            _append_unique(missing_refs, chunk_id)
+            _append_ai_index_missing_ref(
+                missing_refs,
+                truncated_members,
+                chunk_id,
+            )
     return None, None, None
 
 
@@ -1174,7 +1199,11 @@ def _selected_entities_from_index(
         if not isinstance(entity_id, str) or entity_id not in mentioned_ids:
             continue
         if not isinstance(member_id, str):
-            _append_unique(missing_refs, entity_id)
+            _append_ai_index_missing_ref(
+                missing_refs,
+                truncated_members,
+                entity_id,
+            )
             continue
         member = members_by_id.get(member_id)
         if _member_requires_private_seat_handling(member):
@@ -1186,10 +1215,15 @@ def _selected_entities_from_index(
             member_payload = _read_json_member(reader, member_id, audience)
             if member_payload is not None:
                 scenario_cache[member_id] = member_payload
-        _record_unusable_index_pointer(missing_refs, entry, member_payload)
+        _record_unusable_index_pointer(
+            missing_refs,
+            truncated_members,
+            entry,
+            member_payload,
+        )
         entity_payload = _entity_payload_from_entry(member_payload, entry)
         if entity_payload is None:
-            _append_index_missing_ref(missing_refs, entry)
+            _append_index_missing_ref(missing_refs, truncated_members, entry)
             entity_payload = {
                 "id": entity_id,
                 "type": entry.get("type"),
@@ -1450,23 +1484,58 @@ def _chunk_summary_payload(chunk: dict[str, Any]) -> dict[str, Any]:
 
 def _record_unusable_index_pointer(
     missing_refs: list[str],
+    truncated_members: list[RuntimeContextMemberDiagnostic],
     entry: dict[str, Any],
     member_payload: Any,
 ) -> None:
     pointer = entry.get("jsonPointer")
     if isinstance(pointer, str) and _json_pointer_get(member_payload, pointer) is None:
-        _append_index_missing_ref(missing_refs, entry)
+        _append_index_missing_ref(missing_refs, truncated_members, entry)
 
 
 def _append_index_missing_ref(
     missing_refs: list[str],
+    truncated_members: list[RuntimeContextMemberDiagnostic],
     entry: dict[str, Any],
 ) -> None:
     for key in ("id", "memberId"):
         value = entry.get(key)
         if isinstance(value, str):
-            _append_unique(missing_refs, value)
+            _append_ai_index_missing_ref(missing_refs, truncated_members, value)
             return
+
+
+def _append_ai_index_missing_ref(
+    missing_refs: list[str],
+    truncated_members: list[RuntimeContextMemberDiagnostic],
+    member_id: str,
+) -> None:
+    _append_unique(missing_refs, member_id)
+    _append_ai_index_missing_diagnostic(truncated_members, member_id)
+
+
+def _append_ai_index_missing_diagnostic(
+    truncated_members: list[RuntimeContextMemberDiagnostic],
+    member_id: str,
+) -> None:
+    truncated_members.append(
+        RuntimeContextMemberDiagnostic(
+            member_id=member_id,
+            reason=AI_INDEX_MISSING_REF,
+        )
+    )
+
+
+def _append_rule_doc_summary_only(
+    truncated_members: list[RuntimeContextMemberDiagnostic],
+    member_id: str,
+) -> None:
+    truncated_members.append(
+        RuntimeContextMemberDiagnostic(
+            member_id=member_id,
+            reason=RULE_DOC_SUMMARY_ONLY,
+        )
+    )
 
 
 def _mentioned_entity_ids(

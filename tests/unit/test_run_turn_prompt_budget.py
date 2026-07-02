@@ -161,6 +161,62 @@ async def test_repair_pass_is_bounded_and_capped(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_run_turn_uses_budget_max_output_tokens_for_all_provider_requests(
+    tmp_path,
+    monkeypatch,
+):
+    budget = RuntimeContextBudget(
+        max_prompt_tokens=12000,
+        max_context_tokens=9000,
+        max_member_tokens=1200,
+        max_recent_log_entries=8,
+        max_tool_rounds=3,
+        max_output_tokens=321,
+    )
+    _patch_run_turn_budget(monkeypatch, budget)
+    package = _prepared_session_package(tmp_path)
+    tool_request_output = json.dumps(
+        {
+            "toolRequests": [
+                {
+                    "tool": "read_material",
+                    "materialRef": {"kind": "artifact", "artifactId": "art_1"},
+                }
+            ]
+        }
+    )
+    invalid_patch_output = (
+        "〔公开〕The gate answers.\n"
+        "```trpg-run-state-patch\n"
+        '{"edits": ['
+        "\n```\n"
+    )
+    provider = SequencedProvider(
+        [
+            tool_request_output,
+            invalid_patch_output,
+            "〔公开〕The gate answers cleanly.",
+        ]
+    )
+
+    await RunTurnRunner(
+        provider=provider,
+        material_reader=lambda request: {
+            "tool": request["tool"],
+            "status": "readable",
+            "text": "Tool result.",
+        },
+    ).run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["prepared.storm-gate"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I inspect scene_gate."}],
+        prepared_bundle_paths=[package],
+    )
+
+    assert [request.max_output_tokens for request in provider.requests] == [321, 321, 321]
+
+
+@pytest.mark.asyncio
 async def test_primary_prompt_over_small_budget_is_tightened_before_send(
     tmp_path,
     monkeypatch,

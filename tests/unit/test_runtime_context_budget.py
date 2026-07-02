@@ -73,6 +73,14 @@ def test_runtime_context_budget_defaults_are_hard_limits():
     assert budget.max_member_tokens == 1200
     assert budget.max_recent_log_entries == 8
     assert budget.max_tool_rounds == 3
+    assert budget.max_output_tokens == 1500
+
+
+def test_budget_exposes_max_output_tokens():
+    budget = RuntimeContextBudget()
+
+    assert budget.max_output_tokens > 0
+    assert budget.to_json_dict()["max_output_tokens"] == budget.max_output_tokens
 
 
 def test_budgeted_runtime_context_serializes_without_local_paths_or_private_text():
@@ -217,6 +225,7 @@ def test_runtime_context_diagnostics_records_selected_omitted_and_truncated_memb
         "max_member_tokens": 1200,
         "max_recent_log_entries": 8,
         "max_tool_rounds": 3,
+        "max_output_tokens": 1500,
     }
     assert {
         OVER_CONTEXT_BUDGET,
@@ -362,6 +371,7 @@ def _prepared_session_package(
     include_optional_background: bool = False,
     large_private_context: bool = False,
     large_unsupported_summary: bool = False,
+    include_rule_doc: bool = False,
     chunk_current_scene_only: bool = False,
     generic_current_scene_chunk: bool = False,
     read_first_private_seats: bool = False,
@@ -672,6 +682,21 @@ def _prepared_session_package(
         read_first_refs.append("session.handout-text")
         visibility_rules.append(VisibilityRule(member="session.handout-text", audience="group"))
         member_contents["session.handout-text"] = "RAW_UNSUPPORTED_TEXT_SENTINEL"
+    if include_rule_doc:
+        members.append(
+            _member(
+                "rule.doc",
+                path="content/rules.md",
+                role="rule-doc",
+                visibility="group",
+                summary="Rule doc summary.",
+                read_priority="read-first",
+                media_type="text/markdown",
+            )
+        )
+        read_first_refs.append("rule.doc")
+        visibility_rules.append(VisibilityRule(member="rule.doc", audience="group"))
+        member_contents["rule.doc"] = "RULE_DOC_FULL_SENTINEL detailed rule procedure."
     if include_optional_background:
         members.append(
             _member(
@@ -2102,6 +2127,23 @@ def test_runtime_context_builder_keeps_rule_abi_summary_when_budget_is_tight(tmp
     assert estimate_tokens(payload) <= budget.max_context_tokens
 
 
+def test_runtime_context_builder_records_rule_doc_summary_only_diagnostic(tmp_path):
+    package_path = _prepared_session_package(tmp_path, include_rule_doc=True)
+
+    context = _build_prepared_context(package_path)
+    payload = context.to_prompt_payload()
+    payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    diagnostics = payload["diagnostics"]
+
+    assert payload["runStateView"]["members"]["rule.doc"]["summary"] == "Rule doc summary."
+    assert "RULE_DOC_FULL_SENTINEL" not in payload_json
+    assert any(
+        member["member_id"] == "rule.doc"
+        and member["reason"] == RULE_DOC_SUMMARY_ONLY
+        for member in diagnostics["truncated_members"]
+    )
+
+
 def test_runtime_context_builder_loads_rule_manifest_from_read_first_only(tmp_path):
     package_path = _prepared_session_package(
         tmp_path,
@@ -2197,7 +2239,7 @@ def test_runtime_context_builder_preserves_compact_diagnostics_when_budget_is_ti
     )
     budget = RuntimeContextBudget(
         max_prompt_tokens=400,
-        max_context_tokens=260,
+        max_context_tokens=290,
         max_member_tokens=45,
         max_recent_log_entries=1,
     )
@@ -2212,6 +2254,11 @@ def test_runtime_context_builder_preserves_compact_diagnostics_when_budget_is_ti
 
     assert estimate_tokens(payload) <= budget.max_context_tokens
     assert "scenario.missing-required" in diagnostics["missing_refs"]
+    assert any(
+        member["member_id"] == "scenario.missing-required"
+        and member["reason"] == AI_INDEX_MISSING_REF
+        for member in diagnostics["truncated_members"]
+    )
     assert any(
         member["reason"] == OVER_MEMBER_BUDGET
         for member in diagnostics["truncated_members"]
@@ -2230,7 +2277,7 @@ def test_runtime_context_builder_preserves_all_compact_diagnostics_when_budget_i
     )
     budget = RuntimeContextBudget(
         max_prompt_tokens=400,
-        max_context_tokens=283,
+        max_context_tokens=325,
         max_member_tokens=80,
         max_recent_log_entries=1,
     )
@@ -2246,6 +2293,11 @@ def test_runtime_context_builder_preserves_all_compact_diagnostics_when_budget_i
 
     assert estimate_tokens(payload) <= budget.max_context_tokens
     assert "scenario.missing-required" in diagnostics["missing_refs"]
+    assert any(
+        member["member_id"] == "scenario.missing-required"
+        and member["reason"] == AI_INDEX_MISSING_REF
+        for member in diagnostics["truncated_members"]
+    )
     assert "scenario.carried" in diagnostics["selected_member_ids"]
     assert "rule.manifest" in diagnostics["selected_member_ids"]
     assert "scenario.carried#scene_gate" in diagnostics["selected_chunk_ids"]
@@ -2314,9 +2366,20 @@ def test_runtime_context_builder_records_unusable_index_member_refs(tmp_path):
 
     context = _build_prepared_context(package_path)
     payload = context.to_prompt_payload()
+    diagnostics = payload["diagnostics"]
 
-    assert "scenario.bad-index-ref" in payload["diagnostics"]["missing_refs"]
-    assert "scenario.bad-chunk-ref" in payload["diagnostics"]["missing_refs"]
+    assert "scenario.bad-index-ref" in diagnostics["missing_refs"]
+    assert "scenario.bad-chunk-ref" in diagnostics["missing_refs"]
+    assert any(
+        member["member_id"] == "scenario.bad-index-ref"
+        and member["reason"] == AI_INDEX_MISSING_REF
+        for member in diagnostics["truncated_members"]
+    )
+    assert any(
+        member["member_id"] == "scenario.bad-chunk-ref"
+        and member["reason"] == AI_INDEX_MISSING_REF
+        for member in diagnostics["truncated_members"]
+    )
 
 
 def test_runtime_context_builder_records_unusable_relevant_index_entries(tmp_path):
@@ -2332,9 +2395,20 @@ def test_runtime_context_builder_records_unusable_relevant_index_entries(tmp_pat
         mentioned_ids=("npc_warden",),
     )
     payload = context.to_prompt_payload()
+    diagnostics = payload["diagnostics"]
 
-    assert "npc_warden" in payload["diagnostics"]["missing_refs"]
-    assert "chunk.scenario.main.001" in payload["diagnostics"]["missing_refs"]
+    assert "npc_warden" in diagnostics["missing_refs"]
+    assert "chunk.scenario.main.001" in diagnostics["missing_refs"]
+    assert any(
+        member["member_id"] == "npc_warden"
+        and member["reason"] == AI_INDEX_MISSING_REF
+        for member in diagnostics["truncated_members"]
+    )
+    assert any(
+        member["member_id"] == "chunk.scenario.main.001"
+        and member["reason"] == AI_INDEX_MISSING_REF
+        for member in diagnostics["truncated_members"]
+    )
 
 
 def test_runtime_context_builder_truncates_large_member_summaries(tmp_path):

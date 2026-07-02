@@ -12,7 +12,11 @@ from trpg_service.artifact_packages import (
     VisibilityPolicy,
     VisibilityRule,
 )
-from trpg_service.stage_sessions.material_tools import StageMaterialTools
+from trpg_service.runners.runtime_context import TOOL_RESULT_TRUNCATED
+from trpg_service.stage_sessions.material_tools import (
+    StageMaterialTools,
+    _BUNDLE_TEXT_MEMBER_LIMIT,
+)
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
@@ -247,6 +251,113 @@ def write_v1_scenario_package(root: Path) -> Path:
     return ArtifactPackageWriter(root).write(
         spec,
         file_name="dragon-gate.artifact-package.zip",
+    ).path
+
+
+def write_v1_large_json_package(root: Path) -> Path:
+    spec = ArtifactPackageSpec(
+        manifest=ArtifactManifest(
+            artifact_format_version="1.0",
+            package_kind="artifact-package",
+            domain_type="scenario",
+            schema_version="1.0",
+            id="scenario.large-json",
+            title="Large JSON Scenario",
+            stage=PackageStage(produced_by="build", handoff_to="prepare"),
+            primary_member_id="scenario.large",
+            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+            source={
+                "stageSessionId": "stg_large",
+                "groupId": "100",
+                "ownerUserId": "200",
+            },
+            capabilities={"canPrepare": True, "canRun": False},
+            dependencies=[],
+        ),
+        members=[
+            ArtifactMember(
+                id="scenario.large",
+                path="content/large-scenario.json",
+                role="scenario",
+                media_type="application/json",
+                schema="trpg.scenario.v1",
+                sha256="",
+                size_bytes=0,
+                visibility="group",
+                summary="Large scenario.",
+                read_priority="read-first",
+                chunking=None,
+            )
+        ],
+        ai_index={"readProfiles": {"prepare": {"readFirst": ["scenario.large"]}}},
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[VisibilityRule(member="scenario.large", audience="group")],
+        ),
+        provenance={"producingStage": "build"},
+        member_contents={
+            "scenario.large": {
+                "id": "scenario.large",
+                "body": (
+                    "JSON_HEAD "
+                    + ("oversized body " * 2000)
+                    + "JSON_FULL_SENTINEL_TAIL"
+                ),
+            }
+        },
+    )
+    return ArtifactPackageWriter(root).write(
+        spec,
+        file_name="large-json.artifact-package.zip",
+    ).path
+
+
+def write_v1_binary_package(root: Path) -> Path:
+    spec = ArtifactPackageSpec(
+        manifest=ArtifactManifest(
+            artifact_format_version="1.0",
+            package_kind="artifact-package",
+            domain_type="scenario",
+            schema_version="1.0",
+            id="scenario.binary",
+            title="Binary Scenario",
+            stage=PackageStage(produced_by="build", handoff_to="prepare"),
+            primary_member_id="scenario.binary",
+            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+            source={
+                "stageSessionId": "stg_binary",
+                "groupId": "100",
+                "ownerUserId": "200",
+            },
+            capabilities={"canPrepare": True, "canRun": False},
+            dependencies=[],
+        ),
+        members=[
+            ArtifactMember(
+                id="scenario.binary",
+                path="content/scenario.bin",
+                role="scenario",
+                media_type="application/octet-stream",
+                schema=None,
+                sha256="",
+                size_bytes=0,
+                visibility="group",
+                summary="Binary scenario.",
+                read_priority="read-first",
+                chunking=None,
+            )
+        ],
+        ai_index={"readProfiles": {"prepare": {"readFirst": ["scenario.binary"]}}},
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[VisibilityRule(member="scenario.binary", audience="group")],
+        ),
+        provenance={"producingStage": "build"},
+        member_contents={"scenario.binary": b"0123456789"},
+    )
+    return ArtifactPackageWriter(root).write(
+        spec,
+        file_name="binary.artifact-package.zip",
     ).path
 
 
@@ -660,6 +771,7 @@ def test_read_material_reads_text_artifact_slice(tmp_path):
         "offset": 0,
         "limit": 20,
         "truncated": True,
+        "truncationReason": TOOL_RESULT_TRUNCATED,
         "text": "dragon lineage notes",
     }
 
@@ -800,6 +912,80 @@ def test_read_material_reads_artifact_package_member_by_member_id(tmp_path):
     assert result["kind"] == "artifact-package"
     assert result["member"]["id"] == "scenario.main"
     assert result["member"]["json"]["meta"]["scenarioId"] == "dragon-gate"
+
+
+def test_read_material_caps_artifact_package_json_member_with_reason(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'read-v1-large-json.db'}")
+    create_tables(engine)
+    package_path = write_v1_large_json_package(tmp_path / "packages")
+    artifact_id = add_contract_artifact(
+        engine,
+        artifact_id="art_v1_large_json",
+        kind="artifact-package",
+        path=str(package_path),
+        manifest=None,
+        bundle_status="not-bundle",
+        source={"type": "build-world-stage", "groupId": "100", "ownerUserId": "200"},
+    )
+    tools = StageMaterialTools(engine=engine)
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}
+
+    result = tools.read_material(
+        {
+            "id": "read_large_json",
+            "materialRef": {
+                "kind": "artifact",
+                "artifactId": artifact_id,
+                "memberId": "scenario.large",
+            },
+        },
+        workspace,
+    )
+
+    member = result["member"]
+    serialized_json = json.dumps(member["json"], ensure_ascii=False)
+    assert result["status"] == "readable"
+    assert member["truncated"] is True
+    assert member["truncationReason"] == TOOL_RESULT_TRUNCATED
+    assert len(serialized_json) <= _BUNDLE_TEXT_MEMBER_LIMIT
+    assert "JSON_FULL_SENTINEL_TAIL" not in serialized_json
+
+
+def test_read_material_marks_truncated_artifact_package_binary_member_with_reason(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'read-v1-binary.db'}")
+    create_tables(engine)
+    package_path = write_v1_binary_package(tmp_path / "packages")
+    artifact_id = add_contract_artifact(
+        engine,
+        artifact_id="art_v1_binary",
+        kind="artifact-package",
+        path=str(package_path),
+        manifest=None,
+        bundle_status="not-bundle",
+        source={"type": "build-world-stage", "groupId": "100", "ownerUserId": "200"},
+    )
+    tools = StageMaterialTools(engine=engine)
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}
+
+    result = tools.read_material(
+        {
+            "id": "read_binary",
+            "materialRef": {
+                "kind": "artifact",
+                "artifactId": artifact_id,
+                "memberId": "scenario.binary",
+                "limit": 4,
+            },
+        },
+        workspace,
+    )
+
+    member = result["member"]
+    assert result["status"] == "readable"
+    assert member["status"] == "binary"
+    assert member["bytesRead"] == 4
+    assert member["truncated"] is True
+    assert member["truncationReason"] == TOOL_RESULT_TRUNCATED
 
 
 def test_read_material_rejects_invisible_artifact_package_member(tmp_path):
@@ -1308,6 +1494,7 @@ def test_read_material_reads_declared_bundle_dependency_member_by_path(tmp_path)
             "offset": 0,
             "limit": 11,
             "truncated": True,
+            "truncationReason": TOOL_RESULT_TRUNCATED,
         },
     }
 
