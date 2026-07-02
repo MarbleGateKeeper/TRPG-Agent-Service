@@ -114,7 +114,6 @@ class StagePrepareBundleTools:
                 source_lobby=scenario_bundle.lobby,
             )
             readiness = prepare_readiness_status(readiness_workspace)
-            readiness = _without_content_extension_payload_validation_blockers(readiness)
             if not readiness.get("ready"):
                 return {
                     "ok": False,
@@ -870,45 +869,7 @@ def _readiness_content_extension_item(item):
     extension_id = item.get("id")
     if isinstance(extension_id, str):
         extension_id = extension_id.strip()
-    return {"id": extension_id}
-
-
-def _without_content_extension_payload_validation_blockers(readiness: dict) -> dict:
-    blockers = readiness.get("sealBlockers")
-    if not isinstance(blockers, list):
-        return readiness
-    filtered_blockers = [
-        blocker
-        for blocker in blockers
-        if not _is_content_extension_payload_validation_blocker(blocker)
-    ]
-    if len(filtered_blockers) == len(blockers):
-        return readiness
-    readiness = copy.deepcopy(readiness)
-    readiness["sealBlockers"] = filtered_blockers
-    readiness["ready"] = not filtered_blockers
-    readiness["repairHints"] = sorted(
-        {
-            blocker.get("repairHint", "review_prepare_blocker")
-            for blocker in filtered_blockers
-            if isinstance(blocker, dict)
-        }
-    )
-    diagnostics = readiness.get("diagnostics")
-    if isinstance(diagnostics, dict):
-        diagnostics["blockerCount"] = len(filtered_blockers)
-    else:
-        readiness["diagnostics"] = {"blockerCount": len(filtered_blockers)}
-    return readiness
-
-
-def _is_content_extension_payload_validation_blocker(blocker) -> bool:
-    if not isinstance(blocker, dict):
-        return False
-    return blocker.get("reason") in {
-        "content_extension_validation_failed",
-        "unreadable_source_scenario",
-    } and "extensionCount" in blocker
+    return {**item, "id": extension_id}
 
 
 def _runtime_source_context(workspace: dict) -> dict:

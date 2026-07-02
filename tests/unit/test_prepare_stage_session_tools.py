@@ -1152,13 +1152,51 @@ def test_assemble_session_draft_rejects_invalid_confirmed_content_extension(tmp_
     result = tools.assemble_session_draft({}, workspace)
 
     assert result["ok"] is False
-    assert result["reason"] == "content_extension_validation_failed"
-    messages = [
-        error["message"]
-        for error in result["contentExtensionValidation"]["errors"]
+    assert result["reason"] == "prepare_not_ready"
+    assert "content_extension_validation_failed" in blocker_reasons(result)
+    validation_failures = result["readiness"]["contentExtensions"]["validationFailures"]
+    assert validation_failures == [
+        {
+            "reason": "content_extension_validation_failed",
+            "extensionCount": 1,
+            "errorCount": 2,
+        }
     ]
-    assert any("forbidden extension" in message for message in messages)
-    assert any("creation gate blocked" in message for message in messages)
+    assert "draftVersions" not in workspace
+
+
+def test_assemble_session_draft_fails_closed_on_unreadable_extension_source_even_if_later_checks_pass(
+    monkeypatch,
+):
+    tools = StagePrepareSessionTools()
+    extension = {
+        "id": "custom.background.clockmaker",
+        "type": "background",
+        "rulePackage": "obsidian-gate-core",
+        "stage": "prepare",
+        "def": {"name": "Clockmaker", "features": ["Repair old gates"]},
+    }
+    workspace = authored_prepare_workspace_with_confirmed_character()
+    workspace["prepareWorkspace"]["sourceScenario"]["path"] = (
+        "memory://dragon-gate.artifact-package.zip"
+    )
+    workspace["prepareWorkspace"]["contentExtensions"] = [extension]
+    monkeypatch.setattr(
+        StagePrepareSessionTools,
+        "_content_extension_validation_error",
+        lambda self, *args, **kwargs: None,
+    )
+
+    result = tools.assemble_session_draft({"draftId": "draft_session_1"}, workspace)
+
+    assert result["ok"] is False
+    assert result["reason"] == "prepare_not_ready"
+    blockers = result["readiness"]["sealBlockers"]
+    assert any(
+        blocker["reason"] == "unreadable_source_scenario"
+        and blocker["extensionCount"] == 1
+        for blocker in blockers
+    )
     assert "draftVersions" not in workspace
 
 

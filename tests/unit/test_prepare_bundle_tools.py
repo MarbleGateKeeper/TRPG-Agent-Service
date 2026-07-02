@@ -1273,6 +1273,72 @@ def test_seal_prepared_bundle_validates_prepare_content_extensions(tmp_path):
     assert run_public["contentExtensions"] == [extension]
 
 
+def test_seal_prepared_bundle_fails_closed_on_unreadable_extension_source_even_if_later_checks_pass(
+    tmp_path,
+    monkeypatch,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal.db'}")
+    create_tables(engine)
+    scenario_path, scenario_manifest = write_scenario_bundle_with_rule_package(
+        tmp_path / "dragon-gate.artifact-package.zip"
+    )
+    scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
+    tools = StagePrepareBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    extension = {
+        "id": "custom.background.clockmaker",
+        "type": "background",
+        "rulePackage": "obsidian-gate-core",
+        "stage": "prepare",
+        "def": {"name": "Clockmaker", "features": ["Repair old gates"]},
+    }
+    prepare_workspace = readiness_ready_prepare_workspace(scenario_artifact_id)
+    prepare_workspace["sourceScenario"]["path"] = "memory://dragon-gate.artifact-package.zip"
+    prepare_workspace["contentExtensions"] = [extension]
+    workspace = {
+        "prepareWorkspace": prepare_workspace,
+        "draftVersions": [
+            {
+                "id": "draft_session_1",
+                "draftType": "session",
+                "version": 1,
+                "title": "Dragon Gate table",
+                "content": session_draft_with_extension(extension),
+            }
+        ],
+    }
+    monkeypatch.setattr(
+        StagePrepareBundleTools,
+        "_validate_content_extensions",
+        lambda self, *args, **kwargs: {"ok": True, "errors": []},
+    )
+    monkeypatch.setattr(
+        StagePrepareBundleTools,
+        "_readiness_error",
+        lambda self, *args, **kwargs: None,
+    )
+
+    result = tools.seal_prepared_bundle(
+        {"draftId": "draft_session_1", "bundleId": "dragon-gate"},
+        workspace,
+    )
+
+    assert result["ok"] is False
+    assert result["reason"] == "prepare_readiness_blocked"
+    blockers = result["readiness"]["sealBlockers"]
+    assert any(
+        blocker["reason"] == "unreadable_source_scenario"
+        and blocker["extensionCount"] == 1
+        for blocker in blockers
+    )
+    assert prepared_artifacts(engine) == []
+    assert "sealedPreparedBundle" not in workspace["prepareWorkspace"]
+
+
 def test_seal_prepared_bundle_rejects_invalid_prepare_content_extensions(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal.db'}")
     create_tables(engine)
