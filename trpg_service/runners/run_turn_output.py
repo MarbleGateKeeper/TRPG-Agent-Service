@@ -3,6 +3,7 @@ import re
 from dataclasses import dataclass, field
 
 from trpg_service.floor.audience import AudienceEnvelope
+from trpg_service.floor.seat_authorization import SeatAuthorization
 from trpg_service.runners.run_state_validation import RunStateInvariantContext
 
 
@@ -21,6 +22,7 @@ class RunTurnOutput:
     safety_reason: str | None = None
     run_state_invariant_context: RunStateInvariantContext = RunStateInvariantContext()
     runtime_context_diagnostics: dict | None = None
+    seat_authorization: SeatAuthorization | None = None
 
 
 def split_run_state_patch(text: str) -> tuple[str, dict | None]:

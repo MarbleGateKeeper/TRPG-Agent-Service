@@ -52,6 +52,7 @@ def apply_safety_gate(
         safety_reason = safety_reason or blocked_reason
     return RunTurnOutput(
         envelopes=checked_envelopes,
+        seat_authorization=output.seat_authorization,
         run_state_patch=None if safety_reason is not None else output.run_state_patch,
         numeric_fallback_trace=(
             [] if safety_reason is not None else list(output.numeric_fallback_trace)

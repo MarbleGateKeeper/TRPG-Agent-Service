@@ -155,7 +155,11 @@ class RunSettlementController:
                 return []
             if not getattr(persisted, "delivery_allowed", True):
                 return []
-        plan = create_delivery_plan(context.table_id, envelopes)
+        plan = create_delivery_plan(
+            context.table_id,
+            envelopes,
+            seat_authorization=run_turn_output.seat_authorization,
+        )
         record_controls(run_controls, context.run_id, plan.controls)
         user_id_by_seat = {
             seat.seat_key: seat.platform_user_id

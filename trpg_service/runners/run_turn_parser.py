@@ -1,6 +1,7 @@
 import json
 
 from trpg_service.floor.audience import AudienceEnvelope, parse_audience_text
+from trpg_service.floor.seat_authorization import seat_authorization_from_contexts
 from trpg_service.runners.rule_patch import merge_rule_tool_patch
 from trpg_service.runners.run_turn_output import RunTurnOutput, split_run_state_patch
 from trpg_service.runners.tool_loop import strip_json_fence
@@ -12,6 +13,11 @@ def parse_run_turn_output(
     tool_results: list[dict] | None = None,
     pc_id_to_seat_key: dict[str, str] | None = None,
 ) -> RunTurnOutput:
+    seat_authorization = (
+        seat_authorization_from_contexts(prepared_contexts)
+        if prepared_contexts is not None
+        else None
+    )
     structured = _parse_structured_output(
         text,
         pc_id_to_seat_key={
@@ -23,6 +29,7 @@ def parse_run_turn_output(
         patch = merge_rule_tool_patch(structured.run_state_patch, tool_results or [])
         return RunTurnOutput(
             envelopes=structured.envelopes,
+            seat_authorization=seat_authorization,
             run_state_patch=patch,
             numeric_fallback_trace=list(structured.numeric_fallback_trace),
         )
@@ -30,6 +37,7 @@ def parse_run_turn_output(
     patch = merge_rule_tool_patch(patch, tool_results or [])
     return RunTurnOutput(
         envelopes=parse_audience_text(visible_text),
+        seat_authorization=seat_authorization,
         run_state_patch=patch,
     )
 

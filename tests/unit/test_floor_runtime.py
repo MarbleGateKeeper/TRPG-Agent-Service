@@ -4,6 +4,7 @@ from trpg_service.adapters.napcat.onebot_events import normalize_event
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.floor.audience import AudienceEnvelope
+from trpg_service.floor.seat_authorization import SeatAuthorization
 from trpg_service.floor.runtime import FloorRuntime, RuntimeContext
 from trpg_service.runners.locks import RunLockRegistry
 from trpg_service.runners.numeric_fallback import SeedMaterial, resolve_numeric
@@ -525,6 +526,51 @@ async def test_go_persists_numeric_fallback_trace_with_turn(monkeypatch):
 
     persisted = run_state_store.persisted_turns[0]
     assert persisted[5] == trace
+
+
+@pytest.mark.asyncio
+async def test_go_threads_seat_authorization_to_delivery_plan(monkeypatch):
+    auth = SeatAuthorization(
+        known_seats=frozenset({"s1"}),
+        owners_by_content={"secretObjective": frozenset({"s1"})},
+    )
+    captured = {}
+
+    class AuthRunner:
+        def __init__(self, **kwargs):
+            pass
+
+        async def run_turn_output(self, **kwargs):
+            return RunTurnOutput(
+                envelopes=[
+                    AudienceEnvelope(kind="private", text="Only you see it.", seat_keys=["s1"])
+                ],
+                seat_authorization=auth,
+            )
+
+    from trpg_service.floor.delivery_plan import create_delivery_plan as real_create_delivery_plan
+
+    def capture_delivery_plan(table_id, envelopes, seat_authorization=None):
+        captured["seat_authorization"] = seat_authorization
+        return real_create_delivery_plan(
+            table_id,
+            envelopes,
+            seat_authorization=seat_authorization,
+        )
+
+    monkeypatch.setattr("trpg_service.floor.run_settlement.RunTurnRunner", AuthRunner)
+    monkeypatch.setattr(
+        "trpg_service.floor.run_settlement.create_delivery_plan",
+        capture_delivery_plan,
+    )
+    runtime = FloorRuntime(provider=FakeModelProvider({"run": "unused"}))
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I inspect the seal.", user_id=200, message_id=301))
+
+    actions = await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
+
+    assert captured["seat_authorization"] is auth
+    assert [action["action"] for action in actions] == ["send_private_msg"]
 
 
 @pytest.mark.asyncio

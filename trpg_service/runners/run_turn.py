@@ -22,6 +22,7 @@ from trpg_service.runners.rule_routing import (
 )
 from trpg_service.runners.run_context import (
     RunContextError,
+    load_prepared_bundle_context,
     load_run_state,
 )
 from trpg_service.runners.numeric_fallback_trace import (
@@ -116,6 +117,7 @@ class RunTurnRunner:
     ) -> RunTurnOutput:
         prepared_paths = prepared_bundle_paths or []
         _reject_non_v1_prepared_bundle_paths(prepared_paths)
+        prepared_contexts = _load_prepared_contexts(prepared_paths)
         prompt_messages_input = prompt_safe_messages(messages)
         prompt_token_totals: list[dict] = []
         repair_pass_count = 0
@@ -207,6 +209,7 @@ class RunTurnRunner:
                 response.text,
                 tool_results,
                 resolved_context.pc_id_to_seat_key,
+                prepared_contexts=prepared_contexts,
             ),
             safety_terms,
         )
@@ -255,6 +258,7 @@ class RunTurnRunner:
                 repair_response.text,
                 tool_results,
                 resolved_context.pc_id_to_seat_key,
+                prepared_contexts=prepared_contexts,
             ),
             safety_terms,
         )
@@ -355,6 +359,7 @@ class RunTurnRunner:
     ) -> RunTurnOutput:
         return RunTurnOutput(
             envelopes=output.envelopes,
+            seat_authorization=output.seat_authorization,
             run_state_patch=output.run_state_patch,
             numeric_fallback_trace=list(output.numeric_fallback_trace),
             safety_blocked=output.safety_blocked,
@@ -418,9 +423,11 @@ class RunTurnRunner:
         text: str,
         tool_results: list[dict] | None = None,
         pc_id_to_seat_key: dict[str, str] | None = None,
+        prepared_contexts: list | None = None,
     ) -> RunTurnOutput:
         return parse_run_turn_output(
             text,
+            prepared_contexts=prepared_contexts,
             tool_results=tool_results,
             pc_id_to_seat_key=pc_id_to_seat_key,
         )
@@ -526,6 +533,7 @@ class RunTurnRunner:
             )
         return RunTurnOutput(
             envelopes=output.envelopes,
+            seat_authorization=output.seat_authorization,
             run_state_patch=patch,
             numeric_fallback_trace=list(output.numeric_fallback_trace),
             safety_blocked=output.safety_blocked,
@@ -611,6 +619,12 @@ def _extend_runtime_context_diagnostics(
 ) -> None:
     diagnostics["prompt_token_totals"] = list(prompt_token_totals)
     diagnostics["repair_pass_count"] = repair_pass_count
+
+
+def _load_prepared_contexts(prepared_paths: list) -> list | None:
+    if not prepared_paths:
+        return None
+    return [load_prepared_bundle_context(path) for path in prepared_paths]
 
 
 def _reject_non_v1_prepared_bundle_paths(prepared_bundle_paths: list) -> None:

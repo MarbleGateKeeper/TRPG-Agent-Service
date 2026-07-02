@@ -18,7 +18,9 @@ from trpg_service.artifact_packages import (
 from trpg_service.ai.providers.base import ModelRequest, ModelResponse
 from trpg_service.adapters.napcat.onebot_events import normalize_event
 from trpg_service.floor.audience import AudienceEnvelope
+from trpg_service.floor.seat_authorization import SeatAuthorization
 from trpg_service.floor.runtime import FloorRuntime
+import trpg_service.runners.run_turn as run_turn_module
 from trpg_service.runners.run_turn import RunTurnRunner
 from trpg_service.runners.run_context import RunContextError, load_prepared_bundle_context
 from trpg_service.runners.numeric_fallback import SeedMaterial, resolve_numeric
@@ -956,6 +958,42 @@ def test_parse_run_turn_output_maps_structured_pc_targets_to_seats():
     assert output.envelopes[0].text == "Only Lin sees the keyhole answer."
 
 
+def test_parse_run_turn_output_carries_seat_authorization():
+    context = SimpleNamespace(
+        session={
+            "seats": [
+                {
+                    "seatId": "s1",
+                    "pcId": "pc1",
+                    "secretObjective": {"goal": "keep it hidden"},
+                },
+                {"seatId": "s2", "pcId": "pc2"},
+            ],
+            "safety": {"perPlayer": [{"seat": "s2", "lines": ["private line"]}]},
+        },
+    )
+
+    output = parse_run_turn_output(
+        json.dumps(
+            {
+                "deliveries": [
+                    {
+                        "audience": "public",
+                        "text": "The room answers.",
+                    }
+                ]
+            }
+        ),
+        prepared_contexts=[context],
+        tool_results=[],
+    )
+
+    assert output.seat_authorization is not None
+    assert output.seat_authorization.known_seats == {"s1", "s2"}
+    assert output.seat_authorization.owner_seats("secretObjective") == {"s1"}
+    assert output.seat_authorization.owner_seats("privateSafety") == {"s2"}
+
+
 def test_apply_safety_gate_drops_patch_when_line_is_hit():
     output = apply_safety_gate(
         RunTurnOutput(
@@ -986,6 +1024,55 @@ def test_apply_safety_gate_drops_patch_when_line_is_hit():
     assert output.run_state_patch is None
     assert output.numeric_fallback_trace == []
     assert "eye injury" not in output.envelopes[0].text.lower()
+
+
+def test_apply_safety_gate_rebuild_preserves_seat_authorization():
+    auth = SeatAuthorization(
+        known_seats=frozenset({"s1"}),
+        owners_by_content={"secretObjective": frozenset({"s1"})},
+    )
+    output = RunTurnOutput(
+        envelopes=[
+            AudienceEnvelope(
+                kind="public",
+                text="The lens shows an eye injury in detail.",
+            )
+        ],
+        run_state_patch={"edits": [{"op": "set", "path": "position.scene"}]},
+        seat_authorization=auth,
+    )
+
+    allowed = apply_safety_gate(output, SafetyTerms(lines=["unmatched line"]))
+    blocked = apply_safety_gate(output, SafetyTerms(lines=["eye injury"]))
+
+    assert allowed.seat_authorization is auth
+    assert blocked.seat_authorization is auth
+    assert blocked.safety_blocked is True
+
+
+def test_run_turn_runner_rebuilds_preserve_seat_authorization():
+    auth = SeatAuthorization(
+        known_seats=frozenset({"s1"}),
+        owners_by_content={"secretObjective": frozenset({"s1"})},
+    )
+    runner = RunTurnRunner(provider=RecordingProvider())
+    output = RunTurnOutput(
+        envelopes=[AudienceEnvelope(kind="public", text="The room answers.")],
+        seat_authorization=auth,
+    )
+
+    with_invariants = runner._with_rule_invariant_context(
+        output,
+        prepared_paths=[],
+        tool_results=[],
+    )
+    with_diagnostics = runner._with_runtime_context_diagnostics(
+        with_invariants,
+        {"budget": {"max_prompt_tokens": 12000}},
+    )
+
+    assert with_invariants.seat_authorization is auth
+    assert with_diagnostics.seat_authorization is auth
 
 
 def test_merge_rule_tool_patch_preserves_model_trace_and_rule_outputs():
@@ -2805,6 +2892,59 @@ async def test_run_turn_runner_maps_structured_audience_pc_list_to_private_seats
     assert output.envelopes[0].kind == "private"
     assert output.envelopes[0].seat_keys == ["s1"]
     assert output.envelopes[0].text == "Only Lin sees the keyhole answer."
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_attaches_seat_authorization_from_prepared_paths(monkeypatch):
+    context = SimpleNamespace(
+        session={
+            "seats": [
+                {
+                    "seatId": "s1",
+                    "pcId": "pc1",
+                    "secretObjective": {"goal": "keep it hidden"},
+                },
+                {"seatId": "s2", "pcId": "pc2"},
+            ],
+            "safety": {"perPlayer": [{"seat": "s2", "lines": ["private line"]}]},
+        },
+    )
+    monkeypatch.setattr(
+        run_turn_module,
+        "_reject_non_v1_prepared_bundle_paths",
+        lambda prepared_paths: None,
+    )
+    monkeypatch.setattr(
+        run_turn_module,
+        "load_prepared_bundle_context",
+        lambda prepared_path: context,
+        raising=False,
+    )
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "deliveries": [
+                    {
+                        "audience": "public",
+                        "text": "The room answers.",
+                    }
+                ]
+            }
+        )
+    )
+    runner = RunTurnRunner(provider=provider)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=[],
+        messages=[],
+        prepared_bundle_paths=["prepared-session.zip"],
+    )
+
+    assert output.seat_authorization is not None
+    assert output.seat_authorization.known_seats == {"s1", "s2"}
+    assert output.seat_authorization.owner_seats("secretObjective") == {"s1"}
+    assert output.seat_authorization.owner_seats("privateSafety") == {"s2"}
 
 
 @pytest.mark.asyncio
