@@ -33,7 +33,6 @@ from trpg_service.runners.runtime_context import (
     RuntimeContextBudget,
     RuntimeContextRequest,
     RuntimeContextResolver,
-    calibrate_default_tokenizer,
     count_tokens,
     is_artifact_package_v1,
     safe_prompt_payload,
@@ -50,6 +49,7 @@ from trpg_service.runners.run_turn_safety import (
     apply_safety_gate,
 )
 from trpg_service.runners.tool_loop import has_tool_requests, run_tool_requests
+from trpg_service.runners.tokenizer import ProviderTokenizer, Tokenizer
 
 
 _RUN_STATE_PATCH_FENCE = "```trpg-run-state-patch"
@@ -76,12 +76,14 @@ class RunTurnRunner:
         web_searcher: Callable[[dict], dict] | None = None,
         rule_resolver: Callable[[dict], dict] | None = None,
         prompt_builder: RunTurnPromptBuilder | None = None,
+        tokenizer: Tokenizer | None = None,
     ):
         self.provider = provider
         self.material_reader = material_reader
         self.web_searcher = web_searcher
         self.rule_resolver = rule_resolver
         self.prompt_builder = prompt_builder or RunTurnPromptBuilder()
+        self.tokenizer = tokenizer or ProviderTokenizer(provider)
 
     async def run_turn(
         self,
@@ -144,6 +146,7 @@ class RunTurnRunner:
             call="primary",
             measurement=prompt_measurement,
             response=response,
+            tokenizer=self.tokenizer,
         )
         tool_results: list[dict] = []
         rule_resolver = self.rule_resolver or (
@@ -192,6 +195,7 @@ class RunTurnRunner:
                 call=f"tool_round_{tool_round}",
                 measurement=prompt_measurement,
                 response=response,
+                tokenizer=self.tokenizer,
             )
         safety_terms = self._safety_terms(resolved_context)
         output = self._apply_safety_gate(
@@ -240,6 +244,7 @@ class RunTurnRunner:
             call="repair",
             measurement=prompt_measurement,
             response=repair_response,
+            tokenizer=self.tokenizer,
         )
         repaired_output = self._apply_safety_gate(
             self._parse_output(
@@ -289,7 +294,7 @@ class RunTurnRunner:
             prompt_messages = self._prompt_messages(
                 budgeted_context=budgeted_context,
             )
-            measurement = _measure_prompt(prompt_messages)
+            measurement = _measure_prompt(prompt_messages, self.tokenizer)
             if measurement["estimated"] <= effective_budget.max_prompt_tokens:
                 return resolved_context, prompt_messages, measurement
             next_context_limit = _next_prompt_fit_context_limit(
@@ -322,7 +327,7 @@ class RunTurnRunner:
                 previous_output,
                 max_excerpt_chars=max_excerpt_chars,
             )
-            measurement = _measure_prompt(repair_messages)
+            measurement = _measure_prompt(repair_messages, self.tokenizer)
             if measurement["estimated"] <= budget.max_prompt_tokens:
                 return repair_messages, measurement
             if max_excerpt_chars <= _MIN_REPAIR_EXCERPT_CHARS:
@@ -378,7 +383,7 @@ class RunTurnRunner:
             budget=budget,
         )
         _reject_non_v1_prepared_bundle_paths(prepared_bundle_paths)
-        return RuntimeContextResolver().resolve(
+        return RuntimeContextResolver(tokenizer=self.tokenizer).resolve(
             request=request,
             prepared_package_paths=prepared_bundle_paths,
             current_run_state=current_run_state,
@@ -511,8 +516,8 @@ class RunTurnRunner:
         )
 
 
-def _measure_prompt(prompt_messages: list[dict]) -> dict:
-    count = count_tokens({"messages": prompt_messages})
+def _measure_prompt(prompt_messages: list[dict], tokenizer: Tokenizer) -> dict:
+    count = count_tokens({"messages": prompt_messages}, tokenizer=tokenizer)
     return {
         "estimated": count.tokens,
         "method": count.method,
@@ -551,15 +556,15 @@ def _record_prompt_total(
     call: str,
     measurement: dict,
     response,
+    tokenizer: Tokenizer,
 ) -> None:
     response_usage = getattr(response, "usage", None)
     usage = response_usage if isinstance(response_usage, dict) else {}
     reported = usage.get("prompt_tokens")
     if isinstance(reported, int) and reported > 0:
-        calibrate_default_tokenizer(
-            reported=reported,
-            estimated=measurement["estimated"],
-        )
+        calibrate = getattr(tokenizer, "calibrate", None)
+        if callable(calibrate):
+            calibrate(reported=reported, estimated=measurement["estimated"])
     prompt_token_totals.append(
         {
             "call": call,

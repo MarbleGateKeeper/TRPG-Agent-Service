@@ -579,7 +579,7 @@ class StageMaterialTools:
         if member.lower().endswith(".json"):
             parsed = json.loads(text)
             if isinstance(parsed, (dict, list)):
-                return {**result, "json": parsed}
+                return _bounded_bundle_json_member_payload(result, parsed, limit)
         offset = max(0, offset)
         limit = max(1, limit)
         fragment = text[offset : offset + limit]
@@ -634,6 +634,21 @@ def _bounded_json_tool_result(value, limit: int) -> tuple[object, bool]:
     if _json_tool_result_size(bounded) > limit:
         return {"_truncated": True}, True
     return bounded, True
+
+
+def _bounded_bundle_json_member_payload(
+    member_payload: dict,
+    json_value,
+    limit: int,
+) -> dict:
+    payload = {**member_payload, "json": json_value}
+    if _json_tool_result_size(payload) <= limit:
+        return payload
+    return _bounded_artifact_package_json_member_payload(
+        member_payload,
+        json_value,
+        limit,
+    )
 
 
 def _bounded_artifact_package_json_member_payload(

@@ -52,6 +52,13 @@ class PersistTurnResult:
 
 
 _RUN_HISTORY_KEEP_WINDOW = RuntimeContextBudget().max_recent_log_entries
+_RUN_STATE_APPEND_KEEP_WINDOW = RuntimeContextBudget().max_recent_log_entries
+_RUN_STATE_COMPACTED_ROOTS = (
+    "pending",
+    "focusMemory",
+    "foreshadowState",
+    "contentExtensions",
+)
 _RUN_HISTORY_TOKENIZER = HeuristicTokenizer()
 _HISTORY_RECAP_LIMIT = 10
 _HISTORY_RECAP_EXCERPT_CHARS = 180
@@ -1405,6 +1412,40 @@ def _public_input_messages(messages: list[dict]) -> list[dict]:
     return public_messages
 
 
+def _compact_run_state_append_roots(
+    run_state: dict,
+    *,
+    keep_window: int = _RUN_STATE_APPEND_KEEP_WINDOW,
+) -> dict | None:
+    keep_window = max(1, int(keep_window))
+    compacted_roots: list[dict] = []
+    for root in _RUN_STATE_COMPACTED_ROOTS:
+        value = run_state.get(root)
+        if not isinstance(value, list):
+            continue
+        original_count = len(value)
+        if original_count <= keep_window:
+            continue
+        kept = value[-keep_window:]
+        run_state[root] = kept
+        compacted_roots.append(
+            {
+                "root": root,
+                "originalCount": original_count,
+                "droppedCount": original_count - len(kept),
+                "keptCount": len(kept),
+            }
+        )
+    if not compacted_roots:
+        return None
+    return {
+        "memberId": "audit.run-state-compaction",
+        "method": "keep-last-window",
+        "keepWindow": keep_window,
+        "compactedRoots": compacted_roots,
+    }
+
+
 def _write_run_state_package(
     *,
     target_dir: Path,
@@ -1420,8 +1461,10 @@ def _write_run_state_package(
     history_summary: dict | None = None,
     state_evolution: dict | None = None,
 ):
-    public_state = _public_run_state(run_state, public_session_log)
-    gm_state = deepcopy(run_state)
+    package_run_state = deepcopy(run_state)
+    run_state_compaction = _compact_run_state_append_roots(package_run_state)
+    public_state = _public_run_state(package_run_state, public_session_log)
+    gm_state = deepcopy(package_run_state)
     gm_state["sessionLog"] = list(public_session_log)
     manifest = ArtifactManifest(
         artifact_format_version="1.0",
@@ -1548,6 +1591,24 @@ def _write_run_state_package(
             ]
         )
         member_contents["audit.state-evolution"] = _safe_state_evolution(state_evolution)
+    if run_state_compaction is not None:
+        members.append(
+            _package_member(
+                "audit.run-state-compaction",
+                "audit/run-state-compaction.json",
+                "audit-run-state-compaction",
+                "Run-state append-root compaction summary.",
+                visibility="audit",
+                read_priority="audit-only",
+            )
+        )
+        visibility_rules.extend(
+            [
+                VisibilityRule(member="audit.run-state-compaction", audience="audit"),
+                VisibilityRule(member="audit.run-state-compaction", audience="gm"),
+            ]
+        )
+        member_contents["audit.run-state-compaction"] = run_state_compaction
     for seat_id, log_entries in sorted(private_logs.items()):
         if not log_entries:
             continue
@@ -1605,6 +1666,11 @@ def _write_run_state_package(
                         *(
                             ["audit.state-evolution"]
                             if state_evolution is not None
+                            else []
+                        ),
+                        *(
+                            ["audit.run-state-compaction"]
+                            if run_state_compaction is not None
                             else []
                         ),
                     ],

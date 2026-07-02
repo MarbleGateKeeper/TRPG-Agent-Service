@@ -276,6 +276,19 @@ def test_estimate_tokens_uses_cjk_aware_tokenizer():
     assert estimate_tokens(cjk) > bytes_over_four
 
 
+def test_truncate_string_to_token_budget_handles_no_whitespace_cjk():
+    cjk = "龙门雨雾钟楼" * 200
+    max_tokens = 40
+
+    truncated = runtime_context_module._truncate_string_to_token_budget(
+        cjk,
+        max_tokens,
+    )
+
+    assert truncated != cjk
+    assert estimate_tokens(truncated) <= max_tokens
+
+
 def _member(
     member_id: str,
     *,
@@ -912,6 +925,7 @@ def _build_prepared_context(
     profile: str = "run",
     messages: tuple[dict, ...] = (),
     current_run_state: dict | None = None,
+    tool_results: tuple[dict, ...] = (),
 ):
     request = RuntimeContextRequest(
         run_id="run_1",
@@ -925,6 +939,7 @@ def _build_prepared_context(
         prepared_package_paths=[package_path],
         current_run_state=current_run_state or _current_run_state(),
         messages=messages,
+        tool_results=tool_results,
     )
 
 
@@ -961,6 +976,40 @@ def test_table_state_capped_at_injection_even_under_budget(tmp_path):
     assert any(
         member["member_id"] == "tableState"
         and member["reason"] == OVER_MEMBER_BUDGET
+        for member in payload["diagnostics"]["truncated_members"]
+    )
+
+
+def test_tool_results_are_individually_capped_before_prompt_injection(tmp_path):
+    package_path = _prepared_session_package(tmp_path)
+    budget = RuntimeContextBudget(max_context_tokens=9000, max_member_tokens=120)
+    large_payload = "工具结果无空格" * 500 + "TOOL_RESULT_FULL_SENTINEL_TAIL"
+
+    context = _build_prepared_context(
+        package_path,
+        budget=budget,
+        mentioned_ids=(),
+        tool_results=(
+            {
+                "requestId": "web_1",
+                "tool": "search_web",
+                "status": "readable",
+                "results": [{"title": "Storm Gate", "snippet": large_payload}],
+            },
+        ),
+    )
+    payload = context.to_prompt_payload()
+    tool_result = payload["toolResults"][0]
+    tool_result_json = json.dumps(tool_result, ensure_ascii=False)
+
+    assert tool_result["requestId"] == "web_1"
+    assert tool_result["truncated"] is True
+    assert tool_result["truncationReason"] == TOOL_RESULT_TRUNCATED
+    assert "TOOL_RESULT_FULL_SENTINEL_TAIL" not in tool_result_json
+    assert estimate_tokens(tool_result) <= budget.max_member_tokens
+    assert any(
+        member["member_id"] == "toolResult:web_1"
+        and member["reason"] == TOOL_RESULT_TRUNCATED
         for member in payload["diagnostics"]["truncated_members"]
     )
 

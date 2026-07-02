@@ -833,6 +833,50 @@ def test_read_material_reads_scenario_bundle_primary_json(tmp_path):
     }
 
 
+def test_read_material_caps_scenario_bundle_json_member_with_reason(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'read-large-scenario-bundle.db'}")
+    create_tables(engine)
+    bundle_path = tmp_path / "large.scenario-bundle.zip"
+    manifest = {
+        "bundleType": "scenario",
+        "scenarioId": "large-dragon-gate",
+        "producedBy": "build",
+        "handoffTo": "prepare",
+        "primary": {"role": "scenario", "file": "large.scn.json"},
+    }
+    scenario = {
+        "meta": {"scenarioId": "large-dragon-gate", "schemaVersion": "0.1"},
+        "lore": "龙门无空格资料" * 3000 + "LEGACY_JSON_FULL_SENTINEL_TAIL",
+    }
+    with ZipFile(bundle_path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr("large.scn.json", json.dumps(scenario, ensure_ascii=False))
+    artifact_id = add_contract_artifact(
+        engine,
+        artifact_id="art_large_scenario_bundle",
+        kind="scenario-bundle",
+        path=str(bundle_path),
+        manifest=manifest,
+    )
+    tools = StageMaterialTools(engine=engine)
+
+    result = tools.read_material(
+        {
+            "id": "read_large_scenario",
+            "materialRef": {"kind": "artifact", "artifactId": artifact_id},
+        },
+        {},
+    )
+
+    primary = result["primary"]
+    serialized_primary = json.dumps(primary, ensure_ascii=False)
+    assert result["status"] == "readable"
+    assert primary["truncated"] is True
+    assert primary["truncationReason"] == TOOL_RESULT_TRUNCATED
+    assert len(serialized_primary) <= _BUNDLE_TEXT_MEMBER_LIMIT
+    assert "LEGACY_JSON_FULL_SENTINEL_TAIL" not in serialized_primary
+
+
 def test_read_material_reads_prepared_bundle_session_and_run_seed(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'read-prepared-bundle.db'}")
     create_tables(engine)

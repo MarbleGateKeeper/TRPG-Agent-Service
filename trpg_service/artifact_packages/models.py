@@ -49,6 +49,7 @@ ALLOWED_MEMBER_ROLES = frozenset(
         "audit-patch-trace",
         "audit-runtime-context-diagnostics",
         "audit-state-evolution",
+        "audit-run-state-compaction",
         "human-index",
     }
 )

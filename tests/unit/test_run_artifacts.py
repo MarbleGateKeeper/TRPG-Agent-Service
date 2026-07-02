@@ -210,6 +210,11 @@ def read_run_package(path: str | Path) -> dict:
             "runtime_context_diagnostics": json.loads(
                 archive.read("audit/runtime-context-diagnostics.json").decode("utf-8")
             ),
+            "run_state_compaction": (
+                json.loads(archive.read("audit/run-state-compaction.json").decode("utf-8"))
+                if "audit/run-state-compaction.json" in names
+                else None
+            ),
         }
 
 
@@ -334,6 +339,109 @@ def test_long_campaign_stays_bounded(
     assert all(rule["audience"] != "group" for rule in summary_rules)
     audit_profile = metadata["ai_index"]["readProfiles"]["audit"]
     assert "run.history-summary" in audit_profile["readFirst"]
+
+
+def test_non_log_append_roots_are_compacted_with_audit_member(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    trimmed_path = r"D:\Workspace\TRIMMED_RUN_STATE_SENTINEL\pending.json"
+    trimmed_secret = "TRIMMED_RUN_STATE_SECRET_SHOULD_NOT_LEAK"
+    run, _artifact = create_run_from_state(
+        db_session,
+        tmp_path,
+        base_run_state(
+            pending=[
+                {
+                    "id": f"old-pending-{index}",
+                    "note": trimmed_secret,
+                    "sourcePath": trimmed_path,
+                }
+                for index in range(4)
+            ],
+            focusMemory=[
+                {
+                    "id": f"old-focus-{index}",
+                    "note": trimmed_secret,
+                    "sourcePath": trimmed_path,
+                }
+                for index in range(4)
+            ],
+        ),
+    )
+
+    final_artifact = None
+    for turn in range(1, KEEP_WINDOW + 7):
+        result = register_next_run_after_turn(
+            session=db_session,
+            artifact_root=artifact_root,
+            run_id=run.id,
+            messages=[
+                {
+                    "seat": "s1",
+                    "channel": "public",
+                    "text": f"Append memory turn {turn}",
+                    "messageId": f"m_append_{turn}",
+                }
+            ],
+            envelopes=[AudienceEnvelope(kind="public", text=f"Outcome {turn}")],
+            run_state_patch={
+                "edits": [
+                    {
+                        "op": "add",
+                        "path": "pending",
+                        "value": {
+                            "id": f"pending-{turn}",
+                            "text": "pending public thread " + ("x" * 700),
+                        },
+                    },
+                    {
+                        "op": "add",
+                        "path": "focusMemory",
+                        "value": {
+                            "id": f"focus-{turn}",
+                            "text": "focus public memory " + ("y" * 700),
+                        },
+                    },
+                ]
+            },
+        )
+        final_artifact = persisted_artifact(db_session, result)
+
+    assert final_artifact is not None
+    package = read_run_package(final_artifact.path)
+    assert len(package["gm_state"]["pending"]) <= KEEP_WINDOW
+    assert len(package["gm_state"]["focusMemory"]) <= KEEP_WINDOW
+    assert len(package["public_state_text"]) < DOCUMENTED_CEILING_BYTES
+    assert trimmed_secret not in json.dumps(package["gm_state"], ensure_ascii=False)
+    assert trimmed_path not in json.dumps(package["gm_state"], ensure_ascii=False)
+
+    audit = package["run_state_compaction"]
+    assert audit is not None
+    assert audit["memberId"] == "audit.run-state-compaction"
+    assert audit["method"] == "keep-last-window"
+    records = {record["root"]: record for record in audit["compactedRoots"]}
+    assert {"pending", "focusMemory"} <= set(records)
+    assert records["pending"]["droppedCount"] > 0
+    assert records["pending"]["keptCount"] <= KEEP_WINDOW
+    assert records["focusMemory"]["droppedCount"] > 0
+    assert records["focusMemory"]["keptCount"] <= KEEP_WINDOW
+    audit_text = json.dumps(audit, ensure_ascii=False)
+    assert trimmed_secret not in audit_text
+    assert trimmed_path not in audit_text
+
+    metadata = read_package_metadata(final_artifact.path)
+    audit_rules = [
+        rule
+        for rule in metadata["visibility"]["rules"]
+        if rule["member"] == "audit.run-state-compaction"
+    ]
+    assert {rule["audience"] for rule in audit_rules} == {"audit", "gm"}
+    assert (
+        "audit.run-state-compaction"
+        in metadata["ai_index"]["readProfiles"]["audit"]["readFirst"]
+    )
 
 
 def test_history_summary_records_per_log_raw_boundaries_for_dense_logs(

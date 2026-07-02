@@ -9,7 +9,7 @@ from trpg_service.runners import run_turn as run_turn_module
 from trpg_service.runners import runtime_context as runtime_context_module
 from trpg_service.runners.runtime_context import RuntimeContextBudget
 from trpg_service.runners.run_turn import RunTurnRunner
-from trpg_service.runners.tokenizer import HeuristicTokenizer
+from trpg_service.runners.tokenizer import TokenCount
 from tests.unit.test_runtime_context_budget import (
     _current_run_state as current_artifact_package_run_state,
     _prepared_session_package,
@@ -40,8 +40,33 @@ class UsageProvider:
         )
 
 
-class CustomMethodTokenizer(HeuristicTokenizer):
-    method_name = "custom_test_tokenizer"
+class ProviderCountingProvider(SequencedProvider):
+    def __init__(self, responses: list[str], *, prompt_tokens: int = 777):
+        super().__init__(responses)
+        self.prompt_tokens = prompt_tokens
+        self.counted_texts: list[str] = []
+
+    def count_tokens(self, text: str) -> int:
+        self.counted_texts.append(text)
+        return self.prompt_tokens
+
+
+class ScopedCalibrationTokenizer:
+    def __init__(self, method_name: str):
+        self.method_name = method_name
+        self.calibration_factor = 1.0
+        self.calibration_calls: list[dict] = []
+
+    def count(self, value) -> TokenCount:
+        return TokenCount(
+            tokens=1000,
+            method=self.method_name,
+            calibration_factor=self.calibration_factor,
+        )
+
+    def calibrate(self, *, reported: int, estimated: int) -> None:
+        self.calibration_calls.append({"reported": reported, "estimated": estimated})
+        self.calibration_factor = reported / estimated
 
 
 def _patch_run_turn_budget(monkeypatch, budget: RuntimeContextBudget) -> None:
@@ -298,15 +323,9 @@ async def test_repair_prompt_over_small_budget_shrinks_excerpt_before_send(
 
 
 @pytest.mark.asyncio
-async def test_usage_prompt_tokens_calibrates_default_tokenizer_and_records_method(
-    tmp_path,
-    monkeypatch,
-):
-    tokenizer = CustomMethodTokenizer()
-    monkeypatch.setattr(runtime_context_module, "_DEFAULT_TOKENIZER", tokenizer)
+async def test_provider_count_tokens_is_used_for_prompt_budgeting(tmp_path):
     package = _prepared_session_package(tmp_path)
-    provider = UsageProvider(usage_prompt_tokens=2000)
-    before = tokenizer.calibration_factor
+    provider = ProviderCountingProvider(["〔公开〕ok"], prompt_tokens=777)
 
     output = await RunTurnRunner(provider=provider).run_turn_output(
         run_id="run_1",
@@ -319,6 +338,104 @@ async def test_usage_prompt_tokens_calibrates_default_tokenizer_and_records_meth
         t for t in output.runtime_context_diagnostics["prompt_token_totals"]
         if t["call"] == "primary"
     )
-    assert primary["reported"] == 2000
-    assert primary["method"] == "custom_test_tokenizer"
-    assert tokenizer.calibration_factor != before
+    assert provider.counted_texts
+    assert primary["estimated"] == 777
+    assert primary["method"] == "provider_count"
+
+
+@pytest.mark.asyncio
+async def test_usage_prompt_tokens_calibrates_runner_tokenizer_without_global_mutation(
+    tmp_path,
+    monkeypatch,
+):
+    global_tokenizer = ScopedCalibrationTokenizer("global_test_tokenizer")
+    runner_one_tokenizer = ScopedCalibrationTokenizer("runner_one_tokenizer")
+    runner_two_tokenizer = ScopedCalibrationTokenizer("runner_two_tokenizer")
+    monkeypatch.setattr(runtime_context_module, "_DEFAULT_TOKENIZER", global_tokenizer)
+    package = _prepared_session_package(tmp_path)
+    provider_one = UsageProvider(usage_prompt_tokens=1500)
+    provider_two = UsageProvider(usage_prompt_tokens=1000)
+
+    output_one = await RunTurnRunner(
+        provider=provider_one,
+        tokenizer=runner_one_tokenizer,
+    ).run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["prepared.storm-gate"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I inspect scene_gate."}],
+        prepared_bundle_paths=[package],
+    )
+    output_two = await RunTurnRunner(
+        provider=provider_two,
+        tokenizer=runner_two_tokenizer,
+    ).run_turn_output(
+        run_id="run_2",
+        input_artifact_ids=["prepared.storm-gate"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I inspect scene_gate."}],
+        prepared_bundle_paths=[package],
+    )
+
+    primary_one = next(
+        t for t in output_one.runtime_context_diagnostics["prompt_token_totals"]
+        if t["call"] == "primary"
+    )
+    primary_two = next(
+        t for t in output_two.runtime_context_diagnostics["prompt_token_totals"]
+        if t["call"] == "primary"
+    )
+    assert primary_one["reported"] == 1500
+    assert primary_one["method"] == "runner_one_tokenizer"
+    assert runner_one_tokenizer.calibration_calls == [
+        {"reported": 1500, "estimated": 1000}
+    ]
+    assert runner_one_tokenizer.calibration_factor == 1.5
+    assert primary_two["reported"] == 1000
+    assert primary_two["method"] == "runner_two_tokenizer"
+    assert runner_two_tokenizer.calibration_calls == [
+        {"reported": 1000, "estimated": 1000}
+    ]
+    assert runner_two_tokenizer.calibration_factor == 1.0
+    assert global_tokenizer.calibration_calls == []
+
+
+@pytest.mark.asyncio
+async def test_tool_result_prompt_injection_caps_web_search_result(tmp_path):
+    package = _prepared_session_package(tmp_path)
+    tool_request_output = json.dumps(
+        {"toolRequests": [{"tool": "search_web", "query": "storm gate omen"}]}
+    )
+    provider = SequencedProvider([tool_request_output, "〔公开〕ok"])
+    large_result = "巨量工具结果" * 500 + "WEB_SEARCH_FULL_SENTINEL_TAIL"
+
+    output = await RunTurnRunner(
+        provider=provider,
+        web_searcher=lambda request: {
+            "requestId": "web_1",
+            "tool": request["tool"],
+            "query": request["query"],
+            "results": [{"title": "Storm Gate", "snippet": large_result}],
+        },
+    ).run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["prepared.storm-gate"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I inspect scene_gate."}],
+        prepared_bundle_paths=[package],
+    )
+
+    prompt_payload = json.loads(provider.requests[1].messages[1]["content"])
+    tool_result = prompt_payload["runtimeContext"]["toolResults"][0]
+    tool_result_json = json.dumps(tool_result, ensure_ascii=False)
+    diagnostics = output.runtime_context_diagnostics
+
+    assert tool_result["requestId"] == "web_1"
+    assert tool_result["truncated"] is True
+    assert tool_result["truncationReason"] == runtime_context_module.TOOL_RESULT_TRUNCATED
+    assert "WEB_SEARCH_FULL_SENTINEL_TAIL" not in tool_result_json
+    assert (
+        runtime_context_module.estimate_tokens(tool_result)
+        <= diagnostics["budget"]["max_member_tokens"]
+    )
+    assert any(
+        member["reason"] == runtime_context_module.TOOL_RESULT_TRUNCATED
+        for member in diagnostics["truncated_members"]
+    )

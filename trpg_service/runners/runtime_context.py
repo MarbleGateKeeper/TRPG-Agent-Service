@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+from contextvars import ContextVar
 from pathlib import Path
 from dataclasses import dataclass, field, fields, is_dataclass
 from typing import Any, Sequence
@@ -32,6 +33,10 @@ _REDACTED_LOCAL_PATH_KEY = "[redacted-local-path-key]"
 _REDACTED_PRIVATE_TEXT = "[redacted-private-text]"
 _WINDOWS_DRIVE_PATH_RE = re.compile(r"(?i)(?:^|[^A-Z0-9])([A-Z]:[\\/])")
 _DEFAULT_TOKENIZER = HeuristicTokenizer()
+_TOKENIZER_CONTEXT: ContextVar[Tokenizer | None] = ContextVar(
+    "runtime_context_tokenizer",
+    default=None,
+)
 
 
 @dataclass(frozen=True)
@@ -184,7 +189,39 @@ class ResolvedRuntimeContext:
 
 
 class RuntimeContextResolver:
+    def __init__(self, tokenizer: Tokenizer | None = None):
+        self.tokenizer = tokenizer
+
     def resolve(
+        self,
+        *,
+        request: RuntimeContextRequest,
+        prepared_package_paths: Sequence[str | Path],
+        current_run_state: dict | None,
+        messages: Sequence[dict],
+        tool_results: Sequence[dict] = (),
+    ) -> ResolvedRuntimeContext:
+        if self.tokenizer is not None:
+            context_token = _TOKENIZER_CONTEXT.set(self.tokenizer)
+            try:
+                return self._resolve(
+                    request=request,
+                    prepared_package_paths=prepared_package_paths,
+                    current_run_state=current_run_state,
+                    messages=messages,
+                    tool_results=tool_results,
+                )
+            finally:
+                _TOKENIZER_CONTEXT.reset(context_token)
+        return self._resolve(
+            request=request,
+            prepared_package_paths=prepared_package_paths,
+            current_run_state=current_run_state,
+            messages=messages,
+            tool_results=tool_results,
+        )
+
+    def _resolve(
         self,
         *,
         request: RuntimeContextRequest,
@@ -292,7 +329,7 @@ class RuntimeContextBuilder:
                 budget.max_recent_log_entries,
             )
         )
-        selected_tools = tuple(
+        selected_tool_results = tuple(
             _take_last(tool_results, budget.max_tool_rounds)
         )
 
@@ -305,6 +342,13 @@ class RuntimeContextBuilder:
             _dict_value(run_state.get("tableState")),
             budget.max_member_tokens,
             truncated_members,
+        )
+        selected_tools = tuple(
+            _fit_tool_results(
+                selected_tool_results,
+                budget.max_member_tokens,
+                truncated_members,
+            )
         )
         missing_refs: list[str] = []
         member_summaries: dict[str, dict[str, Any]] = {}
@@ -1369,6 +1413,90 @@ def _fit_member_payload(
     return _truncate_value_to_token_budget(payload, max_member_tokens)
 
 
+_TOOL_RESULT_CORE_KEYS = (
+    "requestId",
+    "id",
+    "tool",
+    "status",
+    "kind",
+    "artifactId",
+    "memberId",
+    "query",
+    "package",
+)
+_TOOL_RESULT_MARKERS = {
+    "truncated": True,
+    "truncationReason": TOOL_RESULT_TRUNCATED,
+}
+
+
+def _fit_tool_results(
+    tool_results: Sequence[dict],
+    max_member_tokens: int,
+    truncated_members: list[RuntimeContextMemberDiagnostic],
+) -> tuple[dict, ...]:
+    fitted: list[dict] = []
+    for index, tool_result in enumerate(tool_results):
+        payload = dict(tool_result) if isinstance(tool_result, dict) else {"value": tool_result}
+        payload_tokens = estimate_tokens(payload)
+        if payload_tokens <= max_member_tokens:
+            fitted.append(payload)
+            continue
+        member_id = _tool_result_member_id(index, payload)
+        truncated_members.append(
+            RuntimeContextMemberDiagnostic(
+                member_id=member_id,
+                reason=TOOL_RESULT_TRUNCATED,
+                estimated_tokens=payload_tokens,
+            )
+        )
+        fitted.append(_truncate_tool_result_payload(payload, max_member_tokens))
+    return tuple(fitted)
+
+
+def _tool_result_member_id(index: int, payload: dict[str, Any]) -> str:
+    request_id = payload.get("requestId")
+    if isinstance(request_id, str) and request_id.strip():
+        return f"toolResult:{request_id}"
+    return f"toolResults[{index}]"
+
+
+def _truncate_tool_result_payload(
+    payload: dict[str, Any],
+    max_member_tokens: int,
+) -> dict[str, Any]:
+    if max_member_tokens <= 0:
+        return {}
+    result: dict[str, Any] = dict(_TOOL_RESULT_MARKERS)
+    if estimate_tokens(result) > max_member_tokens:
+        minimal = _truncate_dict_to_token_budget(result, max_member_tokens)
+        return minimal if estimate_tokens(minimal) <= max_member_tokens else {}
+
+    for key in _TOOL_RESULT_CORE_KEYS:
+        if key in payload:
+            _try_add_bounded_tool_result_field(result, key, payload[key], max_member_tokens)
+    for key, value in payload.items():
+        if key in result or key in _TOOL_RESULT_CORE_KEYS:
+            continue
+        _try_add_bounded_tool_result_field(result, key, value, max_member_tokens)
+    return result
+
+
+def _try_add_bounded_tool_result_field(
+    result: dict[str, Any],
+    key: str,
+    value: Any,
+    max_member_tokens: int,
+) -> None:
+    remaining = max_member_tokens - estimate_tokens(result)
+    if remaining <= 0:
+        return
+    bounded_value = _truncate_value_to_token_budget(value, remaining)
+    candidate = {**result, key: bounded_value}
+    if estimate_tokens(candidate) <= max_member_tokens:
+        result[key] = bounded_value
+
+
 def _truncate_value_to_token_budget(value: Any, max_tokens: int) -> Any:
     if max_tokens <= 0:
         return {}
@@ -1413,21 +1541,132 @@ def _truncate_dict_to_token_budget(value: dict[str, Any], max_tokens: int) -> di
             result[key] = candidate_value
             continue
         if isinstance(value[key], str):
-            compact_value = _truncate_string_to_token_budget(value[key], remaining)
-            candidate = {**result, key: compact_value}
-            if estimate_tokens(candidate) <= max_tokens:
+            compact_value = _truncate_string_field_to_fit_dict(
+                result,
+                key,
+                value[key],
+                max_tokens,
+            )
+            if compact_value is not None:
                 result[key] = compact_value
     return result
 
 
 def _truncate_string_to_token_budget(value: str, max_tokens: int) -> str:
-    words = value.split()
-    if not words:
+    if max_tokens <= 0 or not value:
         return ""
-    compact = f"{words[0]} [truncated]"
-    if estimate_tokens(compact) <= max_tokens:
-        return compact
+    if estimate_tokens(value) <= max_tokens:
+        return value
+    marker = " [truncated]"
+    first_word = _first_word_for_truncation(value)
+    if first_word is not None:
+        compact = f"{first_word}{marker}"
+        if estimate_tokens(compact) <= max_tokens:
+            return compact
+        if estimate_tokens(first_word) <= max_tokens:
+            return first_word
+    marker_fits = estimate_tokens(marker) <= max_tokens
+    if marker_fits:
+        with_marker = _largest_fitting_string_prefix(
+            value,
+            max_tokens,
+            suffix=marker,
+        )
+        if with_marker:
+            return f"{with_marker}{marker}"
+        if estimate_tokens(marker) <= max_tokens:
+            return marker
+    return _largest_fitting_string_prefix(value, max_tokens)
+
+
+def _largest_fitting_string_prefix(
+    value: str,
+    max_tokens: int,
+    *,
+    suffix: str = "",
+) -> str:
+    low = 0
+    high = len(value)
+    best = ""
+    while low <= high:
+        mid = (low + high) // 2
+        prefix = value[:mid]
+        if estimate_tokens(f"{prefix}{suffix}") <= max_tokens:
+            best = prefix
+            low = mid + 1
+        else:
+            high = mid - 1
+    return best
+
+
+def _first_word_for_truncation(value: str) -> str | None:
+    words = value.split()
+    if len(words) <= 1:
+        return None
     return words[0]
+
+
+def _truncate_string_field_to_fit_dict(
+    result: dict[str, Any],
+    key: str,
+    value: str,
+    max_tokens: int,
+) -> str | None:
+    marker = " [truncated]"
+    first_word = _first_word_for_truncation(value)
+    if first_word is not None:
+        compact = f"{first_word}{marker}"
+        if estimate_tokens({**result, key: compact}) <= max_tokens:
+            return compact
+        if estimate_tokens({**result, key: first_word}) <= max_tokens:
+            return first_word
+    prefix = _largest_fitting_string_prefix_for_dict(
+        result,
+        key,
+        value,
+        max_tokens,
+        suffix=marker,
+    )
+    if prefix:
+        return f"{prefix}{marker}"
+    prefix = _largest_fitting_string_prefix_for_dict(
+        result,
+        key,
+        value,
+        max_tokens,
+    )
+    if prefix:
+        return prefix
+    marker_candidate = {**result, key: marker}
+    if estimate_tokens(marker_candidate) <= max_tokens:
+        return marker
+    empty_candidate = {**result, key: ""}
+    if estimate_tokens(empty_candidate) <= max_tokens:
+        return ""
+    return None
+
+
+def _largest_fitting_string_prefix_for_dict(
+    result: dict[str, Any],
+    key: str,
+    value: str,
+    max_tokens: int,
+    *,
+    suffix: str = "",
+) -> str:
+    low = 0
+    high = len(value)
+    best = ""
+    while low <= high:
+        mid = (low + high) // 2
+        prefix = value[:mid]
+        candidate = {**result, key: f"{prefix}{suffix}"}
+        if estimate_tokens(candidate) <= max_tokens:
+            best = prefix
+            low = mid + 1
+        else:
+            high = mid - 1
+    return best
 
 
 def _matching_chunk_ids(
@@ -2638,7 +2877,7 @@ def _copy_context(
 def count_tokens(value: Any, tokenizer: Tokenizer | None = None) -> TokenCount:
     """Return detailed token count metadata from the shared CJK-aware Tokenizer."""
 
-    counter = tokenizer or _DEFAULT_TOKENIZER
+    counter = tokenizer or _TOKENIZER_CONTEXT.get() or _DEFAULT_TOKENIZER
     return counter.count(_to_json_safe(value))
 
 
