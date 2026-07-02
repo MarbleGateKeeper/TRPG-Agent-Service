@@ -24,6 +24,7 @@ def test_offline_napcat_flow_smoke_runs_representative_build_prepare_run(tmp_pat
         {"userId": 201, "message": "Both keys turn in the hidden lock."},
     ]
     assert report["run"]["currentRunArtifactId"].startswith("art_")
+    assert report["run"]["promptDiagnostics"]["budgeted"] is True
     assert report["checks"] == {
         "buildScenarioBundleCreated": True,
         "preparedBundleCreated": True,
@@ -32,6 +33,7 @@ def test_offline_napcat_flow_smoke_runs_representative_build_prepare_run(tmp_pat
         "publicAndPrivateDelivery": True,
         "multiUserPrivateRouting": True,
         "runStatePersisted": True,
+        "runPromptBudgeted": True,
         "buildWorkbenchEntryDoesNotRouteGroupFollowups": True,
         "prepareStageSessionRoutesFollowups": True,
     }
