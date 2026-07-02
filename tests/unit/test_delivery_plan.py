@@ -54,6 +54,19 @@ def test_delivery_plan_rejects_unknown_seat_to_audit_only():
     assert "authorizedSeats" not in decision
 
 
+def test_delivery_plan_audits_every_rejected_private_target():
+    envelopes = [AudienceEnvelope(kind="private", text="Secret", seat_keys=["s9", "s10"])]
+
+    plan = create_delivery_plan("grp_2201", envelopes, seat_authorization=_auth())
+
+    assert [d.kind for d in plan.deliveries] == ["audit-only"]
+    decision = plan.deliveries[0].metadata
+    assert decision["rejectedSeats"] == [
+        {"seat": "s9", "reason": "unknown_seat"},
+        {"seat": "s10", "reason": "unknown_seat"},
+    ]
+
+
 def test_delivery_plan_rejects_wrong_owner_and_keeps_owning_seat():
     envelopes = [
         AudienceEnvelope(

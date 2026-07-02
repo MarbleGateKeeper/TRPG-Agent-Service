@@ -7,6 +7,7 @@ from typing import Any
 @dataclass(frozen=True)
 class CompiledSafetyTerm:
     literals: tuple[str, ...]
+    boundary_literals: tuple[str, ...] = ()
 
 
 class _NormalizedSafetyText(str):
@@ -36,7 +37,7 @@ def compile_safety_term(term: Any) -> CompiledSafetyTerm:
         literals.extend(_aliases_from_value(term.get("alias")))
         literals.extend(_aliases_from_value(term.get("aliases")))
 
-    return CompiledSafetyTerm(literals=_dedupe_normalized(literals))
+    return _compile_literals(literals)
 
 
 def term_matches(normalized_text: str, term: CompiledSafetyTerm) -> bool:
@@ -44,12 +45,17 @@ def term_matches(normalized_text: str, term: CompiledSafetyTerm) -> bool:
         normalized_text = ""
     compact_text = str(normalized_text)
     boundary_text = getattr(normalized_text, "boundary_text", compact_text)
-    for literal in term.literals:
+    boundary_literals = term.boundary_literals or term.literals
+    for literal, boundary_literal in zip(term.literals, boundary_literals):
         if not literal:
             continue
-        if _requires_latin_word_boundary(literal):
-            pattern = rf"(?<![a-z0-9]){re.escape(literal)}(?![a-z0-9])"
+        if _requires_latin_word_boundary(boundary_literal):
+            pattern = rf"(?<![a-z0-9]){re.escape(boundary_literal)}(?![a-z0-9])"
             if re.search(pattern, boundary_text):
+                return True
+            continue
+        if _is_single_cjk_literal(literal):
+            if compact_text == literal or boundary_text == boundary_literal:
                 return True
             continue
         if literal in compact_text:
@@ -65,18 +71,37 @@ def _aliases_from_value(value: Any) -> list[str]:
     return []
 
 
-def _dedupe_normalized(values: list[str]) -> tuple[str, ...]:
-    return tuple(
-        dict.fromkeys(
-            literal
-            for literal in (str(nfkc_normalize(value)) for value in values)
-            if literal
-        )
+def _compile_literals(values: list[str]) -> CompiledSafetyTerm:
+    compact_literals: list[str] = []
+    boundary_literals: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        compact, boundary = _normalized_literal_pair(value)
+        if not compact or compact in seen:
+            continue
+        seen.add(compact)
+        compact_literals.append(compact)
+        boundary_literals.append(boundary)
+    return CompiledSafetyTerm(
+        literals=tuple(compact_literals),
+        boundary_literals=tuple(boundary_literals),
     )
 
 
 def _requires_latin_word_boundary(literal: str) -> bool:
-    return len(literal) < 3 and re.fullmatch(r"[a-z0-9]+", literal) is not None
+    return re.fullmatch(r"[a-z0-9]+(?: [a-z0-9]+)*", literal) is not None
+
+
+def _is_single_cjk_literal(literal: str) -> bool:
+    return len(literal) == 1 and "\u4e00" <= literal <= "\u9fff"
+
+
+def _normalized_literal_pair(text: str) -> tuple[str, str]:
+    if not isinstance(text, str):
+        return "", ""
+    folded = unicodedata.normalize("NFKC", text).casefold()
+    compact = "".join(character for character in folded if not character.isspace())
+    return compact, _collapse_whitespace(folded)
 
 
 def _collapse_whitespace(text: str) -> str:

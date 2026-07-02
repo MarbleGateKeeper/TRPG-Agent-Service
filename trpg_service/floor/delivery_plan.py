@@ -51,6 +51,10 @@ def _rejected_private_delivery(
         "reason": reason,
         "withheldKind": "private",
         "requestedSeat": requested_seat,
+        "rejectedSeats": [
+            {"seat": seat_key, "reason": rejection_reason}
+            for seat_key, rejection_reason in rejected
+        ],
     }
     if authorization is not None:
         metadata["knownSeats"] = sorted(authorization.known_seats)

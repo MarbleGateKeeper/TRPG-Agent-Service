@@ -25,6 +25,18 @@ def test_over_block_guard_holds_on_short_latin_term():
     assert term_matches(nfkc_normalize("he swung the ax"), term) is True
 
 
+def test_latin_term_does_not_match_inside_larger_word():
+    term = compile_safety_term("ass")
+    assert term_matches(nfkc_normalize("the classic gate"), term) is False
+    assert term_matches(nfkc_normalize("an ass blocks the gate"), term) is True
+
+
+def test_single_cjk_term_does_not_block_every_containing_phrase():
+    term = compile_safety_term("血")
+    assert term_matches(nfkc_normalize("血"), term) is True
+    assert term_matches(nfkc_normalize("血缘关系"), term) is False
+
+
 def test_declared_pattern_catches_paraphrase():
     term = compile_safety_term({"alias": ["处刑", "处决", "了结"]})
     assert term_matches(nfkc_normalize("干脆把他了结掉"), term) is True
