@@ -28,6 +28,41 @@ class DeliveryPlan:
     controls: list[Control]
 
 
+def authorized_envelopes_for_persistence(
+    envelopes: list[AudienceEnvelope],
+    seat_authorization: SeatAuthorization | None = None,
+) -> list[AudienceEnvelope]:
+    authorized: list[AudienceEnvelope] = []
+    for envelope in envelopes:
+        if envelope.kind != "private":
+            authorized.append(envelope)
+            continue
+        if not envelope.seat_keys:
+            continue
+        if seat_authorization is None and envelope.owner_seat_id is None:
+            authorized.append(envelope)
+            continue
+        authorized_keys, _rejected_keys = authorize_private_seat_keys(
+            envelope.seat_keys,
+            seat_authorization,
+            owner_content=envelope.owner_content,
+            owner_seat_id=envelope.owner_seat_id,
+        )
+        if not authorized_keys:
+            continue
+        authorized.append(
+            AudienceEnvelope(
+                kind=envelope.kind,
+                text=envelope.text,
+                seat_keys=authorized_keys,
+                control=envelope.control,
+                owner_content=envelope.owner_content,
+                owner_seat_id=envelope.owner_seat_id,
+            )
+        )
+    return authorized
+
+
 def _missing_private_target_delivery(table_id: str) -> Delivery:
     return Delivery(
         kind="audit-only",

@@ -5,7 +5,11 @@ import logging
 from pathlib import Path
 
 from trpg_service.adapters.napcat.deliveries import action_for_delivery
-from trpg_service.floor.delivery_plan import Control, create_delivery_plan
+from trpg_service.floor.delivery_plan import (
+    Control,
+    authorized_envelopes_for_persistence,
+    create_delivery_plan,
+)
 from trpg_service.floor.seat_authorization import seat_authorization_with_known_seats
 from trpg_service.runners.locks import RunAlreadyLockedError
 from trpg_service.runners.run_turn import RunTurnRunner
@@ -145,21 +149,6 @@ class RunSettlementController:
                 rewrite=None,
                 review_notes=[],
             )
-        if run_state_store is not None:
-            persisted = run_state_store.persist_turn(
-                run_id=context.run_id,
-                messages=persistence_messages,
-                envelopes=envelopes,
-                run_state_patch=run_turn_output.run_state_patch,
-                run_state_invariant_context=run_turn_output.run_state_invariant_context,
-                runtime_context_diagnostics=run_turn_output.runtime_context_diagnostics,
-                numeric_fallback_trace=run_turn_output.numeric_fallback_trace,
-            )
-            if persisted is None or getattr(persisted, "held", False):
-                batcher.reopen(batch)
-                return []
-            if not getattr(persisted, "delivery_allowed", True):
-                return []
         user_id_by_seat = {
             seat.seat_key: seat.platform_user_id
             for seat in seats.seats.get(context.table_id, [])
@@ -174,6 +163,25 @@ class RunSettlementController:
             envelopes,
             seat_authorization=seat_authorization,
         )
+        persistent_envelopes = authorized_envelopes_for_persistence(
+            envelopes,
+            seat_authorization=seat_authorization,
+        )
+        if run_state_store is not None:
+            persisted = run_state_store.persist_turn(
+                run_id=context.run_id,
+                messages=persistence_messages,
+                envelopes=persistent_envelopes,
+                run_state_patch=run_turn_output.run_state_patch,
+                run_state_invariant_context=run_turn_output.run_state_invariant_context,
+                runtime_context_diagnostics=run_turn_output.runtime_context_diagnostics,
+                numeric_fallback_trace=run_turn_output.numeric_fallback_trace,
+            )
+            if persisted is None or getattr(persisted, "held", False):
+                batcher.reopen(batch)
+                return []
+            if not getattr(persisted, "delivery_allowed", True):
+                return []
         record_controls(run_controls, context.run_id, plan.controls)
         actions: list[dict] = []
         for delivery in plan.deliveries:

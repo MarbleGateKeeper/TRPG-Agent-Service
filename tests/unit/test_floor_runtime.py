@@ -1,4 +1,6 @@
+import json
 import pytest
+from zipfile import ZipFile
 
 from trpg_service.adapters.napcat.onebot_events import normalize_event
 from trpg_service.ai.providers.base import ModelResponse
@@ -10,7 +12,7 @@ from trpg_service.runners.locks import RunLockRegistry
 from trpg_service.runners.numeric_fallback import SeedMaterial, resolve_numeric
 from trpg_service.runners.run_turn_output import RunTurnOutput
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
-from trpg_service.storage.repositories import get_run
+from trpg_service.storage.repositories import get_artifact, get_run
 from trpg_service.storage.run_state_store import DatabaseRunStateStore, PersistTurnResult
 from tests.unit.test_run_artifacts import base_run_state, create_run_from_state
 
@@ -615,6 +617,78 @@ async def test_go_audits_private_delivery_to_non_owner_seat(monkeypatch):
     assert item.delivery.metadata["requestedSeat"] == "s2"
     assert item.delivery.metadata["authorizedSeats"] == ["s1"]
     assert item.delivery.metadata["ownerSeat"] == "s1"
+
+
+@pytest.mark.asyncio
+async def test_go_does_not_persist_rejected_private_delivery_to_seat_log(
+    monkeypatch,
+    tmp_path,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'private_log_auth.db'}")
+    create_tables(engine)
+    artifact_root = tmp_path / "artifacts"
+    run_state = base_run_state(
+        party=[
+            {"id": "pc1", "name": "Lin", "seatId": "s1"},
+            {"id": "pc2", "name": "Mo", "seatId": "s2"},
+        ]
+    )
+    with session_scope(engine) as session:
+        run, _artifact = create_run_from_state(session, tmp_path, run_state)
+        run_id = run.id
+        table_id = run.table_id
+    sentinel = "S1_PRIVATE_OWNER_SENTINEL"
+    auth = SeatAuthorization(
+        known_seats=frozenset({"s1", "s2"}),
+        owners_by_content={"secretObjective": frozenset({"s1", "s2"})},
+    )
+
+    class OwnerRunner:
+        def __init__(self, **kwargs):
+            pass
+
+        async def run_turn_output(self, **kwargs):
+            return RunTurnOutput(
+                envelopes=[
+                    AudienceEnvelope(
+                        kind="private",
+                        text=sentinel,
+                        seat_keys=["s2"],
+                        owner_content="secretObjective",
+                        owner_seat_id="s1",
+                    )
+                ],
+                seat_authorization=auth,
+            )
+
+    monkeypatch.setattr("trpg_service.floor.run_settlement.RunTurnRunner", OwnerRunner)
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": "unused"}),
+        table_id=table_id,
+        run_id=run_id,
+        run_state_store=DatabaseRunStateStore(engine, artifact_root),
+    )
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("/join", user_id=201, message_id=301))
+    await runtime.handle_event(group_message("I inspect the seal.", user_id=200, message_id=302))
+
+    actions = await runtime.handle_event(group_message("/go", user_id=200, message_id=303))
+
+    assert actions == []
+    [item] = list(runtime.outbox.items.values())
+    assert item.delivery.kind == "audit-only"
+    assert item.delivery.metadata["reason"] == "wrong_seat_owner"
+    with session_scope(engine) as session:
+        persisted_run = get_run(session, run_id)
+        artifact = get_artifact(session, persisted_run.current_run_artifact_id)
+        assert artifact is not None
+        with ZipFile(artifact.path, "r") as archive:
+            private_logs = [
+                json.loads(archive.read(name).decode("utf-8"))
+                for name in archive.namelist()
+                if name.startswith("private/seat-") and name.endswith("-log.json")
+            ]
+    assert sentinel not in json.dumps(private_logs, ensure_ascii=False)
 
 
 @pytest.mark.asyncio
