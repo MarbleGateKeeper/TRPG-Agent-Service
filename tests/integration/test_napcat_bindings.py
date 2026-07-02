@@ -253,6 +253,7 @@ def package_member(
     role: str,
     path: str,
     *,
+    media_type: str = "application/json",
     visibility: str = "group",
     read_priority: str = "read-first",
 ) -> ArtifactMember:
@@ -260,7 +261,7 @@ def package_member(
         id=member_id,
         path=path,
         role=role,
-        media_type="application/json",
+        media_type=media_type,
         schema=None,
         sha256="",
         size_bytes=0,
@@ -357,31 +358,13 @@ def write_prepared_bundle(path: Path, safety: dict | None = None) -> Path:
     return written.path
 
 
-def write_rule_prepared_bundle(path: Path, engine_text: str | None = None) -> Path:
+def write_rule_prepared_package(path: Path, engine_text: str | None = None) -> Path:
     rule_dir = "deps/obsidian-d6@0.1.0.ruleengine"
-    manifest = {
-        "bundleType": "prepared",
-        "schemaVersion": "0.1",
-        "scenarioId": "observatory",
-        "producedBy": "prepare",
-        "handoffTo": "run",
-        "primary": {"role": "session", "file": "observatory.session.json"},
-        "carriedScenario": {"file": "observatory.scn.json"},
-        "liveSave": {"file": "observatory.run.json"},
-        "vendoredDependencies": [
-            {
-                "role": "rule-engine",
-                "package": "obsidian-d6",
-                "version": "0.1.0",
-                "file": f"{rule_dir}/obsidian-d6.ruleengine.json",
-                "members": [
-                    f"{rule_dir}/engine.py",
-                    f"{rule_dir}/rules.md",
-                    f"{rule_dir}/content/moves.json",
-                ],
-            }
-        ],
-    }
+    rule_manifest_path = f"{rule_dir}/obsidian-d6.ruleengine.json"
+    rule_entry_path = f"{rule_dir}/engine.py"
+    rule_doc_path = f"{rule_dir}/rules.md"
+    request_schema_path = f"{rule_dir}/schemas/request.schema.json"
+    result_schema_path = f"{rule_dir}/schemas/result.schema.json"
     scenario = {
         "meta": {
             "scenarioId": "observatory",
@@ -408,21 +391,132 @@ def write_rule_prepared_bundle(path: Path, engine_text: str | None = None) -> Pa
         "meta": {"id": "obsidian-d6", "version": "0.1.0", "title": "Obsidian d6"},
         "entry": "engine.py",
         "rulesDoc": "rules.md",
-        "content": ["content/moves.json"],
     }
-    with ZipFile(path, "w") as archive:
-        archive.writestr("manifest.json", json.dumps(manifest))
-        archive.writestr("observatory.scn.json", json.dumps(scenario))
-        archive.writestr("observatory.session.json", json.dumps(session_doc))
-        archive.writestr("observatory.run.json", json.dumps(run_state))
-        archive.writestr(
-            f"{rule_dir}/obsidian-d6.ruleengine.json",
-            json.dumps(rule_manifest),
-        )
-        archive.writestr(f"{rule_dir}/rules.md", "Roll 2d6; 10+ is a clean success.")
-        archive.writestr(
-            f"{rule_dir}/engine.py",
-            engine_text
+    rule_engine = {
+        "runtime": {
+            "language": "python",
+            "entryMemberId": "rule.obsidian.entry",
+            "timeoutMs": 5000,
+            "network": "deny",
+            "filesystem": "package-readonly",
+            "supportMemberIds": ["rule.obsidian.rules"],
+        },
+        "exports": {
+            "resolve": {
+                "requestSchemaMemberId": "rule.obsidian.request-schema",
+                "resultSchemaMemberId": "rule.obsidian.result-schema",
+            }
+        },
+        "controlledPaths": ["worldState.overlay.clocks"],
+    }
+    manifest = ArtifactManifest(
+        artifact_format_version="1.0",
+        package_kind="artifact-package",
+        domain_type="prepared-session",
+        schema_version="0.1",
+        id="prepared.observatory.rules",
+        title="Observatory Prepared Session With Rules",
+        stage=PackageStage(produced_by="prepare", handoff_to="run"),
+        primary_member_id="session.public",
+        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        source={"type": "prepare-world-stage", "groupId": "100", "sessionId": "observatory"},
+        capabilities={},
+        dependencies=[
+            {
+                "role": "rule-engine",
+                "package": "obsidian-d6",
+                "version": "0.1.0",
+                "file": rule_manifest_path,
+                "members": [
+                    rule_manifest_path,
+                    rule_entry_path,
+                    rule_doc_path,
+                    request_schema_path,
+                    result_schema_path,
+                ],
+                "ruleEngine": rule_engine,
+            }
+        ],
+    )
+    spec = ArtifactPackageSpec(
+        manifest=manifest,
+        members=[
+            package_member("session.public", "session-public", "content/session-public.json"),
+            package_member("scenario.carried", "scenario", "content/scenario.json"),
+            package_member("run.initial-public", "run-public", "runtime/initial-public.json"),
+            package_member("run.initial-gm", "run-gm", "runtime/initial-gm.json"),
+            package_member(
+                "validation.prepared-session",
+                "validation-report",
+                "audit/validation-prepared-session.json",
+            ),
+            package_member(
+                "rule.obsidian.manifest",
+                "rule-package-manifest",
+                rule_manifest_path,
+            ),
+            package_member(
+                "rule.obsidian.entry",
+                "rule-entry",
+                rule_entry_path,
+                media_type="text/x-python",
+            ),
+            package_member(
+                "rule.obsidian.rules",
+                "rule-doc",
+                rule_doc_path,
+                media_type="text/markdown",
+            ),
+            package_member(
+                "rule.obsidian.request-schema",
+                "rule-schema",
+                request_schema_path,
+                media_type="application/schema+json",
+            ),
+            package_member(
+                "rule.obsidian.result-schema",
+                "rule-schema",
+                result_schema_path,
+                media_type="application/schema+json",
+            ),
+        ],
+        ai_index={
+            "readProfiles": {
+                "run": {
+                    "readFirst": [
+                        "session.public",
+                        "scenario.carried",
+                        "run.initial-public",
+                        "run.initial-gm",
+                        "validation.prepared-session",
+                    ],
+                    "readOnDemand": [],
+                }
+            }
+        },
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[
+                VisibilityRule(member="session.public", audience="group"),
+                VisibilityRule(member="scenario.carried", audience="group"),
+                VisibilityRule(member="run.initial-public", audience="group"),
+                VisibilityRule(member="run.initial-gm", audience="group"),
+                VisibilityRule(member="run.initial-gm", audience="gm"),
+                VisibilityRule(member="validation.prepared-session", audience="group"),
+                VisibilityRule(member="rule.obsidian.*", audience="group"),
+                VisibilityRule(member="rule.obsidian.*", audience="service"),
+                VisibilityRule(member="rule.obsidian.*", audience="audit"),
+            ],
+        ),
+        provenance={"producingStage": "prepare"},
+        member_contents={
+            "session.public": session_doc,
+            "scenario.carried": scenario,
+            "run.initial-public": run_state,
+            "run.initial-gm": run_state,
+            "validation.prepared-session": {"ok": True},
+            "rule.obsidian.manifest": rule_manifest,
+            "rule.obsidian.entry": engine_text
             or (
                 "def resolve(request, state):\n"
                 "    return {\n"
@@ -432,13 +526,44 @@ def write_rule_prepared_bundle(path: Path, engine_text: str | None = None) -> Pa
                 "        'scene': state.get('position', {}).get('scene'),\n"
                 "    }\n"
             ),
-        )
-        archive.writestr(f"{rule_dir}/content/moves.json", "[]")
-    return path
+            "rule.obsidian.rules": "Roll 2d6; 10+ is a clean success.",
+            "rule.obsidian.request-schema": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string"},
+                    "actor": {"type": "string"},
+                    "stat": {"type": "string"},
+                    "rollTotal": {"type": "integer"},
+                },
+            },
+            "rule.obsidian.result-schema": {
+                "type": "object",
+                "properties": {
+                    "ok": {"type": "boolean"},
+                    "total": {"type": "integer"},
+                    "outcome": {"type": "string"},
+                    "scene": {"type": "string"},
+                    "edits": {"type": "array"},
+                    "trace": {
+                        "type": "object",
+                        "properties": {
+                            "ruleRef": {"type": "string"},
+                            "trace": {
+                                "type": "object",
+                                "properties": {"total": {"type": "integer"}},
+                            },
+                        },
+                    },
+                },
+            },
+        },
+    )
+    written = ArtifactPackageWriter(path.parent).write(spec, file_name=path.name)
+    return written.path
 
 
-def write_rule_prepared_bundle_with_edits(path: Path) -> Path:
-    return write_rule_prepared_bundle(
+def write_rule_prepared_package_with_edits(path: Path) -> Path:
+    return write_rule_prepared_package(
         path,
         engine_text=(
             "def resolve(request, state):\n"
@@ -1230,7 +1355,7 @@ def test_napcat_go_routes_multi_seat_private_outputs_to_exact_users(tmp_path):
     ]
 
 
-def test_napcat_run_turn_can_resolve_vendored_rule_package(tmp_path):
+def test_napcat_run_turn_can_resolve_v1_embedded_rule_package(tmp_path):
     app = create_app(
         settings=Settings(
             trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}",
@@ -1260,7 +1385,7 @@ def test_napcat_run_turn_can_resolve_vendored_rule_package(tmp_path):
             "〔公开〕The lock opens after a clean success.",
         ]
     )
-    prepared_bundle = write_rule_prepared_bundle(tmp_path / "observatory.prepared-bundle.zip")
+    prepared_bundle = write_rule_prepared_package(tmp_path / "observatory.artifact-package.zip")
     prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
     client = TestClient(app)
 
@@ -1349,8 +1474,8 @@ def test_napcat_rule_engine_edits_and_trace_persist_to_run_state(tmp_path):
             "The lock opens after a clean success.",
         ]
     )
-    prepared_bundle = write_rule_prepared_bundle_with_edits(
-        tmp_path / "observatory.prepared-bundle.zip"
+    prepared_bundle = write_rule_prepared_package_with_edits(
+        tmp_path / "observatory.artifact-package.zip"
     )
     prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
     client = TestClient(app)
@@ -1479,8 +1604,8 @@ def test_napcat_run_turn_chains_search_then_rule_resolution(tmp_path):
         }
 
     app.state.floor_runtime.web_searcher = search_web
-    prepared_bundle = write_rule_prepared_bundle_with_edits(
-        tmp_path / "observatory.prepared-bundle.zip"
+    prepared_bundle = write_rule_prepared_package_with_edits(
+        tmp_path / "observatory.artifact-package.zip"
     )
     prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
     client = TestClient(app)

@@ -1,4 +1,5 @@
 import argparse
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import tempfile
@@ -7,6 +8,15 @@ import warnings
 from zipfile import ZipFile
 
 from trpg_service.ai.providers.base import ModelResponse
+from trpg_service.artifact_packages import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    ArtifactPackageWriter,
+    PackageStage,
+    VisibilityPolicy,
+    VisibilityRule,
+)
 from trpg_service.artifacts.hashing import sha256_file
 from trpg_service.config import Settings
 from trpg_service.main import create_app
@@ -156,17 +166,7 @@ def _register_prepare_fixture(
     root_path: Path,
     scenario_bundle_id: str,
 ) -> dict:
-    bundle_path = root_path / "fixtures" / "observatory.prepared-bundle.zip"
-    manifest = {
-        "bundleType": "prepared",
-        "schemaVersion": "0.1",
-        "scenarioId": "observatory",
-        "producedBy": "prepare",
-        "handoffTo": "run",
-        "primary": {"role": "session", "file": "observatory.session.json"},
-        "carriedScenario": {"file": "observatory.scn.json"},
-        "liveSave": {"file": "observatory.run.json"},
-    }
+    bundle_path = root_path / "fixtures" / "observatory.artifact-package.zip"
     scenario = {
         "meta": {"scenarioId": "observatory", "contentMode": "authored-scenario"},
         "playerSetup": {"briefSpoilerFree": "The old observatory waits."},
@@ -200,21 +200,80 @@ def _register_prepare_fixture(
         "pending": [],
         "focusMemory": [],
     }
-    with ZipFile(bundle_path, "w") as archive:
-        archive.writestr("manifest.json", json.dumps(manifest))
-        archive.writestr("observatory.scn.json", json.dumps(scenario))
-        archive.writestr("observatory.session.json", json.dumps(session_doc))
-        archive.writestr("observatory.run.json", json.dumps(run_state))
-    artifact_id = _register_artifact(
-        app,
-        kind="prepared-bundle",
-        path=bundle_path,
+    source = {
+        "type": "prepare-world-stage",
+        "groupId": "100",
+        "sourceScenarioBundleId": scenario_bundle_id,
+        "sessionId": "observatory",
+        "prepareSeatBindings": {"200": "s1", "201": "s2"},
+    }
+    manifest = ArtifactManifest(
+        artifact_format_version="1.0",
+        package_kind="artifact-package",
+        domain_type="prepared-session",
+        schema_version="0.1",
+        id="prepared.observatory",
+        title="Observatory Prepared Session",
+        stage=PackageStage(produced_by="prepare", handoff_to="run"),
+        primary_member_id="session.public",
+        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        source=source,
+        capabilities={},
+        dependencies=[],
+    )
+    spec = ArtifactPackageSpec(
         manifest=manifest,
-        source={
-            "type": "prepare-world-stage",
-            "sourceScenarioBundleId": scenario_bundle_id,
-            "prepareSeatBindings": {"200": "s1", "201": "s2"},
+        members=[
+            _package_member("session.public", "session-public", "content/session-public.json"),
+            _package_member("scenario.carried", "scenario", "content/scenario.json"),
+            _package_member("run.initial-public", "run-public", "runtime/initial-public.json"),
+            _package_member("run.initial-gm", "run-gm", "runtime/initial-gm.json"),
+            _package_member(
+                "validation.prepared-session",
+                "validation-report",
+                "audit/validation-prepared-session.json",
+            ),
+        ],
+        ai_index={
+            "readProfiles": {
+                "run": {
+                    "readFirst": [
+                        "session.public",
+                        "scenario.carried",
+                        "run.initial-public",
+                        "run.initial-gm",
+                        "validation.prepared-session",
+                    ],
+                    "readOnDemand": [],
+                }
+            }
         },
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[
+                VisibilityRule(member="session.public", audience="group"),
+                VisibilityRule(member="scenario.carried", audience="group"),
+                VisibilityRule(member="run.initial-public", audience="group"),
+                VisibilityRule(member="run.initial-gm", audience="group"),
+                VisibilityRule(member="run.initial-gm", audience="gm"),
+                VisibilityRule(member="validation.prepared-session", audience="group"),
+            ],
+        ),
+        provenance={"producingStage": "prepare"},
+        member_contents={
+            "session.public": session_doc,
+            "scenario.carried": scenario,
+            "run.initial-public": run_state,
+            "run.initial-gm": run_state,
+            "validation.prepared-session": {"ok": True},
+        },
+    )
+    written = ArtifactPackageWriter(bundle_path.parent).write(spec, file_name=bundle_path.name)
+    artifact_id = _register_artifact_package(
+        app,
+        path=written.path,
+        manifest=manifest.to_json_dict(),
+        source=source,
     )
     return {
         "source": "fixture",
@@ -249,6 +308,21 @@ def _script_run_stage_start(app: Any, prepared_bundle_id: str) -> None:
     )
 
 
+def _package_member(member_id: str, role: str, path: str) -> ArtifactMember:
+    return ArtifactMember(
+        id=member_id,
+        path=path,
+        role=role,
+        media_type="application/json",
+        schema=None,
+        sha256="",
+        size_bytes=0,
+        visibility="group",
+        summary=member_id,
+        read_priority="read-first",
+    )
+
+
 def _register_artifact(
     app: Any,
     *,
@@ -271,6 +345,41 @@ def _register_artifact(
                 validation_report=None,
                 bundle_status="valid",
                 bundle_manifest=manifest,
+                source=source,
+            ),
+        )
+        return artifact.id
+
+
+def _register_artifact_package(
+    app: Any,
+    *,
+    path: Path,
+    manifest: dict,
+    source: dict,
+) -> str:
+    with session_scope(app.state.engine) as session:
+        artifact = add_artifact(
+            session,
+            ArtifactRecord(
+                kind="artifact-package",
+                project_id=None,
+                path=str(path),
+                sha256=sha256_file(path),
+                size_bytes=path.stat().st_size,
+                schema_name=None,
+                validation_status="valid",
+                validation_report=None,
+                bundle_status="not-bundle",
+                bundle_manifest=None,
+                package_format_version=manifest["artifactFormatVersion"],
+                package_kind=manifest["packageKind"],
+                domain_type=manifest["domainType"],
+                stage_produced_by=manifest["stage"]["producedBy"],
+                stage_handoff_to=manifest["stage"]["handoffTo"],
+                primary_member_id=manifest["primaryMemberId"],
+                manifest=manifest,
+                group_id=source.get("groupId"),
                 source=source,
             ),
         )

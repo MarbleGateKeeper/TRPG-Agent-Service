@@ -622,12 +622,12 @@ class RuntimeContextBuilder:
                     )
                 )
 
-        run_state_view: dict[str, Any] = {
-            "messages": _public_message_view(
-                messages,
-                budget.max_recent_log_entries,
-            ),
-        }
+        message_view = (
+            _turn_message_view(messages, budget.max_recent_log_entries)
+            if not prepared_package_paths
+            else _public_message_view(messages, budget.max_recent_log_entries)
+        )
+        run_state_view: dict[str, Any] = {"messages": message_view}
         if member_summaries:
             run_state_view["members"] = member_summaries
         diagnostics = RuntimeContextDiagnostics(
@@ -1537,6 +1537,25 @@ def _public_message_view(messages: Sequence[dict], limit: int) -> list[dict[str,
             public_message["text"] = text
         public_messages.append(public_message)
     return list(_take_last(public_messages, limit))
+
+
+def _turn_message_view(messages: Sequence[dict], limit: int) -> list[dict[str, Any]]:
+    turn_messages: list[dict[str, Any]] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        channel = message.get("channel")
+        if channel not in {"public", "private"}:
+            continue
+        turn_message: dict[str, Any] = {}
+        if "seat" in message:
+            turn_message["seat"] = message.get("seat")
+        turn_message["channel"] = channel
+        text = message.get("text")
+        if isinstance(text, str):
+            turn_message["text"] = text
+        turn_messages.append(turn_message)
+    return list(_take_last(turn_messages, limit))
 
 
 def _message_string_values(value: Any) -> list[str]:

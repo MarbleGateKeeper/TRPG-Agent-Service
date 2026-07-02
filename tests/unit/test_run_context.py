@@ -359,6 +359,128 @@ def write_runtime_rule_package(path: Path) -> Path:
     return ArtifactPackageWriter(path.parent).write(spec, file_name=path.name).path
 
 
+def write_obsidian_runtime_rule_package(
+    path: Path,
+    *,
+    include_edits: bool = False,
+) -> Path:
+    engine_body = (
+        "def resolve(request, state):\n"
+        "    result = {\n"
+        "        'total': request.get('rollTotal'),\n"
+        "        'outcome': 'clean-success' if request.get('rollTotal', 0) >= 10 else 'cost',\n"
+        "    }\n"
+        "    scene = state.get('position', {}).get('scene')\n"
+        "    if scene is not None:\n"
+        "        result['scene'] = scene\n"
+    )
+    if include_edits:
+        engine_body += (
+            "    result['edits'] = [\n"
+            "        {\n"
+            "            'op': 'add',\n"
+            "            'path': 'worldState.overlay.clocks',\n"
+            "            'value': {'id': 'rule-clock', 'ticks': 1},\n"
+            "        }\n"
+            "    ]\n"
+            "    result['trace'] = {\n"
+            "        'ruleRef': 'obsidian-d6.check',\n"
+            "        'trace': {'total': request.get('rollTotal')},\n"
+            "    }\n"
+        )
+    engine_body += "    return result\n"
+
+    manifest = ArtifactManifest(
+        artifact_format_version="1.0",
+        package_kind="artifact-package",
+        domain_type="rule-package",
+        schema_version="1.0",
+        id="obsidian-d6",
+        title="Obsidian D6",
+        stage=PackageStage(produced_by="build", handoff_to="run"),
+        primary_member_id="rule.entry",
+        created_at=datetime(2026, 6, 29, tzinfo=timezone.utc),
+        source={"type": "unit-test"},
+        capabilities={
+            "ruleEngine": {
+                "runtime": {
+                    "language": "python",
+                    "entryMemberId": "rule.entry",
+                    "timeoutMs": 5000,
+                    "network": "deny",
+                    "filesystem": "package-readonly",
+                },
+                "exports": {
+                    "resolve": {
+                        "requestSchemaMemberId": "rule.request-schema",
+                        "resultSchemaMemberId": "rule.result-schema",
+                    }
+                },
+                "controlledPaths": ["worldState.overlay.clocks"],
+            }
+        },
+        dependencies=[],
+    )
+    spec = ArtifactPackageSpec(
+        manifest=manifest,
+        members=[
+            _runtime_rule_member("rule.entry", "content/engine.py", "rule-entry"),
+            _runtime_rule_member(
+                "rule.request-schema",
+                "schemas/request.schema.json",
+                "rule-schema",
+            ),
+            _runtime_rule_member(
+                "rule.result-schema",
+                "schemas/result.schema.json",
+                "rule-schema",
+            ),
+        ],
+        ai_index={"readProfiles": {"run": {"readFirst": ["rule.entry"]}}},
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[
+                VisibilityRule(member="rule.*", audience="group"),
+                VisibilityRule(member="rule.*", audience="service"),
+                VisibilityRule(member="rule.*", audience="audit"),
+            ],
+        ),
+        provenance={"type": "unit-test"},
+        member_contents={
+            "rule.entry": engine_body,
+            "rule.request-schema": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string"},
+                    "actor": {"type": "string"},
+                    "stat": {"type": "string"},
+                    "rollTotal": {"type": "integer"},
+                },
+            },
+            "rule.result-schema": {
+                "type": "object",
+                "properties": {
+                    "total": {"type": "integer"},
+                    "outcome": {"type": "string"},
+                    "scene": {"type": "string"},
+                    "edits": {"type": "array"},
+                    "trace": {
+                        "type": "object",
+                        "properties": {
+                            "ruleRef": {"type": "string"},
+                            "trace": {
+                                "type": "object",
+                                "properties": {"total": {"type": "integer"}},
+                            },
+                        },
+                    },
+                },
+            },
+        },
+    )
+    return ArtifactPackageWriter(path.parent).write(spec, file_name=path.name).path
+
+
 def _runtime_rule_member(member_id: str, path: str, role: str) -> ArtifactMember:
     return ArtifactMember(
         id=member_id,
@@ -450,10 +572,10 @@ def test_load_prepared_bundle_context_indexes_vendored_rule_packages(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_run_turn_runner_legacy_context_keeps_static_context_separate_from_current_state(
+async def test_run_turn_runner_v1_context_keeps_static_context_separate_from_current_state(
     tmp_path,
 ):
-    bundle = write_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    package = _prepared_session_package(tmp_path)
     current_run = tmp_path / "current.run.json"
     current_run.write_text(
         json.dumps(
@@ -472,16 +594,15 @@ async def test_run_turn_runner_legacy_context_keeps_static_context_separate_from
         run_id="run_1",
         input_artifact_ids=["art_1", "run_art_1"],
         messages=[{"seat": "s1", "channel": "public", "text": "I listen."}],
-        prepared_bundle_paths=[bundle],
+        prepared_bundle_paths=[package],
         current_run_state_path=current_run,
     )
 
     runtime_context = _runtime_context_payload(provider.requests[0].messages)
     source_artifact = runtime_context["sourceArtifacts"][0]
     source_text = json.dumps(source_artifact, ensure_ascii=False, sort_keys=True)
-    assert source_artifact["scenario"]["playerSetup"] == {
-        "briefSpoilerFree": "A locked observatory waits."
-    }
+    assert source_artifact["artifactId"] == "prepared.storm-gate"
+    assert source_artifact["domainType"] == "prepared-session"
     assert "sealed wing" not in source_text
     assert runtime_context["currentPosition"] == {
         "scene": "later",
@@ -491,8 +612,8 @@ async def test_run_turn_runner_legacy_context_keeps_static_context_separate_from
 
 
 @pytest.mark.asyncio
-async def test_run_turn_runner_legacy_context_excludes_message_ids_from_prompt(tmp_path):
-    bundle = write_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+async def test_run_turn_runner_v1_context_excludes_message_ids_from_prompt(tmp_path):
+    package = _prepared_session_package(tmp_path)
     sentinel = "MSG_ID_SENTINEL_NEVER_PROMPT"
     provider = RecordingProvider()
 
@@ -507,7 +628,7 @@ async def test_run_turn_runner_legacy_context_excludes_message_ids_from_prompt(t
                 "messageId": sentinel,
             }
         ],
-        prepared_bundle_paths=[bundle],
+        prepared_bundle_paths=[package],
     )
 
     messages = provider.requests[0].messages
@@ -961,16 +1082,7 @@ async def test_run_turn_runner_keeps_v1_builder_failure_on_runtime_context_promp
     tmp_path,
     monkeypatch,
 ):
-    import trpg_service.runners.run_turn as run_turn_module
-
     package = _prepared_session_package(tmp_path)
-    raw_context = SimpleNamespace(
-        manifest={"id": "prepared.storm-gate"},
-        scenario={"summary": "FULL_V1_SCENARIO_SENTINEL_SHOULD_NOT_APPEAR"},
-        session={"summary": "FULL_V1_SESSION_SENTINEL_SHOULD_NOT_APPEAR"},
-        run_state={"position": {"location": "FULL_V1_RUN_STATE_SENTINEL_SHOULD_NOT_APPEAR"}},
-        rule_packages=[{"package": "FULL_V1_RULE_PACKAGE_SENTINEL_SHOULD_NOT_APPEAR"}],
-    )
 
     def fail_build(self, **kwargs):
         raise runtime_context_module.RuntimeContextBudgetError(
@@ -978,11 +1090,6 @@ async def test_run_turn_runner_keeps_v1_builder_failure_on_runtime_context_promp
             max_context_tokens=1,
         )
 
-    monkeypatch.setattr(
-        run_turn_module,
-        "load_prepared_bundle_context",
-        lambda path: raw_context,
-    )
     monkeypatch.setattr(runtime_context_module.RuntimeContextBuilder, "build", fail_build)
     provider = RecordingProvider()
     runner = RunTurnRunner(provider=provider)
@@ -1001,50 +1108,28 @@ async def test_run_turn_runner_keeps_v1_builder_failure_on_runtime_context_promp
     )
     assert "runtimeContext" in provider.requests[0].messages[1]["content"]
     assert "preparedBundleStaticContext" not in prompt_text
-    assert "FULL_V1_SCENARIO_SENTINEL_SHOULD_NOT_APPEAR" not in prompt_text
-    assert "FULL_V1_SESSION_SENTINEL_SHOULD_NOT_APPEAR" not in prompt_text
-    assert "FULL_V1_RUN_STATE_SENTINEL_SHOULD_NOT_APPEAR" not in prompt_text
     assert "rulePackages" not in prompt_text
     assert provider.requests[0].metadata["runtimeContextDiagnostics"]
 
 
 @pytest.mark.asyncio
-async def test_run_turn_runner_keeps_mixed_v1_and_legacy_failure_on_runtime_context_prompt(
+async def test_run_turn_runner_rejects_mixed_v1_and_non_v1_prepared_paths(
     tmp_path,
-    monkeypatch,
 ):
     v1_package = _prepared_session_package(tmp_path)
-    legacy_bundle = write_prepared_bundle(tmp_path / "legacy.prepared-bundle.zip")
-
-    def fail_build(self, **kwargs):
-        raise runtime_context_module.RuntimeContextBudgetError(
-            token_estimate=10,
-            max_context_tokens=1,
-        )
-
-    monkeypatch.setattr(runtime_context_module.RuntimeContextBuilder, "build", fail_build)
+    non_v1_bundle = write_prepared_bundle(tmp_path / "legacy.prepared-bundle.zip")
     provider = RecordingProvider()
     runner = RunTurnRunner(provider=provider)
 
-    await runner.run_turn_output(
-        run_id="run_1",
-        input_artifact_ids=[],
-        messages=[{"seat": "s1", "channel": "public", "text": "I listen."}],
-        prepared_bundle_paths=[v1_package, legacy_bundle],
-    )
+    with pytest.raises(RunContextError, match="artifact-package-v1"):
+        await runner.run_turn_output(
+            run_id="run_1",
+            input_artifact_ids=[],
+            messages=[{"seat": "s1", "channel": "public", "text": "I listen."}],
+            prepared_bundle_paths=[v1_package, non_v1_bundle],
+        )
 
-    prompt_text = json.dumps(
-        provider.requests[0].messages,
-        ensure_ascii=False,
-        sort_keys=True,
-    )
-    assert "runtimeContext" in provider.requests[0].messages[1]["content"]
-    assert "preparedBundleStaticContext" not in prompt_text
-    assert "currentRunStates" not in prompt_text
-    assert "rulePackages" not in prompt_text
-    assert "A locked observatory waits." not in prompt_text
-    assert "Lin" not in prompt_text
-    assert provider.requests[0].metadata["runtimeContextDiagnostics"]
+    assert provider.requests == []
 
 
 @pytest.mark.asyncio
@@ -1157,26 +1242,30 @@ def test_run_turn_runner_v1_fallback_compacts_rich_context_to_budget(
 
 @pytest.mark.asyncio
 async def test_run_turn_runner_includes_prepared_bundle_context_in_prompt(tmp_path):
-    bundle = write_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    package = _prepared_session_package(tmp_path)
     provider = RecordingProvider()
     runner = RunTurnRunner(provider=provider)
 
     await runner.run_turn(
         run_id="run_1",
-        input_artifact_ids=["art_1"],
-        messages=[{"seat": "s1", "channel": "public", "text": "I listen."}],
-        prepared_bundle_paths=[bundle],
+        input_artifact_ids=["prepared.storm-gate"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I inspect scene_gate."}],
+        prepared_bundle_paths=[package],
+        current_run_state_path=_write_json(
+            tmp_path / "current.run.json",
+            current_artifact_package_run_state(),
+        ),
     )
 
-    user_content = provider.requests[0].messages[1]["content"]
-    assert "A locked observatory waits." in user_content
-    assert "Lin" in user_content
-    assert "observatory" in user_content
+    runtime_context = _runtime_context_payload(provider.requests[0].messages)
+    assert runtime_context["sourceArtifacts"][0]["artifactId"] == "prepared.storm-gate"
+    assert runtime_context["currentScene"]["summary"] == "Storm Gate current scene"
+    assert runtime_context["selectedEntities"][0]["id"] == "scene_gate"
 
 
 @pytest.mark.asyncio
 async def test_run_turn_runner_keeps_prepared_context_as_stable_prompt_prefix(tmp_path):
-    bundle = write_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    package = _prepared_session_package(tmp_path)
     first_run = tmp_path / "first.run.json"
     first_run.write_text(
         json.dumps(
@@ -1206,16 +1295,16 @@ async def test_run_turn_runner_keeps_prepared_context_as_stable_prompt_prefix(tm
 
     await runner.run_turn_output(
         run_id="run_1",
-        input_artifact_ids=["art_1", "run_art_1"],
+        input_artifact_ids=["prepared.storm-gate", "run_art_1"],
         messages=[{"seat": "s1", "channel": "public", "text": "I listen."}],
-        prepared_bundle_paths=[bundle],
+        prepared_bundle_paths=[package],
         current_run_state_path=first_run,
     )
     await runner.run_turn_output(
         run_id="run_1",
-        input_artifact_ids=["art_1", "run_art_2"],
+        input_artifact_ids=["prepared.storm-gate", "run_art_2"],
         messages=[{"seat": "s1", "channel": "public", "text": "I move."}],
-        prepared_bundle_paths=[bundle],
+        prepared_bundle_paths=[package],
         current_run_state_path=second_run,
     )
 
@@ -1233,8 +1322,8 @@ async def test_run_turn_runner_keeps_prepared_context_as_stable_prompt_prefix(tm
     assert first_context["sourceArtifacts"] == second_context["sourceArtifacts"]
     assert first_context["runId"] == "run_1"
     assert "preparedBundleStaticContext" not in first_messages[1]["content"]
-    assert "A locked observatory waits." in source_text
-    assert "Lin" in source_text
+    assert "prepared.storm-gate" in source_text
+    assert "prepared-session" in source_text
     assert "first chamber" not in source_text
     assert "second chamber" not in source_text
     assert first_context["currentPosition"]["location"] == "first chamber"
@@ -1244,49 +1333,48 @@ async def test_run_turn_runner_keeps_prepared_context_as_stable_prompt_prefix(tm
 
 @pytest.mark.asyncio
 async def test_run_turn_runner_includes_vendored_rule_package_index_in_prompt(tmp_path):
-    bundle = write_rule_package_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    package = _prepared_session_package(tmp_path, read_first_rule_only=True)
     provider = RecordingProvider()
     runner = RunTurnRunner(provider=provider)
 
     await runner.run_turn(
         run_id="run_1",
-        input_artifact_ids=["art_1"],
+        input_artifact_ids=["prepared.storm-gate"],
         messages=[{"seat": "s1", "channel": "public", "text": "I test the lock."}],
-        prepared_bundle_paths=[bundle],
+        prepared_bundle_paths=[package],
     )
 
-    user_content = provider.requests[0].messages[1]["content"]
-    assert "rulePackages" in user_content
-    assert "obsidian-d6" in user_content
-    assert "Resolve checks by rolling 2d6" in user_content
-    assert "resolve(request, state)" in user_content
-    assert "content/moves.json" in user_content
+    runtime_context = _runtime_context_payload(provider.requests[0].messages)
+    assert runtime_context["ruleContext"]["packageId"] == "obsidian-d6"
+    assert runtime_context["ruleContext"]["controlledPaths"] == ["party.*.stats.hp"]
+    assert runtime_context["ruleContext"]["memberId"] == "rule.manifest"
 
 
 @pytest.mark.asyncio
-async def test_run_turn_runner_prompt_treats_secret_objectives_as_private_by_seat(tmp_path):
-    bundle = write_secret_objective_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+async def test_run_turn_runner_prompt_treats_private_seat_context_as_private_by_seat(
+    tmp_path,
+):
+    package = _prepared_session_package(tmp_path)
     provider = RecordingProvider()
     runner = RunTurnRunner(provider=provider)
 
     await runner.run_turn(
         run_id="run_1",
-        input_artifact_ids=["art_1"],
+        input_artifact_ids=["prepared.storm-gate"],
         messages=[{"seat": "s1", "channel": "public", "text": "I listen."}],
-        prepared_bundle_paths=[bundle],
+        prepared_bundle_paths=[package],
     )
 
     system_content = provider.requests[0].messages[0]["content"]
     user_content = provider.requests[0].messages[1]["content"]
-    assert "secretObjective" in user_content
+    assert "PRIVATE_S1_SENTINEL" in user_content
     assert "Secret objectives are private per seat" in system_content
     assert "〔私·sN〕" in system_content
-    assert "Do not reveal secretObjective content in public output" in system_content
+    assert "Do not reveal private seat content in public output" in system_content
 
 
 @pytest.mark.asyncio
 async def test_run_turn_runner_prompt_describes_internal_patch_contract(tmp_path):
-    bundle = write_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
     provider = RecordingProvider()
     runner = RunTurnRunner(provider=provider)
 
@@ -1294,7 +1382,6 @@ async def test_run_turn_runner_prompt_describes_internal_patch_contract(tmp_path
         run_id="run_1",
         input_artifact_ids=["art_1"],
         messages=[{"seat": "s1", "channel": "public", "text": "I listen."}],
-        prepared_bundle_paths=[bundle],
     )
 
     system_content = provider.requests[0].messages[0]["content"]
@@ -1307,7 +1394,6 @@ async def test_run_turn_runner_prompt_describes_internal_patch_contract(tmp_path
 
 @pytest.mark.asyncio
 async def test_run_turn_runner_prompt_includes_source_profile_run_discipline(tmp_path):
-    bundle = write_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
     provider = RecordingProvider()
     runner = RunTurnRunner(provider=provider)
 
@@ -1315,7 +1401,6 @@ async def test_run_turn_runner_prompt_includes_source_profile_run_discipline(tmp
         run_id="run_1",
         input_artifact_ids=["art_1"],
         messages=[{"seat": "s1", "channel": "public", "text": "I wait."}],
-        prepared_bundle_paths=[bundle],
     )
 
     system_content = provider.requests[0].messages[0]["content"]
@@ -1327,7 +1412,6 @@ async def test_run_turn_runner_prompt_includes_source_profile_run_discipline(tmp
 
 @pytest.mark.asyncio
 async def test_run_turn_runner_persists_world_tick_patch_without_private_leak(tmp_path):
-    bundle = write_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
     provider = RecordingProvider(
         json.dumps(
             {
@@ -1354,7 +1438,6 @@ async def test_run_turn_runner_persists_world_tick_patch_without_private_leak(tm
         run_id="run_1",
         input_artifact_ids=[],
         messages=[{"seat": None, "channel": "public", "text": "I wait."}],
-        prepared_bundle_paths=[bundle],
     )
 
     assert output.envelopes[0].kind == "public"
@@ -1364,7 +1447,7 @@ async def test_run_turn_runner_persists_world_tick_patch_without_private_leak(tm
 
 @pytest.mark.asyncio
 async def test_run_turn_runner_lets_model_request_material_before_narrating(tmp_path):
-    bundle = write_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    package = _prepared_session_package(tmp_path)
     provider = SequencedProvider(
         [
             json.dumps(
@@ -1400,9 +1483,9 @@ async def test_run_turn_runner_lets_model_request_material_before_narrating(tmp_
 
     output = await runner.run_turn_output(
         run_id="run_1",
-        input_artifact_ids=["art_1", "art_source"],
+        input_artifact_ids=["prepared.storm-gate", "art_source"],
         messages=[{"seat": "s1", "channel": "public", "text": "I raise the lens."}],
-        prepared_bundle_paths=[bundle],
+        prepared_bundle_paths=[package],
     )
 
     assert len(provider.requests) == 2
@@ -1426,7 +1509,7 @@ async def test_run_turn_runner_lets_model_request_material_before_narrating(tmp_
 
 @pytest.mark.asyncio
 async def test_run_turn_runner_lets_model_request_web_search_before_narrating(tmp_path):
-    bundle = write_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    package = _prepared_session_package(tmp_path)
     provider = SequencedProvider(
         [
             json.dumps(
@@ -1466,7 +1549,7 @@ async def test_run_turn_runner_lets_model_request_web_search_before_narrating(tm
 
     output = await runner.run_turn_output(
         run_id="run_1",
-        input_artifact_ids=["art_1"],
+        input_artifact_ids=["prepared.storm-gate"],
         messages=[
             {
                 "seat": "s1",
@@ -1474,7 +1557,7 @@ async def test_run_turn_runner_lets_model_request_web_search_before_narrating(tm
                 "text": "我按某个民俗里的月食钟楼传说去敲钟。",
             }
         ],
-        prepared_bundle_paths=[bundle],
+        prepared_bundle_paths=[package],
     )
 
     assert len(provider.requests) == 2
@@ -1496,7 +1579,9 @@ async def test_run_turn_runner_lets_model_request_web_search_before_narrating(tm
 
 @pytest.mark.asyncio
 async def test_run_turn_runner_lets_model_request_rule_resolution_before_narrating(tmp_path):
-    bundle = write_rule_package_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    package = write_obsidian_runtime_rule_package(
+        tmp_path / "obsidian-d6.artifact-package.zip"
+    )
     provider = SequencedProvider(
         [
             json.dumps(
@@ -1528,9 +1613,9 @@ async def test_run_turn_runner_lets_model_request_rule_resolution_before_narrati
 
     output = await runner.run_turn_output(
         run_id="run_1",
-        input_artifact_ids=["art_1"],
+        input_artifact_ids=["obsidian-d6"],
         messages=[{"seat": "s1", "channel": "public", "text": "I test the lock."}],
-        prepared_bundle_paths=[bundle],
+        prepared_bundle_paths=[package],
     )
 
     assert len(provider.requests) == 2
@@ -1545,8 +1630,9 @@ async def test_run_turn_runner_lets_model_request_rule_resolution_before_narrati
 
 @pytest.mark.asyncio
 async def test_run_turn_runner_allows_chained_model_tool_requests(tmp_path):
-    bundle = write_rule_package_with_edits_prepared_bundle(
-        tmp_path / "demo.prepared-bundle.zip"
+    package = write_obsidian_runtime_rule_package(
+        tmp_path / "obsidian-d6.artifact-package.zip",
+        include_edits=True,
     )
     provider = SequencedProvider(
         [
@@ -1606,9 +1692,9 @@ async def test_run_turn_runner_allows_chained_model_tool_requests(tmp_path):
 
     output = await runner.run_turn_output(
         run_id="run_1",
-        input_artifact_ids=["art_1"],
+        input_artifact_ids=["obsidian-d6"],
         messages=[{"seat": "s1", "channel": "public", "text": "I test the lock."}],
-        prepared_bundle_paths=[bundle],
+        prepared_bundle_paths=[package],
     )
 
     assert len(provider.requests) == 3
@@ -1646,8 +1732,9 @@ async def test_run_turn_runner_allows_chained_model_tool_requests(tmp_path):
 
 @pytest.mark.asyncio
 async def test_run_turn_runner_merges_rule_engine_edits_and_trace_into_patch(tmp_path):
-    bundle = write_rule_package_with_edits_prepared_bundle(
-        tmp_path / "demo.prepared-bundle.zip"
+    package = write_obsidian_runtime_rule_package(
+        tmp_path / "obsidian-d6.artifact-package.zip",
+        include_edits=True,
     )
     provider = SequencedProvider(
         [
@@ -1680,9 +1767,9 @@ async def test_run_turn_runner_merges_rule_engine_edits_and_trace_into_patch(tmp
 
     output = await runner.run_turn_output(
         run_id="run_1",
-        input_artifact_ids=["art_1"],
+        input_artifact_ids=["obsidian-d6"],
         messages=[{"seat": "s1", "channel": "public", "text": "I test the lock."}],
-        prepared_bundle_paths=[bundle],
+        prepared_bundle_paths=[package],
     )
 
     assert output.envelopes[0].text == "The lock gives way cleanly."
@@ -1710,8 +1797,9 @@ async def test_run_turn_runner_merges_rule_engine_edits_and_trace_into_patch(tmp
 async def test_run_turn_runner_preserves_model_rule_trace_when_merging_rule_engine_trace(
     tmp_path,
 ):
-    bundle = write_rule_package_with_edits_prepared_bundle(
-        tmp_path / "demo.prepared-bundle.zip"
+    package = write_obsidian_runtime_rule_package(
+        tmp_path / "obsidian-d6.artifact-package.zip",
+        include_edits=True,
     )
     provider = SequencedProvider(
         [
@@ -1759,9 +1847,9 @@ async def test_run_turn_runner_preserves_model_rule_trace_when_merging_rule_engi
 
     output = await runner.run_turn_output(
         run_id="run_1",
-        input_artifact_ids=["art_1"],
+        input_artifact_ids=["obsidian-d6"],
         messages=[{"seat": "s1", "channel": "public", "text": "I test the lock."}],
-        prepared_bundle_paths=[bundle],
+        prepared_bundle_paths=[package],
     )
 
     assert output.envelopes[0].text == "The lock gives way cleanly."
@@ -1791,8 +1879,9 @@ async def test_run_turn_runner_preserves_model_rule_trace_when_merging_rule_engi
 
 @pytest.mark.asyncio
 async def test_run_turn_runner_repairs_malformed_model_patch_even_with_rule_patch(tmp_path):
-    bundle = write_rule_package_with_edits_prepared_bundle(
-        tmp_path / "demo.prepared-bundle.zip"
+    package = write_obsidian_runtime_rule_package(
+        tmp_path / "obsidian-d6.artifact-package.zip",
+        include_edits=True,
     )
     provider = SequencedProvider(
         [
@@ -1825,9 +1914,9 @@ async def test_run_turn_runner_repairs_malformed_model_patch_even_with_rule_patc
 
     output = await runner.run_turn_output(
         run_id="run_1",
-        input_artifact_ids=["art_1"],
+        input_artifact_ids=["obsidian-d6"],
         messages=[{"seat": "s1", "channel": "public", "text": "I test the lock."}],
-        prepared_bundle_paths=[bundle],
+        prepared_bundle_paths=[package],
     )
 
     assert len(provider.requests) == 3
@@ -1854,7 +1943,7 @@ async def test_run_turn_runner_repairs_malformed_model_patch_even_with_rule_patc
 
 @pytest.mark.asyncio
 async def test_run_turn_runner_uses_current_run_state_over_bundle_initial_state(tmp_path):
-    bundle = write_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    package = _prepared_session_package(tmp_path)
     current_run = tmp_path / "current.run.json"
     current_run.write_text(
         json.dumps(
@@ -1873,9 +1962,9 @@ async def test_run_turn_runner_uses_current_run_state_over_bundle_initial_state(
 
     await runner.run_turn(
         run_id="run_1",
-        input_artifact_ids=["prepared_art", "run_art"],
+        input_artifact_ids=["prepared.storm-gate", "run_art"],
         messages=[{"seat": "s1", "channel": "public", "text": "I inspect the lens."}],
-        prepared_bundle_paths=[bundle],
+        prepared_bundle_paths=[package],
         current_run_state_path=current_run,
     )
 
@@ -2160,7 +2249,10 @@ async def test_run_turn_runner_accepts_common_structured_private_target_aliases(
 
 @pytest.mark.asyncio
 async def test_run_turn_runner_maps_structured_private_pc_targets_to_seats(tmp_path):
-    bundle = write_secret_objective_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    package = _prepared_session_package(
+        tmp_path,
+        initial_gm_run_state=current_artifact_package_run_state(),
+    )
     provider = RecordingProvider(
         json.dumps(
             {
@@ -2180,7 +2272,7 @@ async def test_run_turn_runner_maps_structured_private_pc_targets_to_seats(tmp_p
         run_id="run_1",
         input_artifact_ids=["run_art"],
         messages=[{"seat": "s1", "channel": "public", "text": "I inspect the keyhole."}],
-        prepared_bundle_paths=[bundle],
+        prepared_bundle_paths=[package],
     )
 
     assert output.envelopes[0].kind == "private"
@@ -2190,7 +2282,10 @@ async def test_run_turn_runner_maps_structured_private_pc_targets_to_seats(tmp_p
 
 @pytest.mark.asyncio
 async def test_run_turn_runner_maps_structured_audience_pc_list_to_private_seats(tmp_path):
-    bundle = write_secret_objective_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    package = _prepared_session_package(
+        tmp_path,
+        initial_gm_run_state=current_artifact_package_run_state(),
+    )
     provider = RecordingProvider(
         json.dumps(
             {
@@ -2209,7 +2304,7 @@ async def test_run_turn_runner_maps_structured_audience_pc_list_to_private_seats
         run_id="run_1",
         input_artifact_ids=["run_art"],
         messages=[{"seat": "s1", "channel": "public", "text": "I inspect the keyhole."}],
-        prepared_bundle_paths=[bundle],
+        prepared_bundle_paths=[package],
     )
 
     assert output.envelopes[0].kind == "private"
@@ -2257,15 +2352,18 @@ async def test_run_turn_runner_ignores_malformed_patch_without_blocking_visible_
 
 @pytest.mark.asyncio
 async def test_run_turn_runner_replaces_output_that_hits_session_safety_line(tmp_path):
-    bundle = write_safety_lines_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    package = _prepared_session_package(
+        tmp_path,
+        session_safety={"lines": ["eye injury"], "veils": ["romance"]},
+    )
     provider = RecordingProvider("〔公开〕The lens shows an eye injury in detail.")
     runner = RunTurnRunner(provider=provider)
 
     output = await runner.run_turn_output(
         run_id="run_1",
-        input_artifact_ids=["art_1"],
+        input_artifact_ids=["prepared.storm-gate"],
         messages=[{"seat": "s1", "channel": "public", "text": "I inspect the lens."}],
-        prepared_bundle_paths=[bundle],
+        prepared_bundle_paths=[package],
     )
 
     assert output.envelopes[0].kind == "public"
@@ -2275,7 +2373,10 @@ async def test_run_turn_runner_replaces_output_that_hits_session_safety_line(tmp
 
 @pytest.mark.asyncio
 async def test_run_turn_runner_drops_patch_when_output_hits_session_safety_line(tmp_path):
-    bundle = write_safety_lines_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    package = _prepared_session_package(
+        tmp_path,
+        session_safety={"lines": ["eye injury"], "veils": ["romance"]},
+    )
     provider = RecordingProvider(
         "〔公开〕The lens shows an eye injury in detail.\n"
         "```trpg-run-state-patch\n"
@@ -2287,9 +2388,9 @@ async def test_run_turn_runner_drops_patch_when_output_hits_session_safety_line(
 
     output = await runner.run_turn_output(
         run_id="run_1",
-        input_artifact_ids=["art_1"],
+        input_artifact_ids=["prepared.storm-gate"],
         messages=[{"seat": "s1", "channel": "public", "text": "I inspect the lens."}],
-        prepared_bundle_paths=[bundle],
+        prepared_bundle_paths=[package],
     )
 
     assert output.envelopes[0].kind == "public"
@@ -2387,17 +2488,20 @@ def group_message(text: str, user_id: int = 200, message_id: int = 300):
 
 @pytest.mark.asyncio
 async def test_floor_runtime_resolves_prepared_bundle_paths_for_run_turn(tmp_path):
-    bundle = write_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
+    package = _prepared_session_package(tmp_path)
     provider = RecordingProvider()
     runtime = FloorRuntime(
         provider=provider,
         input_artifact_ids=["art_1"],
-        artifact_path_resolver=lambda artifact_id: bundle if artifact_id == "art_1" else None,
+        artifact_path_resolver=lambda artifact_id: package if artifact_id == "art_1" else None,
     )
     await runtime.handle_event(group_message("/join", user_id=200, message_id=700))
     await runtime.handle_event(group_message("I listen.", user_id=200, message_id=701))
 
     await runtime.handle_event(group_message("/go", user_id=200, message_id=702))
 
-    user_content = provider.requests[0].messages[1]["content"]
-    assert "A locked observatory waits." in user_content
+    runtime_context = _runtime_context_payload(provider.requests[0].messages)
+    assert runtime_context["sourceArtifacts"][0]["artifactId"] == "prepared.storm-gate"
+    assert runtime_context["runStateView"]["messages"] == [
+        {"seat": "s1", "channel": "public", "text": "I listen."}
+    ]
