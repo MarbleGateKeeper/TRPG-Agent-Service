@@ -22,7 +22,7 @@ from trpg_service.config import Settings
 from trpg_service.main import create_app
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
-from trpg_service.storage.repositories import add_artifact
+from trpg_service.storage.repositories import add_artifact, get_artifact
 from trpg_service.storage.stage_routes import StageRouteBindingStore
 from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
 
@@ -84,6 +84,10 @@ def run_offline_napcat_flow(root: str | Path | None = None) -> dict:
     _script_run_stage_start(app, prepare["preparedBundleId"])
     with client.websocket_connect("/ws/napcat") as websocket:
         run = _drive_run(client, websocket, prepare["preparedBundleId"])
+        run["promptDiagnostics"] = _read_run_prompt_diagnostics(
+            app,
+            run["currentRunArtifactId"],
+        )
         stage_sessions = _drive_stage_session_routes(app, websocket)
     checks = {
         "buildScenarioBundleCreated": bool(build["scenarioBundleId"]),
@@ -98,6 +102,7 @@ def run_offline_napcat_flow(root: str | Path | None = None) -> dict:
             {"userId": 201, "message": "Both keys turn in the hidden lock."},
         ],
         "runStatePersisted": bool(run["currentRunArtifactId"]),
+        "runPromptBudgeted": run["promptDiagnostics"]["budgeted"],
         "buildWorkbenchEntryDoesNotRouteGroupFollowups": stage_sessions[
             "buildWorkbenchGroupAck"
         ]
@@ -384,6 +389,70 @@ def _register_artifact_package(
             ),
         )
         return artifact.id
+
+
+def _read_run_prompt_diagnostics(app: Any, current_run_artifact_id: str | None) -> dict:
+    diagnostics = {
+        "available": False,
+        "budgeted": False,
+        "primaryEstimated": None,
+        "maxPromptTokens": None,
+        "repairPassCount": None,
+        "calls": [],
+    }
+    if not current_run_artifact_id:
+        return diagnostics
+
+    with session_scope(app.state.engine) as session:
+        artifact = get_artifact(session, current_run_artifact_id)
+        if artifact is None:
+            return diagnostics
+        artifact_path = Path(artifact.path)
+
+    try:
+        with ZipFile(artifact_path, "r") as archive:
+            runtime_diagnostics = json.loads(
+                archive.read("audit/runtime-context-diagnostics.json").decode("utf-8")
+            )
+    except (OSError, KeyError, json.JSONDecodeError):
+        return diagnostics
+
+    totals = runtime_diagnostics.get("prompt_token_totals")
+    budget = runtime_diagnostics.get("budget")
+    if not isinstance(totals, list) or not isinstance(budget, dict):
+        return diagnostics
+
+    primary = next(
+        (
+            total
+            for total in totals
+            if isinstance(total, dict) and total.get("call") == "primary"
+        ),
+        None,
+    )
+    calls = [
+        total.get("call")
+        for total in totals
+        if isinstance(total, dict) and isinstance(total.get("call"), str)
+    ]
+    estimated = primary.get("estimated") if isinstance(primary, dict) else None
+    max_prompt_tokens = budget.get("max_prompt_tokens")
+    repair_pass_count = runtime_diagnostics.get("repair_pass_count")
+    repair_pass_count_present = "repair_pass_count" in runtime_diagnostics
+    budgeted = (
+        isinstance(estimated, int)
+        and isinstance(max_prompt_tokens, int)
+        and estimated <= max_prompt_tokens
+        and repair_pass_count_present
+    )
+    return {
+        "available": True,
+        "budgeted": budgeted,
+        "primaryEstimated": estimated,
+        "maxPromptTokens": max_prompt_tokens,
+        "repairPassCount": repair_pass_count,
+        "calls": calls,
+    }
 
 
 def _drive_run(client: Any, websocket, prepared_bundle_id: str) -> dict:

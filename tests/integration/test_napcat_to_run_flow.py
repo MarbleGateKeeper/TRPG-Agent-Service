@@ -16,12 +16,14 @@ from trpg_service.storage.db import create_sqlite_engine, create_tables, session
 from trpg_service.storage.models import StageSessionRecord
 from trpg_service.storage.repositories import (
     append_stage_session_event,
+    get_artifact,
     get_or_create_stage_session,
     list_stage_session_events,
     update_stage_session_workspace,
 )
 from trpg_service.storage.run_state_store import DatabaseRunStateStore
-from tests.unit.test_run_artifacts import base_run_state, create_run_from_state
+from trpg_service.smoke.napcat_flow import run_offline_napcat_flow
+from tests.unit.test_run_artifacts import base_run_state, create_run_from_state, read_run_package
 
 
 def make_settings(tmp_path, **overrides) -> Settings:
@@ -47,6 +49,14 @@ def _store_run(tmp_path, run_state):
         run, _ = create_run_from_state(session, tmp_path, run_state)
         run_id = run.id
     return engine, run_id
+
+
+def _read_artifact_package(engine, artifact_id: str) -> dict:
+    with session_scope(engine) as session:
+        artifact = get_artifact(session, artifact_id)
+        assert artifact is not None
+        artifact_path = artifact.path
+    return read_run_package(artifact_path)
 
 
 def run_prompt_user_content(request) -> str:
@@ -1044,6 +1054,30 @@ def test_napcat_websocket_go_returns_public_and_private_actions(tmp_path):
     assert public["params"]["group_id"] == 100
     assert private["action"] == "send_private_msg"
     assert private["params"]["user_id"] == 200
+
+
+def test_napcat_smoke_prepared_session_persists_bounded_prompt_diagnostics(tmp_path):
+    root = tmp_path / "smoke"
+
+    report = run_offline_napcat_flow(root)
+
+    engine = create_sqlite_engine(f"sqlite:///{root / 'smoke.db'}")
+    package = _read_artifact_package(engine, report["run"]["currentRunArtifactId"])
+    diagnostics = package["runtime_context_diagnostics"]
+    totals = diagnostics["prompt_token_totals"]
+    primary = next(total for total in totals if total["call"] == "primary")
+    assert primary["estimated"] <= diagnostics["budget"]["max_prompt_tokens"]
+    assert diagnostics["repair_pass_count"] == 0
+    assert report["run"]["groupActions"] == 2
+    assert report["run"]["privateActions"] == 4
+    assert report["run"]["privateRoutes"] == [
+        {"userId": 200, "message": "Only Lin feels the key warm."},
+        {"userId": 201, "message": "Only Mara hears the second bell."},
+        {"userId": 200, "message": "Both keys turn in the hidden lock."},
+        {"userId": 201, "message": "Both keys turn in the hidden lock."},
+    ]
+    assert report["checks"]["runPromptBudgeted"] is True
+    assert report["ok"] is True
 
 
 def test_napcat_websocket_receipt_marks_outbox_sent(tmp_path):

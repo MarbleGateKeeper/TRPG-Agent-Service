@@ -448,6 +448,29 @@ async def test_go_persists_runtime_context_diagnostics_with_turn():
 
 
 @pytest.mark.asyncio
+async def test_go_persists_prompt_token_totals():
+    run_state_store = RecordingRunStateStore()
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": "〔公开〕The room answers."}),
+        run_state_store=run_state_store,
+    )
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I listen.", user_id=200, message_id=301))
+
+    await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
+
+    persisted = run_state_store.persisted_turns[0]
+    runtime_diagnostics = persisted[4]
+    assert runtime_diagnostics["prompt_token_totals"]
+    assert runtime_diagnostics["prompt_token_totals"][0]["call"] == "primary"
+    assert (
+        runtime_diagnostics["prompt_token_totals"][0]["estimated"]
+        <= runtime_diagnostics["budget"]["max_prompt_tokens"]
+    )
+    assert runtime_diagnostics["repair_pass_count"] == 0
+
+
+@pytest.mark.asyncio
 async def test_go_reopens_batch_and_delivers_nothing_when_state_store_holds():
     run_state_store = HoldingRunStateStore()
     runtime = FloorRuntime(
