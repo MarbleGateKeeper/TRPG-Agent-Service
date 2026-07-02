@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 from typing import Any
 import warnings
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.artifact_packages import (
@@ -414,7 +414,10 @@ def _read_run_prompt_diagnostics(app: Any, current_run_artifact_id: str | None) 
             runtime_diagnostics = json.loads(
                 archive.read("audit/runtime-context-diagnostics.json").decode("utf-8")
             )
-    except (OSError, KeyError, json.JSONDecodeError):
+    except (OSError, KeyError, json.JSONDecodeError, BadZipFile, UnicodeDecodeError):
+        return diagnostics
+
+    if not isinstance(runtime_diagnostics, dict):
         return diagnostics
 
     totals = runtime_diagnostics.get("prompt_token_totals")
@@ -438,12 +441,16 @@ def _read_run_prompt_diagnostics(app: Any, current_run_artifact_id: str | None) 
     estimated = primary.get("estimated") if isinstance(primary, dict) else None
     max_prompt_tokens = budget.get("max_prompt_tokens")
     repair_pass_count = runtime_diagnostics.get("repair_pass_count")
-    repair_pass_count_present = "repair_pass_count" in runtime_diagnostics
+    estimated_valid = type(estimated) is int and estimated >= 0
+    max_prompt_tokens_valid = type(max_prompt_tokens) is int and max_prompt_tokens > 0
+    repair_pass_count_valid = (
+        type(repair_pass_count) is int and repair_pass_count >= 0
+    )
     budgeted = (
-        isinstance(estimated, int)
-        and isinstance(max_prompt_tokens, int)
+        estimated_valid
+        and max_prompt_tokens_valid
         and estimated <= max_prompt_tokens
-        and repair_pass_count_present
+        and repair_pass_count_valid
     )
     return {
         "available": True,

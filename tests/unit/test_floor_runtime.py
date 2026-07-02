@@ -462,11 +462,12 @@ async def test_go_persists_prompt_token_totals():
     persisted = run_state_store.persisted_turns[0]
     runtime_diagnostics = persisted[4]
     assert runtime_diagnostics["prompt_token_totals"]
-    assert runtime_diagnostics["prompt_token_totals"][0]["call"] == "primary"
-    assert (
-        runtime_diagnostics["prompt_token_totals"][0]["estimated"]
-        <= runtime_diagnostics["budget"]["max_prompt_tokens"]
+    primary = next(
+        total
+        for total in runtime_diagnostics["prompt_token_totals"]
+        if total["call"] == "primary"
     )
+    assert primary["estimated"] <= runtime_diagnostics["budget"]["max_prompt_tokens"]
     assert runtime_diagnostics["repair_pass_count"] == 0
 
 
