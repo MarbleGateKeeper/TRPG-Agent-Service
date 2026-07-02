@@ -2425,32 +2425,32 @@ def _fit_table_state(
 ) -> dict:
     if not isinstance(table_state, dict):
         return {}
-    fitted: dict[str, Any] = {}
+    original_tokens = estimate_tokens(table_state)
+    if original_tokens > max_member_tokens:
+        truncated_members.append(
+            RuntimeContextMemberDiagnostic(
+                member_id="tableState",
+                reason=OVER_MEMBER_BUDGET,
+                estimated_tokens=original_tokens,
+            )
+        )
+    fitted = _compact_table_state(table_state)
+    core_keys = {"party", "activeSeatId", "turn", "round"}
     for key, value in table_state.items():
-        if key != "party":
+        if key in core_keys:
+            continue
+        candidate = {**fitted, key: value}
+        if estimate_tokens(candidate) <= max_member_tokens:
             fitted[key] = value
             continue
-        if not isinstance(value, list):
-            continue
-        compact_party: list[dict[str, Any]] = []
-        for member in value:
-            if not isinstance(member, dict):
-                continue
-            compact_member = {
-                identity_key: member[identity_key]
-                for identity_key in ("pcId", "seatId", "name")
-                if identity_key in member
-            }
-            if compact_member:
-                compact_party.append(compact_member)
-        if compact_party:
-            fitted["party"] = compact_party
-    payload = _fit_member_payload(
-        "tableState",
-        fitted,
-        max_member_tokens,
-        truncated_members,
-    )
+        remaining_tokens = max(1, max_member_tokens - estimate_tokens(fitted))
+        compact_value = _truncate_value_to_token_budget(value, remaining_tokens)
+        candidate = {**fitted, key: compact_value}
+        if estimate_tokens(candidate) <= max_member_tokens:
+            fitted[key] = compact_value
+    if estimate_tokens(fitted) <= max_member_tokens:
+        return fitted
+    payload = _truncate_value_to_token_budget(fitted, max_member_tokens)
     return payload if isinstance(payload, dict) else {}
 
 
