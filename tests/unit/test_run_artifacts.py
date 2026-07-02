@@ -336,6 +336,163 @@ def test_long_campaign_stays_bounded(
     assert "run.history-summary" in audit_profile["readFirst"]
 
 
+def test_history_summary_records_per_log_raw_boundaries_for_dense_logs(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run, _artifact = create_run_from_state(
+        db_session,
+        tmp_path,
+        base_run_state(party=[{"id": "pc1", "seatId": "s1", "name": "Lin"}]),
+    )
+
+    final_artifact = None
+    for turn in range(1, 13):
+        result = register_next_run_after_turn(
+            session=db_session,
+            artifact_root=artifact_root,
+            run_id=run.id,
+            messages=[
+                {
+                    "seat": "s1",
+                    "channel": "public",
+                    "text": f"Dense public input turn {turn}",
+                    "messageId": f"dense_m_turn_{turn}",
+                }
+            ],
+            envelopes=[
+                AudienceEnvelope(kind="public", text=f"Dense outcome turn {turn}"),
+                AudienceEnvelope(
+                    kind="private",
+                    seat_keys=["s1"],
+                    text=f"Dense private note {turn}.1",
+                ),
+                AudienceEnvelope(
+                    kind="private",
+                    seat_keys=["s1"],
+                    text=f"Dense private note {turn}.2",
+                ),
+            ],
+            run_state_patch={
+                "ruleTrace": [
+                    {
+                        "requestId": f"dense_rule_{turn}_{index}",
+                        "rulePackId": "obsidian-d6",
+                        "ruleRef": "obsidian-d6.check",
+                        "trace": {"total": turn + index},
+                    }
+                    for index in range(3)
+                ]
+            },
+        )
+        final_artifact = persisted_artifact(db_session, result)
+
+    assert final_artifact is not None
+    package = read_run_package(final_artifact.path)
+    with ZipFile(final_artifact.path) as archive:
+        private_log = json.loads(archive.read("private/seat-s1-log.json").decode("utf-8"))
+
+    assert len(package["public_log"]) <= KEEP_WINDOW
+    assert len(package["rule_trace"]) <= KEEP_WINDOW
+    assert len(private_log) <= KEEP_WINDOW
+    history_summary = package["history_summary"]
+    assert history_summary is not None
+    assert history_summary["rawKeptFrom"]["sessionLog"] == package["public_log"][0]["seq"]
+    assert history_summary["rawKeptFrom"]["ruleTraceLog"] == package["rule_trace"][0]["seq"]
+    assert history_summary["rawKeptFrom"]["privateLogs"]["s1"] == private_log[0]["seq"]
+    assert history_summary["rawKeptFrom"] == {
+        "sessionLog": 5,
+        "ruleTraceLog": 10,
+        "privateLogs": {"s1": 9},
+    }
+    assert history_summary["keptRawFrom"] == 5
+    assert history_summary["foldedLogs"]["sessionLog"] == {
+        "count": 4,
+        "from": 1,
+        "to": 4,
+    }
+    assert history_summary["foldedLogs"]["ruleTraceLog"] == {
+        "count": 28,
+        "from": 1,
+        "to": 10,
+    }
+    assert history_summary["foldedLogs"]["privateLogs"]["s1"] == {
+        "count": 16,
+        "from": 1,
+        "to": 8,
+    }
+
+
+def test_history_summary_redacts_local_paths_from_recap_and_highlights(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    windows_recap_path = r"C:\Users\TestUser\TRPG_RECAP_SENTINEL\turn1.txt"
+    posix_recap_path = "/tmp/TRPG_RECAP_SENTINEL/turn2.txt"
+    windows_highlight_path = r"C:\Users\TestUser\TRPG_HIGHLIGHT_SENTINEL\phase.json"
+    posix_highlight_path = "/home/test-user/TRPG_HIGHLIGHT_SENTINEL/thread.md"
+    dict_highlight_path = "/tmp/TRPG_HIGHLIGHT_SENTINEL/thread-dict.json"
+    pending_path = "/var/tmp/TRPG_HIGHLIGHT_SENTINEL/pending.json"
+    run, _artifact = create_run_from_state(
+        db_session,
+        tmp_path,
+        base_run_state(
+            campaignProgress={
+                "archivePath": windows_highlight_path,
+                "notes": {"source": posix_highlight_path},
+                "openThreads": [
+                    windows_highlight_path,
+                    {"sourcePath": dict_highlight_path},
+                ],
+            },
+            pending=[{"sourcePath": pending_path}],
+        ),
+    )
+
+    final_artifact = None
+    for turn in range(1, 11):
+        if turn == 1:
+            public_text = windows_recap_path
+        elif turn == 2:
+            public_text = posix_recap_path
+        else:
+            public_text = f"Path-free public outcome turn {turn}"
+        result = register_next_run_after_turn(
+            session=db_session,
+            artifact_root=artifact_root,
+            run_id=run.id,
+            messages=[
+                {
+                    "seat": "s1",
+                    "channel": "public",
+                    "text": f"Path redaction input turn {turn}",
+                    "messageId": f"path_m_turn_{turn}",
+                }
+            ],
+            envelopes=[AudienceEnvelope(kind="public", text=public_text)],
+        )
+        final_artifact = persisted_artifact(db_session, result)
+
+    assert final_artifact is not None
+    package = read_run_package(final_artifact.path)
+    history_summary_text = package["history_summary_text"] or ""
+    assert package["history_summary"] is not None
+    assert "[redacted-path]" in history_summary_text
+    for raw_path in (
+        windows_recap_path,
+        posix_recap_path,
+        windows_highlight_path,
+        posix_highlight_path,
+        dict_highlight_path,
+        pending_path,
+    ):
+        assert raw_path not in history_summary_text
+    assert "TRPG_RECAP_SENTINEL" not in history_summary_text
+    assert "TRPG_HIGHLIGHT_SENTINEL" not in history_summary_text
+
+
 def test_register_next_run_persists_patch_rejection_audit_trace(
     db_session,
     artifact_root,

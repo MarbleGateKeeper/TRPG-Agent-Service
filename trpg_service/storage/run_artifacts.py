@@ -487,7 +487,12 @@ def _roll_history_summary(
     if ranges is None:
         return None
     covers_from, covers_to = ranges
-    kept_raw_from = _first_history_seq(kept_session_log) or (covers_to + 1)
+    raw_kept_from = _raw_kept_from(
+        kept_session_log,
+        kept_rule_trace,
+        private_logs,
+    )
+    kept_raw_from = raw_kept_from.get("sessionLog") or (covers_to + 1)
     previous_folded_logs = previous.get("foldedLogs")
     folded_logs = previous_folded_logs if isinstance(previous_folded_logs, dict) else {}
     summary_folded_logs = {
@@ -528,6 +533,7 @@ def _roll_history_summary(
         "memberId": "run.history-summary",
         "coversTurns": {"from": covers_from, "to": covers_to},
         "keptRawFrom": kept_raw_from,
+        "rawKeptFrom": raw_kept_from,
         "summaryTokens": 0,
         "recap": recap,
         "stateHighlights": state_highlights,
@@ -537,6 +543,34 @@ def _roll_history_summary(
     measured_payload = {key: value for key, value in payload.items() if key != "summaryTokens"}
     payload["summaryTokens"] = tokenizer.count(measured_payload).tokens
     return payload
+
+
+def _raw_kept_from(
+    kept_session_log: list[dict],
+    kept_rule_trace: list[dict],
+    private_logs: dict[str, list[dict]],
+) -> dict:
+    result: dict[str, object] = {}
+    session_start = _first_history_seq(kept_session_log)
+    if session_start is not None:
+        result["sessionLog"] = session_start
+    rule_start = _first_history_seq(kept_rule_trace)
+    if rule_start is not None:
+        result["ruleTraceLog"] = rule_start
+    private_starts = {
+        safe_seat_id: start
+        for safe_seat_id, start in (
+            (
+                _safe_private_log_seat_id(seat_id),
+                _first_history_seq(log_entries),
+            )
+            for seat_id, log_entries in sorted(private_logs.items())
+        )
+        if safe_seat_id is not None and start is not None
+    }
+    if private_starts:
+        result["privateLogs"] = private_starts
+    return result
 
 
 def _split_history_log(value, keep_window: int) -> tuple[list[dict], list[dict]]:
@@ -771,10 +805,33 @@ def _safe_history_highlights(value) -> dict:
 def _history_excerpt(value, *, limit: int) -> str:
     if not isinstance(value, str):
         return ""
-    text = re.sub(r"\s+", " ", value).strip()
+    text = _sanitize_history_summary_string(value)
+    text = re.sub(r"\s+", " ", text).strip()
     if len(text) <= limit:
         return text
     return f"{text[: max(0, limit - 3)].rstrip()}..."
+
+
+def _sanitize_history_summary_string(value: str) -> str:
+    text = value.strip()
+    if not text:
+        return ""
+    text = re.sub(
+        r"(?i)[A-Z]:[\\/][^\s\"',}\]]+",
+        "[redacted-path]",
+        text,
+    )
+    text = re.sub(
+        (
+            r"(?:(?:/tmp|/var/tmp|/private/tmp|/home|/Users|/mnt|"
+            r"/workspace|/workspaces)/[^\s\"',}\]]*)"
+        ),
+        "[redacted-path]",
+        text,
+    )
+    if _looks_like_local_path(text):
+        return "[redacted-path]"
+    return text
 
 
 def _safe_private_log_seat_id(value: str) -> str | None:
