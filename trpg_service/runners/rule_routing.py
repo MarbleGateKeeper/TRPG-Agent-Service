@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+from numbers import Real
 from typing import Sequence
 
 from trpg_service.runners.rule_abi import RuleAbi
@@ -18,6 +19,12 @@ class RuleRoutingDecision:
     rule_package_id: str | None
     controlled_paths: tuple[str, ...] = ()
     missing_paths: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class NumericFallbackRouting:
+    rule_governed_paths: tuple[str, ...] = ()
+    derived_numeric_paths: tuple[str, ...] = ()
 
 
 def rule_routing_decision(
@@ -67,6 +74,44 @@ def rule_routing_decision(
         rule_package_id=matched_package_id,
         controlled_paths=tuple(matched_controlled_paths),
         missing_paths=unique_missing_paths,
+    )
+
+
+def classify_numeric_edit(edit: dict, rule_abis: Sequence[RuleAbi]) -> str:
+    if not isinstance(edit, dict):
+        return "plain"
+    path = edit.get("path")
+    if not isinstance(path, str) or not path.strip():
+        return "plain"
+    if not _edit_carries_number(edit.get("value")):
+        return "plain"
+    for controlled_path, _package_id in _controlled_paths_by_package(rule_abis):
+        if _paths_overlap(path, controlled_path):
+            return "rule-governed"
+    return "derived-numeric"
+
+
+def numeric_fallback_routing(
+    patch: dict | None,
+    rule_abis: Sequence[RuleAbi],
+) -> NumericFallbackRouting:
+    rule_governed: list[str] = []
+    derived: list[str] = []
+    edits = patch.get("edits") if isinstance(patch, dict) else None
+    if not isinstance(edits, list):
+        return NumericFallbackRouting()
+    for edit in edits:
+        kind = classify_numeric_edit(edit, rule_abis)
+        path = edit.get("path") if isinstance(edit, dict) else None
+        if not isinstance(path, str):
+            continue
+        if kind == "rule-governed" and path not in rule_governed:
+            rule_governed.append(path)
+        elif kind == "derived-numeric" and path not in derived:
+            derived.append(path)
+    return NumericFallbackRouting(
+        rule_governed_paths=tuple(rule_governed),
+        derived_numeric_paths=tuple(derived),
     )
 
 
@@ -158,6 +203,16 @@ def _patch_edit_paths(patch: dict | None) -> tuple[str, ...]:
         if isinstance(path, str) and path.strip():
             paths.append(path)
     return tuple(paths)
+
+
+def _edit_carries_number(value) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, Real):
+        return True
+    if isinstance(value, dict):
+        return any(_edit_carries_number(child) for child in value.values())
+    return False
 
 
 def _is_json_compatible(value) -> bool:

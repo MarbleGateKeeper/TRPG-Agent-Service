@@ -24,6 +24,8 @@ from trpg_service.artifact_packages import (
 import trpg_service.runners.rule_tools as rule_tools_module
 from trpg_service.runners.rule_abi import RuleAbi
 from trpg_service.runners.rule_routing import (
+    classify_numeric_edit,
+    numeric_fallback_routing,
     rule_routing_decision,
     successful_rule_edit_traces,
     successful_rule_trace_paths,
@@ -724,6 +726,55 @@ def test_rule_routing_ignores_non_ok_rule_result_for_controlled_path():
     assert decision.required is True
     assert decision.reason == "missing_mandatory_rule_call"
     assert successful_rule_trace_paths(tool_results=[]) == frozenset()
+
+
+def test_classify_numeric_edit_flags_rule_governed_path():
+    abi = _routing_abi(controlled_paths=("party.*.stats.hp",))
+    kind = classify_numeric_edit(
+        edit={"op": "set", "path": "party.0.stats.hp", "value": 6},
+        rule_abis=[abi],
+    )
+    assert kind == "rule-governed"
+
+
+def test_classify_numeric_edit_flags_ungoverned_numeric_as_derived():
+    kind = classify_numeric_edit(
+        edit={"op": "set", "path": "party.0.stats.gold", "value": 50},
+        rule_abis=[],
+    )
+    assert kind == "derived-numeric"
+
+
+def test_classify_numeric_edit_flags_non_numeric_as_plain():
+    kind = classify_numeric_edit(
+        edit={"op": "set", "path": "position.scene", "value": "scene_tower"},
+        rule_abis=[],
+    )
+    assert kind == "plain"
+
+
+def test_numeric_fallback_routing_reports_derived_numeric_paths():
+    routing = numeric_fallback_routing(
+        patch={
+            "edits": [
+                {"op": "set", "path": "party.0.stats.gold", "value": 50},
+                {"op": "set", "path": "position.scene", "value": "scene_tower"},
+            ]
+        },
+        rule_abis=[],
+    )
+    assert routing.derived_numeric_paths == ("party.0.stats.gold",)
+    assert routing.rule_governed_paths == ()
+
+
+def test_numeric_fallback_routing_excludes_rule_governed_numeric_paths():
+    abi = _routing_abi(controlled_paths=("party.*.stats.hp",))
+    routing = numeric_fallback_routing(
+        patch={"edits": [{"op": "set", "path": "party.0.stats.hp", "value": 6}]},
+        rule_abis=[abi],
+    )
+    assert routing.derived_numeric_paths == ()
+    assert routing.rule_governed_paths == ("party.0.stats.hp",)
 
 
 def _routing_abi(*, controlled_paths: tuple[str, ...]) -> RuleAbi:
