@@ -8,6 +8,7 @@ class AudienceEnvelope:
     text: str = ""
     seat_keys: list[str] = field(default_factory=list)
     control: str | None = None
+    owner_content: str | None = None
 
 
 _LABEL_PATTERN = re.compile(r"(〔公开〕|〔私·[^〕]+〕|〔仅GM〕|〔待·[^〕]+〕|〔毕〕|〔阶段毕〕)")

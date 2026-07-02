@@ -1,6 +1,10 @@
 from dataclasses import dataclass, field
 
 from trpg_service.floor.audience import AudienceEnvelope
+from trpg_service.floor.seat_authorization import (
+    SeatAuthorization,
+    authorize_private_seat_keys,
+)
 
 
 @dataclass(frozen=True)
@@ -24,7 +28,52 @@ class DeliveryPlan:
     controls: list[Control]
 
 
-def create_delivery_plan(table_id: str, envelopes: list[AudienceEnvelope]) -> DeliveryPlan:
+def _missing_private_target_delivery(table_id: str) -> Delivery:
+    return Delivery(
+        kind="audit-only",
+        table_id=table_id,
+        text="Unroutable private delivery withheld.",
+        metadata={
+            "reason": "missing_private_target",
+            "withheldKind": "private",
+        },
+    )
+
+
+def _rejected_private_delivery(
+    table_id: str,
+    rejected: list[tuple[str, str]],
+    authorization: SeatAuthorization | None,
+    owner_content: str | None,
+) -> Delivery:
+    requested_seat, reason = rejected[0]
+    metadata = {
+        "reason": reason,
+        "withheldKind": "private",
+        "requestedSeat": requested_seat,
+    }
+    if authorization is not None:
+        metadata["knownSeats"] = sorted(authorization.known_seats)
+    if (
+        reason == "wrong_seat_owner"
+        and authorization is not None
+        and owner_content is not None
+    ):
+        metadata["authorizedSeats"] = sorted(authorization.owner_seats(owner_content))
+        metadata["ownerContent"] = owner_content
+    return Delivery(
+        kind="audit-only",
+        table_id=table_id,
+        text="Private delivery withheld: unauthorized seat target.",
+        metadata=metadata,
+    )
+
+
+def create_delivery_plan(
+    table_id: str,
+    envelopes: list[AudienceEnvelope],
+    seat_authorization: SeatAuthorization | None = None,
+) -> DeliveryPlan:
     deliveries: list[Delivery] = []
     controls: list[Control] = []
     for envelope in envelopes:
@@ -32,25 +81,29 @@ def create_delivery_plan(table_id: str, envelopes: list[AudienceEnvelope]) -> De
             deliveries.append(Delivery(kind="table-public", table_id=table_id, text=envelope.text))
         elif envelope.kind == "private":
             if not envelope.seat_keys:
-                deliveries.append(
-                    Delivery(
-                        kind="audit-only",
-                        table_id=table_id,
-                        text="Unroutable private delivery withheld.",
-                        metadata={
-                            "reason": "missing_private_target",
-                            "withheldKind": "private",
-                        },
-                    )
-                )
+                deliveries.append(_missing_private_target_delivery(table_id))
                 continue
-            for seat_key in envelope.seat_keys:
+            authorized_keys, rejected_keys = authorize_private_seat_keys(
+                envelope.seat_keys,
+                seat_authorization,
+                owner_content=envelope.owner_content,
+            )
+            for seat_key in authorized_keys:
                 deliveries.append(
                     Delivery(
                         kind="seat-private",
                         table_id=table_id,
                         seat_key=seat_key,
                         text=envelope.text,
+                    )
+                )
+            if rejected_keys:
+                deliveries.append(
+                    _rejected_private_delivery(
+                        table_id,
+                        rejected_keys,
+                        seat_authorization,
+                        envelope.owner_content,
                     )
                 )
         elif envelope.kind == "gm-only":
