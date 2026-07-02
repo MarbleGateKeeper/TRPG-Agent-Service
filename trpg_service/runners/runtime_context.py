@@ -2333,18 +2333,26 @@ def _run_state_safety_terms(
     safety = run_state.get("safety")
     if not isinstance(safety, dict):
         return None
-    return _safety_terms_from_block(safety)
+    return _public_safety_terms_from_block(safety)
+
+
+def _public_safety_terms_from_block(
+    safety: dict,
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[dict, ...]]:
+    return (
+        tuple(_string_list(safety.get("lines"))),
+        tuple(_string_list(safety.get("veils"))),
+        tuple(_dict_list(safety.get("patterns"))),
+    )
 
 
 def _safety_terms_from_block(
     safety: dict,
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[dict, ...]]:
-    lines: list[str] = []
-    veils: list[str] = []
-    patterns: list[dict] = []
-    lines.extend(_string_list(safety.get("lines")))
-    veils.extend(_string_list(safety.get("veils")))
-    patterns.extend(_dict_list(safety.get("patterns")))
+    block_lines, block_veils, block_patterns = _public_safety_terms_from_block(safety)
+    lines = list(block_lines)
+    veils = list(block_veils)
+    patterns = list(block_patterns)
     per_player = safety.get("perPlayer")
     if isinstance(per_player, list):
         for entry in per_player:

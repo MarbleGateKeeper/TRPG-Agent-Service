@@ -1500,6 +1500,50 @@ def test_safety_terms_from_contexts_prefers_run_state_safety_block():
     )
 
 
+def test_safety_terms_from_contexts_ignores_run_state_safety_per_player():
+    context = SimpleNamespace(
+        run_state={
+            "safety": {
+                "lines": ["public line"],
+                "perPlayer": [{"seat": "s1", "lines": ["private-only"]}],
+            }
+        },
+        session={"safety": {"lines": ["legacy-only"]}},
+    )
+
+    terms = safety_terms_from_contexts([context])
+
+    assert any(
+        term_matches(nfkc_normalize("A public line appears."), term)
+        for term in terms.lines
+    )
+    assert not any(
+        term_matches(nfkc_normalize("private-only"), term)
+        for term in terms.lines
+    )
+    assert not any(
+        term_matches(nfkc_normalize("legacy-only"), term)
+        for term in terms.lines
+    )
+
+
+def test_safety_terms_from_contexts_preserves_legacy_per_player_fallback():
+    context = SimpleNamespace(
+        session={
+            "safety": {
+                "perPlayer": [{"seat": "s1", "lines": ["legacy private"]}]
+            }
+        }
+    )
+
+    terms = safety_terms_from_contexts([context])
+
+    assert any(
+        term_matches(nfkc_normalize("legacy private"), term)
+        for term in terms.lines
+    )
+
+
 @pytest.mark.asyncio
 async def test_run_turn_runner_applies_current_run_state_safety_patterns(tmp_path):
     package = _prepared_session_package(tmp_path)
@@ -1530,6 +1574,57 @@ async def test_run_turn_runner_applies_current_run_state_safety_patterns(tmp_pat
     assert output.safety_blocked is True
     assert output.safety_reason == "session-safety-line"
     assert output.run_state_patch is None
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_ignores_current_run_state_safety_per_player_terms(tmp_path):
+    package = _prepared_session_package(tmp_path)
+    current_run_state = current_artifact_package_run_state()
+    current_run_state["safety"] = {
+        "perPlayer": [{"seat": "s1", "lines": ["private-only"]}],
+    }
+    provider = RecordingProvider("〔公开〕The narration says private-only aloud.")
+
+    output = await RunTurnRunner(provider=provider).run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["prepared.storm-gate"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I inspect."}],
+        prepared_bundle_paths=[package],
+        current_run_state_path=_write_json(
+            tmp_path / "current.run.json",
+            current_run_state,
+        ),
+    )
+
+    assert output.safety_blocked is False
+    assert output.safety_reason is None
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_keeps_current_run_state_safety_public_lines_with_per_player(
+    tmp_path,
+):
+    package = _prepared_session_package(tmp_path)
+    current_run_state = current_artifact_package_run_state()
+    current_run_state["safety"] = {
+        "lines": ["public line"],
+        "perPlayer": [{"seat": "s1", "lines": ["private-only"]}],
+    }
+    provider = RecordingProvider("〔公开〕The narration says public line aloud.")
+
+    output = await RunTurnRunner(provider=provider).run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["prepared.storm-gate"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I inspect."}],
+        prepared_bundle_paths=[package],
+        current_run_state_path=_write_json(
+            tmp_path / "current.run.json",
+            current_run_state,
+        ),
+    )
+
+    assert output.safety_blocked is True
+    assert output.safety_reason == "session-safety-line"
 
 
 def test_v1_safety_terms_extracts_declared_patterns(tmp_path):

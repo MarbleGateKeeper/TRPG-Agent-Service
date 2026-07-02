@@ -46,12 +46,12 @@ def safety_terms_from_contexts(prepared_contexts: list) -> SafetyTerms:
     for context in prepared_contexts:
         run_state_safety = _run_state_safety(context)
         if run_state_safety is not None:
-            _extend_safety_terms(run_state_safety, lines, veils, patterns)
+            _extend_public_safety_terms(run_state_safety, lines, veils, patterns)
             continue
         safety = context.session.get("safety") if isinstance(context.session, dict) else None
         if not isinstance(safety, dict):
             continue
-        _extend_safety_terms(safety, lines, veils, patterns)
+        _extend_legacy_safety_terms(safety, lines, veils, patterns)
     return SafetyTerms(lines=lines, veils=veils, patterns=patterns)
 
 
@@ -128,7 +128,7 @@ def _run_state_safety(context) -> dict | None:
     return None
 
 
-def _extend_safety_terms(
+def _extend_public_safety_terms(
     safety: dict,
     lines: list[str],
     veils: list[str],
@@ -137,6 +137,15 @@ def _extend_safety_terms(
     lines.extend(_string_list(safety.get("lines")))
     veils.extend(_string_list(safety.get("veils")))
     patterns.extend(_pattern_list(safety.get("patterns")))
+
+
+def _extend_legacy_safety_terms(
+    safety: dict,
+    lines: list[str],
+    veils: list[str],
+    patterns: list[dict],
+) -> None:
+    _extend_public_safety_terms(safety, lines, veils, patterns)
     per_player = safety.get("perPlayer")
     if isinstance(per_player, list):
         for entry in per_player:
