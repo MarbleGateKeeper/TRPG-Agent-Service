@@ -5,6 +5,7 @@ import re
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from numbers import Real
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
@@ -25,8 +26,13 @@ from trpg_service.artifact_packages.reader import ArtifactPackageReader
 from trpg_service.artifact_packages.writer import ArtifactPackageWriter
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.runners.numeric_fallback import is_numeric_fallback_expression
+from trpg_service.runners.numeric_fallback_trace import (
+    replay_verified_numeric_fallback_trace,
+    verified_numeric_fallback_trace_paths,
+)
 from trpg_service.runners.content_extensions import validate_content_extensions
-from trpg_service.runners.rule_abi import load_rule_abis_from_package
+from trpg_service.runners.rule_abi import RuleAbi, load_rule_abis_from_package
+from trpg_service.runners.rule_routing import numeric_fallback_routing
 from trpg_service.runners.runtime_context import RuntimeContextBudget
 from trpg_service.runners.run_state_patch import apply_run_state_patch
 from trpg_service.runners.run_state_validation import (
@@ -254,6 +260,8 @@ def register_next_run_after_turn(
         session,
         run,
         run_state,
+        run_state_patch=run_state_patch,
+        numeric_fallback_trace=numeric_fallback_trace,
         supplied_context=run_state_invariant_context,
     )
     if run_state_patch is not None:
@@ -906,6 +914,8 @@ def _run_state_invariant_context(
     run,
     run_state: dict,
     *,
+    run_state_patch: dict | None = None,
+    numeric_fallback_trace: list[dict] | None = None,
     supplied_context: RunStateInvariantContext | None = None,
 ) -> RunStateInvariantContext:
     scene_ids, location_ids = _known_refs_from_run_state(run_state)
@@ -937,10 +947,12 @@ def _run_state_invariant_context(
     numeric_fallback_traces = frozenset(
         supplied_context.numeric_fallback_traces if supplied_context is not None else ()
     )
+    prepared_rule_abis: list[RuleAbi] = []
     table = get_table(session, run.table_id)
     if table is not None and table.prepared_bundle_artifact_id:
         prepared_artifact = get_artifact(session, table.prepared_bundle_artifact_id)
         if prepared_artifact is not None:
+            prepared_rule_abis.extend(_rule_abis_from_prepared_artifact(prepared_artifact))
             prepared_scene_ids, prepared_location_ids = _known_refs_from_prepared_artifact(
                 prepared_artifact
             )
@@ -952,6 +964,31 @@ def _run_state_invariant_context(
             rule_controlled_paths_by_package.update(
                 _rule_controlled_paths_by_package_from_prepared_artifact(prepared_artifact)
             )
+            default_range_policy = _merge_default_range_policy(
+                default_range_policy,
+                _default_range_policy_from_prepared_artifact(prepared_artifact),
+            )
+    if run_state_patch is not None:
+        routing_abis = tuple(prepared_rule_abis) or _synthetic_rule_abis(
+            rule_controlled_paths=rule_controlled_paths,
+            rule_controlled_paths_by_package=rule_controlled_paths_by_package,
+        )
+        numeric_routing = numeric_fallback_routing(
+            patch=run_state_patch,
+            rule_abis=routing_abis,
+        )
+        numeric_edit_paths = frozenset(
+            (*numeric_edit_paths, *numeric_routing.derived_numeric_paths)
+        )
+        numeric_fallback_traces = frozenset(
+            (
+                *numeric_fallback_traces,
+                *verified_numeric_fallback_trace_paths(
+                    numeric_fallback_trace or [],
+                    run_state_patch,
+                ),
+            )
+        )
     return RunStateInvariantContext(
         known_scene_ids=frozenset(scene_ids),
         known_location_ids=frozenset(location_ids),
@@ -980,6 +1017,45 @@ def _rule_controlled_paths_from_prepared_artifact(artifact: ArtifactRecord) -> s
     for abi in abis:
         controlled_paths.update(abi.controlled_paths)
     return controlled_paths
+
+
+def _rule_abis_from_prepared_artifact(artifact: ArtifactRecord) -> tuple[RuleAbi, ...]:
+    if not (
+        artifact.kind == "artifact-package"
+        and artifact.domain_type in {"prepared-session", "rule-package"}
+    ):
+        return ()
+    try:
+        return tuple(load_rule_abis_from_package(artifact.path))
+    except (ArtifactPackageError, OSError, ValueError):
+        return ()
+
+
+def _synthetic_rule_abis(
+    *,
+    rule_controlled_paths: set[str],
+    rule_controlled_paths_by_package: set[tuple[str, str]],
+) -> tuple[RuleAbi, ...]:
+    by_package: dict[str, set[str]] = {}
+    for package_id, path in rule_controlled_paths_by_package:
+        by_package.setdefault(package_id or "prepared", set()).add(path)
+    accounted_paths = set().union(*by_package.values()) if by_package else set()
+    remaining = set(rule_controlled_paths) - accounted_paths
+    if remaining:
+        by_package.setdefault("prepared", set()).update(remaining)
+    return tuple(
+        RuleAbi(
+            package_id=package_id,
+            version=None,
+            entry_member_id="",
+            timeout_ms=0,
+            request_schema_member_id="",
+            result_schema_member_id="",
+            controlled_paths=tuple(sorted(paths)),
+        )
+        for package_id, paths in sorted(by_package.items())
+        if paths
+    )
 
 
 def _rule_controlled_paths_by_package_from_prepared_artifact(
@@ -1052,6 +1128,69 @@ def _declared_rule_controlled_path_pairs(manifest) -> set[tuple[str, str]]:
                 if isinstance(controlled_path, str) and controlled_path.strip():
                     pairs.add((package_id.strip(), controlled_path.strip()))
     return pairs
+
+
+def _default_range_policy_from_prepared_artifact(
+    artifact: ArtifactRecord,
+) -> DefaultRangePolicy | None:
+    if not isinstance(artifact.manifest, dict):
+        return None
+    capabilities = artifact.manifest.get("capabilities")
+    policy = (
+        capabilities.get("defaultRangePolicy")
+        if isinstance(capabilities, dict)
+        else None
+    )
+    if policy is None:
+        policy = artifact.manifest.get("defaultRangePolicy")
+    return _default_range_policy_from_dict(policy)
+
+
+def _default_range_policy_from_dict(value) -> DefaultRangePolicy | None:
+    if not isinstance(value, dict):
+        return None
+    resource_floor = _finite_number(value.get("resourceFloor"))
+    default_ceiling = _finite_number(value.get("defaultCeiling"))
+    per_resource: set[tuple[str, str, Real]] = set()
+    raw_per_resource = value.get("perResource")
+    if isinstance(raw_per_resource, dict):
+        for resource_name, bounds in raw_per_resource.items():
+            if not isinstance(resource_name, str) or not isinstance(bounds, dict):
+                continue
+            min_value = _finite_number(bounds.get("min"))
+            max_value = _finite_number(bounds.get("max"))
+            if min_value is not None:
+                per_resource.add((resource_name, "min", min_value))
+            if max_value is not None:
+                per_resource.add((resource_name, "max", max_value))
+    return DefaultRangePolicy(
+        resource_floor=0 if resource_floor is None else resource_floor,
+        allow_negative=bool(value.get("allowNegative")),
+        default_ceiling=default_ceiling,
+        per_resource=frozenset(per_resource),
+    )
+
+
+def _merge_default_range_policy(
+    base: DefaultRangePolicy,
+    override: DefaultRangePolicy | None,
+) -> DefaultRangePolicy:
+    if override is None:
+        return base
+    return DefaultRangePolicy(
+        resource_floor=override.resource_floor,
+        allow_negative=override.allow_negative,
+        default_ceiling=override.default_ceiling,
+        per_resource=frozenset({*base.per_resource, *override.per_resource}),
+    )
+
+
+def _finite_number(value) -> Real | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, Real) and math.isfinite(value):
+        return value
+    return None
 
 
 def _declared_rule_engine_metadata(dependency: dict) -> dict | None:
@@ -1329,6 +1468,9 @@ def _safe_numeric_fallback_trace(value) -> list[dict]:
     for entry in value:
         if not isinstance(entry, dict):
             continue
+        entry = replay_verified_numeric_fallback_trace(entry)
+        if entry is None:
+            continue
         status = _safe_numeric_fallback_status(entry.get("status"))
         edit_path = _safe_run_state_trace_path(entry.get("editPath"))
         if status is None or edit_path is None:
@@ -1455,15 +1597,13 @@ def _safe_numeric_fallback_run_id(value) -> str | None:
     return value
 
 
-def _safe_finite_number(value) -> int | float | None:
+def _safe_finite_number(value) -> int | None:
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
         if abs(value) <= _NUMERIC_FALLBACK_MAX_ABS_RESULT:
             return value
         return None
-    if isinstance(value, float) and math.isfinite(value):
-        return value
     return None
 
 
@@ -1909,7 +2049,7 @@ def _write_run_state_package(
             _package_member(
                 "audit.numeric-fallback",
                 "audit/numeric-fallback.json",
-                "audit-rule-trace",
+                "audit-numeric-fallback",
                 "Deterministic numeric fallback resolution trace.",
                 visibility="audit",
                 read_priority="audit-only",

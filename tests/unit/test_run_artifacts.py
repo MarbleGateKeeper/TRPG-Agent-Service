@@ -14,10 +14,12 @@ from trpg_service.artifact_packages import (
     VisibilityRule,
 )
 from trpg_service.floor.audience import AudienceEnvelope
+from trpg_service.runners.numeric_fallback import SeedMaterial, resolve_numeric
 from trpg_service.runners.runtime_context import RuntimeContextBudget
 from trpg_service.runners.run_state_patch import apply_run_state_patch
 from trpg_service.runners.run_state_validation import (
     MISSING_MANDATORY_RULE_CALL,
+    MISSING_NUMERIC_RESOLUTION,
     RUN_STATE_PATCH_FORBIDDEN_PATH,
     RUN_STATE_PATCH_INVALID_MEMORY_SHAPE,
     RUN_STATE_PATCH_INVALID_SHAPE,
@@ -388,6 +390,12 @@ def read_package_metadata(path: str | Path) -> dict:
         }
 
 
+def read_artifact_members(path: str | Path) -> list[dict]:
+    with ZipFile(Path(path), "r") as archive:
+        data = json.loads(archive.read("members.json").decode("utf-8"))
+        return data["members"]
+
+
 def persisted_artifact(db_session, result):
     assert result is not None
     assert result.artifact_id is not None
@@ -406,6 +414,24 @@ def base_run_state(**overrides) -> dict:
     }
     run_state.update(overrides)
     return run_state
+
+
+def numeric_trace(
+    run_id: str,
+    expression: str = "2d6+1",
+    edit_path: str = "party[0].stats.gold",
+    *,
+    nonce_index: int = 0,
+) -> dict:
+    return resolve_numeric(
+        expression,
+        SeedMaterial(
+            run_id=run_id,
+            turn_seq=1,
+            edit_path=edit_path,
+            nonce_index=nonce_index,
+        ),
+    ).to_trace()
 
 
 def test_long_campaign_stays_bounded(
@@ -1508,6 +1534,106 @@ def test_register_next_run_rejects_model_rule_trace_for_rule_controlled_patch(
     ]
 
 
+def test_register_next_run_applies_prepared_default_range_policy(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    prepared_package, manifest = write_prepared_session_package_with_rule_abi(
+        tmp_path / "prepared-default-policy.artifact-package.zip",
+        capabilities={
+            "defaultRangePolicy": {
+                "resourceFloor": 0,
+                "allowNegative": False,
+                "defaultCeiling": None,
+                "perResource": {"sanity": {"min": 0, "max": 100}},
+            }
+        },
+    )
+    run = create_run_with_prepared_package(
+        db_session,
+        artifact_root,
+        prepared_package,
+        manifest,
+    )
+    trace = numeric_trace(run.id, "uniform(150,150)", "party[0].stats.sanity")
+
+    result = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="Lin steels herself.")],
+        run_state_patch={
+            "edits": [{"op": "set", "path": "party[0].stats.sanity", "value": 150}]
+        },
+        numeric_fallback_trace=[trace],
+    )
+    artifact = persisted_artifact(db_session, result)
+    package = read_run_package(artifact.path)
+
+    assert "sanity" not in package["gm_state"]["party"][0]["stats"]
+    trace_entry = package["patch_trace"][0]
+    assert trace_entry["status"] == "rejected"
+    assert trace_entry["reasons"] == [RUN_STATE_PATCH_PARTY_RANGE_VIOLATION]
+
+
+def test_register_next_run_authored_resource_range_overrides_prepared_default_policy(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    initial_run_state = {
+        "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
+        "activeScenario": {"scenarioId": "observatory"},
+        "worldState": {"basePins": [], "overlay": {}},
+        "party": [
+            {
+                "id": "pc1",
+                "stats": {"sanity": 80},
+                "resourceRanges": {"sanity": {"min": 0, "max": 200}},
+            }
+        ],
+        "sessionLog": [],
+    }
+    prepared_package, manifest = write_prepared_session_package_with_rule_abi(
+        tmp_path / "prepared-authored-policy.artifact-package.zip",
+        capabilities={
+            "defaultRangePolicy": {
+                "resourceFloor": 0,
+                "allowNegative": False,
+                "defaultCeiling": None,
+                "perResource": {"sanity": {"min": 0, "max": 100}},
+            }
+        },
+        initial_run_state=initial_run_state,
+    )
+    run = create_run_with_prepared_package(
+        db_session,
+        artifact_root,
+        prepared_package,
+        manifest,
+    )
+    trace = numeric_trace(run.id, "uniform(150,150)", "party[0].stats.sanity")
+
+    result = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="Lin steadies herself.")],
+        run_state_patch={
+            "edits": [{"op": "set", "path": "party[0].stats.sanity", "value": 150}]
+        },
+        numeric_fallback_trace=[trace],
+    )
+    artifact = persisted_artifact(db_session, result)
+    package = read_run_package(artifact.path)
+
+    assert package["gm_state"]["party"][0]["stats"]["sanity"] == 150
+    assert package["patch_trace"][0]["status"] == "accepted"
+
+
 def test_register_next_run_rejects_controlled_edit_when_declared_rule_abi_is_invalid(
     db_session,
     artifact_root,
@@ -1570,6 +1696,7 @@ def test_register_next_run_does_not_mutate_state_with_rejected_patch(
         ]
     )
     run, _artifact = create_run_from_state(db_session, tmp_path, run_state)
+    trace = numeric_trace(run.id, "uniform(999,999)", "party.0.stats.hp")
 
     next_artifact = register_next_run_after_turn(
         session=db_session,
@@ -1578,6 +1705,7 @@ def test_register_next_run_does_not_mutate_state_with_rejected_patch(
         messages=[],
         envelopes=[AudienceEnvelope(kind="public", text="Lin steadies herself.")],
         run_state_patch={"edits": [{"op": "set", "path": "party.0.stats.hp", "value": 999}]},
+        numeric_fallback_trace=[trace],
     )
     next_artifact = persisted_artifact(db_session, next_artifact)
     package = read_run_package(next_artifact.path)
@@ -1626,7 +1754,7 @@ def test_register_next_run_applies_default_resource_floor_without_authored_range
     ]
 
 
-def test_register_next_run_persists_numeric_fallback_trace(
+def test_register_next_run_rejects_ungoverned_numeric_without_supplied_context(
     db_session,
     artifact_root,
     tmp_path,
@@ -1638,29 +1766,80 @@ def test_register_next_run_persists_numeric_fallback_trace(
         artifact_root=artifact_root,
         run_id=run.id,
         messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="The danger rises.")],
+        run_state_patch={
+            "edits": [
+                {
+                    "op": "set",
+                    "path": "worldState.overlay.threatLevel",
+                    "value": 7,
+                }
+            ]
+        },
+    )
+    artifact = persisted_artifact(db_session, result)
+    package = read_run_package(artifact.path)
+
+    assert package["gm_state"]["worldState"]["overlay"] == {}
+    trace_entry = package["patch_trace"][0]
+    assert trace_entry["status"] == "rejected"
+    assert trace_entry["reasons"] == [MISSING_NUMERIC_RESOLUTION]
+    assert trace_entry["rejectedEdits"] == [
+        {"op": "set", "path": "worldState.overlay.threatLevel"}
+    ]
+
+
+def test_register_next_run_rejects_list_nested_numeric_without_supplied_context(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
+
+    result = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="A threat appears.")],
+        run_state_patch={
+            "edits": [
+                {
+                    "op": "set",
+                    "path": "worldState.overlay.threats",
+                    "value": [{"id": "threat_1", "level": 7}],
+                }
+            ]
+        },
+    )
+    artifact = persisted_artifact(db_session, result)
+    package = read_run_package(artifact.path)
+
+    assert package["gm_state"]["worldState"]["overlay"] == {}
+    trace_entry = package["patch_trace"][0]
+    assert trace_entry["status"] == "rejected"
+    assert trace_entry["reasons"] == [MISSING_NUMERIC_RESOLUTION]
+    assert trace_entry["rejectedEdits"] == [
+        {"op": "set", "path": "worldState.overlay.threats"}
+    ]
+
+
+def test_register_next_run_persists_numeric_fallback_trace(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
+    trace = numeric_trace(run.id)
+
+    result = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
         envelopes=[AudienceEnvelope(kind="public", text="The purse is counted.")],
         numeric_fallback_trace=[
-            {
-                "status": "fallback-resolved",
-                "editPath": "party[0].stats.gold",
-                "expression": "2d6+1",
-                "seed": (
-                    "sha256:"
-                    "0123456789abcdef0123456789abcdef"
-                    "0123456789abcdef0123456789abcdef:0"
-                ),
-                "seedMaterial": {
-                    "runId": run.id,
-                    "turnSeq": 1,
-                    "editPath": "party[0].stats.gold",
-                    "nonceIndex": 0,
-                    "privateNote": "drop-me",
-                },
-                "result": 9,
-                "rolls": [4, 4],
-                "routingReason": "no_rule_package_governs_path",
-                "privateNote": "drop-me",
-            },
+            {**trace, "privateNote": "drop-me"},
             {
                 "status": "missing-edit-path",
                 "expression": "1d4",
@@ -1671,27 +1850,99 @@ def test_register_next_run_persists_numeric_fallback_trace(
     artifact = persisted_artifact(db_session, result)
 
     package = read_run_package(artifact.path)
-    assert package["numeric_fallback"] == [
-        {
-            "status": "fallback-resolved",
-            "editPath": "party[0].stats.gold",
-            "expression": "2d6+1",
-            "seed": (
-                "sha256:"
-                "0123456789abcdef0123456789abcdef"
-                "0123456789abcdef0123456789abcdef:0"
-            ),
-            "seedMaterial": {
-                "runId": run.id,
-                "turnSeq": 1,
+    assert package["numeric_fallback"] == [trace]
+
+
+def test_register_next_run_drops_incomplete_resolved_numeric_fallback_trace(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
+
+    result = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="The trace is incomplete.")],
+        numeric_fallback_trace=[
+            {
+                "status": "fallback-resolved",
                 "editPath": "party[0].stats.gold",
-                "nonceIndex": 0,
-            },
-            "result": 9,
-            "rolls": [4, 4],
-            "routingReason": "no_rule_package_governs_path",
-        }
-    ]
+            }
+        ],
+    )
+    artifact = persisted_artifact(db_session, result)
+    package = read_run_package(artifact.path)
+
+    assert package["numeric_fallback"] is None
+
+
+def test_register_next_run_drops_numeric_fallback_trace_with_float_result(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
+    trace = resolve_numeric(
+        "uniform(1,100)",
+        SeedMaterial(
+            run_id=run.id,
+            turn_seq=1,
+            edit_path="party[0].stats.gold",
+            nonce_index=0,
+        ),
+    ).to_trace()
+    trace["result"] = float(trace["result"])
+
+    result = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="The trace uses a float.")],
+        numeric_fallback_trace=[trace],
+    )
+    artifact = persisted_artifact(db_session, result)
+    package = read_run_package(artifact.path)
+
+    assert package["numeric_fallback"] is None
+
+
+def test_register_next_run_keeps_replayable_numeric_fallback_trace_and_role(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
+    trace = resolve_numeric(
+        "2d6+1",
+        SeedMaterial(
+            run_id=run.id,
+            turn_seq=1,
+            edit_path="party[0].stats.gold",
+            nonce_index=0,
+        ),
+    ).to_trace()
+
+    result = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="The purse is counted.")],
+        numeric_fallback_trace=[trace],
+    )
+    artifact = persisted_artifact(db_session, result)
+    package = read_run_package(artifact.path)
+    members = read_artifact_members(artifact.path)
+
+    assert package["numeric_fallback"] == [trace]
+    numeric_member = next(
+        member for member in members if member["id"] == "audit.numeric-fallback"
+    )
+    assert numeric_member["role"] == "audit-numeric-fallback"
 
 
 def test_register_next_run_numeric_fallback_trace_drops_private_free_text(
@@ -1702,6 +1953,7 @@ def test_register_next_run_numeric_fallback_trace_drops_private_free_text(
     run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
     sentinel = "PRIVATE_SENTINEL_DO_NOT_PUBLISH"
     secret_note = "secret table note"
+    safe_trace = numeric_trace(run.id)
 
     result = register_next_run_after_turn(
         session=db_session,
@@ -1710,25 +1962,7 @@ def test_register_next_run_numeric_fallback_trace_drops_private_free_text(
         messages=[],
         envelopes=[AudienceEnvelope(kind="public", text="The safe trace is audited.")],
         numeric_fallback_trace=[
-            {
-                "status": "fallback-resolved",
-                "editPath": "party[0].stats.gold",
-                "expression": "2d6+1",
-                "seed": (
-                    "sha256:"
-                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:0"
-                ),
-                "seedMaterial": {
-                    "runId": run.id,
-                    "turnSeq": 1,
-                    "editPath": "party[0].stats.gold",
-                    "nonceIndex": 0,
-                },
-                "result": 9,
-                "rolls": [4, 4],
-                "routingReason": "no_rule_package_governs_path",
-            },
+            {**safe_trace, "privateNote": sentinel},
             {
                 "status": sentinel,
                 "editPath": "party[0].stats.gold",
@@ -1791,33 +2025,7 @@ def test_register_next_run_numeric_fallback_trace_drops_private_free_text(
     persisted_text = json.dumps(persisted_trace, ensure_ascii=False)
     assert sentinel not in persisted_text
     assert secret_note not in persisted_text
-    assert persisted_trace == [
-        {
-            "status": "fallback-resolved",
-            "editPath": "party[0].stats.gold",
-            "expression": "2d6+1",
-            "seed": (
-                "sha256:"
-                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:0"
-            ),
-            "seedMaterial": {
-                "runId": run.id,
-                "turnSeq": 1,
-                "editPath": "party[0].stats.gold",
-                "nonceIndex": 0,
-            },
-            "result": 9,
-            "rolls": [4, 4],
-            "routingReason": "no_rule_package_governs_path",
-        },
-        {
-            "status": "fallback-resolved",
-            "editPath": "party[0].stats.gold",
-            "result": 7,
-            "rolls": [7],
-        },
-    ]
+    assert persisted_trace == [safe_trace]
 
 
 def test_register_next_run_numeric_fallback_trace_omits_huge_result(
@@ -1827,6 +2035,8 @@ def test_register_next_run_numeric_fallback_trace_omits_huge_result(
 ):
     run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
     huge_result = 10**10000
+    trace = numeric_trace(run.id)
+    trace["result"] = huge_result
 
     result = register_next_run_after_turn(
         session=db_session,
@@ -1834,51 +2044,12 @@ def test_register_next_run_numeric_fallback_trace_omits_huge_result(
         run_id=run.id,
         messages=[],
         envelopes=[AudienceEnvelope(kind="public", text="The huge result is ignored.")],
-        numeric_fallback_trace=[
-            {
-                "status": "fallback-resolved",
-                "editPath": "party[0].stats.gold",
-                "expression": "2d6+1",
-                "seed": (
-                    "sha256:"
-                    "dddddddddddddddddddddddddddddddd"
-                    "dddddddddddddddddddddddddddddddd:0"
-                ),
-                "seedMaterial": {
-                    "runId": run.id,
-                    "turnSeq": 1,
-                    "editPath": "party[0].stats.gold",
-                    "nonceIndex": 0,
-                },
-                "result": huge_result,
-                "rolls": [4, 4],
-                "routingReason": "no_rule_package_governs_path",
-            }
-        ],
+        numeric_fallback_trace=[trace],
     )
     artifact = persisted_artifact(db_session, result)
 
     package = read_run_package(artifact.path)
-    assert package["numeric_fallback"] == [
-        {
-            "status": "fallback-resolved",
-            "editPath": "party[0].stats.gold",
-            "expression": "2d6+1",
-            "seed": (
-                "sha256:"
-                "dddddddddddddddddddddddddddddddd"
-                "dddddddddddddddddddddddddddddddd:0"
-            ),
-            "seedMaterial": {
-                "runId": run.id,
-                "turnSeq": 1,
-                "editPath": "party[0].stats.gold",
-                "nonceIndex": 0,
-            },
-            "rolls": [4, 4],
-            "routingReason": "no_rule_package_governs_path",
-        }
-    ]
+    assert package["numeric_fallback"] is None
 
 
 def test_register_next_run_numeric_fallback_trace_keeps_parser_valid_hyphen_path(
@@ -1888,6 +2059,7 @@ def test_register_next_run_numeric_fallback_trace_keeps_parser_valid_hyphen_path
 ):
     run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
     edit_path = "party[0].stats.stress-level"
+    trace = numeric_trace(run.id, "d20", edit_path)
 
     result = register_next_run_after_turn(
         session=db_session,
@@ -1895,52 +2067,12 @@ def test_register_next_run_numeric_fallback_trace_keeps_parser_valid_hyphen_path
         run_id=run.id,
         messages=[],
         envelopes=[AudienceEnvelope(kind="public", text="Stress is resolved.")],
-        numeric_fallback_trace=[
-            {
-                "status": "fallback-resolved",
-                "editPath": edit_path,
-                "expression": "d20",
-                "seed": (
-                    "sha256:"
-                    "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
-                    "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee:0"
-                ),
-                "seedMaterial": {
-                    "runId": run.id,
-                    "turnSeq": 1,
-                    "editPath": edit_path,
-                    "nonceIndex": 0,
-                },
-                "result": 13,
-                "rolls": [13],
-                "routingReason": "no_rule_package_governs_path",
-            }
-        ],
+        numeric_fallback_trace=[trace],
     )
     artifact = persisted_artifact(db_session, result)
 
     package = read_run_package(artifact.path)
-    assert package["numeric_fallback"] == [
-        {
-            "status": "fallback-resolved",
-            "editPath": edit_path,
-            "expression": "d20",
-            "seed": (
-                "sha256:"
-                "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
-                "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee:0"
-            ),
-            "seedMaterial": {
-                "runId": run.id,
-                "turnSeq": 1,
-                "editPath": edit_path,
-                "nonceIndex": 0,
-            },
-            "result": 13,
-            "rolls": [13],
-            "routingReason": "no_rule_package_governs_path",
-        }
-    ]
+    assert package["numeric_fallback"] == [trace]
 
 
 def test_register_next_run_numeric_fallback_trace_rejects_embedded_local_path_tokens(
@@ -1952,6 +2084,7 @@ def test_register_next_run_numeric_fallback_trace_rejects_embedded_local_path_to
     safe_path = "party[0].stats.gold"
     tmp_path_token = "party[0].stats./tmp/secret"
     home_path_token = "worldState.overlay./home/user/secret"
+    safe_trace = numeric_trace(run.id, "2d6+1", safe_path)
 
     result = register_next_run_after_turn(
         session=db_session,
@@ -1960,25 +2093,7 @@ def test_register_next_run_numeric_fallback_trace_rejects_embedded_local_path_to
         messages=[],
         envelopes=[AudienceEnvelope(kind="public", text="Only safe trace is audited.")],
         numeric_fallback_trace=[
-            {
-                "status": "fallback-resolved",
-                "editPath": safe_path,
-                "expression": "2d6+1",
-                "seed": (
-                    "sha256:"
-                    "ffffffffffffffffffffffffffffffff"
-                    "ffffffffffffffffffffffffffffffff:0"
-                ),
-                "seedMaterial": {
-                    "runId": run.id,
-                    "turnSeq": 1,
-                    "editPath": safe_path,
-                    "nonceIndex": 0,
-                },
-                "result": 9,
-                "rolls": [4, 4],
-                "routingReason": "no_rule_package_governs_path",
-            },
+            safe_trace,
             {
                 "status": "fallback-resolved",
                 "editPath": tmp_path_token,
@@ -2028,27 +2143,7 @@ def test_register_next_run_numeric_fallback_trace_rejects_embedded_local_path_to
     assert "/home" not in persisted_text
     assert "/Users" not in persisted_text
     assert "secret" not in persisted_text
-    assert persisted_trace == [
-        {
-            "status": "fallback-resolved",
-            "editPath": safe_path,
-            "expression": "2d6+1",
-            "seed": (
-                "sha256:"
-                "ffffffffffffffffffffffffffffffff"
-                "ffffffffffffffffffffffffffffffff:0"
-            ),
-            "seedMaterial": {
-                "runId": run.id,
-                "turnSeq": 1,
-                "editPath": safe_path,
-                "nonceIndex": 0,
-            },
-            "result": 9,
-            "rolls": [4, 4],
-            "routingReason": "no_rule_package_governs_path",
-        }
-    ]
+    assert persisted_trace == [safe_trace]
 
 
 def test_register_next_run_omits_numeric_fallback_member_when_no_trace(
@@ -2352,6 +2447,8 @@ def write_prepared_session_package_with_rule_abi(
     path: Path,
     *,
     request_schema_member_id: str = "dependency.rule.1.request-schema",
+    capabilities: dict | None = None,
+    initial_run_state: dict | None = None,
 ) -> tuple[Path, dict]:
     run_state = {
         "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
@@ -2366,6 +2463,8 @@ def write_prepared_session_package_with_rule_abi(
         ],
         "sessionLog": [],
     }
+    if initial_run_state is not None:
+        run_state = initial_run_state
     rule_engine = {
         "runtime": {
             "language": "python",
@@ -2393,7 +2492,7 @@ def write_prepared_session_package_with_rule_abi(
         primary_member_id="session.public",
         created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
         source={"type": "test"},
-        capabilities={},
+        capabilities=capabilities or {},
         dependencies=[
             {
                 "role": "rule-engine",

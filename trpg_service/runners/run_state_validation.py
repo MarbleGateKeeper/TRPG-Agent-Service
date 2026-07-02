@@ -603,13 +603,20 @@ def _validate_campaign_progress_monotonicity(
         return None
     counter = path_tokens[1]
     value = edit["value"]
-    if not isinstance(counter, str) or not _is_number(value):
+    if not isinstance(counter, str):
         return None
 
     campaign_progress = run_state.get("campaignProgress", {})
     if not isinstance(campaign_progress, dict):
         return None
     current_value = campaign_progress.get(counter)
+    if _is_number(current_value) and not _is_number(value):
+        return RunStatePatchIssue(
+            reason=RUN_STATE_PATCH_PROGRESS_REGRESSION,
+            path=edit["path"],
+            message="Run State Patch must keep campaign progress counters numeric.",
+            edit=edit,
+        )
     if _is_number(current_value) and value < current_value:
         return RunStatePatchIssue(
             reason=RUN_STATE_PATCH_PROGRESS_REGRESSION,
@@ -694,7 +701,22 @@ def _validate_party_resource_value(
 ) -> RunStatePatchIssue | None:
     resource_range = member.get("resourceRanges", {}).get(resource_name)
     if not isinstance(resource_range, dict):
+        current_stats = member.get("stats")
+        current_value = (
+            current_stats.get(resource_name) if isinstance(current_stats, dict) else None
+        )
+        requires_numeric = _is_number(current_value) or _policy_has_explicit_bound(
+            default_range_policy,
+            resource_name,
+        )
         if not _is_number(value):
+            if requires_numeric:
+                return RunStatePatchIssue(
+                    reason=RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,
+                    path=edit["path"],
+                    message="Run State Patch resource value must remain numeric.",
+                    edit=edit,
+                )
             return None
         min_value, max_value = default_range_policy.bounds_for(resource_name)
     else:
@@ -723,6 +745,18 @@ def _validate_party_resource_value(
             edit=edit,
         )
     return None
+
+
+def _policy_has_explicit_bound(
+    policy: DefaultRangePolicy,
+    resource_name: str,
+) -> bool:
+    if policy.default_ceiling is not None:
+        return True
+    return any(
+        name == resource_name and edge in {"min", "max"}
+        for name, edge, _value in policy.per_resource
+    )
 
 
 def _validate_rule_trace_requirement(

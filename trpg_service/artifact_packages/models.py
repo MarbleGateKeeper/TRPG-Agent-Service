@@ -46,6 +46,7 @@ ALLOWED_MEMBER_ROLES = frozenset(
         "obligation-index",
         "generation-contract",
         "audit-rule-trace",
+        "audit-numeric-fallback",
         "audit-patch-trace",
         "audit-runtime-context-diagnostics",
         "audit-state-evolution",

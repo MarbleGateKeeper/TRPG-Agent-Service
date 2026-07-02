@@ -382,6 +382,22 @@ def test_patch_validator_rejects_campaign_progress_regression():
     assert result.reasons == (RUN_STATE_PATCH_PROGRESS_REGRESSION,)
 
 
+def test_patch_validator_rejects_campaign_progress_numeric_counter_type_change():
+    run_state = make_run_state_with_progress()
+    patch = {"edits": [{"op": "set", "path": "campaignProgress.act", "value": "done"}]}
+
+    result = RunStatePatchValidator().validate(
+        run_state=run_state,
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is False
+    assert result.rejected_edits == tuple(patch["edits"])
+    assert result.reasons == (RUN_STATE_PATCH_PROGRESS_REGRESSION,)
+
+
 def test_patch_validator_accepts_non_decreasing_campaign_progress():
     run_state = make_run_state_with_progress()
     patch = {"edits": [{"op": "set", "path": "campaignProgress.act", "value": 3}]}
@@ -407,6 +423,40 @@ def test_patch_validator_accepts_non_numeric_progress_string_write():
                 "value": "tower-reached",
             }
         ]
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=run_state,
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is True
+    assert result.reasons == ()
+
+
+def test_patch_validator_rejects_existing_numeric_party_stat_type_change_without_range():
+    run_state = make_run_state_without_ranges()
+    patch = {"edits": [{"op": "set", "path": "party[0].stats.hp", "value": "dead"}]}
+
+    result = RunStatePatchValidator().validate(
+        run_state=run_state,
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is False
+    assert result.rejected_edits == tuple(patch["edits"])
+    assert result.reasons == (RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,)
+
+
+def test_patch_validator_accepts_non_numeric_party_free_stat_string_update():
+    run_state = make_run_state_without_ranges()
+    run_state["party"][0]["stats"]["title"] = "delver"
+    patch = {
+        "edits": [{"op": "set", "path": "party[0].stats.title", "value": "warden"}]
     }
 
     result = RunStatePatchValidator().validate(
@@ -1243,6 +1293,34 @@ def test_patch_validator_rejects_derived_numeric_edit_without_any_trace():
             known_scene_ids=frozenset(make_known_refs()["scenes"]),
             known_location_ids=frozenset(make_known_refs()["locations"]),
             numeric_edit_paths=frozenset({"party[0].stats.gold"}),
+        ),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is False
+    assert result.rejected_edits == tuple(patch["edits"])
+    assert result.reasons == (MISSING_NUMERIC_RESOLUTION,)
+
+
+def test_patch_validator_rejects_list_nested_numeric_edit_without_trace():
+    run_state = make_run_state()
+    patch = {
+        "edits": [
+            {
+                "op": "set",
+                "path": "worldState.overlay.threats",
+                "value": [{"id": "threat_1", "level": 7}],
+            }
+        ]
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=run_state,
+        patch=patch,
+        context=RunStateInvariantContext(
+            known_scene_ids=frozenset(make_known_refs()["scenes"]),
+            known_location_ids=frozenset(make_known_refs()["locations"]),
+            numeric_edit_paths=frozenset({"worldState.overlay.threats"}),
         ),
     )
 

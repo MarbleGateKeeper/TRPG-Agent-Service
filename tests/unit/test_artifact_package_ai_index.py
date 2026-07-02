@@ -33,6 +33,16 @@ def make_member(member_id: str, role: str, visibility: str = "group") -> Artifac
     )
 
 
+def test_artifact_member_allows_numeric_fallback_audit_role():
+    member = make_member(
+        "audit.numeric-fallback",
+        "audit-numeric-fallback",
+        "audit",
+    )
+
+    assert member.role == "audit-numeric-fallback"
+
+
 def test_read_plan_resolves_member_ids_roles_and_wildcards():
     members = [
         make_member("run.current-public", "run-public"),

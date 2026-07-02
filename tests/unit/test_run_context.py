@@ -2349,7 +2349,7 @@ async def test_run_turn_runner_marks_ungoverned_numeric_edit_for_fail_loud_valid
     assert validation.rejected_edits == tuple(output.run_state_patch["edits"])
 
 
-def test_run_turn_runner_accepts_real_resolved_numeric_fallback_trace():
+def test_run_turn_runner_accepts_supplied_verified_numeric_fallback_trace():
     trace = resolve_numeric(
         "uniform(1,100)",
         SeedMaterial(
@@ -2392,7 +2392,7 @@ def test_run_turn_runner_accepts_real_resolved_numeric_fallback_trace():
     assert validation.ok is True
 
 
-def test_run_turn_runner_rejected_numeric_fallback_trace_does_not_authorize_edit():
+def test_run_turn_runner_supplied_rejected_numeric_fallback_trace_does_not_authorize_edit():
     trace = resolve_numeric(
         "uniform(100,1)",
         SeedMaterial(
@@ -2442,6 +2442,110 @@ def test_run_turn_runner_legacy_path_resolved_trace_does_not_authorize_edit():
                     "result": 50,
                 }
             ],
+        ),
+        prepared_paths=[],
+        tool_results=[],
+    )
+    validation = RunStatePatchValidator().validate(
+        run_state=_runner_validation_state(),
+        patch=output.run_state_patch,
+        context=output.run_state_invariant_context,
+    )
+
+    assert output.run_state_invariant_context.numeric_fallback_traces == frozenset()
+    assert validation.ok is False
+    assert validation.reasons == (MISSING_NUMERIC_RESOLUTION,)
+
+
+def test_run_turn_runner_incomplete_resolved_trace_does_not_authorize_edit():
+    patch = {"edits": [{"op": "set", "path": "party.0.stats.gold", "value": 50}]}
+    runner = RunTurnRunner(provider=RecordingProvider())
+
+    output = runner._with_rule_invariant_context(
+        RunTurnOutput(
+            envelopes=[AudienceEnvelope(kind="public", text="The purse is heavier.")],
+            run_state_patch=patch,
+            numeric_fallback_trace=[
+                {
+                    "status": "fallback-resolved",
+                    "editPath": "party.0.stats.gold",
+                }
+            ],
+        ),
+        prepared_paths=[],
+        tool_results=[],
+    )
+    validation = RunStatePatchValidator().validate(
+        run_state=_runner_validation_state(),
+        patch=output.run_state_patch,
+        context=output.run_state_invariant_context,
+    )
+
+    assert output.run_state_invariant_context.numeric_fallback_traces == frozenset()
+    assert validation.ok is False
+    assert validation.reasons == (MISSING_NUMERIC_RESOLUTION,)
+
+
+def test_run_turn_runner_trace_result_must_match_patch_value():
+    trace = resolve_numeric(
+        "uniform(1,100)",
+        SeedMaterial(
+            run_id="run_1",
+            turn_seq=1,
+            edit_path="party.0.stats.gold",
+            nonce_index=0,
+        ),
+    ).to_trace()
+    wrong_value = trace["result"] + 1
+    patch = {"edits": [{"op": "set", "path": "party.0.stats.gold", "value": wrong_value}]}
+    runner = RunTurnRunner(provider=RecordingProvider())
+
+    output = runner._with_rule_invariant_context(
+        RunTurnOutput(
+            envelopes=[AudienceEnvelope(kind="public", text="The purse is heavier.")],
+            run_state_patch=patch,
+            numeric_fallback_trace=[trace],
+        ),
+        prepared_paths=[],
+        tool_results=[],
+    )
+    validation = RunStatePatchValidator().validate(
+        run_state=_runner_validation_state(),
+        patch=output.run_state_patch,
+        context=output.run_state_invariant_context,
+    )
+
+    assert output.run_state_invariant_context.numeric_fallback_traces == frozenset()
+    assert validation.ok is False
+    assert validation.reasons == (MISSING_NUMERIC_RESOLUTION,)
+
+
+def test_run_turn_runner_trace_seed_must_replay():
+    trace = resolve_numeric(
+        "uniform(1,100)",
+        SeedMaterial(
+            run_id="run_1",
+            turn_seq=1,
+            edit_path="party.0.stats.gold",
+            nonce_index=0,
+        ),
+    ).to_trace()
+    trace["seed"] = (
+        "sha256:ffffffffffffffffffffffffffffffff"
+        "ffffffffffffffffffffffffffffffff:0"
+    )
+    patch = {
+        "edits": [
+            {"op": "set", "path": "party.0.stats.gold", "value": trace["result"]}
+        ]
+    }
+    runner = RunTurnRunner(provider=RecordingProvider())
+
+    output = runner._with_rule_invariant_context(
+        RunTurnOutput(
+            envelopes=[AudienceEnvelope(kind="public", text="The purse is heavier.")],
+            run_state_patch=patch,
+            numeric_fallback_trace=[trace],
         ),
         prepared_paths=[],
         tool_results=[],

@@ -217,6 +217,8 @@ def _edit_carries_number(value) -> bool:
         return _is_json_compatible(value)
     if isinstance(value, dict):
         return any(_edit_carries_number(child) for child in value.values())
+    if isinstance(value, list | tuple):
+        return any(_edit_carries_number(child) for child in value)
     return False
 
 

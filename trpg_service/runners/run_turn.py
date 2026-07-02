@@ -24,6 +24,9 @@ from trpg_service.runners.run_context import (
     RunContextError,
     load_run_state,
 )
+from trpg_service.runners.numeric_fallback_trace import (
+    verified_numeric_fallback_trace_paths,
+)
 from trpg_service.runners.run_state_validation import (
     MISSING_MANDATORY_RULE_CALL,
     RunStateInvariantContext,
@@ -487,7 +490,10 @@ class RunTurnRunner:
             numeric_fallback_traces=frozenset(
                 (
                     *output.run_state_invariant_context.numeric_fallback_traces,
-                    *_numeric_fallback_trace_paths(output.numeric_fallback_trace),
+                    *verified_numeric_fallback_trace_paths(
+                        output.numeric_fallback_trace,
+                        output.run_state_patch,
+                    ),
                 )
             ),
         )
@@ -658,19 +664,6 @@ def _rule_controlled_paths_by_package(
             pair = (abi.package_id, controlled_path)
             if controlled_path and pair not in paths:
                 paths.append(pair)
-    return tuple(paths)
-
-
-def _numeric_fallback_trace_paths(trace: list[dict]) -> tuple[str, ...]:
-    paths: list[str] = []
-    for entry in trace:
-        if not isinstance(entry, dict):
-            continue
-        if entry.get("status") != "fallback-resolved":
-            continue
-        path = entry.get("editPath")
-        if isinstance(path, str) and path.strip() and path not in paths:
-            paths.append(path)
     return tuple(paths)
 
 

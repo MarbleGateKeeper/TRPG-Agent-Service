@@ -787,6 +787,18 @@ def test_classify_numeric_edit_flags_nested_numeric_dict_as_derived():
     assert kind == "derived-numeric"
 
 
+def test_classify_numeric_edit_flags_numeric_inside_list_as_derived():
+    kind = classify_numeric_edit(
+        edit={
+            "op": "set",
+            "path": "worldState.overlay.threats",
+            "value": [{"id": "threat_1", "level": 7}],
+        },
+        rule_abis=[],
+    )
+    assert kind == "derived-numeric"
+
+
 @pytest.mark.parametrize("bad_value", [float("nan"), object()])
 def test_classify_numeric_edit_flags_malformed_numeric_dict_as_plain(bad_value):
     kind = classify_numeric_edit(
@@ -820,6 +832,23 @@ def test_numeric_fallback_routing_reports_derived_numeric_paths():
         rule_abis=[],
     )
     assert routing.derived_numeric_paths == ("party.0.stats.gold",)
+    assert routing.rule_governed_paths == ()
+
+
+def test_numeric_fallback_routing_reports_list_nested_numeric_path():
+    routing = numeric_fallback_routing(
+        patch={
+            "edits": [
+                {
+                    "op": "set",
+                    "path": "worldState.overlay.threats",
+                    "value": [{"id": "threat_1", "level": 7}],
+                }
+            ]
+        },
+        rule_abis=[],
+    )
+    assert routing.derived_numeric_paths == ("worldState.overlay.threats",)
     assert routing.rule_governed_paths == ()
 
 

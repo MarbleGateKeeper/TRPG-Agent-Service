@@ -503,7 +503,11 @@ async def test_go_persists_numeric_fallback_trace_with_turn(monkeypatch):
                 envelopes=[AudienceEnvelope(kind="public", text="The purse is heavier.")],
                 run_state_patch={
                     "edits": [
-                        {"op": "set", "path": "party.0.stats.gold", "value": 50}
+                        {
+                            "op": "set",
+                            "path": "party.0.stats.gold",
+                            "value": trace[0]["result"],
+                        }
                     ]
                 },
                 numeric_fallback_trace=trace,
