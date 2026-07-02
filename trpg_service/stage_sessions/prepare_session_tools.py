@@ -6,6 +6,9 @@ from trpg_service.runners.content_extensions import validate_content_extensions
 from trpg_service.stage_sessions.prepare_character_validation import (
     validate_confirmed_prepare_characters,
 )
+from trpg_service.stage_sessions.prepare_content_extension_state import (
+    prepare_content_extension_validation_state,
+)
 from trpg_service.stage_sessions.prepare_draft_tools import StagePrepareDraftTools
 from trpg_service.stage_sessions.prepare_readiness import prepare_readiness_status
 from trpg_service.stage_sessions.prepare_safety import (
@@ -299,10 +302,11 @@ class StagePrepareSessionTools:
             validation_error = self._content_extension_validation_error(
                 prepare_workspace,
                 content_extensions,
-                state={
-                    "prepareWorkspace": prepare_workspace,
-                    "session": session,
-                },
+                state=prepare_content_extension_validation_state(
+                    prepare_workspace,
+                    session=session,
+                    content_extensions=content_extensions,
+                ),
             )
             if validation_error is not None:
                 return validation_error
@@ -547,7 +551,14 @@ class StagePrepareSessionTools:
             Path(source_path),
             content_extensions,
             stage="prepare",
-            state=state or {"prepareWorkspace": prepare_workspace},
+            state=(
+                state
+                if state is not None
+                else prepare_content_extension_validation_state(
+                    prepare_workspace,
+                    content_extensions=content_extensions,
+                )
+            ),
         )
         if result.ok:
             return None

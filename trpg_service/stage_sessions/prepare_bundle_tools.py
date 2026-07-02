@@ -36,6 +36,9 @@ from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact, get_artifact
 from trpg_service.stage_sessions.build_bundle_registration import stage_artifact_payload
+from trpg_service.stage_sessions.prepare_content_extension_state import (
+    prepare_content_extension_validation_state,
+)
 from trpg_service.stage_sessions.prepare_readiness import prepare_readiness_status
 from trpg_service.stage_sessions.prepare_safety import missing_private_safety_term_error
 
@@ -143,6 +146,7 @@ class StagePrepareBundleTools:
             content_extension_validation = self._validate_content_extensions(
                 source_path,
                 session_doc,
+                prepare_workspace=readiness_workspace.get("prepareWorkspace"),
             )
             if not content_extension_validation["ok"]:
                 return {
@@ -270,7 +274,13 @@ class StagePrepareBundleTools:
         artifact_id = source_scenario.get("artifactId")
         return artifact_id.strip() if isinstance(artifact_id, str) and artifact_id.strip() else None
 
-    def _validate_content_extensions(self, source_path: Path, session_doc: dict) -> dict:
+    def _validate_content_extensions(
+        self,
+        source_path: Path,
+        session_doc: dict,
+        *,
+        prepare_workspace: dict | None = None,
+    ) -> dict:
         extensions = session_doc.get("contentExtensions")
         if not extensions:
             return {"ok": True, "errors": []}
@@ -289,7 +299,11 @@ class StagePrepareBundleTools:
             source_path,
             extensions,
             stage="prepare",
-            state={"session": session_doc},
+            state=prepare_content_extension_validation_state(
+                prepare_workspace,
+                session=session_doc,
+                content_extensions=extensions,
+            ),
         )
         return {"ok": result.ok, "errors": result.errors}
 

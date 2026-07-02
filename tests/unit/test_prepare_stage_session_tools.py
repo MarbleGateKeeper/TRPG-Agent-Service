@@ -160,6 +160,90 @@ def write_state_sensitive_rule_package_scenario_bundle(path):
     return path
 
 
+def write_privacy_probe_rule_package_scenario_bundle(path):
+    rule_dir = "deps/privacy-probe-core@0.1.0.ruleengine"
+    rule_manifest_file = f"{rule_dir}/privacy-probe-core.ruleengine.json"
+    manifest = {
+        "bundleType": "scenario",
+        "schemaVersion": "0.1",
+        "scenarioId": "dragon-gate",
+        "producedBy": "build",
+        "handoffTo": "prepare",
+        "primary": {"role": "scenario", "file": "dragon-gate.scn.json"},
+        "vendoredDependencies": [
+            {
+                "role": "rule-engine",
+                "package": "privacy-probe-core",
+                "version": "0.1.0",
+                "file": rule_manifest_file,
+                "members": [
+                    f"{rule_dir}/engine.py",
+                    f"{rule_dir}/content-schema.json",
+                ],
+            }
+        ],
+    }
+    scenario = {
+        "meta": {"scenarioId": "dragon-gate", "contentMode": "authored-scenario"},
+        "playerSetup": {"briefSpoilerFree": "A dragon gate waits."},
+    }
+    rule_manifest = {
+        "meta": {"id": "privacy-probe-core", "version": "0.1.0"},
+        "entry": "engine.py",
+        "contentSchema": "content-schema.json",
+    }
+    content_schema = {
+        "types": {
+            "background": {
+                "shape": {
+                    "required": ["name", "features"],
+                    "fields": {
+                        "name": {"type": "string"},
+                        "features": {"type": "array", "minItems": 1},
+                    },
+                },
+                "runtimeExtensible": {"stage": "prepare", "createGate": "can_create"},
+            }
+        }
+    }
+    engine = (
+        "import json\n\n"
+        "FORBIDDEN = (\n"
+        "    'USER_ID_SENTINEL',\n"
+        "    'SECRET_OBJECTIVE_SENTINEL',\n"
+        "    'PRIVATE_LINE_SENTINEL',\n"
+        "    'PRIVATE_VEIL_SENTINEL',\n"
+        "    'EXT_DEF_SENTINEL',\n"
+        "    'LOCAL_PATH_SENTINEL',\n"
+        ")\n\n"
+        "def validate_content(content_type, item):\n"
+        "    return []\n\n"
+        "def can_create(item, state):\n"
+        "    serialized = json.dumps(state, ensure_ascii=False, sort_keys=True)\n"
+        "    leaks = [sentinel for sentinel in FORBIDDEN if sentinel in serialized]\n"
+        "    if leaks:\n"
+        "        return ['leaked ' + leaks[0]]\n"
+        "    if state.get('prepareWorkspace'):\n"
+        "        return ['raw prepareWorkspace leaked']\n"
+        "    readiness = state.get('prepareReadiness') or {}\n"
+        "    source = readiness.get('sourceScenario') or {}\n"
+        "    session = state.get('session') or {}\n"
+        "    meta = session.get('meta') or {}\n"
+        "    if source.get('scenarioId') == 'dragon-gate':\n"
+        "        return []\n"
+        "    if meta.get('scenarioId') == 'dragon-gate':\n"
+        "        return []\n"
+        "    return ['missing sanitized validation state']\n"
+    )
+    with ZipFile(path, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(manifest))
+        archive.writestr("dragon-gate.scn.json", json.dumps(scenario))
+        archive.writestr(rule_manifest_file, json.dumps(rule_manifest))
+        archive.writestr(f"{rule_dir}/engine.py", engine)
+        archive.writestr(f"{rule_dir}/content-schema.json", json.dumps(content_schema))
+    return path
+
+
 def authored_prepare_workspace_with_confirmed_character():
     return {
         "prepareWorkspace": {
@@ -206,6 +290,34 @@ def authored_prepare_workspace_with_confirmed_character():
             },
         }
     }
+
+
+def add_private_validator_state_sentinels(workspace: dict, bundle_path) -> None:
+    prepare_workspace = workspace["prepareWorkspace"]
+    prepare_workspace["sourceScenario"]["path"] = str(bundle_path)
+    prepare_workspace["seatBindings"] = [
+        {"seatId": "s1", "userId": "USER_ID_SENTINEL"}
+    ]
+    prepare_workspace["seatDrafts"][0]["secretObjective"] = {
+        "goal": "SECRET_OBJECTIVE_SENTINEL",
+    }
+    prepare_workspace["safetyDraft"]["privateTerms"] = [
+        {
+            "seat": "s1",
+            "lines": ["PRIVATE_LINE_SENTINEL"],
+            "veils": ["PRIVATE_VEIL_SENTINEL"],
+            "sourceEventIds": ["m_private_safety"],
+        }
+    ]
+    prepare_workspace["contentExtensions"] = [
+        {
+            "id": "ext_existing_private",
+            "type": "background",
+            "rulePackage": "privacy-probe-core",
+            "stage": "prepare",
+            "def": {"name": "Existing", "features": ["EXT_DEF_SENTINEL"]},
+        }
+    ]
 
 
 def test_read_prepare_readiness_status_is_read_only():
@@ -468,6 +580,56 @@ def test_save_prepare_content_extension_upserts_draft_and_confirmed_session_exte
         }
     ]
     assert workspace["prepareWorkspace"]["contentExtensions"] == [confirmed_extension]
+
+
+def test_save_prepare_content_extension_confirmed_leaks_raw_validator_state_without_sanitizer(
+    tmp_path,
+):
+    tools = StagePrepareSessionTools()
+    bundle_path = write_privacy_probe_rule_package_scenario_bundle(
+        tmp_path / "LOCAL_PATH_SENTINEL.scenario-bundle.zip"
+    )
+    workspace = authored_prepare_workspace_with_confirmed_character()
+    add_private_validator_state_sentinels(workspace, bundle_path)
+    workspace["prepareWorkspace"]["seatDrafts"][0].pop("secretObjective")
+    workspace["prepareWorkspace"]["safetyDraft"]["privateTerms"] = [
+        {
+            "seat": "s1",
+            "lines": ["memory erasure"],
+            "sourceEventIds": ["m_private_safety"],
+        }
+    ]
+    extension = {
+        "id": "custom.background.clockmaker",
+        "type": "background",
+        "rulePackage": "privacy-probe-core",
+        "stage": "prepare",
+        "def": {"name": "Clockmaker", "features": ["Repair old gates"]},
+    }
+
+    result = tools.save_prepare_content_extension(
+        {
+            "extensionId": "custom.background.clockmaker",
+            "contentExtension": extension,
+            "reviewStatus": "confirmed",
+            "sourceEventIds": ["sev_extension"],
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert workspace["prepareWorkspace"]["contentExtensions"][-1] == extension
+    serialized = json.dumps(result, sort_keys=True)
+    for forbidden in (
+        "USER_ID_SENTINEL",
+        "SECRET_OBJECTIVE_SENTINEL",
+        "PRIVATE_LINE_SENTINEL",
+        "PRIVATE_VEIL_SENTINEL",
+        "EXT_DEF_SENTINEL",
+        "LOCAL_PATH_SENTINEL",
+        "raw prepareWorkspace leaked",
+    ):
+        assert forbidden not in serialized
 
 
 def test_save_prepare_content_extension_rejects_confirmed_extension_that_fails_policy(
@@ -749,6 +911,49 @@ def test_assemble_session_draft_allows_state_sensitive_confirmed_content_extensi
     assert result["ok"] is True
     assert result["session"]["contentExtensions"] == [extension]
     assert result["draft"]["id"] == "draft_state_sensitive"
+
+
+def test_assemble_session_draft_leaks_raw_validator_state_without_sanitizer(
+    tmp_path,
+):
+    tools = StagePrepareSessionTools()
+    bundle_path = write_privacy_probe_rule_package_scenario_bundle(
+        tmp_path / "LOCAL_PATH_SENTINEL.scenario-bundle.zip"
+    )
+    workspace = authored_prepare_workspace_with_confirmed_character()
+    add_private_validator_state_sentinels(workspace, bundle_path)
+    workspace["prepareWorkspace"]["seatDrafts"][0].pop("secretObjective")
+    workspace["prepareWorkspace"]["safetyDraft"]["privateTerms"] = [
+        {
+            "seat": "s1",
+            "lines": ["memory erasure"],
+            "sourceEventIds": ["m_private_safety"],
+        }
+    ]
+    extension = {
+        "id": "custom.background.clockmaker",
+        "type": "background",
+        "rulePackage": "privacy-probe-core",
+        "stage": "prepare",
+        "def": {"name": "Clockmaker", "features": ["Repair old gates"]},
+    }
+    workspace["prepareWorkspace"]["contentExtensions"] = [extension]
+
+    result = tools.assemble_session_draft({"draftId": "draft_privacy_probe"}, workspace)
+
+    assert result["ok"] is True
+    assert result["session"]["contentExtensions"] == [extension]
+    serialized = json.dumps(result, sort_keys=True)
+    for forbidden in (
+        "USER_ID_SENTINEL",
+        "SECRET_OBJECTIVE_SENTINEL",
+        "PRIVATE_LINE_SENTINEL",
+        "PRIVATE_VEIL_SENTINEL",
+        "EXT_DEF_SENTINEL",
+        "LOCAL_PATH_SENTINEL",
+        "raw prepareWorkspace leaked",
+    ):
+        assert forbidden not in serialized
 
 
 def test_assemble_session_draft_ignores_non_mechanics_content_ref_metadata():
