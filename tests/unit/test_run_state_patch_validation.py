@@ -63,6 +63,14 @@ def make_context(
     )
 
 
+def make_context_with_policy(known_refs: dict, policy: DefaultRangePolicy) -> RunStateInvariantContext:
+    return RunStateInvariantContext(
+        known_scene_ids=frozenset(known_refs["scenes"]),
+        known_location_ids=frozenset(known_refs["locations"]),
+        default_range_policy=policy,
+    )
+
+
 def assert_result_contract(result) -> None:
     assert isinstance(result.ok, bool)
     assert hasattr(result, "accepted_patch")
@@ -392,6 +400,70 @@ def test_patch_validator_accepts_default_floor_boundary_value():
     assert_result_contract(result)
     assert result.ok is True
     assert result.reasons == ()
+
+
+def test_patch_validator_rejects_write_above_policy_ceiling():
+    run_state = make_run_state_without_ranges()
+    policy = DefaultRangePolicy(default_ceiling=100)
+    patch = {"edits": [{"op": "set", "path": "party[0].stats.hp", "value": 101}]}
+
+    result = RunStatePatchValidator().validate(
+        run_state=run_state,
+        patch=patch,
+        context=make_context_with_policy(make_known_refs(), policy),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is False
+    assert result.reasons == (RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,)
+
+
+def test_patch_validator_accepts_large_write_under_floor_only_policy():
+    run_state = make_run_state_without_ranges()
+    patch = {"edits": [{"op": "set", "path": "party[0].stats.hp", "value": 999999}]}
+
+    result = RunStatePatchValidator().validate(
+        run_state=run_state,
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is True
+    assert result.reasons == ()
+
+
+def test_patch_validator_authored_range_overrides_default_floor():
+    run_state = make_run_state()
+    run_state["party"][0]["resourceRanges"] = {"hp": {"min": -20, "max": 10}}
+    patch = {"edits": [{"op": "set", "path": "party[0].stats.hp", "value": -5}]}
+
+    result = RunStatePatchValidator().validate(
+        run_state=run_state,
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is True
+    assert result.reasons == ()
+
+
+def test_patch_validator_per_resource_default_ceiling_applies():
+    run_state = make_run_state_without_ranges()
+    policy = DefaultRangePolicy(per_resource=frozenset({("sanity", "max", 100)}))
+    run_state["party"][0]["stats"]["sanity"] = 50
+    patch = {"edits": [{"op": "set", "path": "party[0].stats.sanity", "value": 150}]}
+
+    result = RunStatePatchValidator().validate(
+        run_state=run_state,
+        patch=patch,
+        context=make_context_with_policy(make_known_refs(), policy),
+    )
+
+    assert_result_contract(result)
+    assert result.ok is False
+    assert result.reasons == (RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,)
 
 
 def test_patch_validator_accepts_valid_party_leaf_and_stats_parent_edits():
