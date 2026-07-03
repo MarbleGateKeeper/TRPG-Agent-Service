@@ -695,6 +695,9 @@ def _validate_entity_relation_relation_record(
         return _relation_invalid_shape_issue(edit, "Entity Relation State relation records are malformed.")
     if relation_type not in _ALLOWED_RELATION_TYPES:
         return _relation_type_not_allowed_issue(edit)
+    entity_ids = projected_relations["entity_ids"]
+    if record["from"] not in entity_ids or record["to"] not in entity_ids:
+        return _relation_dangling_ref_issue(edit)
     if "disposition" in record and not _is_number(record.get("disposition")):
         return _relation_invalid_shape_issue(
             edit,
@@ -811,6 +814,15 @@ def _relation_duplicate_id_issue(edit: dict) -> RunStatePatchIssue:
         reason=RUN_STATE_PATCH_RELATION_DUPLICATE_ID,
         path=edit["path"],
         message="Entity Relation State ids must be unique within their collection.",
+        edit=edit,
+    )
+
+
+def _relation_dangling_ref_issue(edit: dict) -> RunStatePatchIssue:
+    return RunStatePatchIssue(
+        reason=RUN_STATE_PATCH_RELATION_DANGLING_REF,
+        path=edit["path"],
+        message="Entity Relation State relation references an unknown entity.",
         edit=edit,
     )
 

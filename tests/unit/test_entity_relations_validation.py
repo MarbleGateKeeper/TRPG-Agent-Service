@@ -5,6 +5,7 @@ from tests.unit.test_run_state_patch_validation import (
     make_run_state,
 )
 from trpg_service.runners.run_state_validation import (
+    RUN_STATE_PATCH_RELATION_DANGLING_REF,
     RUN_STATE_PATCH_RELATION_DUPLICATE_ID,
     RUN_STATE_PATCH_RELATION_INVALID_SHAPE,
     RUN_STATE_PATCH_RELATION_TYPE_NOT_ALLOWED,
@@ -93,3 +94,51 @@ def test_rejects_duplicate_relation_id_after_apply():
     result = validate(seeded_relation_state(), patch)
     assert result.ok is False
     assert RUN_STATE_PATCH_RELATION_DUPLICATE_ID in result.reasons
+
+
+def test_rejects_relation_referencing_absent_entity():
+    patch = {
+        "edits": [
+            {
+                "op": "add",
+                "path": "entityRelations.relations",
+                "value": {
+                    "id": "rel.new",
+                    "from": "npc.warden",
+                    "to": "npc.does-not-exist",
+                    "type": "rival",
+                    "since_turn": 5,
+                },
+            }
+        ]
+    }
+    result = validate(seeded_relation_state(), patch)
+    assert result.ok is False
+    assert RUN_STATE_PATCH_RELATION_DANGLING_REF in result.reasons
+
+
+def test_accepts_atomic_add_entity_then_relation():
+    patch = {
+        "edits": [
+            {
+                "op": "add",
+                "path": "entityRelations.entities",
+                "value": {"id": "npc.scout", "type": "npc", "name": "Scout"},
+            },
+            {
+                "op": "add",
+                "path": "entityRelations.relations",
+                "value": {
+                    "id": "rel.scout-party",
+                    "from": "npc.scout",
+                    "to": "faction.party",
+                    "type": "knows",
+                    "since_turn": 5,
+                },
+            },
+        ]
+    }
+    result = validate(seeded_relation_state(), patch)
+    assert_result_contract(result)
+    assert result.ok is True
+    assert result.accepted_patch == patch
