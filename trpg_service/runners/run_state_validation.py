@@ -28,6 +28,8 @@ _ALLOWED_CHILD_PREFIXES = (
     ("campaignProgress",),
     ("party",),
 )
+_ENTITY_RELATIONS_ROOT = "entityRelations"
+_ENTITY_RELATIONS_COLLECTIONS = frozenset({"entities", "relations"})
 _MEMORY_ROOTS = frozenset({"pending", "focusMemory", "foreshadowState"})
 _FORESHADOW_STATUSES = frozenset({"planted", "revealed", "resolved", "dropped"})
 _PENDING_STATUSES = frozenset({"open", "resolved", "cancelled"})
@@ -283,6 +285,8 @@ def _is_allowed_runtime_path(
     edit: dict,
 ) -> bool:
     root = path_tokens[0]
+    if root == _ENTITY_RELATIONS_ROOT:
+        return _is_allowed_entity_relations_path(run_state, path_tokens)
     if root in _MEMORY_ROOTS:
         return _is_allowed_memory_path(run_state, path_tokens, edit["op"])
     if not isinstance(path_tokens[-1], str):
@@ -293,6 +297,31 @@ def _is_allowed_runtime_path(
         len(path_tokens) > len(prefix) and _tokens_start_with(path_tokens, prefix)
         for prefix in _ALLOWED_CHILD_PREFIXES
     )
+
+
+def _is_allowed_entity_relations_path(
+    run_state: dict,
+    path_tokens: tuple[str | int, ...],
+) -> bool:
+    if path_tokens == (_ENTITY_RELATIONS_ROOT,):
+        return True
+    if len(path_tokens) < 2 or path_tokens[1] not in _ENTITY_RELATIONS_COLLECTIONS:
+        return False
+    if len(path_tokens) == 2:
+        return True
+    index = path_tokens[2]
+    if not isinstance(index, int):
+        return False
+    collection = _entity_relations_collection(run_state, path_tokens[1])
+    return 0 <= index < len(collection)
+
+
+def _entity_relations_collection(run_state: dict, collection_name: str) -> list:
+    subtree = run_state.get(_ENTITY_RELATIONS_ROOT)
+    if not isinstance(subtree, dict):
+        return []
+    collection = subtree.get(collection_name)
+    return collection if isinstance(collection, list) else []
 
 
 def _is_allowed_memory_path(

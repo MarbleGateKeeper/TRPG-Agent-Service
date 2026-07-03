@@ -227,6 +227,32 @@ def test_patch_validator_rejects_exact_roots_ignored_by_patch_applier():
         assert result.reasons == (RUN_STATE_PATCH_FORBIDDEN_PATH,)
 
 
+def test_patch_validator_allows_entity_relations_root_path():
+    run_state = make_run_state()
+    run_state["entityRelations"] = {
+        "entities": [{"id": "faction.party", "type": "faction", "name": "The Party"}],
+        "relations": [],
+    }
+    patch = {
+        "edits": [
+            {
+                "op": "add",
+                "path": "entityRelations.entities",
+                "value": {"id": "npc.warden", "type": "npc", "name": "Warden Kessler"},
+            }
+        ]
+    }
+
+    result = RunStatePatchValidator().validate(
+        run_state=run_state,
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+    assert_result_contract(result)
+    assert RUN_STATE_PATCH_FORBIDDEN_PATH not in result.reasons
+
+
 def test_patch_validator_rejects_unknown_scene_reference():
     patch = {
         "edits": [
