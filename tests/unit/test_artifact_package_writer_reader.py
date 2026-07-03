@@ -1,7 +1,7 @@
-import hashlib
 import json
+import hashlib
 from datetime import datetime, timezone
-from zipfile import BadZipFile, ZipFile
+from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
 import pytest
 
@@ -94,6 +94,86 @@ def write_directory_package(tmp_path, spec: ArtifactPackageSpec | None = None):
     return package_dir
 
 
+def rewrite_package_json(source_path, target_path, transform):
+    with ZipFile(source_path, "r") as source, ZipFile(target_path, "w") as target:
+        package = json.loads(source.read("package.json"))
+        transform(package)
+        for name in source.namelist():
+            if name == "package.json":
+                target.writestr(name, json.dumps(package))
+            else:
+                target.writestr(name, source.read(name))
+
+
+def write_legacy_v1_package(tmp_path):
+    package = tmp_path / "legacy-v1.artifact-package.zip"
+    scenario_payload = json.dumps({"meta": {"scenarioId": "legacy-gate"}}).encode("utf-8")
+    index_payload = b"# Legacy Gate"
+    manifest = {
+        "artifactFormatVersion": "1.0",
+        "packageKind": "artifact-package",
+        "domainType": "scenario",
+        "schemaVersion": "1.0",
+        "id": "scenario.legacy-gate",
+        "title": "Legacy Gate",
+        "stage": {"producedBy": "build", "handoffTo": "prepare"},
+        "primaryMemberId": "scenario.main",
+        "createdAt": datetime(2026, 6, 28, tzinfo=timezone.utc).isoformat(),
+        "source": {"stageSessionId": "stg_legacy"},
+        "capabilities": {"canPrepare": True},
+        "dependencies": [],
+    }
+    members = [
+        {
+            "id": "scenario.main",
+            "path": "content/scenario.json",
+            "role": "scenario",
+            "mediaType": "application/json",
+            "schema": "trpg.scenario.v1",
+            "sha256": hashlib.sha256(scenario_payload).hexdigest(),
+            "sizeBytes": len(scenario_payload),
+            "visibility": "group",
+            "summary": "Legacy scenario source.",
+            "readPriority": "read-first",
+        },
+        {
+            "id": "index.human",
+            "path": "content/index.md",
+            "role": "human-index",
+            "mediaType": "text/markdown",
+            "schema": None,
+            "sha256": hashlib.sha256(index_payload).hexdigest(),
+            "sizeBytes": len(index_payload),
+            "visibility": "group",
+            "summary": "Legacy index.",
+            "readPriority": "read-first",
+        },
+    ]
+    with ZipFile(package, "w", compression=ZIP_DEFLATED) as archive:
+        archive.writestr("artifact.json", json.dumps(manifest))
+        archive.writestr("members.json", json.dumps({"members": members}))
+        archive.writestr(
+            "ai-index.json",
+            json.dumps({"readProfiles": {"prepare": {"readFirst": ["scenario.main"]}}}),
+        )
+        archive.writestr(
+            "visibility.json",
+            json.dumps(
+                {
+                    "default": "deny",
+                    "rules": [
+                        {"member": "scenario.main", "audience": "group"},
+                        {"member": "index.human", "audience": "group"},
+                    ],
+                }
+            ),
+        )
+        archive.writestr("provenance.json", json.dumps({"producingStage": "legacy"}))
+        archive.writestr("content/scenario.json", scenario_payload)
+        archive.writestr("content/index.md", index_payload)
+    return package
+
+
 def test_writer_creates_required_root_files_and_member_hashes(tmp_path):
     writer = ArtifactPackageWriter(tmp_path / "artifacts")
 
@@ -127,6 +207,133 @@ def test_writer_creates_required_root_files_and_member_hashes(tmp_path):
     assert scenario_member["audiences"] == [{"audience": "group"}]
     assert "visibility" not in scenario_member
     assert "readPriority" not in scenario_member
+
+
+def test_reader_parses_v2_package_and_caches_metadata(tmp_path, monkeypatch):
+    written = ArtifactPackageWriter(tmp_path).write(scenario_spec())
+    reader = ArtifactPackageReader(written.path)
+    calls = {"n": 0}
+    original = ArtifactPackageReader._read_file
+
+    def counting(self, name, *args, **kwargs):
+        calls["n"] += 1
+        return original(self, name, *args, **kwargs)
+
+    monkeypatch.setattr(ArtifactPackageReader, "_read_file", counting)
+
+    reader.manifest()
+    reader.all_members()
+    reader.manifest()
+    reader.all_members()
+
+    assert calls["n"] <= 1
+
+
+def test_reader_rejects_unknown_major_version(tmp_path):
+    written = ArtifactPackageWriter(tmp_path).write(scenario_spec())
+    package = tmp_path / "unknown-major.artifact-package.zip"
+    rewrite_package_json(
+        written.path,
+        package,
+        lambda document: document.__setitem__("formatVersion", "3.0"),
+    )
+
+    with pytest.raises(ArtifactPackageError) as error:
+        ArtifactPackageReader(package).manifest()
+
+    assert error.value.reason == "artifact_format_unsupported"
+
+
+def test_reader_accepts_same_major_newer_minor(tmp_path):
+    written = ArtifactPackageWriter(tmp_path).write(scenario_spec())
+    package = tmp_path / "newer-minor.artifact-package.zip"
+    rewrite_package_json(
+        written.path,
+        package,
+        lambda document: document.__setitem__("formatVersion", "2.9"),
+    )
+
+    manifest = ArtifactPackageReader(package).manifest()
+
+    assert manifest.artifact_format_version == "2.9"
+
+
+def test_reader_rejects_empty_member_sha256(tmp_path):
+    written = ArtifactPackageWriter(tmp_path).write(scenario_spec())
+    package = tmp_path / "empty-sha.artifact-package.zip"
+
+    def clear_sha(document):
+        document["members"][0]["sha256"] = ""
+
+    rewrite_package_json(written.path, package, clear_sha)
+
+    with pytest.raises(ArtifactPackageError) as error:
+        ArtifactPackageReader(package).read_member(
+            "scenario.main",
+            AudienceContext(group_id="100", roles=frozenset({"group"})),
+        )
+
+    assert error.value.reason == "artifact_members_invalid"
+
+
+def test_member_payload_decompression_guard(tmp_path):
+    payload = b"a" * (80 * 1024)
+    package = tmp_path / "compressed-member.artifact-package.zip"
+    spec = scenario_spec()
+    member = spec.members[0]
+    document = {
+        "formatVersion": "2.0",
+        "packageKind": "artifact-package",
+        "manifest": {
+            "domainType": spec.manifest.domain_type,
+            "schemaVersion": spec.manifest.schema_version,
+            "id": spec.manifest.id,
+            "title": spec.manifest.title,
+            "stage": spec.manifest.stage.to_json_dict(),
+            "primaryMemberId": member.id,
+            "createdAt": spec.manifest.created_at.isoformat(),
+            "source": spec.manifest.source,
+            "capabilities": spec.manifest.capabilities,
+            "dependencies": [],
+        },
+        "members": [
+            {
+                **member.to_json_dict(),
+                "sha256": hashlib.sha256(payload).hexdigest(),
+                "sizeBytes": len(payload),
+            }
+        ],
+        "readProfiles": {},
+        "entityIndex": [],
+        "chunkRefs": [],
+        "provenance": {},
+    }
+    with ZipFile(package, "w", compression=ZIP_DEFLATED) as archive:
+        archive.writestr("package.json", json.dumps(document))
+        archive.writestr(member.path, payload)
+
+    with pytest.raises(ArtifactPackageError) as error:
+        ArtifactPackageReader(package).read_member(
+            member.id,
+            AudienceContext(group_id="100", roles=frozenset({"group"})),
+        )
+
+    assert error.value.reason == "artifact_member_compression_ratio_too_high"
+
+
+def test_reader_still_reads_v1_package_via_shim(tmp_path):
+    package = write_legacy_v1_package(tmp_path)
+    reader = ArtifactPackageReader(package)
+
+    manifest = reader.manifest()
+    member = reader.read_member(
+        "scenario.main",
+        AudienceContext(group_id="100", roles=frozenset({"group"})),
+    )
+
+    assert manifest.id == "scenario.legacy-gate"
+    assert member.json == {"meta": {"scenarioId": "legacy-gate"}}
+    assert reader.all_members()[0].audiences == (MemberAudience("group"),)
 
 
 def test_writer_rejects_file_name_that_escapes_root(tmp_path):
@@ -200,17 +407,28 @@ def test_reader_rejects_group_id_without_group_role(tmp_path):
     assert error.value.reason == "artifact_member_not_visible"
 
 
-def test_reader_default_allow_visibility_does_not_expose_unmatched_members(tmp_path):
+def test_reader_empty_audiences_do_not_expose_member_to_group(tmp_path):
     spec = scenario_spec()
-    default_allow_spec = ArtifactPackageSpec(
-        manifest=spec.manifest,
-        members=spec.members,
-        ai_index=spec.ai_index,
-        visibility=VisibilityPolicy(default="allow", rules=[]),
-        provenance=spec.provenance,
-        member_contents=spec.member_contents,
+    service_only_member = ArtifactMember(
+        id="scenario.main",
+        path="content/scenario.json",
+        role="scenario",
+        media_type="application/json",
+        schema="trpg.scenario.v1",
+        sha256="",
+        size_bytes=0,
+        summary="Service-only scenario source.",
+        audiences=(),
+        chunking={"strategy": "json-pointer", "maxChunkTokens": 1200},
     )
-    written = ArtifactPackageWriter(tmp_path).write(default_allow_spec)
+    service_only_spec = ArtifactPackageSpec(
+        manifest=spec.manifest,
+        members=[service_only_member],
+        read_profiles={},
+        provenance=spec.provenance,
+        member_contents={"scenario.main": {"meta": {"scenarioId": "dragon-gate"}}},
+    )
+    written = ArtifactPackageWriter(tmp_path).write(service_only_spec)
     reader = ArtifactPackageReader(written.path)
     audience = AudienceContext(group_id="100", roles=frozenset({"group"}))
 
@@ -342,16 +560,13 @@ def test_reader_rejects_member_size_mismatch(tmp_path):
         file_name="dragon-gate.artifact-package.zip",
     )
     package = tmp_path / "bad-size.artifact-package.zip"
-    with ZipFile(written.path, "r") as source, ZipFile(package, "w") as target:
-        members = json.loads(source.read("members.json"))["members"]
-        for member in members:
+
+    def increase_size(document):
+        for member in document["members"]:
             if member["id"] == "scenario.main":
                 member["sizeBytes"] += 1
-        for name in source.namelist():
-            if name == "members.json":
-                target.writestr(name, json.dumps({"members": members}))
-            else:
-                target.writestr(name, source.read(name))
+
+    rewrite_package_json(written.path, package, increase_size)
 
     with pytest.raises(ArtifactPackageError) as error:
         ArtifactPackageReader(package).read_member(
@@ -420,14 +635,14 @@ def test_reader_wraps_invalid_json_member_payload_as_members_invalid(tmp_path):
     )
     package = tmp_path / "invalid-json-payload.artifact-package.zip"
     with ZipFile(written.path, "r") as source, ZipFile(package, "w") as target:
-        members = json.loads(source.read("members.json"))["members"]
-        for member in members:
+        document = json.loads(source.read("package.json"))
+        for member in document["members"]:
             if member["id"] == "scenario.main":
                 member["sha256"] = hashlib.sha256(invalid_json).hexdigest()
                 member["sizeBytes"] = len(invalid_json)
         for name in source.namelist():
-            if name == "members.json":
-                target.writestr(name, json.dumps({"members": members}))
+            if name == "package.json":
+                target.writestr(name, json.dumps(document))
             elif name == "content/scenario.json":
                 target.writestr(name, invalid_json)
             else:
@@ -451,14 +666,14 @@ def test_reader_wraps_invalid_utf8_text_member_payload_as_members_invalid(tmp_pa
     )
     package = tmp_path / "invalid-text-payload.artifact-package.zip"
     with ZipFile(written.path, "r") as source, ZipFile(package, "w") as target:
-        members = json.loads(source.read("members.json"))["members"]
-        for member in members:
+        document = json.loads(source.read("package.json"))
+        for member in document["members"]:
             if member["id"] == "index.human":
                 member["sha256"] = hashlib.sha256(invalid_text).hexdigest()
                 member["sizeBytes"] = len(invalid_text)
         for name in source.namelist():
-            if name == "members.json":
-                target.writestr(name, json.dumps({"members": members}))
+            if name == "package.json":
+                target.writestr(name, json.dumps(document))
             elif name == "content/index.md":
                 target.writestr(name, invalid_text)
             else:
@@ -511,7 +726,7 @@ def test_directory_member_payload_directory_raises_artifact_error_without_local_
 
 def test_directory_manifest_root_directory_raises_artifact_error_without_local_path(tmp_path):
     package_dir = write_directory_package(tmp_path)
-    manifest_path = package_dir / "artifact.json"
+    manifest_path = package_dir / "package.json"
     manifest_path.unlink()
     manifest_path.mkdir()
 
@@ -571,11 +786,11 @@ def test_reader_rejects_seat_private_member_for_other_seat_without_leaking_body(
             primary_member_id=private_member.id,
             created_at=spec.manifest.created_at,
             source=spec.manifest.source,
-            capabilities=spec.manifest.capabilities,
+            capabilities={},
             dependencies=spec.manifest.dependencies,
         ),
         members=[private_member],
-        ai_index=spec.ai_index,
+        read_profiles={},
         visibility=VisibilityPolicy(
             default="deny",
             rules=[
@@ -629,11 +844,11 @@ def test_reader_allows_suffix_wildcard_visibility_rule_for_matching_member(tmp_p
             primary_member_id=private_member.id,
             created_at=spec.manifest.created_at,
             source=spec.manifest.source,
-            capabilities=spec.manifest.capabilities,
+            capabilities={},
             dependencies=spec.manifest.dependencies,
         ),
         members=[private_member],
-        ai_index=spec.ai_index,
+        read_profiles={},
         visibility=VisibilityPolicy(
             default="deny",
             rules=[
@@ -689,12 +904,9 @@ def test_reader_wraps_malformed_members_root_as_artifact_error(tmp_path):
 
 
 def test_reader_wraps_malformed_visibility_root_as_artifact_error(tmp_path):
-    written = ArtifactPackageWriter(tmp_path).write(
-        scenario_spec(),
-        file_name="dragon-gate.artifact-package.zip",
-    )
+    written = write_legacy_v1_package(tmp_path)
     package = tmp_path / "bad-visibility.artifact-package.zip"
-    with ZipFile(written.path, "r") as source, ZipFile(package, "w") as target:
+    with ZipFile(written, "r") as source, ZipFile(package, "w") as target:
         for name in source.namelist():
             if name == "visibility.json":
                 target.writestr(name, "{}")

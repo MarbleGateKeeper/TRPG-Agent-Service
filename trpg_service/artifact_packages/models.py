@@ -534,12 +534,6 @@ class VisibilityRule:
             field_name="audience",
             reason="artifact_visibility_invalid",
         )
-        if self.audience == "seat" and not self.seat_id:
-            raise ArtifactPackageError(
-                reason="artifact_visibility_invalid",
-                detail="seat visibility rule requires seatId",
-            )
-
     def to_json_dict(self) -> dict[str, str]:
         result = {
             "member": self.member,
