@@ -13,7 +13,6 @@ from trpg_service.artifact_packages import (
     ArtifactPackageReader,
     ArtifactPackageSpec,
     ArtifactPackageWriter,
-    AudienceContext,
     PackageStage,
     VisibilityPolicy,
     VisibilityRule,
@@ -23,6 +22,7 @@ from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.floor.pacing import RUN_LEAD_IN
 from trpg_service.config import Settings
 from trpg_service.main import create_app
+from trpg_service.runners.run_context import load_run_state
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
 from trpg_service.stage_sessions.build_ledger_tools import StageBuildLedgerTools
 from trpg_service.stage_sessions.build_tools import StageBuildTools
@@ -1527,10 +1527,7 @@ def test_app_run_started_by_stage_session_accepts_group_messages_and_go(tmp_path
         run_artifact = get_artifact(session, run["currentRunArtifactId"])
         assert run_artifact is not None
         run_artifact_path = run_artifact.path
-    run_state = ArtifactPackageReader(run_artifact_path).read_member(
-        "run.current-public",
-        AudienceContext(group_id="100", roles=frozenset({"group"})),
-    ).json
+    run_state = load_run_state(run_artifact_path)
     run_request = [request for request in provider.requests if request.purpose == "run"][0]
     runtime_context = json.loads(run_request.messages[1]["content"])["runtimeContext"]
 

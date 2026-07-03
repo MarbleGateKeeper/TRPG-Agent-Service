@@ -18,6 +18,7 @@ from trpg_service.artifact_packages import (
     VisibilityRule,
 )
 from trpg_service.runners.rule_tools import resolve_rule_request
+from trpg_service.runners.run_context import load_run_state
 from trpg_service.runners.run_state_validation import (
     MISSING_MANDATORY_RULE_CALL,
     RUN_STATE_PATCH_FORBIDDEN_PATH,
@@ -466,7 +467,8 @@ def _read_run_package(path: str | Path) -> dict:
         gm_state_text = archive.read("runtime/current-gm.json").decode("utf-8")
         public_log_text = archive.read("runtime/session-log-public.json").decode("utf-8")
         return {
-            "gm_state": json.loads(gm_state_text),
+            "gm_state": load_run_state(path),
+            "gm_overlay": json.loads(gm_state_text),
             "gm_state_text": gm_state_text,
             "public_log": json.loads(public_log_text),
             "public_log_text": public_log_text,

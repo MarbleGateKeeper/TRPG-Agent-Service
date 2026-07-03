@@ -13,6 +13,7 @@ from trpg_service.artifact_packages import (
     VisibilityPolicy,
     VisibilityRule,
 )
+from trpg_service.runners.run_context import load_run_state
 from trpg_service.stage_sessions.run_tools import RunStageTools
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
@@ -973,8 +974,7 @@ def test_start_run_from_prepared_bundle_registers_initial_run_and_binding(tmp_pa
     assert stored["bindingTableId"] == result["tableId"]
     assert stored["bindingRunId"] == result["runId"]
     assert stored["currentArtifactKind"] == "artifact-package"
-    with ZipFile(Path(stored["currentArtifactPath"]), "r") as archive:
-        run_state = json.loads(archive.read("runtime/current-gm.json").decode("utf-8"))
+    run_state = load_run_state(stored["currentArtifactPath"])
     assert run_state["party"][0]["seatId"] == "s1"
 
 

@@ -23,6 +23,7 @@ from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.floor.pacing import RUN_LEAD_IN
 from trpg_service.config import Settings
 from trpg_service.main import create_app
+from trpg_service.runners.run_context import load_run_state
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact, get_artifact
@@ -115,10 +116,7 @@ def read_run_state_artifact(app, artifact_id: str) -> dict:
         with ZipFile(path, "r") as archive:
             names = set(archive.namelist())
             if "package.json" in names or "artifact.json" in names:
-                return ArtifactPackageReader(path).read_member(
-                    "run.current-gm",
-                    AudienceContext(roles=frozenset({"gm"})),
-                ).json
+                return load_run_state(path)
     except BadZipFile:
         pass
     return json.loads(path.read_text(encoding="utf-8"))

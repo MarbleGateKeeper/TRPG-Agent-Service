@@ -15,14 +15,16 @@ from sqlalchemy.orm import Session
 
 from trpg_service.artifacts.hashing import sha256_file
 from trpg_service.artifact_packages.models import (
+    ARTIFACT_FORMAT_VERSION,
     ArtifactManifest,
     ArtifactMember,
     ArtifactPackageError,
     ArtifactPackageSpec,
     AudienceContext,
+    MemberAudience,
     PackageStage,
-    VisibilityPolicy,
-    VisibilityRule,
+    ReadPlanEntry,
+    ReadProfile,
 )
 from trpg_service.artifact_packages.reader import ArtifactPackageReader
 from trpg_service.artifact_packages.writer import ArtifactPackageWriter
@@ -568,14 +570,32 @@ def _package_audience() -> AudienceContext:
     return AudienceContext(group_id="run", roles=frozenset({"group", "gm", "audit"}))
 
 
+_GM_OVERLAY_ROOTS = ("ruleTraceLog", "entityRelations", "lastTurnValidation")
+_FULL_RUN_STATE_MARKERS = (
+    "meta",
+    "activeScenario",
+    "worldState",
+    "position",
+    "party",
+    "sessionLog",
+)
+
+
 def _read_current_run_artifact(
     artifact: ArtifactRecord,
 ) -> tuple[dict, list[dict], dict[str, list[dict]], dict | None]:
     if artifact.kind == "artifact-package":
         reader = ArtifactPackageReader(artifact.path)
         audience = _package_audience()
-        run_state = reader.read_member("run.current-gm", audience).json
+        public_state = reader.read_member("run.current-public", audience).json
+        gm_payload = reader.read_member("run.current-gm", audience).json
         public_log = reader.read_member("session-log.public", audience).json
+        public_session_log = public_log if isinstance(public_log, list) else []
+        run_state = _merge_or_passthrough_run_state(
+            public_state,
+            gm_payload,
+            public_session_log,
+        )
         history_summary = None
         member_ids = {member.id for member in reader.all_members()}
         if "run.history-summary" in member_ids:
@@ -593,7 +613,7 @@ def _read_current_run_artifact(
             private_logs[seat_id] = result.json if isinstance(result.json, list) else []
         return (
             run_state,
-            public_log if isinstance(public_log, list) else [],
+            public_session_log,
             private_logs,
             history_summary,
         )
@@ -616,15 +636,102 @@ def _seat_id_from_private_member(member: ArtifactMember) -> str | None:
 
 
 def _private_logs_from_legacy_state(run_state: dict) -> dict[str, list[dict]]:
-    logs: dict[str, list[dict]] = {}
-    for party_member in run_state.get("party") or []:
-        if not isinstance(party_member, dict):
+    return {}
+
+
+def split_run_state_for_package(
+    run_state: dict,
+    public_session_log: list[dict],
+) -> tuple[dict, dict]:
+    public_state = deepcopy(run_state)
+    public_state.pop("sessionLog", None)
+
+    gm_overlay: dict = {}
+    for root in _GM_OVERLAY_ROOTS:
+        if root in public_state:
+            gm_overlay[root] = public_state.pop(root)
+
+    party_private_logs: dict[str, list] = {}
+    party = public_state.get("party")
+    if isinstance(party, list):
+        for index, party_member in enumerate(party):
+            if not isinstance(party_member, dict):
+                continue
+            private_log = party_member.pop("privateLog", None)
+            if isinstance(private_log, list):
+                party_private_logs[_party_private_log_key(party_member, index)] = list(
+                    private_log
+                )
+    if party_private_logs:
+        gm_overlay["partyPrivateLogs"] = party_private_logs
+
+    return public_state, gm_overlay
+
+
+def merge_run_state_from_package(
+    public_state: dict,
+    gm_overlay: dict,
+    session_log: list[dict],
+) -> dict:
+    merged = deepcopy(public_state) if isinstance(public_state, dict) else {}
+    merged["sessionLog"] = list(session_log)
+    if not isinstance(gm_overlay, dict):
+        return merged
+
+    for key, value in gm_overlay.items():
+        if key == "partyPrivateLogs":
             continue
-        seat_id = party_member.get("seatId")
-        private_log = party_member.pop("privateLog", None)
-        if isinstance(seat_id, str) and isinstance(private_log, list):
-            logs[seat_id] = list(private_log)
-    return logs
+        merged[key] = deepcopy(value)
+
+    party_private_logs = gm_overlay.get("partyPrivateLogs")
+    party = merged.get("party")
+    if isinstance(party_private_logs, dict) and isinstance(party, list):
+        for index, party_member in enumerate(party):
+            if not isinstance(party_member, dict):
+                continue
+            private_log = _private_log_for_party_member(
+                party_private_logs,
+                party_member,
+                index,
+            )
+            if private_log is not None:
+                party_member["privateLog"] = list(private_log)
+    return merged
+
+
+def _merge_or_passthrough_run_state(
+    public_state: dict,
+    gm_payload: dict,
+    session_log: list[dict],
+) -> dict:
+    if isinstance(gm_payload, dict) and any(
+        marker in gm_payload for marker in _FULL_RUN_STATE_MARKERS
+    ):
+        return deepcopy(gm_payload)
+    return merge_run_state_from_package(public_state, gm_payload, session_log)
+
+
+def _party_private_log_key(party_member: dict, index: int) -> str:
+    for key in ("id", "seatId"):
+        value = party_member.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return str(index)
+
+
+def _private_log_for_party_member(
+    party_private_logs: dict,
+    party_member: dict,
+    index: int,
+) -> list | None:
+    for key in (
+        party_member.get("id"),
+        party_member.get("seatId"),
+        str(index),
+    ):
+        if isinstance(key, str) and isinstance(party_private_logs.get(key), list):
+            return party_private_logs[key]
+    return None
 
 
 def _append_private_package_logs(
@@ -2082,17 +2189,15 @@ def _write_run_state_package(
     package_run_state = deepcopy(run_state)
     run_state_compaction = _compact_run_state_append_roots(package_run_state)
     numeric_fallback_trace = _safe_numeric_fallback_trace(numeric_fallback_trace)
-    public_state = _public_run_state(package_run_state, public_session_log)
-    gm_state = deepcopy(package_run_state)
-    gm_state["sessionLog"] = list(public_session_log)
-    entity_relations = gm_state.get("entityRelations")
-    if not isinstance(entity_relations, dict):
-        entity_relations = {"entities": [], "relations": []}
+    public_state, gm_overlay = split_run_state_for_package(
+        package_run_state,
+        public_session_log,
+    )
     manifest = ArtifactManifest(
-        artifact_format_version="1.0",
+        artifact_format_version=ARTIFACT_FORMAT_VERSION,
         package_kind="artifact-package",
         domain_type="run-state",
-        schema_version=str(gm_state.get("meta", {}).get("schemaVersion") or "0.1"),
+        schema_version=str(package_run_state.get("meta", {}).get("schemaVersion") or "0.1"),
         id=package_id,
         title=title,
         stage=PackageStage(produced_by="run", handoff_to="run"),
@@ -2103,8 +2208,7 @@ def _write_run_state_package(
             "runState": {
                 "publicMemberId": "run.current-public",
                 "gmMemberId": "run.current-gm",
-                "publicSessionLogMemberId": "session-log.public",
-                "entityRelationsMemberId": "run.entity-relations",
+                "sessionLogMemberId": "session-log.public",
                 **(
                     {"historySummaryMemberId": "run.history-summary"}
                     if history_summary is not None
@@ -2112,7 +2216,7 @@ def _write_run_state_package(
                 ),
             }
         },
-        dependencies=[],
+        dependencies=(),
     )
     members = [
         _package_member(
@@ -2120,69 +2224,47 @@ def _write_run_state_package(
             "runtime/current-public.json",
             "run-public",
             "Current public run state.",
+            audiences=_group_audiences(),
         ),
         _package_member(
             "run.current-gm",
             "runtime/current-gm.json",
             "run-gm",
-            "Current GM run state.",
-            visibility="gm",
-        ),
-        _package_member(
-            "run.entity-relations",
-            "runtime/entity-relations.json",
-            "run-entity-relations",
-            "Entity Relation State (entities and evolving relations).",
-            visibility="gm",
+            "Current GM-only run-state overlay.",
+            audiences=_gm_overlay_audiences(),
         ),
         _package_member(
             "session-log.public",
             "runtime/session-log-public.json",
             "session-public",
             "Public run session log.",
+            audiences=_group_audiences(),
         ),
         _package_member(
             "audit.patch-trace",
             "audit/patch-trace.json",
             "audit-patch-trace",
             "Applied run-state patch trace.",
-            visibility="audit",
-            read_priority="audit-only",
+            audiences=_audit_gm_audiences(),
         ),
         _package_member(
             "audit.rule-trace",
             "audit/rule-trace.json",
             "audit-rule-trace",
             "Rule resolution trace.",
-            visibility="audit",
-            read_priority="audit-only",
+            audiences=_audit_gm_audiences(),
         ),
         _package_member(
             "audit.runtime-context-diagnostics",
             "audit/runtime-context-diagnostics.json",
             "audit-runtime-context-diagnostics",
             "Runtime context budget and retrieval diagnostics.",
-            visibility="audit",
-            read_priority="audit-only",
+            audiences=_audit_gm_audiences(),
         ),
-    ]
-    visibility_rules = [
-        VisibilityRule(member="run.current-public", audience="group"),
-        VisibilityRule(member="session-log.public", audience="group"),
-        VisibilityRule(member="run.current-gm", audience="gm"),
-        VisibilityRule(member="run.entity-relations", audience="gm"),
-        VisibilityRule(member="run.entity-relations", audience="audit"),
-        VisibilityRule(member="audit.patch-trace", audience="audit"),
-        VisibilityRule(member="audit.rule-trace", audience="audit"),
-        VisibilityRule(member="audit.runtime-context-diagnostics", audience="audit"),
-        VisibilityRule(member="audit.patch-trace", audience="gm"),
-        VisibilityRule(member="audit.rule-trace", audience="gm"),
-        VisibilityRule(member="audit.runtime-context-diagnostics", audience="gm"),
     ]
     member_contents = {
         "run.current-public": public_state,
-        "run.current-gm": gm_state,
-        "run.entity-relations": entity_relations,
+        "run.current-gm": gm_overlay,
         "session-log.public": list(public_session_log),
         "audit.patch-trace": patch_trace,
         "audit.rule-trace": rule_trace,
@@ -2195,15 +2277,8 @@ def _write_run_state_package(
                 "runtime/history-summary.json",
                 "run-history-summary",
                 "Rolling summary of folded run history.",
-                visibility="gm",
-                read_priority="on-demand",
+                audiences=_audit_gm_audiences(),
             )
-        )
-        visibility_rules.extend(
-            [
-                VisibilityRule(member="run.history-summary", audience="audit"),
-                VisibilityRule(member="run.history-summary", audience="gm"),
-            ]
         )
         member_contents["run.history-summary"] = history_summary
     if state_evolution is not None:
@@ -2213,15 +2288,8 @@ def _write_run_state_package(
                 "audit/state-evolution.json",
                 "audit-state-evolution",
                 "Run state evolution outcome for the settled turn.",
-                visibility="audit",
-                read_priority="audit-only",
+                audiences=_audit_gm_audiences(),
             )
-        )
-        visibility_rules.extend(
-            [
-                VisibilityRule(member="audit.state-evolution", audience="audit"),
-                VisibilityRule(member="audit.state-evolution", audience="gm"),
-            ]
         )
         member_contents["audit.state-evolution"] = _safe_state_evolution(state_evolution)
     if numeric_fallback_trace:
@@ -2231,15 +2299,8 @@ def _write_run_state_package(
                 "audit/numeric-fallback.json",
                 "audit-numeric-fallback",
                 "Deterministic numeric fallback resolution trace.",
-                visibility="audit",
-                read_priority="audit-only",
+                audiences=_audit_gm_audiences(),
             )
-        )
-        visibility_rules.extend(
-            [
-                VisibilityRule(member="audit.numeric-fallback", audience="audit"),
-                VisibilityRule(member="audit.numeric-fallback", audience="gm"),
-            ]
         )
         member_contents["audit.numeric-fallback"] = numeric_fallback_trace
     if run_state_compaction is not None:
@@ -2249,15 +2310,8 @@ def _write_run_state_package(
                 "audit/run-state-compaction.json",
                 "audit-run-state-compaction",
                 "Run-state append-root compaction summary.",
-                visibility="audit",
-                read_priority="audit-only",
+                audiences=_audit_gm_audiences(),
             )
-        )
-        visibility_rules.extend(
-            [
-                VisibilityRule(member="audit.run-state-compaction", audience="audit"),
-                VisibilityRule(member="audit.run-state-compaction", audience="gm"),
-            ]
         )
         member_contents["audit.run-state-compaction"] = run_state_compaction
     for seat_id, log_entries in sorted(private_logs.items()):
@@ -2273,92 +2327,88 @@ def _write_run_state_package(
                 f"private/seat-{safe_seat_id}-log.json",
                 "run-seat-private-log",
                 f"Private run log for seat {safe_seat_id}.",
-                visibility="seat",
-                read_priority="on-demand",
+                audiences=(MemberAudience("seat", seat_id=safe_seat_id),),
             )
-        )
-        visibility_rules.append(
-            VisibilityRule(member=member_id, audience="seat", seat_id=safe_seat_id)
         )
         member_contents[member_id] = list(log_entries)
 
     spec = ArtifactPackageSpec(
         manifest=manifest,
         members=members,
-        ai_index={
-            "readProfiles": {
-                "run": {
-                    "readFirst": [
-                        "run.current-public",
-                        "session-log.public",
-                        "run.entity-relations",
-                    ],
-                    "readOnDemand": [
-                        "run.current-gm",
-                        *(
-                            ["run.history-summary"]
-                            if history_summary is not None
-                            else []
-                        ),
-                        *(
-                            ["audit.state-evolution"]
-                            if state_evolution is not None
-                            else []
-                        ),
-                    ],
-                },
-                "audit": {
-                    "readFirst": [
-                        "run.current-gm",
-                        "run.entity-relations",
-                        "session-log.public",
-                        "audit.patch-trace",
-                        "audit.rule-trace",
-                        *(
-                            ["run.history-summary"]
-                            if history_summary is not None
-                            else []
-                        ),
-                        *(
-                            ["audit.state-evolution"]
-                            if state_evolution is not None
-                            else []
-                        ),
-                        *(
-                            ["audit.numeric-fallback"]
-                            if numeric_fallback_trace
-                            else []
-                        ),
-                        *(
-                            ["audit.run-state-compaction"]
-                            if run_state_compaction is not None
-                            else []
-                        ),
-                    ],
-                    "readOnDemand": [
-                        member.id
-                        for member in members
-                        if member.role == "run-seat-private-log"
-                    ],
-                },
-            }
-        },
-        visibility=VisibilityPolicy(default="deny", rules=visibility_rules),
+        read_profiles=_run_state_read_profiles(
+            members=members,
+            history_summary=history_summary,
+            state_evolution=state_evolution,
+            numeric_fallback_trace=numeric_fallback_trace,
+            run_state_compaction=run_state_compaction,
+        ),
         provenance=source,
         member_contents=member_contents,
     )
     return ArtifactPackageWriter(target_dir).write(spec)
 
 
+def _run_state_read_profiles(
+    *,
+    members: list[ArtifactMember],
+    history_summary: dict | None,
+    state_evolution: dict | None,
+    numeric_fallback_trace: list | None,
+    run_state_compaction: dict | None,
+) -> dict[str, ReadProfile]:
+    audit_entries = [
+        ReadPlanEntry(ref="run.current-public", inline="full"),
+        ReadPlanEntry(ref="run.current-gm", inline="full"),
+        ReadPlanEntry(ref="session-log.public", inline="full"),
+        ReadPlanEntry(ref="audit.patch-trace", inline="full"),
+        ReadPlanEntry(ref="audit.rule-trace", inline="full"),
+        ReadPlanEntry(ref="audit.runtime-context-diagnostics", inline="full"),
+    ]
+    if history_summary is not None:
+        audit_entries.append(ReadPlanEntry(ref="run.history-summary", inline="full"))
+    if state_evolution is not None:
+        audit_entries.append(ReadPlanEntry(ref="audit.state-evolution", inline="full"))
+    if numeric_fallback_trace:
+        audit_entries.append(ReadPlanEntry(ref="audit.numeric-fallback", inline="full"))
+    if run_state_compaction is not None:
+        audit_entries.append(
+            ReadPlanEntry(ref="audit.run-state-compaction", inline="full")
+        )
+    audit_entries.extend(
+        ReadPlanEntry(ref=member.id, inline="none")
+        for member in members
+        if member.role == "run-seat-private-log"
+    )
+    run_entries = [
+        ReadPlanEntry(ref="run.current-public", inline="full", max_tokens=4000),
+        ReadPlanEntry(ref="session-log.public", inline="full", max_tokens=2500),
+        ReadPlanEntry(ref="run.current-gm", inline="none"),
+    ]
+    if history_summary is not None:
+        run_entries.append(ReadPlanEntry(ref="run.history-summary", inline="summary"))
+    return {
+        "run": ReadProfile(read=tuple(run_entries)),
+        "audit": ReadProfile(read=tuple(audit_entries)),
+    }
+
+
+def _group_audiences() -> tuple[MemberAudience, ...]:
+    return (MemberAudience("group"),)
+
+
+def _gm_overlay_audiences() -> tuple[MemberAudience, ...]:
+    return (MemberAudience("gm"), MemberAudience("service"), MemberAudience("audit"))
+
+
+def _audit_gm_audiences() -> tuple[MemberAudience, ...]:
+    return (MemberAudience("audit"), MemberAudience("gm"))
+
+
 def _public_run_state(run_state: dict, public_session_log: list[dict]) -> dict:
-    public_state = deepcopy(run_state)
-    public_state["sessionLog"] = list(public_session_log)
-    for party_member in public_state.get("party") or []:
-        if isinstance(party_member, dict):
-            party_member.pop("privateLog", None)
-    public_state.pop("ruleTraceLog", None)
-    public_state.pop("entityRelations", None)
-    public_state.pop("lastTurnValidation", None)
+    public_state, _gm_overlay = split_run_state_for_package(
+        run_state,
+        public_session_log,
+    )
     return public_state
 
 
@@ -2368,8 +2418,7 @@ def _package_member(
     role: str,
     summary: str,
     *,
-    visibility: str = "group",
-    read_priority: str = "read-first",
+    audiences: tuple[MemberAudience, ...],
     media_type: str = "application/json",
 ) -> ArtifactMember:
     return ArtifactMember(
@@ -2380,9 +2429,8 @@ def _package_member(
         schema=None,
         sha256="",
         size_bytes=0,
-        visibility=visibility,
         summary=summary,
-        read_priority=read_priority,
+        audiences=audiences,
     )
 
 

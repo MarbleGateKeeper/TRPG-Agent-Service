@@ -1482,7 +1482,7 @@ def select_relation_subgraph(
     if len(fitted_relations) < len(ordered_relations):
         truncated_members.append(
             RuntimeContextMemberDiagnostic(
-                member_id="run.entity-relations",
+                member_id="run.current-gm.entityRelations",
                 reason=RELATION_SUBGRAPH_TRUNCATED,
                 estimated_tokens=estimate_tokens(
                     _relation_subgraph_payload(entities, ordered_relations)

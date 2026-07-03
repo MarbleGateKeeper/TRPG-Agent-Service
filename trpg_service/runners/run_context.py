@@ -227,7 +227,25 @@ def load_run_state(run_state_path: str | Path) -> dict:
                 names = set(archive.namelist())
                 if "package.json" in names or "artifact.json" in names:
                     reader = ArtifactPackageReader(path)
-                    return reader.read_member("run.current-gm", _run_audience()).json
+                    audience = _run_audience()
+                    public_state = reader.read_member(
+                        "run.current-public",
+                        audience,
+                    ).json
+                    gm_payload = reader.read_member("run.current-gm", audience).json
+                    public_log = reader.read_member(
+                        "session-log.public",
+                        audience,
+                    ).json
+                    from trpg_service.storage.run_artifacts import (
+                        _merge_or_passthrough_run_state,
+                    )
+
+                    return _merge_or_passthrough_run_state(
+                        public_state,
+                        gm_payload,
+                        public_log if isinstance(public_log, list) else [],
+                    )
         except ArtifactPackageError as exc:
             raise RunContextError(f"run state package is unreadable: {path}: {exc}") from exc
         except (BadZipFile, OSError):

@@ -17,6 +17,7 @@ from trpg_service.artifact_packages import (
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.runners.numeric_fallback import SeedMaterial, resolve_numeric
 from trpg_service.runners.runtime_context import RuntimeContextBudget
+from trpg_service.runners.run_context import load_run_state
 from trpg_service.runners.run_state_patch import apply_run_state_patch
 from trpg_service.runners.run_state_validation import (
     MISSING_MANDATORY_RULE_CALL,
@@ -381,6 +382,7 @@ def read_run_package(path: str | Path) -> dict:
     with ZipFile(Path(path), "r") as archive:
         names = archive.namelist()
         public_state_text = archive.read("runtime/current-public.json").decode("utf-8")
+        gm_overlay_text = archive.read("runtime/current-gm.json").decode("utf-8")
         public_log_text = archive.read("runtime/session-log-public.json").decode("utf-8")
         history_summary_text = (
             archive.read("runtime/history-summary.json").decode("utf-8")
@@ -393,7 +395,9 @@ def read_run_package(path: str | Path) -> dict:
             else None
         )
         return {
-            "gm_state": json.loads(archive.read("runtime/current-gm.json").decode("utf-8")),
+            "gm_state": load_run_state(path),
+            "gm_overlay": json.loads(gm_overlay_text),
+            "gm_overlay_text": gm_overlay_text,
             "public_state": json.loads(public_state_text),
             "public_state_text": public_state_text,
             "public_log": json.loads(public_log_text),
@@ -1201,12 +1205,21 @@ def test_register_next_run_persists_patch_rejection_audit_trace(
     assert run.turn_index == 1
 
 
-def test_register_next_run_writes_entity_relations_member_and_excludes_public(
+def test_register_next_run_writes_gm_overlay_and_excludes_redundant_entity_member(
     db_session,
     artifact_root,
     tmp_path,
 ):
     state = base_run_state()
+    state["party"] = [
+        {
+            "id": "pc1",
+            "name": "Lin",
+            "seatId": "s1",
+            "privateLog": [{"seq": 0, "note": "Lin knows the first key."}],
+        }
+    ]
+    state["ruleTraceLog"] = [{"seq": 0, "ruleRef": "setup"}]
     state["entityRelations"] = {
         "entities": [{"id": "npc.warden", "type": "npc", "name": "Warden"}],
         "relations": [
@@ -1233,30 +1246,44 @@ def test_register_next_run_writes_entity_relations_member_and_excludes_public(
     package = read_run_package(next_artifact.path)
     relations_member = read_entity_relations_member(next_artifact.path)
 
-    assert relations_member is not None
-    assert relations_member["relations"][0]["disposition"] == 40
+    assert relations_member is None
+    assert package["gm_overlay"] == {
+        "ruleTraceLog": [{"seq": 0, "ruleRef": "setup"}],
+        "entityRelations": state["entityRelations"],
+        "partyPrivateLogs": {"pc1": [{"seq": 0, "note": "Lin knows the first key."}]},
+    }
     assert package["gm_state"]["entityRelations"]["relations"][0]["disposition"] == 40
+    assert package["gm_state"]["party"][0]["privateLog"] == [
+        {"seq": 0, "note": "Lin knows the first key."}
+    ]
+    assert package["gm_state"]["sessionLog"] == package["public_log"]
+    assert "sessionLog" not in package["gm_overlay"]
+    assert "sessionLog" not in package["public_state"]
+    assert "sessionLog" not in package["gm_overlay_text"]
+    assert "worldState" not in package["gm_overlay"]
+    assert "position" not in package["gm_overlay"]
+    assert "party" not in package["gm_overlay"]
     assert "entityRelations" not in package["public_state"]
     assert "disposition" not in package["public_state_text"]
-    member = next(
-        member
-        for member in read_artifact_members(next_artifact.path)
-        if member["id"] == "run.entity-relations"
-    )
-    assert member["role"] == "run-entity-relations"
-    assert member["visibility"] == "gm"
-    metadata = read_package_metadata(next_artifact.path)
-    relation_rules = [
-        rule
-        for rule in metadata["visibility"]["rules"]
-        if rule["member"] == "run.entity-relations"
+    assert "disposition" not in package["public_state_text"]
+    assert "disposition" in package["gm_overlay_text"]
+    member_ids = {member["id"] for member in read_artifact_members(next_artifact.path)}
+    assert "run.entity-relations" not in member_ids
+    with ZipFile(next_artifact.path) as archive:
+        package_document = json.loads(archive.read("package.json").decode("utf-8"))
+    capabilities = package_document["manifest"]["capabilities"]["runState"]
+    assert capabilities["sessionLogMemberId"] == "session-log.public"
+    assert "publicSessionLogMemberId" not in capabilities
+    assert "entityRelationsMemberId" not in capabilities
+    assert package_document["readProfiles"]["run"]["read"] == [
+        {"ref": "run.current-public", "inline": "full", "maxTokens": 4000},
+        {"ref": "session-log.public", "inline": "full", "maxTokens": 2500},
+        {"ref": "run.current-gm", "inline": "none"},
     ]
-    assert {rule["audience"] for rule in relation_rules} == {"gm", "audit"}
-    assert "run.entity-relations" in metadata["ai_index"]["readProfiles"]["run"][
-        "readFirst"
-    ]
-    assert "run.entity-relations" in metadata["ai_index"]["readProfiles"]["audit"][
-        "readFirst"
+    assert package_document["readProfiles"]["audit"]["read"][:3] == [
+        {"ref": "run.current-public", "inline": "full"},
+        {"ref": "run.current-gm", "inline": "full"},
+        {"ref": "session-log.public", "inline": "full"},
     ]
 
 
@@ -1438,17 +1465,25 @@ def test_register_next_run_records_state_did_not_evolve_on_narration_safe_reject
     assert evolution["rejectedReasonCodes"] == [RUN_STATE_PATCH_FORBIDDEN_PATH]
     assert evolution["safeVisibleOutputAllowed"] is True
     assert evolution["turn"] == 1
-    metadata = read_package_metadata(next_artifact.path)
-    read_profiles = metadata["ai_index"]["readProfiles"]
-    assert "audit.state-evolution" in read_profiles["run"]["readOnDemand"]
-    assert "audit.state-evolution" in read_profiles["audit"]["readFirst"]
-    state_evolution_rules = [
-        rule
-        for rule in metadata["visibility"]["rules"]
-        if rule["member"] == "audit.state-evolution"
+    with ZipFile(next_artifact.path) as archive:
+        package_document = json.loads(archive.read("package.json").decode("utf-8"))
+    read_profiles = package_document["readProfiles"]
+    assert {"ref": "audit.state-evolution", "inline": "full"} in read_profiles["audit"][
+        "read"
     ]
-    assert {rule["audience"] for rule in state_evolution_rules} == {"audit", "gm"}
-    assert all(rule["audience"] != "group" for rule in state_evolution_rules)
+    assert all(
+        entry["ref"] != "audit.state-evolution"
+        for entry in read_profiles["run"]["read"]
+    )
+    state_evolution_member = next(
+        member
+        for member in package_document["members"]
+        if member["id"] == "audit.state-evolution"
+    )
+    assert state_evolution_member["audiences"] == [
+        {"audience": "audit"},
+        {"audience": "gm"},
+    ]
 
 
 def test_register_next_run_records_no_patch_supplied_divergence(
@@ -3183,10 +3218,12 @@ def test_register_next_run_accepts_valid_run_extension_without_revalidating_prep
     next_artifact = persisted_artifact(db_session, next_artifact)
     with ZipFile(Path(next_artifact.path), "r") as archive:
         names = archive.namelist()
-        next_state = json.loads(archive.read("runtime/current-gm.json").decode("utf-8"))
+        gm_overlay = json.loads(archive.read("runtime/current-gm.json").decode("utf-8"))
+    next_state = load_run_state(next_artifact.path)
     assert "manifest.json" not in names
     assert "package.json" in names
     assert "artifact.json" not in names
+    assert "contentExtensions" not in gm_overlay
     assert next_state["contentExtensions"] == [prepare_extension, run_extension]
 
 
@@ -3540,7 +3577,8 @@ def test_register_initial_run_enriches_party_with_session_seats(
         manifest = package_document["manifest"]
         members = package_document["members"]
         public_state = json.loads(archive.read("runtime/current-public.json").decode("utf-8"))
-        gm_state = json.loads(archive.read("runtime/current-gm.json").decode("utf-8"))
+        gm_overlay = json.loads(archive.read("runtime/current-gm.json").decode("utf-8"))
+    gm_state = load_run_state(artifact.path)
     assert "manifest.json" not in names
     assert "package.json" in names
     assert "artifact.json" not in names
@@ -3559,4 +3597,5 @@ def test_register_initial_run_enriches_party_with_session_seats(
         {"id": "pc1", "name": "Lin", "seatId": "s1"},
         {"id": "pc2", "name": "Mara", "seatId": "s2"},
     ]
+    assert "party" not in gm_overlay
     assert gm_state["party"] == public_state["party"]
