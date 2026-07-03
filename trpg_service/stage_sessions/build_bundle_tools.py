@@ -11,6 +11,9 @@ from sqlalchemy.engine import Engine
 
 from trpg_service.artifact_packages import ArtifactPackageReader
 from trpg_service.artifact_packages import ArtifactPackageError
+from trpg_service.artifact_packages import AudienceContext
+from trpg_service.artifact_packages.contracts import SCENARIO_TO_PREPARE_V2
+from trpg_service.artifact_packages.contracts import evaluate_contract
 from trpg_service.artifacts.hashing import sha256_file
 from trpg_service.build_workbench.readiness import build_workbench_readiness
 from trpg_service.build_workbench.playability import current_playability_snapshot
@@ -70,12 +73,6 @@ class StageBuildBundleTools:
                 "reason": "missing_validation_bridge",
                 "draftId": draft.get("id"),
             }
-        if self.bundle_bridge is None:
-            return {
-                "ok": False,
-                "reason": "missing_bundle_bridge",
-                "draftId": draft.get("id"),
-            }
         scenario_id = self._scenario_id(request, scenario)
         safe_id = self._safe_bundle_id(scenario_id)
         scenario_file = f"{safe_id}.scn.json"
@@ -102,7 +99,6 @@ class StageBuildBundleTools:
             dependencies=dependencies,
             playability_snapshot=playability_snapshot,
         )
-        manifest = _artifact_manifest_from_path(bundle_path)
         validation_report = self._validate_scenario_outputs(
             seal_id=seal_id,
             scenario_file=scenario_file,
@@ -115,6 +111,38 @@ class StageBuildBundleTools:
                 "reason": self._validation_failure_reason(validation_report),
                 "validationReport": validation_report,
             }
+        bundle_path = writer.write_scenario_bundle(
+            seal_id=seal_id,
+            safe_id=safe_id,
+            manifest=manifest,
+            scenario_file=scenario_file,
+            scenario=scenario,
+            build_provenance=provenance,
+            dependencies=dependencies,
+            playability_snapshot=playability_snapshot,
+            validation_report=validation_report,
+        )
+        contract_check = self._validate_scenario_package_contract(bundle_path)
+        validation_report["checks"].append(contract_check)
+        if not contract_check["ok"]:
+            validation_report["status"] = "invalid"
+            return {
+                "ok": False,
+                "reason": self._validation_failure_reason(validation_report),
+                "validationReport": validation_report,
+            }
+        bundle_path = writer.write_scenario_bundle(
+            seal_id=seal_id,
+            safe_id=safe_id,
+            manifest=manifest,
+            scenario_file=scenario_file,
+            scenario=scenario,
+            build_provenance=provenance,
+            dependencies=dependencies,
+            playability_snapshot=playability_snapshot,
+            validation_report=validation_report,
+        )
+        manifest = _artifact_manifest_from_path(bundle_path)
         with session_scope(self.engine) as session:
             registrar = BuildArtifactRegistrar()
             artifact = registrar.register_scenario_bundle(
@@ -509,7 +537,8 @@ class StageBuildBundleTools:
         if artifact.kind == "artifact-package":
             if artifact.sha256 != sha256_file(path):
                 return {"ok": False, "reason": "dependency_artifact_hash_mismatch"}
-            return self._v1_dependency_from_artifact(path, dependency_type)
+            dependency = self._v1_dependency_from_artifact(path, dependency_type)
+            return _with_dependency_hash(dependency, artifact.sha256)
         try:
             with ZipFile(path, "r") as archive:
                 source_manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
@@ -517,8 +546,10 @@ class StageBuildBundleTools:
                 if not isinstance(primary, dict):
                     return {"ok": False, "reason": "dependency_primary_missing"}
                 if dependency_type == "background-package":
-                    return self._background_dependency(archive, primary)
-                return self._rule_dependency(archive, primary)
+                    dependency = self._background_dependency(archive, primary)
+                else:
+                    dependency = self._rule_dependency(archive, primary)
+                return _with_dependency_hash(dependency, artifact.sha256)
         except (OSError, KeyError, json.JSONDecodeError):
             return {"ok": False, "reason": "dependency_bundle_unreadable"}
 
@@ -826,14 +857,28 @@ class StageBuildBundleTools:
             report["checks"].append(self._bridge_result_payload("validate-scenario", result))
             if not result.ok:
                 report["status"] = "invalid"
-        if self.bundle_bridge is not None:
-            result = self.bundle_bridge.verify(scenario_bundle_path)
-            report["checks"].append(
-                self._bridge_result_payload("verify-scenario-bundle", result)
-            )
-            if not result.ok:
-                report["status"] = "invalid"
         return report
+
+    def _validate_scenario_package_contract(self, scenario_bundle_path: Path) -> dict:
+        try:
+            reader = ArtifactPackageReader(scenario_bundle_path)
+            reader.validate_metadata()
+            contract_result = evaluate_contract(
+                reader,
+                SCENARIO_TO_PREPARE_V2,
+                _scenario_contract_audience(),
+            )
+            return {
+                "check": "scenario-to-prepare-contract",
+                "ok": contract_result.ok,
+                "reason": contract_result.reason,
+            }
+        except ArtifactPackageError as error:
+            return {
+                "check": "scenario-to-prepare-contract",
+                "ok": False,
+                "reason": f"{error.reason}: {error.detail}",
+            }
 
     def _verify_library_bundle(self, bundle_path: Path, check_name: str) -> dict:
         report: dict = {"status": "valid", "checks": []}
@@ -896,6 +941,21 @@ def _compact_material_entry(item: dict) -> dict:
         "sourceEventIds",
     )
     return {key: item[key] for key in allowed_keys if key in item}
+
+
+def _with_dependency_hash(dependency: dict, sha256: str | None) -> dict:
+    if not isinstance(dependency, dict) or "reason" in dependency:
+        return dependency
+    manifest_entry = dependency.get("manifestEntry")
+    if isinstance(manifest_entry, dict) and isinstance(sha256, str) and sha256:
+        manifest_entry = dict(manifest_entry)
+        manifest_entry["sha256"] = sha256
+        dependency = {**dependency, "manifestEntry": manifest_entry}
+    return dependency
+
+
+def _scenario_contract_audience() -> AudienceContext:
+    return AudienceContext(group_id="build-validation", roles=frozenset({"group"}))
 
 
 def _artifact_manifest_from_path(path: Path) -> dict:

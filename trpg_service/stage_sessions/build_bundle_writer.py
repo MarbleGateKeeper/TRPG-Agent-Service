@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -14,9 +15,11 @@ from trpg_service.artifact_packages import (
     ArtifactMember,
     ArtifactPackageSpec,
     ArtifactPackageWriter,
+    MemberAudience,
     PackageStage,
-    VisibilityPolicy,
-    VisibilityRule,
+    PackageDependency,
+    ReadPlanEntry,
+    ReadProfile,
 )
 from trpg_service.runners.prepare_lobby import (
     _compact_labeled_items,
@@ -88,11 +91,15 @@ class BundleWriter:
         build_provenance: dict,
         dependencies: list[dict],
         playability_snapshot: dict | None = None,
+        validation_report: dict | None = None,
     ) -> Path:
         target_dir = self.artifact_root / "scenario" / seal_id
         target_dir.mkdir(parents=True, exist_ok=True)
-        dependency_members, dependency_contents = _dependency_package_members(dependencies)
+        dependency_members, dependency_contents, package_dependencies = (
+            _dependency_package_members(dependencies)
+        )
         quality_payload = _scenario_quality_payload(playability_snapshot)
+        entity_index, chunk_refs = _scenario_entity_index(scenario)
         spec = ArtifactPackageSpec(
             manifest=self._artifact_manifest(
                 manifest=manifest,
@@ -104,13 +111,8 @@ class BundleWriter:
                         "lobbyMemberId": "scenario.lobby",
                         "playerSetupMemberId": "scenario.player-setup",
                     },
-                    "prepare": {
-                        "readFirst": ["scenario.lobby", "scenario.player-setup"]
-                    },
                 },
-                dependencies=[
-                    dependency["manifestEntry"] for dependency in dependencies
-                ],
+                dependencies=package_dependencies,
             ),
             members=[
                 _member(
@@ -119,7 +121,7 @@ class BundleWriter:
                     "scenario",
                     "application/json",
                     "Full build-stage scenario document.",
-                    "on-demand",
+                    audiences=_group_audiences(),
                     schema="scenario",
                 ),
                 _member(
@@ -128,7 +130,7 @@ class BundleWriter:
                     "scenario-lobby",
                     "application/json",
                     "Spoiler-safe lobby context for prepare.",
-                    "read-first",
+                    audiences=_group_audiences(),
                     schema="scenario-lobby",
                 ),
                 _member(
@@ -137,7 +139,7 @@ class BundleWriter:
                     "scenario-player-setup",
                     "application/json",
                     "Player setup inputs for prepare.",
-                    "read-first",
+                    audiences=_group_audiences(),
                     schema="scenario-player-setup",
                 ),
                 _member(
@@ -146,7 +148,7 @@ class BundleWriter:
                     "provenance",
                     "application/json",
                     "Build-stage provenance.",
-                    "audit-only",
+                    audiences=_audit_audiences(),
                 ),
                 _member(
                     "validation.scenario",
@@ -154,8 +156,7 @@ class BundleWriter:
                     "validation-report",
                     "application/json",
                     "Scenario validation report.",
-                    "audit-only",
-                    visibility="audit",
+                    audiences=(MemberAudience("audit"), MemberAudience("group")),
                 ),
                 _member(
                     "index.human",
@@ -163,32 +164,21 @@ class BundleWriter:
                     "human-index",
                     "text/markdown",
                     "Human-readable package index.",
-                    "read-first",
+                    audiences=_group_audiences(),
                 ),
                 *quality_payload.members,
                 *dependency_members,
             ],
-            ai_index={
-                "readProfiles": _scenario_read_profiles(quality_payload.member_ids)
-            },
-            visibility=VisibilityPolicy(
-                default="deny",
-                rules=[
-                    VisibilityRule(member="scenario.main", audience="group"),
-                    VisibilityRule(member="scenario.lobby", audience="group"),
-                    VisibilityRule(member="scenario.player-setup", audience="group"),
-                    VisibilityRule(member="validation.scenario", audience="group"),
-                    VisibilityRule(member="index.human", audience="group"),
-                    *quality_payload.visibility_rules,
-                ],
-            ),
+            read_profiles=_scenario_read_profiles(quality_payload.member_ids),
+            entity_index=tuple(entity_index),
+            chunk_refs=tuple(chunk_refs),
             provenance=build_provenance,
             member_contents={
                 "scenario.main": scenario,
                 "scenario.lobby": scenario_lobby(scenario, safe_id),
                 "scenario.player-setup": scenario_player_setup(scenario),
                 "provenance.build": build_provenance,
-                "validation.scenario": {"status": "valid"},
+                "validation.scenario": validation_report or {"status": "pending", "checks": []},
                 "index.human": self.scenario_index_markdown(safe_id, "content/scenario.json"),
                 **quality_payload.contents,
                 **dependency_contents,
@@ -209,6 +199,7 @@ class BundleWriter:
         package_file: str,
         package: dict,
         build_provenance: dict,
+        validation_report: dict | None = None,
     ) -> Path:
         target_dir = self.artifact_root / "background-package" / seal_id
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -227,7 +218,7 @@ class BundleWriter:
                     "background-package",
                     "application/json",
                     "Background package document.",
-                    "read-first",
+                    audiences=_group_audiences(),
                     schema="background-package",
                 ),
                 _member(
@@ -236,7 +227,7 @@ class BundleWriter:
                     "provenance",
                     "application/json",
                     "Build-stage provenance.",
-                    "audit-only",
+                    audiences=_audit_audiences(),
                 ),
                 _member(
                     "validation.background-package",
@@ -244,8 +235,7 @@ class BundleWriter:
                     "validation-report",
                     "application/json",
                     "Background package verification report.",
-                    "audit-only",
-                    visibility="audit",
+                    audiences=(MemberAudience("audit"), MemberAudience("service")),
                 ),
                 _member(
                     "index.human",
@@ -253,36 +243,23 @@ class BundleWriter:
                     "human-index",
                     "text/markdown",
                     "Human-readable package index.",
-                    "read-first",
+                    audiences=_group_audiences(),
                 ),
             ],
-            ai_index={
-                "readProfiles": {
-                    "prepare": {"readFirst": ["background.main"]},
-                    "run": {"readFirst": ["background.main"]},
-                }
+            read_profiles={
+                "prepare": ReadProfile(
+                    read=(ReadPlanEntry(ref="background.main", inline="summary"),)
+                ),
+                "run": ReadProfile(
+                    read=(ReadPlanEntry(ref="background.main", inline="summary"),)
+                ),
             },
-            visibility=VisibilityPolicy(
-                default="deny",
-                rules=[
-                    VisibilityRule(member="background.main", audience="group"),
-                    VisibilityRule(member="index.human", audience="group"),
-                    VisibilityRule(member="provenance.build", audience="audit"),
-                    VisibilityRule(
-                        member="validation.background-package",
-                        audience="audit",
-                    ),
-                    VisibilityRule(
-                        member="validation.background-package",
-                        audience="service",
-                    ),
-                ],
-            ),
             provenance=build_provenance,
             member_contents={
                 "background.main": package,
                 "provenance.build": build_provenance,
-                "validation.background-package": {"status": "pending"},
+                "validation.background-package": validation_report
+                or {"status": "pending", "checks": []},
                 "index.human": self.library_index_markdown(
                     safe_id,
                     "background-package",
@@ -309,6 +286,8 @@ class BundleWriter:
         member_contents: dict[str, str],
         declared_members: list[str],
         build_provenance: dict,
+        validation_report: dict | None = None,
+        rule_package_verification: dict | None = None,
     ) -> Path:
         target_dir = self.artifact_root / "rule-package" / seal_id
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -325,7 +304,7 @@ class BundleWriter:
                 "rule-package-manifest",
                 "application/json",
                 "Rule package manifest.",
-                "read-first",
+                audiences=_group_audiences(),
                 schema="rule-package",
             ),
             _member(
@@ -334,7 +313,7 @@ class BundleWriter:
                 "rule-entry",
                 "text/x-python",
                 "Rule engine runtime entry source.",
-                "read-first",
+                audiences=_group_audiences(),
             ),
             _member(
                 "rule.doc",
@@ -342,7 +321,7 @@ class BundleWriter:
                 "rule-doc",
                 "text/markdown",
                 "Human-readable rule documentation.",
-                "read-first",
+                audiences=_group_audiences(),
             ),
             _member(
                 "rule.resolve-request-schema",
@@ -350,7 +329,7 @@ class BundleWriter:
                 "rule-schema",
                 "application/schema+json",
                 "Resolve request schema.",
-                "read-first",
+                audiences=_group_audiences(),
             ),
             _member(
                 "rule.resolve-result-schema",
@@ -358,7 +337,7 @@ class BundleWriter:
                 "rule-schema",
                 "application/schema+json",
                 "Resolve result schema.",
-                "read-first",
+                audiences=_group_audiences(),
             ),
             _member(
                 "provenance.build",
@@ -366,7 +345,7 @@ class BundleWriter:
                 "provenance",
                 "application/json",
                 "Build-stage provenance.",
-                "audit-only",
+                audiences=_audit_audiences(),
             ),
             _member(
                 "validation.rule-package",
@@ -374,8 +353,7 @@ class BundleWriter:
                 "validation-report",
                 "application/json",
                 "Rule package verification report.",
-                "audit-only",
-                visibility="audit",
+                audiences=(MemberAudience("audit"), MemberAudience("service")),
             ),
             _member(
                 "audit.rule-package-verification",
@@ -383,8 +361,7 @@ class BundleWriter:
                 "audit-rule-trace",
                 "application/json",
                 "Rule package source verification report.",
-                "audit-only",
-                visibility="audit",
+                audiences=(MemberAudience("audit"), MemberAudience("service")),
             ),
             _member(
                 "index.human",
@@ -392,7 +369,7 @@ class BundleWriter:
                 "human-index",
                 "text/markdown",
                 "Human-readable package index.",
-                "read-first",
+                audiences=_group_audiences(),
             ),
         ]
         content_by_id: dict[str, Any] = {
@@ -402,8 +379,10 @@ class BundleWriter:
             "rule.resolve-request-schema": request_schema,
             "rule.resolve-result-schema": result_schema,
             "provenance.build": build_provenance,
-            "validation.rule-package": {"status": "pending"},
-            "audit.rule-package-verification": {"status": "pending"},
+            "validation.rule-package": validation_report
+            or {"status": "pending", "checks": []},
+            "audit.rule-package-verification": rule_package_verification
+            or {"status": "pending", "checks": []},
             "index.human": self.library_index_markdown(
                 safe_id,
                 "rule-package",
@@ -421,7 +400,7 @@ class BundleWriter:
                     "rule-doc",
                     _media_type_for_path(declared_member),
                     f"Rule package content member {declared_member}.",
-                    "on-demand",
+                    audiences=_group_audiences(),
                 )
             )
             content_by_id[member_id] = member_contents[declared_member]
@@ -447,60 +426,47 @@ class BundleWriter:
                 dependencies=[],
             ),
             members=members,
-            ai_index={
-                "readProfiles": {
-                    "prepare": {
-                        "readFirst": [
-                            "rule.manifest",
-                            "rule.doc",
-                            "rule.resolve-request-schema",
-                            "rule.resolve-result-schema",
-                        ],
-                        "readOnDemand": ["rule.entry"],
-                    },
-                    "run": {
-                        "readFirst": [
-                            "rule.manifest",
-                            "rule.entry",
-                            "rule.resolve-request-schema",
-                            "rule.resolve-result-schema",
-                        ],
-                        "readOnDemand": ["rule.doc"],
-                    },
-                }
+            read_profiles={
+                "prepare": ReadProfile(
+                    read=(
+                        ReadPlanEntry(ref="rule.manifest", inline="summary"),
+                        ReadPlanEntry(ref="rule.doc", inline="summary"),
+                        ReadPlanEntry(
+                            ref="rule.resolve-request-schema",
+                            inline="summary",
+                        ),
+                        ReadPlanEntry(
+                            ref="rule.resolve-result-schema",
+                            inline="summary",
+                        ),
+                        ReadPlanEntry(ref="rule.entry", inline="none"),
+                    )
+                ),
+                "run": ReadProfile(
+                    read=(
+                        ReadPlanEntry(ref="rule.manifest", inline="summary"),
+                        ReadPlanEntry(ref="rule.entry", inline="full", max_tokens=4000),
+                        ReadPlanEntry(
+                            ref="rule.resolve-request-schema",
+                            inline="summary",
+                        ),
+                        ReadPlanEntry(
+                            ref="rule.resolve-result-schema",
+                            inline="summary",
+                        ),
+                        ReadPlanEntry(ref="rule.doc", inline="none"),
+                    )
+                ),
+                "audit": ReadProfile(
+                    read=(
+                        ReadPlanEntry(ref="validation.rule-package", inline="full"),
+                        ReadPlanEntry(
+                            ref="audit.rule-package-verification",
+                            inline="full",
+                        ),
+                    )
+                ),
             },
-            visibility=VisibilityPolicy(
-                default="deny",
-                rules=[
-                    VisibilityRule(member="rule.manifest", audience="group"),
-                    VisibilityRule(member="rule.entry", audience="group"),
-                    VisibilityRule(member="rule.doc", audience="group"),
-                    VisibilityRule(
-                        member="rule.resolve-request-schema",
-                        audience="group",
-                    ),
-                    VisibilityRule(
-                        member="rule.resolve-result-schema",
-                        audience="group",
-                    ),
-                    VisibilityRule(member="rule.content.*", audience="group"),
-                    VisibilityRule(member="index.human", audience="group"),
-                    VisibilityRule(member="provenance.build", audience="audit"),
-                    VisibilityRule(member="validation.rule-package", audience="audit"),
-                    VisibilityRule(
-                        member="audit.rule-package-verification",
-                        audience="audit",
-                    ),
-                    VisibilityRule(
-                        member="validation.rule-package",
-                        audience="service",
-                    ),
-                    VisibilityRule(
-                        member="audit.rule-package-verification",
-                        audience="service",
-                    ),
-                ],
-            ),
             provenance=build_provenance,
             member_contents=content_by_id,
         )
@@ -652,11 +618,57 @@ def scenario_player_setup(scenario: dict) -> dict:
     return selected
 
 
+def _scenario_entity_index(scenario: dict) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    entity_index: list[dict[str, Any]] = []
+    chunk_refs: list[dict[str, Any]] = []
+    for key in ("npcs", "entities", "factions", "locations"):
+        records = scenario.get(key)
+        if not isinstance(records, list):
+            continue
+        for index, record in enumerate(records):
+            if not isinstance(record, dict):
+                continue
+            entity_id = record.get("id")
+            if not isinstance(entity_id, str) or not entity_id.strip():
+                continue
+            name = record.get("name") or record.get("displayName") or record.get("title")
+            entity_index.append(
+                {
+                    "entityId": entity_id,
+                    "name": str(name or entity_id),
+                    "aliases": (
+                        record.get("aliases")
+                        if isinstance(record.get("aliases"), list)
+                        else []
+                    ),
+                    "memberId": "scenario.main",
+                    "jsonPath": f"$.{key}[{index}]",
+                }
+            )
+    scenes = scenario.get("scenes")
+    if isinstance(scenes, list):
+        for index, scene in enumerate(scenes):
+            if not isinstance(scene, dict):
+                continue
+            scene_id = scene.get("id")
+            if not isinstance(scene_id, str) or not scene_id.strip():
+                continue
+            name = scene.get("name") or scene.get("title") or scene_id
+            chunk_refs.append(
+                {
+                    "chunkId": scene_id,
+                    "memberId": "scenario.main",
+                    "jsonPath": f"$.scenes[{index}]",
+                    "summary": str(name),
+                }
+            )
+    return entity_index, chunk_refs
+
+
 @dataclass(frozen=True)
 class _ScenarioQualityPayload:
     members: list[ArtifactMember]
     contents: dict[str, Any]
-    visibility_rules: list[VisibilityRule]
 
     @property
     def member_ids(self) -> set[str]:
@@ -667,7 +679,6 @@ def _scenario_quality_payload(snapshot: dict | None) -> _ScenarioQualityPayload:
     snapshot = snapshot if isinstance(snapshot, dict) else {}
     members: list[ArtifactMember] = []
     contents: dict[str, Any] = {}
-    visibility_rules: list[VisibilityRule] = []
 
     contract = snapshot.get("contract")
     if isinstance(contract, dict):
@@ -678,13 +689,10 @@ def _scenario_quality_payload(snapshot: dict | None) -> _ScenarioQualityPayload:
                 "playability-contract",
                 "application/json",
                 "Current playability contract.",
-                "read-first",
+                audiences=_group_audiences(),
             )
         )
         contents["quality.playability-contract"] = contract
-        visibility_rules.append(
-            VisibilityRule(member="quality.playability-contract", audience="group")
-        )
 
     graph = snapshot.get("graph")
     if isinstance(graph, dict):
@@ -695,13 +703,10 @@ def _scenario_quality_payload(snapshot: dict | None) -> _ScenarioQualityPayload:
                 "play-unit-graph",
                 "application/json",
                 "Current play unit graph.",
-                "read-first",
+                audiences=_group_audiences(),
             )
         )
         contents["quality.play-unit-graph"] = graph
-        visibility_rules.append(
-            VisibilityRule(member="quality.play-unit-graph", audience="group")
-        )
 
     report = snapshot.get("semanticGateReport")
     if isinstance(report, dict):
@@ -713,8 +718,7 @@ def _scenario_quality_payload(snapshot: dict | None) -> _ScenarioQualityPayload:
                     "semantic-gate-report",
                     "application/json",
                     "Complete semantic gate report.",
-                    "audit-only",
-                    visibility="audit",
+                    audiences=(MemberAudience("audit"), MemberAudience("service")),
                 ),
                 _member(
                     "quality.semantic-gate-summary",
@@ -722,7 +726,7 @@ def _scenario_quality_payload(snapshot: dict | None) -> _ScenarioQualityPayload:
                     "semantic-gate-summary",
                     "text/markdown",
                     "Concise model-readable semantic gate summary.",
-                    "read-first",
+                    audiences=_group_audiences(),
                 ),
                 _member(
                     "quality.obligation-index",
@@ -730,7 +734,7 @@ def _scenario_quality_payload(snapshot: dict | None) -> _ScenarioQualityPayload:
                     "obligation-index",
                     "application/json",
                     "Obligation scopes and affected play units.",
-                    "read-first",
+                    audiences=_group_audiences(),
                 ),
             ]
         )
@@ -740,20 +744,6 @@ def _scenario_quality_payload(snapshot: dict | None) -> _ScenarioQualityPayload:
             report,
         )
         contents["quality.obligation-index"] = _obligation_index(report)
-        visibility_rules.extend(
-            [
-                VisibilityRule(member="quality.semantic-gate-report", audience="audit"),
-                VisibilityRule(
-                    member="quality.semantic-gate-report",
-                    audience="service",
-                ),
-                VisibilityRule(
-                    member="quality.semantic-gate-summary",
-                    audience="group",
-                ),
-                VisibilityRule(member="quality.obligation-index", audience="group"),
-            ]
-        )
 
     generation_contract = snapshot.get("generationContract")
     if isinstance(generation_contract, dict):
@@ -764,74 +754,73 @@ def _scenario_quality_payload(snapshot: dict | None) -> _ScenarioQualityPayload:
                 "generation-contract",
                 "application/json",
                 "Current generation contract.",
-                "on-demand",
+                audiences=_group_audiences(),
             )
         )
         contents["quality.generation-contract"] = generation_contract
-        visibility_rules.append(
-            VisibilityRule(member="quality.generation-contract", audience="group")
-        )
 
     return _ScenarioQualityPayload(
         members=members,
         contents=contents,
-        visibility_rules=visibility_rules,
     )
 
 
-def _scenario_read_profiles(quality_member_ids: set[str]) -> dict[str, dict[str, list[str]]]:
-    if not quality_member_ids:
-        return {
-            "prepare": {
-                "readFirst": ["scenario.lobby", "scenario.player-setup"],
-                "readOnDemand": ["scenario.main"],
-            }
-        }
+def _scenario_read_profiles(quality_member_ids: set[str]) -> dict[str, ReadProfile]:
+    prepare_entries: list[ReadPlanEntry] = []
+    if "quality.playability-contract" in quality_member_ids:
+        prepare_entries.append(
+            ReadPlanEntry(
+                ref="quality.playability-contract",
+                inline="full",
+                max_tokens=1200,
+            )
+        )
+    if "quality.semantic-gate-summary" in quality_member_ids:
+        prepare_entries.append(
+            ReadPlanEntry(
+                ref="quality.semantic-gate-summary",
+                inline="full",
+                max_tokens=800,
+            )
+        )
+    prepare_entries.extend(
+        (
+            ReadPlanEntry(ref="scenario.lobby", inline="full", max_tokens=2000),
+            ReadPlanEntry(
+                ref="scenario.player-setup",
+                inline="full",
+                max_tokens=1500,
+            ),
+            ReadPlanEntry(ref="scenario.main", inline="none"),
+        )
+    )
+    for member_id in ("quality.play-unit-graph", "quality.generation-contract"):
+        if member_id in quality_member_ids:
+            prepare_entries.append(ReadPlanEntry(ref=member_id, inline="none"))
 
-    profiles: dict[str, dict[str, list[str]]] = {
-        "prepare": {
-            "readFirst": [
-                member_id
-                for member_id in (
-                    "quality.playability-contract",
-                    "quality.semantic-gate-summary",
-                    "scenario.lobby",
-                    "scenario.player-setup",
-                )
-                if member_id in quality_member_ids or member_id.startswith("scenario.")
-            ],
-            "readOnDemand": [
-                member_id
-                for member_id in (
-                    "quality.play-unit-graph",
-                    "quality.generation-contract",
-                )
-                if member_id in quality_member_ids
-            ],
-        },
-        "run": {
-            "readFirst": [
-                member_id
-                for member_id in (
-                    "quality.playability-contract",
-                    "quality.semantic-gate-summary",
-                    "quality.play-unit-graph",
-                    "quality.obligation-index",
-                )
-                if member_id in quality_member_ids
-            ],
-            "readOnDemand": [
-                "scenario.main",
-                *(
-                    ["quality.generation-contract"]
-                    if "quality.generation-contract" in quality_member_ids
-                    else []
-                ),
-            ],
-        },
+    run_entries: list[ReadPlanEntry] = []
+    for member_id in (
+        "quality.playability-contract",
+        "quality.semantic-gate-summary",
+        "quality.play-unit-graph",
+        "quality.obligation-index",
+    ):
+        if member_id in quality_member_ids:
+            run_entries.append(ReadPlanEntry(ref=member_id, inline="summary"))
+    run_entries.append(ReadPlanEntry(ref="scenario.main", inline="none"))
+    if "quality.generation-contract" in quality_member_ids:
+        run_entries.append(
+            ReadPlanEntry(ref="quality.generation-contract", inline="none")
+        )
+
+    profiles = {
+        "prepare": ReadProfile(read=tuple(prepare_entries)),
+        "run": ReadProfile(read=tuple(run_entries)),
     }
     if "quality.semantic-gate-report" in quality_member_ids:
-        profiles["audit"] = {"readFirst": ["quality.semantic-gate-report"]}
+        profiles["audit"] = ReadProfile(
+            read=(ReadPlanEntry(ref="quality.semantic-gate-report", inline="full"),)
+        )
     return profiles
 
 
@@ -1079,10 +1068,9 @@ def _member(
     role: str,
     media_type: str,
     summary: str,
-    read_priority: str,
     *,
     schema: str | None = None,
-    visibility: str = "group",
+    audiences: tuple[MemberAudience, ...],
 ) -> ArtifactMember:
     return ArtifactMember(
         id=member_id,
@@ -1092,10 +1080,17 @@ def _member(
         schema=schema,
         sha256="",
         size_bytes=0,
-        visibility=visibility,
         summary=summary,
-        read_priority=read_priority,
+        audiences=audiences,
     )
+
+
+def _group_audiences() -> tuple[MemberAudience, ...]:
+    return (MemberAudience("group"),)
+
+
+def _audit_audiences() -> tuple[MemberAudience, ...]:
+    return (MemberAudience("audit"),)
 
 
 def _scenario_title(scenario: dict, fallback: str) -> str:
@@ -1128,9 +1123,10 @@ def _media_type_for_path(path: str) -> str:
 
 def _dependency_package_members(
     dependencies: list[dict],
-) -> tuple[list[ArtifactMember], dict[str, Any]]:
+) -> tuple[list[ArtifactMember], dict[str, Any], list[PackageDependency]]:
     members: list[ArtifactMember] = []
     contents: dict[str, Any] = {}
+    package_dependencies: list[PackageDependency] = []
     counters = {"background-package": 0, "rule-engine": 0}
     for dependency in dependencies:
         manifest_entry = dependency.get("manifestEntry")
@@ -1145,12 +1141,18 @@ def _dependency_package_members(
             base_id = f"dependency.rule.{counters['rule-engine']}"
         else:
             continue
-        for index, payload in enumerate(dependency.get("members") or []):
-            if not isinstance(payload, dict):
-                continue
-            target = payload.get("target")
-            if not isinstance(target, str):
-                continue
+        payloads = [
+            payload
+            for payload in dependency.get("members") or []
+            if isinstance(payload, dict) and isinstance(payload.get("target"), str)
+        ]
+        dependency_entry = dict(manifest_entry)
+        dependency_entry.setdefault("sha256", _dependency_sha256(dependency, payloads))
+        if payloads:
+            dependency_entry.setdefault("memberPrefix", base_id)
+        package_dependencies.append(PackageDependency.from_json_dict(dependency_entry))
+        for index, payload in enumerate(payloads):
+            target = payload["target"]
             member_id = base_id if index == 0 else f"{base_id}.member.{index}"
             member_role = _dependency_member_role(role, target, index)
             members.append(
@@ -1160,11 +1162,35 @@ def _dependency_package_members(
                     member_role,
                     _media_type_for_path(target),
                     f"Copied dependency payload {target}.",
-                    "on-demand",
+                    audiences=_group_audiences(),
                 )
             )
             contents[member_id] = payload.get("content", b"")
-    return members, contents
+    return members, contents, package_dependencies
+
+
+def _dependency_sha256(dependency: dict, payloads: list[dict]) -> str:
+    manifest_entry = dependency.get("manifestEntry")
+    if isinstance(manifest_entry, dict):
+        sha256 = manifest_entry.get("sha256")
+        if isinstance(sha256, str) and re.fullmatch(r"[0-9a-f]{64}", sha256):
+            return sha256
+    digest = hashlib.sha256()
+    for payload in payloads:
+        target = payload.get("target")
+        if isinstance(target, str):
+            digest.update(target.encode("utf-8"))
+        content = payload.get("content", b"")
+        digest.update(_content_bytes(content))
+    return digest.hexdigest()
+
+
+def _content_bytes(content: Any) -> bytes:
+    if isinstance(content, bytes):
+        return content
+    if isinstance(content, str):
+        return content.encode("utf-8")
+    return json.dumps(content, ensure_ascii=False, sort_keys=True).encode("utf-8")
 
 
 def _dependency_member_role(dependency_role: str, target: str, index: int) -> str:

@@ -312,6 +312,10 @@ def legacy_dependency_fields(dependency: dict) -> dict:
     }
 
 
+def member_audiences(member: dict) -> list[dict]:
+    return member.get("audiences") or []
+
+
 def validation_ok(schema: str) -> dict:
     return {"ok": True, "schema": schema, "errors": []}
 
@@ -1113,6 +1117,11 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
         validation_bridge=validator,
         bundle_bridge=bundle_bridge,
     )
+    scenario = scenario_draft()
+    scenario["scenes"] = [{"id": "scene.gate", "name": "Dragon Gate"}]
+    scenario["npcs"] = [
+        {"id": "npc.warden", "name": "Gate Warden", "aliases": ["Warden"]}
+    ]
     workspace = {
         "buildWorkspace": {
             "draftArtifacts": {
@@ -1130,7 +1139,7 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
                 "draftType": "scenario",
                 "version": 1,
                 "title": "Dragon Gate",
-                "content": scenario_draft(),
+                "content": scenario,
                 "validation": validation_ok("scenario"),
             }
         ],
@@ -1217,13 +1226,21 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
         package_document = json.loads(archive.read("package.json").decode("utf-8"))
         manifest = package_document["manifest"]
         members = package_document["members"]
-        scenario = json.loads(archive.read("content/scenario.json").decode("utf-8"))
+        read_profiles = package_document["readProfiles"]
+        entity_index = package_document["entityIndex"]
+        chunk_refs = package_document["chunkRefs"]
+        scenario_payload = json.loads(
+            archive.read("content/scenario.json").decode("utf-8")
+        )
         lobby = json.loads(archive.read("content/lobby.json").decode("utf-8"))
         player_setup = json.loads(
             archive.read("content/player-setup.json").decode("utf-8")
         )
         provenance = json.loads(
             archive.read("content/provenance-build.json").decode("utf-8")
+        )
+        validation = json.loads(
+            archive.read("audit/validation-scenario.json").decode("utf-8")
         )
         index_md = archive.read("content/index.md").decode("utf-8")
 
@@ -1245,7 +1262,43 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
         "validation.scenario",
         "index.human",
     }
-    assert scenario == scenario_draft()
+    members_by_id = {member["id"]: member for member in members}
+    assert package_document["formatVersion"] == "2.0"
+    assert member_audiences(members_by_id["provenance.build"]) == [
+        {"audience": "audit"}
+    ]
+    assert member_audiences(members_by_id["validation.scenario"]) == [
+        {"audience": "audit"},
+        {"audience": "group"},
+    ]
+    assert read_profiles["prepare"]["read"] == [
+        {"ref": "scenario.lobby", "inline": "full", "maxTokens": 2000},
+        {"ref": "scenario.player-setup", "inline": "full", "maxTokens": 1500},
+        {"ref": "scenario.main", "inline": "none"},
+    ]
+    assert validation["status"] == "valid"
+    assert [check["check"] for check in validation["checks"]] == [
+        "validate-scenario",
+        "scenario-to-prepare-contract",
+    ]
+    assert entity_index == [
+        {
+            "entityId": "npc.warden",
+            "name": "Gate Warden",
+            "aliases": ["Warden"],
+            "memberId": "scenario.main",
+            "jsonPath": "$.npcs[0]",
+        }
+    ]
+    assert chunk_refs == [
+        {
+            "chunkId": "scene.gate",
+            "memberId": "scenario.main",
+            "jsonPath": "$.scenes[0]",
+            "summary": "Dragon Gate",
+        }
+    ]
+    assert scenario_payload == workspace["draftVersions"][0]["content"]
     assert lobby["scenarioId"] == "dragon-gate"
     assert lobby["briefSpoilerFree"] == "A dragon gate waits."
     assert "playerSetup" not in lobby
@@ -1372,7 +1425,7 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
     )
     assert "content/scenario.json" in index_md
     assert validator.calls[0]["path"].name == "dragon-gate.scn.json"
-    assert bundle_bridge.calls == [bundle_path]
+    assert bundle_bridge.calls == []
 
 
 def test_seal_scenario_bundle_writes_playability_quality_members(tmp_path):
@@ -1439,7 +1492,9 @@ def test_seal_scenario_bundle_writes_playability_quality_members(tmp_path):
         assert member.visibility == visibility
 
     playability_records = workspace["buildWorkbench"]["playability"]
-    ai_index = reader.raw_ai_index_document()
+    with ZipFile(package_path, "r") as archive:
+        package_document = json.loads(archive.read("package.json").decode("utf-8"))
+    read_profiles = package_document["readProfiles"]
     visibility_rules = {
         (member.id, audience.audience)
         for member in members_by_id.values()
@@ -1463,26 +1518,44 @@ def test_seal_scenario_bundle_writes_playability_quality_members(tmp_path):
     assert packaged_contract == playability_records["contracts"][0]
     assert packaged_graph == playability_records["playUnitGraphs"][0]
     assert packaged_report == playability_records["semanticGateReports"][0]
-    assert ai_index["readProfiles"] == {
+    assert read_profiles == {
         "prepare": {
-            "readFirst": [
-                "quality.playability-contract",
-                "quality.semantic-gate-summary",
-                "scenario.lobby",
-                "scenario.player-setup",
+            "read": [
+                {
+                    "ref": "quality.playability-contract",
+                    "inline": "full",
+                    "maxTokens": 1200,
+                },
+                {
+                    "ref": "quality.semantic-gate-summary",
+                    "inline": "full",
+                    "maxTokens": 800,
+                },
+                {"ref": "scenario.lobby", "inline": "full", "maxTokens": 2000},
+                {
+                    "ref": "scenario.player-setup",
+                    "inline": "full",
+                    "maxTokens": 1500,
+                },
+                {"ref": "scenario.main", "inline": "none"},
+                {"ref": "quality.play-unit-graph", "inline": "none"},
             ],
-            "readOnDemand": ["quality.play-unit-graph"],
+            "forbidden": [],
         },
         "run": {
-            "readFirst": [
-                "quality.playability-contract",
-                "quality.semantic-gate-summary",
-                "quality.play-unit-graph",
-                "quality.obligation-index",
+            "read": [
+                {"ref": "quality.playability-contract", "inline": "summary"},
+                {"ref": "quality.semantic-gate-summary", "inline": "summary"},
+                {"ref": "quality.play-unit-graph", "inline": "summary"},
+                {"ref": "quality.obligation-index", "inline": "summary"},
+                {"ref": "scenario.main", "inline": "none"},
             ],
-            "readOnDemand": ["scenario.main"],
+            "forbidden": [],
         },
-        "audit": {"readFirst": ["quality.semantic-gate-report"]},
+        "audit": {
+            "read": [{"ref": "quality.semantic-gate-report", "inline": "full"}],
+            "forbidden": [],
+        },
     }
     assert visibility_rules >= {
         ("quality.playability-contract", "group"),
@@ -1642,7 +1715,9 @@ def test_seal_scenario_bundle_writes_generation_contract_when_present(tmp_path):
     assert generation_member.read_priority == "on-demand"
     assert generation_member.visibility == "group"
 
-    ai_index = reader.raw_ai_index_document()
+    with ZipFile(package_path, "r") as archive:
+        package_document = json.loads(archive.read("package.json").decode("utf-8"))
+    read_profiles = package_document["readProfiles"]
     with ZipFile(package_path, "r") as archive:
         generation_contract = json.loads(
             archive.read("generation/generation-contract.json").decode("utf-8")
@@ -1651,13 +1726,13 @@ def test_seal_scenario_bundle_writes_generation_contract_when_present(tmp_path):
     assert generation_contract == (
         workspace["buildWorkbench"]["playability"]["generationContracts"][0]
     )
-    assert ai_index["readProfiles"]["prepare"]["readOnDemand"] == [
-        "quality.play-unit-graph",
-        "quality.generation-contract",
+    assert read_profiles["prepare"]["read"][-2:] == [
+        {"ref": "quality.play-unit-graph", "inline": "none"},
+        {"ref": "quality.generation-contract", "inline": "none"},
     ]
-    assert ai_index["readProfiles"]["run"]["readOnDemand"] == [
-        "scenario.main",
-        "quality.generation-contract",
+    assert read_profiles["run"]["read"][-2:] == [
+        {"ref": "scenario.main", "inline": "none"},
+        {"ref": "quality.generation-contract", "inline": "none"},
     ]
 
 
@@ -2120,6 +2195,20 @@ def test_seal_scenario_bundle_accepts_v1_rule_package_dependency(tmp_path):
             ],
         }
     ]
+    dependency = manifest["dependencies"][0]
+    assert len(dependency["sha256"]) == 64
+    assert dependency["sha256"] != "0" * 64
+    assert dependency["memberPrefix"] == "dependency.rule.1"
+    dependency_members = {
+        member["id"]: member
+        for member in members
+        if member["id"].startswith("dependency.rule.1")
+    }
+    assert dependency_members
+    assert all(
+        member_audiences(member) == [{"audience": "group"}]
+        for member in dependency_members.values()
+    )
     assert_dependency_paths_have_members(manifest, members, names)
     assert package == rule_package_draft_with_bodies()
     assert "'source': 'draft'" in engine_py
@@ -3939,7 +4028,7 @@ def test_seal_scenario_bundle_rejects_missing_validation_bridge_without_writing(
     assert not (tmp_path / "artifacts" / "scenario").exists()
 
 
-def test_seal_scenario_bundle_rejects_missing_bundle_bridge_without_writing(tmp_path):
+def test_seal_scenario_bundle_does_not_require_legacy_bundle_bridge(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
     create_tables(engine)
     tools = StageBuildBundleTools(
@@ -3954,13 +4043,10 @@ def test_seal_scenario_bundle_rejects_missing_bundle_bridge_without_writing(tmp_
 
     result = tools.seal_scenario_bundle({"draftId": "draft_scn_1"}, workspace)
 
-    assert result == {
-        "ok": False,
-        "reason": "missing_bundle_bridge",
-        "draftId": "draft_scn_1",
-    }
-    assert scenario_artifacts(engine) == []
-    assert not (tmp_path / "artifacts" / "scenario").exists()
+    assert result["ok"] is True
+    [artifact] = scenario_artifacts(engine)
+    assert artifact["kind"] == "artifact-package"
+    assert artifact["validation_status"] == "valid"
 
 
 def test_seal_scenario_bundle_rejects_missing_dependency_artifact_without_registering(
