@@ -5,13 +5,15 @@ from pathlib import Path
 import pytest
 
 from trpg_service.artifact_packages import (
+    ARTIFACT_FORMAT_VERSION,
     ArtifactManifest,
     ArtifactMember,
     ArtifactPackageSpec,
     ArtifactPackageWriter,
+    MemberAudience,
     PackageStage,
-    VisibilityPolicy,
-    VisibilityRule,
+    ReadPlanEntry,
+    ReadProfile,
 )
 from datetime import datetime, timezone
 
@@ -25,9 +27,8 @@ def _member(member_id: str, path: str) -> ArtifactMember:
         schema=None,
         sha256="",
         size_bytes=0,
-        visibility="group",
         summary=member_id,
-        read_priority="read-first",
+        audiences=(MemberAudience("group"),),
     )
 
 
@@ -36,7 +37,7 @@ def _spec(
     ok: bool = True,
 ) -> ArtifactPackageSpec:
     manifest = ArtifactManifest(
-        artifact_format_version="1.0",
+        artifact_format_version=ARTIFACT_FORMAT_VERSION,
         package_kind="artifact-package",
         domain_type="run-state",
         schema_version="0.1",
@@ -52,11 +53,11 @@ def _spec(
     return ArtifactPackageSpec(
         manifest=manifest,
         members=[_member("run.current-public", "runtime/current-public.json")],
-        ai_index={"readProfiles": {}},
-        visibility=VisibilityPolicy(
-            default="deny",
-            rules=[VisibilityRule(member="run.current-public", audience="group")],
-        ),
+        read_profiles={
+            "run": ReadProfile(
+                read=(ReadPlanEntry(ref="run.current-public", inline="full"),)
+            )
+        },
         provenance={"type": "test"},
         member_contents={"run.current-public": {"ok": ok}},
     )
@@ -79,11 +80,7 @@ def test_write_uses_deterministic_zip_entry_metadata(tmp_path):
 
     with zipfile.ZipFile(first.path, "r") as archive:
         assert archive.namelist() == [
-            "artifact.json",
-            "members.json",
-            "ai-index.json",
-            "visibility.json",
-            "provenance.json",
+            "package.json",
             "runtime/current-public.json",
         ]
         assert {info.date_time for info in archive.infolist()} == {

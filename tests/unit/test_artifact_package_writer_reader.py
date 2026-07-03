@@ -6,6 +6,7 @@ from zipfile import BadZipFile, ZipFile
 import pytest
 
 from trpg_service.artifact_packages import (
+    ARTIFACT_FORMAT_VERSION,
     ArtifactManifest,
     ArtifactMember,
     ArtifactPackageError,
@@ -13,7 +14,10 @@ from trpg_service.artifact_packages import (
     ArtifactPackageSpec,
     ArtifactPackageWriter,
     AudienceContext,
+    MemberAudience,
     PackageStage,
+    ReadPlanEntry,
+    ReadProfile,
     VisibilityPolicy,
     VisibilityRule,
 )
@@ -21,7 +25,7 @@ from trpg_service.artifact_packages import (
 
 def scenario_spec() -> ArtifactPackageSpec:
     manifest = ArtifactManifest(
-        artifact_format_version="1.0",
+        artifact_format_version=ARTIFACT_FORMAT_VERSION,
         package_kind="artifact-package",
         domain_type="scenario",
         schema_version="1.0",
@@ -31,7 +35,7 @@ def scenario_spec() -> ArtifactPackageSpec:
         primary_member_id="scenario.main",
         created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
         source={"stageSessionId": "stg_1", "groupId": "100", "ownerUserId": "200"},
-        capabilities={"canPrepare": True, "canRun": False},
+        capabilities={"scenario": {"mainMemberId": "scenario.main"}},
         dependencies=[],
     )
     members = [
@@ -43,9 +47,8 @@ def scenario_spec() -> ArtifactPackageSpec:
             schema="trpg.scenario.v1",
             sha256="",
             size_bytes=0,
-            visibility="group",
             summary="GM-facing scenario source.",
-            read_priority="read-first",
+            audiences=(MemberAudience("group"),),
             chunking={"strategy": "json-pointer", "maxChunkTokens": 1200},
         ),
         ArtifactMember(
@@ -56,23 +59,22 @@ def scenario_spec() -> ArtifactPackageSpec:
             schema=None,
             sha256="",
             size_bytes=0,
-            visibility="group",
             summary="Human navigation index.",
-            read_priority="read-first",
+            audiences=(MemberAudience("group"),),
             chunking=None,
         ),
     ]
     return ArtifactPackageSpec(
         manifest=manifest,
         members=members,
-        ai_index={"readProfiles": {"prepare": {"readFirst": ["scenario.main"]}}},
-        visibility=VisibilityPolicy(
-            default="deny",
-            rules=[
-                VisibilityRule(member="scenario.main", audience="group"),
-                VisibilityRule(member="index.human", audience="group"),
-            ],
-        ),
+        read_profiles={
+            "prepare": ReadProfile(
+                read=(
+                    ReadPlanEntry(ref="scenario.main", inline="full", max_tokens=4000),
+                    ReadPlanEntry(ref="index.human", inline="summary"),
+                )
+            )
+        },
         provenance={"producingStage": "build", "stageSessionId": "stg_1"},
         member_contents={
             "scenario.main": {"meta": {"scenarioId": "dragon-gate"}},
@@ -100,23 +102,31 @@ def test_writer_creates_required_root_files_and_member_hashes(tmp_path):
     assert written.path.name == "dragon-gate.artifact-package.zip"
     with ZipFile(written.path, "r") as archive:
         names = set(archive.namelist())
-        assert {
-            "artifact.json",
-            "members.json",
-            "ai-index.json",
-            "visibility.json",
-            "provenance.json",
+        assert names == {
+            "package.json",
             "content/scenario.json",
             "content/index.md",
-        } <= names
-        manifest = json.loads(archive.read("artifact.json"))
-        members = json.loads(archive.read("members.json"))["members"]
+        }
+        package = json.loads(archive.read("package.json"))
 
-    assert manifest["artifactFormatVersion"] == "1.0"
+    assert package["formatVersion"] == "2.0"
+    assert package["packageKind"] == "artifact-package"
+    assert package["manifest"]["domainType"] == "scenario"
+    assert "artifactFormatVersion" not in package["manifest"]
+    assert "packageKind" not in package["manifest"]
+    assert package["readProfiles"]["prepare"]["read"][0] == {
+        "ref": "scenario.main",
+        "inline": "full",
+        "maxTokens": 4000,
+    }
+    members = package["members"]
     scenario_member = next(member for member in members if member["id"] == "scenario.main")
     assert scenario_member["sha256"]
     assert len(scenario_member["sha256"]) == 64
     assert scenario_member["sizeBytes"] > 0
+    assert scenario_member["audiences"] == [{"audience": "group"}]
+    assert "visibility" not in scenario_member
+    assert "readPriority" not in scenario_member
 
 
 def test_writer_rejects_file_name_that_escapes_root(tmp_path):

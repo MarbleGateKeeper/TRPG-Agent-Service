@@ -102,11 +102,35 @@ def _member_with_digest(member: ArtifactMember, content: bytes) -> ArtifactMembe
         schema=member.schema,
         sha256=hashlib.sha256(content).hexdigest(),
         size_bytes=len(content),
-        visibility=member.visibility,
         summary=member.summary,
-        read_priority=member.read_priority,
+        audiences=member.audiences,
         chunking=member.chunking,
     )
+
+
+def _manifest_document(spec: ArtifactPackageSpec) -> dict[str, Any]:
+    manifest = spec.manifest.to_json_dict()
+    manifest.pop("artifactFormatVersion", None)
+    manifest.pop("packageKind", None)
+    return manifest
+
+
+def _package_document(
+    spec: ArtifactPackageSpec,
+    written_members: list[ArtifactMember],
+) -> dict[str, Any]:
+    return {
+        "formatVersion": spec.manifest.artifact_format_version,
+        "packageKind": spec.manifest.package_kind,
+        "manifest": _manifest_document(spec),
+        "members": [member.to_json_dict() for member in written_members],
+        "readProfiles": {
+            name: profile.to_json_dict() for name, profile in spec.read_profiles.items()
+        },
+        "entityIndex": list(spec.entity_index),
+        "chunkRefs": list(spec.chunk_refs),
+        "provenance": spec.provenance,
+    }
 
 
 class ArtifactPackageWriter:
@@ -132,15 +156,11 @@ class ArtifactPackageWriter:
             written_members.append(_member_with_digest(member, payload))
 
         def build_archive(archive: ZipFile) -> None:
-            _zip_writestr(archive, "artifact.json", _json_bytes(spec.manifest.to_json_dict()))
             _zip_writestr(
                 archive,
-                "members.json",
-                _json_bytes({"members": [member.to_json_dict() for member in written_members]}),
+                "package.json",
+                _json_bytes(_package_document(spec, written_members)),
             )
-            _zip_writestr(archive, "ai-index.json", _json_bytes(spec.ai_index))
-            _zip_writestr(archive, "visibility.json", _json_bytes(spec.visibility.to_json_dict()))
-            _zip_writestr(archive, "provenance.json", _json_bytes(spec.provenance))
             for member in written_members:
                 _zip_writestr(archive, member.path, member_payloads[member.id])
 
