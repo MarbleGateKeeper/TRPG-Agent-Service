@@ -14,6 +14,16 @@ RUN_STATE_PATCH_CLOCK_REGRESSION = "run_state_patch_clock_regression"
 RUN_STATE_PATCH_PROGRESS_REGRESSION = "run_state_patch_progress_regression"
 RUN_STATE_PATCH_PARTY_RANGE_VIOLATION = "run_state_patch_party_range_violation"
 RUN_STATE_PATCH_INVALID_MEMORY_SHAPE = "run_state_patch_invalid_memory_shape"
+RUN_STATE_PATCH_RELATION_INVALID_SHAPE = "run_state_patch_invalid_relation_shape"
+RUN_STATE_PATCH_RELATION_TYPE_NOT_ALLOWED = "run_state_patch_relation_type_not_allowed"
+RUN_STATE_PATCH_RELATION_DANGLING_REF = "run_state_patch_relation_dangling_ref"
+RUN_STATE_PATCH_RELATION_DISPOSITION_OUT_OF_RANGE = (
+    "run_state_patch_relation_disposition_out_of_range"
+)
+RUN_STATE_PATCH_RELATION_SINCE_TURN_REGRESSION = (
+    "run_state_patch_relation_since_turn_regression"
+)
+RUN_STATE_PATCH_RELATION_DUPLICATE_ID = "run_state_patch_relation_duplicate_id"
 MISSING_MANDATORY_RULE_CALL = "missing_mandatory_rule_call"
 MISSING_NUMERIC_RESOLUTION = "missing_numeric_resolution"
 
@@ -30,6 +40,10 @@ _ALLOWED_CHILD_PREFIXES = (
 )
 _ENTITY_RELATIONS_ROOT = "entityRelations"
 _ENTITY_RELATIONS_COLLECTIONS = frozenset({"entities", "relations"})
+_ALLOWED_ENTITY_TYPES = frozenset({"npc", "pc", "faction", "location", "item", "scene"})
+_ALLOWED_RELATION_TYPES = frozenset(
+    {"disposition", "ally", "rival", "member_of", "located_at", "knows", "owes", "controls"}
+)
 _MEMORY_ROOTS = frozenset({"pending", "focusMemory", "foreshadowState"})
 _FORESHADOW_STATUSES = frozenset({"planted", "revealed", "resolved", "dropped"})
 _PENDING_STATUSES = frozenset({"open", "resolved", "cancelled"})
@@ -119,6 +133,7 @@ def validate_run_state_patch(
         return _rejected_result(shape_issues)
 
     semantic_issues: list[RunStatePatchIssue] = []
+    projected_relations = _initial_entity_relations_projection(run_state)
     for edit, path_tokens in shaped_edits:
         semantic_issues.extend(
             _validate_edit_semantics(
@@ -126,8 +141,10 @@ def validate_run_state_patch(
                 edit=edit,
                 path_tokens=path_tokens,
                 context=context,
+                projected_relations=projected_relations,
             )
         )
+        _apply_entity_relations_projection(projected_relations, edit, path_tokens)
 
     if semantic_issues:
         return _rejected_result(semantic_issues)
@@ -222,6 +239,7 @@ def _validate_edit_semantics(
     edit: dict,
     path_tokens: tuple[str | int, ...],
     context: RunStateInvariantContext,
+    projected_relations: dict,
 ) -> list[RunStatePatchIssue]:
     path = edit["path"]
     issues: list[RunStatePatchIssue] = []
@@ -251,6 +269,14 @@ def _validate_edit_semantics(
     content_extension_issue = _validate_content_extensions_shape(edit, path_tokens)
     if content_extension_issue is not None:
         issues.append(content_extension_issue)
+
+    relation_issue = _validate_entity_relations_edit(
+        edit,
+        path_tokens,
+        projected_relations,
+    )
+    if relation_issue is not None:
+        issues.append(relation_issue)
 
     reference_issue = _validate_known_references(edit, path_tokens, context)
     if reference_issue is not None:
@@ -528,6 +554,280 @@ def _validate_content_extensions_shape(
         message="Run State Patch contentExtensions edits must add an object or set a list of objects.",
         edit=edit,
     )
+
+
+def _initial_entity_relations_projection(run_state: dict) -> dict:
+    entities = _entity_relations_collection(run_state, "entities")
+    relations = _entity_relations_collection(run_state, "relations")
+    return {
+        "entity_ids": {
+            item["id"]
+            for item in entities
+            if isinstance(item, dict) and isinstance(item.get("id"), str)
+        },
+        "relation_ids": {
+            item["id"]
+            for item in relations
+            if isinstance(item, dict) and isinstance(item.get("id"), str)
+        },
+        "entity_ids_by_index": _ids_by_index(entities),
+        "relation_ids_by_index": _ids_by_index(relations),
+    }
+
+
+def _ids_by_index(items: list) -> dict[int, str]:
+    return {
+        index: item["id"]
+        for index, item in enumerate(items)
+        if isinstance(item, dict) and isinstance(item.get("id"), str)
+    }
+
+
+def _validate_entity_relations_edit(
+    edit: dict,
+    path_tokens: tuple[str | int, ...],
+    projected_relations: dict,
+) -> RunStatePatchIssue | None:
+    if (
+        not path_tokens
+        or path_tokens[0] != _ENTITY_RELATIONS_ROOT
+        or len(path_tokens) < 2
+    ):
+        return None
+    collection = path_tokens[1]
+    if collection not in _ENTITY_RELATIONS_COLLECTIONS:
+        return None
+
+    records = _relation_records_from_edit(edit, path_tokens)
+    seen_ids: set[str] = set()
+    for record in records:
+        if collection == "entities":
+            issue = _validate_entity_relation_entity_record(
+                edit,
+                path_tokens,
+                record,
+                projected_relations,
+                seen_ids,
+            )
+        else:
+            issue = _validate_entity_relation_relation_record(
+                edit,
+                path_tokens,
+                record,
+                projected_relations,
+                seen_ids,
+            )
+        if issue is not None:
+            return issue
+        record_id = record.get("id")
+        if isinstance(record_id, str):
+            seen_ids.add(record_id)
+    return None
+
+
+def _relation_records_from_edit(
+    edit: dict,
+    path_tokens: tuple[str | int, ...],
+) -> list[dict]:
+    op = edit["op"]
+    value = edit["value"]
+    at_collection = len(path_tokens) == 2
+    at_collection_item = len(path_tokens) == 3 and isinstance(path_tokens[2], int)
+
+    if at_collection and op == "add" and isinstance(value, dict):
+        return [value]
+    if at_collection and op == "set" and _is_list_of_objects(value):
+        return list(value)
+    if at_collection_item and op == "set" and isinstance(value, dict):
+        return [value]
+    return []
+
+
+def _validate_entity_relation_entity_record(
+    edit: dict,
+    path_tokens: tuple[str | int, ...],
+    record: dict,
+    projected_relations: dict,
+    seen_ids: set[str],
+) -> RunStatePatchIssue | None:
+    record_id = record.get("id")
+    entity_type = record.get("type")
+    if (
+        not isinstance(record_id, str)
+        or not record_id
+        or not isinstance(entity_type, str)
+        or not isinstance(record.get("name"), str)
+    ):
+        return _relation_invalid_shape_issue(edit, "Entity Relation State entity records are malformed.")
+    if entity_type not in _ALLOWED_ENTITY_TYPES:
+        return _relation_type_not_allowed_issue(edit)
+    attrs = record.get("attrs")
+    if attrs is not None and not _is_flat_scalar_dict(attrs):
+        return _relation_invalid_shape_issue(edit, "Entity Relation State entity attrs must be flat scalars.")
+    if record_id in seen_ids or _entity_relation_id_conflicts(
+        projected_relations,
+        "entities",
+        edit["op"],
+        path_tokens,
+        record_id,
+    ):
+        return _relation_duplicate_id_issue(edit)
+    return None
+
+
+def _validate_entity_relation_relation_record(
+    edit: dict,
+    path_tokens: tuple[str | int, ...],
+    record: dict,
+    projected_relations: dict,
+    seen_ids: set[str],
+) -> RunStatePatchIssue | None:
+    record_id = record.get("id")
+    relation_type = record.get("type")
+    if (
+        not isinstance(record_id, str)
+        or not record_id
+        or not isinstance(record.get("from"), str)
+        or not isinstance(record.get("to"), str)
+        or not isinstance(relation_type, str)
+        or not _is_non_negative_int(record.get("since_turn"))
+    ):
+        return _relation_invalid_shape_issue(edit, "Entity Relation State relation records are malformed.")
+    if relation_type not in _ALLOWED_RELATION_TYPES:
+        return _relation_type_not_allowed_issue(edit)
+    if "disposition" in record and not _is_number(record.get("disposition")):
+        return _relation_invalid_shape_issue(
+            edit,
+            "Entity Relation State relation disposition must be numeric.",
+        )
+    if "notes" in record and not isinstance(record.get("notes"), str):
+        return _relation_invalid_shape_issue(
+            edit,
+            "Entity Relation State relation notes must be text.",
+        )
+    if record_id in seen_ids or _entity_relation_id_conflicts(
+        projected_relations,
+        "relations",
+        edit["op"],
+        path_tokens,
+        record_id,
+    ):
+        return _relation_duplicate_id_issue(edit)
+    return None
+
+
+def _entity_relation_id_conflicts(
+    projected_relations: dict,
+    collection: str,
+    op: str,
+    path_tokens: tuple[str | int, ...],
+    record_id: str,
+) -> bool:
+    if len(path_tokens) == 2:
+        return op != "set" and record_id in projected_relations[_projection_id_key(collection)]
+
+    if len(path_tokens) == 3 and isinstance(path_tokens[2], int):
+        old_id = projected_relations[_projection_index_key(collection)].get(path_tokens[2])
+        return record_id != old_id and record_id in projected_relations[
+            _projection_id_key(collection)
+        ]
+
+    return record_id in projected_relations[_projection_id_key(collection)]
+
+
+def _apply_entity_relations_projection(
+    projected_relations: dict,
+    edit: dict,
+    path_tokens: tuple[str | int, ...],
+) -> None:
+    if (
+        not path_tokens
+        or path_tokens[0] != _ENTITY_RELATIONS_ROOT
+        or len(path_tokens) < 2
+        or path_tokens[1] not in _ENTITY_RELATIONS_COLLECTIONS
+    ):
+        return
+
+    collection = path_tokens[1]
+    records = _relation_records_from_edit(edit, path_tokens)
+    if not records:
+        return
+
+    id_key = _projection_id_key(collection)
+    index_key = _projection_index_key(collection)
+    if len(path_tokens) == 2 and edit["op"] == "set":
+        projected_relations[id_key] = {
+            record["id"]
+            for record in records
+            if isinstance(record.get("id"), str)
+        }
+        projected_relations[index_key] = _ids_by_index(records)
+        return
+
+    if len(path_tokens) == 3 and isinstance(path_tokens[2], int):
+        old_id = projected_relations[index_key].get(path_tokens[2])
+        if old_id is not None:
+            projected_relations[id_key].discard(old_id)
+        record_id = records[0].get("id")
+        if isinstance(record_id, str):
+            projected_relations[id_key].add(record_id)
+            projected_relations[index_key][path_tokens[2]] = record_id
+        return
+
+    for record in records:
+        record_id = record.get("id")
+        if isinstance(record_id, str):
+            projected_relations[id_key].add(record_id)
+
+
+def _projection_id_key(collection: str) -> str:
+    return "entity_ids" if collection == "entities" else "relation_ids"
+
+
+def _projection_index_key(collection: str) -> str:
+    return "entity_ids_by_index" if collection == "entities" else "relation_ids_by_index"
+
+
+def _relation_invalid_shape_issue(edit: dict, message: str) -> RunStatePatchIssue:
+    return RunStatePatchIssue(
+        reason=RUN_STATE_PATCH_RELATION_INVALID_SHAPE,
+        path=edit["path"],
+        message=message,
+        edit=edit,
+    )
+
+
+def _relation_type_not_allowed_issue(edit: dict) -> RunStatePatchIssue:
+    return RunStatePatchIssue(
+        reason=RUN_STATE_PATCH_RELATION_TYPE_NOT_ALLOWED,
+        path=edit["path"],
+        message="Entity Relation State record type is not allowed.",
+        edit=edit,
+    )
+
+
+def _relation_duplicate_id_issue(edit: dict) -> RunStatePatchIssue:
+    return RunStatePatchIssue(
+        reason=RUN_STATE_PATCH_RELATION_DUPLICATE_ID,
+        path=edit["path"],
+        message="Entity Relation State ids must be unique within their collection.",
+        edit=edit,
+    )
+
+
+def _is_flat_scalar_dict(value: Any) -> bool:
+    return isinstance(value, dict) and all(
+        isinstance(key, str) and _is_scalar_json_value(item)
+        for key, item in value.items()
+    )
+
+
+def _is_scalar_json_value(value: Any) -> bool:
+    return value is None or isinstance(value, str | int | float | bool)
+
+
+def _is_non_negative_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 def _validate_known_references(

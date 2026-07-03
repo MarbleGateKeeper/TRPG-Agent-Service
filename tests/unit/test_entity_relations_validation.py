@@ -1,0 +1,95 @@
+from tests.unit.test_run_state_patch_validation import (
+    assert_result_contract,
+    make_context,
+    make_known_refs,
+    make_run_state,
+)
+from trpg_service.runners.run_state_validation import (
+    RUN_STATE_PATCH_RELATION_DUPLICATE_ID,
+    RUN_STATE_PATCH_RELATION_INVALID_SHAPE,
+    RUN_STATE_PATCH_RELATION_TYPE_NOT_ALLOWED,
+    RunStatePatchValidator,
+)
+
+
+def seeded_relation_state() -> dict:
+    run_state = make_run_state()
+    run_state["entityRelations"] = {
+        "entities": [
+            {"id": "faction.party", "type": "faction", "name": "The Party"},
+            {"id": "npc.warden", "type": "npc", "name": "Warden Kessler"},
+        ],
+        "relations": [
+            {
+                "id": "rel.warden-party.trust",
+                "from": "npc.warden",
+                "to": "faction.party",
+                "type": "disposition",
+                "disposition": 40,
+                "since_turn": 3,
+            }
+        ],
+    }
+    return run_state
+
+
+def validate(run_state, patch):
+    return RunStatePatchValidator().validate(
+        run_state=run_state,
+        patch=patch,
+        context=make_context(make_known_refs()),
+    )
+
+
+def test_rejects_relation_with_unknown_type():
+    patch = {
+        "edits": [
+            {
+                "op": "add",
+                "path": "entityRelations.relations",
+                "value": {
+                    "id": "rel.x",
+                    "from": "npc.warden",
+                    "to": "faction.party",
+                    "type": "loves-secretly",
+                    "since_turn": 4,
+                },
+            }
+        ]
+    }
+    result = validate(seeded_relation_state(), patch)
+    assert_result_contract(result)
+    assert result.ok is False
+    assert RUN_STATE_PATCH_RELATION_TYPE_NOT_ALLOWED in result.reasons
+
+
+def test_rejects_malformed_entity_missing_required_keys():
+    patch = {
+        "edits": [
+            {"op": "add", "path": "entityRelations.entities", "value": {"id": "npc.ghost"}}
+        ]
+    }
+    result = validate(seeded_relation_state(), patch)
+    assert result.ok is False
+    assert RUN_STATE_PATCH_RELATION_INVALID_SHAPE in result.reasons
+
+
+def test_rejects_duplicate_relation_id_after_apply():
+    patch = {
+        "edits": [
+            {
+                "op": "add",
+                "path": "entityRelations.relations",
+                "value": {
+                    "id": "rel.warden-party.trust",
+                    "from": "npc.warden",
+                    "to": "faction.party",
+                    "type": "ally",
+                    "since_turn": 4,
+                },
+            }
+        ]
+    }
+    result = validate(seeded_relation_state(), patch)
+    assert result.ok is False
+    assert RUN_STATE_PATCH_RELATION_DUPLICATE_ID in result.reasons
