@@ -1,6 +1,7 @@
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from trpg_service.api.auth import require_admin_token
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.repositories import (
     get_run,
@@ -9,7 +10,11 @@ from trpg_service.storage.repositories import (
     upsert_napcat_binding,
 )
 
-router = APIRouter(prefix="/adapters/napcat/bindings", tags=["napcat"])
+router = APIRouter(
+    prefix="/adapters/napcat/bindings",
+    tags=["napcat"],
+    dependencies=[Depends(require_admin_token)],
+)
 
 
 class UpsertNapCatBindingRequest(BaseModel):

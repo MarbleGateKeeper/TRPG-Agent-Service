@@ -66,6 +66,7 @@ def run_offline_napcat_flow(root: str | Path | None = None) -> dict:
             trpg_artifact_root=root_path / "artifacts",
             trpg_skill_source=_make_fake_skill_source(root_path / "skill-source"),
             model_provider="fake",
+            napcat_access_token="test-token",
             fake_run_response=(
                 "〔公开〕The observatory answers.\n"
                 "〔私·s1〕Only Lin feels the key warm.\n"
@@ -82,7 +83,7 @@ def run_offline_napcat_flow(root: str | Path | None = None) -> dict:
         build["scenarioBundleId"],
     )
     _script_run_stage_start(app, prepare["preparedBundleId"])
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         run = _drive_run(client, websocket, prepare["preparedBundleId"])
         run["promptDiagnostics"] = _read_run_prompt_diagnostics(
             app,

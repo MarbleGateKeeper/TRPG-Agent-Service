@@ -626,7 +626,7 @@ def test_napcat_runtime_uses_group_binding_for_table_and_run(tmp_path):
         json={"groupId": "100", "tableId": table_id, "runId": run_id},
     )
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -675,7 +675,7 @@ def test_napcat_leave_releases_joined_seat_and_private_context(tmp_path):
         json={"groupId": "100", "tableId": table_id, "runId": run_id},
     )
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -737,7 +737,7 @@ def test_napcat_private_message_uses_joined_group_run_context(tmp_path):
         json={"groupId": "100", "tableId": table_id, "runId": run_id},
     )
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -788,7 +788,7 @@ def test_napcat_swap_transfers_joined_seat_to_mentioned_user(tmp_path):
         json={"groupId": "100", "tableId": table_id, "runId": run_id},
     )
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -865,7 +865,7 @@ def test_napcat_swap_rejects_target_user_who_already_holds_a_seat(tmp_path):
         json={"groupId": "100", "tableId": table_id, "runId": run_id},
     )
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -918,7 +918,7 @@ def test_napcat_private_message_uses_persisted_seat_binding_after_restart(tmp_pa
         "/adapters/napcat/bindings",
         json={"groupId": "100", "tableId": table_id, "runId": run_id},
     )
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -935,7 +935,7 @@ def test_napcat_private_message_uses_persisted_seat_binding_after_restart(tmp_pa
     restarted_app.state.floor_runtime.run_state_store = None
     restarted_client = TestClient(restarted_app)
 
-    with restarted_client.websocket_connect("/ws/napcat") as websocket:
+    with restarted_client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -972,7 +972,7 @@ def test_napcat_swapped_seat_binding_survives_restart(tmp_path):
         "/adapters/napcat/bindings",
         json={"groupId": "100", "tableId": table_id, "runId": run_id},
     )
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1003,7 +1003,7 @@ def test_napcat_swapped_seat_binding_survives_restart(tmp_path):
     restarted_app.state.floor_runtime.run_state_store = None
     restarted_client = TestClient(restarted_app)
 
-    with restarted_client.websocket_connect("/ws/napcat") as websocket:
+    with restarted_client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1050,7 +1050,7 @@ def test_napcat_status_reports_bound_runtime_context(tmp_path):
         json={"groupId": "100", "tableId": table_id, "runId": run_id},
     )
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1106,7 +1106,7 @@ def test_napcat_enter_world_command_creates_table_run_and_binds_group(tmp_path):
     prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1178,7 +1178,7 @@ def test_napcat_go_persists_next_run_artifact(tmp_path):
     prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1269,7 +1269,7 @@ def test_napcat_go_routes_multi_seat_private_outputs_to_exact_users(tmp_path):
     prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1389,7 +1389,7 @@ def test_napcat_run_turn_can_resolve_v1_embedded_rule_package(tmp_path):
     prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1480,7 +1480,7 @@ def test_napcat_rule_engine_edits_and_trace_persist_to_run_state(tmp_path):
     prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1610,7 +1610,7 @@ def test_napcat_run_turn_chains_search_then_rule_resolution(tmp_path):
     prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1698,7 +1698,7 @@ def test_napcat_go_applies_run_state_patch_without_sending_patch_text(tmp_path):
     prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1771,7 +1771,7 @@ def test_napcat_go_replaces_output_that_hits_session_safety_line(tmp_path):
     prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1869,7 +1869,7 @@ def test_napcat_go_ignores_run_state_patch_outside_runtime_paths(tmp_path):
     prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1941,7 +1941,7 @@ def test_napcat_go_records_controls_without_sending_control_labels(tmp_path):
     prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -2007,7 +2007,7 @@ def test_napcat_private_safety_signal_waits_for_run_processing(tmp_path):
     prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -2085,7 +2085,7 @@ def test_napcat_custom_session_stop_signal_waits_for_run_processing(tmp_path):
     prepared_bundle_id = add_bundle_artifact_record(app, prepared_bundle, "prepared-bundle")
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -2171,7 +2171,7 @@ def test_napcat_enter_world_command_rejects_non_prepared_bundle(tmp_path):
     )
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",

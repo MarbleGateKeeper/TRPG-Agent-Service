@@ -1,9 +1,14 @@
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 
+from trpg_service.api.auth import require_admin_token
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.repositories import get_outbox_item, list_outbox_items
 
-router = APIRouter(prefix="/outbox", tags=["outbox"])
+router = APIRouter(
+    prefix="/outbox",
+    tags=["outbox"],
+    dependencies=[Depends(require_admin_token)],
+)
 
 
 def outbox_payload(item) -> dict:

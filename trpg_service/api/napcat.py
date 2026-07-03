@@ -1,3 +1,5 @@
+import hmac
+
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent, normalize_event
@@ -19,12 +21,12 @@ ENTRY_ACK = "门已打开，我已接住这段内容。"
 def _authorized(websocket: WebSocket) -> bool:
     expected = websocket.app.state.settings.napcat_access_token
     if not expected:
-        return True
-    query_token = websocket.query_params.get("access_token")
-    if query_token == expected:
+        return False
+    query_token = websocket.query_params.get("access_token") or ""
+    if hmac.compare_digest(query_token, expected):
         return True
     authorization = websocket.headers.get("authorization", "")
-    return authorization == f"Bearer {expected}"
+    return hmac.compare_digest(authorization, f"Bearer {expected}")
 
 
 def _is_onebot_response(event: dict) -> bool:

@@ -49,6 +49,7 @@ class Settings(BaseSettings):
     web_search_openai_timeout_sec: float | None = None
 
     napcat_access_token: str = ""
+    admin_api_token: str = ""
     public_base_url: str = "http://localhost:8000"
     qq_pacing_quiet_window_sec: float = 0.0
     qq_pacing_model_enabled: bool = False

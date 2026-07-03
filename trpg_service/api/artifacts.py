@@ -1,9 +1,10 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from trpg_service.api.auth import require_admin_token
 from trpg_service.api.multipart import parse_multipart_request
 from trpg_service.artifacts.registry import ArtifactRegistry
 from trpg_service.artifacts.types import BundleManifestRejected
@@ -13,7 +14,11 @@ from trpg_service.skill_source.loader import SkillSourceError, SkillSourceLoader
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.repositories import get_artifact
 
-router = APIRouter(prefix="/artifacts", tags=["artifacts"])
+router = APIRouter(
+    prefix="/artifacts",
+    tags=["artifacts"],
+    dependencies=[Depends(require_admin_token)],
+)
 
 
 class ImportArtifactRequest(BaseModel):

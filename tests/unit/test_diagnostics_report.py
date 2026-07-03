@@ -84,8 +84,8 @@ def test_diagnostics_report_marks_local_napcat_without_token_as_warning():
     assert report["checks"]["model"]["responseCacheEnabled"] is True
     assert report["checks"]["napcat"]["status"] == "warning"
     assert report["checks"]["napcat"]["message"] == (
-        "NAPCAT_ACCESS_TOKEN is unset; acceptable for short local 127.0.0.1 smoke "
-        "tests, not for long-running or non-local use."
+        "NAPCAT_ACCESS_TOKEN is required; when unset, NapCat websocket "
+        "connections are rejected."
     )
     assert report["checks"]["webSearch"]["status"] == "warning"
     assert report["checks"]["webSearch"]["message"] == (

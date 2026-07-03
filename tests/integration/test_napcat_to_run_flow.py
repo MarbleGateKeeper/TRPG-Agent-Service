@@ -246,7 +246,7 @@ def test_diagnostics_endpoint_reports_model_runtime_after_service_model_call(tmp
         "message_id": 1,
         "raw_message": "/create world 创作一个雨夜列车上的悬疑短团",
     }
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(request)
         receive_build_workbench_entry_outputs(websocket, group_id=10001)
 
@@ -268,7 +268,7 @@ def test_napcat_build_world_entry_persists_full_original_command(tmp_path):
     app = create_app(settings=make_settings(tmp_path))
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -500,7 +500,7 @@ def test_diagnostics_endpoint_reports_stage_route_counts_without_qq_ids(tmp_path
     app = create_app(settings=make_settings(tmp_path, model_provider="fake"))
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -535,7 +535,7 @@ def test_diagnostics_reports_napcat_runtime_without_raw_message_text(tmp_path):
     )
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -612,7 +612,7 @@ def test_default_mode_does_not_hold_narration_on_reject(tmp_path, monkeypatch):
 def test_napcat_websocket_accepts_lifecycle_event(tmp_path):
     client = TestClient(create_app(settings=make_settings(tmp_path)))
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json({"post_type": "meta_event", "meta_event_type": "lifecycle"})
 
 
@@ -627,7 +627,7 @@ def test_napcat_websocket_does_not_emit_internal_ack_for_lifecycle_event(tmp_pat
         )
     )
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json({"post_type": "meta_event", "meta_event_type": "lifecycle"})
         websocket.send_json(
             {
@@ -654,7 +654,7 @@ def test_napcat_websocket_rejects_missing_configured_access_token(tmp_path):
     )
 
     try:
-        with client.websocket_connect("/ws/napcat"):
+        with client.websocket_connect("/ws/napcat?access_token=test-token"):
             raise AssertionError("websocket connection unexpectedly accepted")
     except WebSocketDisconnect as exc:
         assert exc.code == 1008
@@ -684,7 +684,7 @@ def test_napcat_websocket_accepts_bearer_access_token(tmp_path):
 def test_napcat_removed_trpg_build_start_command_is_ignored(tmp_path):
     client = TestClient(create_app(settings=make_settings(tmp_path)))
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -727,7 +727,7 @@ def test_napcat_removed_or_malformed_entry_commands_are_ignored_without_model_ca
         )
     )
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -769,7 +769,7 @@ def test_napcat_group_cancel_text_is_queued_without_clearing_stage_route(tmp_pat
     app.state.floor_runtime.stage_session_service = service
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -822,7 +822,7 @@ def test_napcat_group_cancel_text_is_queued_without_clearing_stage_route(tmp_pat
 def test_napcat_websocket_ignores_self_messages(tmp_path):
     client = TestClient(create_app(settings=make_settings(tmp_path)))
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -850,7 +850,7 @@ def obsolete_napcat_create_world_without_tail_routes_to_stage_ai(tmp_path):
         )
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -894,7 +894,7 @@ def obsolete_napcat_create_world_tail_routes_only_tail_to_stage_ai(tmp_path):
     )
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -934,7 +934,7 @@ def obsolete_napcat_create_world_empty_command_sends_ack_before_stage_output(tmp
     )
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -963,7 +963,7 @@ def test_napcat_removed_or_malformed_command_is_ignored_without_ack(tmp_path):
     app = create_app(settings=make_settings(tmp_path, model_provider="fake"))
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -983,7 +983,7 @@ def test_napcat_echo_response_routes_to_broker_and_outbox(tmp_path):
     app = create_app(settings=make_settings(tmp_path))
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json({"status": "ok", "retcode": 0, "data": {}, "echo": "unknown"})
 
     assert app.state.napcat_broker.pending_count == 0
@@ -993,7 +993,7 @@ def test_napcat_websocket_join_returns_group_action(tmp_path):
     app = make_memory_runtime_app(tmp_path)
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1015,7 +1015,7 @@ def test_napcat_websocket_go_returns_public_and_private_actions(tmp_path):
     app = make_memory_runtime_app(tmp_path)
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1084,7 +1084,7 @@ def test_napcat_websocket_receipt_marks_outbox_sent(tmp_path):
     app = make_memory_runtime_app(tmp_path)
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1140,7 +1140,7 @@ def test_napcat_websocket_receipt_accepts_onebot_retcode_success(tmp_path):
     app = make_memory_runtime_app(tmp_path)
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1189,7 +1189,7 @@ def test_napcat_websocket_persists_outbox_actions_and_receipts(tmp_path):
     app.state.floor_runtime.run_state_store = None
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1248,7 +1248,7 @@ def test_napcat_websocket_replays_only_pending_outbox_after_restart(tmp_path):
     app.state.floor_runtime.run_state_store = None
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1288,7 +1288,7 @@ def test_napcat_websocket_replays_only_pending_outbox_after_restart(tmp_path):
     restarted_app.state.floor_runtime.run_state_store = None
     restarted_client = TestClient(restarted_app)
 
-    with restarted_client.websocket_connect("/ws/napcat") as websocket:
+    with restarted_client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json({"post_type": "meta_event", "meta_event_type": "lifecycle"})
         replayed = websocket.receive_json()
 
@@ -1306,7 +1306,7 @@ def test_napcat_websocket_deduplicates_replayed_inbound_message_ids(tmp_path):
     app.state.floor_runtime.provider = RecordingProvider()
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1351,7 +1351,7 @@ def test_napcat_websocket_segment_only_message_reaches_run_prompt(tmp_path):
     app.state.floor_runtime.provider = RecordingProvider(response_text="Noted.")
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1401,7 +1401,7 @@ def test_napcat_websocket_blank_segment_message_is_not_batched(tmp_path):
     app.state.floor_runtime.provider = RecordingProvider(response_text="Noted.")
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1449,7 +1449,7 @@ def test_napcat_websocket_deduplicates_replayed_inbound_message_ids_after_restar
     app.state.floor_runtime.run_state_store = None
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1479,7 +1479,7 @@ def test_napcat_websocket_deduplicates_replayed_inbound_message_ids_after_restar
     restarted_app.state.floor_runtime.provider = RecordingProvider()
     restarted_client = TestClient(restarted_app)
 
-    with restarted_client.websocket_connect("/ws/napcat") as websocket:
+    with restarted_client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1525,7 +1525,7 @@ def test_napcat_websocket_uses_configured_fake_provider_response(tmp_path):
     app.state.floor_runtime.run_state_store = None
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1568,7 +1568,7 @@ def test_napcat_websocket_provider_failure_returns_group_error_without_losing_ba
     app.state.floor_runtime.provider = FailingProvider()
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",

@@ -255,7 +255,7 @@ def test_napcat_create_world_routes_to_stage_session_without_job_scaffold(tmp_pa
     app.state.stage_session_service.provider = provider
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             group_message(
                 800,
@@ -286,7 +286,7 @@ def test_napcat_prepare_world_routes_tail_to_stage_ai_without_artifact_extractio
     app.state.stage_session_service.provider = provider
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             group_message(
                 810,
@@ -332,7 +332,7 @@ def test_napcat_stage_session_actions_are_persisted_to_outbox(tmp_path):
     app.state.stage_session_service.provider = provider
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(group_message(812, "/prepare world open a lobby"))
         public, private = receive_stage_entry_actions(websocket, 2)
         outbox_items = client.get("/outbox").json()["items"]
@@ -390,7 +390,7 @@ def test_napcat_replays_pending_stage_session_action_after_restart(tmp_path):
     app.state.stage_session_service.provider = provider
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(group_message(813, "/prepare world open a lobby"))
         public, private = receive_stage_entry_actions(websocket, 2)
         websocket.send_json({"retcode": 0, "echo": public["echo"]})
@@ -405,7 +405,7 @@ def test_napcat_replays_pending_stage_session_action_after_restart(tmp_path):
     )
     restarted_client = TestClient(restarted_app)
 
-    with restarted_client.websocket_connect("/ws/napcat") as websocket:
+    with restarted_client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json({"post_type": "meta_event", "meta_event_type": "lifecycle"})
         replayed = websocket.receive_json()
 
@@ -426,7 +426,7 @@ def test_napcat_non_entry_slash_commands_are_ignored(tmp_path):
     app.state.stage_session_service.provider = provider
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(group_message(820, "/trpg build draft old fixed command"))
         websocket.send_json(group_message(821, "/not-a-stage-command keeper"))
 
@@ -478,7 +478,7 @@ def test_napcat_stage_session_can_start_run_and_process_group_turn(tmp_path):
     app.state.floor_runtime.provider = provider
     client = TestClient(app)
 
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             group_message(
                 830,

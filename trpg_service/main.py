@@ -1,6 +1,6 @@
 import logging
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 
 from trpg_service.api import (
     artifacts,
@@ -12,6 +12,7 @@ from trpg_service.api import (
     runs,
     tables,
 )
+from trpg_service.api.auth import require_admin_token
 from trpg_service.adapters.napcat.broker import NapCatActionBroker
 from trpg_service.adapters.napcat.dispatcher import NapCatActionDispatcher
 from trpg_service.ai.providers.factory import create_model_provider
@@ -226,7 +227,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
-    @app.get("/diagnostics")
+    @app.get("/diagnostics", dependencies=[Depends(require_admin_token)])
     def diagnostics() -> dict:
         return {
             "status": "ok",

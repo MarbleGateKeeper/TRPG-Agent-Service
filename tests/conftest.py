@@ -9,6 +9,7 @@ from trpg_service.storage.db import create_sqlite_engine, create_tables, session
 
 # 测试进程强制封闭：不读仓库 .env、不打真实模型、不碰真实库。
 os.environ["MODEL_PROVIDER"] = "fake"
+os.environ["NAPCAT_ACCESS_TOKEN"] = "test-token"
 os.environ.pop("OPENAI_API_KEY", None)
 os.environ.pop("TRPG_DB_URL", None)
 Settings.model_config["env_file"] = None

@@ -809,7 +809,7 @@ def test_source_skill_parity_flow_uses_ai_led_stage_sessions_and_real_artifact_h
     app.state.floor_runtime.provider = provider
 
     client = TestClient(app)
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             group_message(
                 101,

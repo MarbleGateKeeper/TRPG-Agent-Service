@@ -809,7 +809,7 @@ def test_app_prepare_world_uses_stage_session_service_not_internal_job_scaffold(
     app.state.stage_session_service.provider = provider
 
     client = TestClient(app)
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             group_message(
                 1,
@@ -989,7 +989,7 @@ def obsolete_app_build_world_stage_ai_can_save_validate_and_seal_scenario_bundle
     app.state.stage_session_service.provider = provider
 
     client = TestClient(app)
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             group_message(
                 41,
@@ -1083,7 +1083,7 @@ def test_app_prepare_world_stage_ai_can_save_table_choices_and_safety(tmp_path):
     app.state.stage_session_service.provider = provider
 
     client = TestClient(app)
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             group_message(
                 11,
@@ -1156,7 +1156,7 @@ def test_app_stage_session_structured_delivery_routes_public_private_and_audit(
     app.state.stage_session_service.provider = provider
 
     client = TestClient(app)
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1240,7 +1240,7 @@ def test_app_prepare_private_safety_uses_private_stage_context_and_seat_binding(
     app.state.stage_session_service.provider = provider
 
     client = TestClient(app)
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             {
                 "post_type": "message",
@@ -1307,7 +1307,7 @@ def test_app_stage_session_service_wires_workspace_and_run_tools(tmp_path):
     app.state.stage_session_service.provider = provider
 
     client = TestClient(app)
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             group_message(
                 1,
@@ -1360,7 +1360,7 @@ def test_app_run_world_stage_ai_can_read_prepared_bundle_context(tmp_path):
     app.state.stage_session_service.provider = provider
 
     client = TestClient(app)
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             group_message(
                 1,
@@ -1429,7 +1429,7 @@ def test_app_run_world_stage_ai_can_read_relevant_scenario_slice(tmp_path):
     app.state.stage_session_service.provider = provider
 
     client = TestClient(app)
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             group_message(
                 1,
@@ -1507,7 +1507,7 @@ def test_app_run_started_by_stage_session_accepts_group_messages_and_go(tmp_path
     app.state.floor_runtime.provider = provider
 
     client = TestClient(app)
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             group_message(
                 301,
@@ -1611,7 +1611,7 @@ def test_app_stage_started_run_uses_prepare_seat_binding_for_private_delivery(tm
     app.state.floor_runtime.provider = provider
 
     client = TestClient(app)
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             group_message(
                 401,
@@ -1685,7 +1685,7 @@ def obsolete_app_stage_session_service_filters_compact_tool_specs_for_build(tmp_
     app.state.stage_session_service.provider = provider
 
     client = TestClient(app)
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             group_message(
                 22,
@@ -1733,7 +1733,7 @@ def obsolete_app_delivery_tools_are_listed_in_build_tool_guide(tmp_path):
     app.state.stage_session_service.provider = provider
 
     client = TestClient(app)
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             group_message(
                 810,
@@ -1762,7 +1762,7 @@ def test_app_stage_session_service_filters_compact_tool_specs_for_prepare(tmp_pa
     app.state.stage_session_service.provider = provider
 
     client = TestClient(app)
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             group_message(
                 22,
@@ -1802,7 +1802,7 @@ def obsolete_app_stage_session_service_injects_skill_source_profile(tmp_path):
     app.state.stage_session_service.provider = provider
 
     client = TestClient(app)
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             group_message(
                 21,
@@ -1823,7 +1823,7 @@ def obsolete_app_stage_session_service_injects_allowed_skill_reference_profiles(
     app.state.stage_session_service.provider = provider
 
     client = TestClient(app)
-    with client.websocket_connect("/ws/napcat") as websocket:
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
         websocket.send_json(
             group_message(
                 23,

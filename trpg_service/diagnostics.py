@@ -518,8 +518,8 @@ def _napcat_check(settings: Settings) -> dict[str, Any]:
         "status": "warning",
         "accessTokenConfigured": False,
         "message": (
-            "NAPCAT_ACCESS_TOKEN is unset; acceptable for short local 127.0.0.1 smoke "
-            "tests, not for long-running or non-local use."
+            "NAPCAT_ACCESS_TOKEN is required; when unset, NapCat websocket "
+            "connections are rejected."
         ),
     }
 
