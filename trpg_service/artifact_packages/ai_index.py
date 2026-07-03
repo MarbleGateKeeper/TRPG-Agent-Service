@@ -7,6 +7,8 @@ from trpg_service.artifact_packages.models import (
     ArtifactMember,
     ArtifactPackageError,
     AudienceContext,
+    ReadPlanEntry,
+    ReadProfile,
     VisibilityPolicy,
     VisibilityRule,
 )
@@ -170,6 +172,49 @@ def _filter_forbidden_refs(
 
 def _ids(members: Sequence[ArtifactMember]) -> list[str]:
     return [member.id for member in members]
+
+
+def resolve_read_plan(
+    profile: ReadProfile,
+    members: Sequence[ArtifactMember],
+    audience: AudienceContext,
+) -> ReadProfile:
+    visible_members = _filter_visible(members, None, audience)
+    visible_member_ids = {member.id for member in visible_members}
+    resolved_entries: list[ReadPlanEntry] = []
+    seen: set[str] = set()
+    for entry in profile.read:
+        resolved = _resolve_refs((entry.ref,), members)
+        if not resolved:
+            raise ArtifactPackageError(
+                reason="artifact_read_plan_invalid",
+                detail=f"read plan references unknown member: {entry.ref!r}",
+            )
+        for member in resolved:
+            if member.id not in visible_member_ids:
+                continue
+            if any(_selector_matches(ref, member) for ref in profile.forbidden):
+                continue
+            if member.id in seen:
+                continue
+            resolved_entries.append(
+                ReadPlanEntry(
+                    ref=member.id,
+                    inline=entry.inline,
+                    max_tokens=entry.max_tokens,
+                )
+            )
+            seen.add(member.id)
+    return ReadProfile(
+        read=tuple(resolved_entries),
+        forbidden=tuple(
+            _filter_forbidden_refs(
+                profile.forbidden,
+                members,
+                visible_member_ids,
+            )
+        ),
+    )
 
 
 def read_plan_for_profile(

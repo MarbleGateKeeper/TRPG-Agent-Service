@@ -11,7 +11,10 @@ from trpg_service.artifact_packages import (
     ArtifactPackageSpec,
     ArtifactPackageWriter,
     AudienceContext,
+    MemberAudience,
     PackageStage,
+    ReadPlanEntry,
+    ReadProfile,
     VisibilityPolicy,
     VisibilityRule,
 )
@@ -31,6 +34,72 @@ def make_member(member_id: str, role: str, visibility: str = "group") -> Artifac
         summary=member_id,
         read_priority="on-demand",
         chunking=None,
+    )
+
+
+def make_v2_member(
+    member_id: str,
+    role: str,
+    audiences: tuple[MemberAudience, ...] = (MemberAudience("group"),),
+) -> ArtifactMember:
+    return ArtifactMember(
+        id=member_id,
+        path=f"content/{member_id}.json",
+        role=role,
+        media_type="application/json",
+        schema=None,
+        sha256="0" * 64,
+        size_bytes=1,
+        summary=member_id,
+        audiences=audiences,
+        chunking=None,
+    )
+
+
+def v2_read_plan_spec() -> ArtifactPackageSpec:
+    members = [
+        make_v2_member("run.current-public", "run-public"),
+        make_v2_member("scenario.carried", "scenario"),
+        make_v2_member("audit.trace", "audit-rule-trace", (MemberAudience("audit"),)),
+        make_v2_member(
+            "private.seat-s1.log",
+            "run-seat-private-log",
+            (MemberAudience("seat", seat_id="s1"),),
+        ),
+    ]
+    return ArtifactPackageSpec(
+        manifest=ArtifactManifest(
+            artifact_format_version=ARTIFACT_FORMAT_VERSION,
+            package_kind="artifact-package",
+            domain_type="prepared-session",
+            schema_version="1.0",
+            id="prepared.read-plan",
+            title="Prepared Read Plan",
+            stage=PackageStage(produced_by="prepare", handoff_to="run"),
+            primary_member_id="run.current-public",
+            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+            source={},
+            capabilities={},
+            dependencies=[],
+        ),
+        members=members,
+        read_profiles={
+            "run": ReadProfile(
+                read=(
+                    ReadPlanEntry(
+                        ref="role:run-public",
+                        inline="full",
+                        max_tokens=4000,
+                    ),
+                    ReadPlanEntry(ref="role:scenario", inline="none"),
+                    ReadPlanEntry(ref="audit.*", inline="full"),
+                    ReadPlanEntry(ref="private.seat-*", inline="full", max_tokens=700),
+                ),
+                forbidden=("audit.*",),
+            )
+        },
+        provenance={},
+        member_contents={member.id: {"id": member.id} for member in members},
     )
 
 
@@ -262,6 +331,44 @@ def test_read_plan_sanitizes_token_budget_hints():
     assert "private.seat-s1.log" not in repr(plan)
     assert "private seat summary" not in repr(plan)
     assert "private token label" not in repr(plan)
+
+
+def test_read_plan_returns_typed_entries_with_inline_semantics(tmp_path):
+    written = ArtifactPackageWriter(tmp_path).write(v2_read_plan_spec())
+
+    plan = ArtifactPackageReader(written.path).read_plan(
+        AudienceContext(group_id="100", roles=frozenset({"group"})),
+        "run",
+    )
+
+    refs = {(entry.ref, entry.inline) for entry in plan.read}
+    assert ("run.current-public", "full") in refs
+    assert ("scenario.carried", "none") in refs
+
+
+def test_read_plan_filters_forbidden_and_invisible(tmp_path):
+    written = ArtifactPackageWriter(tmp_path).write(v2_read_plan_spec())
+
+    plan = ArtifactPackageReader(written.path).read_plan(
+        AudienceContext(group_id="100", roles=frozenset({"group"})),
+        "run",
+    )
+
+    refs = [entry.ref for entry in plan.read]
+    assert "audit.trace" not in refs
+    assert "private.seat-s1.log" not in refs
+
+
+def test_read_plan_entry_max_tokens_survives(tmp_path):
+    written = ArtifactPackageWriter(tmp_path).write(v2_read_plan_spec())
+
+    plan = ArtifactPackageReader(written.path).read_plan(
+        AudienceContext(group_id="100", roles=frozenset({"group"})),
+        "run",
+    )
+
+    entry = next(entry for entry in plan.read if entry.ref == "run.current-public")
+    assert entry.max_tokens == 4000
 
 
 def test_read_plan_filters_forbidden_refs_that_resolve_to_invisible_members():

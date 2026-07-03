@@ -13,7 +13,10 @@ from trpg_service.artifacts.types import (
     MAX_BUNDLE_MANIFEST_COMPRESSION_RATIO,
     _MANIFEST_COMPRESSION_RATIO_MIN_BYTES,
 )
-from trpg_service.artifact_packages.ai_index import read_plan_for_profile
+from trpg_service.artifact_packages.ai_index import (
+    read_plan_for_profile,
+    resolve_read_plan,
+)
 from trpg_service.artifact_packages.models import (
     ARTIFACT_FORMAT_VERSION,
     PACKAGE_KIND,
@@ -24,7 +27,6 @@ from trpg_service.artifact_packages.models import (
     ArtifactPackageSpec,
     AudienceContext,
     PackageStage,
-    ReadPlanEntry,
     ReadProfile,
     VisibilityPolicy,
     VisibilityRule,
@@ -365,16 +367,15 @@ class ArtifactPackageReader:
         return self._document().ai_index
 
     def read_plan(self, audience: AudienceContext, profile: str) -> ReadProfile:
-        legacy_plan = self.ai_index(audience, profile)
-        read_entries = [
-            ReadPlanEntry(ref=ref, inline="summary")
-            for ref in legacy_plan.get("readFirst", [])
-        ]
-        read_entries.extend(
-            ReadPlanEntry(ref=ref, inline="none")
-            for ref in legacy_plan.get("readOnDemand", [])
-        )
-        return ReadProfile(read=tuple(read_entries), forbidden=tuple(legacy_plan["forbidden"]))
+        document = self._document()
+        try:
+            read_profile = document.read_profiles[profile]
+        except KeyError as error:
+            raise ArtifactPackageError(
+                reason="artifact_ai_index_invalid",
+                detail=f"read profile not found: {profile!r}",
+            ) from error
+        return resolve_read_plan(read_profile, document.members, audience)
 
     def capability_member(self, domain: str, key: str) -> ArtifactMember:
         document = self._document()
