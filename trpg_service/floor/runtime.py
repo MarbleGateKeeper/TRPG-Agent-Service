@@ -471,7 +471,12 @@ class FloorRuntime:
             return None
         if event.scope != "private" or event.user_id is None:
             return None
-        return self._stage_routing_controller.private_stage_context(event.user_id)
+        return self._private_stage_context_for_user(event.user_id)
+
+    def _private_stage_context_for_user(self, user_id: str) -> tuple[str, str] | None:
+        if self.stage_session_service is None:
+            return None
+        return self._stage_routing_controller.private_stage_context(user_id)
 
     def _activate_group_stage(
         self,
@@ -533,12 +538,22 @@ class FloorRuntime:
         trigger = events[-1]
         body = self._stage_batch_text(events)
         merged = self._merged_event_for_batch(trigger, body, events)
+        private_reply = merged.scope == "private"
+        group_id = merged.group_id
+        if private_reply and group_id is None and merged.user_id is not None:
+            context = self._private_stage_context_for_user(merged.user_id)
+            if context is not None and context[1] == stage:
+                group_id = context[0]
+        if group_id is None:
+            return []
         return await self._handle_stage_command_async(
             merged,
             stage,
             body,
             activate_group_stage=activate_group_stage,
             clear_group_stage=clear_group_stage,
+            group_id=group_id,
+            private_reply_to_sender=private_reply,
         )
 
     async def process_run_events(self, events: list[NormalizedNapCatEvent]) -> list[dict]:

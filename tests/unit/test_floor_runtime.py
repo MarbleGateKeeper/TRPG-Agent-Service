@@ -266,6 +266,23 @@ async def test_stage_private_reply_with_malformed_user_id_is_withheld():
 
 
 @pytest.mark.asyncio
+async def test_private_stage_batch_replies_go_private_not_group():
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=StaticStageSessionService(
+            StageSessionResult(public_replies=["角色背景已记录"])
+        ),
+    )
+
+    await runtime.handle_event(group_message("/prepare world", user_id=200, message_id=500))
+    event = private_message("我的角色有个秘密身世", user_id=200, message_id=501)
+    actions = await runtime.process_stage_events("prepare-world", [event])
+
+    assert [action["action"] for action in actions] == ["send_private_msg"]
+    assert actions[0]["params"]["user_id"] == 200
+
+
+@pytest.mark.asyncio
 async def test_removed_trpg_stage_start_commands_are_ignored_without_active_job():
     runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
 
