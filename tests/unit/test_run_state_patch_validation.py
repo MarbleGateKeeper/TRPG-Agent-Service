@@ -1328,7 +1328,7 @@ def test_patch_validator_rejects_derived_numeric_edit_without_any_trace():
     assert result.reasons == (MISSING_NUMERIC_RESOLUTION,)
 
 
-def test_patch_validator_rejects_list_nested_numeric_edit_without_trace():
+def test_patch_validator_accepts_overlay_bookkeeping_numeric_edit_without_trace():
     run_state = make_run_state()
     patch = {
         "edits": [
@@ -1351,9 +1351,44 @@ def test_patch_validator_rejects_list_nested_numeric_edit_without_trace():
     )
 
     assert_result_contract(result)
-    assert result.ok is False
-    assert result.rejected_edits == tuple(patch["edits"])
-    assert result.reasons == (MISSING_NUMERIC_RESOLUTION,)
+    assert result.ok is True
+    assert result.reasons == ()
+
+
+def test_campaign_progress_numeric_edit_needs_no_trace():
+    run_state = make_run_state()
+    run_state["campaignProgress"] = {"act": 1}
+    patch = {"edits": [{"op": "set", "path": "campaignProgress.act", "value": 2}]}
+
+    result = RunStatePatchValidator().validate(
+        run_state=run_state,
+        patch=patch,
+        context=RunStateInvariantContext(
+            known_scene_ids=frozenset(make_known_refs()["scenes"]),
+            known_location_ids=frozenset(make_known_refs()["locations"]),
+            numeric_edit_paths=frozenset({"campaignProgress.act"}),
+        ),
+    )
+
+    assert_result_contract(result)
+    assert MISSING_NUMERIC_RESOLUTION not in result.reasons
+
+
+def test_party_stat_numeric_edit_still_requires_trace():
+    patch = {"edits": [{"op": "set", "path": "party[0].stats.hp", "value": 7}]}
+
+    result = RunStatePatchValidator().validate(
+        run_state=make_run_state(),
+        patch=patch,
+        context=RunStateInvariantContext(
+            known_scene_ids=frozenset(make_known_refs()["scenes"]),
+            known_location_ids=frozenset(make_known_refs()["locations"]),
+            numeric_edit_paths=frozenset({"party[0].stats.hp"}),
+        ),
+    )
+
+    assert_result_contract(result)
+    assert MISSING_NUMERIC_RESOLUTION in result.reasons
 
 
 def test_patch_validator_accepts_derived_numeric_edit_with_fallback_trace():

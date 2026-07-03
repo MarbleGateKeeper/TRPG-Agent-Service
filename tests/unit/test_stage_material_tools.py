@@ -80,24 +80,28 @@ def add_contract_artifact(
     manifest: dict | None,
     bundle_status: str = "valid",
     source: dict | None = None,
+    created_at: datetime | None = None,
 ) -> str:
+    artifact_kwargs = {
+        "id": artifact_id,
+        "kind": kind,
+        "project_id": None,
+        "path": path,
+        "sha256": artifact_id[-1] * 64,
+        "size_bytes": 10,
+        "schema_name": None,
+        "validation_status": "skipped",
+        "validation_report": None,
+        "bundle_status": bundle_status,
+        "bundle_manifest": manifest,
+        "source": source or {"type": "test"},
+    }
+    if created_at is not None:
+        artifact_kwargs["created_at"] = created_at
     with session_scope(engine) as session:
         artifact = add_artifact(
             session,
-            ArtifactRecord(
-                id=artifact_id,
-                kind=kind,
-                project_id=None,
-                path=path,
-                sha256=artifact_id[-1] * 64,
-                size_bytes=10,
-                schema_name=None,
-                validation_status="skipped",
-                validation_report=None,
-                bundle_status=bundle_status,
-                bundle_manifest=manifest,
-                source=source or {"type": "test"},
-            ),
+            ArtifactRecord(**artifact_kwargs),
         )
         return artifact.id
 
@@ -1820,6 +1824,7 @@ def test_list_artifact_candidates_returns_safe_recent_contract_matches(tmp_path)
             "handoffTo": "prepare",
             "primary": {"role": "scenario", "file": "old.scn.json"},
         },
+        created_at=datetime(2026, 6, 28, 12, 0, tzinfo=timezone.utc),
     )
     add_contract_artifact(
         engine,
@@ -1833,6 +1838,7 @@ def test_list_artifact_candidates_returns_safe_recent_contract_matches(tmp_path)
             "handoffTo": "run",
             "primary": {"role": "session", "file": "prepared.session.json"},
         },
+        created_at=datetime(2026, 6, 28, 12, 1, tzinfo=timezone.utc),
     )
     add_contract_artifact(
         engine,
@@ -1846,6 +1852,7 @@ def test_list_artifact_candidates_returns_safe_recent_contract_matches(tmp_path)
             "handoffTo": "prepare",
             "primary": {"role": "scenario", "file": "new.scn.json"},
         },
+        created_at=datetime(2026, 6, 28, 12, 2, tzinfo=timezone.utc),
     )
     tools = StageMaterialTools(engine=engine)
 
@@ -1959,6 +1966,7 @@ def test_list_artifact_candidates_filters_stage_artifacts_from_other_groups(tmp_
         path=str(tmp_path / "global.scenario-bundle.zip"),
         manifest=manifest,
         source={"type": "imported-local", "sourcePath": "memory://global"},
+        created_at=datetime(2026, 6, 28, 12, 0, tzinfo=timezone.utc),
     )
     add_contract_artifact(
         engine,
@@ -1972,6 +1980,7 @@ def test_list_artifact_candidates_filters_stage_artifacts_from_other_groups(tmp_
             "groupId": "999",
             "userId": "900",
         },
+        created_at=datetime(2026, 6, 28, 12, 1, tzinfo=timezone.utc),
     )
     add_contract_artifact(
         engine,
@@ -1985,6 +1994,7 @@ def test_list_artifact_candidates_filters_stage_artifacts_from_other_groups(tmp_
             "groupId": "100",
             "userId": "200",
         },
+        created_at=datetime(2026, 6, 28, 12, 2, tzinfo=timezone.utc),
     )
     tools = StageMaterialTools(engine=engine)
     workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}

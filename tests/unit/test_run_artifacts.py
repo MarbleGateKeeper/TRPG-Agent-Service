@@ -19,7 +19,6 @@ from trpg_service.runners.runtime_context import RuntimeContextBudget
 from trpg_service.runners.run_state_patch import apply_run_state_patch
 from trpg_service.runners.run_state_validation import (
     MISSING_MANDATORY_RULE_CALL,
-    MISSING_NUMERIC_RESOLUTION,
     RUN_STATE_PATCH_FORBIDDEN_PATH,
     RUN_STATE_PATCH_INVALID_MEMORY_SHAPE,
     RUN_STATE_PATCH_INVALID_SHAPE,
@@ -2054,7 +2053,7 @@ def test_register_next_run_applies_default_resource_floor_without_authored_range
     ]
 
 
-def test_register_next_run_rejects_ungoverned_numeric_without_supplied_context(
+def test_register_next_run_accepts_overlay_bookkeeping_numeric_without_trace(
     db_session,
     artifact_root,
     tmp_path,
@@ -2080,16 +2079,12 @@ def test_register_next_run_rejects_ungoverned_numeric_without_supplied_context(
     artifact = persisted_artifact(db_session, result)
     package = read_run_package(artifact.path)
 
-    assert package["gm_state"]["worldState"]["overlay"] == {}
+    assert package["gm_state"]["worldState"]["overlay"] == {"threatLevel": 7}
     trace_entry = package["patch_trace"][0]
-    assert trace_entry["status"] == "rejected"
-    assert trace_entry["reasons"] == [MISSING_NUMERIC_RESOLUTION]
-    assert trace_entry["rejectedEdits"] == [
-        {"op": "set", "path": "worldState.overlay.threatLevel"}
-    ]
+    assert trace_entry["status"] == "accepted"
 
 
-def test_register_next_run_rejects_list_nested_numeric_without_supplied_context(
+def test_register_next_run_accepts_list_nested_overlay_numeric_without_trace(
     db_session,
     artifact_root,
     tmp_path,
@@ -2115,13 +2110,11 @@ def test_register_next_run_rejects_list_nested_numeric_without_supplied_context(
     artifact = persisted_artifact(db_session, result)
     package = read_run_package(artifact.path)
 
-    assert package["gm_state"]["worldState"]["overlay"] == {}
+    assert package["gm_state"]["worldState"]["overlay"] == {
+        "threats": [{"id": "threat_1", "level": 7}]
+    }
     trace_entry = package["patch_trace"][0]
-    assert trace_entry["status"] == "rejected"
-    assert trace_entry["reasons"] == [MISSING_NUMERIC_RESOLUTION]
-    assert trace_entry["rejectedEdits"] == [
-        {"op": "set", "path": "worldState.overlay.threats"}
-    ]
+    assert trace_entry["status"] == "accepted"
 
 
 def test_register_next_run_persists_numeric_fallback_trace(

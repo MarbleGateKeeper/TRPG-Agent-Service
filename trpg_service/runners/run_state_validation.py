@@ -42,6 +42,9 @@ _ALLOWED_CHILD_PREFIXES = (
     ("campaignProgress",),
     ("party",),
 )
+_NUMERIC_TRACE_EXEMPT_PREFIXES = ("campaignProgress.", "worldState.overlay.")
+# Narrative bookkeeping numbers are guarded by clock/progress regression and
+# range validators instead of dice traces (design decision D6).
 _ENTITY_RELATIONS_ROOT = "entityRelations"
 _ENTITY_RELATIONS_COLLECTIONS = frozenset({"entities", "relations"})
 _ALLOWED_ENTITY_TYPES = frozenset({"npc", "pc", "faction", "location", "item", "scene"})
@@ -1473,6 +1476,9 @@ def _validate_numeric_trace_requirement(
         _paths_overlap(edit_path, numeric_path)
         for numeric_path in context.numeric_edit_paths
     ):
+        return None
+
+    if any(edit_path.startswith(prefix) for prefix in _NUMERIC_TRACE_EXEMPT_PREFIXES):
         return None
 
     if any(
