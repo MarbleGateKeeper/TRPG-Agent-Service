@@ -119,6 +119,8 @@ def _system_prompt() -> str:
         "requires broader subject or genre research, first return one JSON object with "
         "toolRequests using tool=search_web and query. If resolving a rule-controlled "
         "outcome, first return one JSON object with toolRequests using tool=resolve_rule. "
+        "The service supplies the authoritative state to resolve_rule automatically; "
+        "you do not need to include a state field. "
         "When no rule package governs a random numeric outcome, first return one JSON "
         "object with toolRequests using tool=resolve_numeric, a dice expression such as "
         "2d6+1 or uniform(1,100), and editPath set to the exact runStatePatch path the "

@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path
 import json
@@ -62,6 +63,16 @@ _RUN_STATE_PATCH_FENCE = "```trpg-run-state-patch"
 _WITHHELD_AUDIENCE_TEXT = "Unroutable audience-labelled output withheld."
 _MENTIONED_ID_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_.:-]{1,80}\b")
 _MIN_REPAIR_EXCERPT_CHARS = 0
+_RULE_STATE_VIEW_ROOTS = (
+    "worldState",
+    "position",
+    "party",
+    "campaignProgress",
+    "pending",
+    "focusMemory",
+    "foreshadowState",
+    "contentExtensions",
+)
 
 
 def _next_turn_seq_estimate(run_state: dict | None) -> int:
@@ -73,6 +84,16 @@ def _next_turn_seq_estimate(run_state: dict | None) -> int:
     last = session_log[-1]
     seq = last.get("seq") if isinstance(last, dict) else None
     return seq + 1 if isinstance(seq, int) and seq >= 0 else len(session_log) + 1
+
+
+def _rule_call_state_view(run_state: dict | None) -> dict:
+    if not isinstance(run_state, dict):
+        return {}
+    return {
+        root: deepcopy(run_state[root])
+        for root in _RULE_STATE_VIEW_ROOTS
+        if root in run_state
+    }
 
 
 @dataclass(frozen=True)
@@ -207,7 +228,7 @@ class RunTurnRunner:
         rule_resolver = self.rule_resolver or (
             lambda request: resolve_rule_request(
                 prepared_bundle_paths or [],
-                request,
+                {**request, "state": _rule_call_state_view(current_run_state)},
             )
         )
         for tool_round in range(1, budgeted_context.diagnostics.budget.max_tool_rounds + 1):

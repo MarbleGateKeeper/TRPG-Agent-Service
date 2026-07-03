@@ -2417,6 +2417,7 @@ async def test_run_turn_runner_prompt_describes_internal_patch_contract(tmp_path
     assert "ruleTrace" in system_content
     assert "append one internal ```trpg-run-state-patch fenced JSON object" in system_content
     assert "resolve_numeric" in system_content
+    assert "authoritative state to resolve_rule automatically" in system_content
     assert "Do not invent random numbers" in system_content
     assert "Do not include the patch text in player-facing narration" in system_content
     assert "Do not patch activeScenario, meta, manifest, scenario, or session" in system_content
@@ -2653,9 +2654,81 @@ async def test_run_turn_runner_lets_model_request_rule_resolution_before_narrati
     assert "toolResults" in second_prompt
     assert "req_rule" in second_prompt
     assert "clean-success" in second_prompt
-    assert "opening" in second_prompt
+    assert "opening" not in second_prompt
     assert output.envelopes[0].kind == "public"
     assert output.envelopes[0].text == "The lock gives way cleanly."
+
+
+@pytest.mark.asyncio
+async def test_rule_resolver_state_comes_from_service_not_model(tmp_path):
+    package = write_prepared_session_rule_package(
+        tmp_path / "echo-state-prepared.artifact-package.zip",
+        package_id="echo-state",
+        title="Echo State",
+        entry_text=(
+            "def resolve(request, state):\n"
+            "    return {\n"
+            "        'summary': 'echo',\n"
+            "        'echo_state_keys': sorted(state.keys()),\n"
+            "        'echo_hp': state.get('party', [{}])[0].get('stats', {}).get('hp'),\n"
+            "    }\n"
+        ),
+        controlled_paths=["party.*.stats.hp"],
+        request_schema={"type": "object", "properties": {"kind": {"type": "string"}}},
+        result_schema={
+            "type": "object",
+            "properties": {
+                "summary": {"type": "string"},
+                "echo_state_keys": {"type": "array", "items": {"type": "string"}},
+                "echo_hp": {"type": "integer"},
+            },
+        },
+    )
+    current_run = _write_json(
+        tmp_path / "current.run.json",
+        {
+            **_runner_validation_state(),
+            "privateLog": [{"text": "keep private"}],
+            "sessionLog": [{"seq": 1, "summary": "A prior public beat."}],
+        },
+    )
+    provider = SequencedProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "req_rule",
+                            "tool": "resolve_rule",
+                            "package": "echo-state",
+                            "request": {"kind": "check"},
+                            "state": {
+                                "party": [{"stats": {"hp": 99}}],
+                                "privateLog": [{"text": "model leak"}],
+                                "sessionLog": [{"seq": 999}],
+                            },
+                        }
+                    ]
+                }
+            ),
+            "The service-resolved rule result is ready.",
+        ]
+    )
+
+    output = await RunTurnRunner(provider=provider).run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["echo-state"],
+        messages=[{"seat": "s1", "channel": "public", "text": "Resolve the check."}],
+        prepared_bundle_paths=[package],
+        current_run_state_path=current_run,
+    )
+
+    tool_results = _runtime_context_payload(provider.requests[1].messages)["toolResults"]
+    result = tool_results[0]["result"]
+    assert result["echo_hp"] == 5
+    assert "privateLog" not in result["echo_state_keys"]
+    assert "sessionLog" not in result["echo_state_keys"]
+    assert output.envelopes[0].text == "The service-resolved rule result is ready."
 
 
 @pytest.mark.asyncio
