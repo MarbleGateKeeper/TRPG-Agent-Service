@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import logging
 from pathlib import Path
@@ -38,6 +39,7 @@ class RunSettlementController:
         artifact_path_resolver,
         seats,
         run_controls: dict[str, RunControlState],
+        on_run_controls_change: Callable[[str], None] | None = None,
     ) -> list[dict]:
         if trigger.group_id is None:
             return []
@@ -56,6 +58,7 @@ class RunSettlementController:
                     artifact_path_resolver=artifact_path_resolver,
                     seats=seats,
                     run_controls=run_controls,
+                    on_run_controls_change=on_run_controls_change,
                 )
         except RunAlreadyLockedError:
             return []
@@ -75,6 +78,7 @@ class RunSettlementController:
         artifact_path_resolver,
         seats,
         run_controls: dict[str, RunControlState],
+        on_run_controls_change: Callable[[str], None] | None = None,
     ) -> list[dict]:
         batch = batcher.settle(context.run_id, trigger="go")
         turn_messages = [
@@ -149,6 +153,8 @@ class RunSettlementController:
                 rewrite=None,
                 review_notes=[],
             )
+            if on_run_controls_change is not None:
+                on_run_controls_change(context.run_id)
         user_id_by_seat = {
             seat.seat_key: seat.platform_user_id
             for seat in seats.seats.get(context.table_id, [])
@@ -182,7 +188,9 @@ class RunSettlementController:
                 return []
             if not getattr(persisted, "delivery_allowed", True):
                 return []
-        record_controls(run_controls, context.run_id, plan.controls)
+        if record_controls(run_controls, context.run_id, plan.controls):
+            if on_run_controls_change is not None:
+                on_run_controls_change(context.run_id)
         actions: list[dict] = []
         for delivery in plan.deliveries:
             action = action_for_delivery(
@@ -205,9 +213,9 @@ def record_controls(
     run_controls: dict[str, RunControlState],
     run_id: str,
     controls: list[Control],
-) -> None:
+) -> bool:
     if not controls:
-        return
+        return False
     state = run_controls.setdefault(run_id, RunControlState())
     for control in controls:
         if control.kind == "wait":
@@ -216,6 +224,7 @@ def record_controls(
             state.turn_finished = True
         elif control.kind == "phase-finished":
             state.phase_finished = True
+    return True
 
 
 def _settlement_seat_authorization(authorization, runtime_seat_keys):

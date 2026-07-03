@@ -28,6 +28,7 @@ RUN_DURABILITY_COLUMNS = {
     "last_applied_turn_key": "VARCHAR(80)",
     "lease_token": "VARCHAR(64)",
     "lease_expires_at": "DATETIME",
+    "run_controls": "JSON",
 }
 
 

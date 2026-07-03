@@ -138,3 +138,17 @@ def release_run_settlement_lease(
     )
     session.flush()
     session.refresh(run)
+
+
+def set_run_controls(session: Session, run_id: str, controls: dict | None) -> None:
+    run = session.get(RunRecord, run_id)
+    if run is None:
+        return
+    run.run_controls = controls
+
+
+def get_run_controls(session: Session, run_id: str) -> dict | None:
+    run = session.get(RunRecord, run_id)
+    if run is None:
+        return None
+    return run.run_controls

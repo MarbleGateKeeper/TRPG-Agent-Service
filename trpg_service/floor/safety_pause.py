@@ -41,6 +41,43 @@ class SafetyState:
     review_notes: list[str] = field(default_factory=list)
 
 
+def run_controls_to_dict(state: RunControlState) -> dict:
+    return {
+        "waitingFor": list(state.waiting_for),
+        "turnFinished": state.turn_finished,
+        "phaseFinished": state.phase_finished,
+        "safety": {
+            "active": state.safety.active,
+            "signal": state.safety.signal,
+            "seatKey": state.safety.seat_key,
+            "channel": state.safety.channel,
+            "userId": state.safety.user_id,
+            "resolution": state.safety.resolution,
+            "rewrite": state.safety.rewrite,
+            "reviewNotes": list(state.safety.review_notes),
+        },
+    }
+
+
+def run_controls_from_dict(payload: dict) -> RunControlState:
+    safety = payload.get("safety") or {}
+    return RunControlState(
+        waiting_for=list(payload.get("waitingFor") or []),
+        turn_finished=bool(payload.get("turnFinished")),
+        phase_finished=bool(payload.get("phaseFinished")),
+        safety=SafetyState(
+            active=bool(safety.get("active")),
+            signal=safety.get("signal"),
+            seat_key=safety.get("seatKey"),
+            channel=safety.get("channel"),
+            user_id=safety.get("userId"),
+            resolution=safety.get("resolution"),
+            rewrite=safety.get("rewrite"),
+            review_notes=list(safety.get("reviewNotes") or []),
+        ),
+    )
+
+
 @dataclass
 class SafetyPauseController:
     run_controls: dict[str, RunControlState]
@@ -48,6 +85,7 @@ class SafetyPauseController:
     seats: object
     batcher: object
     stop_signals_by_artifact_id: dict[str, str | None]
+    on_change: Callable[[str], None] | None = None
 
     def is_resume_request(self, text: str) -> bool:
         return self._is_safety_resume_request(text)
@@ -258,6 +296,10 @@ class SafetyPauseController:
         state = self.run_controls.get(run_id)
         return state is not None and state.safety.active
 
+    def _notify_change(self, run_id: str) -> None:
+        if self.on_change is not None:
+            self.on_change(run_id)
+
     def _safety_pause_message(
         self,
         event: NormalizedNapCatEvent,
@@ -295,6 +337,7 @@ class SafetyPauseController:
             review_notes=[],
         )
         self.batcher.open_batches.pop(context.run_id, None)
+        self._notify_change(context.run_id)
         target_group_id = event.group_id or context.platform_group_id
         if target_group_id is None:
             return []
@@ -315,6 +358,7 @@ class SafetyPauseController:
         state.safety.active = False
         state.safety.resolution = "rewrite"
         state.safety.rewrite = instruction
+        self._notify_change(context.run_id)
         return self._group_message(target_group_id, "已记录改写方向，可以继续。")
 
     def _handle_unsupported_safety_rewind(
@@ -346,6 +390,7 @@ class SafetyPauseController:
         state = self.run_controls.setdefault(context.run_id, RunControlState())
         state.safety.resolution = "review"
         state.safety.review_notes.append(note)
+        self._notify_change(context.run_id)
         return self._group_message(
             target_group_id,
             "已记录安全复盘。安全暂停仍在生效，请继续确认是继续、跳过或改写。",
@@ -364,6 +409,7 @@ class SafetyPauseController:
         state = self.run_controls.setdefault(context.run_id, RunControlState())
         state.safety.active = False
         state.safety.resolution = "resume"
+        self._notify_change(context.run_id)
         return self._group_message(target_group_id, "安全暂停已解除，可以恢复继续。")
 
     def _handle_safety_skip(
@@ -379,4 +425,5 @@ class SafetyPauseController:
         state = self.run_controls.setdefault(context.run_id, RunControlState())
         state.safety.active = False
         state.safety.resolution = "skip"
+        self._notify_change(context.run_id)
         return self._group_message(target_group_id, "已跳过刚才触发安全暂停的内容，可以继续。")

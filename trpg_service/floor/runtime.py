@@ -22,12 +22,18 @@ from trpg_service.floor.outbox import Outbox
 from trpg_service.floor.run_commands import RunCommandController
 from trpg_service.floor.run_settlement import RunSettlementController
 from trpg_service.runners.run_state_validation import RunStateInvariantContext
-from trpg_service.floor.safety_pause import RunControlState
-from trpg_service.floor.safety_pause import SafetyPauseController
+from trpg_service.floor.safety_pause import (
+    RunControlState,
+    SafetyPauseController,
+    run_controls_from_dict,
+    run_controls_to_dict,
+)
 from trpg_service.floor.seats import SeatManager
 from trpg_service.floor.stage_routing import StageRoutingController
 from trpg_service.runners.locks import RunLockRegistry
 from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
+from trpg_service.storage.db import session_scope
+from trpg_service.storage.table_run_repository import get_run_controls, set_run_controls
 
 if TYPE_CHECKING:
     from trpg_service.storage.run_state_store import PersistTurnResult
@@ -220,7 +226,33 @@ class FloorRuntime:
             self.seats,
             self.batcher,
             self.stop_signals_by_artifact_id,
+            on_change=self._persist_run_controls,
         )
+
+    def _run_controls_engine(self):
+        if self.run_state_store is None:
+            return None
+        return getattr(self.run_state_store, "engine", None)
+
+    def _persist_run_controls(self, run_id: str) -> None:
+        engine = self._run_controls_engine()
+        if engine is None:
+            return
+        state = self.run_controls.get(run_id)
+        payload = run_controls_to_dict(state) if state is not None else None
+        with session_scope(engine) as session:
+            set_run_controls(session, run_id, payload)
+
+    def _load_run_controls_if_needed(self, run_id: str) -> None:
+        if run_id in self.run_controls:
+            return
+        engine = self._run_controls_engine()
+        if engine is None:
+            return
+        with session_scope(engine) as session:
+            payload = get_run_controls(session, run_id)
+        if payload:
+            self.run_controls[run_id] = run_controls_from_dict(payload)
 
     def active_group_stage(self, group_id: str) -> str | None:
         event = NormalizedNapCatEvent(
@@ -329,6 +361,7 @@ class FloorRuntime:
         context = self._context_for(event)
         if context is None:
             return []
+        self._load_run_controls_if_needed(context.run_id)
         if event.scope == "private" and not self._has_private_run_context(event.user_id):
             return []
         if (rewrite_instruction := self._safety_rewrite_instruction(text)) is not None:
@@ -511,6 +544,7 @@ class FloorRuntime:
         context = self._context_for(trigger)
         if context is None:
             return []
+        self._load_run_controls_if_needed(context.run_id)
         for event in events:
             if self._is_run_batch_trigger(event.text):
                 continue
@@ -1048,6 +1082,7 @@ class FloorRuntime:
             )
 
     async def _settle(self, event: NormalizedNapCatEvent, context: RuntimeContext) -> list[dict]:
+        self._load_run_controls_if_needed(context.run_id)
         return await RunSettlementController().settle(
             event,
             context,
@@ -1062,4 +1097,5 @@ class FloorRuntime:
             artifact_path_resolver=self.artifact_path_resolver,
             seats=self.seats,
             run_controls=self.run_controls,
+            on_run_controls_change=self._persist_run_controls,
         )

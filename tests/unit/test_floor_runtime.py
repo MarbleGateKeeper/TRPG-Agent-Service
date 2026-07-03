@@ -12,7 +12,7 @@ from trpg_service.runners.locks import RunLockRegistry
 from trpg_service.runners.numeric_fallback import SeedMaterial, resolve_numeric
 from trpg_service.runners.run_turn_output import RunTurnOutput
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
-from trpg_service.storage.repositories import get_artifact, get_run
+from trpg_service.storage.repositories import get_artifact, get_run, get_run_controls
 from trpg_service.storage.run_state_store import DatabaseRunStateStore, PersistTurnResult
 from tests.unit.test_runtime_context_budget import _prepared_session_package
 from tests.unit.test_run_artifacts import base_run_state, create_run_from_state
@@ -1345,6 +1345,52 @@ async def test_safety_signal_matches_fullwidth_xcard_without_model_call():
     assert "暂停" in actions[0]["params"]["message"]
     assert provider.requests == []
     assert runtime.run_controls["run_1"].safety.active is True
+
+
+@pytest.mark.asyncio
+async def test_safety_pause_survives_runtime_restart(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'safety_restart.db'}")
+    create_tables(engine)
+    artifact_root = tmp_path / "artifacts"
+    with session_scope(engine) as session:
+        run, _artifact = create_run_from_state(session, tmp_path, base_run_state())
+        run_id = run.id
+        table_id = run.table_id
+
+    first_provider = RecordingProvider()
+    first_runtime = FloorRuntime(
+        provider=first_provider,
+        table_id=table_id,
+        run_id=run_id,
+        run_state_store=DatabaseRunStateStore(engine, artifact_root),
+    )
+    await first_runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await first_runtime.handle_event(
+        group_message("I open the red door.", user_id=200, message_id=301)
+    )
+    await first_runtime.handle_event(group_message("X-card", user_id=200, message_id=302))
+
+    with session_scope(engine) as session:
+        stored_controls = get_run_controls(session, run_id)
+    assert stored_controls is not None
+    assert stored_controls["safety"]["active"] is True
+
+    restarted_provider = RecordingProvider()
+    restarted_runtime = FloorRuntime(
+        provider=restarted_provider,
+        table_id=table_id,
+        run_id=run_id,
+        run_state_store=DatabaseRunStateStore(engine, artifact_root),
+    )
+
+    blocked = await restarted_runtime.handle_event(
+        group_message("/go", user_id=200, message_id=303)
+    )
+
+    assert len(blocked) == 1
+    assert "安全" in blocked[0]["params"]["message"]
+    assert restarted_provider.requests == []
+    assert restarted_runtime.run_controls[run_id].safety.active is True
 
 
 def test_spacing_stop_signal_matches_declared_fullwidth_variant():
