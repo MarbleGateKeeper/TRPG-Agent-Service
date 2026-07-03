@@ -1849,7 +1849,9 @@ def test_napcat_go_replaces_output_that_hits_session_safety_line(tmp_path):
     ]
 
 
-def test_napcat_go_ignores_run_state_patch_outside_runtime_paths(tmp_path):
+def test_napcat_go_applies_allowed_patch_edits_while_ignoring_outside_runtime_paths(
+    tmp_path,
+):
     app = create_app(
         settings=Settings(
             trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}",
@@ -1921,7 +1923,9 @@ def test_napcat_go_ignores_run_state_patch_outside_runtime_paths(tmp_path):
     assert public["params"]["message"] == "Only runtime overlay changes persist."
     assert next_run_state["activeScenario"]["scenarioId"] == "observatory"
     assert next_run_state["meta"]["schemaVersion"] == "0.1"
-    assert "events" not in next_run_state["worldState"]["overlay"]
+    assert next_run_state["worldState"]["overlay"]["events"] == [
+        {"id": "evt_1", "summary": "A bell rang."}
+    ]
 
 
 def test_napcat_go_records_controls_without_sending_control_labels(tmp_path):

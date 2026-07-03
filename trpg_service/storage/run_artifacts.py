@@ -319,12 +319,27 @@ def register_next_run_after_turn(
             validation.safe_visible_output_allowed
         )
         if not validation.ok:
-            state_evolution["reason"] = "run_state_patch_rejected"
             state_evolution["rejectedReasonCodes"] = list(validation.reasons)
             if not validation.safe_visible_output_allowed:
+                state_evolution["reason"] = "run_state_patch_rejected"
                 state_evolution["strictHold"] = True
                 return PersistTurnResult(artifact_id=None, held=True)
-        elif _accepted_patch_has_state_effect(validation.accepted_patch):
+            if validation.accepted_patch is not None and _accepted_patch_has_state_effect(
+                validation.accepted_patch
+            ):
+                state_evolution["reason"] = "partially_applied"
+            else:
+                state_evolution["reason"] = "run_state_patch_rejected"
+        if validation.ok or state_evolution["reason"] == "partially_applied":
+            if not _accepted_patch_has_state_effect(validation.accepted_patch):
+                if validation.ok:
+                    state_evolution["reason"] = "accepted_empty"
+                continue_processing_patch = False
+            else:
+                continue_processing_patch = True
+        else:
+            continue_processing_patch = False
+        if continue_processing_patch:
             apply_run_state_patch(run_state, validation.accepted_patch, turn_seq=turn_seq)
             changed_content_extensions = _changed_content_extensions(
                 before_content_extensions,
@@ -343,13 +358,14 @@ def register_next_run_after_turn(
                 )
                 return None
             state_evolution["stateEvolved"] = True
-            state_evolution["reason"] = "state_evolved"
-        else:
-            state_evolution["reason"] = "accepted_empty"
+            if state_evolution["reason"] != "partially_applied":
+                state_evolution["reason"] = "state_evolved"
     if (
         strict_state
         and state_evolution["patchSupplied"]
-        and state_evolution["reason"] in {"run_state_patch_rejected", "accepted_empty"}
+        and state_evolution["reason"]
+        in {"run_state_patch_rejected", "accepted_empty", "partially_applied"}
+        and state_evolution["rejectedReasonCodes"]
     ):
         state_evolution["strictHold"] = True
         return PersistTurnResult(artifact_id=None, held=True)

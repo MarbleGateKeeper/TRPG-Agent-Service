@@ -27,6 +27,7 @@ RUN_STATE_PATCH_RELATION_DUPLICATE_ID = "run_state_patch_relation_duplicate_id"
 RUN_STATE_PATCH_RELATION_MISSING_NUMERIC_TRACE = (
     "run_state_patch_relation_missing_numeric_trace"
 )
+RUN_STATE_PATCH_RELATION_GROUP_REJECTED = "run_state_patch_relation_group_rejected"
 MISSING_MANDATORY_RULE_CALL = "missing_mandatory_rule_call"
 MISSING_NUMERIC_RESOLUTION = "missing_numeric_resolution"
 
@@ -140,10 +141,12 @@ def validate_run_state_patch(
         return _rejected_result(shape_issues)
 
     semantic_issues: list[RunStatePatchIssue] = []
+    accepted_entries: list[tuple[dict, tuple[str | int, ...]]] = []
+    relation_issue_seen = False
     projected_relations = _initial_entity_relations_projection(run_state)
     rule_trace_entries = tuple(patch.get("ruleTrace", ()))
     for edit, path_tokens in shaped_edits:
-        semantic_issues.extend(
+        edit_issues = list(
             _validate_edit_semantics(
                 run_state=run_state,
                 edit=edit,
@@ -153,9 +156,33 @@ def validate_run_state_patch(
                 rule_trace_entries=rule_trace_entries,
             )
         )
+        if edit_issues:
+            semantic_issues.extend(edit_issues)
+            if _is_entity_relations_tokens(path_tokens):
+                relation_issue_seen = True
+        else:
+            accepted_entries.append((edit, path_tokens))
+
+    if relation_issue_seen:
+        still_accepted: list[tuple[dict, tuple[str | int, ...]]] = []
+        for edit, path_tokens in accepted_entries:
+            if _is_entity_relations_tokens(path_tokens):
+                issue = RunStatePatchIssue(
+                    reason=RUN_STATE_PATCH_RELATION_GROUP_REJECTED,
+                    path=edit.get("path"),
+                    message=(
+                        "entityRelations edits are rejected as a group when any "
+                        "relation edit fails."
+                    ),
+                    edit=edit,
+                )
+                semantic_issues.append(issue)
+            else:
+                still_accepted.append((edit, path_tokens))
+        accepted_entries = still_accepted
 
     if semantic_issues:
-        return _rejected_result(semantic_issues)
+        return _partial_result(patch, accepted_entries, semantic_issues)
 
     return RunStatePatchValidationResult(
         ok=True,
@@ -1561,6 +1588,37 @@ def _rejected_result(issues: list[RunStatePatchIssue]) -> RunStatePatchValidatio
     return RunStatePatchValidationResult(
         ok=False,
         accepted_patch=None,
+        rejected_edits=_rejected_edits(issues),
+        reasons=_unique_reasons(issues),
+        audit_trace=_rejection_trace(issues),
+        safe_visible_output_allowed=safe_visible_output_allowed,
+    )
+
+
+def _is_entity_relations_tokens(path_tokens) -> bool:
+    return bool(path_tokens) and path_tokens[0] == _ENTITY_RELATIONS_ROOT
+
+
+def _partial_result(
+    patch: dict,
+    accepted_entries: list[tuple[dict, tuple[str | int, ...]]],
+    issues: list[RunStatePatchIssue],
+) -> RunStatePatchValidationResult:
+    safe_visible_output_allowed = not any(
+        issue.reason in _VISIBLE_OUTPUT_UNSAFE_REASONS or issue.visible_output_unsafe
+        for issue in issues
+    )
+    accepted_patch = None
+    if accepted_entries and safe_visible_output_allowed:
+        accepted_patch = {
+            "edits": deepcopy([edit for edit, _tokens in accepted_entries]),
+        }
+        rule_trace = patch.get("ruleTrace")
+        if isinstance(rule_trace, list) and rule_trace:
+            accepted_patch["ruleTrace"] = deepcopy(rule_trace)
+    return RunStatePatchValidationResult(
+        ok=False,
+        accepted_patch=accepted_patch,
         rejected_edits=_rejected_edits(issues),
         reasons=_unique_reasons(issues),
         audit_trace=_rejection_trace(issues),

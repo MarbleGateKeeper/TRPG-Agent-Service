@@ -1503,6 +1503,46 @@ def test_register_next_run_records_state_evolved_true_on_accepted_patch(
     assert evolution["rejectedReasonCodes"] == []
 
 
+def test_partial_patch_applies_accepted_edits_and_audits_rejections(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run_state = base_run_state(
+        party=[
+            {
+                "id": "pc1",
+                "stats": {"hp": 5},
+                "resourceRanges": {"hp": {"min": 0, "max": 10}},
+            }
+        ]
+    )
+    run, _artifact = create_run_from_state(db_session, tmp_path, run_state)
+
+    next_artifact = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="Rain starts, but Lin endures.")],
+        run_state_patch={
+            "edits": [
+                {"op": "set", "path": "worldState.overlay.weather", "value": "rain"},
+                {"op": "set", "path": "party[0].stats.hp", "value": 999},
+            ]
+        },
+    )
+    next_artifact = persisted_artifact(db_session, next_artifact)
+    package = read_run_package(next_artifact.path)
+    assert package["gm_state"]["worldState"]["overlay"]["weather"] == "rain"
+    assert package["gm_state"]["party"][0]["stats"]["hp"] == 5
+
+    evolution = read_state_evolution(next_artifact.path)
+    assert evolution["stateEvolved"] is True
+    assert evolution["reason"] == "partially_applied"
+    assert RUN_STATE_PATCH_PARTY_RANGE_VIOLATION in evolution["rejectedReasonCodes"]
+
+
 def test_state_evolution_member_never_contains_player_text(
     db_session,
     artifact_root,
