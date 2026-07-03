@@ -40,13 +40,13 @@ def conversation_health_with_current_inbound(
     if clean_message_id not in covered_ids:
         unsummarized += 1
         inbound_ids.append(clean_message_id)
-    inbound_ids = inbound_ids[-5:]
     return _conversation_health_entry(
         workspace,
         total_inbound=total_inbound,
         uncovered_ids=inbound_ids,
         recommended_threshold=recommended_threshold,
         required_threshold=required_threshold,
+        unsummarized=unsummarized,
     )
 
 
@@ -57,8 +57,10 @@ def _conversation_health_entry(
     uncovered_ids: list[str],
     recommended_threshold: int,
     required_threshold: int,
+    unsummarized: int | None = None,
 ) -> dict:
-    unsummarized = len(uncovered_ids)
+    if unsummarized is None:
+        unsummarized = len(uncovered_ids)
     return {
         "totalInboundEvents": total_inbound,
         "unsummarizedInboundEvents": unsummarized,
