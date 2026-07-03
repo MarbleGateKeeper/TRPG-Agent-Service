@@ -14,6 +14,7 @@ from trpg_service.artifact_packages.contracts import (
     package_satisfies_contract,
 )
 from trpg_service.runners.prepare_lobby import PrepareLobbyError, load_scenario_bundle_lobby
+from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.repositories import get_artifact
 from trpg_service.stage_sessions.artifact_visibility import artifact_visible_to_workspace
@@ -22,6 +23,7 @@ from trpg_service.stage_sessions.artifact_visibility import artifact_visible_to_
 @dataclass
 class PrepareStageTools:
     engine: Engine
+    artifact_root: Path | None = None
 
     def tool_handlers(self) -> dict:
         return {
@@ -51,7 +53,7 @@ class PrepareStageTools:
                     "reason": "artifact_not_found",
                     "artifactId": artifact_id,
                 }
-            if not _artifact_satisfies_scenario_to_prepare(artifact):
+            if not _artifact_satisfies_scenario_to_prepare(artifact, self._artifact_root()):
                 return {
                     "ok": False,
                     "reason": "invalid_scenario_bundle",
@@ -63,7 +65,7 @@ class PrepareStageTools:
             source_scenario = {
                 "artifactId": artifact.id,
                 "scenarioId": self._scenario_id_from_artifact(artifact),
-                "path": artifact.path,
+                "path": self._artifact_path_value(artifact),
             }
         prepare_workspace = workspace.setdefault("prepareWorkspace", {})
         prepare_workspace["sourceScenario"] = source_scenario
@@ -96,7 +98,7 @@ class PrepareStageTools:
                     "reason": "unreadable_source_scenario",
                     "artifactId": artifact_id,
                 }
-            if not _artifact_satisfies_scenario_to_prepare(artifact):
+            if not _artifact_satisfies_scenario_to_prepare(artifact, self._artifact_root()):
                 return {
                     "ok": False,
                     "reason": "invalid_scenario_bundle",
@@ -108,7 +110,7 @@ class PrepareStageTools:
             source_scenario = {
                 "artifactId": artifact.id,
                 "scenarioId": self._scenario_id_from_artifact(artifact),
-                "path": artifact.path,
+                "path": self._artifact_path_value(artifact),
             }
         try:
             bundle = load_scenario_bundle_lobby(Path(source_scenario["path"]))
@@ -164,22 +166,34 @@ class PrepareStageTools:
         artifact_id = source_scenario.get("artifactId")
         return artifact_id.strip() if isinstance(artifact_id, str) and artifact_id.strip() else None
 
+    def _artifact_root(self) -> Path:
+        if self.artifact_root is not None:
+            return Path(self.artifact_root)
+        if self.engine.url.database is not None:
+            return Path(self.engine.url.database).parent / "artifacts"
+        return Path("artifacts")
+
+    def _artifact_path_value(self, artifact) -> str:
+        if artifact.path.startswith("memory://"):
+            return artifact.path
+        return str(artifact_abs_path(artifact, self._artifact_root()))
+
 
 def _model_visible_source_scenario(source_scenario: dict) -> dict:
     return {key: value for key, value in source_scenario.items() if key != "path"}
 
 
-def _artifact_satisfies_scenario_to_prepare(artifact) -> bool:
+def _artifact_satisfies_scenario_to_prepare(artifact, artifact_root: Path) -> bool:
     if artifact.kind == "artifact-package":
-        return _artifact_package_satisfies_scenario_to_prepare(artifact)
+        return _artifact_package_satisfies_scenario_to_prepare(artifact, artifact_root)
     return artifact_satisfies_bundle_contract(artifact, SCENARIO_TO_PREPARE)
 
 
-def _artifact_package_satisfies_scenario_to_prepare(artifact) -> bool:
+def _artifact_package_satisfies_scenario_to_prepare(artifact, artifact_root: Path) -> bool:
     if artifact.path.startswith("memory://"):
         return False
     try:
-        reader = ArtifactPackageReader(artifact.path)
+        reader = ArtifactPackageReader(artifact_abs_path(artifact, artifact_root))
         return package_satisfies_contract(
             reader,
             SCENARIO_TO_PREPARE_V2,

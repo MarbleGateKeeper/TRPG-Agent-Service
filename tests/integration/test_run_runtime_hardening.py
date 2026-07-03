@@ -36,6 +36,7 @@ from trpg_service.storage.run_artifacts import (
     register_initial_run_from_prepared_bundle,
     register_next_run_after_turn,
 )
+from tests.unit.test_run_artifacts import _resolve_test_artifact_path
 
 
 class RecordingProvider:
@@ -463,11 +464,12 @@ def _create_run_from_state(db_session, tmp_path: Path, run_state: dict):
 
 
 def _read_run_package(path: str | Path) -> dict:
-    with ZipFile(Path(path), "r") as archive:
+    resolved_path = _resolve_test_artifact_path(path)
+    with ZipFile(resolved_path, "r") as archive:
         gm_state_text = archive.read("runtime/current-gm.json").decode("utf-8")
         public_log_text = archive.read("runtime/session-log-public.json").decode("utf-8")
         return {
-            "gm_state": load_run_state(path),
+            "gm_state": load_run_state(resolved_path),
             "gm_overlay": json.loads(gm_state_text),
             "gm_state_text": gm_state_text,
             "public_log": json.loads(public_log_text),

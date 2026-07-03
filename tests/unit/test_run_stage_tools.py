@@ -9,6 +9,7 @@ from trpg_service.artifact_packages import (
 )
 from trpg_service.runners.run_context import load_run_state
 from trpg_service.stage_sessions.run_tools import RunStageTools
+from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import (
@@ -883,12 +884,16 @@ def test_start_run_from_prepared_bundle_registers_initial_run_and_binding(tmp_pa
             "bindingRunId": binding.run_id,
             "currentArtifactKind": current_artifact.kind,
             "currentArtifactPath": current_artifact.path,
+            "currentArtifactAbsPath": artifact_abs_path(
+                current_artifact,
+                tmp_path / "artifacts",
+            ),
         }
     assert stored["preparedBundleArtifactId"] == prepared_id
     assert stored["bindingTableId"] == result["tableId"]
     assert stored["bindingRunId"] == result["runId"]
     assert stored["currentArtifactKind"] == "artifact-package"
-    run_state = load_run_state(stored["currentArtifactPath"])
+    run_state = load_run_state(stored["currentArtifactAbsPath"])
     assert run_state["party"][0]["seatId"] == "s1"
 
 

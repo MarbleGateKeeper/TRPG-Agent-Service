@@ -425,6 +425,7 @@ def test_active_session_report_counts_sessions_without_workspace_private_text(tm
                 },
             )
         )
+        session.flush()
         for index in range(7):
             session.add(
                 StageSessionEventRecord(
@@ -483,6 +484,7 @@ def test_active_session_report_includes_operational_event_counters(tmp_path):
                 workspace={},
             )
         )
+        session.flush()
         for kind, payload in (
             ("model-error", {"errorType": "TimeoutError"}),
             ("tool-parse-failure", {"code": "malformed_json"}),
@@ -907,6 +909,7 @@ def test_failed_run_settlement_report_includes_patch_and_rule_failure_counts(tmp
                 },
             )
         )
+        session.flush()
         session.add(
             StageSessionEventRecord(
                 stage_session_id="stg_run_failed",
@@ -993,6 +996,7 @@ def test_failed_run_settlement_report_includes_delivery_and_rule_call_counters(t
                 workspace={},
             )
         )
+        session.flush()
         session.add(
             StageSessionEventRecord(
                 stage_session_id="stg_run_counters",
@@ -1043,6 +1047,7 @@ def test_failed_run_settlement_report_includes_runtime_context_counters(tmp_path
                 workspace={},
             )
         )
+        session.flush()
         session.add(
             StageSessionEventRecord(
                 stage_session_id="stg_run_runtime_context",

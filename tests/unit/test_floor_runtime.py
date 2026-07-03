@@ -13,6 +13,7 @@ from trpg_service.runners.locks import RunLockRegistry
 from trpg_service.runners.numeric_fallback import SeedMaterial, resolve_numeric
 from trpg_service.runners.run_turn_output import RunTurnOutput
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
+from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.repositories import (
     get_artifact,
     get_run,
@@ -877,7 +878,7 @@ async def test_go_does_not_persist_rejected_private_delivery_to_seat_log(
         persisted_run = get_run(session, run_id)
         artifact = get_artifact(session, persisted_run.current_run_artifact_id)
         assert artifact is not None
-        with ZipFile(artifact.path, "r") as archive:
+        with ZipFile(artifact_abs_path(artifact, artifact_root), "r") as archive:
             private_logs = [
                 json.loads(archive.read(name).decode("utf-8"))
                 for name in archive.namelist()
@@ -949,7 +950,7 @@ async def test_go_does_not_deliver_or_persist_public_private_context_leak(tmp_pa
         persisted_run = get_run(session, run_id)
         artifact = get_artifact(session, persisted_run.current_run_artifact_id)
         assert artifact is not None
-        with ZipFile(artifact.path, "r") as archive:
+        with ZipFile(artifact_abs_path(artifact, artifact_root), "r") as archive:
             public_log = archive.read("runtime/session-log-public.json").decode("utf-8")
             history_summary = (
                 archive.read("runtime/history-summary.json").decode("utf-8")
@@ -1022,7 +1023,7 @@ async def test_go_does_not_persist_patch_private_context_leak(tmp_path):
         persisted_run = get_run(session, run_id)
         artifact = get_artifact(session, persisted_run.current_run_artifact_id)
         assert artifact is not None
-        with ZipFile(artifact.path, "r") as archive:
+        with ZipFile(artifact_abs_path(artifact, artifact_root), "r") as archive:
             artifact_text = "".join(
                 archive.read(name).decode("utf-8")
                 for name in archive.namelist()

@@ -24,9 +24,11 @@ from trpg_service.floor.pacing import RUN_LEAD_IN
 from trpg_service.config import Settings
 from trpg_service.main import create_app
 from trpg_service.runners.run_context import load_run_state
+from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact, get_artifact
+from tests.unit.test_run_artifacts import base_run_state
 
 
 def make_client(tmp_path: Path) -> TestClient:
@@ -47,6 +49,31 @@ def add_artifact_record(app, kind: str, bundle_status: str = "not-bundle") -> st
         bundle_status=bundle_status,
         bundle_manifest=None,
         source={"type": "imported-local", "sourcePath": f"memory://{kind}"},
+    )
+    with session_scope(app.state.engine) as session:
+        return add_artifact(session, artifact).id
+
+
+def add_run_state_artifact_record(app) -> str:
+    artifact_root = Path(app.state.engine.url.database).parent / "artifacts"
+    artifact_root.mkdir(parents=True, exist_ok=True)
+    run_state_path = artifact_root / "bound.run.json"
+    run_state_path.write_text(
+        json.dumps(base_run_state(), ensure_ascii=False),
+        encoding="utf-8",
+    )
+    artifact = ArtifactRecord(
+        kind="run-json",
+        project_id=None,
+        path=str(run_state_path),
+        sha256="3" * 64,
+        size_bytes=run_state_path.stat().st_size,
+        schema_name="run-state",
+        validation_status="valid",
+        validation_report=None,
+        bundle_status="not-bundle",
+        bundle_manifest=None,
+        source={"type": "test", "sourcePath": str(run_state_path)},
     )
     with session_scope(app.state.engine) as session:
         return add_artifact(session, artifact).id
@@ -107,7 +134,7 @@ def artifact_file_path(app, artifact_id: str) -> Path:
     with session_scope(app.state.engine) as session:
         artifact = get_artifact(session, artifact_id)
         assert artifact is not None
-        return Path(artifact.path)
+        return artifact_abs_path(artifact, app.state.settings.trpg_artifact_root)
 
 
 def read_run_state_artifact(app, artifact_id: str) -> dict:
@@ -586,10 +613,11 @@ def write_rule_prepared_package_with_edits(path: Path) -> Path:
 
 
 def create_table_and_run(client: TestClient) -> tuple[str, str]:
+    artifact_id = add_run_state_artifact_record(client.app)
     table_id = client.post("/tables", json={"name": "Bound Table"}).json()["id"]
     run_id = client.post(
         "/runs",
-        json={"tableId": table_id, "preparedBundleArtifactId": "art_bound"},
+        json={"tableId": table_id, "preparedBundleArtifactId": artifact_id},
     ).json()["id"]
     return table_id, run_id
 

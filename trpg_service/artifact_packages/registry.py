@@ -6,14 +6,20 @@ from typing import Any
 from trpg_service.artifacts.hashing import sha256_file
 from trpg_service.artifacts.types import ArtifactKind, read_artifact_manifest
 from trpg_service.domain.enums import BundleStatus, ValidationStatus
+from trpg_service.storage.artifact_paths import relative_artifact_path
 from trpg_service.storage.models import ArtifactRecord
 
 
-def artifact_record_from_written_package(written, source_type: str) -> ArtifactRecord:
+def artifact_record_from_written_package(
+    written,
+    source_type: str,
+    artifact_root: str | Path,
+) -> ArtifactRecord:
     path = Path(written.path)
     manifest = _required_artifact_manifest(path)
     return _artifact_record_from_package_file(
         path=path,
+        stored_path=relative_artifact_path(path, artifact_root),
         sha256=sha256_file(path),
         size_bytes=path.stat().st_size,
         manifest=manifest,
@@ -24,11 +30,13 @@ def artifact_record_from_written_package(written, source_type: str) -> ArtifactR
 def artifact_record_from_imported_package(
     stored,
     source_type: str,
+    artifact_root: str | Path,
     manifest: dict[str, Any] | None = None,
 ) -> ArtifactRecord:
     manifest = manifest or _required_artifact_manifest(stored.path)
     return _artifact_record_from_package_file(
         path=stored.path,
+        stored_path=relative_artifact_path(stored.path, artifact_root),
         sha256=stored.sha256,
         size_bytes=stored.size_bytes,
         manifest=manifest,
@@ -46,6 +54,7 @@ def _required_artifact_manifest(path: str | Path) -> dict[str, Any]:
 def _artifact_record_from_package_file(
     *,
     path: Path,
+    stored_path: str,
     sha256: str,
     size_bytes: int,
     manifest: dict[str, Any],
@@ -55,7 +64,7 @@ def _artifact_record_from_package_file(
     return ArtifactRecord(
         kind=ArtifactKind.ARTIFACT_PACKAGE.value,
         project_id=None,
-        path=str(path),
+        path=stored_path,
         sha256=sha256,
         size_bytes=size_bytes,
         schema_name=None,

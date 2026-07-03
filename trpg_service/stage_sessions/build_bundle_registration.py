@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from trpg_service.artifacts.hashing import sha256_file
+from trpg_service.storage.artifact_paths import relative_artifact_path
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
 
@@ -19,6 +20,7 @@ class BuildArtifactRegistrar:
         draft_id: str,
         validation_report: dict,
         workspace: dict,
+        artifact_root: Path | None = None,
     ) -> ArtifactRecord:
         source = {
             "type": "build-world-stage",
@@ -28,7 +30,7 @@ class BuildArtifactRegistrar:
         artifact = ArtifactRecord(
             kind="artifact-package",
             project_id=None,
-            path=str(bundle_path),
+            path=_stored_path(bundle_path, artifact_root),
             sha256=sha256_file(bundle_path),
             size_bytes=bundle_path.stat().st_size,
             schema_name=None,
@@ -63,6 +65,7 @@ class BuildArtifactRegistrar:
         verification_report: dict,
         workspace: dict,
         source_verification: dict | None = None,
+        artifact_root: Path | None = None,
     ) -> ArtifactRecord:
         source = {
             "type": "build-world-stage",
@@ -74,7 +77,7 @@ class BuildArtifactRegistrar:
         artifact = ArtifactRecord(
             kind="artifact-package",
             project_id=None,
-            path=str(bundle_path),
+            path=_stored_path(bundle_path, artifact_root),
             sha256=sha256_file(bundle_path),
             size_bytes=bundle_path.stat().st_size,
             schema_name=None,
@@ -269,3 +272,9 @@ def _string_or_none(value) -> str | None:
         return None
     value = str(value).strip()
     return value or None
+
+
+def _stored_path(path: Path, artifact_root: Path | None) -> str:
+    if artifact_root is None:
+        return str(path)
+    return relative_artifact_path(path, artifact_root)

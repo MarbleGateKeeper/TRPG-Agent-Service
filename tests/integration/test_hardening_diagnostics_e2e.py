@@ -416,6 +416,7 @@ def _insert_rule_failure(session):
             },
         )
     )
+    session.flush()
     session.add(
         StageSessionEventRecord(
             stage_session_id="stg_run_failed_e2e",

@@ -6,6 +6,7 @@ import json
 import logging
 import re
 from collections import Counter
+from pathlib import Path, PurePosixPath
 from typing import Any
 from zipfile import BadZipFile, LargeZipFile, ZipFile
 
@@ -18,6 +19,7 @@ from trpg_service.build_workbench.playability import build_playability_diagnosti
 from trpg_service.build_workbench.readiness import build_workbench_readiness
 from trpg_service.diagnostic_redaction import redact_diagnostic_payload
 from trpg_service.stage_sessions.prepare_readiness import prepare_readiness_status
+from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import (
     ArtifactRecord,
@@ -209,6 +211,8 @@ def _stalled_prepare_report(engine: Engine) -> dict:
 
 
 def _failed_run_settlement_report(engine: Engine) -> dict:
+    artifact_root = _artifact_root_for_engine(engine)
+    artifact_search_root = _artifact_search_root_for_engine(engine)
     with session_scope(engine) as session:
         run_records = [
             _session_record_snapshot(record)
@@ -221,7 +225,7 @@ def _failed_run_settlement_report(engine: Engine) -> dict:
         events_by_session = _events_by_session(session)
         all_events = _all_event_snapshots(session)
         artifact_records = [
-            _artifact_record_snapshot(record)
+            _artifact_record_snapshot(record, artifact_root, artifact_search_root)
             for record in session.scalars(
                 select(ArtifactRecord)
                 .where(ArtifactRecord.kind == "artifact-package")
@@ -308,16 +312,16 @@ def _artifact_run_failure_summaries(records: list[dict]) -> list[dict]:
 
 def _run_state_package_audit_payloads(record: dict) -> list[dict]:
     payload: dict[str, Any] = {}
-    patch_trace = _read_zip_json_member(record["path"], "audit/patch-trace.json")
+    patch_trace = _read_zip_json_member(record["resolvedPath"], "audit/patch-trace.json")
     if patch_trace is not None:
         payload["patchTrace"] = patch_trace
-    rule_trace = _read_zip_json_member(record["path"], "audit/rule-trace.json")
+    rule_trace = _read_zip_json_member(record["resolvedPath"], "audit/rule-trace.json")
     if rule_trace is not None:
         payload["ruleTrace"] = rule_trace
     return [payload] if payload else []
 
 
-def _read_zip_json_member(path: str, member: str) -> Any | None:
+def _read_zip_json_member(path: str | Path, member: str) -> Any | None:
     try:
         with ZipFile(path, "r") as archive:
             return json.loads(archive.read(member).decode("utf-8"))
@@ -444,12 +448,17 @@ def _session_record_snapshot(record: StageSessionRecord) -> dict:
     }
 
 
-def _artifact_record_snapshot(record: ArtifactRecord) -> dict:
+def _artifact_record_snapshot(
+    record: ArtifactRecord,
+    artifact_root: Path,
+    artifact_search_root: Path,
+) -> dict:
     return {
         "id": record.id,
         "kind": record.kind,
         "validationStatus": record.validation_status,
         "path": record.path,
+        "resolvedPath": _resolved_artifact_path(record, artifact_root, artifact_search_root),
         "domainType": record.domain_type,
         "manifest": record.manifest if isinstance(record.manifest, dict) else {},
         "source": record.source if isinstance(record.source, dict) else {},
@@ -604,12 +613,42 @@ def _runtime_context_diagnostics_from_artifacts(records: list[dict]) -> list[dic
         if record["kind"] != "artifact-package" or record["domainType"] != "run-state":
             continue
         payload = _read_zip_json_member(
-            record["path"],
+            record["resolvedPath"],
             "audit/runtime-context-diagnostics.json",
         )
         if isinstance(payload, dict):
             diagnostics.append(payload)
     return diagnostics
+
+
+def _artifact_root_for_engine(engine: Engine) -> Path:
+    if engine.url.database is not None:
+        return Path(engine.url.database).parent / "artifacts"
+    return Path("artifacts")
+
+
+def _artifact_search_root_for_engine(engine: Engine) -> Path:
+    if engine.url.database is not None:
+        return Path(engine.url.database).parent
+    return Path(".")
+
+
+def _resolved_artifact_path(
+    record: ArtifactRecord,
+    artifact_root: Path,
+    artifact_search_root: Path,
+) -> Path:
+    resolved = artifact_abs_path(record, artifact_root)
+    raw_path = Path(record.path)
+    if (
+        resolved.exists()
+        or raw_path.is_absolute()
+        or record.path.startswith("memory://")
+    ):
+        return resolved
+    relative_pattern = PurePosixPath(*raw_path.parts).as_posix()
+    matches = sorted(artifact_search_root.glob(f"**/{relative_pattern}"))
+    return matches[0] if len(matches) == 1 else resolved
 
 
 def _runtime_context_summary(diagnostics_entries: list[dict]) -> dict:

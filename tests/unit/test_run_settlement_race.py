@@ -19,6 +19,7 @@ from trpg_service.storage.repositories import (
     get_artifact,
     get_run,
 )
+from trpg_service.storage.artifact_repository import artifact_abs_path
 from tests.unit.test_run_artifacts import base_run_state, create_run_from_state
 
 
@@ -45,11 +46,29 @@ def _seed_run(session, tmp_path):
     return create_run(session, table_id=table.id, current_run_artifact_id=art.id)
 
 
+def _seed_artifact(session, tmp_path, artifact_id: str):
+    return add_artifact(session, ArtifactRecord(
+        id=artifact_id,
+        kind="run-json",
+        project_id=None,
+        path=str(tmp_path / f"{artifact_id}.json"),
+        sha256="9" * 64,
+        size_bytes=1,
+        schema_name="run-state",
+        validation_status="valid",
+        validation_report=None,
+        bundle_status="not-bundle",
+        bundle_manifest=None,
+        source={"type": "t"},
+    ))
+
+
 def test_advance_commits_only_when_expected_turn_index_matches(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'cas.db'}")
     create_tables(engine)
     with session_scope(engine) as session:
         run = _seed_run(session, tmp_path)
+        _seed_artifact(session, tmp_path, "art_next")
         ok = advance_run_current_artifact(
             session, run, artifact_id="art_next",
             expected_turn_index=0, turn_key="k1",
@@ -66,6 +85,7 @@ def test_advance_rejects_stale_expected_turn_index(tmp_path):
     create_tables(engine)
     with session_scope(engine) as session:
         run = _seed_run(session, tmp_path)
+        _seed_artifact(session, tmp_path, "art_a")
         advance_run_current_artifact(session, run, "art_a", 0, "k1")
         stale = advance_run_current_artifact(session, run, "art_b", 0, "k2")
         assert stale is False
@@ -87,6 +107,7 @@ def test_advance_refreshes_stale_losing_run_object(tmp_path):
 
         with session_scope(engine) as winner_session:
             winner_run = get_run(winner_session, run_id)
+            _seed_artifact(winner_session, tmp_path, "art_winner")
             assert advance_run_current_artifact(winner_session, winner_run, "art_winner", 0, "winner")
 
         lost = advance_run_current_artifact(stale_session, stale_run, "art_loser", 0, "loser")
@@ -233,9 +254,10 @@ def test_cas_loser_leaves_no_orphan_and_keeps_winner_intact(tmp_path):
             assert winner is not None
             assert winner.artifact_id is not None
             winner_artifact = get_artifact(winner_session, winner.artifact_id)
-            winner_path = Path(winner_artifact.path)
+            winner_path = artifact_abs_path(winner_artifact, artifact_root)
             winner_bytes = winner_path.read_bytes()
             winner_sha = winner_artifact.sha256
+            winner_db_path = winner_artifact.path
 
         loser = register_next_run_after_turn(
             session=stale_session,
@@ -260,12 +282,12 @@ def test_cas_loser_leaves_no_orphan_and_keeps_winner_intact(tmp_path):
     assert winner_path.read_bytes() == winner_bytes
     with session_scope(engine) as session:
         current_artifact = get_artifact(session, get_run(session, run_id).current_run_artifact_id)
-        assert current_artifact.path == str(winner_path)
+        assert current_artifact.path == winner_db_path
         assert current_artifact.sha256 == winner_sha
         artifact_rows = [
             artifact
             for artifact in session.query(ArtifactRecord).all()
             if artifact.domain_type == "run-state"
-            and Path(artifact.path).parent == artifact_root / "runs" / run_id
+            and Path(artifact.path).parent == Path("runs") / run_id
         ]
         assert len(artifact_rows) == 1

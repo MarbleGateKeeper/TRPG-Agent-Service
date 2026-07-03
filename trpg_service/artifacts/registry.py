@@ -12,6 +12,7 @@ from trpg_service.artifacts.types import (
 )
 from trpg_service.artifact_packages.registry import artifact_record_from_imported_package
 from trpg_service.domain.enums import BundleStatus, ValidationStatus
+from trpg_service.storage.artifact_paths import relative_artifact_path
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
 
@@ -51,6 +52,7 @@ class ArtifactRegistry:
             artifact = artifact_record_from_imported_package(
                 stored,
                 source_type,
+                self.store.root,
                 artifact_manifest,
             )
             artifact.source = {
@@ -92,7 +94,7 @@ class ArtifactRegistry:
         artifact = ArtifactRecord(
             kind=kind.value,
             project_id=None,
-            path=str(stored.path),
+            path=relative_artifact_path(stored.path, self.store.root),
             sha256=stored.sha256,
             size_bytes=stored.size_bytes,
             schema_name=None,

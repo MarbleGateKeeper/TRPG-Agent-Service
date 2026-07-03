@@ -27,6 +27,7 @@ from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
 from trpg_service.stage_sessions.build_ledger_tools import StageBuildLedgerTools
 from trpg_service.stage_sessions.build_tools import StageBuildTools
 from trpg_service.stage_sessions.prepare_bundle_tools import StagePrepareBundleTools
+from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import (
@@ -1526,7 +1527,10 @@ def test_app_run_started_by_stage_session_accepts_group_messages_and_go(tmp_path
     with session_scope(app.state.engine) as session:
         run_artifact = get_artifact(session, run["currentRunArtifactId"])
         assert run_artifact is not None
-        run_artifact_path = run_artifact.path
+        run_artifact_path = artifact_abs_path(
+            run_artifact,
+            app.state.settings.trpg_artifact_root,
+        )
     run_state = load_run_state(run_artifact_path)
     run_request = [request for request in provider.requests if request.purpose == "run"][0]
     runtime_context = json.loads(run_request.messages[1]["content"])["runtimeContext"]

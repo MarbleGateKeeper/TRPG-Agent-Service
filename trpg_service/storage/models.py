@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import JSON, DateTime, Index, Integer, String, Text
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -19,18 +19,20 @@ class Base(DeclarativeBase):
 
 class ArtifactRecord(Base):
     __tablename__ = "artifacts"
+    __table_args__ = (
+        Index("ix_artifacts_kind_domain_type", "kind", "domain_type"),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("art"))
     kind: Mapped[str] = mapped_column(String(64), nullable=False)
     project_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Relative POSIX path under the configured artifact root; memory:// sentinels
+    # are allowed for in-memory test artifacts until the legacy test path is gone.
     path: Mapped[str] = mapped_column(Text, nullable=False)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
-    schema_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
     validation_status: Mapped[str] = mapped_column(String(32), nullable=False)
     validation_report: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    bundle_status: Mapped[str] = mapped_column(String(32), nullable=False)
-    bundle_manifest: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     package_format_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
     package_kind: Mapped[str | None] = mapped_column(String(64), nullable=True)
     domain_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -40,16 +42,66 @@ class ArtifactRecord(Base):
     manifest: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     group_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     owner_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    stage_session_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    stage_session_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("stage_sessions.id"),
+        nullable=True,
+    )
     source: Mapped[dict] = mapped_column(JSON, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    def __init__(self, **kwargs):
+        bundle_manifest = kwargs.pop("bundle_manifest", None)
+        self._legacy_bundle_status_value = kwargs.pop("bundle_status", None)
+        self._legacy_schema_name_value = kwargs.pop("schema_name", None)
+        if bundle_manifest is not None and kwargs.get("manifest") is None:
+            kwargs["manifest"] = bundle_manifest
+        super().__init__(**kwargs)
+
+    def __getattr__(self, name: str):
+        if name == "bundle_status":
+            return self._legacy_bundle_status()
+        if name == "bundle_manifest":
+            return self.manifest if _is_legacy_bundle_manifest(self.manifest) else None
+        if name == "schema_name":
+            if self._legacy_schema_name_value is not None:
+                return self._legacy_schema_name_value
+            return self.domain_type
+        raise AttributeError(name)
+
+    def _legacy_bundle_status(self) -> str:
+        explicit = getattr(self, "_legacy_bundle_status_value", None)
+        if explicit is not None:
+            return str(explicit)
+        if _is_legacy_bundle_manifest(self.manifest):
+            return "valid"
+        if self.kind in {
+            "scenario-bundle",
+            "prepared-bundle",
+            "background-package",
+            "rule-package",
+        }:
+            return "valid" if self.validation_status != "invalid" else "invalid"
+        if self.kind == "artifact-package" and self.domain_type in {
+            "scenario",
+            "prepared-session",
+            "background-package",
+            "rule-package",
+        }:
+            return "valid" if self.validation_status != "invalid" else "invalid"
+        return "not-bundle"
 
 
 class ArtifactDeliveryRecord(Base):
     __tablename__ = "artifact_deliveries"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("del"))
-    artifact_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    artifact_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("artifacts.id"),
+        nullable=False,
+        index=True,
+    )
     group_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="proposed", index=True)
@@ -70,9 +122,21 @@ class TableRecord(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("tbl"))
     project_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
-    scenario_artifact_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    session_artifact_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    prepared_bundle_artifact_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    scenario_artifact_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("artifacts.id"),
+        nullable=True,
+    )
+    session_artifact_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("artifacts.id"),
+        nullable=True,
+    )
+    prepared_bundle_artifact_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("artifacts.id"),
+        nullable=True,
+    )
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="lobby")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -81,8 +145,18 @@ class RunRecord(Base):
     __tablename__ = "runs"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("run"))
-    table_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    current_run_artifact_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    table_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("tables.id"),
+        nullable=False,
+        index=True,
+    )
+    current_run_artifact_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("artifacts.id"),
+        nullable=False,
+        index=True,
+    )
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="ready")
     turn_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     last_applied_turn_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
@@ -120,6 +194,14 @@ class StageSessionRecord(Base):
             unique=True,
             sqlite_where=(stage == "build-world") & (status == "active"),
         ),
+        Index(
+            "ix_stage_sessions_stage_scope_group_user_status",
+            "stage",
+            "scope",
+            "group_id",
+            "user_id",
+            "status",
+        ),
     )
 
 
@@ -127,7 +209,12 @@ class BuildWorkbenchTokenRecord(Base):
     __tablename__ = "build_workbench_tokens"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("bwt"))
-    stage_session_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    stage_session_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("stage_sessions.id"),
+        nullable=False,
+        index=True,
+    )
     token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
     token_type: Mapped[str] = mapped_column(String(32), nullable=False, default="owner")
     group_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
@@ -142,7 +229,12 @@ class StageSessionEventRecord(Base):
     __tablename__ = "stage_session_events"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("sev"))
-    stage_session_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    stage_session_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("stage_sessions.id"),
+        nullable=False,
+        index=True,
+    )
     kind: Mapped[str] = mapped_column(String(64), nullable=False)
     payload: Mapped[dict] = mapped_column(JSON, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -163,15 +255,39 @@ class StageRouteBindingRecord(Base):
         default=utcnow,
         onupdate=utcnow,
     )
+    __table_args__ = (
+        Index(
+            "uq_active_group_stage_route",
+            "route_type",
+            "group_id",
+            unique=True,
+            sqlite_where=(route_type == "group") & (status == "active"),
+        ),
+        Index(
+            "uq_active_private_stage_route",
+            "route_type",
+            "user_id",
+            unique=True,
+            sqlite_where=(route_type == "private") & (status == "active"),
+        ),
+    )
 
 
 class OutboxRecord(Base):
     __tablename__ = "outbox"
+    __table_args__ = (
+        Index("ix_outbox_status_next_retry_at", "status", "next_retry_at"),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("out"))
     delivery: Mapped[dict] = mapped_column(JSON, nullable=False)
     action: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    run_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    run_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("runs.id"),
+        nullable=True,
+        index=True,
+    )
     turn_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -220,7 +336,12 @@ class InboundQueueRecord(Base):
     route_stage: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     route_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending", index=True)
-    processing_job_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    processing_job_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("processing_jobs.id", deferrable=True, initially="DEFERRED"),
+        nullable=True,
+        index=True,
+    )
     text: Mapped[str] = mapped_column(Text, nullable=False, default="")
     raw: Mapped[dict] = mapped_column(JSON, nullable=False)
     attachments: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
@@ -256,8 +377,18 @@ class NapCatBindingRecord(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("ncb"))
     adapter: Mapped[str] = mapped_column(String(32), nullable=False, default="napcat")
     group_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
-    table_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    run_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    table_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("tables.id"),
+        nullable=False,
+        index=True,
+    )
+    run_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("runs.id"),
+        nullable=False,
+        index=True,
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -272,8 +403,18 @@ class SeatBindingRecord(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("seat"))
     platform: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     group_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    table_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    run_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    table_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("tables.id"),
+        nullable=False,
+        index=True,
+    )
+    run_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("runs.id"),
+        nullable=False,
+        index=True,
+    )
     user_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     seat_key: Mapped[str] = mapped_column(String(32), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="active")
@@ -283,3 +424,19 @@ class SeatBindingRecord(Base):
         default=utcnow,
         onupdate=utcnow,
     )
+    __table_args__ = (
+        Index(
+            "uq_active_seat_binding",
+            "platform",
+            "table_id",
+            "run_id",
+            "user_id",
+            unique=True,
+            sqlite_where=(status == "active"),
+        ),
+        Index("ix_seat_bindings_platform_user_status", "platform", "user_id", "status"),
+    )
+
+
+def _is_legacy_bundle_manifest(value: object) -> bool:
+    return isinstance(value, dict) and "bundleType" in value

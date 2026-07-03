@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 import pytest
@@ -13,7 +14,8 @@ from trpg_service.floor.pacing import ModelPacingArbiter
 from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
-from trpg_service.storage.models import StageSessionRecord
+from trpg_service.storage.artifact_repository import artifact_abs_path
+from trpg_service.storage.models import RunRecord, StageSessionRecord
 from trpg_service.storage.repositories import (
     append_stage_session_event,
     get_artifact,
@@ -35,11 +37,23 @@ def make_settings(tmp_path, **overrides) -> Settings:
     return Settings(_env_file=None, **values)
 
 
-def make_memory_runtime_app(tmp_path, **overrides):
-    app = create_app(settings=make_settings(tmp_path, **overrides))
+def configure_memory_runtime(app, tmp_path):
+    with session_scope(app.state.engine) as session:
+        run = session.scalars(select(RunRecord).order_by(RunRecord.created_at)).first()
+        if run is None:
+            run, _artifact = create_run_from_state(session, tmp_path, base_run_state())
+        table_id = run.table_id
+        run_id = run.id
+    app.state.floor_runtime.table_id = table_id
+    app.state.floor_runtime.run_id = run_id
     app.state.floor_runtime.context_resolver = None
     app.state.floor_runtime.run_state_store = None
     return app
+
+
+def make_memory_runtime_app(tmp_path, **overrides):
+    app = create_app(settings=make_settings(tmp_path, **overrides))
+    return configure_memory_runtime(app, tmp_path)
 
 
 def _store_run(tmp_path, run_state):
@@ -55,7 +69,10 @@ def _read_artifact_package(engine, artifact_id: str) -> dict:
     with session_scope(engine) as session:
         artifact = get_artifact(session, artifact_id)
         assert artifact is not None
-        artifact_path = artifact.path
+        artifact_path = artifact_abs_path(
+            artifact,
+            Path(engine.url.database).parent / "artifacts",
+        )
     return read_run_package(artifact_path)
 
 
@@ -1191,9 +1208,7 @@ def test_napcat_websocket_receipt_accepts_onebot_retcode_success(tmp_path):
 
 def test_napcat_websocket_persists_outbox_actions_and_receipts(tmp_path):
     settings = make_settings(tmp_path)
-    app = create_app(settings=settings)
-    app.state.floor_runtime.context_resolver = None
-    app.state.floor_runtime.run_state_store = None
+    app = configure_memory_runtime(create_app(settings=settings), tmp_path)
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
@@ -1250,9 +1265,7 @@ def test_napcat_websocket_persists_outbox_actions_and_receipts(tmp_path):
 def test_napcat_websocket_replays_only_pending_outbox_after_restart(tmp_path):
     db_url = f"sqlite:///{tmp_path / 'service.db'}"
     settings = make_settings(tmp_path, trpg_db_url=db_url)
-    app = create_app(settings=settings)
-    app.state.floor_runtime.context_resolver = None
-    app.state.floor_runtime.run_state_store = None
+    app = configure_memory_runtime(create_app(settings=settings), tmp_path)
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
@@ -1290,9 +1303,10 @@ def test_napcat_websocket_replays_only_pending_outbox_after_restart(tmp_path):
         public, private = receive_run_turn_outputs(websocket)
         websocket.send_json({"status": "ok", "echo": public["echo"]})
 
-    restarted_app = create_app(settings=make_settings(tmp_path, trpg_db_url=db_url))
-    restarted_app.state.floor_runtime.context_resolver = None
-    restarted_app.state.floor_runtime.run_state_store = None
+    restarted_app = configure_memory_runtime(
+        create_app(settings=make_settings(tmp_path, trpg_db_url=db_url)),
+        tmp_path,
+    )
     restarted_client = TestClient(restarted_app)
 
     with restarted_client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
@@ -1451,9 +1465,10 @@ def test_napcat_websocket_blank_segment_message_is_not_batched(tmp_path):
 
 def test_napcat_websocket_deduplicates_replayed_inbound_message_ids_after_restart(tmp_path):
     db_url = f"sqlite:///{tmp_path / 'service.db'}"
-    app = create_app(settings=make_settings(tmp_path, trpg_db_url=db_url))
-    app.state.floor_runtime.context_resolver = None
-    app.state.floor_runtime.run_state_store = None
+    app = configure_memory_runtime(
+        create_app(settings=make_settings(tmp_path, trpg_db_url=db_url)),
+        tmp_path,
+    )
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
@@ -1480,9 +1495,10 @@ def test_napcat_websocket_deduplicates_replayed_inbound_message_ids_after_restar
             }
         )
 
-    restarted_app = create_app(settings=make_settings(tmp_path, trpg_db_url=db_url))
-    restarted_app.state.floor_runtime.context_resolver = None
-    restarted_app.state.floor_runtime.run_state_store = None
+    restarted_app = configure_memory_runtime(
+        create_app(settings=make_settings(tmp_path, trpg_db_url=db_url)),
+        tmp_path,
+    )
     restarted_app.state.floor_runtime.provider = RecordingProvider()
     restarted_client = TestClient(restarted_app)
 
@@ -1527,9 +1543,7 @@ def test_napcat_websocket_uses_configured_fake_provider_response(tmp_path):
         tmp_path,
         fake_run_response="〔公开〕Configured public.\n〔私·s1〕Configured private.",
     )
-    app = create_app(settings=settings)
-    app.state.floor_runtime.context_resolver = None
-    app.state.floor_runtime.run_state_store = None
+    app = configure_memory_runtime(create_app(settings=settings), tmp_path)
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
@@ -1616,5 +1630,6 @@ def test_napcat_websocket_provider_failure_returns_group_error_without_losing_ba
     assert "/go" in error["params"]["message"]
     assert "provider unavailable" not in error["params"]["message"]
     assert "RuntimeError" not in error["params"]["message"]
-    assert app.state.floor_runtime.batcher.open_batches["run_1"].message_ids == ["411"]
+    run_id = app.state.floor_runtime.run_id
+    assert app.state.floor_runtime.batcher.open_batches[run_id].message_ids == ["411"]
     assert client.get("/outbox").json()["items"] == []

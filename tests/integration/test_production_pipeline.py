@@ -1,13 +1,16 @@
 import json
 
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.config import Settings
 from trpg_service.main import create_app
 from trpg_service.storage.db import session_scope
+from trpg_service.storage.models import RunRecord
 from trpg_service.storage.repositories import get_outbox_item
 from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
+from tests.unit.test_run_artifacts import base_run_state, create_run_from_state
 
 
 def make_settings(tmp_path, **overrides) -> Settings:
@@ -21,6 +24,14 @@ def make_settings(tmp_path, **overrides) -> Settings:
 
 def make_memory_runtime_app(tmp_path, **overrides):
     app = create_app(settings=make_settings(tmp_path, **overrides))
+    with session_scope(app.state.engine) as session:
+        run = session.scalars(select(RunRecord).order_by(RunRecord.created_at)).first()
+        if run is None:
+            run, _artifact = create_run_from_state(session, tmp_path, base_run_state())
+        table_id = run.table_id
+        run_id = run.id
+    app.state.floor_runtime.table_id = table_id
+    app.state.floor_runtime.run_id = run_id
     app.state.floor_runtime.context_resolver = None
     app.state.floor_runtime.run_state_store = None
     return app

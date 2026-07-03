@@ -4,6 +4,7 @@ from zipfile import ZipFile
 
 from trpg_service.artifacts.registry import ArtifactRegistry
 from trpg_service.artifacts.types import ArtifactKind
+from trpg_service.storage.artifact_repository import artifact_abs_path
 
 
 class FakeBundleBridge:
@@ -48,7 +49,7 @@ def test_import_prepared_bundle_registers_valid_artifact(db_session, artifact_ro
     assert artifact.kind == ArtifactKind.PREPARED_BUNDLE.value
     assert artifact.bundle_status == "valid"
     assert artifact.validation_status == "skipped"
-    assert Path(artifact.path).exists()
+    assert artifact_abs_path(artifact, artifact_root).exists()
 
 
 def test_import_bundle_uses_manifest_contract_over_filename(
@@ -110,4 +111,4 @@ def test_import_background_package_bundle_uses_manifest_contract(
     assert artifact.bundle_status == "valid"
     assert artifact.validation_status == "skipped"
     assert artifact.bundle_manifest == manifest
-    assert bundle_bridge.verified_paths == [Path(artifact.path)]
+    assert bundle_bridge.verified_paths == [artifact_abs_path(artifact, artifact_root)]

@@ -17,6 +17,7 @@ from trpg_service.runners.run_state_validation import (
     RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,
 )
 from trpg_service.runners.run_turn import RunTurnRunner
+from trpg_service.storage.artifact_repository import artifact_abs_path
 
 
 def _run_state_with_party() -> dict:
@@ -118,7 +119,7 @@ async def test_last_turn_validation_is_injected_into_next_turn_prompt(
         input_artifact_ids=["prepared.storm-gate", "run_art"],
         messages=[{"seat": "s1", "channel": "public", "text": "I check the wound."}],
         prepared_bundle_paths=[package],
-        current_run_state_path=artifact.path,
+        current_run_state_path=artifact_abs_path(artifact, artifact_root),
     )
 
     user_prompt = provider.requests[0].messages[1]["content"]

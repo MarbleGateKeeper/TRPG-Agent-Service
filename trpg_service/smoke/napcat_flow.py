@@ -14,6 +14,7 @@ from trpg_service.config import Settings
 from trpg_service.main import create_app
 from trpg_service.smoke._fixtures import write_v2_prepared_session_fixture
 from trpg_service.storage.db import session_scope
+from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact, get_artifact
 from trpg_service.storage.stage_routes import StageRouteBindingStore
@@ -319,6 +320,17 @@ def _register_artifact_package(
         return artifact.id
 
 
+def _artifact_root_for_app(app: Any) -> Path:
+    settings = getattr(app.state, "settings", None)
+    if settings is not None:
+        return settings.trpg_artifact_root
+
+    database = app.state.engine.url.database
+    if database:
+        return Path(database).parent / "artifacts"
+    return Path("data/artifacts")
+
+
 def _read_run_prompt_diagnostics(app: Any, current_run_artifact_id: str | None) -> dict:
     diagnostics = {
         "available": False,
@@ -335,7 +347,7 @@ def _read_run_prompt_diagnostics(app: Any, current_run_artifact_id: str | None) 
         artifact = get_artifact(session, current_run_artifact_id)
         if artifact is None:
             return diagnostics
-        artifact_path = Path(artifact.path)
+        artifact_path = artifact_abs_path(artifact, _artifact_root_for_app(app))
 
     try:
         with ZipFile(artifact_path, "r") as archive:

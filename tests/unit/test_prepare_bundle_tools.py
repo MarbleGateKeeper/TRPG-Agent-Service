@@ -24,6 +24,7 @@ from trpg_service.artifact_packages.contracts import (
 from trpg_service.stage_sessions.prepare_bundle_tools import StagePrepareBundleTools
 from trpg_service.stage_sessions.material_tools import StageMaterialTools
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
+from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
 from tests.support.packages import write_v2_scenario_package
@@ -351,6 +352,7 @@ def add_scenario_artifact(engine, path: Path, manifest: dict) -> str:
 
 
 def prepared_artifacts(engine) -> list[dict]:
+    artifact_root = _artifact_root_for_engine(engine)
     with session_scope(engine) as session:
         records = session.scalars(
             select(ArtifactRecord).where(ArtifactRecord.domain_type == "prepared-session")
@@ -359,7 +361,7 @@ def prepared_artifacts(engine) -> list[dict]:
             {
                 "id": artifact.id,
                 "kind": artifact.kind,
-                "path": artifact.path,
+                "path": str(artifact_abs_path(artifact, artifact_root)),
                 "bundle_status": artifact.bundle_status,
                 "validation_status": artifact.validation_status,
                 "source": artifact.source,
@@ -373,6 +375,13 @@ def prepared_artifacts(engine) -> list[dict]:
             }
             for artifact in records
         ]
+
+
+def _artifact_root_for_engine(engine) -> Path:
+    database = engine.url.database
+    if database is None:
+        return Path("artifacts")
+    return Path(database).parent / "artifacts"
 
 
 def session_draft() -> dict:

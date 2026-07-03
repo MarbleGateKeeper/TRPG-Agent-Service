@@ -62,12 +62,24 @@ def test_create_run_from_prepared_bundle(db_session):
 
 
 def test_upsert_seat_binding_persists_private_message_context(db_session):
+    artifact = add_artifact(db_session, prepared_bundle_artifact())
+    table = create_table(
+        db_session,
+        name="Evening Table",
+        prepared_bundle_artifact_id=artifact.id,
+    )
+    run = create_run(
+        db_session,
+        table_id=table.id,
+        current_run_artifact_id=artifact.id,
+    )
+
     upsert_seat_binding(
         db_session,
         platform="napcat",
         group_id="100",
-        table_id="tbl_1",
-        run_id="run_1",
+        table_id=table.id,
+        run_id=run.id,
         user_id="200",
         seat_key="s1",
     )
@@ -76,8 +88,8 @@ def test_upsert_seat_binding_persists_private_message_context(db_session):
 
     assert loaded is not None
     assert loaded.group_id == "100"
-    assert loaded.table_id == "tbl_1"
-    assert loaded.run_id == "run_1"
+    assert loaded.table_id == table.id
+    assert loaded.run_id == run.id
     assert loaded.seat_key == "s1"
 
 

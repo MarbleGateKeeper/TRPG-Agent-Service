@@ -20,7 +20,8 @@ from trpg_service.build_workbench.review_blocks import (
 from trpg_service.stage_sessions.build_bundle_registration import BuildArtifactRegistrar
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
-from trpg_service.storage.models import ArtifactRecord
+from trpg_service.storage.artifact_repository import artifact_abs_path
+from trpg_service.storage.models import ArtifactRecord, StageSessionRecord
 from trpg_service.storage.repositories import add_artifact
 
 
@@ -264,10 +265,11 @@ def add_library_artifact(engine, kind: str, path: Path, manifest: dict) -> str:
 
 
 def refresh_artifact_hash(engine, artifact_id: str) -> None:
+    artifact_root = _artifact_root_for_engine(engine)
     with session_scope(engine) as session:
         artifact = session.get(ArtifactRecord, artifact_id)
         assert artifact is not None
-        path = Path(artifact.path)
+        path = artifact_abs_path(artifact, artifact_root)
         artifact.sha256 = sha256_file(path)
         artifact.size_bytes = path.stat().st_size
 
@@ -433,6 +435,7 @@ def canon_fidelity_report(draft_id: str = "draft_scn_1", draft_version: int = 1)
 
 
 def scenario_artifacts(engine) -> list[dict]:
+    artifact_root = _artifact_root_for_engine(engine)
     with session_scope(engine) as session:
         records = session.scalars(
             select(ArtifactRecord).where(ArtifactRecord.domain_type == "scenario")
@@ -441,7 +444,7 @@ def scenario_artifacts(engine) -> list[dict]:
             {
                 "id": artifact.id,
                 "kind": artifact.kind,
-                "path": artifact.path,
+                "path": str(artifact_abs_path(artifact, artifact_root)),
                 "bundle_status": artifact.bundle_status,
                 "validation_status": artifact.validation_status,
                 "package_format_version": artifact.package_format_version,
@@ -462,6 +465,7 @@ def scenario_artifacts(engine) -> list[dict]:
 
 
 def artifacts_of_kind(engine, kind: str) -> list[dict]:
+    artifact_root = _artifact_root_for_engine(engine)
     with session_scope(engine) as session:
         if kind in {"scenario", "background-package", "rule-package"}:
             predicate = ArtifactRecord.domain_type == kind
@@ -474,7 +478,7 @@ def artifacts_of_kind(engine, kind: str) -> list[dict]:
             {
                 "id": artifact.id,
                 "kind": artifact.kind,
-                "path": artifact.path,
+                "path": str(artifact_abs_path(artifact, artifact_root)),
                 "bundle_status": artifact.bundle_status,
                 "validation_status": artifact.validation_status,
                 "package_format_version": artifact.package_format_version,
@@ -492,6 +496,13 @@ def artifacts_of_kind(engine, kind: str) -> list[dict]:
             }
             for artifact in records
         ]
+
+
+def _artifact_root_for_engine(engine) -> Path:
+    database = engine.url.database
+    if database is None:
+        return Path("artifacts")
+    return Path(database).parent / "artifacts"
 
 
 def validated_scenario_workspace(
@@ -1012,6 +1023,19 @@ def test_seal_scenario_records_sealed_workbench_metadata(tmp_path):
             "groupId": "group-build-meta",
         }
     )
+    with session_scope(engine) as session:
+        session.add(
+            StageSessionRecord(
+                id="stg_build_meta",
+                stage="build-world",
+                scope="group",
+                group_id="group-build-meta",
+                user_id="owner-build-meta",
+                status="active",
+                workspace={"buildWorkbench": {"session": {"status": "active"}}},
+            )
+        )
+        session.flush()
 
     result = tools.seal_scenario_bundle(
         {"draftId": "draft_scn_1", "bundleId": "dragon-gate"},

@@ -16,6 +16,7 @@ from trpg_service.artifact_packages.contracts import (
 from trpg_service.artifact_packages.addressing import prepared_session_member_id
 from trpg_service.artifact_packages.models import ArtifactPackageError, AudienceContext
 from trpg_service.artifact_packages.reader import ArtifactPackageReader
+from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.repositories import (
     create_run,
@@ -81,7 +82,7 @@ class RunStageTools:
             source_prepared_bundle = {
                 "artifactId": artifact.id,
                 "sessionId": self._session_id_from_artifact(artifact),
-                "path": artifact.path,
+                "path": self._artifact_path_value(artifact),
             }
         run_workspace = workspace.setdefault("runWorkspace", {})
         run_workspace["sourcePreparedBundle"] = source_prepared_bundle
@@ -118,7 +119,7 @@ class RunStageTools:
                     "kind": artifact.kind,
                     "bundleStatus": artifact.bundle_status,
                 }
-            artifact_path = artifact.path
+            artifact_path = self._artifact_path_value(artifact)
         try:
             prepared_context = self._read_prepared_zip_context(
                 artifact_id,
@@ -226,8 +227,9 @@ class RunStageTools:
                     "bundleStatus": artifact.bundle_status,
                 }
             if artifact.kind == "artifact-package":
+                artifact_path = self._artifact_path(artifact)
                 try:
-                    _validate_fixed_prepared_package_member_ids(artifact.path)
+                    _validate_fixed_prepared_package_member_ids(artifact_path)
                 except (ArtifactPackageError, BadZipFile, OSError, ValueError) as exc:
                     return {
                         "ok": False,
@@ -243,7 +245,7 @@ class RunStageTools:
             initial_run_artifact = register_initial_run_from_prepared_bundle(
                 session=session,
                 artifact_root=self.artifact_root,
-                prepared_bundle_path=artifact.path,
+                prepared_bundle_path=self._artifact_path(artifact),
                 prepared_bundle_artifact_id=artifact_id,
             )
             run = create_run(
@@ -298,13 +300,28 @@ class RunStageTools:
         if artifact.kind == "artifact-package" and artifact.domain_type == "prepared-session":
             try:
                 return package_satisfies_contract(
-                    ArtifactPackageReader(artifact.path),
+                    ArtifactPackageReader(self._artifact_path(artifact)),
                     PREPARED_SESSION_TO_RUN_V2,
                     _package_audience_for_workspace(workspace),
                 )
             except (OSError, BadZipFile, ValueError):
                 return False
         return artifact_satisfies_bundle_contract(artifact, PREPARED_TO_RUN)
+
+    def _artifact_root(self) -> Path:
+        if self.artifact_root is not None:
+            return Path(self.artifact_root)
+        if self.engine.url.database is not None:
+            return Path(self.engine.url.database).parent / "artifacts"
+        return Path("artifacts")
+
+    def _artifact_path(self, artifact) -> Path:
+        return artifact_abs_path(artifact, self._artifact_root())
+
+    def _artifact_path_value(self, artifact) -> str:
+        if artifact.path.startswith("memory://"):
+            return artifact.path
+        return str(self._artifact_path(artifact))
 
     def _read_prepared_zip_context(self, artifact_id: str, path: Path) -> dict:
         with ZipFile(path, "r") as archive:

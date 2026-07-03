@@ -36,6 +36,8 @@ from trpg_service.artifact_packages.contracts import (
 )
 from trpg_service.runners.content_extensions import validate_content_extensions
 from trpg_service.runners.prepare_lobby import PrepareLobbyError, load_scenario_bundle_lobby
+from trpg_service.storage.artifact_paths import relative_artifact_path
+from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact, get_artifact
@@ -100,7 +102,7 @@ class StagePrepareBundleTools:
                     "reason": "unreadable_source_scenario",
                     "artifactId": source_artifact_id,
                 }
-            source_path = Path(source_artifact.path)
+            source_path = artifact_abs_path(source_artifact, self.artifact_root)
             source_reader = ArtifactPackageReader(source_path)
             try:
                 scenario_bundle = load_scenario_bundle_lobby(source_path)
@@ -268,7 +270,7 @@ class StagePrepareBundleTools:
                 "draftId": draft["id"],
                 "sourceArtifactId": source_artifact_id,
             }
-            prepared_bundle_workspace = {**prepared_bundle, "path": artifact.path}
+            prepared_bundle_workspace = {**prepared_bundle, "path": str(prepared_bundle_path)}
 
         prepare_workspace = workspace.setdefault("prepareWorkspace", {})
         prepare_workspace["sealedPreparedBundle"] = prepared_bundle_workspace
@@ -349,7 +351,9 @@ class StagePrepareBundleTools:
             if artifact.path.startswith("memory://"):
                 return False
             try:
-                reader = ArtifactPackageReader(artifact.path)
+                reader = ArtifactPackageReader(
+                    artifact_abs_path(artifact, self.artifact_root)
+                )
                 return package_satisfies_contract(
                     reader,
                     SCENARIO_TO_PREPARE_V2,
@@ -854,7 +858,7 @@ class StagePrepareBundleTools:
         artifact = ArtifactRecord(
             kind="artifact-package",
             project_id=None,
-            path=str(path),
+            path=relative_artifact_path(path, self.artifact_root),
             sha256=sha256_file(path),
             size_bytes=path.stat().st_size,
             schema_name=None,

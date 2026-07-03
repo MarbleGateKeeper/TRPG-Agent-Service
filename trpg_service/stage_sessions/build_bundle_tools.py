@@ -19,6 +19,7 @@ from trpg_service.build_workbench.readiness import build_workbench_readiness
 from trpg_service.build_workbench.playability import current_playability_snapshot
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
+from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.stage_sessions.build_bundle_preseal import BuildPresealPolicy
 from trpg_service.stage_sessions.build_bundle_registration import BuildArtifactRegistrar
 from trpg_service.stage_sessions.build_bundle_registration import stage_artifact_payload
@@ -152,12 +153,13 @@ class StageBuildBundleTools:
                 draft_id=draft["id"],
                 validation_report=validation_report,
                 workspace=workspace,
+                artifact_root=self.artifact_root,
             )
             scenario_bundle = {
                 **stage_artifact_payload(artifact),
                 "draftId": draft["id"],
             }
-            scenario_bundle_workspace = {**scenario_bundle, "path": artifact.path}
+            scenario_bundle_workspace = {**scenario_bundle, "path": str(bundle_path)}
             registrar.record_sealed_workbench_artifact(
                 workspace,
                 product_type="scenario",
@@ -257,12 +259,16 @@ class StageBuildBundleTools:
                 kind="background-package",
                 verification_report=verification_report,
                 workspace=workspace,
+                artifact_root=self.artifact_root,
             )
             background_package = {
                 **stage_artifact_payload(artifact),
                 "draftId": draft["id"],
             }
-            background_package_workspace = {**background_package, "path": artifact.path}
+            background_package_workspace = {
+                **background_package,
+                "path": str(bundle_path),
+            }
             registrar.record_sealed_workbench_artifact(
                 workspace,
                 product_type="background-package",
@@ -414,6 +420,7 @@ class StageBuildBundleTools:
                 verification_report=verification_report,
                 workspace=workspace,
                 source_verification=rule_package_verification,
+                artifact_root=self.artifact_root,
             )
             rule_package = {
                 **stage_artifact_payload(artifact),
@@ -421,7 +428,7 @@ class StageBuildBundleTools:
             }
             rule_package_workspace = {
                 **rule_package,
-                "path": artifact.path,
+                "path": str(bundle_path),
                 "rulePackageVerification": rule_package_verification,
             }
             registrar.record_sealed_workbench_artifact(
@@ -531,7 +538,7 @@ class StageBuildBundleTools:
             }
         if artifact.bundle_status != "valid":
             return {"ok": False, "reason": "dependency_bundle_not_valid"}
-        path = Path(artifact.path)
+        path = artifact_abs_path(artifact, self.artifact_root)
         if not path.is_file():
             return {"ok": False, "reason": "dependency_artifact_path_not_found"}
         if artifact.kind == "artifact-package":

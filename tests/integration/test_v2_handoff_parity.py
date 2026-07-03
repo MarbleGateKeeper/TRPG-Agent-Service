@@ -12,6 +12,7 @@ from trpg_service.runners.run_turn import RunTurnRunner
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
 from trpg_service.stage_sessions.prepare_bundle_tools import StagePrepareBundleTools
 from trpg_service.stage_sessions.run_tools import RunStageTools
+from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
 from tests.support.packages import write_v2_prepared_session_package
@@ -174,7 +175,7 @@ def _build_prepare_and_start_run_with_rule(tmp_path) -> tuple[Path, Path]:
     )
     assert prepare_result["ok"] is True
     prepared_artifact_id = prepare_result["preparedBundle"]["artifactId"]
-    prepared_path = _artifact_path(engine, prepared_artifact_id)
+    prepared_path = _artifact_path(engine, prepared_artifact_id, artifact_root)
     dependency_member_ids = [
         member.id
         for member in ArtifactPackageReader(prepared_path).all_members()
@@ -201,14 +202,18 @@ def _build_prepare_and_start_run_with_rule(tmp_path) -> tuple[Path, Path]:
         artifact_root=artifact_root,
     ).start_run_from_prepared_bundle({}, run_workspace)
     assert run_result["ok"] is True
-    return prepared_path, _artifact_path(engine, run_result["currentRunArtifactId"])
+    return prepared_path, _artifact_path(
+        engine,
+        run_result["currentRunArtifactId"],
+        artifact_root,
+    )
 
 
-def _artifact_path(engine, artifact_id: str) -> Path:
+def _artifact_path(engine, artifact_id: str, artifact_root: Path) -> Path:
     with session_scope(engine) as session:
         artifact = session.get(ArtifactRecord, artifact_id)
         assert artifact is not None
-        return Path(artifact.path)
+        return artifact_abs_path(artifact, artifact_root)
 
 
 def _rule_workspace() -> dict:

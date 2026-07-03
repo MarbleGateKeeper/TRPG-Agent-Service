@@ -79,7 +79,11 @@ def _material_service(request: Request) -> BuildWorkbenchMaterialService:
 
 
 def _download_service(request: Request) -> BuildWorkbenchDownloadService:
-    return BuildWorkbenchDownloadService(request.app.state.engine)
+    settings = request.app.state.settings
+    return BuildWorkbenchDownloadService(
+        request.app.state.engine,
+        artifact_root=settings.trpg_artifact_root,
+    )
 
 
 def _token_service(request: Request) -> BuildWorkbenchTokenService:

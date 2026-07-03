@@ -8,6 +8,7 @@ from pathlib import Path
 from sqlalchemy.engine import Engine
 
 from trpg_service.build_workbench.lifecycle import workbench_permissions
+from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import utcnow
 from trpg_service.storage.repositories import get_artifact, get_stage_session
@@ -157,8 +158,13 @@ class AuthorizedDownload:
 
 
 class BuildWorkbenchDownloadService:
-    def __init__(self, engine: Engine):
+    def __init__(self, engine: Engine, artifact_root: str | Path | None = None):
         self.engine = engine
+        self.artifact_root = (
+            Path(artifact_root)
+            if artifact_root is not None
+            else _artifact_root_for_engine(engine)
+        )
 
     def authorize_download(self, stage_session_id, owner_user_id, artifact_id, now=None) -> AuthorizedDownload:
         timestamp = _aware_utc(now)
@@ -196,7 +202,7 @@ class BuildWorkbenchDownloadService:
                 group_id=_group_id(workspace, stage_session),
             ):
                 raise ValueError("artifact_not_visible")
-            path = Path(artifact.path)
+            path = artifact_abs_path(artifact, self.artifact_root)
             if not path.exists() or not path.is_file():
                 raise ValueError("artifact_file_not_found")
             media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
@@ -236,3 +242,9 @@ def _download_filename(artifact, path: Path) -> str:
     if name.endswith(".zip"):
         name = name[: -len(".zip")]
     return f"{name}.artifact-package.zip"
+
+
+def _artifact_root_for_engine(engine: Engine) -> Path:
+    if engine.url.database is not None:
+        return Path(engine.url.database).parent / "artifacts"
+    return Path("artifacts")

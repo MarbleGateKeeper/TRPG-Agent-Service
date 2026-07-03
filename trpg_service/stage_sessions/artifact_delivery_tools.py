@@ -7,6 +7,7 @@ from uuid import uuid4
 from sqlalchemy.engine import Engine
 
 from trpg_service.adapters.napcat.onebot_api import upload_group_file_action
+from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.repositories import get_artifact
 from trpg_service.stage_sessions.artifact_visibility import (
@@ -22,6 +23,7 @@ _CONFIRMATION_DECISIONS = {"accepted", "confirmed", "yes", "y", "确认", "同�
 class ArtifactDeliveryTools:
     engine: Engine | None
     broker: object
+    artifact_root: Path | None = None
 
     def tool_handlers(self) -> dict:
         return {
@@ -47,7 +49,8 @@ class ArtifactDeliveryTools:
                 "reason": "artifact_not_found",
                 "artifactId": artifact_id,
             }
-        filename = _clean_string(request.get("filename")) or Path(artifact.path).name
+        artifact_path = self._artifact_path(artifact)
+        filename = _clean_string(request.get("filename")) or artifact_path.name
         proposal = {
             "id": f"del_{uuid4().hex}",
             "artifactId": artifact.id,
@@ -149,9 +152,10 @@ class ArtifactDeliveryTools:
                 "proposal": _public_proposal(proposal),
             }
         folder = _clean_string(request.get("folder")) or "/"
+        artifact_path = self._artifact_path(artifact)
         action = upload_group_file_action(
             group_id,
-            artifact.path,
+            str(artifact_path),
             proposal["filename"],
             folder,
         )
@@ -159,7 +163,7 @@ class ArtifactDeliveryTools:
             action,
             timeout_sec=60,
         )
-        public_upload = _public_upload_result(response, artifact.path, action["action"])
+        public_upload = _public_upload_result(response, str(artifact_path), action["action"])
         proposal["uploadResult"] = public_upload
         proposal["status"] = "uploaded" if response.get("ok") else "upload_failed"
         return {"ok": bool(response.get("ok")), "proposal": _public_proposal(proposal)}
@@ -183,6 +187,9 @@ class ArtifactDeliveryTools:
             session.expunge(artifact)
             return artifact
 
+    def _artifact_path(self, artifact) -> Path:
+        return artifact_abs_path(artifact, _artifact_root(self.engine, self.artifact_root))
+
 
 def _proposal_store(workspace: dict) -> dict:
     store = workspace.setdefault("artifactDeliveryProposals", {})
@@ -190,6 +197,14 @@ def _proposal_store(workspace: dict) -> dict:
         return store
     workspace["artifactDeliveryProposals"] = {}
     return workspace["artifactDeliveryProposals"]
+
+
+def _artifact_root(engine: Engine | None, artifact_root: Path | None) -> Path:
+    if artifact_root is not None:
+        return Path(artifact_root)
+    if engine is not None and engine.url.database is not None:
+        return Path(engine.url.database).parent / "artifacts"
+    return Path("artifacts")
 
 
 def _find_proposal(workspace: dict, proposal_id: str | None) -> dict | None:

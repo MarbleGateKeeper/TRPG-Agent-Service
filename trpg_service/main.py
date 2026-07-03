@@ -112,11 +112,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     stage_material_tools = StageMaterialTools(
         app.state.engine,
         web_searcher=web_searcher.search,
+        artifact_root=settings.trpg_artifact_root,
     )
     napcat_material_tools = NapCatMaterialTools(app.state.napcat_broker)
     artifact_delivery_tools = ArtifactDeliveryTools(
         engine=app.state.engine,
         broker=app.state.napcat_broker,
+        artifact_root=settings.trpg_artifact_root,
     )
     stage_tool_handlers = StageWorkspaceTools().tool_handlers()
     stage_tool_handlers.update(StageConversationTools(app.state.engine).tool_handlers())
@@ -163,7 +165,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     stage_tool_handlers.update(StagePreparePlayerTools().tool_handlers())
     stage_tool_handlers.update(StagePrepareSessionTools().tool_handlers())
-    stage_tool_handlers.update(PrepareStageTools(app.state.engine).tool_handlers())
+    stage_tool_handlers.update(
+        PrepareStageTools(
+            app.state.engine,
+            artifact_root=settings.trpg_artifact_root,
+        ).tool_handlers()
+    )
     stage_tool_handlers.update(
         RunStageTools(
             app.state.engine,
@@ -184,7 +191,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         provider=model_provider,
         outbox=SqliteOutbox(app.state.engine),
         context_resolver=NapCatBindingRuntimeContextResolver(app.state.engine),
-        artifact_path_resolver=DatabaseArtifactPathResolver(app.state.engine),
+        artifact_path_resolver=DatabaseArtifactPathResolver(
+            app.state.engine,
+            settings.trpg_artifact_root,
+        ),
         material_reader=lambda request: stage_material_tools.read_material(request, {}),
         web_searcher=web_searcher.search,
         run_state_store=DatabaseRunStateStore(app.state.engine, settings.trpg_artifact_root),

@@ -52,6 +52,8 @@ from trpg_service.runners.run_state_validation import (
 )
 from trpg_service.runners.tokenizer import HeuristicTokenizer, Tokenizer
 from trpg_service.storage.models import ArtifactRecord, new_id
+from trpg_service.storage.artifact_paths import relative_artifact_path
+from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.outbox_repository import (
     create_outbox_item,
     list_unacknowledged_turn_items,
@@ -227,6 +229,7 @@ def register_initial_run_from_prepared_bundle(
     return _register_run_state_package_artifact(
         session=session,
         path=written.path,
+        artifact_root=artifact_root,
         source={
             "type": "prepared-session-run-state",
             "sourceArtifactId": prepared_bundle_artifact_id,
@@ -313,6 +316,7 @@ def register_next_run_after_turn(
             history_summary,
         ) = _read_current_run_artifact(
             current_artifact,
+            artifact_root,
         )
     except (ArtifactPackageError, BadZipFile, OSError, KeyError, json.JSONDecodeError):
         logger.warning(
@@ -343,6 +347,7 @@ def register_next_run_after_turn(
         run_state_patch=run_state_patch,
         numeric_fallback_trace=numeric_fallback_trace,
         supplied_context=run_state_invariant_context,
+        artifact_root=artifact_root,
     )
     if run_state_patch is not None:
         validation = RunStatePatchValidator().validate(
@@ -392,6 +397,7 @@ def register_next_run_after_turn(
                 run,
                 changed_content_extensions,
                 run_state,
+                artifact_root,
             ):
                 logger.warning(
                     "run turn persist aborted: %s (run_id=%s)",
@@ -480,6 +486,7 @@ def register_next_run_after_turn(
     artifact = _register_run_state_package_artifact(
         session=session,
         path=written.path,
+        artifact_root=artifact_root,
         project_id=current_artifact.project_id,
         source=source,
     )
@@ -526,6 +533,7 @@ def register_next_run_after_turn(
         run_id=run_id,
         keep=_RUN_STATE_KEEP_WINDOW,
         current_artifact_id=artifact.id,
+        artifact_root=artifact_root,
     )
     return PersistTurnResult(
         artifact_id=artifact.id,
@@ -540,6 +548,7 @@ def _prune_run_state_artifacts(
     run_id: str,
     keep: int,
     current_artifact_id: str,
+    artifact_root: str | Path,
 ) -> None:
     candidates = [
         record
@@ -556,7 +565,7 @@ def _prune_run_state_artifacts(
         if record.id == current_artifact_id:
             continue
         try:
-            Path(record.path).unlink(missing_ok=True)
+            artifact_abs_path(record, artifact_root).unlink(missing_ok=True)
         except OSError:
             logger.warning("run-state prune could not unlink %s", record.path)
         session.delete(record)
@@ -594,9 +603,11 @@ _FULL_RUN_STATE_MARKERS = (
 
 def _read_current_run_artifact(
     artifact: ArtifactRecord,
+    artifact_root: str | Path,
 ) -> tuple[dict, list[dict], dict[str, list[dict]], dict | None]:
+    artifact_path = artifact_abs_path(artifact, artifact_root)
     if artifact.kind == "artifact-package":
-        reader = ArtifactPackageReader(artifact.path)
+        reader = ArtifactPackageReader(artifact_path)
         audience = _package_audience()
         capabilities = reader.manifest().capabilities
         public_state = reader.read_member(
@@ -640,8 +651,7 @@ def _read_current_run_artifact(
             history_summary,
         )
 
-    current_path = Path(artifact.path)
-    run_state = json.loads(current_path.read_text(encoding="utf-8"))
+    run_state = json.loads(artifact_path.read_text(encoding="utf-8"))
     return (
         run_state,
         list(run_state.get("sessionLog") or []),
@@ -1212,6 +1222,7 @@ def _run_state_invariant_context(
     run_state_patch: dict | None = None,
     numeric_fallback_trace: list[dict] | None = None,
     supplied_context: RunStateInvariantContext | None = None,
+    artifact_root: str | Path,
 ) -> RunStateInvariantContext:
     scene_ids, location_ids = _known_refs_from_run_state(run_state)
     rule_controlled_paths = set(
@@ -1247,17 +1258,26 @@ def _run_state_invariant_context(
     if table is not None and table.prepared_bundle_artifact_id:
         prepared_artifact = get_artifact(session, table.prepared_bundle_artifact_id)
         if prepared_artifact is not None:
-            prepared_rule_abis.extend(_rule_abis_from_prepared_artifact(prepared_artifact))
+            prepared_rule_abis.extend(
+                _rule_abis_from_prepared_artifact(prepared_artifact, artifact_root)
+            )
             prepared_scene_ids, prepared_location_ids = _known_refs_from_prepared_artifact(
-                prepared_artifact
+                prepared_artifact,
+                artifact_root,
             )
             scene_ids.update(prepared_scene_ids)
             location_ids.update(prepared_location_ids)
             rule_controlled_paths.update(
-                _rule_controlled_paths_from_prepared_artifact(prepared_artifact)
+                _rule_controlled_paths_from_prepared_artifact(
+                    prepared_artifact,
+                    artifact_root,
+                )
             )
             rule_controlled_paths_by_package.update(
-                _rule_controlled_paths_by_package_from_prepared_artifact(prepared_artifact)
+                _rule_controlled_paths_by_package_from_prepared_artifact(
+                    prepared_artifact,
+                    artifact_root,
+                )
             )
             default_range_policy = _merge_default_range_policy(
                 default_range_policy,
@@ -1298,14 +1318,17 @@ def _run_state_invariant_context(
     )
 
 
-def _rule_controlled_paths_from_prepared_artifact(artifact: ArtifactRecord) -> set[str]:
+def _rule_controlled_paths_from_prepared_artifact(
+    artifact: ArtifactRecord,
+    artifact_root: str | Path,
+) -> set[str]:
     if not (
         artifact.kind == "artifact-package"
         and artifact.domain_type in {"prepared-session", "rule-package"}
     ):
         return set()
     try:
-        abis = load_rule_abis_from_package(artifact.path)
+        abis = load_rule_abis_from_package(artifact_abs_path(artifact, artifact_root))
     except (ArtifactPackageError, OSError, ValueError):
         return _declared_rule_controlled_paths_from_manifest(artifact.manifest)
     controlled_paths: set[str] = set()
@@ -1314,14 +1337,19 @@ def _rule_controlled_paths_from_prepared_artifact(artifact: ArtifactRecord) -> s
     return controlled_paths
 
 
-def _rule_abis_from_prepared_artifact(artifact: ArtifactRecord) -> tuple[RuleAbi, ...]:
+def _rule_abis_from_prepared_artifact(
+    artifact: ArtifactRecord,
+    artifact_root: str | Path,
+) -> tuple[RuleAbi, ...]:
     if not (
         artifact.kind == "artifact-package"
         and artifact.domain_type in {"prepared-session", "rule-package"}
     ):
         return ()
     try:
-        return tuple(load_rule_abis_from_package(artifact.path))
+        return tuple(
+            load_rule_abis_from_package(artifact_abs_path(artifact, artifact_root))
+        )
     except (ArtifactPackageError, OSError, ValueError):
         return ()
 
@@ -1355,6 +1383,7 @@ def _synthetic_rule_abis(
 
 def _rule_controlled_paths_by_package_from_prepared_artifact(
     artifact: ArtifactRecord,
+    artifact_root: str | Path,
 ) -> set[tuple[str, str]]:
     if not (
         artifact.kind == "artifact-package"
@@ -1362,7 +1391,7 @@ def _rule_controlled_paths_by_package_from_prepared_artifact(
     ):
         return set()
     try:
-        abis = load_rule_abis_from_package(artifact.path)
+        abis = load_rule_abis_from_package(artifact_abs_path(artifact, artifact_root))
     except (ArtifactPackageError, OSError, ValueError):
         return _declared_rule_controlled_paths_by_package_from_manifest(artifact.manifest)
     controlled_paths: set[tuple[str, str]] = set()
@@ -1518,12 +1547,17 @@ def _known_refs_from_run_state(run_state: dict) -> tuple[set[str], set[str]]:
 
 def _known_refs_from_prepared_artifact(
     artifact: ArtifactRecord,
+    artifact_root: str | Path,
 ) -> tuple[set[str], set[str]]:
     try:
         if artifact.kind == "prepared-bundle":
-            return _known_refs_from_prepared_bundle(Path(artifact.path))
+            return _known_refs_from_prepared_bundle(
+                artifact_abs_path(artifact, artifact_root)
+            )
         if artifact.kind == "artifact-package" and artifact.domain_type == "prepared-session":
-            return _known_refs_from_prepared_session_package(Path(artifact.path))
+            return _known_refs_from_prepared_session_package(
+                artifact_abs_path(artifact, artifact_root)
+            )
     except (ArtifactPackageError, BadZipFile, OSError, KeyError, json.JSONDecodeError):
         return set(), set()
     return set(), set()
@@ -2460,6 +2494,7 @@ def _register_run_state_package_artifact(
     *,
     session: Session,
     path: Path,
+    artifact_root: str | Path,
     source: dict,
     project_id: str | None = None,
 ) -> ArtifactRecord:
@@ -2467,7 +2502,7 @@ def _register_run_state_package_artifact(
     artifact = ArtifactRecord(
         kind="artifact-package",
         project_id=project_id,
-        path=str(path),
+        path=relative_artifact_path(path, artifact_root),
         sha256=sha256_file(path),
         size_bytes=path.stat().st_size,
         schema_name="run-state",
@@ -2626,6 +2661,7 @@ def _validate_run_content_extensions(
     run,
     content_extensions: list[dict],
     run_state: dict,
+    artifact_root: str | Path,
 ) -> bool:
     table = get_table(session, run.table_id)
     if table is None or not table.prepared_bundle_artifact_id:
@@ -2640,7 +2676,7 @@ def _validate_run_content_extensions(
         ):
             return False
     result = validate_content_extensions(
-        prepared_bundle_artifact.path,
+        artifact_abs_path(prepared_bundle_artifact, artifact_root),
         content_extensions,
         stage="run",
         state=run_state,
