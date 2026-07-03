@@ -117,7 +117,10 @@ def run_offline_napcat_flow(root: str | Path | None = None) -> dict:
         == [
             "Use the observatory scenario.",
             "confirm my private safety line is eye injury.",
-        ],
+        ]
+        and stage_sessions["privatePrepareReply"]["action"] == "send_private_msg"
+        and stage_sessions["privatePrepareReply"]["params"]
+        == {"user_id": 200, "message": "private prepare noted"},
     }
     return {
         "ok": all(checks.values()),
@@ -561,8 +564,11 @@ def _drive_stage_session_routes(app: Any, websocket) -> dict:
     websocket.send_json(
         _private_message(403, 200, "confirm my private safety line is eye injury.")
     )
-    websocket.receive_json()
-    websocket.receive_json()
+    private_prepare_reply = websocket.receive_json()
+    private_prepare_reply_summary = {
+        "action": private_prepare_reply["action"],
+        "params": private_prepare_reply["params"],
+    }
 
     return {
         "usesStageSessions": bool(service.inbounds),
@@ -579,6 +585,7 @@ def _drive_stage_session_routes(app: Any, websocket) -> dict:
         "coauthorPrivateRouteAfterPrepare": coauthor_private_route_after_prepare,
         "groupRouteAfterPrepare": route_store.active_group_stage(group_id),
         "privateRouteAfterPrepare": list(route_store.private_stage_context("200") or []),
+        "privatePrepareReply": private_prepare_reply_summary,
     }
 
 

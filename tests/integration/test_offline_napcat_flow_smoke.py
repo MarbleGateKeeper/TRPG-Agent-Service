@@ -52,4 +52,8 @@ def test_offline_napcat_flow_smoke_runs_representative_build_prepare_run(tmp_pat
         "coauthorPrivateRouteAfterPrepare": None,
         "groupRouteAfterPrepare": "prepare-world",
         "privateRouteAfterPrepare": ["500", "prepare-world"],
+        "privatePrepareReply": {
+            "action": "send_private_msg",
+            "params": {"user_id": 200, "message": "private prepare noted"},
+        },
     }

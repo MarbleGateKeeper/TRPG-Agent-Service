@@ -801,6 +801,7 @@ def test_napcat_group_cancel_text_is_queued_without_clearing_stage_route(tmp_pat
                 "raw_message": "My follow-up should not reach prepare.",
             }
         )
+        follow_up = websocket.receive_json()
 
     diagnostics = client.get("/diagnostics").json()
     route_store = app.state.floor_runtime.stage_route_store
@@ -810,12 +811,18 @@ def test_napcat_group_cancel_text_is_queued_without_clearing_stage_route(tmp_pat
         "user_id": 200,
         "message": "Tell me privately.",
     }
+    assert follow_up["action"] == "send_private_msg"
+    assert follow_up["params"] == {
+        "user_id": 200,
+        "message": "Tell me privately.",
+    }
     assert route_store.active_group_stage("100") == "prepare-world"
     assert route_store.private_stage_context("200") == ("100", "prepare-world")
     pending = app.state.inbound_queue.pending_for_conversation("napcat:group:100")
     assert [record.message_id for record in pending] == ["281"]
     assert [record.text for record in pending] == ["cancel"]
-    assert len(service.inbounds) == inbound_count_after_cancel
+    assert len(service.inbounds) == inbound_count_after_cancel + 1
+    assert service.inbounds[-1].scope == "private"
     assert diagnostics["model"]["runtime"]["requests"] == 0
 
 

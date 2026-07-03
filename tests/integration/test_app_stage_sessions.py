@@ -1261,9 +1261,15 @@ def test_app_prepare_private_safety_uses_private_stage_context_and_seat_binding(
                 "raw_message": "My line is memory erasure and veil body possession.",
             }
         )
+        second_private = websocket.receive_json()
 
     assert first_private["action"] == "send_private_msg"
     assert first_private["params"] == {
+        "user_id": 201,
+        "message": "Tell me any safety lines privately.",
+    }
+    assert second_private["action"] == "send_private_msg"
+    assert second_private["params"] == {
         "user_id": 201,
         "message": "Tell me any safety lines privately.",
     }
@@ -1272,12 +1278,7 @@ def test_app_prepare_private_safety_uses_private_stage_context_and_seat_binding(
         "prepare-world",
     )
     pending = app.state.inbound_queue.pending_for_conversation("napcat:private:201")
-    assert len(pending) == 1
-    assert pending[0].route_stage == "prepare-world"
-    assert pending[0].scope == "private"
-    assert pending[0].group_id == "100"
-    assert pending[0].user_id == "201"
-    assert pending[0].route_text == "My line is memory erasure and veil body possession."
+    assert pending == []
 
 def test_app_stage_session_service_wires_workspace_and_run_tools(tmp_path):
     app = make_app(tmp_path)
