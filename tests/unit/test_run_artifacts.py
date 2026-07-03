@@ -1218,6 +1218,136 @@ def test_register_next_run_rejects_malformed_entity_relations(
     assert result is None
 
 
+def test_entity_relations_evolve_over_three_turns_roundtrip(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    state = base_run_state()
+    state["entityRelations"] = {
+        "entities": [
+            {"id": "faction.party", "type": "faction", "name": "The Party"},
+            {"id": "npc.warden", "type": "npc", "name": "Warden Kessler"},
+        ],
+        "relations": [
+            {
+                "id": "rel.warden-party.trust",
+                "from": "npc.warden",
+                "to": "faction.party",
+                "type": "disposition",
+                "disposition": 40,
+                "since_turn": 3,
+            }
+        ],
+    }
+    run, _artifact = create_run_from_state(db_session, tmp_path, state)
+
+    accepted_patch = {
+        "edits": [
+            {"op": "set", "path": "entityRelations.relations[0].disposition", "value": 5},
+            {"op": "set", "path": "entityRelations.relations[0].since_turn", "value": 7},
+            {
+                "op": "set",
+                "path": "entityRelations.relations[0].notes",
+                "value": "Caught the party in a lie about the ledger.",
+            },
+        ],
+        "ruleTrace": [
+            {
+                "kind": "numeric",
+                "path": "entityRelations.relations[0].disposition",
+                "before": 40,
+                "after": 5,
+                "source": "check:deception:fail",
+            }
+        ],
+    }
+    turn1 = persisted_artifact(
+        db_session,
+        register_next_run_after_turn(
+            session=db_session,
+            artifact_root=artifact_root,
+            run_id=run.id,
+            messages=[
+                {
+                    "messageId": "msg-turn-7",
+                    "role": "user",
+                    "content": "turn 7 deception failed",
+                }
+            ],
+            envelopes=[AudienceEnvelope(kind="public", text="The warden narrows her eyes.")],
+            run_state_patch=accepted_patch,
+        ),
+    )
+    pkg1 = read_run_package(turn1.path)
+    assert pkg1["gm_state"]["entityRelations"]["relations"][0]["disposition"] == 5
+    assert pkg1["gm_state"]["entityRelations"]["relations"][0]["since_turn"] == 7
+    assert "entityRelations" not in pkg1["public_state"]
+
+    rejected_patch = {
+        "edits": [
+            {"op": "set", "path": "entityRelations.relations[0].since_turn", "value": 2}
+        ]
+    }
+    turn2 = persisted_artifact(
+        db_session,
+        register_next_run_after_turn(
+            session=db_session,
+            artifact_root=artifact_root,
+            run_id=run.id,
+            messages=[
+                {
+                    "messageId": "msg-turn-8",
+                    "role": "user",
+                    "content": "turn 8 follow-up",
+                }
+            ],
+            envelopes=[AudienceEnvelope(kind="public", text="Nothing changes.")],
+            run_state_patch=rejected_patch,
+        ),
+    )
+    pkg2 = read_run_package(turn2.path)
+    assert pkg2["patch_trace"][0]["status"] == "rejected"
+    assert pkg2["gm_state"]["entityRelations"]["relations"][0]["since_turn"] == 7
+
+    third_patch = {
+        "edits": [
+            {"op": "set", "path": "entityRelations.relations[0].disposition", "value": -20},
+            {"op": "set", "path": "entityRelations.relations[0].since_turn", "value": 9},
+        ],
+        "ruleTrace": [
+            {
+                "kind": "numeric",
+                "path": "entityRelations.relations[0].disposition",
+                "before": 5,
+                "after": -20,
+                "source": "scene:confrontation",
+            }
+        ],
+    }
+    turn3 = persisted_artifact(
+        db_session,
+        register_next_run_after_turn(
+            session=db_session,
+            artifact_root=artifact_root,
+            run_id=run.id,
+            messages=[
+                {
+                    "messageId": "msg-turn-9",
+                    "role": "user",
+                    "content": "turn 9 confrontation",
+                }
+            ],
+            envelopes=[AudienceEnvelope(kind="public", text="The warden turns hostile.")],
+            run_state_patch=third_patch,
+        ),
+    )
+    pkg3 = read_run_package(turn3.path)
+    assert pkg3["gm_state"]["entityRelations"]["relations"][0]["disposition"] == -20
+    assert pkg3["gm_state"]["entityRelations"]["relations"][0]["since_turn"] == 9
+    assert "disposition" not in pkg3["public_state_text"]
+
+
 def test_register_next_run_records_state_did_not_evolve_on_narration_safe_reject(
     db_session,
     artifact_root,

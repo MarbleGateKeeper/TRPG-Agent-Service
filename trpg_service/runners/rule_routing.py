@@ -85,6 +85,8 @@ def classify_numeric_edit(edit: dict, rule_abis: Sequence[RuleAbi]) -> str:
     path = edit.get("path")
     if not isinstance(path, str) or not path.strip():
         return "plain"
+    if _is_entity_relations_path(path):
+        return "plain"
     value = edit.get("value")
     if not _is_json_compatible(value):
         return "plain"
@@ -94,6 +96,10 @@ def classify_numeric_edit(edit: dict, rule_abis: Sequence[RuleAbi]) -> str:
         if _paths_overlap(path, controlled_path):
             return "rule-governed"
     return "derived-numeric"
+
+
+def _is_entity_relations_path(path: str) -> bool:
+    return path == "entityRelations" or path.startswith("entityRelations.")
 
 
 def numeric_fallback_routing(

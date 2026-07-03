@@ -745,6 +745,14 @@ def test_classify_numeric_edit_flags_ungoverned_numeric_as_derived():
     assert kind == "derived-numeric"
 
 
+def test_classify_numeric_edit_treats_relation_since_turn_as_plain_metadata():
+    kind = classify_numeric_edit(
+        edit={"op": "set", "path": "entityRelations.relations[0].since_turn", "value": 7},
+        rule_abis=[],
+    )
+    assert kind == "plain"
+
+
 def test_classify_numeric_edit_flags_non_numeric_as_plain():
     kind = classify_numeric_edit(
         edit={"op": "set", "path": "position.scene", "value": "scene_tower"},
