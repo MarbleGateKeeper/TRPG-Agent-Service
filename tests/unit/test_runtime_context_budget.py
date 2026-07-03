@@ -149,6 +149,29 @@ def test_budgeted_runtime_context_serializes_without_local_paths_or_private_text
     assert payload["privateSeatContext"]["summary"] == "Authorized private summary."
 
 
+def test_budgeted_runtime_context_serializes_relation_subgraph():
+    context = BudgetedRuntimeContext(
+        run_id="run_1",
+        relation_subgraph={
+            "entities": [{"id": "npc.warden", "type": "npc", "name": "Warden"}],
+            "relations": [
+                {
+                    "id": "rel.warden-party",
+                    "from": "npc.warden",
+                    "to": "faction.party",
+                    "type": "disposition",
+                    "disposition": 40,
+                    "since_turn": 3,
+                }
+            ],
+        },
+    )
+    payload = safe_prompt_payload(context)
+    text = json.dumps(payload, ensure_ascii=False)
+    assert "relation_subgraph" in payload
+    assert "rel.warden-party" in text
+
+
 def test_safe_prompt_payload_redacts_local_paths_from_dict_keys_with_stable_collisions():
     payload = safe_prompt_payload(
         {
@@ -1461,6 +1484,51 @@ def test_runtime_context_builder_matches_message_mentions_against_entity_index_i
     selected_entity_ids = {entity["id"] for entity in payload["selectedEntities"]}
     assert "npc:warden" in selected_entity_ids
     assert "Warden at the gate" in json.dumps(payload, ensure_ascii=False)
+
+
+def test_runtime_context_builder_injects_relation_subgraph_for_current_seat_pc(tmp_path):
+    package_path = _prepared_session_package(tmp_path)
+    run_state = _current_run_state()
+    run_state["party"] = [{"id": "pc1", "seatId": "s1", "name": "Lin"}]
+    run_state["entityRelations"] = {
+        "entities": [
+            {"id": "pc1", "type": "pc", "name": "Lin", "attrs": {"seatId": "s1"}},
+            {"id": "npc_warden", "type": "npc", "name": "Warden"},
+            {"id": "npc_baker", "type": "npc", "name": "Baker"},
+        ],
+        "relations": [
+            {
+                "id": "rel.pc-warden",
+                "from": "pc1",
+                "to": "npc_warden",
+                "type": "knows",
+                "since_turn": 1,
+            },
+            {
+                "id": "rel.baker-market",
+                "from": "npc_baker",
+                "to": "location.market",
+                "type": "located_at",
+                "since_turn": 1,
+            },
+        ],
+    }
+
+    context = _build_prepared_context(
+        package_path,
+        current_run_state=run_state,
+        current_seat_id="s1",
+        mentioned_ids=(),
+    )
+    payload = context.to_prompt_payload()
+
+    assert {relation["id"] for relation in payload["relation_subgraph"]["relations"]} == {
+        "rel.pc-warden"
+    }
+    assert {entity["id"] for entity in payload["relation_subgraph"]["entities"]} == {
+        "pc1",
+        "npc_warden",
+    }
 
 
 def test_runtime_context_builder_message_mentions_require_exact_entity_id_boundaries(tmp_path):

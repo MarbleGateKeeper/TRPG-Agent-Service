@@ -154,6 +154,9 @@ class BudgetedRuntimeContext:
     table_state: dict = field(default_factory=dict)
     current_scene: dict | None = None
     selected_entities: tuple[dict, ...] = ()
+    relation_subgraph: dict = field(
+        default_factory=lambda: {"entities": [], "relations": []}
+    )
     recent_history: tuple[dict, ...] = ()
     private_seat_context: dict | None = None
     rule_context: dict = field(default_factory=dict)
@@ -378,6 +381,7 @@ class RuntimeContextBuilder:
 
         mentioned_seed_ids = _mentioned_entity_ids(request.mentioned_ids, messages)
         message_text = _message_text(messages)
+        relation_seed_ids = set(mentioned_seed_ids)
 
         for package_path in prepared_package_paths:
             reader = ArtifactPackageReader(package_path)
@@ -431,6 +435,7 @@ class RuntimeContextBuilder:
                 message_text,
                 plan.get("entityIndex", []),
             )
+            relation_seed_ids.update(mentioned_ids)
 
             for member_id in plan["readFirst"]:
                 member = members_by_id.get(member_id)
@@ -708,6 +713,15 @@ class RuntimeContextBuilder:
         run_state_view: dict[str, Any] = {"messages": message_view}
         if member_summaries:
             run_state_view["members"] = member_summaries
+        if current_scene_id:
+            relation_seed_ids.add(current_scene_id)
+        relation_seed_ids.update(_current_seat_pc_ids(run_state, request.current_seat_id))
+        relation_subgraph = select_relation_subgraph(
+            entity_relations=_dict_value(run_state.get("entityRelations")),
+            seed_ids=relation_seed_ids,
+            max_member_tokens=budget.max_member_tokens,
+            truncated_members=truncated_members,
+        )
         diagnostics = RuntimeContextDiagnostics(
             budget=budget,
             token_estimate=0,
@@ -725,6 +739,7 @@ class RuntimeContextBuilder:
             table_state=table_state,
             current_scene=current_scene,
             selected_entities=tuple(selected_entities),
+            relation_subgraph=relation_subgraph,
             recent_history=recent_history,
             private_seat_context=private_seat_context,
             rule_context=rule_context,
@@ -1935,6 +1950,37 @@ def _mentioned_entity_ids(
     return {item for item in explicit_ids if isinstance(item, str)}
 
 
+def _current_seat_pc_ids(run_state: dict, current_seat_id: str | None) -> set[str]:
+    if not current_seat_id:
+        return set()
+    result: set[str] = set()
+    party = run_state.get("party")
+    if isinstance(party, list):
+        for member in party:
+            if not isinstance(member, dict) or member.get("seatId") != current_seat_id:
+                continue
+            for key in ("id", "pcId"):
+                pc_id = member.get(key)
+                if isinstance(pc_id, str) and pc_id:
+                    result.add(pc_id)
+    entity_relations = run_state.get("entityRelations")
+    entities = entity_relations.get("entities") if isinstance(entity_relations, dict) else None
+    if isinstance(entities, list):
+        for entity in entities:
+            if not isinstance(entity, dict):
+                continue
+            attrs = entity.get("attrs")
+            entity_id = entity.get("id")
+            if (
+                isinstance(attrs, dict)
+                and attrs.get("seatId") == current_seat_id
+                and isinstance(entity_id, str)
+                and entity_id
+            ):
+                result.add(entity_id)
+    return result
+
+
 def _mentioned_entity_ids_for_plan(
     seed_ids: set[str],
     message_text: str,
@@ -2101,6 +2147,7 @@ def _enforce_context_budget(
         ("run_state_view", {}),
         ("private_seat_context", None),
         ("selected_entities", _compact_selected_entities(context.selected_entities)),
+        ("relation_subgraph", _compact_relation_subgraph(context.relation_subgraph)),
         ("table_state", _compact_table_state(context.table_state)),
     )
     trimmed = context
@@ -2126,6 +2173,7 @@ def _enforce_context_budget(
         trimmed,
         current_scene=_compact_named_payload(trimmed.current_scene),
         selected_entities=_compact_selected_entities(trimmed.selected_entities),
+        relation_subgraph=_compact_relation_subgraph(trimmed.relation_subgraph),
         rule_context=_compact_rule_context(trimmed.rule_context),
     )
     trimmed = _with_reconciled_selected_member_diagnostics(
@@ -2192,6 +2240,32 @@ def _compact_selected_entities(
     return tuple(compacted)
 
 
+def _compact_relation_subgraph(value: Any) -> dict:
+    if not isinstance(value, dict):
+        return {"entities": [], "relations": []}
+    entities = value.get("entities")
+    relations = value.get("relations")
+    compact_entities: list[dict[str, Any]] = []
+    if isinstance(entities, list):
+        for entity in entities:
+            compacted = _compact_named_payload(entity)
+            if isinstance(compacted, dict) and compacted:
+                compact_entities.append(compacted)
+    compact_relations: list[dict[str, Any]] = []
+    if isinstance(relations, list):
+        for relation in relations:
+            if not isinstance(relation, dict):
+                continue
+            compact_relation = {
+                key: relation[key]
+                for key in ("id", "from", "to", "type", "disposition", "since_turn")
+                if key in relation
+            }
+            if compact_relation:
+                compact_relations.append(compact_relation)
+    return {"entities": compact_entities, "relations": compact_relations}
+
+
 def _compact_named_payload(value: Any) -> Any:
     if value is None or not isinstance(value, dict):
         return value
@@ -2230,6 +2304,7 @@ def _apply_final_payload_compaction(
         for entity in context.selected_entities
         if isinstance(entity, dict)
     )
+    relation_subgraph = _compact_relation_subgraph(context.relation_subgraph)
     current_scene_summary = _compact_named_payload(context.current_scene)
     current_scene_identity = _compact_identity_payload(context.current_scene)
     compact_rule_context = _compact_rule_context(context.rule_context)
@@ -2242,12 +2317,14 @@ def _apply_final_payload_compaction(
             {
                 "current_scene": current_scene_identity,
                 "selected_entities": selected_entity_identities,
+                "relation_subgraph": relation_subgraph,
                 "table_state": table_state,
                 "rule_context": compact_rule_context,
             },
             {
                 "current_scene": current_scene_summary,
                 "selected_entities": selected_entity_identities,
+                "relation_subgraph": relation_subgraph,
                 "table_state": table_state,
                 "rule_context": compact_rule_context,
             },
@@ -2257,12 +2334,14 @@ def _apply_final_payload_compaction(
             {
                 "current_scene": current_scene_summary,
                 "selected_entities": selected_entity_identities,
+                "relation_subgraph": relation_subgraph,
                 "table_state": table_state,
                 "rule_context": compact_rule_context,
             },
             {
                 "current_scene": current_scene_identity,
                 "selected_entities": selected_entity_identities,
+                "relation_subgraph": relation_subgraph,
                 "table_state": table_state,
                 "rule_context": compact_rule_context,
             },
@@ -3099,6 +3178,7 @@ def _copy_context(
         "table_state": context.table_state,
         "current_scene": context.current_scene,
         "selected_entities": context.selected_entities,
+        "relation_subgraph": context.relation_subgraph,
         "recent_history": context.recent_history,
         "private_seat_context": context.private_seat_context,
         "rule_context": context.rule_context,
@@ -3139,7 +3219,7 @@ def safe_prompt_payload(value: Any) -> dict[str, Any]:
 
 
 def _budgeted_runtime_context_payload(context: BudgetedRuntimeContext) -> dict[str, Any]:
-    return {
+    payload = {
         "runId": context.run_id,
         "sourceArtifacts": context.source_artifacts,
         "currentPosition": context.current_position,
@@ -3153,6 +3233,17 @@ def _budgeted_runtime_context_payload(context: BudgetedRuntimeContext) -> dict[s
         "toolResults": context.tool_results,
         "diagnostics": _prompt_diagnostics_payload(context.diagnostics),
     }
+    if not _relation_subgraph_is_empty(context.relation_subgraph):
+        payload["relation_subgraph"] = context.relation_subgraph
+    return payload
+
+
+def _relation_subgraph_is_empty(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return True
+    entities = value.get("entities")
+    relations = value.get("relations")
+    return not entities and not relations
 
 
 def _prompt_diagnostics_payload(diagnostics: RuntimeContextDiagnostics) -> dict[str, Any]:
