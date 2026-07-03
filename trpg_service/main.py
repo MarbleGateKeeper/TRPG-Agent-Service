@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import FastAPI
 
 from trpg_service.api import (
@@ -61,6 +63,9 @@ from trpg_service.storage.seat_bindings import SeatBindingStore
 from trpg_service.storage.stage_routes import StageRouteBindingStore
 
 
+logger = logging.getLogger(__name__)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     app = FastAPI(title="Obsidian Gate", version="0.1.0")
@@ -78,6 +83,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.napcat_dispatcher = NapCatActionDispatcher()
     app.state.napcat_broker = NapCatActionBroker(app.state.napcat_dispatcher)
     app.state.inbound_queue = InboundQueueStore(app.state.engine)
+    recovered = app.state.inbound_queue.recover_stale_processing()
+    if recovered["requeuedEvents"] or recovered["failedJobs"]:
+        logger.warning(
+            "startup recovery: requeued %s inbound events, failed %s stale jobs",
+            recovered["requeuedEvents"],
+            recovered["failedJobs"],
+        )
     model_metrics = ModelProviderMetrics()
     model_provider = InstrumentedModelProvider(
         create_model_provider(settings),

@@ -179,6 +179,24 @@ class InboundQueueStore:
                     event.status = "pending"
                     event.processing_job_id = None
 
+    def recover_stale_processing(self) -> dict:
+        """Requeue events stranded in 'processing' by a crash; fail their jobs."""
+        with session_scope(self.engine) as session:
+            requeued = session.execute(
+                update(InboundQueueRecord)
+                .where(InboundQueueRecord.status == "processing")
+                .values(status="pending", processing_job_id=None)
+            )
+            failed = session.execute(
+                update(ProcessingJobRecord)
+                .where(ProcessingJobRecord.status == "running")
+                .values(status="failed", error="service_restart")
+            )
+            return {
+                "requeuedEvents": requeued.rowcount,
+                "failedJobs": failed.rowcount,
+            }
+
     def get_job(self, job_id: str) -> ProcessingJobRecord | None:
         with session_scope(self.engine) as session:
             job = session.get(ProcessingJobRecord, job_id)
