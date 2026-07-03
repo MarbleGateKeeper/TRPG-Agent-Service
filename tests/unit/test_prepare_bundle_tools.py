@@ -26,6 +26,7 @@ from trpg_service.stage_sessions.material_tools import StageMaterialTools
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
+from tests.support.packages import write_v2_scenario_package
 
 
 class BridgeResult:
@@ -564,6 +565,10 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
         package_document = json.loads(archive.read("package.json").decode("utf-8"))
         manifest = package_document["manifest"]
         members = package_document["members"]
+        read_profiles = package_document["readProfiles"]
+        validation = json.loads(
+            archive.read("audit/validation-prepared-session.json").decode("utf-8")
+        )
         sealed_session = json.loads(archive.read("content/session-public.json").decode("utf-8"))
         run_public = json.loads(archive.read("runtime/initial-public.json").decode("utf-8"))
         run_gm = json.loads(archive.read("runtime/initial-gm.json").decode("utf-8"))
@@ -586,6 +591,30 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
         "validation.prepared-session",
         "index.human",
     }
+    members_by_id = {member["id"]: member for member in members}
+    assert members_by_id["run.initial-gm"]["audiences"] == [
+        {"audience": "gm"},
+        {"audience": "service"},
+        {"audience": "audit"},
+    ]
+    assert members_by_id["validation.prepared-session"]["audiences"] == [
+        {"audience": "audit"}
+    ]
+    assert read_profiles["run"]["read"] == [
+        {"ref": "session.public", "inline": "full", "maxTokens": 2500},
+        {"ref": "run.initial-gm", "inline": "full", "maxTokens": 3000},
+        {"ref": "run.initial-public", "inline": "summary"},
+        {"ref": "scenario.carried", "inline": "none"},
+    ]
+    assert read_profiles["run"]["forbidden"] == ["audit.*", "index.human"]
+    assert read_profiles["audit"]["read"] == [
+        {"ref": "validation.prepared-session", "inline": "full"}
+    ]
+    assert validation["status"] == "valid"
+    assert [check["check"] for check in validation["checks"]] == [
+        "validate-session",
+        "prepared-to-run-contract",
+    ]
     assert sealed_session == {
         **session_draft(),
         "safety": {"stopSignal": "pause"},
@@ -596,7 +625,7 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
     assert run_gm["party"][0]["id"] == "pc_drake"
     assert carried_scenario["playerSetup"]["briefSpoilerFree"] == "A dragon gate waits."
     assert validator.calls[0]["path"].name == "session-public.json"
-    assert bundle_bridge.calls == [bundle_path]
+    assert bundle_bridge.calls == []
     assert all("audiences" in member for member in members)
 
     material_tools = StageMaterialTools(engine=engine)
@@ -625,6 +654,123 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
         PREPARED_SESSION_TO_RUN_V2,
         AudienceContext(group_id="100", roles=frozenset({"group", "gm"})),
     )
+
+
+def test_seal_prepared_bundle_carries_v2_rule_quality_and_indexes(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-v2.db'}")
+    create_tables(engine)
+    source_path = write_v2_scenario_package(
+        tmp_path / "source",
+        scenario={
+            "meta": {"scenarioId": "dragon-gate", "contentMode": "authored-scenario"},
+            "playerSetup": {"briefSpoilerFree": "A dragon gate waits."},
+            "scenes": [{"id": "scene.gate", "name": "Dragon Gate"}],
+            "npcs": [{"id": "npc.warden", "name": "Gate Warden"}],
+        },
+        with_quality=True,
+        rule_dependency={
+            "packageId": "obsidian-gate-core",
+            "version": "0.1.0",
+            "sha256": "a" * 64,
+            "members": {
+                "deps/obsidian-gate-core@0.1.0.ruleengine/manifest.json": {
+                    "meta": {"id": "obsidian-gate-core", "version": "0.1.0"}
+                },
+                "deps/obsidian-gate-core@0.1.0.ruleengine/engine.py": (
+                    "def validate_content(content_type, item):\n"
+                    "    return []\n"
+                ),
+            },
+        },
+    )
+    source_manifest = ArtifactPackageReader(source_path).manifest().to_json_dict()
+    scenario_artifact_id = add_scenario_artifact(engine, source_path, source_manifest)
+    tools = StagePrepareBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        bundle_bridge=RecordingBundleBridge(ok=True),
+    )
+    workspace = {
+        "prepareWorkspace": readiness_ready_prepare_workspace(scenario_artifact_id),
+        "draftVersions": [
+            {
+                "id": "draft_session_1",
+                "draftType": "session",
+                "version": 1,
+                "title": "Dragon Gate table",
+                "content": session_draft(),
+            }
+        ],
+    }
+
+    result = tools.seal_prepared_bundle(
+        {"draftId": "draft_session_1", "bundleId": "dragon-gate"},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    [artifact] = prepared_artifacts(engine)
+    prepared_path = Path(artifact["path"])
+    source_reader = ArtifactPackageReader(source_path)
+    source_members = {
+        member.id: source_reader.read_member(
+            member.id,
+            AudienceContext(roles=frozenset({"service"})),
+        ).bytes
+        for member in source_reader.all_members()
+        if member.id.startswith("dependency.rule.1")
+    }
+    with ZipFile(prepared_path, "r") as archive:
+        package_document = json.loads(archive.read("package.json").decode("utf-8"))
+        manifest = package_document["manifest"]
+        members = package_document["members"]
+        member_ids = {member["id"] for member in members}
+        read_profiles = package_document["readProfiles"]
+        entity_index = package_document["entityIndex"]
+        chunk_refs = package_document["chunkRefs"]
+        prepared_payloads = {
+            member["id"]: archive.read(member["path"])
+            for member in members
+            if member["id"].startswith("dependency.rule.1")
+        }
+
+    assert source_members == prepared_payloads
+    assert manifest["dependencies"][0]["sha256"] == "a" * 64
+    assert manifest["dependencies"][0]["memberPrefix"] == "dependency.rule.1"
+    assert {
+        "quality.playability-contract",
+        "quality.play-unit-graph",
+        "quality.semantic-gate-summary",
+        "quality.obligation-index",
+        "quality.generation-contract",
+    } <= member_ids
+    assert read_profiles["run"]["read"] == [
+        {"ref": "session.public", "inline": "full", "maxTokens": 2500},
+        {"ref": "run.initial-gm", "inline": "full", "maxTokens": 3000},
+        {"ref": "run.initial-public", "inline": "summary"},
+        {"ref": "scenario.carried", "inline": "none"},
+        {"ref": "quality.playability-contract", "inline": "summary"},
+        {"ref": "quality.play-unit-graph", "inline": "none"},
+        {"ref": "quality.generation-contract", "inline": "none"},
+    ]
+    assert entity_index == [
+        {
+            "entityId": "npc.warden",
+            "name": "Gate Warden",
+            "aliases": [],
+            "memberId": "scenario.carried",
+            "jsonPath": "$.npcs[0]",
+        }
+    ]
+    assert chunk_refs == [
+        {
+            "chunkId": "scene.gate",
+            "memberId": "scenario.carried",
+            "jsonPath": "$.scenes[0]",
+            "summary": "Dragon Gate",
+        }
+    ]
 
 
 def test_seal_carries_public_safety_into_initial_run_state(tmp_path):

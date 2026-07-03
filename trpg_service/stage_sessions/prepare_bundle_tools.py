@@ -15,18 +15,23 @@ from trpg_service.artifacts.contracts import (
 )
 from trpg_service.artifacts.hashing import sha256_file
 from trpg_service.artifact_packages import (
+    ARTIFACT_FORMAT_VERSION,
     ArtifactManifest,
     ArtifactMember,
+    ArtifactPackageError,
     ArtifactPackageReader,
     ArtifactPackageSpec,
     ArtifactPackageWriter,
     AudienceContext,
+    MemberAudience,
     PackageStage,
-    VisibilityPolicy,
-    VisibilityRule,
+    ReadPlanEntry,
+    ReadProfile,
 )
 from trpg_service.artifact_packages.contracts import (
     SCENARIO_TO_PREPARE_V2,
+    PREPARED_SESSION_TO_RUN_V2,
+    evaluate_contract,
     package_satisfies_contract,
 )
 from trpg_service.runners.content_extensions import validate_content_extensions
@@ -96,6 +101,7 @@ class StagePrepareBundleTools:
                     "artifactId": source_artifact_id,
                 }
             source_path = Path(source_artifact.path)
+            source_reader = ArtifactPackageReader(source_path)
             try:
                 scenario_bundle = load_scenario_bundle_lobby(source_path)
             except (OSError, BadZipFile, PrepareLobbyError) as exc:
@@ -172,6 +178,7 @@ class StagePrepareBundleTools:
                 scenario_id=scenario_id,
                 safe_id=safe_id,
                 source_artifact=source_artifact,
+                source_reader=source_reader,
                 draft_id=draft["id"],
                 session_doc=public_session,
                 run_public=run_public,
@@ -203,6 +210,37 @@ class StagePrepareBundleTools:
                 scenario_id=scenario_id,
                 safe_id=safe_id,
                 source_artifact=source_artifact,
+                source_reader=source_reader,
+                draft_id=draft["id"],
+                session_doc=public_session,
+                run_public=run_public,
+                run_gm=run_state,
+                validation_report=validation_report,
+                private_seat_payloads=private_seat_payloads,
+            )
+            prepared_bundle_path = self._write_prepared_bundle(
+                seal_id=seal_id,
+                safe_id=safe_id,
+                spec=prepared_spec,
+            )
+            contract_check = self._validate_prepared_package_contract(
+                prepared_bundle_path,
+            )
+            validation_report["checks"].append(contract_check)
+            if not contract_check["ok"]:
+                validation_report["status"] = "invalid"
+                return {
+                    "ok": False,
+                    "reason": "prepared_output_validation_failed",
+                    "validationReport": validation_report,
+                }
+            prepared_spec = self._build_prepared_package_spec(
+                scenario_manifest=scenario_bundle.manifest,
+                scenario=scenario_bundle.scenario,
+                scenario_id=scenario_id,
+                safe_id=safe_id,
+                source_artifact=source_artifact,
+                source_reader=source_reader,
                 draft_id=draft["id"],
                 session_doc=public_session,
                 run_public=run_public,
@@ -578,6 +616,7 @@ class StagePrepareBundleTools:
         scenario_id: str,
         safe_id: str,
         source_artifact: ArtifactRecord,
+        source_reader: ArtifactPackageReader,
         draft_id: str,
         session_doc: dict,
         run_public: dict,
@@ -586,8 +625,12 @@ class StagePrepareBundleTools:
         private_seat_payloads: dict[str, dict],
     ) -> ArtifactPackageSpec:
         source_manifest = source_artifact.manifest or scenario_manifest
+        carried_members, carried_contents = _carried_source_members(source_reader)
+        carried_member_ids = {member.id for member in carried_members}
+        read_profiles = _prepared_read_profiles(carried_member_ids)
+        entity_index, chunk_refs = _carried_indexes(source_reader)
         manifest = ArtifactManifest(
-            artifact_format_version="1.0",
+            artifact_format_version=ARTIFACT_FORMAT_VERSION,
             package_kind="artifact-package",
             domain_type="prepared-session",
             schema_version=str(scenario_manifest.get("schemaVersion") or "0.1"),
@@ -618,7 +661,8 @@ class StagePrepareBundleTools:
                     "gmReadFirst": ["run.initial-gm"],
                 },
             },
-            dependencies=_prepared_dependency_entries(scenario_manifest.get("dependencies") or []),
+            dependencies=tuple(source_reader.manifest().dependencies)
+            or _prepared_dependency_entries(scenario_manifest.get("dependencies") or []),
         )
         members = [
             _package_member(
@@ -626,60 +670,55 @@ class StagePrepareBundleTools:
                 "content/session-public.json",
                 "session-public",
                 "Public prepared session.",
+                audiences=_group_audiences(),
             ),
             _package_member(
                 "scenario.carried",
                 "content/scenario.json",
                 "scenario",
                 "Carried scenario for run.",
-                read_priority="on-demand",
+                audiences=_group_audiences(),
             ),
             _package_member(
                 "run.initial-public",
                 "runtime/initial-public.json",
                 "run-public",
                 "Initial public run state.",
+                audiences=_group_audiences(),
             ),
             _package_member(
                 "run.initial-gm",
                 "runtime/initial-gm.json",
                 "run-gm",
                 "Initial GM run state.",
-                visibility="gm",
+                audiences=(
+                    MemberAudience("gm"),
+                    MemberAudience("service"),
+                    MemberAudience("audit"),
+                ),
             ),
             _package_member(
                 "provenance.prepare",
                 "content/provenance-prepare.json",
                 "provenance",
                 "Prepare-stage provenance.",
-                read_priority="audit-only",
+                audiences=_audit_audiences(),
             ),
             _package_member(
                 "validation.prepared-session",
                 "audit/validation-prepared-session.json",
                 "validation-report",
                 "Prepared-session validation report.",
-                visibility="audit",
-                read_priority="audit-only",
+                audiences=_audit_audiences(),
             ),
             _package_member(
                 "index.human",
                 "content/index.md",
                 "human-index",
                 "Human-readable prepared-session index.",
+                audiences=_group_audiences(),
             ),
-        ]
-        visibility_rules = [
-            VisibilityRule(member="session.public", audience="group"),
-            VisibilityRule(member="scenario.carried", audience="group"),
-            VisibilityRule(member="run.initial-public", audience="group"),
-            VisibilityRule(member="provenance.prepare", audience="group"),
-            VisibilityRule(member="validation.prepared-session", audience="group"),
-            VisibilityRule(member="index.human", audience="group"),
-            VisibilityRule(member="run.initial-gm", audience="gm"),
-            VisibilityRule(member="run.initial-gm", audience="service"),
-            VisibilityRule(member="run.initial-gm", audience="audit"),
-            VisibilityRule(member="validation.prepared-session", audience="audit"),
+            *carried_members,
         ]
         member_contents = {
             "session.public": session_doc,
@@ -702,6 +741,7 @@ class StagePrepareBundleTools:
                     "- Run: `runtime/initial-public.json`",
                 ]
             ),
+            **carried_contents,
         }
         for seat_id, payload in sorted(private_seat_payloads.items()):
             member_id = f"session.private-seat-{seat_id}"
@@ -711,32 +751,16 @@ class StagePrepareBundleTools:
                     f"private/session-seat-{seat_id}.json",
                     "session-seat-private",
                     f"Private prepared data for seat {seat_id}.",
-                    visibility="seat",
+                    audiences=(MemberAudience("seat", seat_id=seat_id),),
                 )
-            )
-            visibility_rules.append(
-                VisibilityRule(member=member_id, audience="seat", seat_id=seat_id)
             )
             member_contents[member_id] = payload
         return ArtifactPackageSpec(
             manifest=manifest,
             members=members,
-            ai_index={
-                "readProfiles": {
-                    "run": {
-                        "readFirst": [
-                            "session.public",
-                            "scenario.carried",
-                            "run.initial-public",
-                            "run.initial-gm",
-                            "validation.prepared-session",
-                            "index.human",
-                        ],
-                        "readOnDemand": [],
-                    }
-                }
-            },
-            visibility=VisibilityPolicy(default="deny", rules=visibility_rules),
+            read_profiles=read_profiles,
+            entity_index=tuple(entity_index),
+            chunk_refs=tuple(chunk_refs),
             provenance=member_contents["provenance.prepare"],
             member_contents=member_contents,
         )
@@ -775,12 +799,28 @@ class StagePrepareBundleTools:
         report["checks"].append(self._bridge_result_payload("validate-session", result))
         if not result.ok:
             report["status"] = "invalid"
-
-        result = self.bundle_bridge.verify(prepared_bundle_path)
-        report["checks"].append(self._bridge_result_payload("verify-prepared-bundle", result))
-        if not result.ok:
-            report["status"] = "invalid"
         return report
+
+    def _validate_prepared_package_contract(self, prepared_bundle_path: Path) -> dict:
+        try:
+            reader = ArtifactPackageReader(prepared_bundle_path)
+            reader.validate_metadata()
+            contract_result = evaluate_contract(
+                reader,
+                PREPARED_SESSION_TO_RUN_V2,
+                _service_audience(),
+            )
+            return {
+                "check": "prepared-to-run-contract",
+                "ok": contract_result.ok,
+                "reason": contract_result.reason,
+            }
+        except ArtifactPackageError as error:
+            return {
+                "check": "prepared-to-run-contract",
+                "ok": False,
+                "reason": f"{error.reason}: {error.detail}",
+            }
 
     def _bridge_result_payload(self, check: str, result) -> dict:
         return {
@@ -909,6 +949,82 @@ def _artifact_prepare_audience(artifact) -> AudienceContext:
     )
 
 
+def _service_audience() -> AudienceContext:
+    return AudienceContext(roles=frozenset({"service"}))
+
+
+def _group_audiences() -> tuple[MemberAudience, ...]:
+    return (MemberAudience("group"),)
+
+
+def _audit_audiences() -> tuple[MemberAudience, ...]:
+    return (MemberAudience("audit"),)
+
+
+def _carried_source_members(
+    source_reader: ArtifactPackageReader,
+) -> tuple[tuple[ArtifactMember, ...], dict[str, bytes]]:
+    members: list[ArtifactMember] = []
+    contents: dict[str, bytes] = {}
+    audience = _service_audience()
+    for member in source_reader.all_members():
+        if not (
+            member.id.startswith("dependency.")
+            or member.id.startswith("quality.")
+        ):
+            continue
+        members.append(member)
+        contents[member.id] = source_reader.read_member(member.id, audience).bytes
+    return tuple(members), contents
+
+
+def _prepared_read_profiles(member_ids: set[str]) -> dict[str, ReadProfile]:
+    run_entries = [
+        ReadPlanEntry(ref="session.public", inline="full", max_tokens=2500),
+        ReadPlanEntry(ref="run.initial-gm", inline="full", max_tokens=3000),
+        ReadPlanEntry(ref="run.initial-public", inline="summary"),
+        ReadPlanEntry(ref="scenario.carried", inline="none"),
+    ]
+    if "quality.playability-contract" in member_ids:
+        run_entries.append(
+            ReadPlanEntry(ref="quality.playability-contract", inline="summary")
+        )
+    if "quality.play-unit-graph" in member_ids:
+        run_entries.append(ReadPlanEntry(ref="quality.play-unit-graph", inline="none"))
+    if "quality.generation-contract" in member_ids:
+        run_entries.append(
+            ReadPlanEntry(ref="quality.generation-contract", inline="none")
+        )
+    return {
+        "run": ReadProfile(
+            read=tuple(run_entries),
+            forbidden=("audit.*", "index.human"),
+        ),
+        "audit": ReadProfile(
+            read=(ReadPlanEntry(ref="validation.prepared-session", inline="full"),),
+        ),
+    }
+
+
+def _carried_indexes(
+    source_reader: ArtifactPackageReader,
+) -> tuple[list[dict], list[dict]]:
+    ai_index = source_reader.raw_ai_index_document()
+    return (
+        [_rewrite_carried_member_ref(entry) for entry in ai_index.get("entityIndex", [])],
+        [_rewrite_carried_member_ref(entry) for entry in ai_index.get("chunkRefs", [])],
+    )
+
+
+def _rewrite_carried_member_ref(entry) -> dict:
+    if not isinstance(entry, dict):
+        return {}
+    rewritten = dict(entry)
+    if rewritten.get("memberId") == "scenario.main":
+        rewritten["memberId"] = "scenario.carried"
+    return rewritten
+
+
 def _package_member(
     member_id: str,
     path: str,
@@ -917,8 +1033,7 @@ def _package_member(
     *,
     media_type: str | None = None,
     schema: str | None = None,
-    visibility: str = "group",
-    read_priority: str = "read-first",
+    audiences: tuple[MemberAudience, ...],
 ) -> ArtifactMember:
     return ArtifactMember(
         id=member_id,
@@ -928,9 +1043,8 @@ def _package_member(
         schema=schema,
         sha256="",
         size_bytes=0,
-        visibility=visibility,
         summary=summary,
-        read_priority=read_priority,
+        audiences=audiences,
         chunking=None,
     )
 
