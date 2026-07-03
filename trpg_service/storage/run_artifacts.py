@@ -14,6 +14,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from trpg_service.artifacts.hashing import sha256_file
+from trpg_service.artifact_packages.addressing import (
+    prepared_session_member_id,
+    run_state_member_id,
+)
 from trpg_service.artifact_packages.models import (
     ARTIFACT_FORMAT_VERSION,
     ArtifactManifest,
@@ -178,8 +182,15 @@ def register_initial_run_from_prepared_bundle(
     if _is_artifact_package(prepared_path):
         reader = ArtifactPackageReader(prepared_path)
         audience = _package_audience()
-        session_doc = reader.read_member("session.public", audience).json
-        run_state = reader.read_member("run.initial-gm", audience).json
+        capabilities = reader.manifest().capabilities
+        session_doc = reader.read_member(
+            prepared_session_member_id(capabilities, "session"),
+            audience,
+        ).json
+        run_state = reader.read_member(
+            prepared_session_member_id(capabilities, "run_gm"),
+            audience,
+        ).json
     else:
         with ZipFile(prepared_path, "r") as archive:
             manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
@@ -587,9 +598,19 @@ def _read_current_run_artifact(
     if artifact.kind == "artifact-package":
         reader = ArtifactPackageReader(artifact.path)
         audience = _package_audience()
-        public_state = reader.read_member("run.current-public", audience).json
-        gm_payload = reader.read_member("run.current-gm", audience).json
-        public_log = reader.read_member("session-log.public", audience).json
+        capabilities = reader.manifest().capabilities
+        public_state = reader.read_member(
+            run_state_member_id(capabilities, "public"),
+            audience,
+        ).json
+        gm_payload = reader.read_member(
+            run_state_member_id(capabilities, "gm"),
+            audience,
+        ).json
+        public_log = reader.read_member(
+            run_state_member_id(capabilities, "session_log"),
+            audience,
+        ).json
         public_session_log = public_log if isinstance(public_log, list) else []
         run_state = _merge_or_passthrough_run_state(
             public_state,
@@ -598,8 +619,9 @@ def _read_current_run_artifact(
         )
         history_summary = None
         member_ids = {member.id for member in reader.all_members()}
-        if "run.history-summary" in member_ids:
-            result = reader.read_member("run.history-summary", audience)
+        history_summary_member_id = run_state_member_id(capabilities, "history_summary")
+        if history_summary_member_id in member_ids:
+            result = reader.read_member(history_summary_member_id, audience)
             if isinstance(result.json, dict):
                 history_summary = result.json
         private_logs: dict[str, list[dict]] = {}

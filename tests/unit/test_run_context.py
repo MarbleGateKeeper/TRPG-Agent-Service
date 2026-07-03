@@ -55,6 +55,7 @@ from tests.unit.test_runtime_context_budget import (
     _prepared_session_package,
 )
 from tests.unit.test_run_stage_tools import write_prepared_session_package
+from tests.support.packages import write_v2_prepared_session_package
 
 
 def _prompt_payload(messages: list[dict]) -> dict:
@@ -763,21 +764,22 @@ def test_load_prepared_bundle_context_reads_manifest_session_scenario_and_run(tm
     assert context.run_state["position"]["location"] == "observatory"
 
 
-def test_load_prepared_bundle_context_wraps_missing_fixed_package_members(tmp_path):
-    from tests.unit.test_run_stage_tools import write_prepared_session_package
-
-    bundle, _ = write_prepared_session_package(
-        tmp_path / "demo-renamed.artifact-package.zip",
+def test_load_prepared_bundle_context_resolves_renamed_package_members(tmp_path):
+    bundle = write_v2_prepared_session_package(
+        tmp_path / "demo-renamed",
         member_ids={
-            "session": "session.renamed",
-            "scenario": "scenario.renamed",
-            "run_public": "run.renamed-public",
-            "run_gm": "run.renamed-gm",
+            "session": "sess.custom",
+            "scenario": "scn.custom",
+            "run_public": "state.public.custom",
+            "run_gm": "state.gm.custom",
         },
     )
 
-    with pytest.raises(RunContextError):
-        load_prepared_bundle_context(bundle)
+    context = load_prepared_bundle_context(bundle)
+
+    assert context.session["tableName"] == "Test Table"
+    assert context.scenario["meta"]["scenarioId"] == "scenario.test"
+    assert context.run_state["meta"]["campaignId"] == "camp_test"
 
 
 def test_load_prepared_bundle_context_indexes_vendored_rule_packages(tmp_path):
@@ -3894,6 +3896,49 @@ async def test_run_turn_runner_attaches_seat_authorization_from_renamed_session_
             "scenario": "scenario.renamed",
             "run_public": "run.renamed-public",
             "run_gm": "run.renamed-gm",
+        },
+    )
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "deliveries": [
+                    {
+                        "audience": "public",
+                        "text": "The room answers.",
+                    }
+                ]
+            }
+        )
+    )
+
+    output = await RunTurnRunner(provider=provider).run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=[],
+        messages=[],
+        prepared_bundle_paths=[package],
+    )
+
+    assert output.seat_authorization is not None
+    assert output.seat_authorization.known_seats == {"s1"}
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_loads_v2_prepared_package_by_capabilities(tmp_path):
+    package = write_v2_prepared_session_package(
+        tmp_path / "renamed-v2",
+        member_ids={
+            "session": "sess.custom",
+            "scenario": "scn.custom",
+            "run_public": "state.public.custom",
+            "run_gm": "state.gm.custom",
+        },
+        run_state={
+            "meta": {"campaignId": "camp_custom", "schemaVersion": "1.0"},
+            "worldState": {"overlay": {}},
+            "party": [{"id": "pc1", "name": "Lin", "seatId": "s1"}],
+            "sessionLog": [],
+            "pending": [],
+            "focusMemory": [],
         },
     )
     provider = RecordingProvider(

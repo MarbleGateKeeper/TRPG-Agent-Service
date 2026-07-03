@@ -160,7 +160,7 @@ def test_read_prepared_package_context_uses_v1_contract_and_omits_private_seat_d
     assert "PRIVATE_SEAT_SENTINEL" not in serialized_internal_context
 
 
-def test_read_prepared_package_context_returns_structured_error_for_missing_fixed_ids(
+def test_read_prepared_package_context_resolves_renamed_members_from_capabilities(
     tmp_path,
 ):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-package-context.db'}")
@@ -187,10 +187,14 @@ def test_read_prepared_package_context_returns_structured_error_for_missing_fixe
 
     result = RunStageTools(engine).read_prepared_bundle_context({}, workspace)
 
-    assert result["ok"] is False
-    assert result["reason"] in {"invalid_prepared_bundle", "unreadable_prepared_bundle"}
-    assert result["artifactId"] == prepared_id
-    assert "preparedBundleContext" not in workspace["runWorkspace"]
+    assert result["ok"] is True
+    assert result["preparedBundleContext"]["session"]["meta"]["scenarioId"] == "dragon-gate"
+    assert workspace["runWorkspace"]["preparedBundleContext"]["liveSave"]["meta"][
+        "campaignId"
+    ] == "camp_dragon-gate"
+    assert workspace["runWorkspace"]["preparedBundleContext"]["scenario"]["meta"][
+        "scenarioId"
+    ] == "dragon-gate"
 
 
 def test_read_prepared_bundle_context_loads_session_and_live_save(tmp_path):
@@ -978,7 +982,7 @@ def test_start_run_from_prepared_bundle_registers_initial_run_and_binding(tmp_pa
     assert run_state["party"][0]["seatId"] == "s1"
 
 
-def test_start_run_from_prepared_package_returns_structured_error_for_missing_fixed_ids(
+def test_start_run_from_prepared_package_resolves_renamed_members_from_capabilities(
     tmp_path,
 ):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-start.db'}")
@@ -1008,13 +1012,12 @@ def test_start_run_from_prepared_package_returns_structured_error_for_missing_fi
         artifact_root=tmp_path / "artifacts",
     ).start_run_from_prepared_bundle({}, workspace)
 
-    assert result["ok"] is False
-    assert result["reason"] in {"invalid_prepared_bundle", "unreadable_prepared_bundle"}
-    assert result["artifactId"] == prepared_id
-    assert "activeRun" not in workspace["runWorkspace"]
+    assert result["ok"] is True
+    assert result["preparedBundleArtifactId"] == prepared_id
+    assert "activeRun" in workspace["runWorkspace"]
     with session_scope(engine) as session:
-        assert get_napcat_binding_by_group(session, "100") is None
-        assert session.query(ArtifactRecord).filter_by(domain_type="run-state").count() == 0
+        assert get_napcat_binding_by_group(session, "100") is not None
+        assert session.query(ArtifactRecord).filter_by(domain_type="run-state").count() == 1
 
 
 def test_start_run_from_prepared_package_returns_structured_error_for_unreadable_payload(

@@ -13,6 +13,7 @@ from trpg_service.artifact_packages.contracts import (
     PREPARED_SESSION_TO_RUN_V2,
     package_satisfies_contract,
 )
+from trpg_service.artifact_packages.addressing import prepared_session_member_id
 from trpg_service.artifact_packages.models import ArtifactPackageError, AudienceContext
 from trpg_service.artifact_packages.reader import ArtifactPackageReader
 from trpg_service.storage.db import session_scope
@@ -339,14 +340,25 @@ class RunStageTools:
     def _read_prepared_package_context(self, artifact_id: str, path: Path) -> dict:
         reader = ArtifactPackageReader(path)
         audience = _package_audience_for_workspace({})
-        manifest = reader.manifest().to_json_dict()
+        manifest_obj = reader.manifest()
+        manifest = manifest_obj.to_json_dict()
         _validate_fixed_prepared_package_member_ids(path, reader=reader)
+        capabilities = manifest_obj.capabilities
         context = {
             "artifactId": artifact_id,
             "manifest": manifest,
-            "session": reader.read_member("session.public", audience).json,
-            "scenario": reader.read_member("scenario.carried", audience).json,
-            "liveSave": reader.read_member("run.initial-gm", audience).json,
+            "session": reader.read_member(
+                prepared_session_member_id(capabilities, "session"),
+                audience,
+            ).json,
+            "scenario": reader.read_member(
+                prepared_session_member_id(capabilities, "scenario"),
+                audience,
+            ).json,
+            "liveSave": reader.read_member(
+                prepared_session_member_id(capabilities, "run_gm"),
+                audience,
+            ).json,
         }
         return context
 
@@ -420,12 +432,11 @@ def _validate_fixed_prepared_package_member_ids(
 ) -> None:
     reader = reader or ArtifactPackageReader(path)
     audience = _package_audience_for_workspace({})
+    capabilities = reader.manifest().capabilities
     member_ids = {member.id for member in reader.all_members()}
-    required_member_ids = (
-        "session.public",
-        "scenario.carried",
-        "run.initial-public",
-        "run.initial-gm",
+    required_member_ids = tuple(
+        prepared_session_member_id(capabilities, key)
+        for key in ("session", "scenario", "run_public", "run_gm")
     )
     missing_member_ids = [
         member_id for member_id in required_member_ids if member_id not in member_ids
@@ -442,7 +453,10 @@ def _validate_fixed_prepared_package_member_ids(
         member_id: reader.read_member(member_id, audience)
         for member_id in required_member_ids
     }
-    for member_id in ("session.public", "run.initial-gm"):
+    for member_id in (
+        prepared_session_member_id(capabilities, "session"),
+        prepared_session_member_id(capabilities, "run_gm"),
+    ):
         if not isinstance(read_results[member_id].json, dict):
             raise ArtifactPackageError(
                 reason="artifact_members_invalid",

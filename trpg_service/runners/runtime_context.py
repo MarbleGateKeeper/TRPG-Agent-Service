@@ -13,6 +13,10 @@ from trpg_service.artifact_packages import (
     ArtifactPackageReader,
     AudienceContext,
 )
+from trpg_service.artifact_packages.addressing import (
+    prepared_session_member_id,
+    run_state_member_id,
+)
 from trpg_service.artifact_packages.paths import member_ref_matches
 from trpg_service.runners.package_cache import PackageReaderCache
 from trpg_service.runners.safety_matching import compile_safety_term
@@ -1542,7 +1546,7 @@ def select_relation_subgraph(
     if len(fitted_relations) < len(ordered_relations):
         truncated_members.append(
             RuntimeContextMemberDiagnostic(
-                member_id="run.current-gm.entityRelations",
+                member_id="run-state.entityRelations",
                 reason=RELATION_SUBGRAPH_TRUNCATED,
                 estimated_tokens=estimate_tokens(
                     _relation_subgraph_payload(entities, ordered_relations)
@@ -2228,6 +2232,7 @@ def _enforce_context_budget(
     context = _with_stable_token_estimate(context)
     if context.diagnostics.token_estimate <= budget.max_context_tokens:
         return context
+    run_state_member_ids = _run_state_view_member_ids(context.run_state_view)
 
     trim_steps = (
         ("recent_history", ()),
@@ -2278,6 +2283,7 @@ def _enforce_context_budget(
         trimmed,
         budget,
         private_member_ids=private_member_ids,
+        run_state_member_ids=run_state_member_ids,
     )
     if trimmed.diagnostics.token_estimate <= budget.max_context_tokens:
         return trimmed
@@ -2389,6 +2395,7 @@ def _apply_final_payload_compaction(
     budget: RuntimeContextBudget,
     *,
     private_member_ids: frozenset[str] = frozenset(),
+    run_state_member_ids: frozenset[str] = frozenset(),
 ) -> BudgetedRuntimeContext:
     selected_entity_identities = tuple(
         _compact_identity_payload(entity)
@@ -2471,11 +2478,17 @@ def _apply_final_payload_compaction(
             trimmed.diagnostics,
             private_member_ids=private_member_ids,
         )
-        and _has_priority_omission_diagnostics(trimmed.diagnostics)
+        and _has_priority_omission_diagnostics(
+            trimmed.diagnostics,
+            run_state_member_ids=run_state_member_ids,
+        )
     ):
         trimmed = _copy_context(
             trimmed,
-            diagnostics=_without_run_state_view_budget_omissions(trimmed.diagnostics),
+            diagnostics=_without_run_state_view_budget_omissions(
+                trimmed.diagnostics,
+                run_state_member_ids=run_state_member_ids,
+            ),
         )
         trimmed = _with_stable_token_estimate(trimmed)
         if trimmed.diagnostics.token_estimate <= budget.max_context_tokens:
@@ -2496,6 +2509,8 @@ def _has_trimmed_private_context(
 
 def _has_priority_omission_diagnostics(
     diagnostics: RuntimeContextDiagnostics,
+    *,
+    run_state_member_ids: frozenset[str] = frozenset(),
 ) -> bool:
     if diagnostics.truncated_members:
         return True
@@ -2503,8 +2518,8 @@ def _has_priority_omission_diagnostics(
         member.reason == UNSUPPORTED_MEDIA_TYPE
         or (
             member.reason == OVER_CONTEXT_BUDGET
-            and not _looks_like_run_state_view_member_id(member.member_id)
-            and not member.member_id.startswith("scenario.carried#")
+            and member.member_id not in run_state_member_ids
+            and not _looks_like_chunk_ref_member_id(member.member_id)
         )
         for member in diagnostics.omitted_members
     )
@@ -2522,13 +2537,15 @@ def _without_member_id(value: Any) -> Any:
 
 def _without_run_state_view_budget_omissions(
     diagnostics: RuntimeContextDiagnostics,
+    *,
+    run_state_member_ids: frozenset[str] = frozenset(),
 ) -> RuntimeContextDiagnostics:
     omitted_members = tuple(
         member
         for member in diagnostics.omitted_members
         if not (
             member.reason == OVER_CONTEXT_BUDGET
-            and _looks_like_run_state_view_member_id(member.member_id)
+            and member.member_id in run_state_member_ids
         )
     )
     if omitted_members == diagnostics.omitted_members:
@@ -2569,8 +2586,12 @@ def package_initial_run_state(
             continue
         try:
             reader = cache.reader(path) if cache is not None else ArtifactPackageReader(path)
+            capabilities = reader.manifest().capabilities
             member_ids = {member.id for member in reader.all_members()}
-            for member_id in ("run.current-gm", "run.initial-gm"):
+            for member_id in (
+                run_state_member_id(capabilities, "gm"),
+                prepared_session_member_id(capabilities, "run_gm"),
+            ):
                 if member_id not in member_ids:
                     continue
                 payload = reader.read_member(member_id, audience).json
@@ -2610,10 +2631,14 @@ def _v1_safety_terms(
             continue
         try:
             reader = cache.reader(path) if cache is not None else ArtifactPackageReader(path)
+            session_member_id = prepared_session_member_id(
+                reader.manifest().capabilities,
+                "session",
+            )
             member_ids = {member.id for member in reader.all_members()}
-            if "session.public" not in member_ids:
+            if session_member_id not in member_ids:
                 continue
-            payload = reader.read_member("session.public", audience).json
+            payload = reader.read_member(session_member_id, audience).json
         except ArtifactPackageError:
             continue
         safety = payload.get("safety") if isinstance(payload, dict) else None
@@ -3054,8 +3079,15 @@ def _dict_list(value: Any) -> list[dict]:
     return [item for item in value if isinstance(item, dict)]
 
 
-def _looks_like_run_state_view_member_id(member_id: str) -> bool:
-    return member_id == "session.public" or member_id.startswith("run.")
+def _run_state_view_member_ids(run_state_view: dict[str, Any]) -> frozenset[str]:
+    members = run_state_view.get("members") if isinstance(run_state_view, dict) else None
+    if not isinstance(members, dict):
+        return frozenset()
+    return frozenset(member_id for member_id in members if isinstance(member_id, str))
+
+
+def _looks_like_chunk_ref_member_id(member_id: str) -> bool:
+    return "#" in member_id
 
 
 def _with_reconciled_selected_member_diagnostics(

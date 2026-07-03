@@ -3,6 +3,10 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from zipfile import BadZipFile, ZipFile
 
+from trpg_service.artifact_packages.addressing import (
+    prepared_session_member_id,
+    run_state_member_id,
+)
 from trpg_service.artifact_packages.contracts import (
     PREPARED_SESSION_TO_RUN_V2,
     package_satisfies_contract,
@@ -180,13 +184,24 @@ def _load_prepared_package_context(bundle_path: str | Path) -> PreparedBundleCon
         audience = _run_audience()
         if not package_satisfies_contract(reader, PREPARED_SESSION_TO_RUN_V2, audience):
             raise RunContextError("prepared package does not satisfy prepared-session-to-run-v1")
-        manifest = reader.manifest().to_json_dict()
+        manifest_obj = reader.manifest()
+        manifest = manifest_obj.to_json_dict()
+        capabilities = manifest_obj.capabilities
         return PreparedBundleContext(
             bundle_type="prepared-session",
             manifest=manifest,
-            scenario=reader.read_member("scenario.carried", audience).json,
-            session=reader.read_member("session.public", audience).json,
-            run_state=reader.read_member("run.initial-gm", audience).json,
+            scenario=reader.read_member(
+                prepared_session_member_id(capabilities, "scenario"),
+                audience,
+            ).json,
+            session=reader.read_member(
+                prepared_session_member_id(capabilities, "session"),
+                audience,
+            ).json,
+            run_state=reader.read_member(
+                prepared_session_member_id(capabilities, "run_gm"),
+                audience,
+            ).json,
             rule_packages=_load_rule_packages_from_package(reader),
         )
     except ArtifactPackageError as exc:
@@ -228,13 +243,17 @@ def load_run_state(run_state_path: str | Path) -> dict:
                 if "package.json" in names or "artifact.json" in names:
                     reader = ArtifactPackageReader(path)
                     audience = _run_audience()
+                    capabilities = reader.manifest().capabilities
                     public_state = reader.read_member(
-                        "run.current-public",
+                        run_state_member_id(capabilities, "public"),
                         audience,
                     ).json
-                    gm_payload = reader.read_member("run.current-gm", audience).json
+                    gm_payload = reader.read_member(
+                        run_state_member_id(capabilities, "gm"),
+                        audience,
+                    ).json
                     public_log = reader.read_member(
-                        "session-log.public",
+                        run_state_member_id(capabilities, "session_log"),
                         audience,
                     ).json
                     from trpg_service.storage.run_artifacts import (

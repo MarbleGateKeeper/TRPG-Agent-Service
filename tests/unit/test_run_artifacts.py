@@ -1287,6 +1287,67 @@ def test_register_next_run_writes_gm_overlay_and_excludes_redundant_entity_membe
     ]
 
 
+def test_load_run_state_resolves_renamed_run_state_members_from_capabilities(tmp_path):
+    public_state = {
+        "meta": {"campaignId": "camp_custom", "schemaVersion": "1.0"},
+        "worldState": {"overlay": {}},
+        "party": [{"id": "pc1", "name": "Lin"}],
+    }
+    gm_overlay = {
+        "ruleTraceLog": [{"seq": 1, "ruleRef": "setup"}],
+        "partyPrivateLogs": {"pc1": [{"seq": 1, "note": "private"}]},
+    }
+    session_log = [{"seq": 1, "text": "The gate opens."}]
+    spec = ArtifactPackageSpec(
+        manifest=ArtifactManifest(
+            artifact_format_version="2.0",
+            package_kind="artifact-package",
+            domain_type="run-state",
+            schema_version="1.0",
+            id="run.custom-state",
+            title="Run Custom State",
+            stage=PackageStage(produced_by="run", handoff_to="run"),
+            primary_member_id="state.public.custom",
+            created_at=datetime(2026, 7, 3, tzinfo=timezone.utc),
+            source={"type": "test"},
+            capabilities={
+                "runState": {
+                    "publicMemberId": "state.public.custom",
+                    "gmMemberId": "state.gm.custom",
+                    "sessionLogMemberId": "log.public.custom",
+                }
+            },
+            dependencies=[],
+        ),
+        members=[
+            package_member("state.public.custom", "run-public", "runtime/public.json"),
+            package_member("state.gm.custom", "run-gm", "runtime/gm.json"),
+            package_member(
+                "log.public.custom",
+                "session-public",
+                "runtime/session-log.json",
+            ),
+        ],
+        read_profiles={},
+        provenance={"producingStage": "run"},
+        member_contents={
+            "state.public.custom": public_state,
+            "state.gm.custom": gm_overlay,
+            "log.public.custom": session_log,
+        },
+    )
+    written = ArtifactPackageWriter(tmp_path).write(
+        spec,
+        file_name="run.custom-state.artifact-package.zip",
+    )
+
+    run_state = load_run_state(written.path)
+
+    assert run_state["sessionLog"] == session_log
+    assert run_state["ruleTraceLog"] == gm_overlay["ruleTraceLog"]
+    assert run_state["party"][0]["privateLog"] == gm_overlay["partyPrivateLogs"]["pc1"]
+
+
 def test_register_next_run_rejects_malformed_entity_relations(
     db_session,
     artifact_root,
