@@ -1,7 +1,6 @@
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, text
@@ -9,6 +8,7 @@ from sqlalchemy import inspect, text
 from trpg_service.artifact_packages import (
     ArtifactManifest,
     ArtifactMember,
+    ArtifactPackageReader,
     ArtifactPackageSpec,
     ArtifactPackageWriter,
     PackageStage,
@@ -215,8 +215,7 @@ def write_prepared_bundle(path: Path, *, with_seat: bool = True) -> Path:
 
 
 def add_prepared_artifact(app, bundle_path: Path) -> str:
-    with ZipFile(bundle_path, "r") as archive:
-        manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
+    manifest = ArtifactPackageReader(bundle_path).manifest().to_json_dict()
     artifact = ArtifactRecord(
         kind="artifact-package",
         project_id=None,

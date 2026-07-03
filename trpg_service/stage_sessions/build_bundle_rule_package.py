@@ -173,6 +173,14 @@ class RulePackageSourcePolicy:
         rule_package_verification: dict,
     ) -> None:
         with ZipFile(bundle_path, "r") as archive:
+            names = set(archive.namelist())
+        if "package.json" in names:
+            self._write_v2_verification_provenance(
+                bundle_path,
+                rule_package_verification,
+            )
+            return
+        with ZipFile(bundle_path, "r") as archive:
             if "provenance.json" in archive.namelist():
                 self._write_v1_verification_provenance(
                     bundle_path,
@@ -205,6 +213,84 @@ class RulePackageSourcePolicy:
                 for info, content in members:
                     output.writestr(info, content)
                 output.writestr("build-provenance.json", replacement)
+            temp_path.replace(bundle_path)
+        finally:
+            if temp_path.exists():
+                temp_path.unlink()
+
+    def _write_v2_verification_provenance(
+        self,
+        bundle_path: Path,
+        rule_package_verification: dict,
+    ) -> None:
+        with ZipFile(bundle_path, "r") as archive:
+            package_document = json.loads(archive.read("package.json").decode("utf-8"))
+            if not isinstance(package_document, dict):
+                raise ValueError("package.json must be an object")
+            members = package_document.get("members")
+            if not isinstance(members, list):
+                raise ValueError("package.json members must be a list")
+            provenance_member = next(
+                (
+                    member
+                    for member in members
+                    if isinstance(member, dict) and member.get("id") == "provenance.build"
+                ),
+                None,
+            )
+            if not isinstance(provenance_member, dict):
+                raise ValueError("rule package is missing provenance.build member")
+            provenance_path = safe_zip_member_path(provenance_member.get("path"))
+            if provenance_path is None:
+                raise ValueError("provenance.build member path is unsafe")
+            provenance = json.loads(archive.read(provenance_path).decode("utf-8"))
+            if not isinstance(provenance, dict):
+                raise ValueError("provenance.build payload must be an object")
+            provenance["rulePackageVerification"] = rule_package_verification
+            provenance_payload = _json_bytes(provenance)
+            verification_payload = _json_bytes(rule_package_verification)
+            _apply_payload_digest(provenance_member, provenance_payload)
+            verification_member = next(
+                (
+                    member
+                    for member in members
+                    if isinstance(member, dict)
+                    and member.get("id") == "audit.rule-package-verification"
+                ),
+                None,
+            )
+            verification_path = None
+            if isinstance(verification_member, dict):
+                verification_path = safe_zip_member_path(verification_member.get("path"))
+                if verification_path is None:
+                    raise ValueError("audit.rule-package-verification member path is unsafe")
+                _apply_payload_digest(verification_member, verification_payload)
+            package_document["provenance"] = provenance
+            package_payload = _json_bytes(package_document)
+            replacements = {
+                "package.json": package_payload,
+                provenance_path: provenance_payload,
+            }
+            if verification_path is not None:
+                replacements[verification_path] = verification_payload
+            original_members = [
+                (info, archive.read(info.filename))
+                for info in archive.infolist()
+                if info.filename not in replacements
+            ]
+        with NamedTemporaryFile(
+            "wb",
+            delete=False,
+            dir=bundle_path.parent,
+            suffix=".zip",
+        ) as temp_file:
+            temp_path = Path(temp_file.name)
+        try:
+            with ZipFile(temp_path, "w", compression=ZIP_DEFLATED) as output:
+                for info, content in original_members:
+                    output.writestr(info, content)
+                for name, payload in replacements.items():
+                    output.writestr(name, payload)
             temp_path.replace(bundle_path)
         finally:
             if temp_path.exists():

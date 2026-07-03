@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from trpg_service.artifacts.types import MAX_BUNDLE_MANIFEST_BYTES
 from trpg_service.artifact_packages import (
+    ARTIFACT_FORMAT_VERSION,
     ArtifactManifest,
     ArtifactMember,
     ArtifactPackageSpec,
@@ -258,7 +259,7 @@ def test_import_local_prepared_bundle_api_registers_artifact(tmp_path):
     assert loaded.json() == payload
 
 
-def test_import_api_exposes_artifact_package_v1_metadata(tmp_path):
+def test_import_api_exposes_artifact_package_v2_metadata(tmp_path):
     client = make_client(tmp_path)
     source = write_v1_scenario_package(tmp_path / "packages")
 
@@ -267,7 +268,7 @@ def test_import_api_exposes_artifact_package_v1_metadata(tmp_path):
     assert response.status_code == 200
     payload = response.json()
     assert payload["kind"] == "artifact-package"
-    assert payload["packageFormatVersion"] == "1.0"
+    assert payload["packageFormatVersion"] == ARTIFACT_FORMAT_VERSION
     assert payload["packageKind"] == "artifact-package"
     assert payload["domainType"] == "scenario"
     assert payload["stageProducedBy"] == "build"

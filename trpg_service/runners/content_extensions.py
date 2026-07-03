@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
 
-from trpg_service.artifact_packages import ArtifactPackageReader
+from trpg_service.artifact_packages import ArtifactPackageError, ArtifactPackageReader
 
 
 @dataclass(frozen=True)
@@ -32,7 +32,9 @@ def validate_content_extensions(
     try:
         with ZipFile(bundle_path, "r") as archive:
             names = set(archive.namelist())
-            if "artifact.json" in names:
+            if "package.json" in names:
+                dependencies = _artifact_package_rule_dependencies(bundle_path)
+            elif "artifact.json" in names:
                 manifest = _read_json_member(archive, "artifact.json")
                 dependencies = _v1_rule_dependencies(bundle_path, manifest)
             else:
@@ -54,7 +56,7 @@ def validate_content_extensions(
                         state=state or {},
                     )
                 )
-    except (OSError, KeyError, json.JSONDecodeError) as exc:
+    except (OSError, KeyError, json.JSONDecodeError, ArtifactPackageError) as exc:
         errors.append(
             {
                 "id": None,
@@ -64,6 +66,54 @@ def validate_content_extensions(
         )
 
     return ContentExtensionValidationResult(ok=not errors, errors=errors)
+
+
+def _artifact_package_rule_dependencies(bundle_path: str | Path) -> list[dict]:
+    # v2 package compatibility for the legacy content-extension validator. The
+    # validator still executes against zip member paths; v2 discovers those paths
+    # through dependency.memberPrefix and member roles. Removed in Phase 2c/2b
+    # migration when content-extension validation is fully capability-addressed.
+    reader = ArtifactPackageReader(bundle_path)
+    manifest = reader.manifest()
+    members = reader.all_members()
+    dependencies = []
+    for dependency in manifest.dependencies:
+        if getattr(dependency, "role", None) != "rule-engine":
+            continue
+        prefix = getattr(dependency, "member_prefix", None)
+        if not isinstance(prefix, str) or not prefix:
+            continue
+        dependency_members = [
+            member
+            for member in members
+            if member.id == prefix or member.id.startswith(f"{prefix}.")
+        ]
+        package_member = next(
+            (member for member in dependency_members if member.role == "rule-package-manifest"),
+            None,
+        )
+        if package_member is None:
+            package_member = next(
+                (
+                    member
+                    for member in dependency_members
+                    if member.path.endswith(".json")
+                ),
+                None,
+            )
+        if package_member is None:
+            continue
+        dependencies.append(
+            {
+                "role": dependency.role,
+                "package": dependency.package_id,
+                "packageId": dependency.package_id,
+                "version": dependency.version,
+                "file": package_member.path,
+                "members": [member.path for member in dependency_members],
+            }
+        )
+    return dependencies
 
 
 def _v1_rule_dependencies(bundle_path: str | Path, manifest: dict) -> list[dict]:

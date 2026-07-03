@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import inspect
 
 from trpg_service.artifact_packages import (
+    ARTIFACT_FORMAT_VERSION,
     ArtifactManifest,
     ArtifactMember,
     ArtifactPackageReader,
@@ -498,7 +499,7 @@ def stage_build_playable_scenario() -> dict:
     }
 
 
-def assert_v1_package_payload(
+def assert_v2_package_payload(
     payload: dict,
     *,
     domain_type: str,
@@ -508,12 +509,12 @@ def assert_v1_package_payload(
 ) -> None:
     assert payload["kind"] == "artifact-package"
     assert payload["domainType"] == domain_type
-    assert payload["packageFormatVersion"] == "1.0"
+    assert payload["packageFormatVersion"] == ARTIFACT_FORMAT_VERSION
     assert payload["packageKind"] == "artifact-package"
     assert payload["stageProducedBy"] == produced_by
     assert payload["stageHandoffTo"] == handoff_to
     assert payload["primaryMemberId"] == primary_member_id
-    assert payload["manifest"]["artifactFormatVersion"] == "1.0"
+    assert payload["manifest"]["artifactFormatVersion"] == ARTIFACT_FORMAT_VERSION
     assert payload["manifest"]["packageKind"] == "artifact-package"
     assert payload["manifest"]["domainType"] == domain_type
     assert payload["manifest"]["stage"] == {
@@ -668,7 +669,7 @@ def test_seal_scenario_bundle_returns_v1_package_metadata(tmp_path):
     )
 
     assert result["ok"] is True
-    assert_v1_package_payload(
+    assert_v2_package_payload(
         result["scenarioBundle"],
         domain_type="scenario",
         produced_by="build",
@@ -696,7 +697,7 @@ def test_seal_prepared_bundle_returns_v1_package_metadata(tmp_path):
     )
 
     assert result["ok"] is True
-    assert_v1_package_payload(
+    assert_v2_package_payload(
         result["preparedBundle"],
         domain_type="prepared-session",
         produced_by="prepare",
@@ -709,8 +710,7 @@ def test_seal_prepared_bundle_returns_v1_package_metadata(tmp_path):
 
 
 def add_real_prepared_artifact(app, bundle_path: Path) -> str:
-    with ZipFile(bundle_path, "r") as archive:
-        manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
+    manifest = ArtifactPackageReader(bundle_path).manifest().to_json_dict()
     artifact = ArtifactRecord(
         kind="artifact-package",
         project_id=None,
@@ -736,8 +736,7 @@ def add_real_prepared_artifact(app, bundle_path: Path) -> str:
 
 
 def add_real_prepared_artifact_with_seat_binding(app, bundle_path: Path) -> str:
-    with ZipFile(bundle_path, "r") as archive:
-        manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
+    manifest = ArtifactPackageReader(bundle_path).manifest().to_json_dict()
     artifact = ArtifactRecord(
         kind="artifact-package",
         project_id=None,

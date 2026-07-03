@@ -447,13 +447,13 @@ def _with_tampered_member_path(
     path: str,
 ) -> Path:
     with ZipFile(source_path, "r") as source, ZipFile(target_path, "w") as target:
-        members_doc = json.loads(source.read("members.json").decode("utf-8"))
-        for member in members_doc["members"]:
+        package_doc = json.loads(source.read("package.json").decode("utf-8"))
+        for member in package_doc["members"]:
             if member["id"] == member_id:
                 member["path"] = path
         for name in source.namelist():
-            if name == "members.json":
-                target.writestr(name, json.dumps(members_doc))
+            if name == "package.json":
+                target.writestr(name, json.dumps(package_doc))
             else:
                 target.writestr(name, source.read(name))
     return target_path

@@ -54,8 +54,8 @@ def add_artifact_record(app, kind: str, bundle_status: str = "not-bundle") -> st
 def add_bundle_artifact_record(app, bundle_path: Path, kind: str) -> str:
     with ZipFile(bundle_path, "r") as archive:
         names = set(archive.namelist())
-        if "artifact.json" in names:
-            artifact_manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
+        if "package.json" in names or "artifact.json" in names:
+            artifact_manifest = ArtifactPackageReader(bundle_path).manifest().to_json_dict()
             artifact = ArtifactRecord(
                 kind="artifact-package",
                 project_id=None,
@@ -113,7 +113,8 @@ def read_run_state_artifact(app, artifact_id: str) -> dict:
     path = artifact_file_path(app, artifact_id)
     try:
         with ZipFile(path, "r") as archive:
-            if "artifact.json" in archive.namelist():
+            names = set(archive.namelist())
+            if "package.json" in names or "artifact.json" in names:
                 return ArtifactPackageReader(path).read_member(
                     "run.current-gm",
                     AudienceContext(roles=frozenset({"gm"})),

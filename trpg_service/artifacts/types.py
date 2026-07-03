@@ -61,18 +61,19 @@ def read_bundle_manifest(path: str | Path) -> dict | None:
 
 
 def read_artifact_manifest(path: str | Path) -> dict | None:
-    manifest = _read_zip_json_root(path, "artifact.json")
-    if not isinstance(manifest, dict):
-        return None
-    if manifest.get("artifactFormatVersion") != "1.0":
-        return None
-    if manifest.get("packageKind") != ArtifactKind.ARTIFACT_PACKAGE.value:
-        return None
     try:
         from trpg_service.artifact_packages import ArtifactPackageError, ArtifactPackageReader
 
-        return ArtifactPackageReader(path).validate_metadata().to_json_dict()
-    except (ArtifactPackageError, OSError, KeyError, TypeError, ValueError):
+        with ZipFile(path, "r") as archive:
+            names = set(archive.namelist())
+        reader = ArtifactPackageReader(path)
+        reader.validate_metadata()
+        if "package.json" in names:
+            return reader.manifest().to_json_dict()
+        if "artifact.json" in names:
+            return _read_zip_json_root(path, "artifact.json")
+        return None
+    except (ArtifactPackageError, BadZipFile, OSError, KeyError, TypeError, ValueError):
         return None
 
 

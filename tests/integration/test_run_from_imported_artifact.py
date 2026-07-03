@@ -6,6 +6,7 @@ import pytest
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.artifacts.registry import ArtifactRegistry
 from trpg_service.artifact_packages import (
+    ARTIFACT_FORMAT_VERSION,
     ArtifactManifest,
     ArtifactMember,
     ArtifactPackageSpec,
@@ -153,7 +154,7 @@ async def test_run_turn_from_imported_prepared_bundle(db_session, artifact_root,
 
     assert artifact.kind == "artifact-package"
     assert artifact.domain_type == "prepared-session"
-    assert artifact.package_format_version == "1.0"
+    assert artifact.package_format_version == ARTIFACT_FORMAT_VERSION
     assert plan.deliveries[0].kind == "table-public"
     assert plan.deliveries[1].kind == "seat-private"
     assert plan.deliveries[1].seat_key == "s1"

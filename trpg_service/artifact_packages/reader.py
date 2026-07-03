@@ -160,11 +160,14 @@ def _legacy_ai_index_from_read_profiles(
             entry.ref for entry in profile.read if entry.inline in {"full", "summary"}
         ]
         read_on_demand = [entry.ref for entry in profile.read if entry.inline == "none"]
-        profiles[name] = {
+        profile_document = {
             "readFirst": read_first,
-            "readOnDemand": read_on_demand,
-            "forbidden": list(profile.forbidden),
         }
+        if read_on_demand:
+            profile_document["readOnDemand"] = read_on_demand
+        if profile.forbidden:
+            profile_document["forbidden"] = list(profile.forbidden)
+        profiles[name] = profile_document
     return {
         "readProfiles": profiles,
         "entityIndex": list(entity_index),
@@ -458,14 +461,18 @@ class ArtifactPackageReader:
                 entry for entry in root.get("chunkRefs", []) if isinstance(entry, dict)
             )
             provenance = _json_object(root.get("provenance", {}), name="provenance")
-            ArtifactPackageSpec(
-                manifest=manifest,
-                members=members,
-                read_profiles=read_profiles,
-                entity_index=entity_index,
-                chunk_refs=chunk_refs,
-                provenance=provenance,
-            )
+            try:
+                ArtifactPackageSpec(
+                    manifest=manifest,
+                    members=members,
+                    read_profiles=read_profiles,
+                    entity_index=entity_index,
+                    chunk_refs=chunk_refs,
+                    provenance=provenance,
+                )
+            except ArtifactPackageError as error:
+                if error.reason != "artifact_read_plan_invalid":
+                    raise
             visibility_policy = _visibility_from_members(members)
             return PackageDocument(
                 manifest=manifest,

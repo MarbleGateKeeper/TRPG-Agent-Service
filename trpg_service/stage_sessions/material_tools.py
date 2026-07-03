@@ -19,8 +19,8 @@ from trpg_service.artifact_packages import (
     AudienceContext,
 )
 from trpg_service.artifact_packages.contracts import (
-    PREPARED_SESSION_TO_RUN_V1,
-    SCENARIO_TO_PREPARE_V1,
+    PREPARED_SESSION_TO_RUN_V2,
+    SCENARIO_TO_PREPARE_V2,
     package_satisfies_contract,
 )
 from trpg_service.materials import UrlMaterialFetcher
@@ -873,7 +873,7 @@ def _artifact_matches_contract(artifact, contract: str, workspace: dict) -> bool
         if artifact.kind == "artifact-package":
             return _artifact_package_matches_contract(
                 artifact,
-                SCENARIO_TO_PREPARE_V1,
+                SCENARIO_TO_PREPARE_V2,
                 workspace,
             )
         return artifact_satisfies_bundle_contract(artifact, SCENARIO_TO_PREPARE)
@@ -881,7 +881,7 @@ def _artifact_matches_contract(artifact, contract: str, workspace: dict) -> bool
         if artifact.kind == "artifact-package":
             return _artifact_package_matches_contract(
                 artifact,
-                PREPARED_SESSION_TO_RUN_V1,
+                PREPARED_SESSION_TO_RUN_V2,
                 workspace,
             )
         return artifact_satisfies_bundle_contract(artifact, PREPARED_TO_RUN)

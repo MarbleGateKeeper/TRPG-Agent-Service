@@ -7,6 +7,7 @@ from zipfile import ZipFile
 from trpg_service.artifact_packages import (
     ArtifactManifest,
     ArtifactMember,
+    ArtifactPackageReader,
     ArtifactPackageSpec,
     ArtifactPackageWriter,
     PackageStage,
@@ -434,17 +435,30 @@ def read_state_evolution(path) -> dict:
 
 
 def read_package_metadata(path: str | Path) -> dict:
-    with ZipFile(Path(path), "r") as archive:
-        return {
-            "ai_index": json.loads(archive.read("ai-index.json").decode("utf-8")),
-            "visibility": json.loads(archive.read("visibility.json").decode("utf-8")),
+    reader = ArtifactPackageReader(Path(path))
+    visibility_rules = [
+        {
+            "member": member.id,
+            "audience": audience.audience,
+            **({"seatId": audience.seat_id} if audience.seat_id is not None else {}),
         }
+        for member in reader.all_members()
+        for audience in member.audiences
+    ]
+    return {
+        "ai_index": reader.raw_ai_index_document(),
+        "visibility": {"default": "deny", "rules": visibility_rules},
+    }
 
 
 def read_artifact_members(path: str | Path) -> list[dict]:
-    with ZipFile(Path(path), "r") as archive:
-        data = json.loads(archive.read("members.json").decode("utf-8"))
-        return data["members"]
+    members = []
+    for member in ArtifactPackageReader(Path(path)).all_members():
+        item = member.to_json_dict()
+        item["visibility"] = member.visibility
+        item["readPriority"] = member.read_priority
+        members.append(item)
+    return members
 
 
 def persisted_artifact(db_session, result):
@@ -3171,7 +3185,8 @@ def test_register_next_run_accepts_valid_run_extension_without_revalidating_prep
         names = archive.namelist()
         next_state = json.loads(archive.read("runtime/current-gm.json").decode("utf-8"))
     assert "manifest.json" not in names
-    assert "artifact.json" in names
+    assert "package.json" in names
+    assert "artifact.json" not in names
     assert next_state["contentExtensions"] == [prepare_extension, run_extension]
 
 
@@ -3521,12 +3536,14 @@ def test_register_initial_run_enriches_party_with_session_seats(
     assert artifact.domain_type == "run-state"
     with ZipFile(Path(artifact.path), "r") as archive:
         names = archive.namelist()
-        manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
-        members = json.loads(archive.read("members.json").decode("utf-8"))["members"]
+        package_document = json.loads(archive.read("package.json").decode("utf-8"))
+        manifest = package_document["manifest"]
+        members = package_document["members"]
         public_state = json.loads(archive.read("runtime/current-public.json").decode("utf-8"))
         gm_state = json.loads(archive.read("runtime/current-gm.json").decode("utf-8"))
     assert "manifest.json" not in names
-    assert "artifact.json" in names
+    assert "package.json" in names
+    assert "artifact.json" not in names
     assert manifest["domainType"] == "run-state"
     assert manifest["source"]["sourceArtifactId"] == "prepared_demo"
     assert "sourcePath" not in manifest["source"]

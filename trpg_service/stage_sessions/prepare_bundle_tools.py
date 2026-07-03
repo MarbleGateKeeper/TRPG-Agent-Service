@@ -26,7 +26,7 @@ from trpg_service.artifact_packages import (
     VisibilityRule,
 )
 from trpg_service.artifact_packages.contracts import (
-    SCENARIO_TO_PREPARE_V1,
+    SCENARIO_TO_PREPARE_V2,
     package_satisfies_contract,
 )
 from trpg_service.runners.content_extensions import validate_content_extensions
@@ -314,7 +314,7 @@ class StagePrepareBundleTools:
                 reader = ArtifactPackageReader(artifact.path)
                 return package_satisfies_contract(
                     reader,
-                    SCENARIO_TO_PREPARE_V1,
+                    SCENARIO_TO_PREPARE_V2,
                     _artifact_prepare_audience(artifact),
                 )
             except OSError:
@@ -618,7 +618,7 @@ class StagePrepareBundleTools:
                     "gmReadFirst": ["run.initial-gm"],
                 },
             },
-            dependencies=list(scenario_manifest.get("dependencies") or []),
+            dependencies=_prepared_dependency_entries(scenario_manifest.get("dependencies") or []),
         )
         members = [
             _package_member(
@@ -941,3 +941,19 @@ def _media_type_for_path(path: str) -> str:
     if path.endswith(".md"):
         return "text/markdown"
     return "application/octet-stream"
+
+
+def _prepared_dependency_entries(dependencies: list) -> list:
+    # v1 producer compatibility, removed in Phase 2b. The current prepare
+    # writer copies dependency declarations but not dependency members, so it
+    # must not claim v2 self-contained member prefixes until Task 2b.3 carries
+    # those members into the prepared package.
+    normalized = []
+    for dependency in dependencies:
+        if isinstance(dependency, dict):
+            entry = dict(dependency)
+            entry.pop("memberPrefix", None)
+            normalized.append(entry)
+        else:
+            normalized.append(dependency)
+    return normalized

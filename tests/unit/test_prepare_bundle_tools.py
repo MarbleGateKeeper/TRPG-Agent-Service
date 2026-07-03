@@ -6,6 +6,7 @@ from zipfile import ZipFile
 from sqlalchemy import select
 
 from trpg_service.artifact_packages import (
+    ARTIFACT_FORMAT_VERSION,
     ArtifactManifest,
     ArtifactMember,
     ArtifactPackageReader,
@@ -17,7 +18,7 @@ from trpg_service.artifact_packages import (
     VisibilityRule,
 )
 from trpg_service.artifact_packages.contracts import (
-    PREPARED_SESSION_TO_RUN_V1,
+    PREPARED_SESSION_TO_RUN_V2,
     package_satisfies_contract,
 )
 from trpg_service.stage_sessions.prepare_bundle_tools import StagePrepareBundleTools
@@ -545,7 +546,7 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
     assert artifact["kind"] == "artifact-package"
     assert artifact["bundle_status"] == "valid"
     assert artifact["validation_status"] == "valid"
-    assert artifact["package_format_version"] == "1.0"
+    assert artifact["package_format_version"] == ARTIFACT_FORMAT_VERSION
     assert artifact["package_kind"] == "artifact-package"
     assert artifact["domain_type"] == "prepared-session"
     assert artifact["stage_produced_by"] == "prepare"
@@ -560,16 +561,19 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
     assert bundle_path.exists()
     with ZipFile(bundle_path, "r") as archive:
         names = set(archive.namelist())
-        manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
-        members = json.loads(archive.read("members.json").decode("utf-8"))["members"]
-        visibility = json.loads(archive.read("visibility.json").decode("utf-8"))
+        package_document = json.loads(archive.read("package.json").decode("utf-8"))
+        manifest = package_document["manifest"]
+        members = package_document["members"]
         sealed_session = json.loads(archive.read("content/session-public.json").decode("utf-8"))
         run_public = json.loads(archive.read("runtime/initial-public.json").decode("utf-8"))
         run_gm = json.loads(archive.read("runtime/initial-gm.json").decode("utf-8"))
         carried_scenario = json.loads(archive.read("content/scenario.json").decode("utf-8"))
 
     assert "manifest.json" not in names
-    assert "artifact.json" in names
+    assert "package.json" in names
+    assert "artifact.json" not in names
+    assert "members.json" not in names
+    assert "visibility.json" not in names
     assert manifest["domainType"] == "prepared-session"
     assert manifest["stage"] == {"producedBy": "prepare", "handoffTo": "run"}
     assert manifest["primaryMemberId"] == "session.public"
@@ -593,7 +597,7 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
     assert carried_scenario["playerSetup"]["briefSpoilerFree"] == "A dragon gate waits."
     assert validator.calls[0]["path"].name == "session-public.json"
     assert bundle_bridge.calls == [bundle_path]
-    assert visibility["default"] == "deny"
+    assert all("audiences" in member for member in members)
 
     material_tools = StageMaterialTools(engine=engine)
     group_read = material_tools.read_material(
@@ -618,7 +622,7 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
     assert gm_read.json["party"][0]["id"] == "pc_drake"
     assert package_satisfies_contract(
         ArtifactPackageReader(bundle_path),
-        PREPARED_SESSION_TO_RUN_V1,
+        PREPARED_SESSION_TO_RUN_V2,
         AudienceContext(group_id="100", roles=frozenset({"group", "gm"})),
     )
 
@@ -1429,7 +1433,7 @@ def test_seal_prepared_bundle_records_prepare_seat_bindings_as_source_metadata(t
     [artifact] = prepared_artifacts(engine)
     assert artifact["source"]["prepareSeatBindings"] == {"200": "s1"}
     with ZipFile(Path(artifact["path"]), "r") as archive:
-        members = json.loads(archive.read("members.json").decode("utf-8"))["members"]
+        members = json.loads(archive.read("package.json").decode("utf-8"))["members"]
         sealed_session = json.loads(
             archive.read("content/session-public.json").decode("utf-8")
         )

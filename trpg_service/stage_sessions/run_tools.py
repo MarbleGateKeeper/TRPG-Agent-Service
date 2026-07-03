@@ -10,7 +10,7 @@ from trpg_service.artifacts.contracts import (
     artifact_satisfies_bundle_contract,
 )
 from trpg_service.artifact_packages.contracts import (
-    PREPARED_SESSION_TO_RUN_V1,
+    PREPARED_SESSION_TO_RUN_V2,
     package_satisfies_contract,
 )
 from trpg_service.artifact_packages.models import ArtifactPackageError, AudienceContext
@@ -298,7 +298,7 @@ class RunStageTools:
             try:
                 return package_satisfies_contract(
                     ArtifactPackageReader(artifact.path),
-                    PREPARED_SESSION_TO_RUN_V1,
+                    PREPARED_SESSION_TO_RUN_V2,
                     _package_audience_for_workspace(workspace),
                 )
             except (OSError, BadZipFile, ValueError):
@@ -307,7 +307,8 @@ class RunStageTools:
 
     def _read_prepared_zip_context(self, artifact_id: str, path: Path) -> dict:
         with ZipFile(path, "r") as archive:
-            if "artifact.json" in archive.namelist():
+            names = set(archive.namelist())
+            if "package.json" in names or "artifact.json" in names:
                 return self._read_prepared_package_context(artifact_id, path)
             manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
             primary_file = self._manifest_file(manifest, "primary")

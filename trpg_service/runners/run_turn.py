@@ -6,7 +6,7 @@ import json
 import re
 
 from trpg_service.artifact_packages.contracts import (
-    PREPARED_SESSION_TO_RUN_V1,
+    PREPARED_SESSION_TO_RUN_V2,
     package_satisfies_contract,
 )
 from trpg_service.artifact_packages.models import ArtifactPackageError, AudienceContext
@@ -775,7 +775,7 @@ def _session_context_from_prepared_package(
     audience = _run_audience()
     try:
         reader = ArtifactPackageReader(path)
-        if not package_satisfies_contract(reader, PREPARED_SESSION_TO_RUN_V1, audience):
+        if not package_satisfies_contract(reader, PREPARED_SESSION_TO_RUN_V2, audience):
             raise RunContextError("prepared package does not satisfy prepared-session-to-run-v1")
         manifest_source = reader.manifest().to_json_dict().get("source")
         if source is None and isinstance(manifest_source, dict):
@@ -836,7 +836,7 @@ def _is_prepared_session_run_package(path) -> bool:
     try:
         return package_satisfies_contract(
             ArtifactPackageReader(path),
-            PREPARED_SESSION_TO_RUN_V1,
+            PREPARED_SESSION_TO_RUN_V2,
             _run_audience(),
         )
     except (OSError, ValueError):

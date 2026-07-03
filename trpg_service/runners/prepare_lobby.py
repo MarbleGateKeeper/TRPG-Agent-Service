@@ -9,7 +9,7 @@ from trpg_service.artifact_packages import (
     AudienceContext,
 )
 from trpg_service.artifact_packages.contracts import (
-    SCENARIO_TO_PREPARE_V1,
+    SCENARIO_TO_PREPARE_V2,
     package_satisfies_contract,
 )
 
@@ -54,18 +54,18 @@ def _read_package_json_member(
     return content
 
 
-def _v1_package_satisfies_prepare_contract(reader: ArtifactPackageReader) -> bool:
+def _artifact_package_satisfies_prepare_contract(reader: ArtifactPackageReader) -> bool:
     return package_satisfies_contract(
         reader,
-        SCENARIO_TO_PREPARE_V1,
+        SCENARIO_TO_PREPARE_V2,
         _service_audience(),
     )
 
 
-def _read_v1_scenario_bundle_lobby(bundle_path: str | Path) -> ScenarioBundleLobby:
+def _read_artifact_package_scenario_lobby(bundle_path: str | Path) -> ScenarioBundleLobby:
     reader = ArtifactPackageReader(bundle_path)
-    if not _v1_package_satisfies_prepare_contract(reader):
-        raise PrepareLobbyError("artifact package does not satisfy scenario-to-prepare-v1")
+    if not _artifact_package_satisfies_prepare_contract(reader):
+        raise PrepareLobbyError("artifact package does not satisfy scenario-to-prepare-v2")
     audience = _service_audience()
     manifest = reader.manifest().to_json_dict()
     scenario = _read_package_json_member(reader, "scenario.main", audience=audience)
@@ -183,8 +183,8 @@ def _compact_world_facts(local_canon: dict) -> list[dict]:
 def load_scenario_bundle_lobby(bundle_path: str | Path) -> ScenarioBundleLobby:
     with ZipFile(bundle_path, "r") as archive:
         names = set(archive.namelist())
-    if "artifact.json" in names:
-        return _read_v1_scenario_bundle_lobby(bundle_path)
+    if "package.json" in names or "artifact.json" in names:
+        return _read_artifact_package_scenario_lobby(bundle_path)
     with ZipFile(bundle_path, "r") as archive:
         manifest = _read_json_member(archive, "manifest.json")
         if manifest.get("bundleType") != "scenario":

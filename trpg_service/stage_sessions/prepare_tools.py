@@ -10,7 +10,7 @@ from trpg_service.artifacts.contracts import (
 )
 from trpg_service.artifact_packages import ArtifactPackageReader, AudienceContext
 from trpg_service.artifact_packages.contracts import (
-    SCENARIO_TO_PREPARE_V1,
+    SCENARIO_TO_PREPARE_V2,
     package_satisfies_contract,
 )
 from trpg_service.runners.prepare_lobby import PrepareLobbyError, load_scenario_bundle_lobby
@@ -182,7 +182,7 @@ def _artifact_package_satisfies_scenario_to_prepare(artifact) -> bool:
         reader = ArtifactPackageReader(artifact.path)
         return package_satisfies_contract(
             reader,
-            SCENARIO_TO_PREPARE_V1,
+            SCENARIO_TO_PREPARE_V2,
             _artifact_prepare_audience(artifact),
         )
     except OSError:

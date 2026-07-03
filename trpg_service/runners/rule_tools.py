@@ -66,10 +66,11 @@ def _resolve_from_bundle(bundle_path: Path, request: dict) -> dict | None:
 
 def _looks_like_artifact_package(path: Path) -> bool:
     if path.is_dir():
-        return (path / "artifact.json").is_file()
+        return (path / "package.json").is_file() or (path / "artifact.json").is_file()
     try:
         with ZipFile(path, "r") as archive:
-            return "artifact.json" in archive.namelist()
+            names = archive.namelist()
+            return "package.json" in names or "artifact.json" in names
     except (OSError, BadZipFile, LargeZipFile):
         return False
 

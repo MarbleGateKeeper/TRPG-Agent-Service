@@ -558,7 +558,8 @@ def _run_state_package_sort_key(record: ArtifactRecord) -> tuple[int, datetime]:
 def _is_artifact_package(path: Path) -> bool:
     try:
         with ZipFile(path, "r") as archive:
-            return "artifact.json" in archive.namelist()
+            names = set(archive.namelist())
+            return "package.json" in names or "artifact.json" in names
     except OSError:
         return False
 
@@ -2392,7 +2393,7 @@ def _register_run_state_package_artifact(
     source: dict,
     project_id: str | None = None,
 ) -> ArtifactRecord:
-    manifest = json.loads(_read_zip_text(path, "artifact.json"))
+    manifest = ArtifactPackageReader(path).manifest().to_json_dict()
     artifact = ArtifactRecord(
         kind="artifact-package",
         project_id=project_id,

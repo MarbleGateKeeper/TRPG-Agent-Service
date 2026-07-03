@@ -899,8 +899,10 @@ def _compact_material_entry(item: dict) -> dict:
 
 
 def _artifact_manifest_from_path(path: Path) -> dict:
-    with ZipFile(path, "r") as archive:
-        manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
+    try:
+        manifest = ArtifactPackageReader(path).validate_metadata().to_json_dict()
+    except ArtifactPackageError as exc:
+        raise ValueError(f"artifact package manifest is invalid: {exc}") from exc
     if not isinstance(manifest, dict):
         raise ValueError("artifact package manifest must be an object")
     return manifest

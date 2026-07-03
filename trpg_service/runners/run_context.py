@@ -4,7 +4,7 @@ from pathlib import Path, PurePosixPath
 from zipfile import BadZipFile, ZipFile
 
 from trpg_service.artifact_packages.contracts import (
-    PREPARED_SESSION_TO_RUN_V1,
+    PREPARED_SESSION_TO_RUN_V2,
     package_satisfies_contract,
 )
 from trpg_service.artifact_packages.models import ArtifactPackageError, AudienceContext
@@ -178,7 +178,7 @@ def _load_prepared_package_context(bundle_path: str | Path) -> PreparedBundleCon
     try:
         reader = ArtifactPackageReader(bundle_path)
         audience = _run_audience()
-        if not package_satisfies_contract(reader, PREPARED_SESSION_TO_RUN_V1, audience):
+        if not package_satisfies_contract(reader, PREPARED_SESSION_TO_RUN_V2, audience):
             raise RunContextError("prepared package does not satisfy prepared-session-to-run-v1")
         manifest = reader.manifest().to_json_dict()
         return PreparedBundleContext(
@@ -195,7 +195,8 @@ def _load_prepared_package_context(bundle_path: str | Path) -> PreparedBundleCon
 
 def load_prepared_bundle_context(bundle_path: str | Path) -> PreparedBundleContext:
     with ZipFile(bundle_path, "r") as archive:
-        if "artifact.json" in archive.namelist():
+        names = set(archive.namelist())
+        if "package.json" in names or "artifact.json" in names:
             return _load_prepared_package_context(bundle_path)
         manifest = _read_json_member(archive, "manifest.json")
         if manifest.get("bundleType") != "prepared":
@@ -223,7 +224,8 @@ def load_run_state(run_state_path: str | Path) -> dict:
     if path.is_file():
         try:
             with ZipFile(path, "r") as archive:
-                if "artifact.json" in archive.namelist():
+                names = set(archive.namelist())
+                if "package.json" in names or "artifact.json" in names:
                     reader = ArtifactPackageReader(path)
                     return reader.read_member("run.current-gm", _run_audience()).json
         except ArtifactPackageError as exc:

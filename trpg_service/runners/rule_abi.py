@@ -9,6 +9,7 @@ from trpg_service.artifact_packages.models import (
     ArtifactManifest,
     ArtifactMember,
     ArtifactPackageError,
+    PackageDependency,
 )
 
 
@@ -77,8 +78,9 @@ class RuleAbiLoader:
     ) -> list[RuleAbi]:
         abis: list[RuleAbi] = []
         try:
-            for dependency in manifest.dependencies:
-                if not isinstance(dependency, dict):
+            for raw_dependency in manifest.dependencies:
+                dependency = _dependency_mapping(raw_dependency)
+                if dependency is None:
                     continue
                 if dependency.get("role") != "rule-engine":
                     continue
@@ -204,6 +206,14 @@ def _dependency_rule_engine(dependency: dict[str, Any]) -> dict[str, Any] | None
     return None
 
 
+def _dependency_mapping(value: Any) -> dict[str, Any] | None:
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, PackageDependency):
+        return value.to_json_dict()
+    return None
+
+
 def _resolve_schema_member_ids(rule_engine: dict[str, Any]) -> tuple[str, str]:
     exports = _dict_value(rule_engine, "exports")
     resolve_export = _dict_value(exports, "resolve") if exports is not None else None
@@ -261,6 +271,16 @@ def _prepared_dependency_member_ids(
             member_id = members_by_path.get(_normalized_member_path(item))
             if member_id is not None:
                 owned.add(member_id)
+
+    if not owned:
+        member_prefix = dependency.get("memberPrefix")
+        if isinstance(member_prefix, str) and member_prefix.strip():
+            prefix = member_prefix.strip()
+            owned.update(
+                member.id
+                for member in members
+                if member.id == prefix or member.id.startswith(f"{prefix}.")
+            )
 
     return frozenset(owned)
 

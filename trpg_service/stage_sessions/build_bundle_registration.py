@@ -159,7 +159,9 @@ def stage_artifact_payload(artifact: ArtifactRecord) -> dict:
 def manifest_summary(manifest) -> dict:
     if not isinstance(manifest, dict):
         return {}
-    if manifest.get("artifactFormatVersion") == "1.0":
+    if manifest.get("packageKind") == "artifact-package" or manifest.get(
+        "artifactFormatVersion"
+    ):
         summary = {
             key: manifest[key]
             for key in (

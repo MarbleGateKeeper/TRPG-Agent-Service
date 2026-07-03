@@ -183,7 +183,14 @@ def _prepared_session_package(
         primary_member_id="session.public",
         created_at=datetime(2026, 6, 30, tzinfo=timezone.utc),
         source={"type": "integration-test"},
-        capabilities={"preparedSession": {"sessionMemberId": "session.public"}},
+        capabilities={
+            "preparedSession": {
+                "sessionMemberId": "session.public",
+                "scenarioMemberId": "scenario.carried",
+                "runPublicMemberId": "run.initial-public",
+                "runGmMemberId": "run.initial-gm",
+            }
+        },
         dependencies=dependencies,
     )
     members = [

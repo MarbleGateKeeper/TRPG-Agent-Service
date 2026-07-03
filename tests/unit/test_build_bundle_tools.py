@@ -5,7 +5,11 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from sqlalchemy import select
 
 from trpg_service.artifacts.hashing import sha256_file
-from trpg_service.artifact_packages import ArtifactPackageReader, AudienceContext
+from trpg_service.artifact_packages import (
+    ARTIFACT_FORMAT_VERSION,
+    ArtifactPackageReader,
+    AudienceContext,
+)
 from trpg_service.build_workbench import playability
 from trpg_service.build_workbench.playability import canonical_content_hash
 from trpg_service.build_workbench.review_blocks import (
@@ -289,13 +293,23 @@ def replace_zip_member(path: Path, member_name: str, content: bytes | str) -> No
 
 def replace_members_json(path: Path, transform) -> None:
     with ZipFile(path, "r") as archive:
-        members = json.loads(archive.read("members.json").decode("utf-8"))
+        package_document = json.loads(archive.read("package.json").decode("utf-8"))
+    members = {"members": package_document["members"]}
     transform(members)
+    package_document["members"] = members["members"]
     replace_zip_member(
         path,
-        "members.json",
-        json.dumps(members, ensure_ascii=False, indent=2, sort_keys=True),
+        "package.json",
+        json.dumps(package_document, ensure_ascii=False, indent=2, sort_keys=True),
     )
+
+
+def legacy_dependency_fields(dependency: dict) -> dict:
+    return {
+        key: dependency[key]
+        for key in ("role", "package", "version", "file", "members")
+        if key in dependency
+    }
 
 
 def validation_ok(schema: str) -> dict:
@@ -1011,13 +1025,13 @@ def test_seal_scenario_records_sealed_workbench_metadata(tmp_path):
     assert sealed["sha256"]
     assert sealed["sizeBytes"] > 0
     assert sealed["validationStatus"] == "valid"
-    assert sealed["packageFormatVersion"] == "1.0"
+    assert sealed["packageFormatVersion"] == ARTIFACT_FORMAT_VERSION
     assert sealed["domainType"] == "scenario"
     assert sealed["stageProducedBy"] == "build"
     assert sealed["stageHandoffTo"] == "prepare"
     assert sealed["retentionExpiresAt"] == "2026-07-31T00:00:00Z"
     assert sealed["manifestSummary"] == {
-        "artifactFormatVersion": "1.0",
+        "artifactFormatVersion": ARTIFACT_FORMAT_VERSION,
         "packageKind": "artifact-package",
         "domainType": "scenario",
         "schemaVersion": "0.1",
@@ -1029,7 +1043,7 @@ def test_seal_scenario_records_sealed_workbench_metadata(tmp_path):
     assert "path" not in result["scenarioBundle"]
     [artifact] = scenario_artifacts(engine)
     assert artifact["kind"] == "artifact-package"
-    assert artifact["package_format_version"] == "1.0"
+    assert artifact["package_format_version"] == ARTIFACT_FORMAT_VERSION
     assert artifact["package_kind"] == "artifact-package"
     assert artifact["domain_type"] == "scenario"
     assert artifact["stage_produced_by"] == "build"
@@ -1184,7 +1198,7 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
     assert artifact["kind"] == "artifact-package"
     assert artifact["bundle_status"] == "valid"
     assert artifact["validation_status"] == "valid"
-    assert artifact["package_format_version"] == "1.0"
+    assert artifact["package_format_version"] == ARTIFACT_FORMAT_VERSION
     assert artifact["package_kind"] == "artifact-package"
     assert artifact["domain_type"] == "scenario"
     assert artifact["stage_produced_by"] == "build"
@@ -1200,8 +1214,9 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
     assert bundle_path.exists()
     with ZipFile(bundle_path, "r") as archive:
         names = set(archive.namelist())
-        manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
-        members = json.loads(archive.read("members.json").decode("utf-8"))["members"]
+        package_document = json.loads(archive.read("package.json").decode("utf-8"))
+        manifest = package_document["manifest"]
+        members = package_document["members"]
         scenario = json.loads(archive.read("content/scenario.json").decode("utf-8"))
         lobby = json.loads(archive.read("content/lobby.json").decode("utf-8"))
         player_setup = json.loads(
@@ -1213,16 +1228,12 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
         index_md = archive.read("content/index.md").decode("utf-8")
 
     assert "manifest.json" not in names
-    assert "artifact.json" in names
-    assert {
-        "artifact.json",
-        "members.json",
-        "ai-index.json",
-        "visibility.json",
-        "provenance.json",
-    } <= names
-    assert manifest["artifactFormatVersion"] == "1.0"
-    assert manifest["packageKind"] == "artifact-package"
+    assert "package.json" in names
+    assert "artifact.json" not in names
+    assert "members.json" not in names
+    assert "ai-index.json" not in names
+    assert "visibility.json" not in names
+    assert "provenance.json" not in names
     assert manifest["domainType"] == "scenario"
     assert manifest["stage"] == {"producedBy": "build", "handoffTo": "prepare"}
     assert manifest["primaryMemberId"] == "scenario.main"
@@ -1398,45 +1409,43 @@ def test_seal_scenario_bundle_writes_playability_quality_members(tmp_path):
         "quality.playability-contract": (
             "contract/playability-contract.json",
             "playability-contract",
-            "read-first",
             "group",
         ),
         "quality.play-unit-graph": (
             "design/play-unit-graph.json",
             "play-unit-graph",
-            "read-first",
             "group",
         ),
         "quality.semantic-gate-report": (
             "quality/semantic-gate-report.json",
             "semantic-gate-report",
-            "audit-only",
             "audit",
         ),
         "quality.semantic-gate-summary": (
             "quality/semantic-gate-summary.md",
             "semantic-gate-summary",
-            "read-first",
             "group",
         ),
         "quality.obligation-index": (
             "quality/obligation-index.json",
             "obligation-index",
-            "read-first",
             "group",
         ),
     }
-    for member_id, (path, role, read_priority, visibility) in expected_members.items():
+    for member_id, (path, role, visibility) in expected_members.items():
         member = members_by_id[member_id]
         assert member.path == path
         assert member.role == role
-        assert member.read_priority == read_priority
         assert member.visibility == visibility
 
     playability_records = workspace["buildWorkbench"]["playability"]
+    ai_index = reader.raw_ai_index_document()
+    visibility_rules = {
+        (member.id, audience.audience)
+        for member in members_by_id.values()
+        for audience in member.audiences
+    }
     with ZipFile(package_path, "r") as archive:
-        ai_index = json.loads(archive.read("ai-index.json").decode("utf-8"))
-        visibility = json.loads(archive.read("visibility.json").decode("utf-8"))
         packaged_contract = json.loads(
             archive.read("contract/playability-contract.json").decode("utf-8")
         )
@@ -1475,10 +1484,7 @@ def test_seal_scenario_bundle_writes_playability_quality_members(tmp_path):
         },
         "audit": {"readFirst": ["quality.semantic-gate-report"]},
     }
-    assert {
-        (rule["member"], rule["audience"])
-        for rule in visibility["rules"]
-    } >= {
+    assert visibility_rules >= {
         ("quality.playability-contract", "group"),
         ("quality.play-unit-graph", "group"),
         ("quality.semantic-gate-report", "audit"),
@@ -1636,8 +1642,8 @@ def test_seal_scenario_bundle_writes_generation_contract_when_present(tmp_path):
     assert generation_member.read_priority == "on-demand"
     assert generation_member.visibility == "group"
 
+    ai_index = reader.raw_ai_index_document()
     with ZipFile(package_path, "r") as archive:
-        ai_index = json.loads(archive.read("ai-index.json").decode("utf-8"))
         generation_contract = json.loads(
             archive.read("generation/generation-contract.json").decode("utf-8")
         )
@@ -1773,12 +1779,13 @@ def test_seal_scenario_bundle_vendors_referenced_library_artifacts(tmp_path):
     [artifact] = scenario_artifacts(engine)
     bundle_path = Path(artifact["path"])
     with ZipFile(bundle_path, "r") as archive:
-        manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
-        members = json.loads(archive.read("members.json").decode("utf-8"))["members"]
+        package_document = json.loads(archive.read("package.json").decode("utf-8"))
+        manifest = package_document["manifest"]
+        members = package_document["members"]
         names = set(archive.namelist())
 
     assert "manifest.json" not in names
-    assert manifest["dependencies"] == [
+    assert [legacy_dependency_fields(dep) for dep in manifest["dependencies"]] == [
         {
             "role": "background-package",
             "package": "old-city",
@@ -1872,13 +1879,14 @@ def test_seal_scenario_bundle_accepts_v1_background_package_dependency(tmp_path)
     assert result["ok"] is True
     [artifact] = scenario_artifacts(engine)
     with ZipFile(Path(artifact["path"]), "r") as archive:
-        manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
-        members = json.loads(archive.read("members.json").decode("utf-8"))["members"]
+        package_document = json.loads(archive.read("package.json").decode("utf-8"))
+        manifest = package_document["manifest"]
+        members = package_document["members"]
         names = set(archive.namelist())
         payload = json.loads(
             archive.read("deps/old-city@0.1.0.bgpkg.json").decode("utf-8")
         )
-    assert manifest["dependencies"] == [
+    assert [legacy_dependency_fields(dep) for dep in manifest["dependencies"]] == [
         {
             "role": "background-package",
             "package": "old-city",
@@ -2079,8 +2087,9 @@ def test_seal_scenario_bundle_accepts_v1_rule_package_dependency(tmp_path):
     assert result["ok"] is True
     [artifact] = scenario_artifacts(engine)
     with ZipFile(Path(artifact["path"]), "r") as archive:
-        manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
-        members = json.loads(archive.read("members.json").decode("utf-8"))["members"]
+        package_document = json.loads(archive.read("package.json").decode("utf-8"))
+        manifest = package_document["manifest"]
+        members = package_document["members"]
         names = set(archive.namelist())
         package = json.loads(
             archive.read(
@@ -2098,7 +2107,7 @@ def test_seal_scenario_bundle_accepts_v1_rule_package_dependency(tmp_path):
                 "utf-8"
             )
         )
-    assert manifest["dependencies"] == [
+    assert [legacy_dependency_fields(dep) for dep in manifest["dependencies"]] == [
         {
             "role": "rule-engine",
             "package": "risk-die",
@@ -2274,7 +2283,7 @@ def test_seal_background_package_bundle_verifies_registers_and_updates_workspace
     assert "path" not in result["backgroundPackage"]
     assert result["backgroundPackage"]["kind"] == "artifact-package"
     assert result["backgroundPackage"]["domainType"] == "background-package"
-    assert result["backgroundPackage"]["packageFormatVersion"] == "1.0"
+    assert result["backgroundPackage"]["packageFormatVersion"] == ARTIFACT_FORMAT_VERSION
     assert result["backgroundPackage"]["packageKind"] == "artifact-package"
     assert result["backgroundPackage"]["stageProducedBy"] == "build"
     assert result["backgroundPackage"]["stageHandoffTo"] == "none"
@@ -2290,7 +2299,7 @@ def test_seal_background_package_bundle_verifies_registers_and_updates_workspace
     assert artifact["id"] == artifact_id
     assert artifact["kind"] == "artifact-package"
     assert artifact["domain_type"] == "background-package"
-    assert artifact["package_format_version"] == "1.0"
+    assert artifact["package_format_version"] == ARTIFACT_FORMAT_VERSION
     assert artifact["package_kind"] == "artifact-package"
     assert artifact["stage_produced_by"] == "build"
     assert artifact["stage_handoff_to"] == "none"
@@ -2306,12 +2315,13 @@ def test_seal_background_package_bundle_verifies_registers_and_updates_workspace
     ] == artifact_id
 
     bundle_path = Path(artifact["path"])
+    reader = ArtifactPackageReader(bundle_path)
     with ZipFile(bundle_path, "r") as archive:
         names = set(archive.namelist())
-        manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
-        members = json.loads(archive.read("members.json").decode("utf-8"))["members"]
-        ai_index = json.loads(archive.read("ai-index.json").decode("utf-8"))
-        visibility = json.loads(archive.read("visibility.json").decode("utf-8"))
+        package_document = json.loads(archive.read("package.json").decode("utf-8"))
+        manifest = package_document["manifest"]
+        members = package_document["members"]
+        ai_index = reader.raw_ai_index_document()
         package = json.loads(archive.read("content/background-package.json").decode("utf-8"))
         provenance = json.loads(
             archive.read("content/provenance-build.json").decode("utf-8")
@@ -2319,13 +2329,11 @@ def test_seal_background_package_bundle_verifies_registers_and_updates_workspace
         index_md = archive.read("content/index.md").decode("utf-8")
 
     assert "manifest.json" not in names
-    assert manifest["artifactFormatVersion"] == "1.0"
-    assert manifest["packageKind"] == "artifact-package"
     assert manifest["domainType"] == "background-package"
     assert manifest["stage"] == {"producedBy": "build", "handoffTo": "none"}
     assert manifest["primaryMemberId"] == "background.main"
     assert ai_index["readProfiles"]["prepare"]["readFirst"] == ["background.main"]
-    assert visibility["default"] == "deny"
+    assert all("audiences" in member for member in members)
     assert {member["id"] for member in members} >= {
         "background.main",
         "provenance.build",
@@ -2443,7 +2451,7 @@ def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_regis
     assert "path" not in result["rulePackage"]
     assert result["rulePackage"]["kind"] == "artifact-package"
     assert result["rulePackage"]["domainType"] == "rule-package"
-    assert result["rulePackage"]["packageFormatVersion"] == "1.0"
+    assert result["rulePackage"]["packageFormatVersion"] == ARTIFACT_FORMAT_VERSION
     assert result["rulePackage"]["packageKind"] == "artifact-package"
     assert result["rulePackage"]["stageProducedBy"] == "build"
     assert result["rulePackage"]["stageHandoffTo"] == "none"
@@ -2457,7 +2465,7 @@ def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_regis
     assert artifact["id"] == artifact_id
     assert artifact["kind"] == "artifact-package"
     assert artifact["domain_type"] == "rule-package"
-    assert artifact["package_format_version"] == "1.0"
+    assert artifact["package_format_version"] == ARTIFACT_FORMAT_VERSION
     assert artifact["package_kind"] == "artifact-package"
     assert artifact["stage_produced_by"] == "build"
     assert artifact["stage_handoff_to"] == "none"
@@ -2475,14 +2483,17 @@ def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_regis
     }
 
     bundle_path = Path(artifact["path"])
+    reader = ArtifactPackageReader(bundle_path)
     with ZipFile(bundle_path, "r") as archive:
         names = set(archive.namelist())
-        manifest = json.loads(archive.read("artifact.json").decode("utf-8"))
-        members = json.loads(archive.read("members.json").decode("utf-8"))["members"]
-        ai_index = json.loads(archive.read("ai-index.json").decode("utf-8"))
-        visibility = json.loads(archive.read("visibility.json").decode("utf-8"))
+        package_document = json.loads(archive.read("package.json").decode("utf-8"))
+        manifest = package_document["manifest"]
+        members = package_document["members"]
+        ai_index = reader.raw_ai_index_document()
         package = json.loads(archive.read("content/rule-package.json").decode("utf-8"))
-        provenance = json.loads(archive.read("provenance.json").decode("utf-8"))
+        provenance = json.loads(
+            archive.read("content/provenance-build.json").decode("utf-8")
+        )
         verification = json.loads(
             archive.read("audit/rule-package-verification.json").decode("utf-8")
         )
@@ -2491,8 +2502,6 @@ def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_regis
         moves = json.loads(archive.read("content/moves.json").decode("utf-8"))
 
     assert "manifest.json" not in names
-    assert manifest["artifactFormatVersion"] == "1.0"
-    assert manifest["packageKind"] == "artifact-package"
     assert manifest["domainType"] == "rule-package"
     assert manifest["stage"] == {"producedBy": "build", "handoffTo": "none"}
     assert manifest["primaryMemberId"] == "rule.entry"
@@ -2505,7 +2514,7 @@ def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_regis
         "rule.resolve-request-schema",
         "rule.resolve-result-schema",
     ]
-    assert visibility["default"] == "deny"
+    assert all("audiences" in member for member in members)
     assert {member["id"] for member in members} >= {
         "rule.manifest",
         "rule.entry",
@@ -3339,7 +3348,9 @@ def test_seal_rule_package_uses_product_specific_confirmation_ledger(tmp_path):
     assert result["ok"] is True
     [artifact] = artifacts_of_kind(engine, "rule-package")
     with ZipFile(Path(artifact["path"]), "r") as archive:
-        provenance = json.loads(archive.read("provenance.json").decode("utf-8"))
+        provenance = json.loads(
+            archive.read("content/provenance-build.json").decode("utf-8")
+        )
     assert provenance["confirmationLedger"]["productType"] == "rule-package"
 
 

@@ -13,6 +13,7 @@ from sqlalchemy import select
 
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.artifact_packages import (
+    ARTIFACT_FORMAT_VERSION,
     ArtifactManifest,
     ArtifactMember,
     ArtifactPackageSpec,
@@ -1766,7 +1767,7 @@ def test_seal_endpoint_updates_sealed_artifact_metadata_to_final_retention(
     assert sealed_artifact["retentionExpiresAt"] == final_retention
     assert sealed_artifact["kind"] == "artifact-package"
     assert sealed_artifact["domainType"] == "scenario"
-    assert sealed_artifact["packageFormatVersion"] == "1.0"
+    assert sealed_artifact["packageFormatVersion"] == ARTIFACT_FORMAT_VERSION
     assert sealed_artifact["packageKind"] == "artifact-package"
     assert sealed_artifact["stageProducedBy"] == "build"
     assert sealed_artifact["stageHandoffTo"] == "prepare"
@@ -2119,14 +2120,14 @@ def test_workbench_upload_v1_artifact_package_registers_artifact(tmp_path):
     payload = response.json()
     assert payload["material"]["status"] == "verified"
     assert payload["material"]["artifactId"].startswith("art_")
-    assert payload["material"]["packageFormatVersion"] == "1.0"
+    assert payload["material"]["packageFormatVersion"] == ARTIFACT_FORMAT_VERSION
     assert payload["material"]["packageKind"] == "artifact-package"
     assert payload["material"]["domainType"] == "scenario"
     assert payload["material"]["stageProducedBy"] == "build"
     assert payload["material"]["stageHandoffTo"] == "prepare"
     assert payload["material"]["primaryMemberId"] == "scenario.main"
     assert payload["artifact"]["kind"] == "artifact-package"
-    assert payload["artifact"]["packageFormatVersion"] == "1.0"
+    assert payload["artifact"]["packageFormatVersion"] == ARTIFACT_FORMAT_VERSION
     assert payload["artifact"]["packageKind"] == "artifact-package"
     assert payload["artifact"]["domainType"] == "scenario"
     assert payload["artifact"]["stageProducedBy"] == "build"

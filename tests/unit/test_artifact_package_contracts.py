@@ -5,19 +5,22 @@ from zipfile import ZipFile
 import pytest
 
 from trpg_service.artifact_packages import (
+    ARTIFACT_FORMAT_VERSION,
     ArtifactManifest,
     ArtifactMember,
     ArtifactPackageReader,
     ArtifactPackageSpec,
     ArtifactPackageWriter,
     AudienceContext,
+    PackageDependency,
     PackageStage,
     VisibilityPolicy,
     VisibilityRule,
 )
 from trpg_service.artifact_packages.contracts import (
-    PREPARED_SESSION_TO_RUN_V1,
-    SCENARIO_TO_PREPARE_V1,
+    PREPARED_SESSION_TO_RUN_V2,
+    SCENARIO_TO_PREPARE_V2,
+    evaluate_contract,
     package_satisfies_contract,
 )
 
@@ -43,6 +46,43 @@ def member(
     )
 
 
+def capabilities_for(domain_type: str) -> dict:
+    if domain_type == "scenario":
+        return {
+            "scenario": {
+                "mainMemberId": "scenario.main",
+                "lobbyMemberId": "scenario.lobby",
+                "playerSetupMemberId": "scenario.player-setup",
+            }
+        }
+    if domain_type == "prepared-session":
+        return {
+            "preparedSession": {
+                "sessionMemberId": "session.public",
+                "scenarioMemberId": "scenario.carried",
+                "runPublicMemberId": "run.initial-public",
+                "runGmMemberId": "run.initial-gm",
+            }
+        }
+    return {}
+
+
+def default_ai_index(domain_type: str) -> dict:
+    if domain_type == "scenario":
+        return {
+            "readProfiles": {
+                "prepare": {"readFirst": ["scenario.lobby", "scenario.player-setup"]},
+            }
+        }
+    if domain_type == "prepared-session":
+        return {
+            "readProfiles": {
+                "run": {"readFirst": ["role:run-public", "role:session-public"]},
+            }
+        }
+    return {"readProfiles": {}}
+
+
 def write_package(
     tmp_path,
     *,
@@ -54,6 +94,8 @@ def write_package(
     validation_status="valid",
     validation_payload=None,
     ai_index=None,
+    capabilities=None,
+    dependencies=None,
 ):
     validation_content = (
         validation_payload
@@ -62,7 +104,7 @@ def write_package(
     )
     spec = ArtifactPackageSpec(
         manifest=ArtifactManifest(
-            artifact_format_version="1.0",
+            artifact_format_version=ARTIFACT_FORMAT_VERSION,
             package_kind="artifact-package",
             domain_type=domain_type,
             schema_version="1.0",
@@ -72,21 +114,11 @@ def write_package(
             primary_member_id=primary_member_id,
             created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
             source={"groupId": "100", "ownerUserId": "200"},
-            capabilities={
-                "canPrepare": domain_type == "scenario",
-                "canRun": domain_type == "prepared-session",
-            },
-            dependencies=[],
+            capabilities=capabilities if capabilities is not None else capabilities_for(domain_type),
+            dependencies=dependencies or [],
         ),
         members=members,
-        ai_index=ai_index
-        if ai_index is not None
-        else {
-            "readProfiles": {
-                "prepare": {"readFirst": ["scenario.lobby", "scenario.player-setup"]},
-                "run": {"readFirst": ["role:run-public", "role:session-public"]},
-            }
-        },
+        ai_index=ai_index if ai_index is not None else default_ai_index(domain_type),
         visibility=VisibilityPolicy(
             default="deny",
             rules=[VisibilityRule(member=item.id, audience="group") for item in members],
@@ -103,6 +135,37 @@ def write_package(
     return ArtifactPackageReader(written.path)
 
 
+def scenario_members():
+    return [
+        member("scenario.main", "scenario", "content/scenario.json"),
+        member("scenario.lobby", "scenario-lobby", "content/lobby.json"),
+        member(
+            "scenario.player-setup",
+            "scenario-player-setup",
+            "content/player-setup.json",
+        ),
+        member(
+            "validation.scenario",
+            "validation-report",
+            "audit/validation.json",
+        ),
+    ]
+
+
+def prepared_members():
+    return [
+        member("session.public", "session-public", "content/session-public.json"),
+        member("scenario.carried", "scenario", "content/scenario.json"),
+        member("run.initial-public", "run-public", "runtime/initial-public.json"),
+        member("run.initial-gm", "run-gm", "runtime/initial-gm.json"),
+        member(
+            "validation.prepared-session",
+            "validation-report",
+            "audit/validation.json",
+        ),
+    ]
+
+
 def test_scenario_to_prepare_contract_accepts_valid_package(tmp_path):
     reader = write_package(
         tmp_path,
@@ -110,25 +173,12 @@ def test_scenario_to_prepare_contract_accepts_valid_package(tmp_path):
         produced_by="build",
         handoff_to="prepare",
         primary_member_id="scenario.main",
-        members=[
-            member("scenario.main", "scenario", "content/scenario.json"),
-            member("scenario.lobby", "scenario-lobby", "content/lobby.json"),
-            member(
-                "scenario.player-setup",
-                "scenario-player-setup",
-                "content/player-setup.json",
-            ),
-            member(
-                "validation.scenario",
-                "validation-report",
-                "audit/validation.json",
-            ),
-        ],
+        members=scenario_members(),
     )
 
     assert package_satisfies_contract(
         reader,
-        SCENARIO_TO_PREPARE_V1,
+        SCENARIO_TO_PREPARE_V2,
         AudienceContext(group_id="100", roles=frozenset({"group"})),
     )
 
@@ -140,25 +190,12 @@ def test_scenario_to_prepare_contract_rejects_wrong_handoff(tmp_path):
         produced_by="build",
         handoff_to="run",
         primary_member_id="scenario.main",
-        members=[
-            member("scenario.main", "scenario", "content/scenario.json"),
-            member("scenario.lobby", "scenario-lobby", "content/lobby.json"),
-            member(
-                "scenario.player-setup",
-                "scenario-player-setup",
-                "content/player-setup.json",
-            ),
-            member(
-                "validation.scenario",
-                "validation-report",
-                "audit/validation.json",
-            ),
-        ],
+        members=scenario_members(),
     )
 
     assert not package_satisfies_contract(
         reader,
-        SCENARIO_TO_PREPARE_V1,
+        SCENARIO_TO_PREPARE_V2,
         AudienceContext(group_id="100", roles=frozenset({"group"})),
     )
 
@@ -170,22 +207,12 @@ def test_prepared_session_to_run_contract_accepts_valid_package(tmp_path):
         produced_by="prepare",
         handoff_to="run",
         primary_member_id="session.public",
-        members=[
-            member("session.public", "session-public", "content/session-public.json"),
-            member("scenario.carried", "scenario", "content/scenario.json"),
-            member("run.initial-public", "run-public", "runtime/initial-public.json"),
-            member("run.initial-gm", "run-gm", "runtime/initial-gm.json"),
-            member(
-                "validation.prepared-session",
-                "validation-report",
-                "audit/validation.json",
-            ),
-        ],
+        members=prepared_members(),
     )
 
     assert package_satisfies_contract(
         reader,
-        PREPARED_SESSION_TO_RUN_V1,
+        PREPARED_SESSION_TO_RUN_V2,
         AudienceContext(group_id="100", roles=frozenset({"group"})),
     )
 
@@ -197,23 +224,13 @@ def test_contract_rejects_invalid_validation_status(tmp_path):
         produced_by="prepare",
         handoff_to="run",
         primary_member_id="session.public",
-        members=[
-            member("session.public", "session-public", "content/session-public.json"),
-            member("scenario.carried", "scenario", "content/scenario.json"),
-            member("run.initial-public", "run-public", "runtime/initial-public.json"),
-            member("run.initial-gm", "run-gm", "runtime/initial-gm.json"),
-            member(
-                "validation.prepared-session",
-                "validation-report",
-                "audit/validation.json",
-            ),
-        ],
+        members=prepared_members(),
         validation_status="invalid",
     )
 
     assert not package_satisfies_contract(
         reader,
-        PREPARED_SESSION_TO_RUN_V1,
+        PREPARED_SESSION_TO_RUN_V2,
         AudienceContext(group_id="100", roles=frozenset({"group"})),
     )
 
@@ -225,34 +242,21 @@ def test_contract_rejects_duplicate_member_ids_in_raw_package(tmp_path):
         produced_by="build",
         handoff_to="prepare",
         primary_member_id="scenario.main",
-        members=[
-            member("scenario.main", "scenario", "content/scenario.json"),
-            member("scenario.lobby", "scenario-lobby", "content/lobby.json"),
-            member(
-                "scenario.player-setup",
-                "scenario-player-setup",
-                "content/player-setup.json",
-            ),
-            member(
-                "validation.scenario",
-                "validation-report",
-                "audit/validation.json",
-            ),
-        ],
+        members=scenario_members(),
     )
     forged_package = tmp_path / "forged-duplicate-ids"
     with ZipFile(reader.path) as archive:
         archive.extractall(forged_package)
-    members_path = forged_package / "members.json"
-    members_data = json.loads(members_path.read_text(encoding="utf-8"))
-    duplicate_member = dict(members_data["members"][1])
+    package_path = forged_package / "package.json"
+    package_data = json.loads(package_path.read_text(encoding="utf-8"))
+    duplicate_member = dict(package_data["members"][1])
     duplicate_member["path"] = "content/duplicate-lobby.json"
-    members_data["members"].append(duplicate_member)
-    members_path.write_text(json.dumps(members_data), encoding="utf-8")
+    package_data["members"].append(duplicate_member)
+    package_path.write_text(json.dumps(package_data), encoding="utf-8")
 
     assert not package_satisfies_contract(
         ArtifactPackageReader(forged_package),
-        SCENARIO_TO_PREPARE_V1,
+        SCENARIO_TO_PREPARE_V2,
         AudienceContext(group_id="100", roles=frozenset({"group"})),
     )
 
@@ -265,23 +269,13 @@ def test_contract_accepts_exact_validation_status_values(tmp_path, validation_st
         produced_by="prepare",
         handoff_to="run",
         primary_member_id="session.public",
-        members=[
-            member("session.public", "session-public", "content/session-public.json"),
-            member("scenario.carried", "scenario", "content/scenario.json"),
-            member("run.initial-public", "run-public", "runtime/initial-public.json"),
-            member("run.initial-gm", "run-gm", "runtime/initial-gm.json"),
-            member(
-                "validation.prepared-session",
-                "validation-report",
-                "audit/validation.json",
-            ),
-        ],
+        members=prepared_members(),
         validation_status=validation_status,
     )
 
     assert package_satisfies_contract(
         reader,
-        PREPARED_SESSION_TO_RUN_V1,
+        PREPARED_SESSION_TO_RUN_V2,
         AudienceContext(group_id="100", roles=frozenset({"group"})),
     )
 
@@ -293,23 +287,13 @@ def test_contract_accepts_validation_ok_true(tmp_path):
         produced_by="prepare",
         handoff_to="run",
         primary_member_id="session.public",
-        members=[
-            member("session.public", "session-public", "content/session-public.json"),
-            member("scenario.carried", "scenario", "content/scenario.json"),
-            member("run.initial-public", "run-public", "runtime/initial-public.json"),
-            member("run.initial-gm", "run-gm", "runtime/initial-gm.json"),
-            member(
-                "validation.prepared-session",
-                "validation-report",
-                "audit/validation.json",
-            ),
-        ],
+        members=prepared_members(),
         validation_payload={"ok": True},
     )
 
     assert package_satisfies_contract(
         reader,
-        PREPARED_SESSION_TO_RUN_V1,
+        PREPARED_SESSION_TO_RUN_V2,
         AudienceContext(group_id="100", roles=frozenset({"group"})),
     )
 
@@ -322,23 +306,13 @@ def test_contract_rejects_non_exact_validation_status_values(tmp_path, validatio
         produced_by="prepare",
         handoff_to="run",
         primary_member_id="session.public",
-        members=[
-            member("session.public", "session-public", "content/session-public.json"),
-            member("scenario.carried", "scenario", "content/scenario.json"),
-            member("run.initial-public", "run-public", "runtime/initial-public.json"),
-            member("run.initial-gm", "run-gm", "runtime/initial-gm.json"),
-            member(
-                "validation.prepared-session",
-                "validation-report",
-                "audit/validation.json",
-            ),
-        ],
+        members=prepared_members(),
         validation_status=validation_status,
     )
 
     assert not package_satisfies_contract(
         reader,
-        PREPARED_SESSION_TO_RUN_V1,
+        PREPARED_SESSION_TO_RUN_V2,
         AudienceContext(group_id="100", roles=frozenset({"group"})),
     )
 
@@ -350,20 +324,7 @@ def test_contract_accepts_resolved_read_profile_with_empty_read_first(tmp_path):
         produced_by="build",
         handoff_to="prepare",
         primary_member_id="scenario.main",
-        members=[
-            member("scenario.main", "scenario", "content/scenario.json"),
-            member("scenario.lobby", "scenario-lobby", "content/lobby.json"),
-            member(
-                "scenario.player-setup",
-                "scenario-player-setup",
-                "content/player-setup.json",
-            ),
-            member(
-                "validation.scenario",
-                "validation-report",
-                "audit/validation.json",
-            ),
-        ],
+        members=scenario_members(),
         ai_index={
             "readProfiles": {
                 "prepare": {
@@ -376,6 +337,77 @@ def test_contract_accepts_resolved_read_profile_with_empty_read_first(tmp_path):
 
     assert package_satisfies_contract(
         reader,
-        SCENARIO_TO_PREPARE_V1,
+        SCENARIO_TO_PREPARE_V2,
         AudienceContext(group_id="100", roles=frozenset({"group"})),
     )
+
+
+def test_contract_requires_declared_capability_pointers(tmp_path):
+    reader = write_package(
+        tmp_path,
+        domain_type="prepared-session",
+        produced_by="prepare",
+        handoff_to="run",
+        primary_member_id="session.public",
+        members=prepared_members(),
+        capabilities={"preparedSession": {"sessionMemberId": "session.public"}},
+    )
+
+    result = evaluate_contract(
+        reader,
+        PREPARED_SESSION_TO_RUN_V2,
+        AudienceContext(group_id="100", roles=frozenset({"group"})),
+    )
+
+    assert result.ok is False
+    assert "artifact_capability_missing" in result.reason
+
+
+def test_contract_requires_rule_dependencies_self_contained(tmp_path):
+    reader = write_package(
+        tmp_path,
+        domain_type="prepared-session",
+        produced_by="prepare",
+        handoff_to="run",
+        primary_member_id="session.public",
+        members=prepared_members(),
+        dependencies=[
+            PackageDependency(
+                role="rule-engine",
+                package_id="d6",
+                version="1.0",
+                sha256="a" * 64,
+                member_prefix=None,
+            )
+        ],
+    )
+
+    result = evaluate_contract(
+        reader,
+        PREPARED_SESSION_TO_RUN_V2,
+        AudienceContext(group_id="100", roles=frozenset({"group"})),
+    )
+
+    assert result.ok is False
+    assert "dependency_members_missing" in result.reason
+
+
+def test_contract_failure_reports_reason_not_just_false(tmp_path):
+    reader = write_package(
+        tmp_path,
+        domain_type="prepared-session",
+        produced_by="prepare",
+        handoff_to="run",
+        primary_member_id="session.public",
+        members=prepared_members(),
+        validation_status="invalid",
+    )
+
+    result = evaluate_contract(
+        reader,
+        PREPARED_SESSION_TO_RUN_V2,
+        AudienceContext(group_id="100", roles=frozenset({"group"})),
+    )
+
+    assert result.ok is False
+    assert result.reason

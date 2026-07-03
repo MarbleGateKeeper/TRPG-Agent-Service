@@ -4,6 +4,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from trpg_service.artifact_packages import (
+    ARTIFACT_FORMAT_VERSION,
     ArtifactManifest,
     ArtifactMember,
     ArtifactPackageSpec,
@@ -489,14 +490,14 @@ def test_inspect_artifact_suppresses_legacy_fields_for_v1_package(tmp_path):
     artifact = result["artifact"]
     assert artifact["artifactId"] == artifact_id
     assert artifact["kind"] == "artifact-package"
-    assert artifact["packageFormatVersion"] == "1.0"
+    assert artifact["packageFormatVersion"] == ARTIFACT_FORMAT_VERSION
     assert artifact["packageKind"] == "artifact-package"
     assert artifact["domainType"] == "scenario"
     assert artifact["stageProducedBy"] == "build"
     assert artifact["stageHandoffTo"] == "prepare"
     assert artifact["primaryMemberId"] == "scenario.main"
     assert artifact["manifest"] == {
-        "artifactFormatVersion": "1.0",
+        "artifactFormatVersion": ARTIFACT_FORMAT_VERSION,
         "packageKind": "artifact-package",
         "domainType": "scenario",
         "schemaVersion": "1.0",
@@ -1928,14 +1929,14 @@ def test_list_artifact_candidates_suppresses_legacy_fields_for_v1_package(tmp_pa
     candidate = result["candidates"][0]
     assert candidate["artifactId"] == "art_v1_scenario_valid_bundle_status"
     assert candidate["kind"] == "artifact-package"
-    assert candidate["packageFormatVersion"] == "1.0"
+    assert candidate["packageFormatVersion"] == ARTIFACT_FORMAT_VERSION
     assert candidate["packageKind"] == "artifact-package"
     assert candidate["domainType"] == "scenario"
     assert candidate["stageProducedBy"] == "build"
     assert candidate["stageHandoffTo"] == "prepare"
     assert candidate["primaryMemberId"] == "scenario.main"
     assert candidate["manifest"] == {
-        "artifactFormatVersion": "1.0",
+        "artifactFormatVersion": ARTIFACT_FORMAT_VERSION,
         "packageKind": "artifact-package",
         "domainType": "scenario",
         "schemaVersion": "1.0",
