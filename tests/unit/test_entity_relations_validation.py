@@ -284,6 +284,78 @@ def test_accepts_root_replacement_when_existing_disposition_is_unchanged():
     assert result.ok is True
 
 
+def test_rejects_record_replacement_that_removes_existing_disposition_without_trace():
+    patch = {
+        "edits": [
+            {
+                "op": "set",
+                "path": "entityRelations.relations[0]",
+                "value": {
+                    "id": "rel.warden-party.trust",
+                    "from": "npc.warden",
+                    "to": "faction.party",
+                    "type": "disposition",
+                    "since_turn": 3,
+                },
+            }
+        ]
+    }
+    result = validate(seeded_relation_state(), patch)
+    assert result.ok is False
+    assert RUN_STATE_PATCH_RELATION_MISSING_NUMERIC_TRACE in result.reasons
+
+
+def test_accepts_record_replacement_that_removes_existing_disposition_with_trace():
+    patch = {
+        "edits": [
+            {
+                "op": "set",
+                "path": "entityRelations.relations[0]",
+                "value": {
+                    "id": "rel.warden-party.trust",
+                    "from": "npc.warden",
+                    "to": "faction.party",
+                    "type": "disposition",
+                    "since_turn": 3,
+                },
+            }
+        ],
+        "ruleTrace": _numeric_trace("entityRelations.relations[0].disposition", 40, None),
+    }
+    result = validate(seeded_relation_state(), patch)
+    assert_result_contract(result)
+    assert result.ok is True
+
+
+def test_rejects_reusing_one_trace_for_two_disposition_deltas_on_same_path():
+    patch = {
+        "edits": [
+            {"op": "set", "path": "entityRelations.relations[0].disposition", "value": 5},
+            {"op": "set", "path": "entityRelations.relations[0].disposition", "value": -20},
+        ],
+        "ruleTrace": _numeric_trace("entityRelations.relations[0].disposition", 40, 5),
+    }
+    result = validate(seeded_relation_state(), patch)
+    assert result.ok is False
+    assert RUN_STATE_PATCH_RELATION_MISSING_NUMERIC_TRACE in result.reasons
+
+
+def test_accepts_two_disposition_deltas_on_same_path_with_matching_traces():
+    patch = {
+        "edits": [
+            {"op": "set", "path": "entityRelations.relations[0].disposition", "value": 5},
+            {"op": "set", "path": "entityRelations.relations[0].disposition", "value": -20},
+        ],
+        "ruleTrace": [
+            *_numeric_trace("entityRelations.relations[0].disposition", 40, 5),
+            *_numeric_trace("entityRelations.relations[0].disposition", 5, -20),
+        ],
+    }
+    result = validate(seeded_relation_state(), patch)
+    assert_result_contract(result)
+    assert result.ok is True
+
+
 def test_rejects_relation_field_edit_that_creates_dangling_ref():
     patch = {
         "edits": [

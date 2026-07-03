@@ -49,6 +49,8 @@ _ALLOWED_RELATION_TYPES = frozenset(
 )
 _DISPOSITION_MIN = -100
 _DISPOSITION_MAX = 100
+_MISSING = object()
+_ANY = object()
 _MEMORY_ROOTS = frozenset({"pending", "focusMemory", "foreshadowState"})
 _FORESHADOW_STATUSES = frozenset({"planted", "revealed", "resolved", "dropped"})
 _PENDING_STATUSES = frozenset({"open", "resolved", "cancelled"})
@@ -575,6 +577,7 @@ def _initial_entity_relations_projection(run_state: dict) -> dict:
     }
     return {
         "state": state,
+        "used_relation_numeric_trace_indices": set(),
         "entity_ids": {
             item["id"]
             for item in entities
@@ -626,6 +629,7 @@ def _validate_entity_relations_edit(
             projected_relations["state"],
             edit,
             rule_trace_entries,
+            projected_relations["used_relation_numeric_trace_indices"],
         )
         if issue is not None:
             return issue
@@ -652,6 +656,7 @@ def _validate_entity_relations_edit(
         projected_relations["state"],
         edit,
         rule_trace_entries,
+        projected_relations["used_relation_numeric_trace_indices"],
     )
     if issue is not None:
         return issue
@@ -718,6 +723,7 @@ def _validate_entity_relations_state(
     previous_state: dict,
     edit: dict,
     rule_trace_entries: tuple[dict, ...],
+    used_relation_numeric_trace_indices: set[int],
 ) -> RunStatePatchIssue | None:
     if not isinstance(state, dict) or set(state) - _ENTITY_RELATIONS_COLLECTIONS:
         return _relation_invalid_shape_issue(edit, "Entity Relation State root is malformed.")
@@ -746,6 +752,7 @@ def _validate_entity_relations_state(
             previous_since_turns,
             previous_dispositions,
             rule_trace_entries,
+            used_relation_numeric_trace_indices,
         )
         if issue is not None:
             return issue
@@ -788,6 +795,7 @@ def _validate_projected_relation_record(
     previous_since_turns: dict[str, int],
     previous_dispositions: dict[str, Any],
     rule_trace_entries: tuple[dict, ...],
+    used_relation_numeric_trace_indices: set[int],
 ) -> RunStatePatchIssue | None:
     allowed_keys = {"id", "from", "to", "type", "disposition", "since_turn", "notes"}
     if not isinstance(record, dict) or set(record) - allowed_keys:
@@ -805,18 +813,20 @@ def _validate_projected_relation_record(
         return _relation_invalid_shape_issue(edit, "Entity Relation State relation records are malformed.")
     if relation_type not in _ALLOWED_RELATION_TYPES:
         return _relation_type_not_allowed_issue(edit)
+    if record_id in seen_ids:
+        return _relation_duplicate_id_issue(edit)
     if record["from"] not in entity_ids or record["to"] not in entity_ids:
         return _relation_dangling_ref_issue(edit)
-    if "disposition" in record:
-        disposition_issue = _validate_relation_disposition_value(
-            edit,
-            record.get("disposition"),
-            rule_trace_entries,
-            require_trace=_relation_disposition_changed(record, previous_dispositions),
-            trace_path=_relation_disposition_path(relation_index),
-        )
-        if disposition_issue is not None:
-            return disposition_issue
+    disposition_issue = _validate_relation_disposition_delta(
+        edit,
+        record,
+        relation_index,
+        previous_dispositions,
+        rule_trace_entries,
+        used_relation_numeric_trace_indices,
+    )
+    if disposition_issue is not None:
+        return disposition_issue
     since_turn_issue = _validate_relation_since_turn_value(
         run_state={},
         edit=edit,
@@ -830,8 +840,6 @@ def _validate_projected_relation_record(
         return _relation_since_turn_regression_issue(edit)
     if "notes" in record and not isinstance(record.get("notes"), str):
         return _relation_invalid_shape_issue(edit, "Entity Relation State relation notes must be text.")
-    if record_id in seen_ids:
-        return _relation_duplicate_id_issue(edit)
     return None
 
 
@@ -852,20 +860,6 @@ def _sync_entity_relations_projection(projected_relations: dict, state: dict) ->
     }
     projected_relations["entity_ids_by_index"] = _ids_by_index(entity_list)
     projected_relations["relation_ids_by_index"] = _ids_by_index(relation_list)
-
-
-def _relation_disposition_changed(
-    relation: dict,
-    previous_dispositions: dict[str, Any],
-) -> bool:
-    relation_id = relation.get("id")
-    if "disposition" not in relation:
-        return False
-    if not isinstance(relation_id, str):
-        return True
-    if relation_id not in previous_dispositions:
-        return True
-    return relation.get("disposition") != previous_dispositions[relation_id]
 
 
 def _relation_disposition_path(relation_index: int) -> str:
@@ -935,6 +929,59 @@ def _relation_dangling_ref_issue(edit: dict) -> RunStatePatchIssue:
         message="Entity Relation State relation references an unknown entity.",
         edit=edit,
     )
+
+
+def _validate_relation_disposition_delta(
+    edit: dict,
+    record: dict,
+    relation_index: int,
+    previous_dispositions: dict[str, Any],
+    rule_trace_entries: tuple[dict, ...],
+    used_relation_numeric_trace_indices: set[int],
+) -> RunStatePatchIssue | None:
+    current_disposition = record.get("disposition", _MISSING)
+    if current_disposition is not _MISSING:
+        range_issue = _validate_relation_disposition_value(
+            edit,
+            current_disposition,
+            rule_trace_entries,
+            require_trace=False,
+        )
+        if range_issue is not None:
+            return range_issue
+
+    record_id = record.get("id")
+    previous_disposition = (
+        previous_dispositions.get(record_id, _MISSING)
+        if isinstance(record_id, str)
+        else _MISSING
+    )
+    if current_disposition is _MISSING and previous_disposition is _MISSING:
+        return None
+    if (
+        current_disposition is not _MISSING
+        and previous_disposition is not _MISSING
+        and current_disposition == previous_disposition
+    ):
+        return None
+
+    expected_before = None if previous_disposition is _MISSING else previous_disposition
+    expected_after = None if current_disposition is _MISSING else current_disposition
+    if not _has_relation_numeric_trace_for(
+        _relation_disposition_path(relation_index),
+        rule_trace_entries,
+        expected_before=expected_before,
+        expected_after=expected_after,
+        used_indices=used_relation_numeric_trace_indices,
+        consume=True,
+    ):
+        return RunStatePatchIssue(
+            reason=RUN_STATE_PATCH_RELATION_MISSING_NUMERIC_TRACE,
+            path=edit["path"],
+            message="Entity Relation State disposition changes require numeric before/after/source trace.",
+            edit=edit,
+        )
+    return None
 
 
 def _validate_relation_disposition_value(
@@ -1020,9 +1067,16 @@ def _relation_since_turn_regression_issue(edit: dict) -> RunStatePatchIssue:
 def _has_relation_numeric_trace_for(
     edit_path: str,
     rule_trace_entries: tuple[dict, ...],
+    *,
+    expected_before: Any = _ANY,
+    expected_after: Any = _ANY,
+    used_indices: set[int] | None = None,
+    consume: bool = False,
 ) -> bool:
     edit_tokens = _parse_patch_path(edit_path)
-    for entry in rule_trace_entries:
+    for index, entry in enumerate(rule_trace_entries):
+        if used_indices is not None and index in used_indices:
+            continue
         if not isinstance(entry, dict) or entry.get("kind") != "numeric":
             continue
         trace_path = entry.get("path")
@@ -1035,8 +1089,15 @@ def _has_relation_numeric_trace_for(
             paths_match = trace_tokens == edit_tokens
         if not paths_match:
             continue
-        if "before" in entry and "after" in entry and isinstance(entry.get("source"), str):
-            return True
+        if "before" not in entry or "after" not in entry or not isinstance(entry.get("source"), str):
+            continue
+        if expected_before is not _ANY and entry.get("before") != expected_before:
+            continue
+        if expected_after is not _ANY and entry.get("after") != expected_after:
+            continue
+        if consume and used_indices is not None:
+            used_indices.add(index)
+        return True
     return False
 
 
