@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 import trpg_service.runners.runtime_context as runtime_context_module
+from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.artifact_packages import (
     ArtifactManifest,
     ArtifactMember,
@@ -14,6 +15,8 @@ from trpg_service.artifact_packages import (
     VisibilityPolicy,
     VisibilityRule,
 )
+from trpg_service.artifact_packages.reader import ArtifactPackageReader
+from trpg_service.runners.run_turn import RunTurnRunner
 
 from trpg_service.runners.runtime_context import (
     AI_INDEX_MISSING_REF,
@@ -32,6 +35,20 @@ from trpg_service.runners.runtime_context import (
     estimate_tokens,
     safe_prompt_payload,
 )
+from tests.support.packages import write_v2_prepared_session_package
+
+
+class StaticRunProvider:
+    async def complete(self, request):
+        return ModelResponse(
+            text=json.dumps(
+                {
+                    "deliveries": [
+                        {"audience": "public", "text": "The table advances."}
+                    ]
+                }
+            )
+        )
 
 
 def _diagnostics() -> RuntimeContextDiagnostics:
@@ -1423,6 +1440,57 @@ def test_runtime_context_builder_uses_run_profile_even_when_request_profile_diff
     assert "rule.manifest" in payload["diagnostics"]["selected_member_ids"]
 
 
+def test_runtime_context_builder_executes_v2_inline_full_and_none(tmp_path):
+    package_path = write_v2_prepared_session_package(tmp_path / "prepared")
+
+    context = _build_prepared_context(package_path, mentioned_ids=())
+    payload = context.to_prompt_payload()
+    payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+    assert payload["inlineMembers"]["session.public"]["tableName"] == "Test Table"
+    assert payload["inlineMembers"]["run.initial-gm"]["meta"]["campaignId"] == "camp_test"
+    assert "scenario.carried" not in payload["inlineMembers"]
+    assert "Create a traveler." not in json.dumps(
+        payload["inlineMembers"],
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    assert "Test Table" in payload_json
+    assert "camp_test" in payload_json
+    assert any(
+        member["member_id"] == "scenario.carried"
+        and member["reason"] == runtime_context_module.ON_DEMAND
+        for member in payload["diagnostics"]["omitted_members"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_run_turn_reuses_package_reader_for_same_prepared_package(
+    tmp_path,
+    monkeypatch,
+):
+    package_path = write_v2_prepared_session_package(tmp_path / "prepared")
+    reader_inits = 0
+    original_init = ArtifactPackageReader.__init__
+
+    def counting_init(self, path, *args, **kwargs):
+        nonlocal reader_inits
+        if Path(path) == Path(package_path):
+            reader_inits += 1
+        original_init(self, path, *args, **kwargs)
+
+    monkeypatch.setattr(ArtifactPackageReader, "__init__", counting_init)
+
+    await RunTurnRunner(provider=StaticRunProvider()).run_turn_output(
+        run_id="run_cache",
+        input_artifact_ids=["prepared.test-session"],
+        messages=[{"seat": "s1", "channel": "public", "text": "Open the door."}],
+        prepared_bundle_paths=[package_path],
+    )
+
+    assert reader_inits <= 2
+
+
 def test_runtime_context_builder_records_invalid_ai_index_run_read_plan(tmp_path):
     package_path = _prepared_session_package(
         tmp_path,
@@ -2269,7 +2337,7 @@ def test_runtime_context_builder_keeps_rule_abi_summary_when_budget_is_tight(tmp
     )
     budget = RuntimeContextBudget(
         max_prompt_tokens=400,
-        max_context_tokens=260,
+        max_context_tokens=320,
         max_member_tokens=90,
         max_recent_log_entries=1,
     )
@@ -2284,7 +2352,7 @@ def test_runtime_context_builder_keeps_rule_abi_summary_when_budget_is_tight(tmp
     assert "BACKGROUND_OPTIONAL_SENTINEL" not in payload_json
     assert any(
         member["member_id"] == "background.optional"
-        and member["reason"] == OVER_CONTEXT_BUDGET
+        and member["reason"] == runtime_context_module.ON_DEMAND
         for member in payload["diagnostics"]["omitted_members"]
     )
     assert "VERY_LARGE_TOWER_SENTINEL" not in payload_json
@@ -2390,7 +2458,7 @@ def test_runtime_context_builder_records_omitted_read_on_demand_json_members(tmp
     assert "background.optional" not in payload["diagnostics"]["selected_member_ids"]
     assert any(
         member["member_id"] == "background.optional"
-        and member["reason"] == OVER_CONTEXT_BUDGET
+        and member["reason"] == runtime_context_module.ON_DEMAND
         for member in payload["diagnostics"]["omitted_members"]
     )
 

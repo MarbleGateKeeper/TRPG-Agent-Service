@@ -14,11 +14,13 @@ from trpg_service.artifact_packages import (
     AudienceContext,
 )
 from trpg_service.artifact_packages.paths import member_ref_matches
+from trpg_service.runners.package_cache import PackageReaderCache
 from trpg_service.runners.safety_matching import compile_safety_term
 from trpg_service.runners.tokenizer import HeuristicTokenizer, TokenCount, Tokenizer
 
 
 OVER_CONTEXT_BUDGET = "over_context_budget"
+ON_DEMAND = "on_demand"
 OVER_MEMBER_BUDGET = "over_member_budget"
 RELATION_SUBGRAPH_TRUNCATED = "relation_subgraph_truncated"
 FORBIDDEN_BY_VISIBILITY = "forbidden_by_visibility"
@@ -161,6 +163,7 @@ class BudgetedRuntimeContext:
     private_seat_context: dict | None = None
     rule_context: dict = field(default_factory=dict)
     run_state_view: dict = field(default_factory=dict)
+    inline_members: dict = field(default_factory=dict)
     tool_results: tuple[dict, ...] = ()
     diagnostics: RuntimeContextDiagnostics = field(
         default_factory=lambda: RuntimeContextDiagnostics(
@@ -207,6 +210,7 @@ class RuntimeContextResolver:
         current_run_state: dict | None,
         messages: Sequence[dict],
         tool_results: Sequence[dict] = (),
+        package_reader_cache: PackageReaderCache | None = None,
     ) -> ResolvedRuntimeContext:
         if self.tokenizer is not None:
             context_token = _TOKENIZER_CONTEXT.set(self.tokenizer)
@@ -217,6 +221,7 @@ class RuntimeContextResolver:
                     current_run_state=current_run_state,
                     messages=messages,
                     tool_results=tool_results,
+                    package_reader_cache=package_reader_cache,
                 )
             finally:
                 _TOKENIZER_CONTEXT.reset(context_token)
@@ -226,6 +231,7 @@ class RuntimeContextResolver:
             current_run_state=current_run_state,
             messages=messages,
             tool_results=tool_results,
+            package_reader_cache=package_reader_cache,
         )
 
     def _resolve(
@@ -236,13 +242,15 @@ class RuntimeContextResolver:
         current_run_state: dict | None,
         messages: Sequence[dict],
         tool_results: Sequence[dict] = (),
+        package_reader_cache: PackageReaderCache | None = None,
     ) -> ResolvedRuntimeContext:
         paths = tuple(prepared_package_paths)
-        has_v1_packages = any(is_artifact_package_v1(path) for path in paths)
+        cache = package_reader_cache or PackageReaderCache()
+        has_v1_packages = any(is_artifact_package_v1(path, cache=cache) for path in paths)
         resolved_run_state = (
             current_run_state
             if current_run_state is not None
-            else package_initial_run_state(paths)
+            else package_initial_run_state(paths, cache=cache)
         )
         try:
             context = RuntimeContextBuilder().build(
@@ -251,6 +259,7 @@ class RuntimeContextResolver:
                 current_run_state=resolved_run_state,
                 messages=messages,
                 tool_results=tool_results,
+                package_reader_cache=cache,
             )
         except (ArtifactPackageError, RuntimeContextBudgetError, OSError, ValueError) as error:
             if has_v1_packages:
@@ -285,7 +294,7 @@ class RuntimeContextResolver:
             )
         run_state_safety_terms = _run_state_safety_terms(resolved_run_state)
         if run_state_safety_terms is None:
-            safety_lines, safety_veils, safety_patterns = v1_safety_terms(paths)
+            safety_lines, safety_veils, safety_patterns = v1_safety_terms(paths, cache=cache)
         elif _safety_terms_have_terms(run_state_safety_terms):
             safety_lines, safety_veils, safety_patterns = _combine_safety_terms(
                 run_state_safety_terms,
@@ -293,10 +302,11 @@ class RuntimeContextResolver:
                     paths,
                     include_public=False,
                     include_per_player=True,
+                    cache=cache,
                 ),
             )
         else:
-            safety_lines, safety_veils, safety_patterns = v1_safety_terms(paths)
+            safety_lines, safety_veils, safety_patterns = v1_safety_terms(paths, cache=cache)
         return ResolvedRuntimeContext(
             context=context,
             uses_artifact_package_v1=has_v1_packages,
@@ -339,6 +349,7 @@ class RuntimeContextBuilder:
         current_run_state: dict | None,
         messages: Sequence[dict],
         tool_results: Sequence[dict] = (),
+        package_reader_cache: PackageReaderCache | None = None,
     ) -> BudgetedRuntimeContext:
         budget = request.budget
         run_state = current_run_state or {}
@@ -377,6 +388,7 @@ class RuntimeContextBuilder:
         selected_entities: list[dict[str, Any]] = []
         private_seat_context: dict[str, Any] | None = None
         rule_context: dict[str, Any] = {}
+        inline_members: dict[str, Any] = {}
         private_member_ids: set[str] = set()
 
         mentioned_seed_ids = _mentioned_entity_ids(request.mentioned_ids, messages)
@@ -384,7 +396,11 @@ class RuntimeContextBuilder:
         relation_seed_ids = set(mentioned_seed_ids)
 
         for package_path in prepared_package_paths:
-            reader = ArtifactPackageReader(package_path)
+            reader = (
+                package_reader_cache.reader(package_path)
+                if package_reader_cache is not None
+                else ArtifactPackageReader(package_path)
+            )
             try:
                 manifest = reader.manifest()
             except ArtifactPackageError:
@@ -430,6 +446,30 @@ class RuntimeContextBuilder:
                         else 0,
                     )
                 )
+            for entry in plan.get("readEntries", []):
+                if not isinstance(entry, dict) or entry.get("inline") != "full":
+                    continue
+                member_id = entry.get("ref")
+                member = members_by_id.get(member_id) if isinstance(member_id, str) else None
+                if member is None or not _is_json_prompt_member(member):
+                    continue
+                if _member_requires_private_seat_handling(member):
+                    _record_private_member_omission(omitted_members, member)
+                    continue
+                payload = _read_json_member(reader, member_id, audience)
+                if payload is None:
+                    continue
+                inline_members[member_id] = _fit_member_payload(
+                    member_id,
+                    payload,
+                    min(
+                        _positive_int(entry.get("maxTokens"))
+                        or budget.max_member_tokens,
+                        budget.max_member_tokens,
+                    ),
+                    truncated_members,
+                )
+                _append_unique(selected_member_ids, member_id)
             mentioned_ids = _mentioned_entity_ids_for_plan(
                 mentioned_seed_ids,
                 message_text,
@@ -667,7 +707,7 @@ class RuntimeContextBuilder:
                 omitted_members.append(
                     RuntimeContextMemberDiagnostic(
                         member_id=member.id,
-                        reason=OVER_CONTEXT_BUDGET,
+                        reason=ON_DEMAND,
                         estimated_tokens=estimate_tokens(member.summary),
                     )
                 )
@@ -747,6 +787,7 @@ class RuntimeContextBuilder:
             private_seat_context=private_seat_context,
             rule_context=rule_context,
             run_state_view=run_state_view,
+            inline_members=inline_members,
             tool_results=selected_tools,
             diagnostics=diagnostics,
         )
@@ -799,6 +840,23 @@ def _read_plan_with_fallback(
     except ArtifactPackageError:
         ai_index = {}
         plan_problem_refs.append(_ai_index_read_plan_problem_ref(profile))
+    typed_entries: list[dict[str, Any]] = []
+    try:
+        typed_plan = reader.read_plan(audience, profile)
+        typed_entries = [
+            {
+                "ref": entry.ref,
+                "inline": entry.inline,
+                **(
+                    {"maxTokens": entry.max_tokens}
+                    if entry.max_tokens is not None
+                    else {}
+                ),
+            }
+            for entry in typed_plan.read
+        ]
+    except ArtifactPackageError:
+        typed_entries = []
     try:
         plan = reader.ai_index(audience, profile)
     except ArtifactPackageError as error:
@@ -812,6 +870,8 @@ def _read_plan_with_fallback(
             profile=profile,
             ai_index=ai_index,
         )
+    if typed_entries:
+        plan["readEntries"] = typed_entries
     missing_refs = [
         *plan_problem_refs,
         *_missing_profile_refs(ai_index, profile, all_members),
@@ -2126,6 +2186,10 @@ def _string_value(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _positive_int(value: Any) -> int | None:
+    return value if isinstance(value, int) and value > 0 else None
+
+
 def _append_unique(items: list[str], item: str) -> None:
     if item not in items:
         items.append(item)
@@ -2168,6 +2232,7 @@ def _enforce_context_budget(
     trim_steps = (
         ("recent_history", ()),
         ("tool_results", ()),
+        ("inline_members", {}),
         ("source_artifacts", ()),
         ("run_state_view", {}),
         ("private_seat_context", None),
@@ -2238,6 +2303,7 @@ def _compact_diagnostics_for_context_budget(
                 estimated_tokens=0,
             )
             for member in diagnostics.omitted_members
+            if member.reason != ON_DEMAND
         ),
         truncated_members=tuple(
             RuntimeContextMemberDiagnostic(
@@ -2479,21 +2545,30 @@ def _without_run_state_view_budget_omissions(
     )
 
 
-def is_artifact_package_v1(path: str | Path) -> bool:
+def is_artifact_package_v1(
+    path: str | Path,
+    *,
+    cache: PackageReaderCache | None = None,
+) -> bool:
     try:
-        manifest = ArtifactPackageReader(path).manifest()
+        reader = cache.reader(path) if cache is not None else ArtifactPackageReader(path)
+        manifest = reader.manifest()
         return manifest.package_kind == "artifact-package"
     except (ArtifactPackageError, OSError, TypeError):
         return False
 
 
-def package_initial_run_state(prepared_package_paths: Sequence[str | Path]) -> dict | None:
+def package_initial_run_state(
+    prepared_package_paths: Sequence[str | Path],
+    *,
+    cache: PackageReaderCache | None = None,
+) -> dict | None:
     audience = AudienceContext(group_id="run", roles=frozenset({"group", "gm", "audit"}))
     for path in prepared_package_paths:
-        if not is_artifact_package_v1(path):
+        if not is_artifact_package_v1(path, cache=cache):
             continue
         try:
-            reader = ArtifactPackageReader(path)
+            reader = cache.reader(path) if cache is not None else ArtifactPackageReader(path)
             member_ids = {member.id for member in reader.all_members()}
             for member_id in ("run.current-gm", "run.initial-gm"):
                 if member_id not in member_ids:
@@ -2508,11 +2583,14 @@ def package_initial_run_state(prepared_package_paths: Sequence[str | Path]) -> d
 
 def v1_safety_terms(
     prepared_package_paths: Sequence[str | Path],
+    *,
+    cache: PackageReaderCache | None = None,
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[dict, ...]]:
     return _v1_safety_terms(
         prepared_package_paths,
         include_public=True,
         include_per_player=True,
+        cache=cache,
     )
 
 
@@ -2521,16 +2599,17 @@ def _v1_safety_terms(
     *,
     include_public: bool,
     include_per_player: bool,
+    cache: PackageReaderCache | None = None,
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[dict, ...]]:
     lines: list[str] = []
     veils: list[str] = []
     patterns: list[dict] = []
     audience = AudienceContext(group_id="run", roles=frozenset({"group", "gm", "audit"}))
     for path in prepared_package_paths:
-        if not is_artifact_package_v1(path):
+        if not is_artifact_package_v1(path, cache=cache):
             continue
         try:
-            reader = ArtifactPackageReader(path)
+            reader = cache.reader(path) if cache is not None else ArtifactPackageReader(path)
             member_ids = {member.id for member in reader.all_members()}
             if "session.public" not in member_ids:
                 continue
@@ -3049,6 +3128,10 @@ def _payload_selected_member_ids(context: BudgetedRuntimeContext) -> set[str]:
         member_ids.update(
             member_id for member_id in run_state_members if isinstance(member_id, str)
         )
+    if isinstance(context.inline_members, dict):
+        member_ids.update(
+            member_id for member_id in context.inline_members if isinstance(member_id, str)
+        )
     _collect_member_ids(context.current_scene, member_ids)
     _collect_member_ids(context.selected_entities, member_ids)
     _collect_member_ids(context.private_seat_context, member_ids)
@@ -3203,6 +3286,7 @@ def _copy_context(
         "private_seat_context": context.private_seat_context,
         "rule_context": context.rule_context,
         "run_state_view": context.run_state_view,
+        "inline_members": context.inline_members,
         "tool_results": context.tool_results,
         "diagnostics": context.diagnostics,
     }
@@ -3253,6 +3337,8 @@ def _budgeted_runtime_context_payload(context: BudgetedRuntimeContext) -> dict[s
         "toolResults": context.tool_results,
         "diagnostics": _prompt_diagnostics_payload(context.diagnostics),
     }
+    if context.inline_members:
+        payload["inlineMembers"] = context.inline_members
     if not _relation_subgraph_is_empty(context.relation_subgraph):
         payload["relation_subgraph"] = context.relation_subgraph
     return payload
@@ -3406,6 +3492,7 @@ def _is_private_text_key(key: str | None) -> bool:
 __all__ = [
     "AI_INDEX_MISSING_REF",
     "FORBIDDEN_BY_VISIBILITY",
+    "ON_DEMAND",
     "OVER_CONTEXT_BUDGET",
     "OVER_MEMBER_BUDGET",
     "PRIVATE_MEMBER_NOT_AUTHORIZED",

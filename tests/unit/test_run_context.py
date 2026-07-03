@@ -3849,7 +3849,7 @@ async def test_run_turn_runner_attaches_seat_authorization_from_prepared_paths(m
     monkeypatch.setattr(
         run_turn_module,
         "_reject_non_v1_prepared_bundle_paths",
-        lambda prepared_paths: None,
+        lambda prepared_paths, **_: None,
     )
     monkeypatch.setattr(
         run_turn_module,

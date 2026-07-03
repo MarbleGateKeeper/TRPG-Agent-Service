@@ -30,6 +30,7 @@ from trpg_service.runners.numeric_fallback_trace import (
     verified_numeric_fallback_trace_paths,
 )
 from trpg_service.runners.private_context_guard import apply_private_context_leak_gate
+from trpg_service.runners.package_cache import PackageReaderCache
 from trpg_service.runners.run_state_validation import (
     MISSING_MANDATORY_RULE_CALL,
     RunStateInvariantContext,
@@ -178,10 +179,15 @@ class RunTurnRunner:
         current_run_state_path: str | Path | None = None,
     ) -> RunTurnOutput:
         prepared_paths = prepared_bundle_paths or []
-        _reject_non_v1_prepared_bundle_paths(prepared_paths)
+        package_reader_cache = PackageReaderCache()
+        _reject_non_v1_prepared_bundle_paths(
+            prepared_paths,
+            package_reader_cache=package_reader_cache,
+        )
         prepared_contexts = _load_prepared_contexts(
             prepared_paths,
             prepared_sources=prepared_bundle_sources,
+            package_reader_cache=package_reader_cache,
         )
         prompt_messages_input = prompt_safe_messages(messages)
         prompt_token_totals: list[dict] = []
@@ -198,6 +204,7 @@ class RunTurnRunner:
             messages=prompt_messages_input,
             tool_results=[],
             budget=budget,
+            package_reader_cache=package_reader_cache,
         )
         budgeted_context = resolved_context.context
         response = await self.provider.complete(
@@ -271,6 +278,7 @@ class RunTurnRunner:
                 messages=prompt_messages_input,
                 tool_results=tool_results,
                 budget=budget,
+                package_reader_cache=package_reader_cache,
             )
             budgeted_context = resolved_context.context
             response = await self.provider.complete(
@@ -397,6 +405,7 @@ class RunTurnRunner:
         messages: list[dict],
         tool_results: list[dict],
         budget: RuntimeContextBudget,
+        package_reader_cache: PackageReaderCache,
     ) -> tuple[ResolvedRuntimeContext, list[dict], dict]:
         effective_budget = budget
         for _ in range(12):
@@ -408,6 +417,7 @@ class RunTurnRunner:
                 messages=messages,
                 tool_results=tool_results,
                 budget=effective_budget,
+                package_reader_cache=package_reader_cache,
             )
             budgeted_context = resolved_context.context
             prompt_messages = self._prompt_messages(
@@ -510,6 +520,7 @@ class RunTurnRunner:
         messages: list[dict],
         tool_results: list[dict],
         budget: RuntimeContextBudget,
+        package_reader_cache: PackageReaderCache,
     ) -> ResolvedRuntimeContext:
         request = RuntimeContextRequest(
             run_id=run_id,
@@ -518,13 +529,13 @@ class RunTurnRunner:
             mentioned_ids=tuple(_mentioned_ids(messages)),
             budget=budget,
         )
-        _reject_non_v1_prepared_bundle_paths(prepared_bundle_paths)
         return RuntimeContextResolver(tokenizer=self.tokenizer).resolve(
             request=request,
             prepared_package_paths=prepared_bundle_paths,
             current_run_state=current_run_state,
             messages=messages,
             tool_results=tool_results,
+            package_reader_cache=package_reader_cache,
         )
 
     def _model_request_metadata(
@@ -754,6 +765,7 @@ def _load_prepared_contexts(
     prepared_paths: list,
     *,
     prepared_sources: list[dict | None] | None = None,
+    package_reader_cache: PackageReaderCache | None = None,
 ) -> list | None:
     if not prepared_paths:
         return None
@@ -762,6 +774,7 @@ def _load_prepared_contexts(
         _session_context_from_prepared_package(
             path,
             source=sources[index] if index < len(sources) else None,
+            package_reader_cache=package_reader_cache,
         )
         for index, path in enumerate(prepared_paths)
     ]
@@ -771,10 +784,15 @@ def _session_context_from_prepared_package(
     path,
     *,
     source: dict | None = None,
+    package_reader_cache: PackageReaderCache | None = None,
 ) -> _PreparedSessionContext:
     audience = _run_audience()
     try:
-        reader = ArtifactPackageReader(path)
+        reader = (
+            package_reader_cache.reader(path)
+            if package_reader_cache is not None
+            else ArtifactPackageReader(path)
+        )
         if not package_satisfies_contract(reader, PREPARED_SESSION_TO_RUN_V2, audience):
             raise RunContextError("prepared package does not satisfy prepared-session-to-run-v1")
         manifest_source = reader.manifest().to_json_dict().get("source")
@@ -820,9 +838,13 @@ def _run_audience() -> AudienceContext:
     return AudienceContext(group_id="run", roles=frozenset({"group", "gm", "audit"}))
 
 
-def _reject_non_v1_prepared_bundle_paths(prepared_bundle_paths: list) -> None:
+def _reject_non_v1_prepared_bundle_paths(
+    prepared_bundle_paths: list,
+    *,
+    package_reader_cache: PackageReaderCache | None = None,
+) -> None:
     for path in prepared_bundle_paths:
-        if not _is_prepared_session_run_package(path):
+        if not _is_prepared_session_run_package(path, package_reader_cache=package_reader_cache):
             raise RunContextError(
                 "run_turn_output requires artifact-package-v1 prepared-session "
                 "run handoff packages satisfying prepared-session-to-run-v1; "
@@ -830,12 +852,21 @@ def _reject_non_v1_prepared_bundle_paths(prepared_bundle_paths: list) -> None:
             )
 
 
-def _is_prepared_session_run_package(path) -> bool:
-    if not is_artifact_package_v1(path):
+def _is_prepared_session_run_package(
+    path,
+    *,
+    package_reader_cache: PackageReaderCache | None = None,
+) -> bool:
+    if not is_artifact_package_v1(path, cache=package_reader_cache):
         return False
     try:
+        reader = (
+            package_reader_cache.reader(path)
+            if package_reader_cache is not None
+            else ArtifactPackageReader(path)
+        )
         return package_satisfies_contract(
-            ArtifactPackageReader(path),
+            reader,
             PREPARED_SESSION_TO_RUN_V2,
             _run_audience(),
         )
