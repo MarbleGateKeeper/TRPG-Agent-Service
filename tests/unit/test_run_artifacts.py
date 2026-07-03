@@ -139,6 +139,50 @@ def test_apply_run_state_patch_updates_existing_party_members_by_index():
     ]
 
 
+def test_apply_run_state_patch_writes_entity_relations_edits():
+    run_state = {
+        "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
+        "activeScenario": {"scenarioId": "demo"},
+        "worldState": {"basePins": [], "overlay": {}},
+        "entityRelations": {
+            "entities": [{"id": "faction.party", "type": "faction", "name": "Party"}],
+            "relations": [
+                {
+                    "id": "rel.warden-party.trust",
+                    "from": "npc.warden",
+                    "to": "faction.party",
+                    "type": "disposition",
+                    "disposition": 40,
+                    "since_turn": 3,
+                }
+            ],
+        },
+    }
+
+    apply_run_state_patch(
+        run_state,
+        {
+            "edits": [
+                {
+                    "op": "add",
+                    "path": "entityRelations.entities",
+                    "value": {"id": "npc.warden", "type": "npc", "name": "Warden"},
+                },
+                {
+                    "op": "set",
+                    "path": "entityRelations.relations[0].disposition",
+                    "value": 5,
+                },
+            ]
+        },
+    )
+
+    assert {"id": "npc.warden", "type": "npc", "name": "Warden"} in run_state[
+        "entityRelations"
+    ]["entities"]
+    assert run_state["entityRelations"]["relations"][0]["disposition"] == 5
+
+
 def test_apply_run_state_patch_replaces_existing_memory_items_by_index():
     run_state = {
         "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},

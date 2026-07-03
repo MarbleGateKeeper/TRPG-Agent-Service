@@ -7,6 +7,7 @@ _ALLOWED_EDIT_PREFIXES = (
     "campaignProgress.",
     "party.",
     "contentExtensions",
+    "entityRelations",
 )
 _MEMORY_LIST_ITEM_SET_ROOTS = frozenset({"pending", "focusMemory", "foreshadowState"})
 
@@ -146,7 +147,7 @@ def _parse_patch_path(path: str) -> list[str | int] | None:
 
 
 def _path_step_requires_existing_list(parts: list[str | int], index: int) -> bool:
-    if parts[index] != "party" or index + 1 >= len(parts):
+    if index + 1 >= len(parts):
         return False
     return _list_index_from_path_part(parts[index + 1]) is not None
 
