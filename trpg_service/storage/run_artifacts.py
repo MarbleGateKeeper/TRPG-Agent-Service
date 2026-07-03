@@ -10,6 +10,7 @@ from numbers import Real
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from trpg_service.artifacts.hashing import sha256_file
@@ -94,6 +95,8 @@ _NUMERIC_FALLBACK_RUN_ID_RE = re.compile(r"^run_[a-f0-9]{32}$")
 _NUMERIC_FALLBACK_MAX_ABS_RESULT = 1_000_000
 _NUMERIC_FALLBACK_MAX_ROLLS = 100
 _NUMERIC_FALLBACK_MAX_ROLL = 1000
+_RUN_STATE_KEEP_WINDOW = 10
+_RUN_STATE_PACKAGE_TURN_RE = re.compile(r"\.turn-(\d{4,})\.")
 _RUN_STATE_TRACE_ROOTS = frozenset(
     {
         "activeScenario",
@@ -505,11 +508,51 @@ def register_next_run_after_turn(
         else:
             record.status = "failed"
             record.error = "missing delivery target"
+    _prune_run_state_artifacts(
+        session,
+        run_id=run_id,
+        keep=_RUN_STATE_KEEP_WINDOW,
+        current_artifact_id=artifact.id,
+    )
     return PersistTurnResult(
         artifact_id=artifact.id,
         held=False,
         outbox_actions=tuple(outbox_actions),
     )
+
+
+def _prune_run_state_artifacts(
+    session: Session,
+    *,
+    run_id: str,
+    keep: int,
+    current_artifact_id: str,
+) -> None:
+    candidates = [
+        record
+        for record in session.scalars(
+            select(ArtifactRecord).where(
+                ArtifactRecord.kind == "artifact-package",
+                ArtifactRecord.domain_type == "run-state",
+            )
+        )
+        if Path(record.path).parent.name == run_id
+    ]
+    candidates.sort(key=_run_state_package_sort_key, reverse=True)
+    for record in candidates[keep:]:
+        if record.id == current_artifact_id:
+            continue
+        try:
+            Path(record.path).unlink(missing_ok=True)
+        except OSError:
+            logger.warning("run-state prune could not unlink %s", record.path)
+        session.delete(record)
+
+
+def _run_state_package_sort_key(record: ArtifactRecord) -> tuple[int, datetime]:
+    match = _RUN_STATE_PACKAGE_TURN_RE.search(Path(record.path).name)
+    turn = int(match.group(1)) if match is not None else -1
+    return turn, record.created_at
 
 
 def _is_artifact_package(path: Path) -> bool:

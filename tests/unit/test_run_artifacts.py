@@ -30,6 +30,7 @@ from trpg_service.storage.repositories import (
     create_run,
     create_table,
     get_artifact,
+    get_run,
 )
 from trpg_service.storage.run_artifacts import (
     _safe_state_evolution,
@@ -676,6 +677,54 @@ def test_non_log_append_roots_are_compacted_with_audit_member(
         "audit.run-state-compaction"
         in metadata["ai_index"]["readProfiles"]["audit"]["readFirst"]
     )
+
+
+def test_run_state_packages_pruned_to_recent_window(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
+
+    for turn in range(1, 13):
+        result = register_next_run_after_turn(
+            session=db_session,
+            artifact_root=artifact_root,
+            run_id=run.id,
+            messages=[
+                {
+                    "seat": "s1",
+                    "channel": "public",
+                    "text": f"Turn {turn}",
+                    "messageId": f"m_prune_{turn}",
+                }
+            ],
+            envelopes=[AudienceEnvelope(kind="public", text=f"Outcome {turn}")],
+        )
+        assert result is not None
+        assert result.artifact_id is not None
+
+    run_dir = artifact_root / "runs" / run.id
+    package_paths = sorted(run_dir.glob("*.artifact-package.zip"))
+    assert len(package_paths) <= 10
+    assert all("turn-0001" not in path.name for path in package_paths)
+    assert all("turn-0002" not in path.name for path in package_paths)
+
+    artifact_rows = [
+        artifact
+        for artifact in db_session.query(ArtifactRecord).all()
+        if artifact.kind == "artifact-package"
+        and artifact.domain_type == "run-state"
+        and Path(artifact.path).parent == run_dir
+    ]
+    assert len(artifact_rows) <= 10
+    current_artifact = get_artifact(
+        db_session,
+        get_run(db_session, run.id).current_run_artifact_id,
+    )
+    assert current_artifact is not None
+    assert Path(current_artifact.path).exists()
+    assert current_artifact.id in {artifact.id for artifact in artifact_rows}
 
 
 def test_nested_allowed_append_lists_are_compacted_with_audit_member(
