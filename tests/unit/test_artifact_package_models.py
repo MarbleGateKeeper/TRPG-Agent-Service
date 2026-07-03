@@ -9,15 +9,76 @@ from trpg_service.artifact_packages.models import (
     ArtifactPackageError,
     ArtifactPackageSpec,
     AudienceContext,
+    MemberAudience,
+    PackageDependency,
     PackageStage,
+    ReadPlanEntry,
+    ReadProfile,
     VisibilityPolicy,
     VisibilityRule,
+    capability_member_id,
+    parse_format_version,
 )
 
 
-def test_manifest_requires_v1_artifact_package_kind():
+def manifest_for(member_id: str = "scenario.main") -> ArtifactManifest:
+    return ArtifactManifest(
+        artifact_format_version=ARTIFACT_FORMAT_VERSION,
+        package_kind="artifact-package",
+        domain_type="scenario",
+        schema_version="1.0",
+        id="scenario.dragon-gate",
+        title="Dragon Gate",
+        stage=PackageStage(produced_by="build", handoff_to="prepare"),
+        primary_member_id=member_id,
+        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        source={"stageSessionId": "stg_1", "groupId": "100", "ownerUserId": "200"},
+        capabilities={"scenario": {"mainMemberId": member_id}},
+        dependencies=[],
+    )
+
+
+def member_for(
+    member_id: str = "scenario.main",
+    *,
+    role: str = "scenario",
+    audiences: tuple[MemberAudience, ...] = (MemberAudience("group"),),
+) -> ArtifactMember:
+    return ArtifactMember(
+        id=member_id,
+        path=f"content/{member_id.replace('.', '-')}.json",
+        role=role,
+        media_type="application/json",
+        schema=None,
+        sha256="0" * 64,
+        size_bytes=123,
+        summary="GM-facing scenario source.",
+        audiences=audiences,
+        chunking={"strategy": "json-pointer", "maxChunkTokens": 1200},
+    )
+
+
+def test_format_version_parses_major_minor():
+    assert parse_format_version("2.0") == (2, 0)
+    assert parse_format_version("2.3") == (2, 3)
+
+    with pytest.raises(ArtifactPackageError) as error:
+        parse_format_version("weird")
+
+    assert error.value.reason == "artifact_format_unsupported"
+
+
+def test_manifest_accepts_v2_artifact_package_kind():
+    manifest = manifest_for()
+
+    assert ARTIFACT_FORMAT_VERSION == "2.0"
+    assert manifest.to_json_dict()["domainType"] == "scenario"
+    assert manifest.to_json_dict()["capabilities"]["scenario"]["mainMemberId"] == "scenario.main"
+
+
+def test_manifest_accepts_same_major_newer_minor():
     manifest = ArtifactManifest(
-        artifact_format_version="1.0",
+        artifact_format_version="2.9",
         package_kind="artifact-package",
         domain_type="scenario",
         schema_version="1.0",
@@ -26,21 +87,18 @@ def test_manifest_requires_v1_artifact_package_kind():
         stage=PackageStage(produced_by="build", handoff_to="prepare"),
         primary_member_id="scenario.main",
         created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
-        source={"stageSessionId": "stg_1", "groupId": "100", "ownerUserId": "200"},
-        capabilities={"canPrepare": True, "canRun": False},
+        source={"groupId": "100", "ownerUserId": "200"},
+        capabilities={},
         dependencies=[],
     )
 
-    assert ARTIFACT_FORMAT_VERSION == "1.0"
-    assert manifest.to_json_dict()["artifactFormatVersion"] == "1.0"
-    assert manifest.to_json_dict()["packageKind"] == "artifact-package"
-    assert manifest.to_json_dict()["domainType"] == "scenario"
+    assert manifest.artifact_format_version == "2.9"
 
 
 def test_manifest_rejects_wrong_package_kind():
     with pytest.raises(ArtifactPackageError) as error:
         ArtifactManifest(
-            artifact_format_version="1.0",
+            artifact_format_version=ARTIFACT_FORMAT_VERSION,
             package_kind="document",
             domain_type="scenario",
             schema_version="1.0",
@@ -58,10 +116,10 @@ def test_manifest_rejects_wrong_package_kind():
     assert "packageKind" in error.value.detail
 
 
-def test_manifest_rejects_wrong_artifact_format_version():
+def test_manifest_rejects_wrong_artifact_format_major():
     with pytest.raises(ArtifactPackageError) as error:
         ArtifactManifest(
-            artifact_format_version="2.0",
+            artifact_format_version="3.0",
             package_kind="artifact-package",
             domain_type="scenario",
             schema_version="1.0",
@@ -75,14 +133,13 @@ def test_manifest_rejects_wrong_artifact_format_version():
             dependencies=[],
         )
 
-    assert error.value.reason == "artifact_manifest_invalid"
-    assert "artifactFormatVersion" in error.value.detail
+    assert error.value.reason == "artifact_format_unsupported"
 
 
 def test_manifest_rejects_wrong_domain_type():
     with pytest.raises(ArtifactPackageError) as error:
         ArtifactManifest(
-            artifact_format_version="1.0",
+            artifact_format_version=ARTIFACT_FORMAT_VERSION,
             package_kind="artifact-package",
             domain_type="document",
             schema_version="1.0",
@@ -100,70 +157,95 @@ def test_manifest_rejects_wrong_domain_type():
     assert "domainType" in error.value.detail
 
 
-def test_member_and_visibility_policy_round_trip_to_spec_shape():
+def test_member_requires_audiences_and_rejects_empty_sha256():
     member = ArtifactMember(
         id="scenario.main",
         path="content/scenario.json",
         role="scenario",
         media_type="application/json",
-        schema="trpg.scenario.v1",
-        sha256="0" * 64,
-        size_bytes=123,
-        visibility="group",
-        summary="GM-facing scenario source.",
-        read_priority="on-demand",
-        chunking={"strategy": "json-pointer", "maxChunkTokens": 1200},
-    )
-    policy = VisibilityPolicy(
-        default="deny",
-        rules=[VisibilityRule(member="scenario.main", audience="group")],
-    )
-    spec = ArtifactPackageSpec(
-        manifest=ArtifactManifest(
-            artifact_format_version="1.0",
-            package_kind="artifact-package",
-            domain_type="scenario",
-            schema_version="1.0",
-            id="scenario.dragon-gate",
-            title="Dragon Gate",
-            stage=PackageStage(produced_by="build", handoff_to="prepare"),
-            primary_member_id="scenario.main",
-            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
-            source={"groupId": "100", "ownerUserId": "200"},
-            capabilities={"canPrepare": True},
-            dependencies=[],
-        ),
-        members=[member],
-        ai_index={"readProfiles": {"prepare": {"readFirst": ["scenario.main"]}}},
-        visibility=policy,
-        provenance={"producingStage": "build"},
-        member_contents={"scenario.main": {"meta": {"scenarioId": "dragon-gate"}}},
+        schema=None,
+        sha256="a" * 64,
+        size_bytes=10,
+        summary="s",
+        audiences=(MemberAudience(audience="group"),),
     )
 
-    assert member.to_json_dict()["mediaType"] == "application/json"
-    assert member.to_json_dict()["readPriority"] == "on-demand"
-    assert policy.to_json_dict() == {
-        "default": "deny",
-        "rules": [{"member": "scenario.main", "audience": "group"}],
+    assert member.audiences[0].audience == "group"
+
+    with pytest.raises(ArtifactPackageError):
+        MemberAudience(audience="everyone")
+
+
+def test_seat_audience_requires_seat_id():
+    audience = MemberAudience(audience="seat", seat_id="s1")
+    assert audience.to_json_dict() == {"audience": "seat", "seatId": "s1"}
+
+    with pytest.raises(ArtifactPackageError):
+        MemberAudience(audience="seat")
+
+
+def test_dependency_requires_sha256_and_package_id():
+    dep = PackageDependency(
+        role="rule-engine",
+        package_id="d6",
+        version="1.0",
+        sha256="b" * 64,
+        member_prefix="dependency.rule.1",
+    )
+
+    assert dep.to_json_dict()["sha256"] == "b" * 64
+
+    with pytest.raises(ArtifactPackageError):
+        PackageDependency(
+            role="rule-engine",
+            package_id="d6",
+            version="1.0",
+            sha256="short",
+            member_prefix=None,
+        )
+
+
+def test_read_profile_entry_inline_enum():
+    entry = ReadPlanEntry(ref="scenario.main", inline="none")
+
+    assert entry.max_tokens is None
+
+    with pytest.raises(ArtifactPackageError):
+        ReadPlanEntry(ref="scenario.main", inline="whole")
+
+
+def test_capability_member_id_helper():
+    manifest_caps = {"preparedSession": {"sessionMemberId": "session.public"}}
+
+    assert (
+        capability_member_id(manifest_caps, "preparedSession", "sessionMemberId")
+        == "session.public"
+    )
+
+    with pytest.raises(ArtifactPackageError) as error:
+        capability_member_id(manifest_caps, "runState", "gmMemberId")
+
+    assert error.value.reason == "artifact_capability_missing"
+
+
+def test_member_round_trip_to_v2_shape():
+    member = member_for()
+
+    assert member.to_json_dict() == {
+        "id": "scenario.main",
+        "path": "content/scenario-main.json",
+        "role": "scenario",
+        "mediaType": "application/json",
+        "schema": None,
+        "sha256": "0" * 64,
+        "sizeBytes": 123,
+        "summary": "GM-facing scenario source.",
+        "audiences": [{"audience": "group"}],
+        "chunking": {"strategy": "json-pointer", "maxChunkTokens": 1200},
     }
-    assert spec.member_by_id("scenario.main") is member
 
 
-def test_visibility_rule_serializes_seat_scope_when_present():
-    rule = VisibilityRule(
-        member="session.private-seat-s1",
-        audience="seat",
-        seat_id="s1",
-    )
-
-    assert rule.to_json_dict() == {
-        "member": "session.private-seat-s1",
-        "audience": "seat",
-        "seatId": "s1",
-    }
-
-
-def test_member_allows_schema_less_human_index():
+def test_old_member_constructor_is_normalized_to_audiences():
     member = ArtifactMember(
         id="index.human",
         path="index/human.md",
@@ -177,10 +259,12 @@ def test_member_allows_schema_less_human_index():
         read_priority="read-first",
     )
 
-    assert member.to_json_dict()["schema"] is None
+    assert member.audiences == (MemberAudience("group"),)
+    assert "visibility" not in member.to_json_dict()
+    assert "readPriority" not in member.to_json_dict()
 
 
-def test_member_allows_playability_quality_roles():
+def test_member_allows_quality_and_audit_roles():
     roles = [
         "playability-contract",
         "play-unit-graph",
@@ -188,93 +272,101 @@ def test_member_allows_playability_quality_roles():
         "semantic-gate-summary",
         "obligation-index",
         "generation-contract",
+        "audit-state-evolution",
     ]
 
     for role in roles:
-        member = ArtifactMember(
-            id=f"quality.{role}",
-            path=f"quality/{role}.json",
-            role=role,
-            media_type="application/json",
-            schema=None,
-            sha256="1" * 64,
-            size_bytes=1,
-            visibility="group",
-            summary=f"{role} member.",
-            read_priority="read-first",
-        )
+        member = member_for(f"quality.{role}", role=role)
         assert member.role == role
 
 
-def test_member_allows_audit_state_evolution_role():
-    member = ArtifactMember(
-        id="audit.state-evolution",
-        path="audit/state-evolution.json",
-        role="audit-state-evolution",
-        media_type="application/json",
-        schema=None,
-        sha256="1" * 64,
-        size_bytes=1,
-        visibility="audit",
-        summary="Run state evolution outcome.",
-        read_priority="audit-only",
+def test_spec_members_are_isolated_from_original_list_mutation():
+    member = member_for()
+    members = [member]
+    spec = ArtifactPackageSpec(
+        manifest=manifest_for(),
+        members=members,
+        read_profiles={"prepare": ReadProfile(read=(ReadPlanEntry("scenario.main", "none"),))},
+        provenance={},
+        member_contents={"scenario.main": {"meta": {"scenarioId": "dragon-gate"}}},
     )
 
-    assert member.role == "audit-state-evolution"
+    members.append(member_for("scenario.injected"))
+
+    assert spec.members == (member,)
 
 
-def test_spec_members_are_isolated_from_original_list_mutation():
+def test_spec_rejects_unresolvable_read_plan_ref():
+    member = member_for()
+
+    with pytest.raises(ArtifactPackageError) as error:
+        ArtifactPackageSpec(
+            manifest=manifest_for(),
+            members=[member],
+            read_profiles={"prepare": ReadProfile(read=(ReadPlanEntry("missing.member", "none"),))},
+            provenance={},
+        )
+
+    assert error.value.reason == "artifact_read_plan_invalid"
+
+
+def test_spec_rejects_dangling_capability_member_id():
+    member = member_for()
+    manifest = manifest_for("scenario.main")
+    manifest.capabilities["scenario"]["lobbyMemberId"] = "scenario.missing"
+
+    with pytest.raises(ArtifactPackageError) as error:
+        ArtifactPackageSpec(
+            manifest=manifest,
+            members=[member],
+            read_profiles={},
+            provenance={},
+        )
+
+    assert error.value.reason == "artifact_capability_dangling"
+
+
+def test_legacy_visibility_and_ai_index_constructor_are_normalized():
     member = ArtifactMember(
         id="scenario.main",
         path="content/scenario.json",
         role="scenario",
         media_type="application/json",
-        schema="trpg.scenario.v1",
-        sha256="0" * 64,
-        size_bytes=123,
-        visibility="group",
-        summary="GM-facing scenario source.",
+        schema=None,
+        sha256="1" * 64,
+        size_bytes=1,
+        visibility="service",
+        summary="Scenario.",
         read_priority="on-demand",
     )
-    members = [member]
+    extra_member = member_for("scenario.extra")
     spec = ArtifactPackageSpec(
-        manifest=ArtifactManifest(
-            artifact_format_version="1.0",
-            package_kind="artifact-package",
-            domain_type="scenario",
-            schema_version="1.0",
-            id="scenario.dragon-gate",
-            title="Dragon Gate",
-            stage=PackageStage(produced_by="build", handoff_to="prepare"),
-            primary_member_id="scenario.main",
-            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
-            source={"groupId": "100", "ownerUserId": "200"},
-            capabilities={"canPrepare": True},
-            dependencies=[],
+        manifest=manifest_for(),
+        members=[member, extra_member],
+        ai_index={
+            "readProfiles": {
+                "prepare": {
+                    "readFirst": ["scenario.main"],
+                    "readOnDemand": ["scenario.extra"],
+                    "forbidden": ["audit.*"],
+                }
+            }
+        },
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[VisibilityRule(member="scenario.main", audience="group")],
         ),
-        members=members,
-        ai_index={},
-        visibility=VisibilityPolicy(default="deny", rules=[]),
         provenance={},
-        member_contents={},
     )
 
-    members.append(
-        ArtifactMember(
-            id="scenario.injected",
-            path="content/injected.json",
-            role="scenario",
-            media_type="application/json",
-            schema="trpg.scenario.v1",
-            sha256="2" * 64,
-            size_bytes=1,
-            visibility="group",
-            summary="Injected after construction.",
-            read_priority="on-demand",
-        )
+    assert spec.members[0].audiences == (MemberAudience("group"),)
+    assert spec.read_profiles["prepare"] == ReadProfile(
+        read=(
+            ReadPlanEntry(ref="scenario.main", inline="summary"),
+            ReadPlanEntry(ref="scenario.extra", inline="none"),
+        ),
+        forbidden=("audit.*",),
     )
-
-    assert spec.members == (member,)
 
 
 def test_audience_context_normalizes_roles():

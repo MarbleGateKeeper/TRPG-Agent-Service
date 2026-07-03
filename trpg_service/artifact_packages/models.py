@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Sequence
 
 
-ARTIFACT_FORMAT_VERSION = "1.0"
+ARTIFACT_FORMAT_VERSION = "2.0"
+SUPPORTED_FORMAT_MAJOR = 2
+LEGACY_V1_FORMAT_VERSION = "1.0"  # v1 shim only, removed in Phase 2c
 PACKAGE_KIND = "artifact-package"
 
 ALLOWED_DOMAIN_TYPES = frozenset(
@@ -62,7 +65,7 @@ ALLOWED_READ_PRIORITIES = frozenset(
         "audit-only",
         "never-model-visible",
     }
-)
+)  # v1 constructor compatibility only, removed in Phase 2c
 ALLOWED_AUDIENCES = frozenset(
     {
         "public",
@@ -74,6 +77,8 @@ ALLOWED_AUDIENCES = frozenset(
         "service",
     }
 )
+ALLOWED_INLINE_MODES = frozenset({"full", "summary", "none"})
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
 
 
 class ArtifactPackageError(ValueError):
@@ -90,6 +95,17 @@ class ArtifactPackageError(ValueError):
         self.code = code
         self.metadata = metadata or {}
         super().__init__(f"{reason}: {detail}")
+
+
+def parse_format_version(value: object) -> tuple[int, int]:
+    if isinstance(value, str):
+        parts = value.split(".")
+        if len(parts) == 2 and all(part.isdigit() for part in parts):
+            return int(parts[0]), int(parts[1])
+    raise ArtifactPackageError(
+        reason="artifact_format_unsupported",
+        detail=f"formatVersion must be 'major.minor'; got {value!r}",
+    )
 
 
 def _require_allowed(
@@ -137,6 +153,183 @@ class PackageStage:
             "handoffTo": self.handoff_to,
         }
 
+    @classmethod
+    def from_json_dict(cls, value: dict[str, Any]) -> PackageStage:
+        return cls(
+            produced_by=str(value.get("producedBy", "")),
+            handoff_to=str(value.get("handoffTo", "")),
+        )
+
+
+@dataclass(frozen=True)
+class MemberAudience:
+    audience: str
+    seat_id: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_allowed(
+            value=self.audience,
+            allowed=ALLOWED_AUDIENCES,
+            field_name="audience",
+            reason="artifact_audience_invalid",
+        )
+        if self.audience == "seat" and not self.seat_id:
+            raise ArtifactPackageError(
+                reason="artifact_audience_invalid",
+                detail="seat audience requires seatId",
+            )
+
+    def to_json_dict(self) -> dict[str, str]:
+        result = {"audience": self.audience}
+        if self.seat_id is not None:
+            result["seatId"] = self.seat_id
+        return result
+
+    @classmethod
+    def from_json_dict(cls, value: dict[str, Any]) -> MemberAudience:
+        return cls(
+            audience=str(value.get("audience", "")),
+            seat_id=value.get("seatId") if isinstance(value.get("seatId"), str) else None,
+        )
+
+
+@dataclass(frozen=True)
+class PackageDependency:
+    role: str
+    package_id: str
+    version: str | None
+    sha256: str
+    member_prefix: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.role:
+            raise ArtifactPackageError(
+                reason="artifact_dependency_invalid",
+                detail="dependency role is required",
+            )
+        if not self.package_id:
+            raise ArtifactPackageError(
+                reason="artifact_dependency_invalid",
+                detail="dependency packageId is required",
+            )
+        if not _SHA256_RE.fullmatch(self.sha256):
+            raise ArtifactPackageError(
+                reason="artifact_dependency_invalid",
+                detail=f"dependency sha256 must be 64 lowercase hex chars; got {self.sha256!r}",
+            )
+
+    def to_json_dict(self) -> dict[str, Any]:
+        result: dict[str, Any] = {
+            "role": self.role,
+            "packageId": self.package_id,
+            "version": self.version,
+            "sha256": self.sha256,
+        }
+        if self.member_prefix is not None:
+            result["memberPrefix"] = self.member_prefix
+        return result
+
+    @classmethod
+    def from_json_dict(cls, value: dict[str, Any]) -> PackageDependency:
+        sha256 = value.get("sha256")
+        if not isinstance(sha256, str):
+            sha256 = "0" * 64  # v1 shim placeholder, removed in Phase 2c
+        return cls(
+            role=str(value.get("role", "")),
+            package_id=str(value.get("packageId") or value.get("id") or ""),
+            version=value.get("version") if isinstance(value.get("version"), str) else None,
+            sha256=sha256,
+            member_prefix=(
+                value.get("memberPrefix") if isinstance(value.get("memberPrefix"), str) else None
+            ),
+        )
+
+
+@dataclass(frozen=True)
+class ReadPlanEntry:
+    ref: str
+    inline: str
+    max_tokens: int | None = None
+
+    def __post_init__(self) -> None:
+        if not self.ref:
+            raise ArtifactPackageError(
+                reason="artifact_read_plan_invalid",
+                detail="read plan ref is required",
+            )
+        _require_allowed(
+            value=self.inline,
+            allowed=ALLOWED_INLINE_MODES,
+            field_name="inline",
+            reason="artifact_read_plan_invalid",
+        )
+        if self.max_tokens is not None and (
+            not isinstance(self.max_tokens, int) or self.max_tokens <= 0
+        ):
+            raise ArtifactPackageError(
+                reason="artifact_read_plan_invalid",
+                detail=f"maxTokens must be a positive integer; got {self.max_tokens!r}",
+            )
+
+    def to_json_dict(self) -> dict[str, Any]:
+        result: dict[str, Any] = {"ref": self.ref, "inline": self.inline}
+        if self.max_tokens is not None:
+            result["maxTokens"] = self.max_tokens
+        return result
+
+    @classmethod
+    def from_json_dict(cls, value: dict[str, Any]) -> ReadPlanEntry:
+        max_tokens = value.get("maxTokens")
+        return cls(
+            ref=str(value.get("ref", "")),
+            inline=str(value.get("inline", "")),
+            max_tokens=max_tokens if isinstance(max_tokens, int) else None,
+        )
+
+
+@dataclass(frozen=True)
+class ReadProfile:
+    read: Sequence[ReadPlanEntry] = field(default_factory=tuple)
+    forbidden: Sequence[str] = field(default_factory=tuple)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "read",
+            tuple(
+                entry
+                if isinstance(entry, ReadPlanEntry)
+                else ReadPlanEntry.from_json_dict(entry)
+                for entry in self.read
+            ),
+        )
+        object.__setattr__(self, "forbidden", tuple(str(item) for item in self.forbidden))
+
+    def to_json_dict(self) -> dict[str, Any]:
+        return {
+            "read": [entry.to_json_dict() for entry in self.read],
+            "forbidden": list(self.forbidden),
+        }
+
+    @classmethod
+    def from_json_dict(cls, value: dict[str, Any]) -> ReadProfile:
+        return cls(
+            read=tuple(
+                ReadPlanEntry.from_json_dict(entry)
+                for entry in value.get("read", ())
+                if isinstance(entry, dict)
+            ),
+            forbidden=tuple(
+                item for item in value.get("forbidden", ()) if isinstance(item, str)
+            ),
+        )
+
+
+def _dependency_to_json(dependency: PackageDependency | dict[str, Any] | Any) -> Any:
+    if isinstance(dependency, PackageDependency):
+        return dependency.to_json_dict()
+    return dependency
+
 
 @dataclass(frozen=True)
 class ArtifactManifest:
@@ -151,18 +344,26 @@ class ArtifactManifest:
     created_at: datetime
     source: dict[str, Any]
     capabilities: dict[str, Any]
-    dependencies: Sequence[Any]
+    dependencies: Sequence[PackageDependency | dict[str, Any] | Any]
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "dependencies", tuple(self.dependencies))
-        if self.artifact_format_version != ARTIFACT_FORMAT_VERSION:
+        major, _minor = parse_format_version(self.artifact_format_version)
+        if major != SUPPORTED_FORMAT_MAJOR:
             raise ArtifactPackageError(
-                reason="artifact_manifest_invalid",
+                reason="artifact_format_unsupported",
                 detail=(
-                    "artifactFormatVersion must be "
-                    f"{ARTIFACT_FORMAT_VERSION!r}; got {self.artifact_format_version!r}"
+                    "artifact package major version must be "
+                    f"{SUPPORTED_FORMAT_MAJOR}; got {self.artifact_format_version!r}"
                 ),
             )
+        object.__setattr__(
+            self,
+            "dependencies",
+            tuple(
+                dep if isinstance(dep, PackageDependency) else _coerce_dependency(dep)
+                for dep in self.dependencies
+            ),
+        )
         if self.package_kind != PACKAGE_KIND:
             raise ArtifactPackageError(
                 reason="artifact_manifest_invalid",
@@ -198,8 +399,16 @@ class ArtifactManifest:
             "createdAt": self.created_at.isoformat(),
             "source": self.source,
             "capabilities": self.capabilities,
-            "dependencies": list(self.dependencies),
+            "dependencies": [_dependency_to_json(dep) for dep in self.dependencies],
         }
+
+
+def _coerce_dependency(value: PackageDependency | dict[str, Any] | Any) -> PackageDependency | Any:
+    if isinstance(value, PackageDependency):
+        return value
+    if isinstance(value, dict) and ("role" in value or "packageId" in value or "id" in value):
+        return PackageDependency.from_json_dict(value)
+    return value
 
 
 @dataclass(frozen=True)
@@ -211,10 +420,11 @@ class ArtifactMember:
     schema: str | None
     sha256: str
     size_bytes: int
-    visibility: str
     summary: str
-    read_priority: str
+    audiences: Sequence[MemberAudience | dict[str, Any]] = field(default_factory=tuple)
     chunking: dict[str, Any] | None = None
+    visibility: str | None = None  # v1 constructor compatibility, removed in Phase 2c
+    read_priority: str | None = None  # v1 constructor compatibility, removed in Phase 2c
 
     def __post_init__(self) -> None:
         if not self.id:
@@ -228,23 +438,43 @@ class ArtifactMember:
             field_name="role",
             reason="artifact_members_invalid",
         )
-        _require_allowed(
-            value=self.visibility,
-            allowed=ALLOWED_AUDIENCES,
-            field_name="visibility",
-            reason="artifact_members_invalid",
-        )
-        _require_allowed(
-            value=self.read_priority,
-            allowed=ALLOWED_READ_PRIORITIES,
-            field_name="readPriority",
-            reason="artifact_members_invalid",
-        )
+        if self.sha256 and not _SHA256_RE.fullmatch(self.sha256):
+            raise ArtifactPackageError(
+                reason="artifact_members_invalid",
+                detail=f"sha256 must be empty or 64 lowercase hex chars; got {self.sha256!r}",
+            )
         if self.size_bytes < 0:
             raise ArtifactPackageError(
                 reason="artifact_members_invalid",
                 detail=f"sizeBytes must be non-negative; got {self.size_bytes}",
             )
+        audiences = tuple(
+            audience
+            if isinstance(audience, MemberAudience)
+            else MemberAudience.from_json_dict(audience)
+            for audience in self.audiences
+        )
+        if not audiences and self.visibility is not None and self.visibility != "seat":
+            audiences = (MemberAudience(self.visibility),)
+        if self.read_priority is not None:
+            _require_allowed(
+                value=self.read_priority,
+                allowed=ALLOWED_READ_PRIORITIES,
+                field_name="readPriority",
+                reason="artifact_members_invalid",
+            )
+        visibility = self.visibility
+        if visibility is None:
+            visibility = audiences[0].audience if audiences else "service"
+        _require_allowed(
+            value=visibility,
+            allowed=ALLOWED_AUDIENCES,
+            field_name="visibility",
+            reason="artifact_members_invalid",
+        )
+        object.__setattr__(self, "audiences", audiences)
+        object.__setattr__(self, "visibility", visibility)
+        object.__setattr__(self, "read_priority", self.read_priority or "on-demand")
 
     def to_json_dict(self) -> dict[str, Any]:
         result: dict[str, Any] = {
@@ -255,13 +485,35 @@ class ArtifactMember:
             "schema": self.schema,
             "sha256": self.sha256,
             "sizeBytes": self.size_bytes,
-            "visibility": self.visibility,
             "summary": self.summary,
-            "readPriority": self.read_priority,
+            "audiences": [audience.to_json_dict() for audience in self.audiences],
         }
         if self.chunking is not None:
             result["chunking"] = self.chunking
         return result
+
+    @classmethod
+    def from_json_dict(cls, value: dict[str, Any]) -> ArtifactMember:
+        return cls(
+            id=str(value.get("id", "")),
+            path=str(value.get("path", "")),
+            role=str(value.get("role", "")),
+            media_type=str(value.get("mediaType", "")),
+            schema=value.get("schema") if isinstance(value.get("schema"), str) else None,
+            sha256=str(value.get("sha256", "")),
+            size_bytes=int(value.get("sizeBytes", 0)),
+            summary=str(value.get("summary", "")),
+            audiences=tuple(
+                MemberAudience.from_json_dict(audience)
+                for audience in value.get("audiences", ())
+                if isinstance(audience, dict)
+            ),
+            chunking=value.get("chunking") if isinstance(value.get("chunking"), dict) else None,
+            visibility=value.get("visibility") if isinstance(value.get("visibility"), str) else None,
+            read_priority=(
+                value.get("readPriority") if isinstance(value.get("readPriority"), str) else None
+            ),
+        )
 
 
 @dataclass(frozen=True)
@@ -282,6 +534,11 @@ class VisibilityRule:
             field_name="audience",
             reason="artifact_visibility_invalid",
         )
+        if self.audience == "seat" and not self.seat_id:
+            raise ArtifactPackageError(
+                reason="artifact_visibility_invalid",
+                detail="seat visibility rule requires seatId",
+            )
 
     def to_json_dict(self) -> dict[str, str]:
         result = {
@@ -313,18 +570,135 @@ class VisibilityPolicy:
         }
 
 
+def _member_with_audiences(
+    member: ArtifactMember,
+    audiences: Sequence[MemberAudience],
+) -> ArtifactMember:
+    return ArtifactMember(
+        id=member.id,
+        path=member.path,
+        role=member.role,
+        media_type=member.media_type,
+        schema=member.schema,
+        sha256=member.sha256,
+        size_bytes=member.size_bytes,
+        summary=member.summary,
+        audiences=tuple(audiences),
+        chunking=member.chunking,
+        read_priority=member.read_priority,
+    )
+
+
+def _visibility_policy_from_members(members: Sequence[ArtifactMember]) -> VisibilityPolicy:
+    rules: list[VisibilityRule] = []
+    for member in members:
+        for audience in member.audiences:
+            rules.append(
+                VisibilityRule(
+                    member=member.id,
+                    audience=audience.audience,
+                    seat_id=audience.seat_id,
+                )
+            )
+    return VisibilityPolicy(default="deny", rules=tuple(rules))
+
+
+def _members_with_visibility_policy(
+    members: Sequence[ArtifactMember],
+    visibility: VisibilityPolicy,
+) -> tuple[ArtifactMember, ...]:
+    normalized: list[ArtifactMember] = []
+    for member in members:
+        matching_audiences = tuple(
+            MemberAudience(rule.audience, rule.seat_id)
+            for rule in visibility.rules
+            if _member_ref_matches(rule.member, member.id)
+        )
+        normalized.append(
+            _member_with_audiences(member, matching_audiences)
+            if matching_audiences
+            else member
+        )
+    return tuple(normalized)
+
+
+def _read_profiles_from_legacy_ai_index(ai_index: dict[str, Any]) -> dict[str, ReadProfile]:
+    read_profiles: dict[str, ReadProfile] = {}
+    raw_profiles = ai_index.get("readProfiles") if isinstance(ai_index, dict) else None
+    if not isinstance(raw_profiles, dict):
+        return read_profiles
+    for name, raw_profile in raw_profiles.items():
+        if not isinstance(name, str) or not isinstance(raw_profile, dict):
+            continue
+        if "read" in raw_profile:
+            read_profiles[name] = ReadProfile.from_json_dict(raw_profile)
+            continue
+        entries: list[ReadPlanEntry] = []
+        for ref in raw_profile.get("readFirst", ()):
+            if isinstance(ref, str):
+                entries.append(ReadPlanEntry(ref=ref, inline="summary"))
+        for ref in raw_profile.get("readOnDemand", ()):
+            if isinstance(ref, str):
+                entries.append(ReadPlanEntry(ref=ref, inline="none"))
+        forbidden = tuple(
+            ref for ref in raw_profile.get("forbidden", ()) if isinstance(ref, str)
+        )
+        read_profiles[name] = ReadProfile(read=tuple(entries), forbidden=forbidden)
+    return read_profiles
+
+
+def _legacy_ai_index_from_read_profiles(
+    read_profiles: dict[str, ReadProfile],
+) -> dict[str, Any]:
+    profiles: dict[str, Any] = {}
+    for name, profile in read_profiles.items():
+        read_first = [
+            entry.ref for entry in profile.read if entry.inline in {"full", "summary"}
+        ]
+        read_on_demand = [entry.ref for entry in profile.read if entry.inline == "none"]
+        profiles[name] = {
+            "readFirst": read_first,
+            "readOnDemand": read_on_demand,
+            "forbidden": list(profile.forbidden),
+        }
+    return {"readProfiles": profiles}
+
+
+def _read_ref_resolves(ref: str, members: Sequence[ArtifactMember]) -> bool:
+    if ref.startswith("role:"):
+        role = ref.removeprefix("role:")
+        return any(member.role == role for member in members)
+    return any(_member_ref_matches(ref, member.id) for member in members)
+
+
+def _iter_capability_member_ids(value: Any) -> Sequence[tuple[str, str]]:
+    found: list[tuple[str, str]] = []
+    if isinstance(value, dict):
+        for key, nested in value.items():
+            if isinstance(key, str) and key.endswith("MemberId") and isinstance(nested, str):
+                found.append((key, nested))
+            found.extend(_iter_capability_member_ids(nested))
+    elif isinstance(value, list):
+        for item in value:
+            found.extend(_iter_capability_member_ids(item))
+    return tuple(found)
+
+
 @dataclass(frozen=True)
 class ArtifactPackageSpec:
     manifest: ArtifactManifest
     members: Sequence[ArtifactMember]
-    ai_index: dict[str, Any]
-    visibility: VisibilityPolicy
-    provenance: dict[str, Any]
+    ai_index: dict[str, Any] | None = None  # v1 constructor compatibility
+    visibility: VisibilityPolicy | None = None  # v1 constructor compatibility
+    provenance: dict[str, Any] | None = None
     member_contents: dict[str, Any] = field(default_factory=dict)
+    read_profiles: dict[str, ReadProfile] | None = None
+    entity_index: Sequence[dict[str, Any]] = field(default_factory=tuple)
+    chunk_refs: Sequence[dict[str, Any]] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "members", tuple(self.members))
-        member_ids = [member.id for member in self.members]
+        members = tuple(self.members)
+        member_ids = [member.id for member in members]
         if len(member_ids) != len(set(member_ids)):
             raise ArtifactPackageError(
                 reason="artifact_members_invalid",
@@ -338,32 +712,100 @@ class ArtifactPackageSpec:
                     f"{self.manifest.primary_member_id!r}"
                 ),
             )
-        unknown_visibility_members = {
-            rule.member
-            for rule in self.visibility.rules
-            if not any(_member_ref_matches(rule.member, member_id) for member_id in member_ids)
+
+        visibility = self.visibility
+        if visibility is not None:
+            unknown_visibility_members = {
+                rule.member
+                for rule in visibility.rules
+                if not any(_member_ref_matches(rule.member, member_id) for member_id in member_ids)
+            }
+            if unknown_visibility_members:
+                raise ArtifactPackageError(
+                    reason="artifact_visibility_invalid",
+                    detail=(
+                        "visibility rules reference unknown members: "
+                        f"{sorted(unknown_visibility_members)}"
+                    ),
+                )
+            members = _members_with_visibility_policy(members, visibility)
+        else:
+            visibility = _visibility_policy_from_members(members)
+
+        read_profiles = self.read_profiles
+        if read_profiles is None:
+            read_profiles = _read_profiles_from_legacy_ai_index(self.ai_index or {})
+        normalized_read_profiles = {
+            str(name): profile if isinstance(profile, ReadProfile) else ReadProfile.from_json_dict(profile)
+            for name, profile in read_profiles.items()
         }
-        if unknown_visibility_members:
-            raise ArtifactPackageError(
-                reason="artifact_visibility_invalid",
-                detail=(
-                    "visibility rules reference unknown members: "
-                    f"{sorted(unknown_visibility_members)}"
-                ),
-            )
+        for profile_name, profile in normalized_read_profiles.items():
+            for entry in profile.read:
+                if not _read_ref_resolves(entry.ref, members):
+                    raise ArtifactPackageError(
+                        reason="artifact_read_plan_invalid",
+                        detail=(
+                            f"readProfiles.{profile_name} references unknown member "
+                            f"{entry.ref!r}"
+                        ),
+                    )
+
+        capability_member_ids = _iter_capability_member_ids(self.manifest.capabilities)
+        for key, member_id in capability_member_ids:
+            if member_id not in member_ids:
+                raise ArtifactPackageError(
+                    reason="artifact_capability_dangling",
+                    detail=f"capability {key} references unknown member {member_id!r}",
+                )
+
+        for dependency in self.manifest.dependencies:
+            if isinstance(dependency, PackageDependency) and dependency.member_prefix:
+                if not any(member_id.startswith(dependency.member_prefix) for member_id in member_ids):
+                    raise ArtifactPackageError(
+                        reason="artifact_dependency_members_missing",
+                        detail=(
+                            f"dependency {dependency.role!r} memberPrefix "
+                            f"{dependency.member_prefix!r} has no members"
+                        ),
+                    )
+
+        ai_index = self.ai_index or _legacy_ai_index_from_read_profiles(normalized_read_profiles)
+        object.__setattr__(self, "members", members)
+        object.__setattr__(self, "visibility", visibility)
+        object.__setattr__(self, "read_profiles", normalized_read_profiles)
+        object.__setattr__(self, "ai_index", ai_index)
+        object.__setattr__(self, "provenance", self.provenance or {})
+        object.__setattr__(self, "entity_index", tuple(self.entity_index))
+        object.__setattr__(self, "chunk_refs", tuple(self.chunk_refs))
 
     def member_by_id(self, member_id: str) -> ArtifactMember | None:
         return next((member for member in self.members if member.id == member_id), None)
 
     def to_json_dict(self) -> dict[str, Any]:
         return {
+            "formatVersion": self.manifest.artifact_format_version,
+            "packageKind": self.manifest.package_kind,
             "manifest": self.manifest.to_json_dict(),
             "members": [member.to_json_dict() for member in self.members],
-            "aiIndex": self.ai_index,
-            "visibility": self.visibility.to_json_dict(),
+            "readProfiles": {
+                name: profile.to_json_dict() for name, profile in self.read_profiles.items()
+            },
+            "entityIndex": list(self.entity_index),
+            "chunkRefs": list(self.chunk_refs),
             "provenance": self.provenance,
             "memberContents": self.member_contents,
         }
+
+
+def capability_member_id(capabilities: dict, domain: str, key: str) -> str:
+    domain_caps = capabilities.get(domain) if isinstance(capabilities, dict) else None
+    value = domain_caps.get(key) if isinstance(domain_caps, dict) else None
+    if not isinstance(value, str) or not value:
+        raise ArtifactPackageError(
+            reason="artifact_capability_missing",
+            detail=f"capabilities.{domain}.{key} is required but missing",
+        )
+    return value
 
 
 @dataclass(frozen=True)
