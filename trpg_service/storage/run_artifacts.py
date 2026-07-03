@@ -26,6 +26,7 @@ from trpg_service.artifact_packages.models import (
 from trpg_service.artifact_packages.reader import ArtifactPackageReader
 from trpg_service.artifact_packages.writer import ArtifactPackageWriter
 from trpg_service.floor.audience import AudienceEnvelope
+from trpg_service.floor.delivery_plan import Delivery
 from trpg_service.runners.numeric_fallback import is_numeric_fallback_expression
 from trpg_service.runners.numeric_fallback_trace import (
     replay_verified_numeric_fallback_trace,
@@ -44,6 +45,10 @@ from trpg_service.runners.run_state_validation import (
 )
 from trpg_service.runners.tokenizer import HeuristicTokenizer, Tokenizer
 from trpg_service.storage.models import ArtifactRecord, new_id
+from trpg_service.storage.outbox_repository import (
+    create_outbox_item,
+    list_unacknowledged_turn_items,
+)
 from trpg_service.storage.repositories import (
     add_artifact,
     advance_run_current_artifact,
@@ -61,6 +66,8 @@ class PersistTurnResult:
     artifact_id: str | None
     held: bool = False
     delivery_allowed: bool = True
+    outbox_actions: tuple[dict, ...] = ()
+    replay_actions: tuple[dict, ...] = ()
 
 
 _RUN_HISTORY_KEEP_WINDOW = RuntimeContextBudget().max_recent_log_entries
@@ -105,11 +112,22 @@ _RUN_STATE_TRACE_ROOTS = frozenset(
 )
 
 
-def _existing_current_artifact_result(session: Session, run) -> PersistTurnResult:
+def _existing_current_artifact_result(
+    session: Session,
+    run,
+    run_id: str,
+    turn_key: str,
+) -> PersistTurnResult:
+    replay_actions = [
+        dict(record.action)
+        for record in list_unacknowledged_turn_items(session, run_id, turn_key)
+        if record.action is not None
+    ]
     return PersistTurnResult(
         artifact_id=run.current_run_artifact_id,
         held=False,
         delivery_allowed=False,
+        replay_actions=tuple(replay_actions),
     )
 
 
@@ -211,6 +229,7 @@ def register_next_run_after_turn(
     runtime_context_diagnostics: dict | None = None,
     strict_state: bool = False,
     numeric_fallback_trace: list[dict] | None = None,
+    deliveries_with_actions: list[tuple[Delivery, dict | None]] | None = None,
 ) -> PersistTurnResult | None:
     run = get_run(session, run_id)
     if run is None:
@@ -229,7 +248,7 @@ def register_next_run_after_turn(
             "turn_already_applied",
             run_id,
         )
-        return _existing_current_artifact_result(session, run)
+        return _existing_current_artifact_result(session, run, run_id, turn_key)
     if expected_turn_index > 0 and run.last_applied_turn_key is not None:
         replay_turn_key = _turn_idempotency_key(
             run_id,
@@ -242,7 +261,12 @@ def register_next_run_after_turn(
                 "turn_already_applied",
                 run_id,
             )
-            return _existing_current_artifact_result(session, run)
+            return _existing_current_artifact_result(
+                session,
+                run,
+                run_id,
+                replay_turn_key,
+            )
     current_artifact = get_artifact(session, run.current_run_artifact_id)
     if current_artifact is None:
         logger.warning(
@@ -460,7 +484,32 @@ def register_next_run_after_turn(
             run_id,
         )
         return None
-    return PersistTurnResult(artifact_id=artifact.id, held=False)
+    outbox_actions: list[dict] = []
+    for delivery, action in deliveries_with_actions or []:
+        record = create_outbox_item(
+            session,
+            delivery=delivery,
+            action=dict(action) if action is not None else None,
+            run_id=run_id,
+            turn_key=turn_key,
+        )
+        if delivery.kind == "audit-only":
+            record.status = "sent"
+            record.response = {"status": "ok", "auditOnly": True}
+            continue
+        if action is not None:
+            persisted_action = dict(action)
+            persisted_action["echo"] = record.id
+            record.action = persisted_action
+            outbox_actions.append(persisted_action)
+        else:
+            record.status = "failed"
+            record.error = "missing delivery target"
+    return PersistTurnResult(
+        artifact_id=artifact.id,
+        held=False,
+        outbox_actions=tuple(outbox_actions),
+    )
 
 
 def _is_artifact_package(path: Path) -> bool:

@@ -12,10 +12,14 @@ def create_outbox_item(
     session: Session,
     delivery: Delivery,
     action: dict | None,
+    run_id: str | None = None,
+    turn_key: str | None = None,
 ) -> OutboxRecord:
     item = OutboxRecord(
         delivery=asdict(delivery),
         action=action,
+        run_id=run_id,
+        turn_key=turn_key,
         status="pending",
         response=None,
         error=None,
@@ -39,6 +43,25 @@ def list_pending_outbox_items(session: Session) -> list[OutboxRecord]:
         session.scalars(
             select(OutboxRecord)
             .where(
+                OutboxRecord.status == "pending",
+                OutboxRecord.action.is_not(None),
+            )
+            .order_by(OutboxRecord.created_at)
+        )
+    )
+
+
+def list_unacknowledged_turn_items(
+    session: Session,
+    run_id: str,
+    turn_key: str,
+) -> list[OutboxRecord]:
+    return list(
+        session.scalars(
+            select(OutboxRecord)
+            .where(
+                OutboxRecord.run_id == run_id,
+                OutboxRecord.turn_key == turn_key,
                 OutboxRecord.status == "pending",
                 OutboxRecord.action.is_not(None),
             )

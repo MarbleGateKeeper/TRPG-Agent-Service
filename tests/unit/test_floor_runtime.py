@@ -12,7 +12,12 @@ from trpg_service.runners.locks import RunLockRegistry
 from trpg_service.runners.numeric_fallback import SeedMaterial, resolve_numeric
 from trpg_service.runners.run_turn_output import RunTurnOutput
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
-from trpg_service.storage.repositories import get_artifact, get_run, get_run_controls
+from trpg_service.storage.repositories import (
+    get_artifact,
+    get_run,
+    get_run_controls,
+    list_outbox_items,
+)
 from trpg_service.storage.inbound_events import SqliteInboundEventStore
 from trpg_service.storage.run_state_store import DatabaseRunStateStore, PersistTurnResult
 from trpg_service.stage_sessions.types import StageSessionResult
@@ -81,6 +86,7 @@ class StaticStageSessionService:
 class RecordingRunStateStore:
     def __init__(self):
         self.persisted_turns = []
+        self.next_outbox_index = 0
 
     def persist_turn(
         self,
@@ -91,6 +97,7 @@ class RecordingRunStateStore:
         run_state_invariant_context=None,
         runtime_context_diagnostics=None,
         numeric_fallback_trace=None,
+        deliveries_with_actions=None,
     ):
         self.persisted_turns.append(
             (
@@ -100,9 +107,22 @@ class RecordingRunStateStore:
                 run_state_patch,
                 runtime_context_diagnostics,
                 numeric_fallback_trace,
+                deliveries_with_actions,
             )
         )
-        return PersistTurnResult(artifact_id="art_recorded", held=False)
+        outbox_actions = []
+        for _delivery, action in deliveries_with_actions or []:
+            if action is None:
+                continue
+            persisted_action = dict(action)
+            persisted_action["echo"] = f"out_recorded_{self.next_outbox_index}"
+            self.next_outbox_index += 1
+            outbox_actions.append(persisted_action)
+        return PersistTurnResult(
+            artifact_id="art_recorded",
+            held=False,
+            outbox_actions=tuple(outbox_actions),
+        )
 
 
 class FailingRunStateStore(RecordingRunStateStore):
@@ -115,6 +135,7 @@ class FailingRunStateStore(RecordingRunStateStore):
         run_state_invariant_context=None,
         runtime_context_diagnostics=None,
         numeric_fallback_trace=None,
+        deliveries_with_actions=None,
     ):
         self.persisted_turns.append(
             (
@@ -124,6 +145,7 @@ class FailingRunStateStore(RecordingRunStateStore):
                 run_state_patch,
                 runtime_context_diagnostics,
                 numeric_fallback_trace,
+                deliveries_with_actions,
             )
         )
         return None
@@ -139,6 +161,7 @@ class HoldingRunStateStore(RecordingRunStateStore):
         run_state_invariant_context=None,
         runtime_context_diagnostics=None,
         numeric_fallback_trace=None,
+        deliveries_with_actions=None,
     ):
         super().persist_turn(
             run_id=run_id,
@@ -148,6 +171,7 @@ class HoldingRunStateStore(RecordingRunStateStore):
             run_state_invariant_context=run_state_invariant_context,
             runtime_context_diagnostics=runtime_context_diagnostics,
             numeric_fallback_trace=numeric_fallback_trace,
+            deliveries_with_actions=deliveries_with_actions,
         )
         return PersistTurnResult(artifact_id=None, held=True)
 
@@ -841,10 +865,12 @@ async def test_go_does_not_persist_rejected_private_delivery_to_seat_log(
     actions = await runtime.handle_event(group_message("/go", user_id=200, message_id=303))
 
     assert actions == []
-    [item] = list(runtime.outbox.items.values())
-    assert item.delivery.kind == "audit-only"
-    assert item.delivery.metadata["reason"] == "wrong_seat_owner"
     with session_scope(engine) as session:
+        [item] = list_outbox_items(session)
+        assert item.delivery["kind"] == "audit-only"
+        assert item.delivery["metadata"]["reason"] == "wrong_seat_owner"
+        assert item.status == "sent"
+        assert item.action is None
         persisted_run = get_run(session, run_id)
         artifact = get_artifact(session, persisted_run.current_run_artifact_id)
         assert artifact is not None
@@ -911,10 +937,12 @@ async def test_go_does_not_deliver_or_persist_public_private_context_leak(tmp_pa
     actions = await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
 
     assert actions == []
-    [item] = list(runtime.outbox.items.values())
-    assert item.delivery.kind == "audit-only"
-    assert sentinel not in item.delivery.text
     with session_scope(engine) as session:
+        [item] = list_outbox_items(session)
+        assert item.delivery["kind"] == "audit-only"
+        assert sentinel not in item.delivery["text"]
+        assert item.status == "sent"
+        assert item.action is None
         persisted_run = get_run(session, run_id)
         artifact = get_artifact(session, persisted_run.current_run_artifact_id)
         assert artifact is not None
@@ -983,9 +1011,11 @@ async def test_go_does_not_persist_patch_private_context_leak(tmp_path):
     actions = await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
 
     assert actions == []
-    [item] = list(runtime.outbox.items.values())
-    assert item.delivery.kind == "audit-only"
     with session_scope(engine) as session:
+        [item] = list_outbox_items(session)
+        assert item.delivery["kind"] == "audit-only"
+        assert item.status == "sent"
+        assert item.action is None
         persisted_run = get_run(session, run_id)
         artifact = get_artifact(session, persisted_run.current_run_artifact_id)
         assert artifact is not None
@@ -1083,7 +1113,7 @@ async def test_trigger_only_go_turns_advance_by_trigger_id_and_replay_dedups(tmp
 
 
 @pytest.mark.asyncio
-async def test_replayed_runtime_settlement_suppresses_duplicate_delivery(tmp_path):
+async def test_replayed_runtime_settlement_resends_pending_delivery(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'runtime_replay.db'}")
     create_tables(engine)
     artifact_root = tmp_path / "artifacts"
@@ -1130,7 +1160,7 @@ async def test_replayed_runtime_settlement_suppresses_duplicate_delivery(tmp_pat
 
     assert first_actions
     assert len(replay_runtime.provider.requests) == 1
-    assert replay_actions == []
+    assert replay_actions == first_actions
     assert replay_runtime.outbox.items == {}
     assert run_id not in replay_runtime.batcher.open_batches
     assert turn_after_first == 1

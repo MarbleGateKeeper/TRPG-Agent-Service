@@ -115,6 +115,7 @@ class RunStateStore(Protocol):
         run_state_invariant_context: RunStateInvariantContext | None = None,
         runtime_context_diagnostics: dict | None = None,
         numeric_fallback_trace: list[dict] | None = None,
+        deliveries_with_actions: list[tuple[Delivery, dict | None]] | None = None,
     ) -> "PersistTurnResult | None":
         raise NotImplementedError
 

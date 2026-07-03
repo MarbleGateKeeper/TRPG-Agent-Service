@@ -4,6 +4,7 @@ from pathlib import Path
 from sqlalchemy.engine import Engine
 
 from trpg_service.floor.audience import AudienceEnvelope
+from trpg_service.floor.delivery_plan import Delivery
 from trpg_service.runners.run_state_validation import RunStateInvariantContext
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.run_artifacts import PersistTurnResult, register_next_run_after_turn
@@ -29,6 +30,7 @@ class DatabaseRunStateStore:
         run_state_invariant_context: RunStateInvariantContext | None = None,
         runtime_context_diagnostics: dict | None = None,
         numeric_fallback_trace: list[dict] | None = None,
+        deliveries_with_actions: list[tuple[Delivery, dict | None]] | None = None,
     ) -> PersistTurnResult | None:
         with session_scope(self.engine) as session:
             return register_next_run_after_turn(
@@ -42,4 +44,5 @@ class DatabaseRunStateStore:
                 runtime_context_diagnostics=runtime_context_diagnostics,
                 numeric_fallback_trace=numeric_fallback_trace,
                 strict_state=self.strict_state,
+                deliveries_with_actions=deliveries_with_actions,
             )

@@ -169,10 +169,22 @@ class RunSettlementController:
             envelopes,
             seat_authorization=seat_authorization,
         )
+        deliveries_with_actions = [
+            (
+                delivery,
+                action_for_delivery(
+                    delivery,
+                    group_id=trigger.group_id,
+                    user_id_by_seat=user_id_by_seat,
+                ),
+            )
+            for delivery in plan.deliveries
+        ]
         persistent_envelopes = authorized_envelopes_for_persistence(
             envelopes,
             seat_authorization=seat_authorization,
         )
+        actions: list[dict] = []
         if run_state_store is not None:
             persisted = run_state_store.persist_turn(
                 run_id=context.run_id,
@@ -182,30 +194,27 @@ class RunSettlementController:
                 run_state_invariant_context=run_turn_output.run_state_invariant_context,
                 runtime_context_diagnostics=run_turn_output.runtime_context_diagnostics,
                 numeric_fallback_trace=run_turn_output.numeric_fallback_trace,
+                deliveries_with_actions=deliveries_with_actions,
             )
             if persisted is None or getattr(persisted, "held", False):
                 batcher.reopen(batch)
                 return []
             if not getattr(persisted, "delivery_allowed", True):
-                return []
+                return list(getattr(persisted, "replay_actions", ()) or [])
+            actions = list(getattr(persisted, "outbox_actions", ()) or [])
         if record_controls(run_controls, context.run_id, plan.controls):
             if on_run_controls_change is not None:
                 on_run_controls_change(context.run_id)
-        actions: list[dict] = []
-        for delivery in plan.deliveries:
-            action = action_for_delivery(
-                delivery,
-                group_id=trigger.group_id,
-                user_id_by_seat=user_id_by_seat,
-            )
-            item = outbox.enqueue(delivery, action)
-            if delivery.kind == "audit-only":
-                outbox.mark_sent(item.id, {"status": "ok", "auditOnly": True})
-            elif action is not None:
-                action["echo"] = item.id
-                actions.append(action)
-            else:
-                outbox.mark_failed(item.id, "missing delivery target")
+        if run_state_store is None:
+            for delivery, action in deliveries_with_actions:
+                item = outbox.enqueue(delivery, action)
+                if delivery.kind == "audit-only":
+                    outbox.mark_sent(item.id, {"status": "ok", "auditOnly": True})
+                elif action is not None:
+                    action["echo"] = item.id
+                    actions.append(action)
+                else:
+                    outbox.mark_failed(item.id, "missing delivery target")
         return actions
 
 

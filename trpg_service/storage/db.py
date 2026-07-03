@@ -28,6 +28,12 @@ RUN_DURABILITY_COLUMNS = {
     "last_applied_turn_key": "VARCHAR(80)",
     "run_controls": "JSON",
 }
+OUTBOX_DELIVERY_COLUMNS = {
+    "run_id": "VARCHAR(64)",
+    "turn_key": "VARCHAR(80)",
+    "attempts": "INTEGER DEFAULT 0",
+    "next_retry_at": "DATETIME",
+}
 
 
 def _apply_sqlite_pragmas(dbapi_connection, connection_record) -> None:
@@ -55,6 +61,7 @@ def create_tables(engine: Engine) -> None:
     Base.metadata.create_all(engine)
     _migrate_artifact_package_columns(engine)
     _migrate_run_durability_columns(engine)
+    _migrate_outbox_delivery_columns(engine)
     _migrate_active_build_workbench_index(engine)
     _migrate_build_workbench_token_indexes(engine)
 
@@ -143,6 +150,28 @@ def _migrate_run_durability_columns(engine: Engine) -> None:
         for column_name, column_type in missing_columns.items():
             connection.execute(
                 text(f"ALTER TABLE runs ADD COLUMN {column_name} {column_type}")
+            )
+
+
+def _migrate_outbox_delivery_columns(engine: Engine) -> None:
+    if engine.dialect.name != "sqlite":
+        return
+    if not _sqlite_table_exists(engine, "outbox"):
+        return
+
+    existing_columns = _sqlite_table_columns(engine, "outbox")
+    missing_columns = {
+        column_name: column_type
+        for column_name, column_type in OUTBOX_DELIVERY_COLUMNS.items()
+        if column_name not in existing_columns
+    }
+    if not missing_columns:
+        return
+
+    with engine.begin() as connection:
+        for column_name, column_type in missing_columns.items():
+            connection.execute(
+                text(f"ALTER TABLE outbox ADD COLUMN {column_name} {column_type}")
             )
 
 
