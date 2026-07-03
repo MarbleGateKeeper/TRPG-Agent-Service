@@ -24,6 +24,9 @@ RUN_STATE_PATCH_RELATION_SINCE_TURN_REGRESSION = (
     "run_state_patch_relation_since_turn_regression"
 )
 RUN_STATE_PATCH_RELATION_DUPLICATE_ID = "run_state_patch_relation_duplicate_id"
+RUN_STATE_PATCH_RELATION_MISSING_NUMERIC_TRACE = (
+    "run_state_patch_relation_missing_numeric_trace"
+)
 MISSING_MANDATORY_RULE_CALL = "missing_mandatory_rule_call"
 MISSING_NUMERIC_RESOLUTION = "missing_numeric_resolution"
 
@@ -136,6 +139,7 @@ def validate_run_state_patch(
 
     semantic_issues: list[RunStatePatchIssue] = []
     projected_relations = _initial_entity_relations_projection(run_state)
+    rule_trace_entries = tuple(patch.get("ruleTrace", ()))
     for edit, path_tokens in shaped_edits:
         semantic_issues.extend(
             _validate_edit_semantics(
@@ -144,6 +148,7 @@ def validate_run_state_patch(
                 path_tokens=path_tokens,
                 context=context,
                 projected_relations=projected_relations,
+                rule_trace_entries=rule_trace_entries,
             )
         )
         _apply_entity_relations_projection(projected_relations, edit, path_tokens)
@@ -242,6 +247,7 @@ def _validate_edit_semantics(
     path_tokens: tuple[str | int, ...],
     context: RunStateInvariantContext,
     projected_relations: dict,
+    rule_trace_entries: tuple[dict, ...],
 ) -> list[RunStatePatchIssue]:
     path = edit["path"]
     issues: list[RunStatePatchIssue] = []
@@ -277,6 +283,7 @@ def _validate_edit_semantics(
         edit,
         path_tokens,
         projected_relations,
+        rule_trace_entries,
     )
     if relation_issue is not None:
         issues.append(relation_issue)
@@ -301,7 +308,7 @@ def _validate_edit_semantics(
     if rule_issue is not None:
         issues.append(rule_issue)
 
-    numeric_issue = _validate_numeric_trace_requirement(edit, context)
+    numeric_issue = _validate_numeric_trace_requirement(edit, context, rule_trace_entries)
     if numeric_issue is not None:
         issues.append(numeric_issue)
 
@@ -591,6 +598,7 @@ def _validate_entity_relations_edit(
     edit: dict,
     path_tokens: tuple[str | int, ...],
     projected_relations: dict,
+    rule_trace_entries: tuple[dict, ...],
 ) -> RunStatePatchIssue | None:
     if (
         not path_tokens
@@ -610,7 +618,11 @@ def _validate_entity_relations_edit(
     ):
         field = path_tokens[3]
         if field == "disposition":
-            return _validate_relation_disposition_value(edit, edit["value"])
+            return _validate_relation_disposition_value(
+                edit,
+                edit["value"],
+                rule_trace_entries,
+            )
         if field == "since_turn":
             relation_id = _relation_id_for_index(run_state, path_tokens[2])
             return _validate_relation_since_turn_value(
@@ -726,6 +738,7 @@ def _validate_entity_relation_relation_record(
         disposition_issue = _validate_relation_disposition_value(
             edit,
             record.get("disposition"),
+            rule_trace_entries,
         )
         if disposition_issue is not None:
             return disposition_issue
@@ -864,6 +877,7 @@ def _relation_dangling_ref_issue(edit: dict) -> RunStatePatchIssue:
 def _validate_relation_disposition_value(
     edit: dict,
     value: Any,
+    rule_trace_entries: tuple[dict, ...],
 ) -> RunStatePatchIssue | None:
     if (
         not _is_number(value)
@@ -874,6 +888,13 @@ def _validate_relation_disposition_value(
             reason=RUN_STATE_PATCH_RELATION_DISPOSITION_OUT_OF_RANGE,
             path=edit["path"],
             message="Entity Relation State disposition must be numeric and between -100 and 100.",
+            edit=edit,
+        )
+    if not _has_relation_numeric_trace_for(edit["path"], rule_trace_entries):
+        return RunStatePatchIssue(
+            reason=RUN_STATE_PATCH_RELATION_MISSING_NUMERIC_TRACE,
+            path=edit["path"],
+            message="Entity Relation State disposition changes require numeric before/after/source trace.",
             edit=edit,
         )
     return None
@@ -925,6 +946,37 @@ def _relation_since_turn_regression_issue(edit: dict) -> RunStatePatchIssue:
         message="Entity Relation State since_turn must be non-negative and must not regress.",
         edit=edit,
     )
+
+
+def _has_relation_numeric_trace_for(
+    edit_path: str,
+    rule_trace_entries: tuple[dict, ...],
+) -> bool:
+    for entry in rule_trace_entries:
+        if not isinstance(entry, dict) or entry.get("kind") != "numeric":
+            continue
+        trace_path = entry.get("path")
+        if not isinstance(trace_path, str) or not _paths_overlap(edit_path, trace_path):
+            continue
+        if "before" in entry and "after" in entry and isinstance(entry.get("source"), str):
+            return True
+    return False
+
+
+def _relation_numeric_trace_authorizes_numeric_edit(
+    edit_path: str,
+    rule_trace_entries: tuple[dict, ...],
+) -> bool:
+    path_tokens = _parse_patch_path(edit_path)
+    if (
+        path_tokens is None
+        or len(path_tokens) < 4
+        or path_tokens[0] != _ENTITY_RELATIONS_ROOT
+        or path_tokens[1] != "relations"
+        or path_tokens[-1] != "disposition"
+    ):
+        return False
+    return _has_relation_numeric_trace_for(edit_path, rule_trace_entries)
 
 
 def _is_flat_scalar_dict(value: Any) -> bool:
@@ -1246,6 +1298,7 @@ def _validate_rule_trace_requirement(
 def _validate_numeric_trace_requirement(
     edit: dict,
     context: RunStateInvariantContext,
+    rule_trace_entries: tuple[dict, ...],
 ) -> RunStatePatchIssue | None:
     if not context.numeric_edit_paths:
         return None
@@ -1274,7 +1327,11 @@ def _validate_numeric_trace_requirement(
         _paths_overlap(edit_path, trace_path)
         for trace_path in context.numeric_fallback_traces
     )
-    if has_rule_trace or has_fallback_trace:
+    has_relation_numeric_trace = _relation_numeric_trace_authorizes_numeric_edit(
+        edit_path,
+        rule_trace_entries,
+    )
+    if has_rule_trace or has_fallback_trace or has_relation_numeric_trace:
         return None
 
     return RunStatePatchIssue(

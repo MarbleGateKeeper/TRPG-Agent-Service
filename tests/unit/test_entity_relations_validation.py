@@ -9,6 +9,7 @@ from trpg_service.runners.run_state_validation import (
     RUN_STATE_PATCH_RELATION_DISPOSITION_OUT_OF_RANGE,
     RUN_STATE_PATCH_RELATION_DUPLICATE_ID,
     RUN_STATE_PATCH_RELATION_INVALID_SHAPE,
+    RUN_STATE_PATCH_RELATION_MISSING_NUMERIC_TRACE,
     RUN_STATE_PATCH_RELATION_SINCE_TURN_REGRESSION,
     RUN_STATE_PATCH_RELATION_TYPE_NOT_ALLOWED,
     RunStatePatchValidator,
@@ -197,6 +198,28 @@ def test_accepts_since_turn_equal_or_greater():
         "edits": [
             {"op": "set", "path": "entityRelations.relations[0].since_turn", "value": 7}
         ]
+    }
+    result = validate(seeded_relation_state(), patch)
+    assert result.ok is True
+
+
+def test_rejects_disposition_change_without_numeric_trace():
+    patch = {
+        "edits": [
+            {"op": "set", "path": "entityRelations.relations[0].disposition", "value": 5}
+        ]
+    }
+    result = validate(seeded_relation_state(), patch)
+    assert result.ok is False
+    assert RUN_STATE_PATCH_RELATION_MISSING_NUMERIC_TRACE in result.reasons
+
+
+def test_accepts_disposition_change_with_numeric_trace():
+    patch = {
+        "edits": [
+            {"op": "set", "path": "entityRelations.relations[0].disposition", "value": 5}
+        ],
+        "ruleTrace": _numeric_trace("entityRelations.relations[0].disposition", 40, 5),
     }
     result = validate(seeded_relation_state(), patch)
     assert result.ok is True
