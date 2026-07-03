@@ -86,10 +86,6 @@ class RunRecord(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="ready")
     turn_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     last_applied_turn_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    lease_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    lease_expires_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
     run_controls: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(

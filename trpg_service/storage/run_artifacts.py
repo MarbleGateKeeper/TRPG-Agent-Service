@@ -5,7 +5,7 @@ import math
 import re
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from numbers import Real
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
@@ -43,15 +43,13 @@ from trpg_service.runners.run_state_validation import (
     _parse_patch_path as _parse_run_state_patch_path,
 )
 from trpg_service.runners.tokenizer import HeuristicTokenizer, Tokenizer
-from trpg_service.storage.models import ArtifactRecord, new_id, utcnow
+from trpg_service.storage.models import ArtifactRecord, new_id
 from trpg_service.storage.repositories import (
-    acquire_run_settlement_lease,
     add_artifact,
     advance_run_current_artifact,
     get_artifact,
     get_run,
     get_table,
-    release_run_settlement_lease,
 )
 
 
@@ -418,64 +416,50 @@ def register_next_run_after_turn(
         "runId": run_id,
         "turn": turn_seq,
     }
-    lease_token = new_id("lease")
-    if not acquire_run_settlement_lease(
+    package_token = new_id("pkg")
+    written = _write_run_state_package(
+        target_dir=target_dir,
+        package_id=f"{run_id}.turn-{turn_seq:04d}.{package_token}.run-state",
+        title=f"{run_id} turn {turn_seq} run state",
+        run_state=run_state,
+        public_session_log=session_log,
+        private_logs=private_logs,
+        patch_trace=patch_trace,
+        rule_trace=list(run_state.get("ruleTraceLog") or []),
+        history_summary=history_summary,
+        runtime_context_diagnostics=_safe_runtime_context_diagnostics(
+            runtime_context_diagnostics
+        ),
+        state_evolution=state_evolution,
+        numeric_fallback_trace=_safe_numeric_fallback_trace(
+            numeric_fallback_trace
+        ),
+        source=source,
+    )
+
+    artifact = _register_run_state_package_artifact(
+        session=session,
+        path=written.path,
+        project_id=current_artifact.project_id,
+        source=source,
+    )
+    advanced = advance_run_current_artifact(
         session,
         run,
-        lease_token,
-        utcnow(),
-        timedelta(seconds=30),
-    ):
+        artifact.id,
+        expected_turn_index,
+        turn_key,
+    )
+    if not advanced:
+        session.delete(artifact)
+        session.flush()
+        Path(written.path).unlink(missing_ok=True)
         logger.warning(
             "run turn persist aborted: %s (run_id=%s)",
-            "settlement_lease_unavailable",
+            "advance_cas_conflict",
             run_id,
         )
         return None
-    try:
-        written = _write_run_state_package(
-            target_dir=target_dir,
-            package_id=f"{run_id}.turn-{turn_seq:04d}.{lease_token}.run-state",
-            title=f"{run_id} turn {turn_seq} run state",
-            run_state=run_state,
-            public_session_log=session_log,
-            private_logs=private_logs,
-            patch_trace=patch_trace,
-            rule_trace=list(run_state.get("ruleTraceLog") or []),
-            history_summary=history_summary,
-            runtime_context_diagnostics=_safe_runtime_context_diagnostics(
-                runtime_context_diagnostics
-            ),
-            state_evolution=state_evolution,
-            numeric_fallback_trace=_safe_numeric_fallback_trace(
-                numeric_fallback_trace
-            ),
-            source=source,
-        )
-
-        artifact = _register_run_state_package_artifact(
-            session=session,
-            path=written.path,
-            project_id=current_artifact.project_id,
-            source=source,
-        )
-        artifact = add_artifact(session, artifact)
-        advanced = advance_run_current_artifact(
-            session,
-            run,
-            artifact.id,
-            expected_turn_index,
-            turn_key,
-        )
-        if not advanced:
-            logger.warning(
-                "run turn persist aborted: %s (run_id=%s)",
-                "advance_cas_conflict",
-                run_id,
-            )
-            return None
-    finally:
-        release_run_settlement_lease(session, run, lease_token)
     return PersistTurnResult(artifact_id=artifact.id, held=False)
 
 

@@ -1,5 +1,3 @@
-from datetime import datetime, timedelta, timezone
-
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
@@ -90,54 +88,6 @@ def advance_run_current_artifact(
     if result.rowcount == 1:
         return True
     return False
-
-
-def _aware(value: datetime | None) -> datetime | None:
-    if value is None:
-        return None
-    if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
-
-
-def acquire_run_settlement_lease(
-    session: Session,
-    run: RunRecord,
-    lease_token: str,
-    now: datetime,
-    ttl: timedelta,
-) -> bool:
-    now = _aware(now)
-    expires_at = now + ttl
-    result = session.execute(
-        update(RunRecord)
-        .where(RunRecord.id == run.id)
-        .where(
-            (RunRecord.lease_token.is_(None))
-            | (RunRecord.lease_expires_at.is_(None))
-            | (RunRecord.lease_expires_at <= now)
-        )
-        .values(lease_token=lease_token, lease_expires_at=expires_at)
-        .execution_options(synchronize_session=False)
-    )
-    session.flush()
-    session.refresh(run)
-    return result.rowcount == 1
-
-
-def release_run_settlement_lease(
-    session: Session,
-    run: RunRecord,
-    lease_token: str,
-) -> None:
-    session.execute(
-        update(RunRecord)
-        .where(RunRecord.id == run.id, RunRecord.lease_token == lease_token)
-        .values(lease_token=None, lease_expires_at=None)
-        .execution_options(synchronize_session=False)
-    )
-    session.flush()
-    session.refresh(run)
 
 
 def set_run_controls(session: Session, run_id: str, controls: dict | None) -> None:
