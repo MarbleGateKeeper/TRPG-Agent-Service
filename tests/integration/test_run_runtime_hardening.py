@@ -17,7 +17,6 @@ from trpg_service.artifact_packages import (
     VisibilityPolicy,
     VisibilityRule,
 )
-from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.runners.rule_tools import resolve_rule_request
 from trpg_service.runners.run_state_validation import (
     MISSING_MANDATORY_RULE_CALL,

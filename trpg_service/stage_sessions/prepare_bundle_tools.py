@@ -17,7 +17,6 @@ from trpg_service.artifacts.hashing import sha256_file
 from trpg_service.artifact_packages import (
     ArtifactManifest,
     ArtifactMember,
-    ArtifactPackageError,
     ArtifactPackageReader,
     ArtifactPackageSpec,
     ArtifactPackageWriter,
