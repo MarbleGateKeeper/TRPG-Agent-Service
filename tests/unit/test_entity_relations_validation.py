@@ -177,7 +177,7 @@ def test_accepts_whole_relation_record_with_disposition_numeric_trace():
                 },
             }
         ],
-        "ruleTrace": _numeric_trace("entityRelations.relations", None, 10),
+        "ruleTrace": _numeric_trace("entityRelations.relations[1].disposition", None, 10),
     }
     result = validate(seeded_relation_state(), patch)
     assert_result_contract(result)
@@ -205,6 +205,83 @@ def test_rejects_whole_relation_record_disposition_without_numeric_trace():
     assert_result_contract(result)
     assert result.ok is False
     assert RUN_STATE_PATCH_RELATION_MISSING_NUMERIC_TRACE in result.reasons
+
+
+def test_rejects_bulk_relation_set_with_untraced_disposition_delta():
+    patch = {
+        "edits": [
+            {
+                "op": "set",
+                "path": "entityRelations.relations",
+                "value": [
+                    {
+                        "id": "rel.warden-party.trust",
+                        "from": "npc.warden",
+                        "to": "faction.party",
+                        "type": "disposition",
+                        "disposition": 5,
+                        "since_turn": 7,
+                    },
+                    {
+                        "id": "rel.party-warden.debt",
+                        "from": "faction.party",
+                        "to": "npc.warden",
+                        "type": "disposition",
+                        "disposition": -50,
+                        "since_turn": 7,
+                    },
+                ],
+            }
+        ],
+        "ruleTrace": _numeric_trace("entityRelations.relations[0].disposition", 40, 5),
+    }
+    result = validate(seeded_relation_state(), patch)
+    assert result.ok is False
+    assert RUN_STATE_PATCH_RELATION_MISSING_NUMERIC_TRACE in result.reasons
+
+
+def test_accepts_bulk_relation_set_with_trace_for_each_disposition_delta():
+    patch = {
+        "edits": [
+            {
+                "op": "set",
+                "path": "entityRelations.relations",
+                "value": [
+                    {
+                        "id": "rel.warden-party.trust",
+                        "from": "npc.warden",
+                        "to": "faction.party",
+                        "type": "disposition",
+                        "disposition": 5,
+                        "since_turn": 7,
+                    },
+                    {
+                        "id": "rel.party-warden.debt",
+                        "from": "faction.party",
+                        "to": "npc.warden",
+                        "type": "disposition",
+                        "disposition": -50,
+                        "since_turn": 7,
+                    },
+                ],
+            }
+        ],
+        "ruleTrace": [
+            *_numeric_trace("entityRelations.relations[0].disposition", 40, 5),
+            *_numeric_trace("entityRelations.relations[1].disposition", None, -50),
+        ],
+    }
+    result = validate(seeded_relation_state(), patch)
+    assert_result_contract(result)
+    assert result.ok is True
+
+
+def test_accepts_root_replacement_when_existing_disposition_is_unchanged():
+    state = seeded_relation_state()
+    patch = {"edits": [{"op": "set", "path": "entityRelations", "value": state["entityRelations"]}]}
+    result = validate(state, patch)
+    assert_result_contract(result)
+    assert result.ok is True
 
 
 def test_rejects_relation_field_edit_that_creates_dangling_ref():

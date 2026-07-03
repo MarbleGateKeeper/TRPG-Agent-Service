@@ -623,9 +623,8 @@ def _validate_entity_relations_edit(
             )
         issue = _validate_entity_relations_state(
             candidate,
-            run_state,
+            projected_relations["state"],
             edit,
-            path_tokens,
             rule_trace_entries,
         )
         if issue is not None:
@@ -650,9 +649,8 @@ def _validate_entity_relations_edit(
         )
     issue = _validate_entity_relations_state(
         candidate,
-        run_state,
+        projected_relations["state"],
         edit,
-        path_tokens,
         rule_trace_entries,
     )
     if issue is not None:
@@ -717,9 +715,8 @@ def _project_entity_relations_state(
 
 def _validate_entity_relations_state(
     state: dict,
-    run_state: dict,
+    previous_state: dict,
     edit: dict,
-    path_tokens: tuple[str | int, ...],
     rule_trace_entries: tuple[dict, ...],
 ) -> RunStatePatchIssue | None:
     if not isinstance(state, dict) or set(state) - _ENTITY_RELATIONS_COLLECTIONS:
@@ -737,17 +734,17 @@ def _validate_entity_relations_state(
         entity_ids.add(entity["id"])
 
     relation_ids: set[str] = set()
-    current_since_turns = _current_relation_since_turn_by_id(run_state)
+    previous_since_turns = _relation_since_turns_from_state(previous_state)
+    previous_dispositions = _relation_dispositions_from_state(previous_state)
     for relation_index, relation in enumerate(relations):
         issue = _validate_projected_relation_record(
             edit,
             relation,
             relation_index,
-            len(relations),
             relation_ids,
             entity_ids,
-            current_since_turns,
-            path_tokens,
+            previous_since_turns,
+            previous_dispositions,
             rule_trace_entries,
         )
         if issue is not None:
@@ -786,11 +783,10 @@ def _validate_projected_relation_record(
     edit: dict,
     record: Any,
     relation_index: int,
-    relation_count: int,
     seen_ids: set[str],
     entity_ids: set[str],
-    current_since_turns: dict[str, int],
-    path_tokens: tuple[str | int, ...],
+    previous_since_turns: dict[str, int],
+    previous_dispositions: dict[str, Any],
     rule_trace_entries: tuple[dict, ...],
 ) -> RunStatePatchIssue | None:
     allowed_keys = {"id", "from", "to", "type", "disposition", "since_turn", "notes"}
@@ -816,12 +812,8 @@ def _validate_projected_relation_record(
             edit,
             record.get("disposition"),
             rule_trace_entries,
-            require_trace=_edit_touches_relation_disposition(
-                edit,
-                path_tokens,
-                relation_index,
-                relation_count,
-            ),
+            require_trace=_relation_disposition_changed(record, previous_dispositions),
+            trace_path=_relation_disposition_path(relation_index),
         )
         if disposition_issue is not None:
             return disposition_issue
@@ -833,7 +825,7 @@ def _validate_projected_relation_record(
     )
     if since_turn_issue is not None:
         return since_turn_issue
-    current_since_turn = current_since_turns.get(record_id)
+    current_since_turn = previous_since_turns.get(record_id)
     if _is_non_negative_int(current_since_turn) and record["since_turn"] < current_since_turn:
         return _relation_since_turn_regression_issue(edit)
     if "notes" in record and not isinstance(record.get("notes"), str):
@@ -862,25 +854,51 @@ def _sync_entity_relations_projection(projected_relations: dict, state: dict) ->
     projected_relations["relation_ids_by_index"] = _ids_by_index(relation_list)
 
 
-def _edit_touches_relation_disposition(
-    edit: dict,
-    path_tokens: tuple[str | int, ...],
-    relation_index: int,
-    relation_count: int,
+def _relation_disposition_changed(
+    relation: dict,
+    previous_dispositions: dict[str, Any],
 ) -> bool:
-    if path_tokens == (_ENTITY_RELATIONS_ROOT,):
-        return True
-    if len(path_tokens) < 2 or path_tokens[1] != "relations":
+    relation_id = relation.get("id")
+    if "disposition" not in relation:
         return False
-    if len(path_tokens) == 2:
-        if edit["op"] == "add":
-            return relation_index == relation_count - 1
-        return edit["op"] == "set"
-    if len(path_tokens) == 3:
-        return path_tokens[2] == relation_index
-    if len(path_tokens) == 4:
-        return path_tokens[2] == relation_index and path_tokens[3] == "disposition"
-    return False
+    if not isinstance(relation_id, str):
+        return True
+    if relation_id not in previous_dispositions:
+        return True
+    return relation.get("disposition") != previous_dispositions[relation_id]
+
+
+def _relation_disposition_path(relation_index: int) -> str:
+    return f"entityRelations.relations[{relation_index}].disposition"
+
+
+def _relation_since_turns_from_state(state: dict) -> dict[str, int]:
+    result: dict[str, int] = {}
+    relations = state.get("relations") if isinstance(state, dict) else None
+    if not isinstance(relations, list):
+        return result
+    for relation in relations:
+        if not isinstance(relation, dict):
+            continue
+        relation_id = relation.get("id")
+        since_turn = relation.get("since_turn")
+        if isinstance(relation_id, str) and _is_non_negative_int(since_turn):
+            result[relation_id] = since_turn
+    return result
+
+
+def _relation_dispositions_from_state(state: dict) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    relations = state.get("relations") if isinstance(state, dict) else None
+    if not isinstance(relations, list):
+        return result
+    for relation in relations:
+        if not isinstance(relation, dict):
+            continue
+        relation_id = relation.get("id")
+        if isinstance(relation_id, str) and "disposition" in relation:
+            result[relation_id] = relation.get("disposition")
+    return result
 
 
 def _relation_invalid_shape_issue(edit: dict, message: str) -> RunStatePatchIssue:
@@ -925,6 +943,7 @@ def _validate_relation_disposition_value(
     rule_trace_entries: tuple[dict, ...],
     *,
     require_trace: bool = True,
+    trace_path: str | None = None,
 ) -> RunStatePatchIssue | None:
     if (
         not _is_number(value)
@@ -937,7 +956,10 @@ def _validate_relation_disposition_value(
             message="Entity Relation State disposition must be numeric and between -100 and 100.",
             edit=edit,
         )
-    if require_trace and not _has_relation_numeric_trace_for(edit["path"], rule_trace_entries):
+    if require_trace and not _has_relation_numeric_trace_for(
+        trace_path or edit["path"],
+        rule_trace_entries,
+    ):
         return RunStatePatchIssue(
             reason=RUN_STATE_PATCH_RELATION_MISSING_NUMERIC_TRACE,
             path=edit["path"],
@@ -999,11 +1021,19 @@ def _has_relation_numeric_trace_for(
     edit_path: str,
     rule_trace_entries: tuple[dict, ...],
 ) -> bool:
+    edit_tokens = _parse_patch_path(edit_path)
     for entry in rule_trace_entries:
         if not isinstance(entry, dict) or entry.get("kind") != "numeric":
             continue
         trace_path = entry.get("path")
-        if not isinstance(trace_path, str) or not _paths_overlap(edit_path, trace_path):
+        if not isinstance(trace_path, str):
+            continue
+        trace_tokens = _parse_patch_path(trace_path)
+        if edit_tokens is None or trace_tokens is None:
+            paths_match = trace_path == edit_path
+        else:
+            paths_match = trace_tokens == edit_tokens
+        if not paths_match:
             continue
         if "before" in entry and "after" in entry and isinstance(entry.get("source"), str):
             return True
