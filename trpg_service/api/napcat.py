@@ -1,4 +1,5 @@
 import hmac
+import logging
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
@@ -16,6 +17,8 @@ from trpg_service.floor.worker import _contains_at_bot
 router = APIRouter()
 
 ENTRY_ACK = "门已打开，我已接住这段内容。"
+
+logger = logging.getLogger(__name__)
 
 
 def _authorized(websocket: WebSocket) -> bool:
@@ -68,6 +71,7 @@ def _has_group_run_context(runtime, group_id: str) -> bool:
             is not None
         )
     except Exception:
+        logger.exception("napcat ws loop error: group context probe failed")
         return False
 
 
@@ -83,6 +87,7 @@ def _has_private_run_context(runtime, user_id: str) -> bool:
             is not None
         )
     except Exception:
+        logger.exception("napcat ws loop error: private context probe failed")
         return False
 
 
@@ -114,6 +119,7 @@ def _conversation_key_override(
             ),
         )
     except Exception:
+        logger.exception("napcat ws loop error: conversation key override failed")
         return None
     group_id = getattr(context, "platform_group_id", None)
     if group_id is None:

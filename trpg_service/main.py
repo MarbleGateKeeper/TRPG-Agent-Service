@@ -31,6 +31,7 @@ from trpg_service.hardening_diagnostics import build_hardening_diagnostics
 from trpg_service.engine_bridge.bundle import BundleBridge
 from trpg_service.engine_bridge.rule_package import RulePackageVerificationBridge
 from trpg_service.engine_bridge.validate import ValidationBridge
+from trpg_service.logging_setup import configure_logging
 from trpg_service.floor.pacing import GmPacingArbiter, ModelPacingArbiter
 from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.floor.worker import ConversationWorker, ConversationWorkerScheduler
@@ -68,6 +69,7 @@ logger = logging.getLogger(__name__)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
+    configure_logging()
     settings = settings or Settings()
     app = FastAPI(title="Obsidian Gate", version="0.1.0")
     app.state.settings = settings

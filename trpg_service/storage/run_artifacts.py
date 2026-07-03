@@ -1,5 +1,6 @@
 import hashlib
 import json
+import logging
 import math
 import re
 from copy import deepcopy
@@ -52,6 +53,9 @@ from trpg_service.storage.repositories import (
     get_table,
     release_run_settlement_lease,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -212,11 +216,21 @@ def register_next_run_after_turn(
 ) -> PersistTurnResult | None:
     run = get_run(session, run_id)
     if run is None:
+        logger.warning(
+            "run turn persist aborted: %s (run_id=%s)",
+            "missing_run_record",
+            run_id,
+        )
         return None
     expected_turn_index = run.turn_index
     turn_seq = expected_turn_index + 1
     turn_key = _turn_idempotency_key(run_id, expected_turn_index, messages)
     if run.last_applied_turn_key is not None and run.last_applied_turn_key == turn_key:
+        logger.warning(
+            "run turn persist aborted: %s (run_id=%s)",
+            "turn_already_applied",
+            run_id,
+        )
         return _existing_current_artifact_result(session, run)
     if expected_turn_index > 0 and run.last_applied_turn_key is not None:
         replay_turn_key = _turn_idempotency_key(
@@ -225,11 +239,33 @@ def register_next_run_after_turn(
             messages,
         )
         if run.last_applied_turn_key == replay_turn_key:
+            logger.warning(
+                "run turn persist aborted: %s (run_id=%s)",
+                "turn_already_applied",
+                run_id,
+            )
             return _existing_current_artifact_result(session, run)
     current_artifact = get_artifact(session, run.current_run_artifact_id)
-    if current_artifact is None or current_artifact.kind not in {"run-json", "artifact-package"}:
+    if current_artifact is None:
+        logger.warning(
+            "run turn persist aborted: %s (run_id=%s)",
+            "current_artifact_missing",
+            run_id,
+        )
+        return None
+    if current_artifact.kind not in {"run-json", "artifact-package"}:
+        logger.warning(
+            "run turn persist aborted: %s (run_id=%s)",
+            "current_artifact_invalid",
+            run_id,
+        )
         return None
     if current_artifact.kind == "artifact-package" and current_artifact.domain_type != "run-state":
+        logger.warning(
+            "run turn persist aborted: %s (run_id=%s)",
+            "current_artifact_invalid",
+            run_id,
+        )
         return None
     try:
         (
@@ -241,6 +277,11 @@ def register_next_run_after_turn(
             current_artifact,
         )
     except (ArtifactPackageError, BadZipFile, OSError, KeyError, json.JSONDecodeError):
+        logger.warning(
+            "run turn persist aborted: %s (run_id=%s)",
+            "current_artifact_invalid",
+            run_id,
+        )
         return None
     before_content_extensions = _content_extension_fingerprints(
         run_state.get("contentExtensions")
@@ -295,6 +336,11 @@ def register_next_run_after_turn(
                 changed_content_extensions,
                 run_state,
             ):
+                logger.warning(
+                    "run turn persist aborted: %s (run_id=%s)",
+                    "content_extension_validation_failed",
+                    run_id,
+                )
                 return None
             state_evolution["stateEvolved"] = True
             state_evolution["reason"] = "state_evolved"
@@ -330,6 +376,11 @@ def register_next_run_after_turn(
     session_log = list(run_state.get("sessionLog") or [])
 
     if not _is_valid_run_state(run_state):
+        logger.warning(
+            "run turn persist aborted: %s (run_id=%s)",
+            "run_state_invalid",
+            run_id,
+        )
         return None
 
     target_dir = Path(artifact_root) / "runs" / run_id
@@ -347,6 +398,11 @@ def register_next_run_after_turn(
         utcnow(),
         timedelta(seconds=30),
     ):
+        logger.warning(
+            "run turn persist aborted: %s (run_id=%s)",
+            "settlement_lease_unavailable",
+            run_id,
+        )
         return None
     try:
         written = _write_run_state_package(
@@ -384,6 +440,11 @@ def register_next_run_after_turn(
             turn_key,
         )
         if not advanced:
+            logger.warning(
+                "run turn persist aborted: %s (run_id=%s)",
+                "advance_cas_conflict",
+                run_id,
+            )
             return None
     finally:
         release_run_settlement_lease(session, run, lease_token)

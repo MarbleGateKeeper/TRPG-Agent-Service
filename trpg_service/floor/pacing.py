@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+import logging
 
 from trpg_service.ai.providers.base import ModelRequest
 from trpg_service.floor.commands import CommandKind, classify_command, is_run_management_command
@@ -10,6 +11,8 @@ BUSY_REPLY = "\u6211\u8fd8\u5728\u5904\u7406\u4e0a\u4e00\u6bb5\u5185\u5bb9\uff0c
 BUILD_LEAD_IN = "\u6211\u5f00\u59cb\u6574\u7406\u8fd9\u4e9b\u8bbe\u5b9a\u3002"
 PREPARE_LEAD_IN = "\u6211\u5f00\u59cb\u6574\u7406\u5165\u573a\u51c6\u5907\u3002"
 RUN_LEAD_IN = "\u6211\u5f00\u59cb\u6574\u7406\u8fd9\u4e00\u6bb5\u884c\u52a8\u3002"
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -71,6 +74,7 @@ class ModelPacingArbiter:
                 confidence=0.0,
             )
         except Exception:
+            logger.exception("pacing arbiter failed; falling back to rule pacing")
             return PacingDecision(
                 "wait",
                 "model_failed",

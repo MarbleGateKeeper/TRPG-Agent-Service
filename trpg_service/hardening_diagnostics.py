@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections import Counter
 from typing import Any
@@ -23,6 +24,9 @@ from trpg_service.storage.models import (
     StageSessionEventRecord,
     StageSessionRecord,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 _ACTIVE_SESSION_STATUSES = frozenset({"active", "stalled"})
@@ -403,6 +407,10 @@ def _safe_build_readiness(workspace: dict, product_type: str) -> dict:
     try:
         readiness = build_workbench_readiness(workspace, product_type)
     except Exception:
+        logger.warning(
+            "build readiness evaluation failed during hardening diagnostics",
+            exc_info=True,
+        )
         return {
             "ready": False,
             "blockers": [{"reason": "build_readiness_evaluation_failed"}],
@@ -414,6 +422,10 @@ def _safe_prepare_readiness(workspace: dict) -> dict:
     try:
         readiness = prepare_readiness_status(workspace)
     except Exception:
+        logger.warning(
+            "prepare readiness evaluation failed during hardening diagnostics",
+            exc_info=True,
+        )
         return {
             "ready": False,
             "sealBlockers": [{"reason": "prepare_readiness_evaluation_failed"}],

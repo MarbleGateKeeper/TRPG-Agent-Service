@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 from trpg_service.prompt_safety import contains_unsafe_prompt_string
@@ -8,6 +9,9 @@ from trpg_service.stage_sessions.prepare_content_extension_state import (
 from trpg_service.stage_sessions.prepare_character_validation import (
     validate_prepare_character_entry,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 REPAIR_HINTS = {
@@ -951,6 +955,7 @@ def _content_extension_validation_failure(
             ),
         )
     except Exception:
+        logger.exception("content extension validation crashed during readiness")
         return {
             "reason": "content_extension_validation_failed",
             "extensionCount": extension_count,
