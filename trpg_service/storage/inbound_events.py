@@ -51,6 +51,25 @@ class SqliteInboundEventStore:
                 runtime_message=existing.runtime_message if existing is not None else None,
             )
 
+    def lookup(self, event: NormalizedNapCatEvent) -> InboundEventLookup | None:
+        if event.message_id is None:
+            return None
+        with session_scope(self.engine) as session:
+            existing = get_inbound_event(
+                session=session,
+                platform=self.platform,
+                scope=event.scope,
+                group_id=event.group_id,
+                user_id=event.user_id,
+                message_id=event.message_id,
+            )
+            if existing is None:
+                return None
+            return InboundEventLookup(
+                is_new=False,
+                runtime_message=existing.runtime_message,
+            )
+
     def remember_runtime_message(
         self,
         event: NormalizedNapCatEvent,

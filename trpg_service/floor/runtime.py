@@ -125,6 +125,9 @@ class InboundEventLookup(Protocol):
 
 
 class InboundEventStore(Protocol):
+    def lookup(self, event: NormalizedNapCatEvent) -> InboundEventLookup | None:
+        raise NotImplementedError
+
     def record_once(self, event: NormalizedNapCatEvent) -> InboundEventLookup:
         raise NotImplementedError
 
@@ -289,7 +292,12 @@ class FloorRuntime:
         if event.scope not in {"group", "private"}:
             return []
         if self._is_duplicate_inbound_event(event):
-            return [{"ok": True, "kind": "message", "duplicate": True}]
+            return []
+        actions = await self._handle_event_impl(event)
+        self._record_handled_inbound_event(event)
+        return actions
+
+    async def _handle_event_impl(self, event: NormalizedNapCatEvent) -> list[dict]:
         text = event.text.strip()
         if not text:
             return []
@@ -403,16 +411,31 @@ class FloorRuntime:
         if event.message_id is None:
             return False
         if self.inbound_event_store is not None:
-            lookup = self.inbound_event_store.record_once(event)
-            if lookup.is_new:
+            lookup = self.inbound_event_store.lookup(event)
+            if lookup is None:
                 return False
             self._restore_runtime_message(lookup.runtime_message)
             return True
         key = (event.scope, event.group_id, event.user_id, event.message_id)
         if key in self.processed_inbound_event_keys:
             return True
-        self.processed_inbound_event_keys.add(key)
         return False
+
+    def _record_handled_inbound_event(self, event: NormalizedNapCatEvent) -> None:
+        if event.message_id is None:
+            return
+        if self.inbound_event_store is not None:
+            self.inbound_event_store.record_once(event)
+            runtime_message = self.messages.get(event.message_id)
+            if runtime_message is not None:
+                self.inbound_event_store.remember_runtime_message(
+                    event,
+                    self._runtime_message_payload(runtime_message),
+                )
+            return
+        self.processed_inbound_event_keys.add(
+            (event.scope, event.group_id, event.user_id, event.message_id)
+        )
 
     def _restore_runtime_message(self, payload: dict | None) -> None:
         if not payload:
@@ -1113,18 +1136,22 @@ class FloorRuntime:
         )
         self.batcher.add_message(context.run_id, event.message_id)
         if self.inbound_event_store is not None:
+            runtime_message = self.messages[event.message_id]
             self.inbound_event_store.remember_runtime_message(
                 event,
-                {
-                    "id": event.message_id,
-                    "table_id": context.table_id,
-                    "run_id": context.run_id,
-                    "seat_key": seat.seat_key if seat else None,
-                    "channel": channel,
-                    "text": event.text,
-                    "platform_user_id": event.user_id,
-                },
+                self._runtime_message_payload(runtime_message),
             )
+
+    def _runtime_message_payload(self, message: RuntimeMessage) -> dict:
+        return {
+            "id": message.id,
+            "table_id": message.table_id,
+            "run_id": message.run_id,
+            "seat_key": message.seat_key,
+            "channel": message.channel,
+            "text": message.text,
+            "platform_user_id": message.platform_user_id,
+        }
 
     async def _settle(self, event: NormalizedNapCatEvent, context: RuntimeContext) -> list[dict]:
         self._load_run_controls_if_needed(context.run_id)

@@ -1,5 +1,6 @@
 import hmac
 import logging
+from uuid import uuid4
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
@@ -226,7 +227,7 @@ async def napcat_websocket(websocket: WebSocket) -> None:
                 scope=normalized.scope,
                 group_id=route_group_id,
                 user_id=normalized.user_id,
-                message_id=normalized.message_id or f"no_id_{id(event)}",
+                message_id=normalized.message_id or f"no_id_{uuid4().hex}",
                 text=queue_text_for_pacing(normalized.text),
                 route_stage=stage,
                 route_text=(

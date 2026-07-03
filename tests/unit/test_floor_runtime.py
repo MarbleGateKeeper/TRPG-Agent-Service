@@ -13,6 +13,7 @@ from trpg_service.runners.numeric_fallback import SeedMaterial, resolve_numeric
 from trpg_service.runners.run_turn_output import RunTurnOutput
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.repositories import get_artifact, get_run, get_run_controls
+from trpg_service.storage.inbound_events import SqliteInboundEventStore
 from trpg_service.storage.run_state_store import DatabaseRunStateStore, PersistTurnResult
 from trpg_service.stage_sessions.types import StageSessionResult
 from tests.unit.test_runtime_context_budget import _prepared_session_package
@@ -171,6 +172,55 @@ async def test_join_binds_user_to_stable_seat_and_confirms_group():
     assert first[0]["params"]["group_id"] == 100
     assert "s1" in first[0]["params"]["message"]
     assert "s1" in second[0]["params"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_failed_handle_event_is_not_deduped_on_retry(tmp_path, monkeypatch):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'dedupe.db'}")
+    create_tables(engine)
+    store = SqliteInboundEventStore(engine)
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        inbound_event_store=store,
+    )
+    original_join = runtime._join
+    calls = 0
+
+    def flaky_join(event, context):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("transient join failure")
+        return original_join(event, context)
+
+    monkeypatch.setattr(runtime, "_join", flaky_join)
+    event = group_message("/join", user_id=200, message_id=700)
+
+    with pytest.raises(RuntimeError):
+        await runtime.handle_event(event)
+
+    actions = await runtime.handle_event(event)
+
+    assert actions and actions[0]["action"] == "send_group_msg"
+    assert "s1" in actions[0]["params"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_duplicate_returns_empty_not_fake_action(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'dedupe.db'}")
+    create_tables(engine)
+    store = SqliteInboundEventStore(engine)
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        inbound_event_store=store,
+    )
+    event = group_message("/join", user_id=200, message_id=701)
+
+    first = await runtime.handle_event(event)
+    second = await runtime.handle_event(event)
+
+    assert first and first[0]["action"] == "send_group_msg"
+    assert second == []
 
 
 @pytest.mark.asyncio
@@ -424,7 +474,7 @@ async def test_replayed_group_message_id_is_not_added_to_batch_twice():
 
     batch = runtime.batcher.open_batches["run_1"]
     assert first == []
-    assert replay == [{"ok": True, "kind": "message", "duplicate": True}]
+    assert replay == []
     assert batch.message_ids == ["301"]
 
 
@@ -1237,7 +1287,7 @@ async def test_replayed_go_message_id_does_not_settle_batch_twice():
     replay = await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
 
     assert len(first) == 1
-    assert replay == [{"ok": True, "kind": "message", "duplicate": True}]
+    assert replay == []
     assert len(provider.requests) == 1
     assert len(runtime.outbox.items) == 1
 

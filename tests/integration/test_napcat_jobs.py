@@ -4,7 +4,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
-from sqlalchemy import inspect
+from sqlalchemy import inspect, text
 
 from trpg_service.artifact_packages import (
     ArtifactManifest,
@@ -432,6 +432,41 @@ def test_napcat_non_entry_slash_commands_are_ignored(tmp_path):
 
     assert provider.requests == []
     assert_no_internal_job_binding(app)
+
+
+def test_napcat_missing_message_id_uses_unique_uuid_fallback(tmp_path):
+    app = make_app(tmp_path)
+    provider = SequentialProvider(
+        {"prepare-world": ["first missing id processed", "second missing id processed"]}
+    )
+    app.state.stage_session_service.provider = provider
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
+        first = group_message(830, "/prepare world first")
+        second = group_message(831, "/prepare world second")
+        first.pop("message_id")
+        second.pop("message_id")
+        websocket.send_json(first)
+        first_action = receive_stage_entry_action(websocket)
+        websocket.send_json(second)
+        second_action = receive_stage_entry_action(websocket)
+
+    assert first_action["params"]["message"] == "first missing id processed"
+    assert second_action["params"]["message"] == "second missing id processed"
+    records = app.state.inbound_queue.pending_for_conversation("napcat:group:100")
+    assert len(records) == 0
+    with session_scope(app.state.engine) as session:
+        message_ids = [
+            row[0]
+            for row in session.execute(
+                text("SELECT message_id FROM inbound_queue ORDER BY rowid")
+            )
+        ]
+    assert len(message_ids) == 2
+    assert len(set(message_ids)) == 2
+    assert all(message_id.startswith("no_id_") for message_id in message_ids)
+    assert all(len(message_id) == len("no_id_") + 32 for message_id in message_ids)
 
 
 def test_napcat_stage_session_can_start_run_and_process_group_turn(tmp_path):
