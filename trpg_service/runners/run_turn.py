@@ -27,6 +27,7 @@ from trpg_service.runners.run_context import (
 from trpg_service.runners.numeric_fallback_trace import (
     verified_numeric_fallback_trace_paths,
 )
+from trpg_service.runners.private_context_guard import apply_private_context_leak_gate
 from trpg_service.runners.run_state_validation import (
     MISSING_MANDATORY_RULE_CALL,
     RunStateInvariantContext,
@@ -217,12 +218,17 @@ class RunTurnRunner:
             )
         safety_terms = self._safety_terms(resolved_context)
         output = self._apply_safety_gate(
-            self._parse_output(
-                response.text,
-                tool_results,
-                resolved_context.pc_id_to_seat_key,
-                prepared_contexts=prepared_contexts,
-                private_owner_seat_id=_private_owner_seat_id(resolved_context.context),
+            apply_private_context_leak_gate(
+                self._parse_output(
+                    response.text,
+                    tool_results,
+                    resolved_context.pc_id_to_seat_key,
+                    prepared_contexts=prepared_contexts,
+                    private_owner_seat_id=_private_owner_seat_id(
+                        resolved_context.context
+                    ),
+                ),
+                private_context=resolved_context.context.private_seat_context,
             ),
             safety_terms,
         )
@@ -267,12 +273,17 @@ class RunTurnRunner:
             tokenizer=self.tokenizer,
         )
         repaired_output = self._apply_safety_gate(
-            self._parse_output(
-                repair_response.text,
-                tool_results,
-                resolved_context.pc_id_to_seat_key,
-                prepared_contexts=prepared_contexts,
-                private_owner_seat_id=_private_owner_seat_id(resolved_context.context),
+            apply_private_context_leak_gate(
+                self._parse_output(
+                    repair_response.text,
+                    tool_results,
+                    resolved_context.pc_id_to_seat_key,
+                    prepared_contexts=prepared_contexts,
+                    private_owner_seat_id=_private_owner_seat_id(
+                        resolved_context.context
+                    ),
+                ),
+                private_context=resolved_context.context.private_seat_context,
             ),
             safety_terms,
         )

@@ -2256,6 +2256,48 @@ async def test_run_turn_runner_stamps_visibility_authorized_private_output_witho
 
 
 @pytest.mark.asyncio
+async def test_run_turn_runner_withholds_public_output_that_reveals_private_context(
+    tmp_path,
+):
+    package = _prepared_session_package(tmp_path)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "deliveries": [
+                    {
+                        "audience": "public",
+                        "text": "PRIVATE_S1_SENTINEL",
+                    }
+                ],
+                "runStatePatch": {
+                    "edits": [
+                        {
+                            "op": "set",
+                            "path": "position.location",
+                            "value": "leaked-private-location",
+                        }
+                    ]
+                },
+            },
+            ensure_ascii=False,
+        )
+    )
+    runner = RunTurnRunner(provider=provider)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["prepared.storm-gate"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I listen."}],
+        prepared_bundle_paths=[package],
+    )
+
+    assert [envelope.kind for envelope in output.envelopes] == ["gm-only"]
+    assert "PRIVATE_S1_SENTINEL" not in output.envelopes[0].text
+    assert output.run_state_patch is None
+    assert output.numeric_fallback_trace == []
+
+
+@pytest.mark.asyncio
 async def test_run_turn_runner_prompt_describes_internal_patch_contract(tmp_path):
     provider = RecordingProvider()
     runner = RunTurnRunner(provider=provider)

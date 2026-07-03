@@ -14,6 +14,7 @@ from trpg_service.runners.run_turn_output import RunTurnOutput
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.repositories import get_artifact, get_run
 from trpg_service.storage.run_state_store import DatabaseRunStateStore, PersistTurnResult
+from tests.unit.test_runtime_context_budget import _prepared_session_package
 from tests.unit.test_run_artifacts import base_run_state, create_run_from_state
 
 
@@ -689,6 +690,78 @@ async def test_go_does_not_persist_rejected_private_delivery_to_seat_log(
                 if name.startswith("private/seat-") and name.endswith("-log.json")
             ]
     assert sentinel not in json.dumps(private_logs, ensure_ascii=False)
+
+
+@pytest.mark.asyncio
+async def test_go_does_not_deliver_or_persist_public_private_context_leak(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'public_private_leak.db'}")
+    create_tables(engine)
+    artifact_root = tmp_path / "artifacts"
+    run_state = base_run_state(
+        party=[
+            {"id": "pc1", "name": "Lin", "seatId": "s1"},
+            {"id": "pc2", "name": "Mo", "seatId": "s2"},
+        ]
+    )
+    with session_scope(engine) as session:
+        run, _artifact = create_run_from_state(session, tmp_path, run_state)
+        run_id = run.id
+        table_id = run.table_id
+    prepared_package = _prepared_session_package(tmp_path)
+    sentinel = "PRIVATE_S1_SENTINEL"
+    runtime = FloorRuntime(
+        provider=FakeModelProvider(
+            {
+                "run": json.dumps(
+                    {
+                        "deliveries": [
+                            {
+                                "audience": "public",
+                                "text": sentinel,
+                            }
+                        ],
+                        "runStatePatch": {
+                            "edits": [
+                                {
+                                    "op": "set",
+                                    "path": "position.location",
+                                    "value": "leaked-private-location",
+                                }
+                            ]
+                        },
+                    },
+                    ensure_ascii=False,
+                )
+            }
+        ),
+        table_id=table_id,
+        run_id=run_id,
+        input_artifact_ids=["prepared.storm-gate"],
+        artifact_path_resolver=lambda artifact_id: prepared_package,
+        run_state_store=DatabaseRunStateStore(engine, artifact_root),
+    )
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I listen.", user_id=200, message_id=301))
+
+    actions = await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
+
+    assert actions == []
+    [item] = list(runtime.outbox.items.values())
+    assert item.delivery.kind == "audit-only"
+    assert sentinel not in item.delivery.text
+    with session_scope(engine) as session:
+        persisted_run = get_run(session, run_id)
+        artifact = get_artifact(session, persisted_run.current_run_artifact_id)
+        assert artifact is not None
+        with ZipFile(artifact.path, "r") as archive:
+            public_log = archive.read("runtime/session-log-public.json").decode("utf-8")
+            history_summary = (
+                archive.read("runtime/history-summary.json").decode("utf-8")
+                if "runtime/history-summary.json" in archive.namelist()
+                else ""
+            )
+    assert sentinel not in public_log
+    assert sentinel not in history_summary
 
 
 @pytest.mark.asyncio
