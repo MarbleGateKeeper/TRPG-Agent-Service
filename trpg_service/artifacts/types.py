@@ -13,6 +13,13 @@ class BundleManifestRejected(ValueError):
     pass
 
 
+class ArtifactPackageUnsupported(ValueError):
+    def __init__(self, reason: str, detail: str):
+        super().__init__(f"{reason}: {detail}")
+        self.reason = reason
+        self.detail = detail
+
+
 class ArtifactKind(StrEnum):
     ARTIFACT_PACKAGE = "artifact-package"
     SCENARIO_JSON = "scenario-json"
@@ -61,19 +68,43 @@ def read_bundle_manifest(path: str | Path) -> dict | None:
 
 
 def read_artifact_manifest(path: str | Path) -> dict | None:
+    package_suffix = Path(path).name.endswith(".artifact-package.zip")
     try:
         from trpg_service.artifact_packages import ArtifactPackageError, ArtifactPackageReader
 
         with ZipFile(path, "r") as archive:
             names = set(archive.namelist())
-        reader = ArtifactPackageReader(path)
-        reader.validate_metadata()
         if "package.json" in names:
+            reader = ArtifactPackageReader(path)
+            reader.validate_metadata()
             return reader.manifest().to_json_dict()
         if "artifact.json" in names:
+            reader = ArtifactPackageReader(path)
+            reader.validate_metadata()
             return _read_zip_json_root(path, "artifact.json")
+        if package_suffix:
+            raise ArtifactPackageUnsupported(
+                "artifact_package_missing_root_file",
+                "artifact package archive must contain package.json or artifact.json",
+            )
         return None
-    except (ArtifactPackageError, BadZipFile, OSError, KeyError, TypeError, ValueError):
+    except ArtifactPackageError as exc:
+        raise ArtifactPackageUnsupported(exc.reason, exc.detail) from exc
+    except ArtifactPackageUnsupported:
+        raise
+    except BadZipFile as exc:
+        if package_suffix:
+            raise ArtifactPackageUnsupported(
+                "artifact_package_invalid",
+                str(exc),
+            ) from exc
+        return None
+    except (OSError, KeyError, TypeError, ValueError):
+        if package_suffix:
+            raise ArtifactPackageUnsupported(
+                "artifact_package_invalid",
+                "artifact package archive could not be read",
+            )
         return None
 
 

@@ -235,6 +235,12 @@ def group_workspace(group_id: str = "100", stage: str = "prepare-world") -> dict
     }
 
 
+def assert_artifact_package_import_error(response, code: str) -> None:
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert detail["code"] == code
+
+
 def test_import_local_prepared_bundle_api_registers_artifact(tmp_path):
     client = make_client(tmp_path)
     source = tmp_path / "incoming" / "demo.prepared-bundle.zip"
@@ -349,11 +355,36 @@ def test_import_api_does_not_treat_partial_manifest_as_artifact_package(tmp_path
 
     response = client.post("/artifacts/import", json={"sourcePath": str(source)})
 
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["kind"] != "artifact-package"
-    assert payload["packageFormatVersion"] is None
-    assert payload["manifest"] is None
+    assert_artifact_package_import_error(
+        response,
+        "artifact_package_missing_root_file",
+    )
+
+
+def test_import_api_rejects_unsupported_artifact_package_major(tmp_path):
+    client = make_client(tmp_path)
+    source = tmp_path / "incoming" / "unsupported.artifact-package.zip"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    with ZipFile(source, "w") as archive:
+        archive.writestr(
+            "package.json",
+            json.dumps(
+                {
+                    "formatVersion": "9.0",
+                    "packageKind": "artifact-package",
+                    "manifest": {},
+                    "members": [],
+                    "readProfiles": {},
+                    "entityIndex": [],
+                    "chunkRefs": [],
+                    "provenance": {},
+                }
+            ),
+        )
+
+    response = client.post("/artifacts/import", json={"sourcePath": str(source)})
+
+    assert_artifact_package_import_error(response, "artifact_format_unsupported")
 
 
 def test_import_api_does_not_treat_missing_primary_member_as_artifact_package(tmp_path):
@@ -372,10 +403,7 @@ def test_import_api_does_not_treat_missing_primary_member_as_artifact_package(tm
 
     response = client.post("/artifacts/import", json={"sourcePath": str(source)})
 
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["kind"] != "artifact-package"
-    assert payload["manifest"] is None
+    assert_artifact_package_import_error(response, "artifact_members_invalid")
 
 
 def test_import_api_does_not_treat_invalid_visibility_ref_as_artifact_package(tmp_path):
@@ -390,10 +418,7 @@ def test_import_api_does_not_treat_invalid_visibility_ref_as_artifact_package(tm
 
     response = client.post("/artifacts/import", json={"sourcePath": str(source)})
 
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["kind"] != "artifact-package"
-    assert payload["manifest"] is None
+    assert_artifact_package_import_error(response, "artifact_visibility_invalid")
 
 
 def test_import_api_does_not_treat_non_object_ai_index_as_artifact_package(tmp_path):
@@ -405,10 +430,7 @@ def test_import_api_does_not_treat_non_object_ai_index_as_artifact_package(tmp_p
 
     response = client.post("/artifacts/import", json={"sourcePath": str(source)})
 
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["kind"] != "artifact-package"
-    assert payload["manifest"] is None
+    assert_artifact_package_import_error(response, "artifact_ai_index_invalid")
 
 
 def test_import_api_does_not_treat_oversized_sidecar_as_artifact_package(tmp_path):
@@ -423,10 +445,7 @@ def test_import_api_does_not_treat_oversized_sidecar_as_artifact_package(tmp_pat
 
     response = client.post("/artifacts/import", json={"sourcePath": str(source)})
 
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["kind"] != "artifact-package"
-    assert payload["manifest"] is None
+    assert_artifact_package_import_error(response, "bundle_manifest_too_large")
 
 
 def test_import_api_exposes_bundle_manifest_contract(tmp_path):

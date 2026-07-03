@@ -1,8 +1,11 @@
 import json
 from zipfile import ZIP_DEFLATED, ZipFile
 
+import pytest
+
 from trpg_service.artifacts.types import (
     MAX_BUNDLE_MANIFEST_BYTES,
+    ArtifactPackageUnsupported,
     ArtifactKind,
     detect_artifact_kind,
     read_artifact_manifest,
@@ -40,7 +43,31 @@ def test_read_artifact_manifest_rejects_partial_package_zip(tmp_path):
             ),
         )
 
-    assert read_artifact_manifest(source) is None
+    with pytest.raises(ArtifactPackageUnsupported) as error:
+        read_artifact_manifest(source)
+    assert error.value.reason == "artifact_package_missing_root_file"
+
+
+def test_v2_package_manifest_is_read(tmp_path):
+    source = tmp_path / "v2.artifact-package.zip"
+    _write_v2_package(source)
+
+    manifest = read_artifact_manifest(source)
+
+    assert manifest is not None
+    assert manifest["artifactFormatVersion"] == "2.0"
+    assert manifest["packageKind"] == "artifact-package"
+    assert manifest["domainType"] == "scenario"
+
+
+def test_unsupported_major_package_manifest_raises(tmp_path):
+    source = tmp_path / "unsupported.artifact-package.zip"
+    _write_v2_package(source, format_version="9.0")
+
+    with pytest.raises(ArtifactPackageUnsupported) as error:
+        read_artifact_manifest(source)
+
+    assert error.value.reason == "artifact_format_unsupported"
 
 
 def test_read_artifact_manifest_rejects_invalid_package_envelope(tmp_path):
@@ -51,7 +78,8 @@ def test_read_artifact_manifest_rejects_invalid_package_envelope(tmp_path):
             members={"members": []},
         )
 
-    assert read_artifact_manifest(source) is None
+    with pytest.raises(ArtifactPackageUnsupported):
+        read_artifact_manifest(source)
 
 
 def test_read_artifact_manifest_rejects_duplicate_member_ids(tmp_path):
@@ -63,7 +91,8 @@ def test_read_artifact_manifest_rejects_duplicate_member_ids(tmp_path):
             members={"members": [member, {**member, "path": "content/other.json"}]},
         )
 
-    assert read_artifact_manifest(source) is None
+    with pytest.raises(ArtifactPackageUnsupported):
+        read_artifact_manifest(source)
 
 
 def test_read_artifact_manifest_rejects_invalid_visibility_refs(tmp_path):
@@ -77,7 +106,8 @@ def test_read_artifact_manifest_rejects_invalid_visibility_refs(tmp_path):
             },
         )
 
-    assert read_artifact_manifest(source) is None
+    with pytest.raises(ArtifactPackageUnsupported):
+        read_artifact_manifest(source)
 
 
 def test_read_artifact_manifest_rejects_non_object_ai_index(tmp_path):
@@ -85,7 +115,8 @@ def test_read_artifact_manifest_rejects_non_object_ai_index(tmp_path):
     with ZipFile(source, "w") as archive:
         _write_v1_roots(archive, ai_index=[])
 
-    assert read_artifact_manifest(source) is None
+    with pytest.raises(ArtifactPackageUnsupported):
+        read_artifact_manifest(source)
 
 
 def test_read_artifact_manifest_rejects_oversized_sidecar_metadata(tmp_path):
@@ -99,7 +130,8 @@ def test_read_artifact_manifest_rejects_oversized_sidecar_metadata(tmp_path):
             },
         )
 
-    assert read_artifact_manifest(source) is None
+    with pytest.raises(ArtifactPackageUnsupported):
+        read_artifact_manifest(source)
 
 
 def test_read_artifact_manifest_rejects_high_compression_sidecar_metadata(tmp_path):
@@ -113,7 +145,8 @@ def test_read_artifact_manifest_rejects_high_compression_sidecar_metadata(tmp_pa
             },
         )
 
-    assert read_artifact_manifest(source) is None
+    with pytest.raises(ArtifactPackageUnsupported):
+        read_artifact_manifest(source)
 
 
 def test_unknown_kind_is_other():
@@ -160,6 +193,53 @@ def _write_v1_roots(
         ),
     )
     archive.writestr("provenance.json", json.dumps({} if provenance is None else provenance))
+
+
+def _write_v2_package(path, *, format_version: str = "2.0") -> None:
+    with ZipFile(path, "w") as archive:
+        archive.writestr(
+            "package.json",
+            json.dumps(
+                {
+                    "formatVersion": format_version,
+                    "packageKind": "artifact-package",
+                    "manifest": {
+                        "domainType": "scenario",
+                        "schemaVersion": "1.0",
+                        "id": "scenario.dragon-gate",
+                        "title": "Dragon Gate",
+                        "stage": {"producedBy": "build", "handoffTo": "prepare"},
+                        "primaryMemberId": "scenario.main",
+                        "createdAt": "2026-06-28T00:00:00+00:00",
+                        "source": {"groupId": "100"},
+                        "capabilities": {"scenario": {"mainMemberId": "scenario.main"}},
+                        "dependencies": [],
+                    },
+                    "members": [
+                        {
+                            "id": "scenario.main",
+                            "path": "content/scenario.json",
+                            "role": "scenario",
+                            "mediaType": "application/json",
+                            "schema": None,
+                            "sha256": "a" * 64,
+                            "sizeBytes": 2,
+                            "summary": "Scenario.",
+                            "audiences": [{"audience": "group"}],
+                        }
+                    ],
+                    "readProfiles": {
+                        "prepare": {
+                            "read": [{"ref": "scenario.main", "inline": "summary"}],
+                            "forbidden": [],
+                        }
+                    },
+                    "entityIndex": [],
+                    "chunkRefs": [],
+                    "provenance": {},
+                }
+            ),
+        )
 
 
 def _valid_members_root() -> dict:

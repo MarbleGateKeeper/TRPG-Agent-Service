@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from trpg_service.api.auth import require_admin_token
 from trpg_service.api.multipart import parse_multipart_request
 from trpg_service.artifacts.registry import ArtifactRegistry
-from trpg_service.artifacts.types import BundleManifestRejected
+from trpg_service.artifacts.types import ArtifactPackageUnsupported, BundleManifestRejected
 from trpg_service.engine_bridge.bundle import BundleBridge
 from trpg_service.engine_bridge.validate import ValidationBridge
 from trpg_service.skill_source.loader import SkillSourceError, SkillSourceLoader
@@ -146,6 +146,11 @@ def import_artifact(payload: ImportArtifactRequest, request: Request) -> dict:
     with session_scope(request.app.state.engine) as session:
         try:
             artifact = registry.import_file(session, source_path, source_type="imported-local")
+        except ArtifactPackageUnsupported as exc:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": exc.reason, "detail": exc.detail},
+            ) from exc
         except BundleManifestRejected as exc:
             raise HTTPException(status_code=413, detail=str(exc)) from exc
         return _safe_artifact_payload(artifact)
@@ -179,6 +184,11 @@ async def upload_artifact(request: Request) -> dict:
                     **source_context,
                 }
                 session.add(artifact)
+            except ArtifactPackageUnsupported as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail={"code": exc.reason, "detail": exc.detail},
+                ) from exc
             except BundleManifestRejected as exc:
                 raise HTTPException(status_code=413, detail=str(exc)) from exc
             return _safe_artifact_payload(artifact)
