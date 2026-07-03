@@ -660,6 +660,38 @@ async def test_go_does_not_extend_prepared_roster_with_runtime_only_seat(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_go_uses_runtime_seats_when_authorization_has_no_roster(monkeypatch):
+    auth = SeatAuthorization(known_seats=frozenset(), owners_by_content={})
+
+    class EmptyRosterRunner:
+        def __init__(self, **kwargs):
+            pass
+
+        async def run_turn_output(self, **kwargs):
+            return RunTurnOutput(
+                envelopes=[
+                    AudienceEnvelope(
+                        kind="private",
+                        text="Legacy runtime seat fallback.",
+                        seat_keys=["s1"],
+                    )
+                ],
+                seat_authorization=auth,
+            )
+
+    monkeypatch.setattr("trpg_service.floor.run_settlement.RunTurnRunner", EmptyRosterRunner)
+    runtime = FloorRuntime(provider=FakeModelProvider({"run": "unused"}))
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I inspect the seal.", user_id=200, message_id=301))
+
+    actions = await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
+
+    assert [action["action"] for action in actions] == ["send_private_msg"]
+    assert actions[0]["params"]["user_id"] == 200
+    assert actions[0]["params"]["message"] == "Legacy runtime seat fallback."
+
+
+@pytest.mark.asyncio
 async def test_go_does_not_persist_rejected_private_delivery_to_seat_log(
     monkeypatch,
     tmp_path,

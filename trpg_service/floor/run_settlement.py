@@ -219,7 +219,10 @@ def record_controls(
 
 
 def _settlement_seat_authorization(authorization, runtime_seat_keys):
-    if authorization is not None:
+    if (
+        authorization is not None
+        and (authorization.known_seats or authorization.owners_by_content)
+    ):
         return authorization
     return seat_authorization_with_known_seats(None, runtime_seat_keys)
 
