@@ -24,6 +24,30 @@ class ConversationWorker:
     async def run_once(self, conversation_key: str, *, stage: str) -> bool:
         records = self.store.pending_for_conversation(conversation_key)
         current_stage = _route_stage(records, stage)
+        if current_stage == "run-world":
+            safety_probe = getattr(self.runtime, "is_safety_signal_event", None)
+            if safety_probe is not None:
+                for record in records:
+                    event = _event_from_record(record)
+                    if not safety_probe(event):
+                        continue
+                    job = self.store.start_job(conversation_key, [record.id], kind="safety")
+                    try:
+                        actions = await self.runtime.handle_event(event)
+                        for action in actions:
+                            await self.dispatcher.send_action(action)
+                        self.store.finish_job(
+                            job.id,
+                            consumed_event_ids=[record.id],
+                            result={
+                                "decision": "safety",
+                                "reason": "safety_signal",
+                            },
+                        )
+                    except Exception as exc:
+                        self.store.fail_job(job.id, f"{type(exc).__name__}: {exc}")
+                        raise
+                    return True
         messages = [_pending_message(record) for record in records]
         decision = await _decide_pacing(
             self.arbiter,
@@ -51,7 +75,13 @@ class ConversationWorker:
             is_build_entry = (
                 current_stage == "build-world" and decision.reason == "entry_command"
             )
-            if decision.public_lead_in and not is_build_entry:
+            pause_probe = getattr(self.runtime, "is_safety_pause_active_event", None)
+            pause_active = (
+                bool(pause_probe(_event_from_record(selected[-1])))
+                if pause_probe is not None
+                else False
+            )
+            if decision.public_lead_in and not is_build_entry and not pause_active:
                 await self._send_group_text(selected[-1].group_id, decision.public_lead_in)
             events = [_event_from_record(record) for record in selected]
             if is_build_entry and hasattr(self.runtime, "handle_event"):

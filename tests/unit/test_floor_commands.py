@@ -59,8 +59,23 @@ def test_run_management_commands(text):
     assert classify_command(text).kind == CommandKind.RUN_MANAGEMENT
 
 
+def test_safety_slash_forms_are_not_unknown():
+    for text in ["/x-card", "/xcard", "/X-CARD"]:
+        assert classify_command(text).kind == CommandKind.SAFETY
+
+
+def test_safety_bare_forms_classified():
+    for text in ["x-card", "X", "叫停", "暂停"]:
+        assert classify_command(text).kind == CommandKind.SAFETY
+
+
+def test_ordinary_text_untouched():
+    assert classify_command("我推开门").kind == CommandKind.ORDINARY
+
+
 def test_unknown_slash_ignores_non_product_commands():
     assert is_unknown_slash("/trpg build old") is True
     assert is_unknown_slash("/not-a-command") is True
+    assert is_unknown_slash("/x-card") is False
     assert is_unknown_slash("/prepare world use art") is False
     assert is_unknown_slash("ordinary text") is False

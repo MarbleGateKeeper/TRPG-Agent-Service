@@ -304,6 +304,80 @@ async def test_queue_build_world_entry_preserves_full_command_and_opens_workbenc
 
 
 @pytest.mark.asyncio
+async def test_worker_safety_signal_preempts_pacing_and_settlement(tmp_path):
+    from trpg_service.floor.worker import ConversationWorker
+    from trpg_service.storage.inbound_queue import InboundQueueStore
+
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'worker_safety.db'}")
+    create_tables(engine)
+    store = InboundQueueStore(engine)
+    first = store.enqueue_event(
+        platform="napcat",
+        scope="group",
+        group_id="100",
+        user_id="200",
+        message_id="m_action",
+        text="我推开门",
+        route_stage="run-world",
+        route_text="我推开门",
+        raw={},
+        attachments=[],
+    )
+    store.enqueue_event(
+        platform="napcat",
+        scope="group",
+        group_id="100",
+        user_id="200",
+        message_id="m_safety",
+        text="X-card",
+        route_stage="run-world",
+        route_text="X-card",
+        raw={},
+        attachments=[],
+    )
+
+    class SafetyRuntime:
+        def __init__(self):
+            self.handled = []
+            self.processed_batches = []
+
+        def is_safety_signal_event(self, event):
+            return event.text == "X-card"
+
+        async def handle_event(self, event):
+            self.handled.append(event.text)
+            return [
+                {
+                    "action": "send_group_msg",
+                    "params": {"group_id": 100, "message": "已暂停"},
+                }
+            ]
+
+        async def process_run_events(self, events):
+            self.processed_batches.append(events)
+            return []
+
+    class RecordingDispatcher:
+        def __init__(self):
+            self.actions = []
+
+        async def send_action(self, action):
+            self.actions.append(action)
+            return type("Result", (), {"ok": True, "reason": None})()
+
+    runtime = SafetyRuntime()
+    dispatcher = RecordingDispatcher()
+    worker = ConversationWorker(store=store, runtime=runtime, dispatcher=dispatcher)
+
+    handled = await worker.run_once(first.conversation_key, stage="run-world")
+
+    assert handled is True
+    assert runtime.handled == ["X-card"]
+    assert runtime.processed_batches == []
+    assert dispatcher.actions[0]["params"]["message"] == "已暂停"
+
+
+@pytest.mark.asyncio
 async def test_create_world_clears_stale_build_stage_routes_before_workbench_entry(tmp_path):
     runtime, engine, stage_service = make_runtime(tmp_path)
     route_store = runtime.stage_route_store

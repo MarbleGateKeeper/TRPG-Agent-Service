@@ -1392,6 +1392,40 @@ async def test_safety_signal_matches_fullwidth_xcard_without_model_call():
 
 
 @pytest.mark.asyncio
+async def test_safety_signal_in_run_batch_pauses_without_settling():
+    provider = RecordingProvider()
+    runtime = FloorRuntime(provider=provider)
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=600))
+    events = [
+        group_message("我推开门", user_id=200, message_id=601),
+        group_message("叫停", user_id=200, message_id=602),
+    ]
+
+    actions = await runtime.process_run_events(events)
+
+    assert provider.requests == []
+    assert runtime.run_controls["run_1"].safety.active is True
+    assert any("暂停" in action["params"]["message"] for action in actions)
+
+
+@pytest.mark.asyncio
+async def test_private_safety_signal_without_group_context_replies_privately():
+    context = RuntimeContext(table_id="table_1", run_id="run_1", platform_group_id=None)
+    runtime = FloorRuntime(
+        provider=RecordingProvider(),
+        context_resolver=lambda event: context,
+    )
+    runtime.seats.bind(table_id="table_1", platform_user_id="200", seat_key="s1")
+    runtime.private_contexts_by_user["200"] = context
+
+    actions = await runtime.handle_event(private_message("X-card", user_id=200, message_id=603))
+
+    assert [action["action"] for action in actions] == ["send_private_msg"]
+    assert actions[0]["params"]["user_id"] == 200
+    assert "暂停" in actions[0]["params"]["message"]
+
+
+@pytest.mark.asyncio
 async def test_safety_pause_survives_runtime_restart(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'safety_restart.db'}")
     create_tables(engine)

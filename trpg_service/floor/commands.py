@@ -2,10 +2,13 @@ from dataclasses import dataclass
 from enum import StrEnum
 import re
 
+from trpg_service.runners.safety_matching import normalize_stop_signal
+
 
 class CommandKind(StrEnum):
     ENTRY = "entry"
     RUN_MANAGEMENT = "run-management"
+    SAFETY = "safety"
     UNKNOWN_SLASH = "unknown-slash"
     ORDINARY = "ordinary"
 
@@ -27,6 +30,10 @@ _ENTRY_STAGES = {
 }
 _BUILD_WORKBENCH_COMMANDS = {"/create world", "/build world", "/start world"}
 _RUN_MANAGEMENT_COMMANDS = {"/join", "/leave", "/status", "/go", "/swap"}
+STRUCTURED_STOP_SIGNALS = frozenset(
+    normalize_stop_signal(value)
+    for value in {"/x-card", "/xcard", "x-card", "xcard", "x", "叫停", "暂停", "暫停"}
+)
 _ENTRY_RE = re.compile(r"^\s*(?P<first>\S+)\s+(?P<second>\S+)(?P<body>.*)$")
 
 
@@ -42,6 +49,8 @@ def classify_command(text: str) -> CommandDecision:
             body=body,
             normalized=normalized,
         )
+    if is_structured_safety_signal(stripped):
+        return CommandDecision(CommandKind.SAFETY, normalized=normalized)
     if normalized in _RUN_MANAGEMENT_COMMANDS or normalized.startswith("/swap "):
         return CommandDecision(CommandKind.RUN_MANAGEMENT, normalized=normalized)
     if stripped.startswith("/"):
@@ -65,6 +74,10 @@ def is_unknown_slash(text: str) -> bool:
 
 def is_run_management_command(text: str) -> bool:
     return classify_command(text).kind == CommandKind.RUN_MANAGEMENT
+
+
+def is_structured_safety_signal(text: str) -> bool:
+    return normalize_stop_signal(text.strip()) in STRUCTURED_STOP_SIGNALS
 
 
 def is_build_workbench_entry(text: str) -> bool:

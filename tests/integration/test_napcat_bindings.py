@@ -1830,7 +1830,7 @@ def test_napcat_go_replaces_output_that_hits_session_safety_line(tmp_path):
                 "raw_message": "/go",
             }
         )
-        blocked = receive_run_public_output(websocket)
+        blocked = websocket.receive_json()
 
     updated_run = client.get(f"/runs/{binding['runId']}").json()
     next_run_state = read_run_state_artifact(app, updated_run["currentRunArtifactId"])
@@ -1999,12 +1999,12 @@ def test_napcat_go_records_controls_without_sending_control_labels(tmp_path):
     assert control_state.phase_finished is True
 
 
-def test_napcat_private_safety_signal_waits_for_run_processing(tmp_path):
+def test_napcat_private_safety_signal_pauses_before_run_processing(tmp_path):
     app = create_app(
         settings=Settings(
             trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}",
             trpg_artifact_root=tmp_path / "artifacts",
-            fake_run_response="〔公开〕The room answers without preemptive safety handling.",
+            fake_run_response="〔公开〕This response must not be requested while paused.",
         )
     )
     prepared_bundle = write_prepared_bundle(tmp_path / "observatory.artifact-package.zip")
@@ -2054,8 +2054,14 @@ def test_napcat_private_safety_signal_waits_for_run_processing(tmp_path):
                 "raw_message": "X-card",
             }
         )
+        paused = websocket.receive_json()
+        assert paused["action"] == "send_group_msg"
+        assert "暂停" in paused["params"]["message"]
+        safety = app.state.floor_runtime.run_controls[binding["runId"]].safety
+        assert safety.active is True
+        assert safety.signal == "X-card"
+        assert safety.channel == "private"
         assert "748" not in app.state.floor_runtime.messages
-        assert app.state.floor_runtime.run_controls.get(binding["runId"]) is None
         websocket.send_json(
             {
                 "post_type": "message",
@@ -2066,12 +2072,13 @@ def test_napcat_private_safety_signal_waits_for_run_processing(tmp_path):
                 "raw_message": "/go",
             }
         )
-        public = receive_run_public_output(websocket)
+        blocked = websocket.receive_json()
 
-    assert public["params"]["message"] == "The room answers without preemptive safety handling."
-    assert app.state.floor_runtime.messages["747"].channel == "public"
-    assert app.state.floor_runtime.messages["748"].channel == "private"
-    assert app.state.floor_runtime.run_controls.get(binding["runId"]) is None
+    assert blocked["action"] == "send_group_msg"
+    assert "安全" in blocked["params"]["message"]
+    assert "747" not in app.state.floor_runtime.messages
+    assert "748" not in app.state.floor_runtime.messages
+    assert app.state.floor_runtime.run_controls[binding["runId"]].safety.active is True
 
 
 def test_napcat_custom_session_stop_signal_waits_for_run_processing(tmp_path):

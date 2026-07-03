@@ -368,18 +368,9 @@ class FloorRuntime:
         self._load_run_controls_if_needed(context.run_id)
         if event.scope == "private" and not self._has_private_run_context(event.user_id):
             return []
-        if (rewrite_instruction := self._safety_rewrite_instruction(text)) is not None:
-            return self._handle_safety_rewrite(event, context, rewrite_instruction)
-        if self._is_safety_rewind_request(text):
-            return self._handle_unsupported_safety_rewind(event, context)
-        if (review_note := self._safety_review_note(text)) is not None:
-            return self._handle_safety_review(event, context, review_note)
-        if self._is_safety_skip_request(text):
-            return self._handle_safety_skip(event, context)
-        if self._is_safety_resume_request(text):
-            return self._handle_safety_resume(event, context)
-        if self._is_safety_signal(text, context):
-            return self._handle_safety_signal(event, context, text)
+        safety_actions = self._safety_text_actions(event, context, text)
+        if safety_actions is not None:
+            return safety_actions
         if is_run_management_command(text):
             normalized_run_command = " ".join(text.strip().casefold().split())
         else:
@@ -564,11 +555,20 @@ class FloorRuntime:
         if context is None:
             return []
         self._load_run_controls_if_needed(context.run_id)
+        collected: list[dict] = []
         for event in events:
             if self._is_run_batch_trigger(event.text):
                 continue
+            safety_actions = self._safety_text_actions(event, context, event.text or "")
+            if safety_actions is not None:
+                collected.extend(safety_actions)
+                continue
+            if self._safety_pause_active(context.run_id):
+                continue
             if event.message_id is not None and event.message_id not in self.messages:
                 self._record_message(event, context)
+        if collected:
+            return collected
         if self._safety_pause_active(context.run_id):
             return self._safety_pause_message(trigger, context)
         return await self._settle(trigger, context)
@@ -743,6 +743,42 @@ class FloorRuntime:
 
     def _is_safety_signal(self, text: str, context: RuntimeContext) -> bool:
         return self._safety_pause_controller.is_signal(text, context)
+
+    def is_safety_signal_event(self, event: NormalizedNapCatEvent) -> bool:
+        if event.text is None or not event.text.strip():
+            return False
+        context = self._context_for(event)
+        if context is None:
+            return False
+        self._load_run_controls_if_needed(context.run_id)
+        return self._is_safety_signal(event.text, context)
+
+    def is_safety_pause_active_event(self, event: NormalizedNapCatEvent) -> bool:
+        context = self._context_for(event)
+        if context is None:
+            return False
+        self._load_run_controls_if_needed(context.run_id)
+        return self._safety_pause_active(context.run_id)
+
+    def _safety_text_actions(
+        self,
+        event: NormalizedNapCatEvent,
+        context: RuntimeContext,
+        text: str,
+    ) -> list[dict] | None:
+        if (rewrite_instruction := self._safety_rewrite_instruction(text)) is not None:
+            return self._handle_safety_rewrite(event, context, rewrite_instruction)
+        if self._is_safety_rewind_request(text):
+            return self._handle_unsupported_safety_rewind(event, context)
+        if (review_note := self._safety_review_note(text)) is not None:
+            return self._handle_safety_review(event, context, review_note)
+        if self._is_safety_skip_request(text):
+            return self._handle_safety_skip(event, context)
+        if self._is_safety_resume_request(text):
+            return self._handle_safety_resume(event, context)
+        if self._is_safety_signal(text, context):
+            return self._handle_safety_signal(event, context, text)
+        return None
 
     def _session_stop_signals(self, context: RuntimeContext) -> set[str]:
         return self._safety_pause_controller._session_stop_signals(context)

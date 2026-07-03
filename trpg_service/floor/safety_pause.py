@@ -9,16 +9,11 @@ from zipfile import ZipFile
 
 from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
 from trpg_service.adapters.napcat.onebot_api import onebot_action
+from trpg_service.floor.commands import STRUCTURED_STOP_SIGNALS as _STRUCTURED_STOP_SIGNALS
 from trpg_service.runners.safety_matching import normalize_stop_signal
 
 if TYPE_CHECKING:
     from trpg_service.floor.runtime import RuntimeContext
-
-
-_STRUCTURED_STOP_SIGNALS = frozenset(
-    normalize_stop_signal(value)
-    for value in {"/x-card", "/xcard", "x-card", "xcard", "x", "叫停", "暂停", "暫停"}
-)
 
 
 @dataclass
@@ -139,6 +134,27 @@ class SafetyPauseController:
                 },
             )
         ]
+
+    def _reply(
+        self,
+        event: NormalizedNapCatEvent,
+        target_group_id: str | None,
+        message: str,
+    ) -> list[dict]:
+        if target_group_id is not None:
+            return self._group_message(target_group_id, message)
+        if event.scope == "private" and event.user_id is not None:
+            try:
+                user_id = int(event.user_id)
+            except (TypeError, ValueError):
+                return []
+            return [
+                onebot_action(
+                    "send_private_msg",
+                    {"user_id": user_id, "message": message},
+                )
+            ]
+        return []
 
     def _is_safety_resume_request(self, text: str) -> bool:
         normalized = text.strip().casefold()
@@ -306,9 +322,8 @@ class SafetyPauseController:
         context: RuntimeContext,
     ) -> list[dict]:
         target_group_id = event.group_id or context.platform_group_id
-        if target_group_id is None:
-            return []
-        return self._group_message(
+        return self._reply(
+            event,
             target_group_id,
             "安全暂停仍在生效。本轮不会结算；请先确认是否继续、跳过或改写。",
         )
@@ -339,9 +354,11 @@ class SafetyPauseController:
         self.batcher.open_batches.pop(context.run_id, None)
         self._notify_change(context.run_id)
         target_group_id = event.group_id or context.platform_group_id
-        if target_group_id is None:
-            return []
-        return self._group_message(target_group_id, "已暂停。本轮待处理输入已清空，等待安全确认。")
+        return self._reply(
+            event,
+            target_group_id,
+            "已暂停。本轮待处理输入已清空，等待安全确认。",
+        )
 
     def _handle_safety_rewrite(
         self,
@@ -350,16 +367,14 @@ class SafetyPauseController:
         instruction: str,
     ) -> list[dict]:
         target_group_id = event.group_id or context.platform_group_id
-        if target_group_id is None:
-            return []
         if not self._safety_pause_active(context.run_id):
-            return self._group_message(target_group_id, "当前没有安全暂停。")
+            return self._reply(event, target_group_id, "当前没有安全暂停。")
         state = self.run_controls.setdefault(context.run_id, RunControlState())
         state.safety.active = False
         state.safety.resolution = "rewrite"
         state.safety.rewrite = instruction
         self._notify_change(context.run_id)
-        return self._group_message(target_group_id, "已记录改写方向，可以继续。")
+        return self._reply(event, target_group_id, "已记录改写方向，可以继续。")
 
     def _handle_unsupported_safety_rewind(
         self,
@@ -367,11 +382,10 @@ class SafetyPauseController:
         context: RuntimeContext,
     ) -> list[dict]:
         target_group_id = event.group_id or context.platform_group_id
-        if target_group_id is None:
-            return []
         if not self._safety_pause_active(context.run_id):
-            return self._group_message(target_group_id, "当前没有安全暂停。")
-        return self._group_message(
+            return self._reply(event, target_group_id, "当前没有安全暂停。")
+        return self._reply(
+            event,
             target_group_id,
             "不支持倒回。安全暂停仍在生效，请选择继续、跳过、改写或复盘。",
         )
@@ -383,15 +397,14 @@ class SafetyPauseController:
         note: str,
     ) -> list[dict]:
         target_group_id = event.group_id or context.platform_group_id
-        if target_group_id is None:
-            return []
         if not self._safety_pause_active(context.run_id):
-            return self._group_message(target_group_id, "当前没有安全暂停。")
+            return self._reply(event, target_group_id, "当前没有安全暂停。")
         state = self.run_controls.setdefault(context.run_id, RunControlState())
         state.safety.resolution = "review"
         state.safety.review_notes.append(note)
         self._notify_change(context.run_id)
-        return self._group_message(
+        return self._reply(
+            event,
             target_group_id,
             "已记录安全复盘。安全暂停仍在生效，请继续确认是继续、跳过或改写。",
         )
@@ -402,15 +415,13 @@ class SafetyPauseController:
         context: RuntimeContext,
     ) -> list[dict]:
         target_group_id = event.group_id or context.platform_group_id
-        if target_group_id is None:
-            return []
         if not self._safety_pause_active(context.run_id):
-            return self._group_message(target_group_id, "当前没有安全暂停。")
+            return self._reply(event, target_group_id, "当前没有安全暂停。")
         state = self.run_controls.setdefault(context.run_id, RunControlState())
         state.safety.active = False
         state.safety.resolution = "resume"
         self._notify_change(context.run_id)
-        return self._group_message(target_group_id, "安全暂停已解除，可以恢复继续。")
+        return self._reply(event, target_group_id, "安全暂停已解除，可以恢复继续。")
 
     def _handle_safety_skip(
         self,
@@ -418,12 +429,10 @@ class SafetyPauseController:
         context: RuntimeContext,
     ) -> list[dict]:
         target_group_id = event.group_id or context.platform_group_id
-        if target_group_id is None:
-            return []
         if not self._safety_pause_active(context.run_id):
-            return self._group_message(target_group_id, "当前没有安全暂停。")
+            return self._reply(event, target_group_id, "当前没有安全暂停。")
         state = self.run_controls.setdefault(context.run_id, RunControlState())
         state.safety.active = False
         state.safety.resolution = "skip"
         self._notify_change(context.run_id)
-        return self._group_message(target_group_id, "已跳过刚才触发安全暂停的内容，可以继续。")
+        return self._reply(event, target_group_id, "已跳过刚才触发安全暂停的内容，可以继续。")
