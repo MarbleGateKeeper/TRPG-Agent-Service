@@ -1651,6 +1651,9 @@ def _parse_patch_path(path: str) -> tuple[str | int, ...] | None:
     return tuple(tokens)
 
 
+parse_patch_path = _parse_patch_path
+
+
 def _paths_overlap(path: str, other_path: str) -> bool:
     path_tokens = _parse_patch_path(path)
     other_tokens = _parse_patch_path(other_path)

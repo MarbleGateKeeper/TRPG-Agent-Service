@@ -1,3 +1,5 @@
+from trpg_service.runners.run_state_validation import parse_patch_path as _parse_patch_path
+
 _ALLOWED_EDIT_PREFIXES = (
     "worldState.overlay.",
     "position.",
@@ -10,6 +12,7 @@ _ALLOWED_EDIT_PREFIXES = (
     "entityRelations",
 )
 _MEMORY_LIST_ITEM_SET_ROOTS = frozenset({"pending", "focusMemory", "foreshadowState"})
+_ENTITY_RELATIONS_COLLECTIONS = frozenset({"entities", "relations"})
 
 
 def apply_run_state_patch(run_state: dict, patch: dict, turn_seq: int | None = None) -> None:
@@ -57,7 +60,7 @@ def _apply_edit(run_state: dict, edit: dict) -> None:
     if parent is None:
         return
     if op == "set":
-        if isinstance(parent, list) and not _is_memory_root_item_set_path(path):
+        if isinstance(parent, list) and not _is_list_item_set_allowed(path):
             return
         parent[key] = edit.get("value")
     elif op == "add":
@@ -74,11 +77,20 @@ def _path_is_allowed(path: str) -> bool:
     return any(path == prefix or path.startswith(prefix) for prefix in _ALLOWED_EDIT_PREFIXES)
 
 
-def _is_memory_root_item_set_path(path: str) -> bool:
+def _is_list_item_set_allowed(path: str) -> bool:
     parts = _parse_patch_path(path)
-    if not parts or parts[0] not in _MEMORY_LIST_ITEM_SET_ROOTS:
+    if not parts:
         return False
-    return len(parts) == 2 and _list_index_from_path_part(parts[1]) is not None
+    root = parts[0]
+    if root in _MEMORY_LIST_ITEM_SET_ROOTS:
+        return len(parts) == 2 and _list_index_from_path_part(parts[1]) is not None
+    if root == "entityRelations":
+        return (
+            len(parts) == 3
+            and parts[1] in _ENTITY_RELATIONS_COLLECTIONS
+            and _list_index_from_path_part(parts[2]) is not None
+        )
+    return False
 
 
 def _resolve_parent(root: dict, path: str) -> tuple[dict | list | None, str | int]:
@@ -117,36 +129,7 @@ def _resolve_parent(root: dict, path: str) -> tuple[dict | list | None, str | in
     return current, parts[-1]
 
 
-def _parse_patch_path(path: str) -> list[str | int] | None:
-    if not path:
-        return None
-    tokens: list[str | int] = []
-    for segment in path.split("."):
-        if not segment:
-            return None
-        bracket_index = segment.find("[")
-        if bracket_index == -1:
-            tokens.append(segment)
-            continue
-        if bracket_index == 0:
-            return None
-        tokens.append(segment[:bracket_index])
-        cursor = bracket_index
-        while cursor < len(segment):
-            if segment[cursor] != "[":
-                return None
-            close_index = segment.find("]", cursor + 1)
-            if close_index == -1:
-                return None
-            index_text = segment[cursor + 1 : close_index]
-            if not index_text.isdigit():
-                return None
-            tokens.append(int(index_text))
-            cursor = close_index + 1
-    return tokens
-
-
-def _path_step_requires_existing_list(parts: list[str | int], index: int) -> bool:
+def _path_step_requires_existing_list(parts: tuple[str | int, ...], index: int) -> bool:
     if index + 1 >= len(parts):
         return False
     return _list_index_from_path_part(parts[index + 1]) is not None
