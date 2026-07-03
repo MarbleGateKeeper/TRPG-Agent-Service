@@ -1000,6 +1000,64 @@ def test_parse_run_turn_output_carries_seat_authorization():
     assert output.seat_authorization.owner_seats("privateSafety") == {"s2"}
 
 
+def test_parse_run_turn_output_does_not_extend_authoritative_roster_with_owner_seat():
+    context = SimpleNamespace(
+        session={
+            "seats": [
+                {
+                    "seatId": "s1",
+                    "pcId": "pc1",
+                }
+            ],
+        },
+    )
+
+    output = parse_run_turn_output(
+        json.dumps(
+            {
+                "deliveries": [
+                    {
+                        "audience": "private",
+                        "seatKeys": ["s2"],
+                        "text": "Wrong roster target.",
+                    }
+                ]
+            }
+        ),
+        prepared_contexts=[context],
+        tool_results=[],
+        private_owner_seat_id="s2",
+    )
+
+    assert output.envelopes[0].owner_seat_id == "s2"
+    assert output.seat_authorization is not None
+    assert output.seat_authorization.known_seats == {"s1"}
+
+
+def test_parse_run_turn_output_extends_empty_legacy_authorization_with_owner_seat():
+    context = SimpleNamespace(session={})
+
+    output = parse_run_turn_output(
+        json.dumps(
+            {
+                "deliveries": [
+                    {
+                        "audience": "private",
+                        "seatKeys": ["s2"],
+                        "text": "Legacy runtime target.",
+                    }
+                ]
+            }
+        ),
+        prepared_contexts=[context],
+        tool_results=[],
+        private_owner_seat_id="s2",
+    )
+
+    assert output.seat_authorization is not None
+    assert output.seat_authorization.known_seats == {"s2"}
+
+
 def test_apply_safety_gate_drops_patch_when_line_is_hit():
     output = apply_safety_gate(
         RunTurnOutput(
@@ -2275,6 +2333,48 @@ async def test_run_turn_runner_withholds_public_output_that_reveals_private_cont
                             "op": "set",
                             "path": "position.location",
                             "value": "leaked-private-location",
+                        }
+                    ]
+                },
+            },
+            ensure_ascii=False,
+        )
+    )
+    runner = RunTurnRunner(provider=provider)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["prepared.storm-gate"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I listen."}],
+        prepared_bundle_paths=[package],
+    )
+
+    assert [envelope.kind for envelope in output.envelopes] == ["gm-only"]
+    assert "PRIVATE_S1_SENTINEL" not in output.envelopes[0].text
+    assert output.run_state_patch is None
+    assert output.numeric_fallback_trace == []
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_withholds_patch_that_reveals_private_context(
+    tmp_path,
+):
+    package = _prepared_session_package(tmp_path)
+    provider = RecordingProvider(
+        json.dumps(
+            {
+                "deliveries": [
+                    {
+                        "audience": "public",
+                        "text": "No visible leak.",
+                    }
+                ],
+                "runStatePatch": {
+                    "edits": [
+                        {
+                            "op": "set",
+                            "path": "worldState.overlay.secret",
+                            "value": "PRIVATE_S1_SENTINEL",
                         }
                     ]
                 },

@@ -836,6 +836,75 @@ async def test_go_does_not_deliver_or_persist_public_private_context_leak(tmp_pa
 
 
 @pytest.mark.asyncio
+async def test_go_does_not_persist_patch_private_context_leak(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'patch_private_leak.db'}")
+    create_tables(engine)
+    artifact_root = tmp_path / "artifacts"
+    run_state = base_run_state(
+        party=[
+            {"id": "pc1", "name": "Lin", "seatId": "s1"},
+            {"id": "pc2", "name": "Mo", "seatId": "s2"},
+        ]
+    )
+    with session_scope(engine) as session:
+        run, _artifact = create_run_from_state(session, tmp_path, run_state)
+        run_id = run.id
+        table_id = run.table_id
+    prepared_package = _prepared_session_package(tmp_path)
+    sentinel = "PRIVATE_S1_SENTINEL"
+    runtime = FloorRuntime(
+        provider=FakeModelProvider(
+            {
+                "run": json.dumps(
+                    {
+                        "deliveries": [
+                            {
+                                "audience": "public",
+                                "text": "No visible leak.",
+                            }
+                        ],
+                        "runStatePatch": {
+                            "edits": [
+                                {
+                                    "op": "set",
+                                    "path": "worldState.overlay.privateLeak",
+                                    "value": sentinel,
+                                }
+                            ]
+                        },
+                    },
+                    ensure_ascii=False,
+                )
+            }
+        ),
+        table_id=table_id,
+        run_id=run_id,
+        input_artifact_ids=["prepared.storm-gate"],
+        artifact_path_resolver=lambda artifact_id: prepared_package,
+        run_state_store=DatabaseRunStateStore(engine, artifact_root),
+    )
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I listen.", user_id=200, message_id=301))
+
+    actions = await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
+
+    assert actions == []
+    [item] = list(runtime.outbox.items.values())
+    assert item.delivery.kind == "audit-only"
+    with session_scope(engine) as session:
+        persisted_run = get_run(session, run_id)
+        artifact = get_artifact(session, persisted_run.current_run_artifact_id)
+        assert artifact is not None
+        with ZipFile(artifact.path, "r") as archive:
+            artifact_text = "".join(
+                archive.read(name).decode("utf-8")
+                for name in archive.namelist()
+                if name.endswith(".json")
+            )
+    assert sentinel not in artifact_text
+
+
+@pytest.mark.asyncio
 async def test_go_reopens_batch_and_delivers_nothing_when_state_store_holds():
     run_state_store = HoldingRunStateStore()
     runtime = FloorRuntime(

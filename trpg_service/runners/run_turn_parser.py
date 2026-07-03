@@ -24,9 +24,9 @@ def parse_run_turn_output(
         else None
     )
     if private_owner_seat_id is not None:
-        seat_authorization = seat_authorization_with_known_seats(
+        seat_authorization = _seat_authorization_with_private_owner_fallback(
             seat_authorization,
-            [private_owner_seat_id],
+            private_owner_seat_id,
         )
     structured = _parse_structured_output(
         text,
@@ -237,6 +237,21 @@ def _normalized_private_owner_seat_id(value: str | None) -> str | None:
         return None
     stripped = value.strip()
     return stripped or None
+
+
+def _seat_authorization_with_private_owner_fallback(
+    seat_authorization,
+    private_owner_seat_id: str,
+):
+    if (
+        seat_authorization is not None
+        and (seat_authorization.known_seats or seat_authorization.owners_by_content)
+    ):
+        return seat_authorization
+    return seat_authorization_with_known_seats(
+        seat_authorization,
+        [private_owner_seat_id],
+    )
 
 
 def _pc_id_to_seat_key(prepared_contexts: list) -> dict[str, str]:

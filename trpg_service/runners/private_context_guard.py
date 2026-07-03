@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+import json
 import re
 from typing import Any
 
@@ -18,6 +19,17 @@ PRIVATE_CONTEXT_LEAK_MESSAGE = (
     "Private-context output withheld for seat privacy."
 )
 _MIN_PRIVATE_FRAGMENT_CHARS = 8
+_MIN_SENSITIVE_FIELD_FRAGMENT_CHARS = 2
+_SENSITIVE_PRIVATE_CONTEXT_KEYS = frozenset(
+    {
+        "goal",
+        "hiddenRole",
+        "privateSafety",
+        "seatNotes",
+        "secretObjective",
+        "winsIf",
+    }
+)
 _SKIPPED_PRIVATE_CONTEXT_KEYS = frozenset(
     {
         "memberId",
@@ -58,10 +70,24 @@ def apply_private_context_leak_gate(
         else:
             checked_envelopes.append(envelope)
 
+    blocked = blocked or _payload_leaks_private_context(
+        output.run_state_patch,
+        terms,
+    )
+    blocked = blocked or _payload_leaks_private_context(
+        output.numeric_fallback_trace,
+        terms,
+    )
+
     if not blocked:
         return output
     return RunTurnOutput(
-        envelopes=checked_envelopes,
+        envelopes=[
+            AudienceEnvelope(
+                kind="gm-only",
+                text=PRIVATE_CONTEXT_LEAK_MESSAGE,
+            )
+        ],
         seat_authorization=output.seat_authorization,
         run_state_patch=None,
         numeric_fallback_trace=[],
@@ -95,32 +121,52 @@ def _text_leaks_private_context(
     return any(term_matches(normalized, term) for term in terms)
 
 
+def _payload_leaks_private_context(
+    payload: Any,
+    terms: tuple[CompiledSafetyTerm, ...],
+) -> bool:
+    if payload is None:
+        return False
+    try:
+        text = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    except (TypeError, ValueError, OverflowError):
+        text = str(payload)
+    return _text_leaks_private_context(text, terms)
+
+
 def _private_context_fragments(private_context: dict) -> tuple[str, ...]:
     fragments: list[str] = []
-    for value in _private_string_values(private_context):
-        fragments.extend(_fragments_from_string(value))
+    for value, sensitive in _private_string_values(private_context):
+        fragments.extend(_fragments_from_string(value, sensitive=sensitive))
     return tuple(dict.fromkeys(fragments))
 
 
-def _private_string_values(value: Any, *, key: str | None = None) -> Iterable[str]:
+def _private_string_values(
+    value: Any,
+    *,
+    key: str | None = None,
+    sensitive: bool = False,
+) -> Iterable[tuple[str, bool]]:
     if key in _SKIPPED_PRIVATE_CONTEXT_KEYS:
         return
+    sensitive = sensitive or key in _SENSITIVE_PRIVATE_CONTEXT_KEYS
     if isinstance(value, str):
-        yield value
+        yield value, sensitive
         return
     if isinstance(value, dict):
         for child_key, child_value in value.items():
             yield from _private_string_values(
                 child_value,
                 key=child_key if isinstance(child_key, str) else None,
+                sensitive=sensitive,
             )
         return
     if isinstance(value, list):
         for item in value:
-            yield from _private_string_values(item)
+            yield from _private_string_values(item, sensitive=sensitive)
 
 
-def _fragments_from_string(text: str) -> list[str]:
+def _fragments_from_string(text: str, *, sensitive: bool) -> list[str]:
     stripped = text.strip()
     if not stripped:
         return []
@@ -138,9 +184,22 @@ def _fragments_from_string(text: str) -> list[str]:
     return [
         candidate
         for candidate in dict.fromkeys(candidates)
-        if _is_meaningful_private_fragment(candidate)
+        if _is_meaningful_private_fragment(candidate, sensitive=sensitive)
     ]
 
 
-def _is_meaningful_private_fragment(text: str) -> bool:
-    return len(str(nfkc_normalize(text))) >= _MIN_PRIVATE_FRAGMENT_CHARS
+def _is_meaningful_private_fragment(text: str, *, sensitive: bool) -> bool:
+    normalized = str(nfkc_normalize(text))
+    if len(normalized) >= _MIN_PRIVATE_FRAGMENT_CHARS:
+        return True
+    if not sensitive or len(normalized) < _MIN_SENSITIVE_FIELD_FRAGMENT_CHARS:
+        return False
+    return _contains_cjk(normalized) or _contains_high_signal_ascii(normalized)
+
+
+def _contains_cjk(text: str) -> bool:
+    return any("\u4e00" <= character <= "\u9fff" for character in text)
+
+
+def _contains_high_signal_ascii(text: str) -> bool:
+    return bool(re.search(r"[a-z]", text) and re.search(r"[0-9_-]", text))
