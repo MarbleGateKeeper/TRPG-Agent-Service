@@ -151,7 +151,6 @@ def validate_run_state_patch(
                 rule_trace_entries=rule_trace_entries,
             )
         )
-        _apply_entity_relations_projection(projected_relations, edit, path_tokens)
 
     if semantic_issues:
         return _rejected_result(semantic_issues)
@@ -569,7 +568,13 @@ def _validate_content_extensions_shape(
 def _initial_entity_relations_projection(run_state: dict) -> dict:
     entities = _entity_relations_collection(run_state, "entities")
     relations = _entity_relations_collection(run_state, "relations")
+    subtree = run_state.get(_ENTITY_RELATIONS_ROOT)
+    state = deepcopy(subtree) if isinstance(subtree, dict) else {
+        "entities": [],
+        "relations": [],
+    }
     return {
+        "state": state,
         "entity_ids": {
             item["id"]
             for item in entities
@@ -603,88 +608,161 @@ def _validate_entity_relations_edit(
     if (
         not path_tokens
         or path_tokens[0] != _ENTITY_RELATIONS_ROOT
-        or len(path_tokens) < 2
     ):
         return None
+    if len(path_tokens) == 1:
+        candidate = _project_entity_relations_state(
+            projected_relations["state"],
+            edit,
+            path_tokens,
+        )
+        if candidate is None:
+            return _relation_invalid_shape_issue(
+                edit,
+                "Entity Relation State root edits must set an object.",
+            )
+        issue = _validate_entity_relations_state(
+            candidate,
+            run_state,
+            edit,
+            path_tokens,
+            rule_trace_entries,
+        )
+        if issue is not None:
+            return issue
+        projected_relations["state"] = candidate
+        _sync_entity_relations_projection(projected_relations, candidate)
+        return None
+
     collection = path_tokens[1]
     if collection not in _ENTITY_RELATIONS_COLLECTIONS:
         return None
 
-    if (
-        len(path_tokens) == 4
-        and path_tokens[1] == "relations"
-        and isinstance(path_tokens[2], int)
-        and isinstance(path_tokens[3], str)
-    ):
-        field = path_tokens[3]
-        if field == "disposition":
-            return _validate_relation_disposition_value(
-                edit,
-                edit["value"],
-                rule_trace_entries,
-            )
-        if field == "since_turn":
-            relation_id = _relation_id_for_index(run_state, path_tokens[2])
-            return _validate_relation_since_turn_value(
-                run_state,
-                edit,
-                relation_id,
-                edit["value"],
-            )
-
-    records = _relation_records_from_edit(edit, path_tokens)
-    seen_ids: set[str] = set()
-    for record in records:
-        if collection == "entities":
-            issue = _validate_entity_relation_entity_record(
-                edit,
-                path_tokens,
-                record,
-                projected_relations,
-                seen_ids,
-            )
-        else:
-            issue = _validate_entity_relation_relation_record(
-                run_state,
-                edit,
-                path_tokens,
-                record,
-                projected_relations,
-                seen_ids,
-            )
-        if issue is not None:
-            return issue
-        record_id = record.get("id")
-        if isinstance(record_id, str):
-            seen_ids.add(record_id)
+    candidate = _project_entity_relations_state(
+        projected_relations["state"],
+        edit,
+        path_tokens,
+    )
+    if candidate is None:
+        return _relation_invalid_shape_issue(
+            edit,
+            "Entity Relation State edits must target the root, a collection, a record, or a schema field.",
+        )
+    issue = _validate_entity_relations_state(
+        candidate,
+        run_state,
+        edit,
+        path_tokens,
+        rule_trace_entries,
+    )
+    if issue is not None:
+        return issue
+    projected_relations["state"] = candidate
+    _sync_entity_relations_projection(projected_relations, candidate)
     return None
 
 
-def _relation_records_from_edit(
+def _project_entity_relations_state(
+    current_state: dict,
     edit: dict,
     path_tokens: tuple[str | int, ...],
-) -> list[dict]:
+) -> dict | None:
+    candidate = deepcopy(current_state if isinstance(current_state, dict) else {})
+    candidate.setdefault("entities", [])
+    candidate.setdefault("relations", [])
     op = edit["op"]
     value = edit["value"]
-    at_collection = len(path_tokens) == 2
-    at_collection_item = len(path_tokens) == 3 and isinstance(path_tokens[2], int)
 
-    if at_collection and op == "add" and isinstance(value, dict):
-        return [value]
-    if at_collection and op == "set" and _is_list_of_objects(value):
-        return list(value)
-    if at_collection_item and op == "set" and isinstance(value, dict):
-        return [value]
-    return []
+    if path_tokens == (_ENTITY_RELATIONS_ROOT,):
+        return deepcopy(value) if op == "set" and isinstance(value, dict) else None
+
+    if len(path_tokens) < 2 or path_tokens[1] not in _ENTITY_RELATIONS_COLLECTIONS:
+        return None
+    collection_name = path_tokens[1]
+    collection = candidate.get(collection_name)
+    if not isinstance(collection, list):
+        return None
+
+    if len(path_tokens) == 2:
+        if op == "add":
+            collection.append(deepcopy(value))
+            return candidate
+        if op == "set" and isinstance(value, list):
+            candidate[collection_name] = deepcopy(value)
+            return candidate
+        return None
+
+    index = path_tokens[2] if len(path_tokens) >= 3 else None
+    if not isinstance(index, int) or not 0 <= index < len(collection):
+        return None
+
+    if len(path_tokens) == 3:
+        if op != "set" or not isinstance(value, dict):
+            return None
+        collection[index] = deepcopy(value)
+        return candidate
+
+    if len(path_tokens) == 4:
+        field = path_tokens[3]
+        if op != "set" or not isinstance(field, str):
+            return None
+        record = collection[index]
+        if not isinstance(record, dict):
+            return None
+        record[field] = deepcopy(value)
+        return candidate
+
+    return None
 
 
-def _validate_entity_relation_entity_record(
+def _validate_entity_relations_state(
+    state: dict,
+    run_state: dict,
     edit: dict,
     path_tokens: tuple[str | int, ...],
-    record: dict,
-    projected_relations: dict,
+    rule_trace_entries: tuple[dict, ...],
+) -> RunStatePatchIssue | None:
+    if not isinstance(state, dict) or set(state) - _ENTITY_RELATIONS_COLLECTIONS:
+        return _relation_invalid_shape_issue(edit, "Entity Relation State root is malformed.")
+    entities = state.get("entities")
+    relations = state.get("relations")
+    if not isinstance(entities, list) or not isinstance(relations, list):
+        return _relation_invalid_shape_issue(edit, "Entity Relation State collections must be lists.")
+
+    entity_ids: set[str] = set()
+    for entity in entities:
+        issue = _validate_projected_entity_record(edit, entity, entity_ids)
+        if issue is not None:
+            return issue
+        entity_ids.add(entity["id"])
+
+    relation_ids: set[str] = set()
+    current_since_turns = _current_relation_since_turn_by_id(run_state)
+    for relation_index, relation in enumerate(relations):
+        issue = _validate_projected_relation_record(
+            edit,
+            relation,
+            relation_index,
+            len(relations),
+            relation_ids,
+            entity_ids,
+            current_since_turns,
+            path_tokens,
+            rule_trace_entries,
+        )
+        if issue is not None:
+            return issue
+        relation_ids.add(relation["id"])
+    return None
+
+
+def _validate_projected_entity_record(
+    edit: dict,
+    record: Any,
     seen_ids: set[str],
 ) -> RunStatePatchIssue | None:
+    if not isinstance(record, dict) or set(record) - {"id", "type", "name", "attrs"}:
+        return _relation_invalid_shape_issue(edit, "Entity Relation State entity records are malformed.")
     record_id = record.get("id")
     entity_type = record.get("type")
     if (
@@ -699,25 +777,25 @@ def _validate_entity_relation_entity_record(
     attrs = record.get("attrs")
     if attrs is not None and not _is_flat_scalar_dict(attrs):
         return _relation_invalid_shape_issue(edit, "Entity Relation State entity attrs must be flat scalars.")
-    if record_id in seen_ids or _entity_relation_id_conflicts(
-        projected_relations,
-        "entities",
-        edit["op"],
-        path_tokens,
-        record_id,
-    ):
+    if record_id in seen_ids:
         return _relation_duplicate_id_issue(edit)
     return None
 
 
-def _validate_entity_relation_relation_record(
-    run_state: dict,
+def _validate_projected_relation_record(
     edit: dict,
-    path_tokens: tuple[str | int, ...],
-    record: dict,
-    projected_relations: dict,
+    record: Any,
+    relation_index: int,
+    relation_count: int,
     seen_ids: set[str],
+    entity_ids: set[str],
+    current_since_turns: dict[str, int],
+    path_tokens: tuple[str | int, ...],
+    rule_trace_entries: tuple[dict, ...],
 ) -> RunStatePatchIssue | None:
+    allowed_keys = {"id", "from", "to", "type", "disposition", "since_turn", "notes"}
+    if not isinstance(record, dict) or set(record) - allowed_keys:
+        return _relation_invalid_shape_issue(edit, "Entity Relation State relation records are malformed.")
     record_id = record.get("id")
     relation_type = record.get("type")
     if (
@@ -731,7 +809,6 @@ def _validate_entity_relation_relation_record(
         return _relation_invalid_shape_issue(edit, "Entity Relation State relation records are malformed.")
     if relation_type not in _ALLOWED_RELATION_TYPES:
         return _relation_type_not_allowed_issue(edit)
-    entity_ids = projected_relations["entity_ids"]
     if record["from"] not in entity_ids or record["to"] not in entity_ids:
         return _relation_dangling_ref_issue(edit)
     if "disposition" in record:
@@ -739,103 +816,71 @@ def _validate_entity_relation_relation_record(
             edit,
             record.get("disposition"),
             rule_trace_entries,
+            require_trace=_edit_touches_relation_disposition(
+                edit,
+                path_tokens,
+                relation_index,
+                relation_count,
+            ),
         )
         if disposition_issue is not None:
             return disposition_issue
     since_turn_issue = _validate_relation_since_turn_value(
-        run_state,
-        edit,
-        record_id,
-        record.get("since_turn"),
+        run_state={},
+        edit=edit,
+        relation_id=None,
+        value=record.get("since_turn"),
     )
     if since_turn_issue is not None:
         return since_turn_issue
+    current_since_turn = current_since_turns.get(record_id)
+    if _is_non_negative_int(current_since_turn) and record["since_turn"] < current_since_turn:
+        return _relation_since_turn_regression_issue(edit)
     if "notes" in record and not isinstance(record.get("notes"), str):
-        return _relation_invalid_shape_issue(
-            edit,
-            "Entity Relation State relation notes must be text.",
-        )
-    if record_id in seen_ids or _entity_relation_id_conflicts(
-        projected_relations,
-        "relations",
-        edit["op"],
-        path_tokens,
-        record_id,
-    ):
+        return _relation_invalid_shape_issue(edit, "Entity Relation State relation notes must be text.")
+    if record_id in seen_ids:
         return _relation_duplicate_id_issue(edit)
     return None
 
 
-def _entity_relation_id_conflicts(
-    projected_relations: dict,
-    collection: str,
-    op: str,
-    path_tokens: tuple[str | int, ...],
-    record_id: str,
-) -> bool:
-    if len(path_tokens) == 2:
-        return op != "set" and record_id in projected_relations[_projection_id_key(collection)]
+def _sync_entity_relations_projection(projected_relations: dict, state: dict) -> None:
+    entities = state.get("entities")
+    relations = state.get("relations")
+    entity_list = entities if isinstance(entities, list) else []
+    relation_list = relations if isinstance(relations, list) else []
+    projected_relations["entity_ids"] = {
+        item["id"]
+        for item in entity_list
+        if isinstance(item, dict) and isinstance(item.get("id"), str)
+    }
+    projected_relations["relation_ids"] = {
+        item["id"]
+        for item in relation_list
+        if isinstance(item, dict) and isinstance(item.get("id"), str)
+    }
+    projected_relations["entity_ids_by_index"] = _ids_by_index(entity_list)
+    projected_relations["relation_ids_by_index"] = _ids_by_index(relation_list)
 
-    if len(path_tokens) == 3 and isinstance(path_tokens[2], int):
-        old_id = projected_relations[_projection_index_key(collection)].get(path_tokens[2])
-        return record_id != old_id and record_id in projected_relations[
-            _projection_id_key(collection)
-        ]
 
-    return record_id in projected_relations[_projection_id_key(collection)]
-
-
-def _apply_entity_relations_projection(
-    projected_relations: dict,
+def _edit_touches_relation_disposition(
     edit: dict,
     path_tokens: tuple[str | int, ...],
-) -> None:
-    if (
-        not path_tokens
-        or path_tokens[0] != _ENTITY_RELATIONS_ROOT
-        or len(path_tokens) < 2
-        or path_tokens[1] not in _ENTITY_RELATIONS_COLLECTIONS
-    ):
-        return
-
-    collection = path_tokens[1]
-    records = _relation_records_from_edit(edit, path_tokens)
-    if not records:
-        return
-
-    id_key = _projection_id_key(collection)
-    index_key = _projection_index_key(collection)
-    if len(path_tokens) == 2 and edit["op"] == "set":
-        projected_relations[id_key] = {
-            record["id"]
-            for record in records
-            if isinstance(record.get("id"), str)
-        }
-        projected_relations[index_key] = _ids_by_index(records)
-        return
-
-    if len(path_tokens) == 3 and isinstance(path_tokens[2], int):
-        old_id = projected_relations[index_key].get(path_tokens[2])
-        if old_id is not None:
-            projected_relations[id_key].discard(old_id)
-        record_id = records[0].get("id")
-        if isinstance(record_id, str):
-            projected_relations[id_key].add(record_id)
-            projected_relations[index_key][path_tokens[2]] = record_id
-        return
-
-    for record in records:
-        record_id = record.get("id")
-        if isinstance(record_id, str):
-            projected_relations[id_key].add(record_id)
-
-
-def _projection_id_key(collection: str) -> str:
-    return "entity_ids" if collection == "entities" else "relation_ids"
-
-
-def _projection_index_key(collection: str) -> str:
-    return "entity_ids_by_index" if collection == "entities" else "relation_ids_by_index"
+    relation_index: int,
+    relation_count: int,
+) -> bool:
+    if path_tokens == (_ENTITY_RELATIONS_ROOT,):
+        return True
+    if len(path_tokens) < 2 or path_tokens[1] != "relations":
+        return False
+    if len(path_tokens) == 2:
+        if edit["op"] == "add":
+            return relation_index == relation_count - 1
+        return edit["op"] == "set"
+    if len(path_tokens) == 3:
+        return path_tokens[2] == relation_index
+    if len(path_tokens) == 4:
+        return path_tokens[2] == relation_index and path_tokens[3] == "disposition"
+    return False
 
 
 def _relation_invalid_shape_issue(edit: dict, message: str) -> RunStatePatchIssue:
@@ -878,6 +923,8 @@ def _validate_relation_disposition_value(
     edit: dict,
     value: Any,
     rule_trace_entries: tuple[dict, ...],
+    *,
+    require_trace: bool = True,
 ) -> RunStatePatchIssue | None:
     if (
         not _is_number(value)
@@ -890,7 +937,7 @@ def _validate_relation_disposition_value(
             message="Entity Relation State disposition must be numeric and between -100 and 100.",
             edit=edit,
         )
-    if not _has_relation_numeric_trace_for(edit["path"], rule_trace_entries):
+    if require_trace and not _has_relation_numeric_trace_for(edit["path"], rule_trace_entries):
         return RunStatePatchIssue(
             reason=RUN_STATE_PATCH_RELATION_MISSING_NUMERIC_TRACE,
             path=edit["path"],

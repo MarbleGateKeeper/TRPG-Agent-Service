@@ -4,6 +4,7 @@ from tests.unit.test_run_state_patch_validation import (
     make_known_refs,
     make_run_state,
 )
+from trpg_service.runners.rule_routing import numeric_fallback_routing
 from trpg_service.runners.run_state_validation import (
     RUN_STATE_PATCH_RELATION_DANGLING_REF,
     RUN_STATE_PATCH_RELATION_DISPOSITION_OUT_OF_RANGE,
@@ -12,6 +13,7 @@ from trpg_service.runners.run_state_validation import (
     RUN_STATE_PATCH_RELATION_MISSING_NUMERIC_TRACE,
     RUN_STATE_PATCH_RELATION_SINCE_TURN_REGRESSION,
     RUN_STATE_PATCH_RELATION_TYPE_NOT_ALLOWED,
+    RunStateInvariantContext,
     RunStatePatchValidator,
 )
 
@@ -157,6 +159,125 @@ def test_accepts_atomic_add_entity_then_relation():
     assert_result_contract(result)
     assert result.ok is True
     assert result.accepted_patch == patch
+
+
+def test_accepts_whole_relation_record_with_disposition_numeric_trace():
+    patch = {
+        "edits": [
+            {
+                "op": "add",
+                "path": "entityRelations.relations",
+                "value": {
+                    "id": "rel.new-trust",
+                    "from": "npc.warden",
+                    "to": "faction.party",
+                    "type": "disposition",
+                    "disposition": 10,
+                    "since_turn": 5,
+                },
+            }
+        ],
+        "ruleTrace": _numeric_trace("entityRelations.relations", None, 10),
+    }
+    result = validate(seeded_relation_state(), patch)
+    assert_result_contract(result)
+    assert result.ok is True
+
+
+def test_rejects_whole_relation_record_disposition_without_numeric_trace():
+    patch = {
+        "edits": [
+            {
+                "op": "add",
+                "path": "entityRelations.relations",
+                "value": {
+                    "id": "rel.new-trust",
+                    "from": "npc.warden",
+                    "to": "faction.party",
+                    "type": "disposition",
+                    "disposition": 10,
+                    "since_turn": 5,
+                },
+            }
+        ]
+    }
+    result = validate(seeded_relation_state(), patch)
+    assert_result_contract(result)
+    assert result.ok is False
+    assert RUN_STATE_PATCH_RELATION_MISSING_NUMERIC_TRACE in result.reasons
+
+
+def test_rejects_relation_field_edit_that_creates_dangling_ref():
+    patch = {
+        "edits": [
+            {
+                "op": "set",
+                "path": "entityRelations.relations[0].from",
+                "value": "npc.missing",
+            }
+        ]
+    }
+    result = validate(seeded_relation_state(), patch)
+    assert result.ok is False
+    assert RUN_STATE_PATCH_RELATION_DANGLING_REF in result.reasons
+
+
+def test_rejects_entity_collection_replacement_that_leaves_dangling_relation():
+    patch = {
+        "edits": [
+            {
+                "op": "set",
+                "path": "entityRelations.entities",
+                "value": [
+                    {"id": "npc.warden", "type": "npc", "name": "Warden Kessler"},
+                ],
+            }
+        ]
+    }
+    result = validate(seeded_relation_state(), patch)
+    assert result.ok is False
+    assert RUN_STATE_PATCH_RELATION_DANGLING_REF in result.reasons
+
+
+def test_rejects_malformed_entity_relations_root_replacement():
+    patch = {
+        "edits": [
+            {
+                "op": "set",
+                "path": "entityRelations",
+                "value": {"entities": "bad", "relations": []},
+            }
+        ]
+    }
+    result = validate(seeded_relation_state(), patch)
+    assert result.ok is False
+    assert RUN_STATE_PATCH_RELATION_INVALID_SHAPE in result.reasons
+
+
+def test_rejects_unknown_relation_numeric_field_in_actual_numeric_routing_pipeline():
+    patch = {
+        "edits": [
+            {
+                "op": "set",
+                "path": "entityRelations.relations[0].unknownScore",
+                "value": 99,
+            }
+        ]
+    }
+    routing = numeric_fallback_routing(patch, rule_abis=[])
+    assert routing.derived_numeric_paths == ()
+
+    result = RunStatePatchValidator().validate(
+        run_state=seeded_relation_state(),
+        patch=patch,
+        context=RunStateInvariantContext(
+            known_scene_ids=frozenset(make_known_refs()["scenes"]),
+            known_location_ids=frozenset(make_known_refs()["locations"]),
+            numeric_edit_paths=frozenset(routing.derived_numeric_paths),
+        ),
+    )
+    assert result.ok is False
+    assert RUN_STATE_PATCH_RELATION_INVALID_SHAPE in result.reasons
 
 
 def test_rejects_disposition_above_range():
