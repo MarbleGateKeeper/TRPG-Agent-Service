@@ -341,6 +341,11 @@ class StageMaterialTools:
             manifest = reader.manifest()
             audience = _audience_context_for_artifact(artifact, request, workspace)
             members = reader.members(audience)
+            read_plan_entries = _read_plan_entries_by_ref(
+                reader,
+                audience,
+                _artifact_package_summary_profile(request, manifest),
+            )
         except (ArtifactPackageError, BadZipFile, OSError, ValueError) as exc:
             return {"ok": False, "reason": _artifact_package_error_reason(exc)}
         manifest_json = manifest.to_json_dict()
@@ -356,7 +361,13 @@ class StageMaterialTools:
             "stageHandoffTo": manifest.stage.handoff_to,
             "primaryMemberId": manifest.primary_member_id,
             "manifest": _artifact_package_manifest_summary(manifest_json),
-            "members": [_artifact_package_member_summary(member) for member in members],
+            "members": [
+                _artifact_package_member_summary(
+                    member,
+                    read_plan_entries.get(member.id),
+                )
+                for member in members
+            ],
         }
         return {"ok": True, "artifact": artifact_payload}
 
@@ -706,7 +717,6 @@ def _bounded_artifact_package_json_result_payload(payload: dict, limit: int) -> 
     _cap_string_field(member, "role", max(1, limit // 16))
     _cap_string_field(member, "mediaType", max(1, limit // 16))
     _cap_string_field(member, "summary", max(1, limit // 4))
-    _cap_string_field(member, "readPriority", max(1, limit // 16))
     _cap_string_field(member, "visibility", max(1, limit // 16))
 
     json_value = member.get("json", {"_truncated": True})
@@ -725,12 +735,11 @@ def _bounded_artifact_package_json_result_payload(payload: dict, limit: int) -> 
     _truncate_member_string_field_to_fit(result, "id", limit)
     _truncate_member_string_field_to_fit(result, "role", limit)
     _truncate_member_string_field_to_fit(result, "mediaType", limit)
-    _truncate_member_string_field_to_fit(result, "readPriority", limit)
     _truncate_member_string_field_to_fit(result, "visibility", limit)
     if _json_tool_result_size(result) <= limit:
         return result
 
-    for field in ("summary", "readPriority", "sizeBytes", "visibility"):
+    for field in ("summary", "sizeBytes", "visibility"):
         member.pop(field, None)
         if _json_tool_result_size(result) <= limit:
             return result
@@ -1132,16 +1141,41 @@ def _artifact_package_manifest_summary(manifest: dict | None) -> dict | None:
     return summary
 
 
-def _artifact_package_member_summary(member) -> dict:
-    return {
+def _artifact_package_summary_profile(request: dict, manifest) -> str | None:
+    requested = _text_or_none(request.get("profile"))
+    if requested is not None:
+        return requested
+    handoff_to = _text_or_none(manifest.stage.handoff_to)
+    if handoff_to in {"prepare", "run", "audit"}:
+        return handoff_to
+    return None
+
+
+def _read_plan_entries_by_ref(reader, audience: AudienceContext, profile: str | None) -> dict:
+    if profile is None:
+        return {}
+    try:
+        plan = reader.read_plan(audience, profile)
+    except ArtifactPackageError:
+        return {}
+    return {entry.ref: entry for entry in plan.read}
+
+
+def _artifact_package_member_summary(member, read_plan_entry=None) -> dict:
+    summary = {
         "id": member.id,
         "role": member.role,
         "mediaType": member.media_type,
         "summary": member.summary,
-        "readPriority": member.read_priority,
         "sizeBytes": member.size_bytes,
         "visibility": member.visibility,
     }
+    if read_plan_entry is not None:
+        read_plan = {"inline": read_plan_entry.inline}
+        if read_plan_entry.max_tokens is not None:
+            read_plan["maxTokens"] = read_plan_entry.max_tokens
+        summary["readPlan"] = read_plan
+    return summary
 
 
 def _audience_context_for_artifact(

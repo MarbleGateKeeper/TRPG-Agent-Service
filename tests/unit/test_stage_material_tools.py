@@ -21,6 +21,7 @@ from trpg_service.stage_sessions.material_tools import (
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
+from tests.support.packages import write_v2_scenario_package
 
 
 def add_text_artifact(engine, path: Path, source: dict | None = None) -> str:
@@ -508,6 +509,34 @@ def test_inspect_artifact_suppresses_legacy_fields_for_v1_package(tmp_path):
     }
     assert "bundleStatus" not in artifact
     assert "bundleManifest" not in artifact
+
+
+def test_inspect_artifact_package_summary_includes_read_plan_annotations(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'inspect-read-plan.db'}")
+    create_tables(engine)
+    package_path = write_v2_scenario_package(tmp_path / "packages")
+    artifact_id = add_contract_artifact(
+        engine,
+        artifact_id="art_v2_scenario_read_plan",
+        kind="artifact-package",
+        path=str(package_path),
+        manifest=None,
+        bundle_status="not-bundle",
+        source={"type": "build-world-stage", "groupId": "100", "ownerUserId": "200"},
+    )
+    tools = StageMaterialTools(engine=engine)
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}
+
+    result = tools.inspect_artifact({"artifactId": artifact_id}, workspace)
+
+    assert result["ok"] is True
+    members = {member["id"]: member for member in result["artifact"]["members"]}
+    assert members["scenario.lobby"]["readPlan"] == {
+        "inline": "full",
+        "maxTokens": 2000,
+    }
+    assert members["scenario.main"]["readPlan"] == {"inline": "none"}
+    assert "readPriority" not in members["scenario.lobby"]
 
 
 def test_inspect_artifact_hides_stage_artifact_from_other_group(tmp_path):
