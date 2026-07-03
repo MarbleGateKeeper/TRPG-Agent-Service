@@ -34,6 +34,15 @@ def parse_tool_requests(text: str) -> list[dict]:
                 continue
             if "state" in request and not isinstance(request.get("state"), dict):
                 continue
+        elif tool == "resolve_numeric":
+            if not isinstance(request.get("expression"), str) or not request[
+                "expression"
+            ].strip():
+                continue
+            if not isinstance(request.get("editPath"), str) or not request[
+                "editPath"
+            ].strip():
+                continue
         else:
             continue
         tool_requests.append(dict(request))
@@ -57,6 +66,7 @@ def run_tool_requests(
     material_reader: Callable[[dict], dict] | None = None,
     web_searcher: Callable[[dict], dict] | None = None,
     rule_resolver: Callable[[dict], dict] | None = None,
+    numeric_resolver: Callable[[dict], dict] | None = None,
 ) -> list[dict]:
     results = []
     for tool_request in parse_tool_requests(text):
@@ -66,6 +76,11 @@ def run_tool_requests(
             results.append(web_searcher(tool_request))
         elif tool_request.get("tool") == "resolve_rule" and rule_resolver is not None:
             results.append(rule_resolver(tool_request))
+        elif (
+            tool_request.get("tool") == "resolve_numeric"
+            and numeric_resolver is not None
+        ):
+            results.append(numeric_resolver(tool_request))
     return results
 
 

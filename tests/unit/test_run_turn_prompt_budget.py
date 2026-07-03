@@ -247,7 +247,7 @@ async def test_primary_prompt_over_small_budget_is_tightened_before_send(
     monkeypatch,
 ):
     budget = RuntimeContextBudget(
-        max_prompt_tokens=1200,
+        max_prompt_tokens=1300,
         max_context_tokens=9000,
         max_member_tokens=1200,
         max_recent_log_entries=8,
@@ -283,7 +283,7 @@ async def test_repair_prompt_over_small_budget_shrinks_excerpt_before_send(
     monkeypatch,
 ):
     budget = RuntimeContextBudget(
-        max_prompt_tokens=1100,
+        max_prompt_tokens=1250,
         max_context_tokens=9000,
         max_member_tokens=1200,
         max_recent_log_entries=8,
@@ -296,7 +296,7 @@ async def test_repair_prompt_over_small_budget_shrinks_excerpt_before_send(
         "```trpg-run-state-patch\n"
         '{"edits": ['
         "\n```\n"
-        + ("large trailing repair input blob " * 1000)
+        + ("巨量修复输入片段" * 1000)
     )
     provider = SequencedProvider([previous_output, "〔公开〕The gate answers cleanly."])
 

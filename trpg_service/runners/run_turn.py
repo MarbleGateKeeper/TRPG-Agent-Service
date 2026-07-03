@@ -24,6 +24,7 @@ from trpg_service.runners.run_context import (
     RunContextError,
     load_run_state,
 )
+from trpg_service.runners.numeric_fallback import SeedMaterial, resolve_numeric
 from trpg_service.runners.numeric_fallback_trace import (
     verified_numeric_fallback_trace_paths,
 )
@@ -61,6 +62,17 @@ _RUN_STATE_PATCH_FENCE = "```trpg-run-state-patch"
 _WITHHELD_AUDIENCE_TEXT = "Unroutable audience-labelled output withheld."
 _MENTIONED_ID_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_.:-]{1,80}\b")
 _MIN_REPAIR_EXCERPT_CHARS = 0
+
+
+def _next_turn_seq_estimate(run_state: dict | None) -> int:
+    if not isinstance(run_state, dict):
+        return 1
+    session_log = run_state.get("sessionLog")
+    if not isinstance(session_log, list) or not session_log:
+        return 1
+    last = session_log[-1]
+    seq = last.get("seq") if isinstance(last, dict) else None
+    return seq + 1 if isinstance(seq, int) and seq >= 0 else len(session_log) + 1
 
 
 @dataclass(frozen=True)
@@ -168,6 +180,30 @@ class RunTurnRunner:
             tokenizer=self.tokenizer,
         )
         tool_results: list[dict] = []
+        numeric_fallback_traces: list[dict] = []
+        turn_seq_estimate = _next_turn_seq_estimate(current_run_state)
+
+        def numeric_resolver(request: dict) -> dict:
+            resolved = resolve_numeric(
+                request.get("expression"),
+                SeedMaterial(
+                    run_id=run_id,
+                    turn_seq=turn_seq_estimate,
+                    edit_path=str(request.get("editPath")),
+                    nonce_index=0,
+                ),
+            )
+            numeric_fallback_traces.append(resolved.to_trace())
+            return {
+                "requestId": request.get("id"),
+                "tool": "resolve_numeric",
+                "status": resolved.status,
+                "editPath": resolved.edit_path,
+                "expression": resolved.expression,
+                "result": resolved.result,
+                "rolls": list(resolved.rolls),
+            }
+
         rule_resolver = self.rule_resolver or (
             lambda request: resolve_rule_request(
                 prepared_bundle_paths or [],
@@ -182,6 +218,7 @@ class RunTurnRunner:
                 material_reader=self.material_reader,
                 web_searcher=self.web_searcher,
                 rule_resolver=rule_resolver,
+                numeric_resolver=numeric_resolver,
             )
             if not new_tool_results:
                 break
@@ -217,17 +254,21 @@ class RunTurnRunner:
                 tokenizer=self.tokenizer,
             )
         safety_terms = self._safety_terms(resolved_context)
+        parsed_output = self._with_numeric_fallback_traces(
+            self._parse_output(
+                response.text,
+                tool_results,
+                resolved_context.pc_id_to_seat_key,
+                prepared_contexts=prepared_contexts,
+                private_owner_seat_id=_private_owner_seat_id(
+                    resolved_context.context
+                ),
+            ),
+            numeric_fallback_traces,
+        )
         output = self._apply_safety_gate(
             apply_private_context_leak_gate(
-                self._parse_output(
-                    response.text,
-                    tool_results,
-                    resolved_context.pc_id_to_seat_key,
-                    prepared_contexts=prepared_contexts,
-                    private_owner_seat_id=_private_owner_seat_id(
-                        resolved_context.context
-                    ),
-                ),
+                parsed_output,
                 private_context=resolved_context.context.private_seat_context,
             ),
             safety_terms,
@@ -272,17 +313,21 @@ class RunTurnRunner:
             response=repair_response,
             tokenizer=self.tokenizer,
         )
+        repaired_parsed_output = self._with_numeric_fallback_traces(
+            self._parse_output(
+                repair_response.text,
+                tool_results,
+                resolved_context.pc_id_to_seat_key,
+                prepared_contexts=prepared_contexts,
+                private_owner_seat_id=_private_owner_seat_id(
+                    resolved_context.context
+                ),
+            ),
+            numeric_fallback_traces,
+        )
         repaired_output = self._apply_safety_gate(
             apply_private_context_leak_gate(
-                self._parse_output(
-                    repair_response.text,
-                    tool_results,
-                    resolved_context.pc_id_to_seat_key,
-                    prepared_contexts=prepared_contexts,
-                    private_owner_seat_id=_private_owner_seat_id(
-                        resolved_context.context
-                    ),
-                ),
+                repaired_parsed_output,
                 private_context=resolved_context.context.private_seat_context,
             ),
             safety_terms,
@@ -398,6 +443,21 @@ class RunTurnRunner:
         budgeted_context: BudgetedRuntimeContext,
     ) -> list[dict]:
         return self.prompt_builder.prompt_messages(budgeted_context=budgeted_context)
+
+    def _with_numeric_fallback_traces(
+        self,
+        output: RunTurnOutput,
+        numeric_fallback_traces: list[dict],
+    ) -> RunTurnOutput:
+        if not numeric_fallback_traces:
+            return output
+        return replace(
+            output,
+            numeric_fallback_trace=[
+                *numeric_fallback_traces,
+                *output.numeric_fallback_trace,
+            ],
+        )
 
     def _resolve_runtime_context(
         self,

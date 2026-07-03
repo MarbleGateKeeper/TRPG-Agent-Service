@@ -24,6 +24,9 @@ import trpg_service.runners.run_turn as run_turn_module
 from trpg_service.runners.run_turn import RunTurnRunner
 from trpg_service.runners.run_context import RunContextError, load_prepared_bundle_context
 from trpg_service.runners.numeric_fallback import SeedMaterial, resolve_numeric
+from trpg_service.runners.numeric_fallback_trace import (
+    verified_numeric_fallback_trace_paths,
+)
 from trpg_service.runners.run_state_validation import (
     MISSING_MANDATORY_RULE_CALL,
     MISSING_NUMERIC_RESOLUTION,
@@ -2412,6 +2415,9 @@ async def test_run_turn_runner_prompt_describes_internal_patch_contract(tmp_path
     assert "trpg-run-state-patch" in system_content
     assert "worldState.overlay" in system_content
     assert "ruleTrace" in system_content
+    assert "append one internal ```trpg-run-state-patch fenced JSON object" in system_content
+    assert "resolve_numeric" in system_content
+    assert "Do not invent random numbers" in system_content
     assert "Do not include the patch text in player-facing narration" in system_content
     assert "Do not patch activeScenario, meta, manifest, scenario, or session" in system_content
 
@@ -3342,6 +3348,168 @@ def test_run_turn_runner_trace_seed_must_replay():
     assert output.run_state_invariant_context.numeric_fallback_traces == frozenset()
     assert validation.ok is False
     assert validation.reasons == (MISSING_NUMERIC_RESOLUTION,)
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_resolves_numeric_fallback_server_side(tmp_path):
+    edit_path = "party.0.stats.gold"
+    expected = resolve_numeric(
+        "2d6+1",
+        SeedMaterial(
+            run_id="run_1",
+            turn_seq=2,
+            edit_path=edit_path,
+            nonce_index=0,
+        ),
+    )
+    current_run = _write_json(
+        tmp_path / "current.run.json",
+        {
+            **_runner_validation_state(),
+            "sessionLog": [{"seq": 1, "summary": "The first purse count happened."}],
+        },
+    )
+    provider = SequencedProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "n1",
+                            "tool": "resolve_numeric",
+                            "expression": "2d6+1",
+                            "editPath": edit_path,
+                        }
+                    ]
+                }
+            ),
+            json.dumps(
+                {
+                    "deliveries": [
+                        {
+                            "audience": "public",
+                            "text": f"The purse total is {expected.result}.",
+                        }
+                    ],
+                    "runStatePatch": {
+                        "edits": [
+                            {"op": "set", "path": edit_path, "value": expected.result}
+                        ]
+                    },
+                }
+            ),
+        ]
+    )
+
+    output = await RunTurnRunner(provider=provider).run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["run_art"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I count the coins."}],
+        current_run_state_path=current_run,
+    )
+
+    assert len(provider.requests) == 2
+    tool_results = _runtime_context_payload(provider.requests[1].messages)["toolResults"]
+    assert tool_results == [
+        {
+            "requestId": "n1",
+            "tool": "resolve_numeric",
+            "status": "fallback-resolved",
+            "editPath": edit_path,
+            "expression": "2d6+1",
+            "result": expected.result,
+            "rolls": list(expected.rolls),
+        }
+    ]
+    assert output.numeric_fallback_trace == [expected.to_trace()]
+    assert verified_numeric_fallback_trace_paths(
+        output.numeric_fallback_trace,
+        output.run_state_patch,
+    ) == (edit_path,)
+    assert output.run_state_invariant_context.numeric_fallback_traces == frozenset(
+        {edit_path}
+    )
+    validation = RunStatePatchValidator().validate(
+        run_state=_runner_validation_state(),
+        patch=output.run_state_patch,
+        context=output.run_state_invariant_context,
+    )
+    assert validation.ok is True
+
+
+@pytest.mark.asyncio
+async def test_run_turn_runner_ignores_model_reported_numeric_fallback_trace(tmp_path):
+    edit_path = "party.0.stats.gold"
+    expected = resolve_numeric(
+        "2d6+1",
+        SeedMaterial(
+            run_id="run_1",
+            turn_seq=2,
+            edit_path=edit_path,
+            nonce_index=0,
+        ),
+    )
+    forged = resolve_numeric(
+        "2d6+1",
+        SeedMaterial(
+            run_id="run_1",
+            turn_seq=99,
+            edit_path="party.0.stats.hp",
+            nonce_index=0,
+        ),
+    ).to_trace()
+    current_run = _write_json(
+        tmp_path / "current.run.json",
+        {
+            **_runner_validation_state(),
+            "sessionLog": [{"seq": 1, "summary": "The first purse count happened."}],
+        },
+    )
+    provider = SequencedProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "n1",
+                            "tool": "resolve_numeric",
+                            "expression": "2d6+1",
+                            "editPath": edit_path,
+                        }
+                    ]
+                }
+            ),
+            json.dumps(
+                {
+                    "deliveries": [
+                        {
+                            "audience": "public",
+                            "text": f"The purse total is {expected.result}.",
+                        }
+                    ],
+                    "numericFallbackTrace": [forged],
+                    "runStatePatch": {
+                        "edits": [
+                            {"op": "set", "path": edit_path, "value": expected.result}
+                        ]
+                    },
+                }
+            ),
+        ]
+    )
+
+    output = await RunTurnRunner(provider=provider).run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["run_art"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I count the coins."}],
+        current_run_state_path=current_run,
+    )
+
+    assert output.numeric_fallback_trace == [expected.to_trace()]
+    assert output.run_state_invariant_context.numeric_fallback_traces == frozenset(
+        {edit_path}
+    )
+    assert "party.0.stats.hp" not in output.run_state_invariant_context.numeric_fallback_traces
 
 
 @pytest.mark.asyncio
