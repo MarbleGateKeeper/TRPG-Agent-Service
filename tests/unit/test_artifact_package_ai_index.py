@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import pytest
 
 from trpg_service.artifact_packages import (
+    ARTIFACT_FORMAT_VERSION,
     ArtifactManifest,
     ArtifactMember,
     ArtifactPackageError,
@@ -296,7 +297,7 @@ def test_reader_ai_index_filters_metadata_with_package_visibility_policy(tmp_pat
     private_member = make_member("private.seat-s1.log", "run-seat-private-log", "seat")
     spec = ArtifactPackageSpec(
         manifest=ArtifactManifest(
-            artifact_format_version="1.0",
+            artifact_format_version=ARTIFACT_FORMAT_VERSION,
             package_kind="artifact-package",
             domain_type="scenario",
             schema_version="1.0",
@@ -360,7 +361,7 @@ def test_reader_raw_ai_index_document_returns_unfiltered_root(tmp_path):
     private_member = make_member("private.seat-s1.log", "run-seat-private-log", "seat")
     spec = ArtifactPackageSpec(
         manifest=ArtifactManifest(
-            artifact_format_version="1.0",
+            artifact_format_version=ARTIFACT_FORMAT_VERSION,
             package_kind="artifact-package",
             domain_type="scenario",
             schema_version="1.0",
@@ -419,7 +420,7 @@ def test_reader_ai_index_filters_forbidden_refs_with_package_visibility_policy(t
     private_member = make_member("private.seat-s1.log", "run-seat-private-log", "seat")
     spec = ArtifactPackageSpec(
         manifest=ArtifactManifest(
-            artifact_format_version="1.0",
+            artifact_format_version=ARTIFACT_FORMAT_VERSION,
             package_kind="artifact-package",
             domain_type="scenario",
             schema_version="1.0",

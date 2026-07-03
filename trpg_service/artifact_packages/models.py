@@ -764,13 +764,28 @@ class ArtifactPackageSpec:
                     )
 
         ai_index = self.ai_index or _legacy_ai_index_from_read_profiles(normalized_read_profiles)
+        entity_index = tuple(self.entity_index)
+        chunk_refs = tuple(self.chunk_refs)
+        if self.ai_index:
+            if not entity_index:
+                entity_index = tuple(
+                    entry
+                    for entry in self.ai_index.get("entityIndex", ())
+                    if isinstance(entry, dict)
+                )
+            if not chunk_refs:
+                chunk_refs = tuple(
+                    entry
+                    for entry in self.ai_index.get("chunkRefs", ())
+                    if isinstance(entry, dict)
+                )
         object.__setattr__(self, "members", members)
         object.__setattr__(self, "visibility", visibility)
         object.__setattr__(self, "read_profiles", normalized_read_profiles)
         object.__setattr__(self, "ai_index", ai_index)
         object.__setattr__(self, "provenance", self.provenance or {})
-        object.__setattr__(self, "entity_index", tuple(self.entity_index))
-        object.__setattr__(self, "chunk_refs", tuple(self.chunk_refs))
+        object.__setattr__(self, "entity_index", entity_index)
+        object.__setattr__(self, "chunk_refs", chunk_refs)
 
     def member_by_id(self, member_id: str) -> ArtifactMember | None:
         return next((member for member in self.members if member.id == member_id), None)

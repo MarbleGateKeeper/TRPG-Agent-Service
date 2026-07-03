@@ -59,15 +59,45 @@ def _missing_refs(
     return missing
 
 
-def _symbolic_visibility_policy(members: Sequence[ArtifactMember]) -> VisibilityPolicy:
-    return VisibilityPolicy(
-        default="deny",
-        rules=[
-            VisibilityRule(member=member.id, audience=member.visibility)
-            for member in members
-            if member.visibility != "seat"
-        ],
-    )
+PRIVILEGED_ROLES = frozenset({"service", "audit", "gm"})
+
+
+def _audience_allowed(rule: VisibilityRule, audience: AudienceContext) -> bool:
+    roles = audience.roles
+    if rule.audience == "public":
+        return "public" in roles or not roles
+    if rule.audience == "group":
+        return "group" in roles and bool(audience.group_id)
+    if rule.audience == "owner":
+        return (
+            "owner" in roles
+            and audience.user_id is not None
+            and audience.user_id == audience.owner_user_id
+        )
+    if rule.audience == "seat":
+        if rule.seat_id is None:
+            return False
+        if PRIVILEGED_ROLES & roles:
+            return True
+        return (
+            "seat" in roles
+            and audience.seat_id is not None
+            and rule.seat_id == audience.seat_id
+        )
+    return rule.audience in roles
+
+
+def _member_visible_with_policy(
+    member: ArtifactMember,
+    policy: VisibilityPolicy,
+    audience: AudienceContext,
+) -> bool:
+    matching_rules = [
+        rule for rule in policy.rules if member_ref_matches(rule.member, member.id)
+    ]
+    if matching_rules:
+        return any(_audience_allowed(rule, audience) for rule in matching_rules)
+    return False
 
 
 def _filter_index_entries(entries: Any, visible_member_ids: set[str]) -> list[dict[str, Any]]:
@@ -100,10 +130,16 @@ def _sanitize_token_budget_hints(value: Any) -> dict[str, int | float]:
 
 def _filter_visible(
     members: Sequence[ArtifactMember],
-    policy: VisibilityPolicy,
+    policy: VisibilityPolicy | None,
     audience: AudienceContext,
 ) -> list[ArtifactMember]:
-    return [member for member in members if member_visible(member, policy, audience)]
+    if policy is not None:
+        return [
+            member
+            for member in members
+            if _member_visible_with_policy(member, policy, audience)
+        ]
+    return [member for member in members if member_visible(member, audience)]
 
 
 def _filter_forbidden(
@@ -172,8 +208,7 @@ def read_plan_for_profile(
             metadata={"profile": profile, "missing_refs": missing},
         )
 
-    effective_policy = visibility_policy or _symbolic_visibility_policy(members)
-    visible_members = _filter_visible(members, effective_policy, audience)
+    visible_members = _filter_visible(members, visibility_policy, audience)
     visible_member_ids = {member.id for member in visible_members}
     read_first = _filter_forbidden(
         _resolve_refs(read_first_refs, visible_members),

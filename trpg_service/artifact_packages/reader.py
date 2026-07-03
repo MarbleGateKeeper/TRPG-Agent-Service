@@ -281,7 +281,7 @@ class ArtifactPackageReader:
         return tuple(
             member
             for member in document.members
-            if member_visible(member, document.visibility_policy, audience)
+            if member_visible(member, audience)
         )
 
     def read_member(
@@ -391,7 +391,7 @@ class ArtifactPackageReader:
         return member
 
     def _ensure_visible(self, member: ArtifactMember, audience: AudienceContext) -> None:
-        if member_visible(member, self._document().visibility_policy, audience):
+        if member_visible(member, audience):
             return
         raise ArtifactPackageError(
             reason="artifact_member_not_visible",
