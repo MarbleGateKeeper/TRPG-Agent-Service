@@ -34,6 +34,31 @@ STRUCTURED_STOP_SIGNALS = frozenset(
     normalize_stop_signal(value)
     for value in {"/x-card", "/xcard", "x-card", "xcard", "x", "叫停", "暂停", "暫停"}
 )
+_SETTLE_PHRASES = frozenset(
+    {
+        "结算",
+        "结算本轮",
+        "结算这一轮",
+        "开始结算",
+        "可以结算",
+        "推进",
+        "推进本轮",
+        "推进这一轮",
+        "开始推进",
+        "可以推进",
+        "行动结束",
+        "本轮结束",
+        "settle",
+        "settle turn",
+        "resolve turn",
+        "开始处理",
+        "我们行动完了",
+        "就这样行动",
+        "进入下一轮",
+        "resolve this",
+        "process the action",
+    }
+)
 _ENTRY_RE = re.compile(r"^\s*(?P<first>\S+)\s+(?P<second>\S+)(?P<body>.*)$")
 
 
@@ -78,6 +103,11 @@ def is_run_management_command(text: str) -> bool:
 
 def is_structured_safety_signal(text: str) -> bool:
     return normalize_stop_signal(text.strip()) in STRUCTURED_STOP_SIGNALS
+
+
+def is_settle_request(text: str) -> bool:
+    normalized = text.strip().casefold().rstrip("。.!！~～")
+    return normalized == "/go" or normalized in _SETTLE_PHRASES
 
 
 def is_build_workbench_entry(text: str) -> bool:

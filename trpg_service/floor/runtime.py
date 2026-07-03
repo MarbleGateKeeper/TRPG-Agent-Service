@@ -16,6 +16,7 @@ from trpg_service.floor.commands import (
     entry_stage,
     is_build_workbench_entry,
     is_run_management_command,
+    is_settle_request,
     is_unknown_slash,
 )
 from trpg_service.floor.delivery_plan import Delivery
@@ -703,28 +704,10 @@ class FloorRuntime:
         }
 
     def _is_run_settle_request(self, text: str) -> bool:
-        normalized = text.strip().casefold().rstrip("。.!！")
-        return normalized in {
-            "结算",
-            "结算本轮",
-            "结算这一轮",
-            "开始结算",
-            "可以结算",
-            "推进",
-            "推进本轮",
-            "推进这一轮",
-            "开始推进",
-            "可以推进",
-            "行动结束",
-            "本轮结束",
-            "settle",
-            "settle turn",
-            "resolve turn",
-        }
+        return is_settle_request(text)
 
     def _is_run_batch_trigger(self, text: str) -> bool:
-        normalized = text.strip().casefold()
-        return normalized == "/go" or self._is_run_settle_request(text)
+        return is_settle_request(text)
 
     def _is_safety_resume_request(self, text: str) -> bool:
         return self._safety_pause_controller.is_resume_request(text)

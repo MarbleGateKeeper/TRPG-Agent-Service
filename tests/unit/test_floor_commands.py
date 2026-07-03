@@ -8,6 +8,7 @@ from trpg_service.floor.commands import (
     entry_stage,
     is_build_workbench_entry,
     is_run_management_command,
+    is_settle_request,
     is_unknown_slash,
     queue_text_for_pacing,
 )
@@ -71,6 +72,19 @@ def test_safety_bare_forms_classified():
 
 def test_ordinary_text_untouched():
     assert classify_command("我推开门").kind == CommandKind.ORDINARY
+
+
+def test_settle_phrases_match_exactly():
+    assert is_settle_request("结算")
+    assert is_settle_request("结算这一轮。")
+    assert is_settle_request("行动结束")
+    assert is_settle_request("我们行动完了")
+    assert is_settle_request("settle turn")
+
+
+def test_negated_or_embedded_settle_does_not_match():
+    assert not is_settle_request("先别结算")
+    assert not is_settle_request("等会儿再结算好吗")
 
 
 def test_unknown_slash_ignores_non_product_commands():

@@ -119,6 +119,20 @@ def test_run_discussion_waits_without_trigger():
     assert result.public_lead_in is None
 
 
+def test_negated_settle_phrase_waits_instead_of_triggering_run():
+    result = GmPacingArbiter().decide(
+        stage="run-world",
+        busy=False,
+        messages=[
+            PendingMessage(id="m1", user_id="200", text="先别结算", at_bot=False),
+        ],
+    )
+
+    assert result.decision == "wait"
+    assert result.reason == "players_still_discussing"
+    assert result.selected_message_ids == []
+
+
 def test_go_processes_run():
     result = GmPacingArbiter().decide(
         stage="run-world",

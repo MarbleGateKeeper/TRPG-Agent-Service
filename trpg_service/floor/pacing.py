@@ -4,7 +4,12 @@ import json
 import logging
 
 from trpg_service.ai.providers.base import ModelRequest
-from trpg_service.floor.commands import CommandKind, classify_command, is_run_management_command
+from trpg_service.floor.commands import (
+    CommandKind,
+    classify_command,
+    is_run_management_command,
+    is_settle_request,
+)
 
 
 BUSY_REPLY = "\u6211\u8fd8\u5728\u5904\u7406\u4e0a\u4e00\u6bb5\u5185\u5bb9\uff0c\u7ed3\u675f\u540e\u4f1a\u7ee7\u7eed\u770b\u540e\u9762\u7684\u6d88\u606f\u3002"
@@ -307,10 +312,7 @@ def _decision_from_model_payload(
 
 
 def _is_run_trigger(text: str) -> bool:
-    normalized = text.strip().casefold()
-    if normalized == "/go":
-        return True
-    return any(phrase in normalized for phrase in _RUN_TRIGGER_PHRASES)
+    return is_settle_request(text)
 
 
 def _is_stage_trigger(text: str) -> bool:
@@ -351,17 +353,6 @@ def _elapsed_seconds(start: datetime, end: datetime) -> float:
         end = end.replace(tzinfo=start.tzinfo)
     return max(0.0, (end - start).total_seconds())
 
-
-_RUN_TRIGGER_PHRASES = {
-    "settle",
-    "resolve this",
-    "process the action",
-    "\u7ed3\u7b97",
-    "\u5f00\u59cb\u5904\u7406",
-    "\u6211\u4eec\u884c\u52a8\u5b8c\u4e86",
-    "\u5c31\u8fd9\u6837\u884c\u52a8",
-    "\u8fdb\u5165\u4e0b\u4e00\u8f6e",
-}
 
 _STAGE_TRIGGER_PHRASES = {
     "organize",
