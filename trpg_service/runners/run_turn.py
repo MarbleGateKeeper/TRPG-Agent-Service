@@ -13,7 +13,11 @@ from trpg_service.artifact_packages.models import ArtifactPackageError, Audience
 from trpg_service.artifact_packages.reader import ArtifactPackageReader
 from trpg_service.ai.providers.base import ModelProvider, ModelRequest
 from trpg_service.floor.audience import AudienceEnvelope
-from trpg_service.runners.rule_abi import RuleAbi, load_rule_abis_from_package
+from trpg_service.runners.rule_abi import (
+    RuleAbi,
+    load_rule_abis_from_package,
+    load_rule_abis_from_reader,
+)
 from trpg_service.runners.rule_routing import (
     numeric_fallback_routing,
     RuleRoutingDecision,
@@ -335,6 +339,7 @@ class RunTurnRunner:
                     output,
                     prepared_paths=prepared_paths,
                     tool_results=tool_results,
+                    package_reader_cache=package_reader_cache,
                 ),
                 runtime_context_diagnostics,
         )
@@ -391,6 +396,7 @@ class RunTurnRunner:
                 repaired_output,
                 prepared_paths=prepared_paths,
                 tool_results=tool_results,
+                package_reader_cache=package_reader_cache,
             ),
             runtime_context_diagnostics,
         )
@@ -605,8 +611,12 @@ class RunTurnRunner:
         *,
         prepared_paths: list,
         tool_results: list[dict],
+        package_reader_cache: PackageReaderCache | None = None,
     ) -> RunTurnOutput:
-        rule_abis = _load_rule_abis(prepared_paths)
+        rule_abis = _load_rule_abis(
+            prepared_paths,
+            package_reader_cache=package_reader_cache,
+        )
         controlled_paths = _rule_controlled_paths(rule_abis)
         decision = rule_routing_decision(
             patch=output.run_state_patch,
@@ -874,11 +884,18 @@ def _is_prepared_session_run_package(
         return False
 
 
-def _load_rule_abis(prepared_paths: list) -> tuple[RuleAbi, ...]:
+def _load_rule_abis(
+    prepared_paths: list,
+    *,
+    package_reader_cache: PackageReaderCache | None = None,
+) -> tuple[RuleAbi, ...]:
     abis: list[RuleAbi] = []
     for path in prepared_paths:
         try:
-            abis.extend(load_rule_abis_from_package(path))
+            if package_reader_cache is not None:
+                abis.extend(load_rule_abis_from_reader(package_reader_cache.reader(path)))
+            else:
+                abis.extend(load_rule_abis_from_package(path))
         except (ArtifactPackageError, OSError, ValueError):
             continue
     return tuple(abis)

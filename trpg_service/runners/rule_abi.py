@@ -43,9 +43,16 @@ def load_rule_abis_from_package(path: str | Path) -> list[RuleAbi]:
     return RuleAbiLoader().load(path)
 
 
+def load_rule_abis_from_reader(reader: ArtifactPackageReader) -> list[RuleAbi]:
+    return RuleAbiLoader().load_reader(reader)
+
+
 class RuleAbiLoader:
     def load(self, path: str | Path) -> list[RuleAbi]:
         reader = ArtifactPackageReader(path)
+        return self.load_reader(reader)
+
+    def load_reader(self, reader: ArtifactPackageReader) -> list[RuleAbi]:
         try:
             manifest = reader.validate_metadata()
             members = reader.all_members()

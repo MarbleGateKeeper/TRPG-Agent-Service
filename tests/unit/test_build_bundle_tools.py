@@ -2190,6 +2190,8 @@ def test_seal_scenario_bundle_accepts_v1_rule_package_dependency(tmp_path):
             "file": "deps/risk-die@0.1.0.ruleengine/risk-die.ruleengine.json",
             "members": [
                 "deps/risk-die@0.1.0.ruleengine/engine.py",
+                "deps/risk-die@0.1.0.ruleengine/resolve-request.schema.json",
+                "deps/risk-die@0.1.0.ruleengine/resolve-result.schema.json",
                 "deps/risk-die@0.1.0.ruleengine/rules.md",
                 "deps/risk-die@0.1.0.ruleengine/content/moves.json",
             ],
@@ -2199,6 +2201,13 @@ def test_seal_scenario_bundle_accepts_v1_rule_package_dependency(tmp_path):
     assert len(dependency["sha256"]) == 64
     assert dependency["sha256"] != "0" * 64
     assert dependency["memberPrefix"] == "dependency.rule.1"
+    assert dependency["ruleEngine"] == {
+        "runtime": {"entryMemberId": "dependency.rule.1.member.1"},
+        "schemas": {
+            "resolveRequestMemberId": "dependency.rule.1.member.2",
+            "resolveResultMemberId": "dependency.rule.1.member.3",
+        },
+    }
     dependency_members = {
         member["id"]: member
         for member in members

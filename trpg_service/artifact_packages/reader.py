@@ -227,6 +227,7 @@ class ArtifactPackageReader:
         self.path = Path(path)
         self._is_zip = self.path.is_file() and is_zipfile(self.path)
         self._cached: PackageDocument | None = None
+        self._file_cache: dict[str, bytes] = {}
         self._is_legacy_v1 = False  # v1 shim: removed in Phase 2c
 
     def manifest(self) -> ArtifactManifest:
@@ -576,7 +577,14 @@ class ArtifactPackageReader:
         if self._is_zip:
             try:
                 with ZipFile(self.path, "r") as archive:
-                    return set(archive.namelist())
+                    names = set(archive.namelist())
+                    if V2_ROOT_FILE in names and V2_ROOT_FILE not in self._file_cache:
+                        info = archive.getinfo(V2_ROOT_FILE)
+                        _reject_unsafe_root_metadata(info)
+                        document = archive.read(V2_ROOT_FILE)
+                        self._file_cache[V2_ROOT_FILE] = document
+                        self._cache_v2_validation_payloads(archive, document)
+                    return names
             except (BadZipFile, LargeZipFile) as error:
                 raise ArtifactPackageError(
                     reason="artifact_package_invalid",
@@ -607,6 +615,27 @@ class ArtifactPackageReader:
             detail="package path must be a zip file or directory",
         )
 
+    def _cache_v2_validation_payloads(self, archive: ZipFile, document: bytes) -> None:
+        try:
+            data = json.loads(document)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return
+        members = data.get("members") if isinstance(data, dict) else None
+        if not isinstance(members, list):
+            return
+        for member in members:
+            if not isinstance(member, dict) or member.get("role") != "validation-report":
+                continue
+            path = member.get("path")
+            if not isinstance(path, str) or path in self._file_cache:
+                continue
+            try:
+                info = archive.getinfo(path)
+                _reject_unsafe_member_payload(info)
+                self._file_cache[path] = archive.read(path)
+            except (KeyError, OSError, BadZipFile, LargeZipFile):
+                continue
+
     def _read_json_root(self, name: str, *, reason: str) -> dict[str, Any]:
         return json.loads(self._read_file(name, reason=reason))
 
@@ -622,13 +651,20 @@ class ArtifactPackageReader:
             raise _wrap_parse_error(reason, name, error) from error
 
     def _read_member_payload(self, name: str) -> bytes:
+        cached = self._file_cache.get(name)
+        if cached is not None:
+            return cached
         try:
             if self._is_zip:
                 with ZipFile(self.path, "r") as archive:
                     info = archive.getinfo(name)
                     _reject_unsafe_member_payload(info)
-                    return archive.read(name)
-            return self._read_file(name)
+                    payload = archive.read(name)
+                    self._file_cache[name] = payload
+                    return payload
+            payload = self._read_file(name)
+            self._file_cache[name] = payload
+            return payload
         except ArtifactPackageError:
             raise
         except (OSError, KeyError, BadZipFile, LargeZipFile) as error:
@@ -638,19 +674,26 @@ class ArtifactPackageReader:
             ) from error
 
     def _read_file(self, name: str, *, reason: str = "artifact_members_invalid") -> bytes:
+        cached = self._file_cache.get(name)
+        if cached is not None:
+            return cached
         try:
             if self._is_zip:
                 with ZipFile(self.path, "r") as archive:
                     if name in ROOT_METADATA_FILES:
                         _reject_unsafe_root_metadata(archive.getinfo(name))
-                    return archive.read(name)
+                    payload = archive.read(name)
+                    self._file_cache[name] = payload
+                    return payload
             candidate = self.path / name
             safe_path = ensure_resolved_under_package_root(
                 package_root=self.path,
                 candidate_path=candidate,
                 package_path=name,
             )
-            return safe_path.read_bytes()
+            payload = safe_path.read_bytes()
+            self._file_cache[name] = payload
+            return payload
         except ArtifactPackageError:
             raise
         except (OSError, KeyError, BadZipFile, LargeZipFile) as error:

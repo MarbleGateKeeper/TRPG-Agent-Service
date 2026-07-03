@@ -1150,6 +1150,14 @@ def _dependency_package_members(
         dependency_entry.setdefault("sha256", _dependency_sha256(dependency, payloads))
         if payloads:
             dependency_entry.setdefault("memberPrefix", base_id)
+        if role == "rule-engine":
+            rule_engine = _dependency_rule_engine_metadata(
+                base_id,
+                payloads,
+                manifest_entry,
+            )
+            if rule_engine is not None:
+                dependency_entry.setdefault("ruleEngine", rule_engine)
         package_dependencies.append(PackageDependency.from_json_dict(dependency_entry))
         for index, payload in enumerate(payloads):
             target = payload["target"]
@@ -1167,6 +1175,64 @@ def _dependency_package_members(
             )
             contents[member_id] = payload.get("content", b"")
     return members, contents, package_dependencies
+
+
+def _dependency_rule_engine_metadata(
+    base_id: str,
+    payloads: list[dict],
+    manifest_entry: dict,
+) -> dict[str, Any] | None:
+    member_id_by_target = {
+        payload["target"]: base_id if index == 0 else f"{base_id}.member.{index}"
+        for index, payload in enumerate(payloads)
+        if isinstance(payload.get("target"), str)
+    }
+    entry_member_id = _first_dependency_member_id(
+        member_id_by_target,
+        lambda target: target.endswith(".py"),
+    )
+    request_schema_member_id = _first_dependency_member_id(
+        member_id_by_target,
+        lambda target: "resolve-request" in target and target.endswith(".schema.json"),
+    )
+    result_schema_member_id = _first_dependency_member_id(
+        member_id_by_target,
+        lambda target: "resolve-result" in target and target.endswith(".schema.json"),
+    )
+    if not entry_member_id or not request_schema_member_id or not result_schema_member_id:
+        return None
+
+    runtime: dict[str, Any] = {"entryMemberId": entry_member_id}
+    support_member_ids = [
+        member_id
+        for target, member_id in member_id_by_target.items()
+        if target.endswith(".py") and member_id != entry_member_id
+    ]
+    if support_member_ids:
+        runtime["supportMemberIds"] = support_member_ids
+    rule_engine: dict[str, Any] = {
+        "runtime": runtime,
+        "schemas": {
+            "resolveRequestMemberId": request_schema_member_id,
+            "resolveResultMemberId": result_schema_member_id,
+        },
+    }
+    controlled_paths = manifest_entry.get("controlledPaths")
+    if isinstance(controlled_paths, list) and all(
+        isinstance(path, str) for path in controlled_paths
+    ):
+        rule_engine["controlledPaths"] = controlled_paths
+    return rule_engine
+
+
+def _first_dependency_member_id(
+    member_id_by_target: dict[str, str],
+    predicate,
+) -> str | None:
+    for target, member_id in member_id_by_target.items():
+        if predicate(target):
+            return member_id
+    return None
 
 
 def _dependency_sha256(dependency: dict, payloads: list[dict]) -> str:

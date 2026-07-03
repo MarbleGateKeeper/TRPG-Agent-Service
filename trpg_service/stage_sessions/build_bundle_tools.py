@@ -678,6 +678,8 @@ class StageBuildBundleTools:
         members: list[tuple[str, str]] = []
         for member_id, relative_member in (
             ("rule.entry", "engine.py"),
+            ("rule.resolve-request-schema", "resolve-request.schema.json"),
+            ("rule.resolve-result-schema", "resolve-result.schema.json"),
             ("rule.doc", "rules.md"),
         ):
             if member_id in members_by_id:
