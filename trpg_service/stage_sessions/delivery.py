@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import json
+import re
 
 from trpg_service.runners.tool_loop import strip_json_fence
 from trpg_service.stage_sessions.types import StageSessionResult
+
+
+_QQ_USER_ID_RE = re.compile(r"^\d{5,12}$")
 
 
 def parse_delivery_result(text: str, workspace: dict) -> StageSessionResult | None:
@@ -108,16 +112,20 @@ def _private_delivery_user_ids(
     seat_user_map: dict[str, str],
     pc_seat_map: dict[str, str],
 ) -> list[str]:
-    user_ids = _target_values(
-        delivery.get("userId")
-        or delivery.get("userIds")
-        or delivery.get("platformUserId")
-        or delivery.get("platformUserIds")
-        or delivery.get("qqUserId")
-        or delivery.get("qqUserIds")
-        or delivery.get("targetUserId")
-        or delivery.get("targetUserIds")
-    )
+    user_ids = [
+        value
+        for value in _target_values(
+            delivery.get("userId")
+            or delivery.get("userIds")
+            or delivery.get("platformUserId")
+            or delivery.get("platformUserIds")
+            or delivery.get("qqUserId")
+            or delivery.get("qqUserIds")
+            or delivery.get("targetUserId")
+            or delivery.get("targetUserIds")
+        )
+        if _QQ_USER_ID_RE.fullmatch(value)
+    ]
     for seat_id in _delivery_seat_ids(delivery):
         if user_id := seat_user_map.get(seat_id):
             user_ids.append(user_id)

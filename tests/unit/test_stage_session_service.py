@@ -2730,12 +2730,12 @@ async def test_stage_session_parses_structured_public_private_and_audit_deliveri
                         {"audience": "public", "text": "The lobby stays open."},
                         {
                             "audience": "private",
-                            "userId": "201",
+                            "userId": "100201",
                             "text": "Your character secret is recorded.",
                         },
                         {
                             "audience": "audit",
-                            "text": "Private character note routed to user 201.",
+                            "text": "Private character note routed to user 100201.",
                             "reason": "private_character_note",
                         },
                     ],
@@ -2764,11 +2764,11 @@ async def test_stage_session_parses_structured_public_private_and_audit_deliveri
     )
 
     assert result.public_replies == ["The lobby stays open."]
-    assert result.private_replies == [("201", "Your character secret is recorded.")]
+    assert result.private_replies == [("100201", "Your character secret is recorded.")]
     assert result.audit_events == [
         {
             "kind": "audit",
-            "text": "Private character note routed to user 201.",
+            "text": "Private character note routed to user 100201.",
             "reason": "private_character_note",
         },
         {

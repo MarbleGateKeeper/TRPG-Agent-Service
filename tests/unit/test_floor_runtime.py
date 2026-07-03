@@ -14,6 +14,7 @@ from trpg_service.runners.run_turn_output import RunTurnOutput
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.repositories import get_artifact, get_run, get_run_controls
 from trpg_service.storage.run_state_store import DatabaseRunStateStore, PersistTurnResult
+from trpg_service.stage_sessions.types import StageSessionResult
 from tests.unit.test_runtime_context_budget import _prepared_session_package
 from tests.unit.test_run_artifacts import base_run_state, create_run_from_state
 
@@ -66,6 +67,14 @@ class SequentialProvider:
 class FailingProvider:
     async def complete(self, request):
         raise RuntimeError("provider unavailable")
+
+
+class StaticStageSessionService:
+    def __init__(self, result: StageSessionResult):
+        self.result = result
+
+    async def handle_inbound(self, inbound):
+        return self.result
 
 
 class RecordingRunStateStore:
@@ -236,6 +245,24 @@ async def test_stage_entry_routes_never_use_group_job_scaffold_without_stage_ses
     assert create_actions[0]["params"]["message"] == "创世织机暂时不可用，请稍后再试。"
     assert prepare_actions[0]["params"]["message"] == "阶段会话服务未配置，无法启动入场准备。"
     assert enter_actions[0]["params"]["message"] == "阶段会话服务未配置，无法进入世界。"
+
+
+@pytest.mark.asyncio
+async def test_stage_private_reply_with_malformed_user_id_is_withheld():
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=StaticStageSessionService(
+            StageSessionResult(
+                public_replies=["公开回复"],
+                private_replies=[("not-a-number", "秘密")],
+            )
+        ),
+    )
+
+    actions = await runtime.handle_event(group_message("/prepare world brief", message_id=402))
+
+    assert [action["action"] for action in actions] == ["send_group_msg"]
+    assert actions[0]["params"]["message"] == "公开回复"
 
 
 @pytest.mark.asyncio

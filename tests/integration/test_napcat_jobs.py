@@ -320,7 +320,7 @@ def test_napcat_stage_session_actions_are_persisted_to_outbox(tmp_path):
                             },
                             {
                                 "audience": "private",
-                                "userId": "201",
+                                "userId": "100201",
                                 "text": "Your private safety note is recorded.",
                             },
                         ]
@@ -378,7 +378,7 @@ def test_napcat_replays_pending_stage_session_action_after_restart(tmp_path):
                             },
                             {
                                 "audience": "private",
-                                "userId": "201",
+                                "userId": "100201",
                                 "text": "Your private note is pending.",
                             },
                         ]

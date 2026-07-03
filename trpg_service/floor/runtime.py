@@ -1,6 +1,7 @@
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, field
+import logging
 from pathlib import Path
 import re
 from typing import TYPE_CHECKING, Protocol
@@ -37,6 +38,9 @@ from trpg_service.storage.table_run_repository import get_run_controls, set_run_
 
 if TYPE_CHECKING:
     from trpg_service.storage.run_state_store import PersistTurnResult
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -915,10 +919,17 @@ class FloorRuntime:
                     )
                 )
         for user_id, message in result.private_replies:
+            try:
+                platform_user_id = int(user_id)
+            except (TypeError, ValueError):
+                logger.warning(
+                    "withheld stage private reply: unresolvable target %r", user_id
+                )
+                continue
             self._bind_private_stage_context(user_id, target_group_id, stage)
             action = onebot_action(
                 "send_private_msg",
-                {"user_id": int(user_id), "message": message},
+                {"user_id": platform_user_id, "message": message},
             )
             actions.append(
                 self._enqueue_stage_action(
