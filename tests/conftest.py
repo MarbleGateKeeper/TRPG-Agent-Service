@@ -3,10 +3,15 @@ import os
 
 import pytest
 
+from trpg_service.config import Settings
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 
 
-os.environ.setdefault("MODEL_PROVIDER", "fake")
+# 测试进程强制封闭：不读仓库 .env、不打真实模型、不碰真实库。
+os.environ["MODEL_PROVIDER"] = "fake"
+os.environ.pop("OPENAI_API_KEY", None)
+os.environ.pop("TRPG_DB_URL", None)
+Settings.model_config["env_file"] = None
 
 
 @pytest.fixture()
