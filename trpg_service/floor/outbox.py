@@ -50,7 +50,7 @@ class Outbox:
 
 
 def receipt_is_success(response: dict) -> bool:
-    return response.get("status") == "ok" or response.get("retcode") == 0
+    return response.get("status") in {"ok", "async"} or response.get("retcode") in {0, 1}
 
 
 def receipt_error(response: dict) -> str:

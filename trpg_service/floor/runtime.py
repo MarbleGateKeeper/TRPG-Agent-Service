@@ -90,6 +90,17 @@ class SeatBindingStore(Protocol):
     def seat_key_for_run_user(self, table_id: str, run_id: str, user_id: str) -> str | None:
         raise NotImplementedError
 
+    def seat_user_map(self, table_id: str, run_id: str) -> dict[str, str]:
+        raise NotImplementedError
+
+    def touch_bindings(
+        self,
+        table_id: str,
+        run_id: str,
+        seat_keys: set[str] | list[str] | tuple[str, ...],
+    ) -> None:
+        raise NotImplementedError
+
     def leave(self, table_id: str, run_id: str, user_id: str) -> None:
         raise NotImplementedError
 
@@ -1156,7 +1167,13 @@ class FloorRuntime:
 
     async def _settle(self, event: NormalizedNapCatEvent, context: RuntimeContext) -> list[dict]:
         self._load_run_controls_if_needed(context.run_id)
-        return await RunSettlementController().settle(
+        participant_seat_keys = self._open_batch_seat_keys(context.run_id)
+        persisted_seat_user_map = (
+            self.seat_binding_store.seat_user_map(context.table_id, context.run_id)
+            if self.seat_binding_store is not None
+            else None
+        )
+        actions = await RunSettlementController().settle(
             event,
             context,
             messages=self.messages,
@@ -1171,4 +1188,39 @@ class FloorRuntime:
             seats=self.seats,
             run_controls=self.run_controls,
             on_run_controls_change=self._persist_run_controls,
+            persisted_seat_user_map=persisted_seat_user_map,
         )
+        if actions:
+            self._touch_participant_bindings(context, participant_seat_keys)
+        return actions
+
+    def _open_batch_seat_keys(self, run_id: str) -> set[str]:
+        batch = self.batcher.open_batches.get(run_id)
+        if batch is None:
+            return set()
+        return {
+            message.seat_key
+            for message_id in batch.message_ids
+            if (message := self.messages.get(message_id)) is not None
+            and message.seat_key is not None
+        }
+
+    def _touch_participant_bindings(
+        self,
+        context: RuntimeContext,
+        seat_keys: set[str],
+    ) -> None:
+        if self.seat_binding_store is None or not seat_keys:
+            return
+        try:
+            self.seat_binding_store.touch_bindings(
+                context.table_id,
+                context.run_id,
+                seat_keys,
+            )
+        except Exception:
+            logger.exception(
+                "failed to touch seat bindings after settlement run_id=%s table_id=%s",
+                context.run_id,
+                context.table_id,
+            )

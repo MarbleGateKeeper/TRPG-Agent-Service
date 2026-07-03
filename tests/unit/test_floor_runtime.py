@@ -1,3 +1,4 @@
+from datetime import timedelta
 import json
 import pytest
 from zipfile import ZipFile
@@ -19,6 +20,8 @@ from trpg_service.storage.repositories import (
     list_outbox_items,
 )
 from trpg_service.storage.inbound_events import SqliteInboundEventStore
+from trpg_service.storage.models import SeatBindingRecord, utcnow
+from trpg_service.storage.seat_bindings import SeatBindingStore
 from trpg_service.storage.run_state_store import DatabaseRunStateStore, PersistTurnResult
 from trpg_service.stage_sessions.types import StageSessionResult
 from tests.unit.test_runtime_context_budget import _prepared_session_package
@@ -1166,6 +1169,102 @@ async def test_replayed_runtime_settlement_resends_pending_delivery(tmp_path):
     assert turn_after_first == 1
     assert turn_after_replay == turn_after_first
     assert current_after_replay == current_after_first
+
+
+@pytest.mark.asyncio
+async def test_settlement_private_delivery_uses_persisted_seat_binding_after_restart(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'persisted_seat.db'}")
+    create_tables(engine)
+    artifact_root = tmp_path / "artifacts"
+    with session_scope(engine) as session:
+        run, _artifact = create_run_from_state(session, tmp_path, base_run_state())
+        run_id = run.id
+        table_id = run.table_id
+
+    seat_store = SeatBindingStore(engine)
+    seat_store.bind(
+        group_id="100",
+        table_id=table_id,
+        run_id=run_id,
+        user_id="200",
+        seat_key="s1",
+    )
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": "〔私·s1〕Only Lin sees this."}),
+        table_id=table_id,
+        run_id=run_id,
+        run_state_store=DatabaseRunStateStore(engine, artifact_root),
+        seat_binding_store=seat_store,
+    )
+
+    actions = await runtime.handle_event(group_message("/go", user_id=200, message_id=301))
+
+    assert [action["action"] for action in actions] == ["send_private_msg"]
+    assert actions[0]["params"]["user_id"] == 200
+    assert actions[0]["params"]["message"] == "Only Lin sees this."
+
+
+@pytest.mark.asyncio
+async def test_settlement_touches_persisted_participant_binding_for_active_context(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'seat_touch.db'}")
+    create_tables(engine)
+    artifact_root = tmp_path / "artifacts"
+    run_dir_a = tmp_path / "run_a"
+    run_dir_b = tmp_path / "run_b"
+    run_dir_a.mkdir()
+    run_dir_b.mkdir()
+    with session_scope(engine) as session:
+        run_a, _artifact_a = create_run_from_state(session, run_dir_a, base_run_state())
+        run_b, _artifact_b = create_run_from_state(session, run_dir_b, base_run_state())
+        run_id_a = run_a.id
+        table_id_a = run_a.table_id
+        run_id_b = run_b.id
+        table_id_b = run_b.table_id
+
+    seat_store = SeatBindingStore(engine)
+    seat_store.bind(
+        group_id="100",
+        table_id=table_id_a,
+        run_id=run_id_a,
+        user_id="200",
+        seat_key="s1",
+    )
+    seat_store.bind(
+        group_id="200",
+        table_id=table_id_b,
+        run_id=run_id_b,
+        user_id="200",
+        seat_key="s1",
+    )
+    with session_scope(engine) as session:
+        now = utcnow()
+        binding_a = (
+            session.query(SeatBindingRecord)
+            .filter_by(run_id=run_id_a, user_id="200", status="active")
+            .one()
+        )
+        binding_b = (
+            session.query(SeatBindingRecord)
+            .filter_by(run_id=run_id_b, user_id="200", status="active")
+            .one()
+        )
+        binding_a.updated_at = now - timedelta(minutes=10)
+        binding_b.updated_at = now
+    assert seat_store.context_for_user("200").run_id == run_id_b
+
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": "〔公开〕A beat."}),
+        table_id=table_id_a,
+        run_id=run_id_a,
+        run_state_store=DatabaseRunStateStore(engine, artifact_root),
+        seat_binding_store=seat_store,
+    )
+    await runtime.handle_event(group_message("I listen.", user_id=200, message_id=301))
+
+    actions = await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
+
+    assert actions
+    assert seat_store.context_for_user("200").run_id == run_id_a
 
 
 @pytest.mark.asyncio

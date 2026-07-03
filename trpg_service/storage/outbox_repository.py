@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from trpg_service.floor.delivery_plan import Delivery
 from trpg_service.floor.outbox import receipt_error, receipt_is_success
-from trpg_service.storage.models import OutboxRecord
+from trpg_service.storage.models import OutboxRecord, utcnow
 
 
 def create_outbox_item(
@@ -38,13 +38,16 @@ def list_outbox_items(session: Session) -> list[OutboxRecord]:
     return list(session.scalars(select(OutboxRecord).order_by(OutboxRecord.created_at)))
 
 
-def list_pending_outbox_items(session: Session) -> list[OutboxRecord]:
+def list_pending_outbox_items(session: Session, now=None) -> list[OutboxRecord]:
+    now = now or utcnow()
     return list(
         session.scalars(
             select(OutboxRecord)
             .where(
                 OutboxRecord.status == "pending",
                 OutboxRecord.action.is_not(None),
+                (OutboxRecord.next_retry_at.is_(None))
+                | (OutboxRecord.next_retry_at <= now),
             )
             .order_by(OutboxRecord.created_at)
         )

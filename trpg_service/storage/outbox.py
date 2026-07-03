@@ -1,8 +1,11 @@
+from datetime import timedelta
+
 from sqlalchemy.engine import Engine
 
 from trpg_service.floor.delivery_plan import Delivery
 from trpg_service.floor.outbox import Outbox, OutboxItem
 from trpg_service.storage.db import session_scope
+from trpg_service.storage.models import utcnow
 from trpg_service.storage.outbox_repository import (
     create_outbox_item,
     get_outbox_item,
@@ -72,10 +75,19 @@ class SqliteOutbox(Outbox):
     def pending_actions(self) -> list[dict]:
         actions: list[dict] = []
         with session_scope(self.engine) as session:
-            records = list_pending_outbox_items(session)
+            now = utcnow()
+            records = list_pending_outbox_items(session, now=now)
             for record in records:
                 if record.action is None:
                     continue
+                record.attempts = (record.attempts or 0) + 1
+                if record.attempts > 5:
+                    record.status = "failed"
+                    record.error = "max_attempts_exceeded"
+                    continue
+                record.next_retry_at = now + timedelta(
+                    seconds=min(300, 30 * (2 ** (record.attempts - 1)))
+                )
                 mirror = OutboxItem(
                     id=record.id,
                     delivery=Delivery(**record.delivery),

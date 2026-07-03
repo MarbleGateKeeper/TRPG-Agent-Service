@@ -1,9 +1,11 @@
 from dataclasses import dataclass
 
+from sqlalchemy import select, update
 from sqlalchemy.engine import Engine
 
 from trpg_service.floor.runtime import PrivateRuntimeContext
 from trpg_service.storage.db import session_scope
+from trpg_service.storage.models import SeatBindingRecord, utcnow
 from trpg_service.storage.seat_binding_repository import (
     deactivate_seat_binding_for_run_user,
     get_seat_binding_by_user,
@@ -72,6 +74,40 @@ class SeatBindingStore:
                 user_id=user_id,
             )
             return binding.seat_key if binding is not None else None
+
+    def seat_user_map(self, table_id: str, run_id: str) -> dict[str, str]:
+        with session_scope(self.engine) as session:
+            records = session.scalars(
+                select(SeatBindingRecord).where(
+                    SeatBindingRecord.platform == self.platform,
+                    SeatBindingRecord.table_id == table_id,
+                    SeatBindingRecord.run_id == run_id,
+                    SeatBindingRecord.status == "active",
+                )
+            )
+            return {record.seat_key: record.user_id for record in records}
+
+    def touch_bindings(
+        self,
+        table_id: str,
+        run_id: str,
+        seat_keys: set[str] | list[str] | tuple[str, ...],
+    ) -> None:
+        if not seat_keys:
+            return
+        with session_scope(self.engine) as session:
+            session.execute(
+                update(SeatBindingRecord)
+                .where(
+                    SeatBindingRecord.platform == self.platform,
+                    SeatBindingRecord.table_id == table_id,
+                    SeatBindingRecord.run_id == run_id,
+                    SeatBindingRecord.seat_key.in_(seat_keys),
+                    SeatBindingRecord.status == "active",
+                )
+                .values(updated_at=utcnow())
+                .execution_options(synchronize_session=False)
+            )
 
     def leave(
         self,

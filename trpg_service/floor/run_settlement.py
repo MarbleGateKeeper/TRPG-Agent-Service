@@ -40,6 +40,7 @@ class RunSettlementController:
         seats,
         run_controls: dict[str, RunControlState],
         on_run_controls_change: Callable[[str], None] | None = None,
+        persisted_seat_user_map: dict[str, str] | None = None,
     ) -> list[dict]:
         if trigger.group_id is None:
             return []
@@ -59,6 +60,7 @@ class RunSettlementController:
                     seats=seats,
                     run_controls=run_controls,
                     on_run_controls_change=on_run_controls_change,
+                    persisted_seat_user_map=persisted_seat_user_map,
                 )
         except RunAlreadyLockedError:
             return []
@@ -79,6 +81,7 @@ class RunSettlementController:
         seats,
         run_controls: dict[str, RunControlState],
         on_run_controls_change: Callable[[str], None] | None = None,
+        persisted_seat_user_map: dict[str, str] | None = None,
     ) -> list[dict]:
         batch = batcher.settle(context.run_id, trigger="go")
         turn_messages = [
@@ -155,10 +158,14 @@ class RunSettlementController:
             )
             if on_run_controls_change is not None:
                 on_run_controls_change(context.run_id)
-        user_id_by_seat = {
+        runtime_user_id_by_seat = {
             seat.seat_key: seat.platform_user_id
             for seat in seats.seats.get(context.table_id, [])
             if seat.platform_user_id is not None
+        }
+        user_id_by_seat = {
+            **(persisted_seat_user_map or {}),
+            **runtime_user_id_by_seat,
         }
         seat_authorization = _settlement_seat_authorization(
             run_turn_output.seat_authorization,
