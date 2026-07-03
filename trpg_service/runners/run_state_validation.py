@@ -44,6 +44,8 @@ _ALLOWED_ENTITY_TYPES = frozenset({"npc", "pc", "faction", "location", "item", "
 _ALLOWED_RELATION_TYPES = frozenset(
     {"disposition", "ally", "rival", "member_of", "located_at", "knows", "owes", "controls"}
 )
+_DISPOSITION_MIN = -100
+_DISPOSITION_MAX = 100
 _MEMORY_ROOTS = frozenset({"pending", "focusMemory", "foreshadowState"})
 _FORESHADOW_STATUSES = frozenset({"planted", "revealed", "resolved", "dropped"})
 _PENDING_STATUSES = frozenset({"open", "resolved", "cancelled"})
@@ -271,6 +273,7 @@ def _validate_edit_semantics(
         issues.append(content_extension_issue)
 
     relation_issue = _validate_entity_relations_edit(
+        run_state,
         edit,
         path_tokens,
         projected_relations,
@@ -584,6 +587,7 @@ def _ids_by_index(items: list) -> dict[int, str]:
 
 
 def _validate_entity_relations_edit(
+    run_state: dict,
     edit: dict,
     path_tokens: tuple[str | int, ...],
     projected_relations: dict,
@@ -598,6 +602,24 @@ def _validate_entity_relations_edit(
     if collection not in _ENTITY_RELATIONS_COLLECTIONS:
         return None
 
+    if (
+        len(path_tokens) == 4
+        and path_tokens[1] == "relations"
+        and isinstance(path_tokens[2], int)
+        and isinstance(path_tokens[3], str)
+    ):
+        field = path_tokens[3]
+        if field == "disposition":
+            return _validate_relation_disposition_value(edit, edit["value"])
+        if field == "since_turn":
+            relation_id = _relation_id_for_index(run_state, path_tokens[2])
+            return _validate_relation_since_turn_value(
+                run_state,
+                edit,
+                relation_id,
+                edit["value"],
+            )
+
     records = _relation_records_from_edit(edit, path_tokens)
     seen_ids: set[str] = set()
     for record in records:
@@ -611,6 +633,7 @@ def _validate_entity_relations_edit(
             )
         else:
             issue = _validate_entity_relation_relation_record(
+                run_state,
                 edit,
                 path_tokens,
                 record,
@@ -676,6 +699,7 @@ def _validate_entity_relation_entity_record(
 
 
 def _validate_entity_relation_relation_record(
+    run_state: dict,
     edit: dict,
     path_tokens: tuple[str | int, ...],
     record: dict,
@@ -698,11 +722,21 @@ def _validate_entity_relation_relation_record(
     entity_ids = projected_relations["entity_ids"]
     if record["from"] not in entity_ids or record["to"] not in entity_ids:
         return _relation_dangling_ref_issue(edit)
-    if "disposition" in record and not _is_number(record.get("disposition")):
-        return _relation_invalid_shape_issue(
+    if "disposition" in record:
+        disposition_issue = _validate_relation_disposition_value(
             edit,
-            "Entity Relation State relation disposition must be numeric.",
+            record.get("disposition"),
         )
+        if disposition_issue is not None:
+            return disposition_issue
+    since_turn_issue = _validate_relation_since_turn_value(
+        run_state,
+        edit,
+        record_id,
+        record.get("since_turn"),
+    )
+    if since_turn_issue is not None:
+        return since_turn_issue
     if "notes" in record and not isinstance(record.get("notes"), str):
         return _relation_invalid_shape_issue(
             edit,
@@ -823,6 +857,72 @@ def _relation_dangling_ref_issue(edit: dict) -> RunStatePatchIssue:
         reason=RUN_STATE_PATCH_RELATION_DANGLING_REF,
         path=edit["path"],
         message="Entity Relation State relation references an unknown entity.",
+        edit=edit,
+    )
+
+
+def _validate_relation_disposition_value(
+    edit: dict,
+    value: Any,
+) -> RunStatePatchIssue | None:
+    if (
+        not _is_number(value)
+        or value < _DISPOSITION_MIN
+        or value > _DISPOSITION_MAX
+    ):
+        return RunStatePatchIssue(
+            reason=RUN_STATE_PATCH_RELATION_DISPOSITION_OUT_OF_RANGE,
+            path=edit["path"],
+            message="Entity Relation State disposition must be numeric and between -100 and 100.",
+            edit=edit,
+        )
+    return None
+
+
+def _validate_relation_since_turn_value(
+    run_state: dict,
+    edit: dict,
+    relation_id: str | None,
+    value: Any,
+) -> RunStatePatchIssue | None:
+    if not _is_non_negative_int(value):
+        return _relation_since_turn_regression_issue(edit)
+    if relation_id is None:
+        return None
+    current_since_turn = _current_relation_since_turn_by_id(run_state).get(relation_id)
+    if _is_non_negative_int(current_since_turn) and value < current_since_turn:
+        return _relation_since_turn_regression_issue(edit)
+    return None
+
+
+def _relation_id_for_index(run_state: dict, index: int) -> str | None:
+    relations = _entity_relations_collection(run_state, "relations")
+    if not 0 <= index < len(relations):
+        return None
+    relation = relations[index]
+    if not isinstance(relation, dict):
+        return None
+    relation_id = relation.get("id")
+    return relation_id if isinstance(relation_id, str) else None
+
+
+def _current_relation_since_turn_by_id(run_state: dict) -> dict[str, int]:
+    result: dict[str, int] = {}
+    for relation in _entity_relations_collection(run_state, "relations"):
+        if not isinstance(relation, dict):
+            continue
+        relation_id = relation.get("id")
+        since_turn = relation.get("since_turn")
+        if isinstance(relation_id, str) and _is_non_negative_int(since_turn):
+            result[relation_id] = since_turn
+    return result
+
+
+def _relation_since_turn_regression_issue(edit: dict) -> RunStatePatchIssue:
+    return RunStatePatchIssue(
+        reason=RUN_STATE_PATCH_RELATION_SINCE_TURN_REGRESSION,
+        path=edit["path"],
+        message="Entity Relation State since_turn must be non-negative and must not regress.",
         edit=edit,
     )
 

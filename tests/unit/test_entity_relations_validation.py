@@ -6,8 +6,10 @@ from tests.unit.test_run_state_patch_validation import (
 )
 from trpg_service.runners.run_state_validation import (
     RUN_STATE_PATCH_RELATION_DANGLING_REF,
+    RUN_STATE_PATCH_RELATION_DISPOSITION_OUT_OF_RANGE,
     RUN_STATE_PATCH_RELATION_DUPLICATE_ID,
     RUN_STATE_PATCH_RELATION_INVALID_SHAPE,
+    RUN_STATE_PATCH_RELATION_SINCE_TURN_REGRESSION,
     RUN_STATE_PATCH_RELATION_TYPE_NOT_ALLOWED,
     RunStatePatchValidator,
 )
@@ -40,6 +42,18 @@ def validate(run_state, patch):
         patch=patch,
         context=make_context(make_known_refs()),
     )
+
+
+def _numeric_trace(path, before, after):
+    return [
+        {
+            "kind": "numeric",
+            "path": path,
+            "before": before,
+            "after": after,
+            "source": "check:deception:fail",
+        }
+    ]
 
 
 def test_rejects_relation_with_unknown_type():
@@ -142,3 +156,47 @@ def test_accepts_atomic_add_entity_then_relation():
     assert_result_contract(result)
     assert result.ok is True
     assert result.accepted_patch == patch
+
+
+def test_rejects_disposition_above_range():
+    patch = {
+        "edits": [
+            {"op": "set", "path": "entityRelations.relations[0].disposition", "value": 250}
+        ],
+        "ruleTrace": _numeric_trace("entityRelations.relations[0].disposition", 40, 250),
+    }
+    result = validate(seeded_relation_state(), patch)
+    assert result.ok is False
+    assert RUN_STATE_PATCH_RELATION_DISPOSITION_OUT_OF_RANGE in result.reasons
+
+
+def test_accepts_disposition_boundary_values():
+    patch = {
+        "edits": [
+            {"op": "set", "path": "entityRelations.relations[0].disposition", "value": -100}
+        ],
+        "ruleTrace": _numeric_trace("entityRelations.relations[0].disposition", 40, -100),
+    }
+    result = validate(seeded_relation_state(), patch)
+    assert result.ok is True
+
+
+def test_rejects_since_turn_regression():
+    patch = {
+        "edits": [
+            {"op": "set", "path": "entityRelations.relations[0].since_turn", "value": 1}
+        ]
+    }
+    result = validate(seeded_relation_state(), patch)
+    assert result.ok is False
+    assert RUN_STATE_PATCH_RELATION_SINCE_TURN_REGRESSION in result.reasons
+
+
+def test_accepts_since_turn_equal_or_greater():
+    patch = {
+        "edits": [
+            {"op": "set", "path": "entityRelations.relations[0].since_turn", "value": 7}
+        ]
+    }
+    result = validate(seeded_relation_state(), patch)
+    assert result.ok is True
