@@ -1,3 +1,5 @@
+import json
+
 from trpg_service.floor.audience import parse_audience_text
 
 
@@ -30,6 +32,27 @@ def test_unlabeled_text_defaults_to_public():
     assert len(envelopes) == 1
     assert envelopes[0].kind == "public"
     assert envelopes[0].text == "Plain narration."
+
+
+def test_tool_request_json_is_withheld_not_public():
+    text = json.dumps({"toolRequests": [{"tool": "search_web", "query": "x"}]})
+
+    envelopes = parse_audience_text(text)
+
+    assert len(envelopes) == 1
+    assert envelopes[0].kind == "gm-only"
+
+
+def test_bare_json_object_is_withheld():
+    envelopes = parse_audience_text('{"deliveries": "malformed"}')
+
+    assert envelopes[0].kind == "gm-only"
+
+
+def test_plain_narration_stays_public():
+    envelopes = parse_audience_text("门缓缓打开，冷风灌了进来。")
+
+    assert envelopes[0].kind == "public"
 
 
 def test_parse_canonical_unicode_labels():

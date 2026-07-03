@@ -1267,8 +1267,13 @@ async def test_malformed_sensitive_audience_label_is_not_sent_to_group():
 
     actions = await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
 
-    assert actions == []
-    [item] = list(runtime.outbox.items.values())
+    assert [action["action"] for action in actions] == ["send_group_msg"]
+    assert "GM 正在整理" in actions[0]["params"]["message"]
+    assert "Hidden text" not in actions[0]["params"]["message"]
+    audit_items = [
+        item for item in runtime.outbox.items.values() if item.delivery.kind == "audit-only"
+    ]
+    [item] = audit_items
     assert item.delivery.kind == "audit-only"
     assert item.action is None
     assert item.status == "sent"

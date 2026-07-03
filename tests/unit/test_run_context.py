@@ -4155,6 +4155,33 @@ async def test_run_turn_runner_repairs_malformed_sensitive_audience_label_before
 
 
 @pytest.mark.asyncio
+async def test_run_turn_runner_adds_neutral_notice_when_repair_still_control_shaped():
+    control_output = json.dumps(
+        {"toolRequests": [{"id": "req_1", "tool": "search_web", "query": "x"}]}
+    )
+    provider = SequencedProvider([control_output, control_output])
+    runner = RunTurnRunner(provider=provider)
+
+    output = await runner.run_turn_output(
+        run_id="run_1",
+        input_artifact_ids=["run_art"],
+        messages=[{"seat": "s1", "channel": "public", "text": "I wait."}],
+    )
+
+    assert len(provider.requests) == 2
+    public_texts = [envelope.text for envelope in output.envelopes if envelope.kind == "public"]
+    assert public_texts == [
+        "GM 正在整理这一段叙事，本轮暂不推进，请稍后再试或重新描述行动。"
+    ]
+    assert all("toolRequests" not in text for text in public_texts)
+    assert any(
+        envelope.kind == "gm-only"
+        and envelope.text == "Unroutable audience-labelled output withheld."
+        for envelope in output.envelopes
+    )
+
+
+@pytest.mark.asyncio
 async def test_run_turn_runner_repairs_malformed_run_state_patch_before_persisting():
     provider = SequencedProvider(
         [

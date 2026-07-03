@@ -61,6 +61,7 @@ from trpg_service.runners.tokenizer import ProviderTokenizer, Tokenizer
 
 _RUN_STATE_PATCH_FENCE = "```trpg-run-state-patch"
 _WITHHELD_AUDIENCE_TEXT = "Unroutable audience-labelled output withheld."
+_WITHHELD_PUBLIC_NOTICE = "GM 正在整理这一段叙事，本轮暂不推进，请稍后再试或重新描述行动。"
 _MENTIONED_ID_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_.:-]{1,80}\b")
 _MIN_REPAIR_EXCERPT_CHARS = 0
 _RULE_STATE_VIEW_ROOTS = (
@@ -94,6 +95,24 @@ def _rule_call_state_view(run_state: dict | None) -> dict:
         for root in _RULE_STATE_VIEW_ROOTS
         if root in run_state
     }
+
+
+def _with_public_notice_if_fully_withheld(output: RunTurnOutput) -> RunTurnOutput:
+    textual = [envelope for envelope in output.envelopes if envelope.kind is not None]
+    if not textual:
+        return output
+    if not all(
+        envelope.kind == "gm-only" and envelope.text == _WITHHELD_AUDIENCE_TEXT
+        for envelope in textual
+    ):
+        return output
+    return replace(
+        output,
+        envelopes=[
+            *output.envelopes,
+            AudienceEnvelope(kind="public", text=_WITHHELD_PUBLIC_NOTICE),
+        ],
+    )
 
 
 @dataclass(frozen=True)
@@ -353,6 +372,7 @@ class RunTurnRunner:
             ),
             safety_terms,
         )
+        repaired_output = _with_public_notice_if_fully_withheld(repaired_output)
         _extend_runtime_context_diagnostics(
             runtime_context_diagnostics,
             prompt_token_totals=prompt_token_totals,

@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+import json as _json
 import re
 
 
@@ -14,10 +15,24 @@ class AudienceEnvelope:
 
 _LABEL_PATTERN = re.compile(r"(〔公开〕|〔私·[^〕]+〕|〔仅GM〕|〔待·[^〕]+〕|〔毕〕|〔阶段毕〕)")
 _SENSITIVE_LABEL_HINT = re.compile(r"〔(?:私|仅GM|待|毕|阶段毕)(?:·|〕|$)")
+_WITHHELD_TEXT = "Unroutable audience-labelled output withheld."
+_CONTROL_MARKERS = ('"toolRequests"', "```trpg-run-state-patch")
 
 
 def _seat_keys(raw: str) -> list[str]:
     return [part.strip() for part in raw.split(",") if part.strip()]
+
+
+def _looks_like_control_text(text: str) -> bool:
+    stripped = text.strip()
+    if any(marker in stripped for marker in _CONTROL_MARKERS):
+        return True
+    if stripped.startswith("{") and stripped.endswith("}"):
+        try:
+            return isinstance(_json.loads(stripped), dict)
+        except (ValueError, TypeError):
+            return False
+    return False
 
 
 def parse_audience_text(text: str) -> list[AudienceEnvelope]:
@@ -25,11 +40,11 @@ def parse_audience_text(text: str) -> list[AudienceEnvelope]:
         return []
     parts = _LABEL_PATTERN.split(text)
     if len(parts) == 1:
-        if _SENSITIVE_LABEL_HINT.search(text):
+        if _SENSITIVE_LABEL_HINT.search(text) or _looks_like_control_text(text):
             return [
                 AudienceEnvelope(
                     kind="gm-only",
-                    text="Unroutable audience-labelled output withheld.",
+                    text=_WITHHELD_TEXT,
                 )
             ]
         return [AudienceEnvelope(kind="public", text=text.strip())]
