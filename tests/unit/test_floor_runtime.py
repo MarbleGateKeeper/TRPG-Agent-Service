@@ -621,6 +621,45 @@ async def test_go_audits_private_delivery_to_non_owner_seat(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_go_does_not_extend_prepared_roster_with_runtime_only_seat(monkeypatch):
+    auth = SeatAuthorization(
+        known_seats=frozenset({"s1"}),
+        owners_by_content={},
+    )
+
+    class RosterRunner:
+        def __init__(self, **kwargs):
+            pass
+
+        async def run_turn_output(self, **kwargs):
+            return RunTurnOutput(
+                envelopes=[
+                    AudienceEnvelope(
+                        kind="private",
+                        text="Prepared roster does not include s2.",
+                        seat_keys=["s2"],
+                    )
+                ],
+                seat_authorization=auth,
+            )
+
+    monkeypatch.setattr("trpg_service.floor.run_settlement.RunTurnRunner", RosterRunner)
+    runtime = FloorRuntime(provider=FakeModelProvider({"run": "unused"}))
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("/join", user_id=201, message_id=301))
+    await runtime.handle_event(group_message("I inspect the seal.", user_id=200, message_id=302))
+
+    actions = await runtime.handle_event(group_message("/go", user_id=200, message_id=303))
+
+    assert actions == []
+    [item] = list(runtime.outbox.items.values())
+    assert item.delivery.kind == "audit-only"
+    assert item.delivery.metadata["reason"] == "unknown_seat"
+    assert item.delivery.metadata["requestedSeat"] == "s2"
+    assert item.delivery.metadata["knownSeats"] == ["s1"]
+
+
+@pytest.mark.asyncio
 async def test_go_does_not_persist_rejected_private_delivery_to_seat_log(
     monkeypatch,
     tmp_path,

@@ -154,7 +154,7 @@ class RunSettlementController:
             for seat in seats.seats.get(context.table_id, [])
             if seat.platform_user_id is not None
         }
-        seat_authorization = seat_authorization_with_known_seats(
+        seat_authorization = _settlement_seat_authorization(
             run_turn_output.seat_authorization,
             user_id_by_seat.keys(),
         )
@@ -216,6 +216,12 @@ def record_controls(
             state.turn_finished = True
         elif control.kind == "phase-finished":
             state.phase_finished = True
+
+
+def _settlement_seat_authorization(authorization, runtime_seat_keys):
+    if authorization is not None:
+        return authorization
+    return seat_authorization_with_known_seats(None, runtime_seat_keys)
 
 
 def prepared_bundle_paths(artifact_path_resolver, artifact_ids: list[str]) -> list[Path]:
