@@ -713,6 +713,9 @@ class RuntimeContextBuilder:
         run_state_view: dict[str, Any] = {"messages": message_view}
         if member_summaries:
             run_state_view["members"] = member_summaries
+        last_turn_validation = _last_turn_validation_view(run_state)
+        if last_turn_validation:
+            run_state_view["lastTurnValidation"] = last_turn_validation
         if current_scene_id:
             relation_seed_ids.add(current_scene_id)
         relation_seed_ids.update(_current_seat_pc_ids(run_state, request.current_seat_id))
@@ -2087,6 +2090,28 @@ def _dict_value(value: Any) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def _last_turn_validation_view(run_state: dict) -> dict:
+    value = run_state.get("lastTurnValidation")
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def _fallback_run_state_view(
+    run_state: dict,
+    messages: Sequence[dict],
+    budget: RuntimeContextBudget,
+) -> dict[str, Any]:
+    view: dict[str, Any] = {
+        "messages": _public_message_view(
+            messages,
+            budget.max_recent_log_entries,
+        )
+    }
+    last_turn_validation = _last_turn_validation_view(run_state)
+    if last_turn_validation:
+        view["lastTurnValidation"] = last_turn_validation
+    return view
+
+
 def _sequence_value(value: Any) -> list:
     return value if isinstance(value, list) else []
 
@@ -2683,12 +2708,7 @@ def bounded_runtime_context_fallback(
             if isinstance(run_state.get("sessionLog"), list)
             else []
         ),
-        run_state_view={
-            "messages": _public_message_view(
-                messages,
-                budget.max_recent_log_entries,
-            )
-        },
+        run_state_view=_fallback_run_state_view(run_state, messages, budget),
         tool_results=selected_tools,
         diagnostics=RuntimeContextDiagnostics(
             budget=budget,

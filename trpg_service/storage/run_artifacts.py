@@ -297,6 +297,7 @@ def register_next_run_after_turn(
         "strictHold": False,
     }
     patch_trace = []
+    rejected_edit_summaries = []
     invariant_context = _run_state_invariant_context(
         session,
         run,
@@ -315,6 +316,9 @@ def register_next_run_after_turn(
             validation,
             prefiltered_rejections=invariant_context.rejected_patch_traces,
         )
+        rejected_edit_summaries = [
+            _audit_edit_summary(edit) for edit in validation.rejected_edits
+        ]
         state_evolution["safeVisibleOutputAllowed"] = (
             validation.safe_visible_output_allowed
         )
@@ -369,6 +373,14 @@ def register_next_run_after_turn(
     ):
         state_evolution["strictHold"] = True
         return PersistTurnResult(artifact_id=None, held=True)
+    run_state.pop("lastTurnValidation", None)
+    if state_evolution["rejectedReasonCodes"]:
+        run_state["lastTurnValidation"] = {
+            "turn": turn_seq,
+            "reason": state_evolution["reason"],
+            "rejectedReasonCodes": list(state_evolution["rejectedReasonCodes"]),
+            "rejectedEdits": rejected_edit_summaries,
+        }
     _append_private_package_logs(private_logs, envelopes, turn_seq, run_state)
     session_log = list(public_session_log)
     public_entry = (
@@ -2269,6 +2281,7 @@ def _public_run_state(run_state: dict, public_session_log: list[dict]) -> dict:
             party_member.pop("privateLog", None)
     public_state.pop("ruleTraceLog", None)
     public_state.pop("entityRelations", None)
+    public_state.pop("lastTurnValidation", None)
     return public_state
 
 
