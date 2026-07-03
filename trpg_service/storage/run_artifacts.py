@@ -1919,6 +1919,9 @@ def _write_run_state_package(
     public_state = _public_run_state(package_run_state, public_session_log)
     gm_state = deepcopy(package_run_state)
     gm_state["sessionLog"] = list(public_session_log)
+    entity_relations = gm_state.get("entityRelations")
+    if not isinstance(entity_relations, dict):
+        entity_relations = {"entities": [], "relations": []}
     manifest = ArtifactManifest(
         artifact_format_version="1.0",
         package_kind="artifact-package",
@@ -1935,6 +1938,7 @@ def _write_run_state_package(
                 "publicMemberId": "run.current-public",
                 "gmMemberId": "run.current-gm",
                 "publicSessionLogMemberId": "session-log.public",
+                "entityRelationsMemberId": "run.entity-relations",
                 **(
                     {"historySummaryMemberId": "run.history-summary"}
                     if history_summary is not None
@@ -1956,6 +1960,13 @@ def _write_run_state_package(
             "runtime/current-gm.json",
             "run-gm",
             "Current GM run state.",
+            visibility="gm",
+        ),
+        _package_member(
+            "run.entity-relations",
+            "runtime/entity-relations.json",
+            "run-entity-relations",
+            "Entity Relation State (entities and evolving relations).",
             visibility="gm",
         ),
         _package_member(
@@ -1993,6 +2004,8 @@ def _write_run_state_package(
         VisibilityRule(member="run.current-public", audience="group"),
         VisibilityRule(member="session-log.public", audience="group"),
         VisibilityRule(member="run.current-gm", audience="gm"),
+        VisibilityRule(member="run.entity-relations", audience="gm"),
+        VisibilityRule(member="run.entity-relations", audience="audit"),
         VisibilityRule(member="audit.patch-trace", audience="audit"),
         VisibilityRule(member="audit.rule-trace", audience="audit"),
         VisibilityRule(member="audit.runtime-context-diagnostics", audience="audit"),
@@ -2003,6 +2016,7 @@ def _write_run_state_package(
     member_contents = {
         "run.current-public": public_state,
         "run.current-gm": gm_state,
+        "run.entity-relations": entity_relations,
         "session-log.public": list(public_session_log),
         "audit.patch-trace": patch_trace,
         "audit.rule-trace": rule_trace,
@@ -2108,7 +2122,11 @@ def _write_run_state_package(
         ai_index={
             "readProfiles": {
                 "run": {
-                    "readFirst": ["run.current-public", "session-log.public"],
+                    "readFirst": [
+                        "run.current-public",
+                        "session-log.public",
+                        "run.entity-relations",
+                    ],
                     "readOnDemand": [
                         "run.current-gm",
                         *(
@@ -2126,6 +2144,7 @@ def _write_run_state_package(
                 "audit": {
                     "readFirst": [
                         "run.current-gm",
+                        "run.entity-relations",
                         "session-log.public",
                         "audit.patch-trace",
                         "audit.rule-trace",
@@ -2172,6 +2191,7 @@ def _public_run_state(run_state: dict, public_session_log: list[dict]) -> dict:
         if isinstance(party_member, dict):
             party_member.pop("privateLog", None)
     public_state.pop("ruleTraceLog", None)
+    public_state.pop("entityRelations", None)
     return public_state
 
 
@@ -2339,6 +2359,17 @@ def _is_valid_run_state(run_state: dict) -> bool:
         for extension in content_extensions:
             if not isinstance(extension, dict):
                 return False
+    if "entityRelations" in run_state:
+        entity_relations = run_state["entityRelations"]
+        if not isinstance(entity_relations, dict):
+            return False
+        for key in ("entities", "relations"):
+            collection = entity_relations.get(key)
+            if not isinstance(collection, list):
+                return False
+            for item in collection:
+                if not isinstance(item, dict):
+                    return False
     session_log = run_state.get("sessionLog")
     if session_log is not None:
         if not isinstance(session_log, list):

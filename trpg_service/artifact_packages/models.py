@@ -31,6 +31,7 @@ ALLOWED_MEMBER_ROLES = frozenset(
         "run-public",
         "run-gm",
         "run-history-summary",
+        "run-entity-relations",
         "run-seat-private-log",
         "rule-package-manifest",
         "rule-entry",

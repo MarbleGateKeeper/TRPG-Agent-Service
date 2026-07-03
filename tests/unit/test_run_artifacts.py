@@ -421,6 +421,13 @@ def read_run_package(path: str | Path) -> dict:
         }
 
 
+def read_entity_relations_member(path: str | Path) -> dict | None:
+    with ZipFile(Path(path), "r") as archive:
+        if "runtime/entity-relations.json" not in archive.namelist():
+            return None
+        return json.loads(archive.read("runtime/entity-relations.json").decode("utf-8"))
+
+
 def read_state_evolution(path) -> dict:
     with ZipFile(Path(path), "r") as archive:
         return json.loads(archive.read("audit/state-evolution.json").decode("utf-8"))
@@ -1130,6 +1137,85 @@ def test_register_next_run_persists_patch_rejection_audit_trace(
     assert "value" not in trace_entry["rejectedEdits"][0]
     assert run.current_run_artifact_id == next_artifact.id
     assert run.turn_index == 1
+
+
+def test_register_next_run_writes_entity_relations_member_and_excludes_public(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    state = base_run_state()
+    state["entityRelations"] = {
+        "entities": [{"id": "npc.warden", "type": "npc", "name": "Warden"}],
+        "relations": [
+            {
+                "id": "rel.warden-party.trust",
+                "from": "npc.warden",
+                "to": "faction.party",
+                "type": "disposition",
+                "disposition": 40,
+                "since_turn": 3,
+            }
+        ],
+    }
+    run, _artifact = create_run_from_state(db_session, tmp_path, state)
+
+    result = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="The warden watches.")],
+    )
+    next_artifact = persisted_artifact(db_session, result)
+    package = read_run_package(next_artifact.path)
+    relations_member = read_entity_relations_member(next_artifact.path)
+
+    assert relations_member is not None
+    assert relations_member["relations"][0]["disposition"] == 40
+    assert package["gm_state"]["entityRelations"]["relations"][0]["disposition"] == 40
+    assert "entityRelations" not in package["public_state"]
+    assert "disposition" not in package["public_state_text"]
+    member = next(
+        member
+        for member in read_artifact_members(next_artifact.path)
+        if member["id"] == "run.entity-relations"
+    )
+    assert member["role"] == "run-entity-relations"
+    assert member["visibility"] == "gm"
+    metadata = read_package_metadata(next_artifact.path)
+    relation_rules = [
+        rule
+        for rule in metadata["visibility"]["rules"]
+        if rule["member"] == "run.entity-relations"
+    ]
+    assert {rule["audience"] for rule in relation_rules} == {"gm", "audit"}
+    assert "run.entity-relations" in metadata["ai_index"]["readProfiles"]["run"][
+        "readFirst"
+    ]
+    assert "run.entity-relations" in metadata["ai_index"]["readProfiles"]["audit"][
+        "readFirst"
+    ]
+
+
+def test_register_next_run_rejects_malformed_entity_relations(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    state = base_run_state()
+    state["entityRelations"] = {"entities": "not-a-list", "relations": []}
+    run, _artifact = create_run_from_state(db_session, tmp_path, state)
+
+    result = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="x")],
+    )
+
+    assert result is None
 
 
 def test_register_next_run_records_state_did_not_evolve_on_narration_safe_reject(
