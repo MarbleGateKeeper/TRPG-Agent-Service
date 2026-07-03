@@ -8,18 +8,11 @@ import warnings
 from zipfile import BadZipFile, ZipFile
 
 from trpg_service.ai.providers.base import ModelResponse
-from trpg_service.artifact_packages import (
-    ArtifactManifest,
-    ArtifactMember,
-    ArtifactPackageSpec,
-    ArtifactPackageWriter,
-    PackageStage,
-    VisibilityPolicy,
-    VisibilityRule,
-)
+from trpg_service.artifact_packages import ArtifactPackageReader
 from trpg_service.artifacts.hashing import sha256_file
 from trpg_service.config import Settings
 from trpg_service.main import create_app
+from trpg_service.smoke._fixtures import write_v2_prepared_session_fixture
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact, get_artifact
@@ -216,72 +209,19 @@ def _register_prepare_fixture(
         "sessionId": "observatory",
         "prepareSeatBindings": {"200": "s1", "201": "s2"},
     }
-    manifest = ArtifactManifest(
-        artifact_format_version="1.0",
-        package_kind="artifact-package",
-        domain_type="prepared-session",
-        schema_version="0.1",
-        id="prepared.observatory",
-        title="Observatory Prepared Session",
-        stage=PackageStage(produced_by="prepare", handoff_to="run"),
-        primary_member_id="session.public",
-        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+    written = write_v2_prepared_session_fixture(
+        bundle_path,
         source=source,
-        capabilities={},
-        dependencies=[],
+        session_doc=session_doc,
+        scenario=scenario,
+        run_state=run_state,
+        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
     )
-    spec = ArtifactPackageSpec(
-        manifest=manifest,
-        members=[
-            _package_member("session.public", "session-public", "content/session-public.json"),
-            _package_member("scenario.carried", "scenario", "content/scenario.json"),
-            _package_member("run.initial-public", "run-public", "runtime/initial-public.json"),
-            _package_member("run.initial-gm", "run-gm", "runtime/initial-gm.json"),
-            _package_member(
-                "validation.prepared-session",
-                "validation-report",
-                "audit/validation-prepared-session.json",
-            ),
-        ],
-        ai_index={
-            "readProfiles": {
-                "run": {
-                    "readFirst": [
-                        "session.public",
-                        "scenario.carried",
-                        "run.initial-public",
-                        "run.initial-gm",
-                        "validation.prepared-session",
-                    ],
-                    "readOnDemand": [],
-                }
-            }
-        },
-        visibility=VisibilityPolicy(
-            default="deny",
-            rules=[
-                VisibilityRule(member="session.public", audience="group"),
-                VisibilityRule(member="scenario.carried", audience="group"),
-                VisibilityRule(member="run.initial-public", audience="group"),
-                VisibilityRule(member="run.initial-gm", audience="group"),
-                VisibilityRule(member="run.initial-gm", audience="gm"),
-                VisibilityRule(member="validation.prepared-session", audience="group"),
-            ],
-        ),
-        provenance={"producingStage": "prepare"},
-        member_contents={
-            "session.public": session_doc,
-            "scenario.carried": scenario,
-            "run.initial-public": run_state,
-            "run.initial-gm": run_state,
-            "validation.prepared-session": {"ok": True},
-        },
-    )
-    written = ArtifactPackageWriter(bundle_path.parent).write(spec, file_name=bundle_path.name)
+    manifest = ArtifactPackageReader(written.path).manifest().to_json_dict()
     artifact_id = _register_artifact_package(
         app,
         path=written.path,
-        manifest=manifest.to_json_dict(),
+        manifest=manifest,
         source=source,
     )
     return {
@@ -315,22 +255,6 @@ def _script_run_stage_start(app: Any, prepared_bundle_id: str) -> None:
             ],
         }
     )
-
-
-def _package_member(member_id: str, role: str, path: str) -> ArtifactMember:
-    return ArtifactMember(
-        id=member_id,
-        path=path,
-        role=role,
-        media_type="application/json",
-        schema=None,
-        sha256="",
-        size_bytes=0,
-        visibility="group",
-        summary=member_id,
-        read_priority="read-first",
-    )
-
 
 def _register_artifact(
     app: Any,

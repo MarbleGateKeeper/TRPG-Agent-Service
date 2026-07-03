@@ -1,3 +1,7 @@
+import json
+from pathlib import Path
+from zipfile import ZipFile
+
 from trpg_service.smoke.napcat_flow import run_offline_napcat_flow
 
 
@@ -14,6 +18,37 @@ def test_offline_napcat_flow_smoke_runs_representative_build_prepare_run(tmp_pat
         "scenarioBundleId"
     ]
     assert report["prepare"]["bundleStatus"] == "valid"
+    prepared_path = Path(report["root"]) / "fixtures" / "observatory.artifact-package.zip"
+    with ZipFile(prepared_path) as archive:
+        names = set(archive.namelist())
+        package_document = json.loads(archive.read("package.json").decode("utf-8"))
+    assert "artifact.json" not in names
+    assert "visibility.json" not in names
+    assert "ai-index.json" not in names
+    assert package_document["formatVersion"] == "2.0"
+    assert package_document["manifest"]["capabilities"]["preparedSession"] == {
+        "sessionMemberId": "session.public",
+        "scenarioMemberId": "scenario.carried",
+        "runPublicMemberId": "run.initial-public",
+        "runGmMemberId": "run.initial-gm",
+    }
+    members_by_id = {
+        member["id"]: member for member in package_document["members"]
+    }
+    assert members_by_id["run.initial-gm"]["audiences"] == [
+        {"audience": "gm"},
+        {"audience": "service"},
+        {"audience": "audit"},
+    ]
+    assert members_by_id["validation.prepared-session"]["audiences"] == [
+        {"audience": "audit"}
+    ]
+    assert package_document["readProfiles"]["run"]["read"] == [
+        {"ref": "session.public", "inline": "full", "maxTokens": 2500},
+        {"ref": "run.initial-gm", "inline": "full", "maxTokens": 3000},
+        {"ref": "run.initial-public", "inline": "summary"},
+        {"ref": "scenario.carried", "inline": "none"},
+    ]
     assert report["run"]["settleText"] == "settle turn"
     assert report["run"]["groupActions"] >= 1
     assert report["run"]["privateActions"] >= 4
