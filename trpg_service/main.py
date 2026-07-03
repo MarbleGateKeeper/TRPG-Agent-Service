@@ -280,4 +280,3 @@ def _web_search_enabled(settings: Settings) -> bool:
     return bool(settings.web_search_endpoint_url)
 
 
-app = create_app()
