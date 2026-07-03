@@ -44,6 +44,7 @@ STAGE_SPECIFIC_TOOLS = {
             "record_generation_contract",
             "record_play_unit_graph",
             "record_playability_contract",
+            "record_rule_package_verification_report",
             "save_background_package_draft",
             "save_rule_package_draft",
             "save_scenario_draft",
@@ -235,8 +236,6 @@ def stage_tool_parse_failure(text: str) -> dict | None:
 
 
 def tool_available_for_stage(tool: str, stage: str) -> bool:
-    if tool not in PRODUCT_STAGE_TOOLS:
-        return True
     if tool in SHARED_STAGE_TOOLS:
         return True
     return tool in STAGE_SPECIFIC_TOOLS.get(stage, frozenset())

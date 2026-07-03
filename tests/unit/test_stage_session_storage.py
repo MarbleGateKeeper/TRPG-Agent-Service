@@ -113,7 +113,7 @@ class StaticProvider:
         self.requests.append(request)
         if len(self.requests) == 1:
             return ModelResponse(
-                text='{"toolRequests":[{"id":"note_1","tool":"record_note","note":"龙族入场"}]}'
+                text='{"toolRequests":[{"id":"note_1","tool":"record_workspace_note","note":"龙族入场"}]}'
             )
         return ModelResponse(text="门已经开了一条缝。")
 
@@ -127,7 +127,7 @@ async def _run_service_once(engine) -> None:
     service = InMemoryStageSessionService(
         provider=StaticProvider(),
         engine=engine,
-        tool_handlers={"record_note": record_note},
+        tool_handlers={"record_workspace_note": record_note},
     )
     await service.handle_inbound(
         StageInbound(
@@ -195,13 +195,13 @@ def test_stage_session_service_keeps_group_workspaces_isolated(tmp_path):
     service = InMemoryStageSessionService(
         provider=QueueProvider(
             [
-                '{"toolRequests":[{"id":"note_1","tool":"record_note","note":"第一群"}]}',
+                '{"toolRequests":[{"id":"note_1","tool":"record_workspace_note","note":"第一群"}]}',
                 "第一群已记录。",
                 "第二群只是路过。",
             ]
         ),
         engine=engine,
-        tool_handlers={"record_note": record_note},
+        tool_handlers={"record_workspace_note": record_note},
     )
 
     import asyncio
@@ -398,7 +398,7 @@ def test_stage_session_service_isolates_concurrent_group_workspaces(tmp_path):
                             "toolRequests": [
                                 {
                                     "id": f"note_{group_id}",
-                                    "tool": "record_note",
+                                    "tool": "record_workspace_note",
                                     "note": f"note-{group_id}",
                                 }
                             ]
@@ -412,7 +412,7 @@ def test_stage_session_service_isolates_concurrent_group_workspaces(tmp_path):
     service = InMemoryStageSessionService(
         provider=BarrierProvider(),
         engine=engine,
-        tool_handlers={"record_note": record_note},
+        tool_handlers={"record_workspace_note": record_note},
     )
 
     async def run_pair() -> None:
@@ -505,7 +505,7 @@ def test_stage_session_service_serializes_concurrent_writes_to_same_session(tmp_
                         "toolRequests": [
                             {
                                 "id": f"note_{inbound['messageId']}",
-                                "tool": "record_note",
+                                "tool": "record_workspace_note",
                                 "note": f"note-{inbound['messageId']}",
                             }
                         ]
@@ -519,7 +519,7 @@ def test_stage_session_service_serializes_concurrent_writes_to_same_session(tmp_
     service = InMemoryStageSessionService(
         provider=provider,
         engine=engine,
-        tool_handlers={"record_note": record_note},
+        tool_handlers={"record_workspace_note": record_note},
     )
 
     async def run_pair() -> None:

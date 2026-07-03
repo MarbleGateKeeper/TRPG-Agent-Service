@@ -660,7 +660,7 @@ async def test_tool_exception_message_is_not_persisted_or_prompted():
                 tool_calls=[
                     ModelToolCall(
                         id="call_secret",
-                        name="explode",
+                        name="record_build_clearance",
                         arguments={},
                     )
                 ],
@@ -674,7 +674,7 @@ async def test_tool_exception_message_is_not_persisted_or_prompted():
 
     service = InMemoryStageSessionService(
         provider=provider,
-        tool_handlers={"explode": explode},
+        tool_handlers={"record_build_clearance": explode},
         max_tool_rounds=1,
     )
 
@@ -718,7 +718,7 @@ async def test_fallback_tool_request_id_is_sanitized_before_errors_are_recorded(
                     "toolRequests": [
                         {
                             "id": unsafe_request_id,
-                            "tool": "explode",
+                            "tool": "record_build_clearance",
                         }
                     ]
                 }
@@ -738,7 +738,7 @@ async def test_fallback_tool_request_id_is_sanitized_before_errors_are_recorded(
     service = InMemoryStageSessionService(
         provider=provider,
         engine=engine,
-        tool_handlers={"explode": explode},
+        tool_handlers={"record_build_clearance": explode},
         max_tool_rounds=1,
     )
     caplog.set_level("WARNING", logger="trpg_service.stage_sessions.service")
@@ -775,7 +775,7 @@ async def test_fallback_tool_request_id_is_sanitized_before_errors_are_recorded(
     tool_result_event = tool_result_events[0]
     assert tool_result_event["requestId"] is None
     assert tool_result_event["requestId"] != unsafe_request_id
-    assert seen_payloads == [{"id": None, "tool": "explode"}]
+    assert seen_payloads == [{"id": None, "tool": "record_build_clearance"}]
     assert tool_result_event["payload"]["code"] == "tool_failed"
     assert tool_result_event["payload"]["errorType"] == "RuntimeError"
     assert tool_result_event["payload"]["retryable"] is True
@@ -1284,7 +1284,7 @@ async def test_stage_session_awaits_async_tool_handler():
                     "toolRequests": [
                         {
                             "id": "tool_async",
-                            "tool": "fetch_napcat_material",
+                            "tool": "fetch_group_file",
                             "name": "group-file.txt",
                         }
                     ]
@@ -1296,7 +1296,7 @@ async def test_stage_session_awaits_async_tool_handler():
     )
     service = InMemoryStageSessionService(
         provider=provider,
-        tool_handlers={"fetch_napcat_material": fetch_napcat_material},
+        tool_handlers={"fetch_group_file": fetch_napcat_material},
     )
 
     result = await service.handle_inbound(
@@ -1331,7 +1331,7 @@ async def test_stage_session_runtime_context_includes_current_attachments():
             json.dumps(
                 {
                     "toolRequests": [
-                        {"id": "inspect", "tool": "inspect_context"}
+                        {"id": "inspect", "tool": "read_conversation_events"}
                     ]
                 }
             ),
@@ -1340,7 +1340,7 @@ async def test_stage_session_runtime_context_includes_current_attachments():
     )
     service = InMemoryStageSessionService(
         provider=provider,
-        tool_handlers={"inspect_context": inspect_context},
+        tool_handlers={"read_conversation_events": inspect_context},
     )
 
     await service.handle_inbound(
@@ -2684,7 +2684,7 @@ async def test_stage_session_injects_runtime_context_for_tools():
             json.dumps(
                 {
                     "toolRequests": [
-                        {"id": "ctx_1", "tool": "inspect_context"},
+                        {"id": "ctx_1", "tool": "read_conversation_events"},
                     ]
                 }
             ),
@@ -2693,7 +2693,7 @@ async def test_stage_session_injects_runtime_context_for_tools():
     )
     service = InMemoryStageSessionService(
         provider=provider,
-        tool_handlers={"inspect_context": inspect_context},
+        tool_handlers={"read_conversation_events": inspect_context},
     )
 
     await service.handle_inbound(
