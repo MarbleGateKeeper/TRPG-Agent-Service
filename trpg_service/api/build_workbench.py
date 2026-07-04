@@ -458,6 +458,84 @@ def _finalize_sealed_session(
     _save_workspace(request, context.stage_session_id, workspace)
 
 
+async def _record_and_send_qq_notification(
+    request: Request,
+    context: WorkbenchContext,
+    *,
+    artifact_ids: list[str],
+    product_type: str,
+) -> dict:
+    workbench = context.workspace.setdefault("buildWorkbench", {})
+    if not isinstance(workbench, dict):
+        workbench = {}
+        context.workspace["buildWorkbench"] = workbench
+    notifications = workbench.setdefault("deliveryNotifications", [])
+    if not isinstance(notifications, list):
+        notifications = []
+        workbench["deliveryNotifications"] = notifications
+    notification = {
+        "id": f"delivery_{uuid4().hex}",
+        "channel": "qq",
+        "stageSessionId": context.stage_session_id,
+        "ownerUserId": context.owner_user_id,
+        "groupId": context.group_id,
+        "artifactIds": list(artifact_ids),
+        "productType": product_type,
+        "status": "pending",
+    }
+    text = _seal_notification_text(context.workspace, product_type)
+    dispatcher = getattr(request.app.state, "napcat_dispatcher", None)
+    if context.group_id is None or dispatcher is None:
+        notification["status"] = "failed"
+        notification["reason"] = "missing_group_or_dispatcher"
+    else:
+        try:
+            result = await dispatcher.send_group_text(context.group_id, text)
+        except Exception as exc:  # pragma: no cover - defensive best effort
+            notification["status"] = "failed"
+            notification["reason"] = type(exc).__name__
+        else:
+            notification["status"] = "sent" if getattr(result, "ok", False) else "failed"
+            reason = getattr(result, "reason", None)
+            if reason:
+                notification["reason"] = reason
+    notifications.append(notification)
+    return notification
+
+
+def _seal_notification_text(workspace: dict, product_type: str) -> str:
+    return (
+        f"创世织机封包完成：{_workbench_title(workspace)}（{product_type}）。"
+        "作者可在工作台下载。"
+    )
+
+
+def _workbench_title(workspace: dict) -> str:
+    for draft in workspace.get("draftVersions") or []:
+        if isinstance(draft, dict):
+            title = _text(draft.get("title"))
+            if title is not None:
+                return title
+    workbench = workspace.get("buildWorkbench")
+    if isinstance(workbench, dict):
+        session_data = workbench.get("session")
+        if isinstance(session_data, dict):
+            title = _text(session_data.get("title"))
+            if title is not None:
+                return title
+    return "未命名作品"
+
+
+def _save_notification_workspace(
+    request: Request,
+    context: WorkbenchContext,
+) -> None:
+    if session_status(context) == "active":
+        _save_workspace_and_touch(request, context.stage_session_id, context.workspace)
+    else:
+        _save_workspace(request, context.stage_session_id, context.workspace)
+
+
 _MISSING_RUNTIME_CONTEXT = object()
 
 
@@ -1128,7 +1206,16 @@ async def seal(request: Request):
         if result.get("reason") == "workbench_not_ready":
             raise HTTPException(status_code=409, detail=_redact_paths(result))
         raise HTTPException(status_code=400, detail=_redact_paths(result))
-    _finalize_sealed_session(request, context, sealed_artifact_ids(result))
+    artifact_ids = sealed_artifact_ids(result)
+    _finalize_sealed_session(request, context, artifact_ids)
+    sealed_context = _stage_session_context(request)
+    await _record_and_send_qq_notification(
+        request,
+        sealed_context,
+        artifact_ids=artifact_ids,
+        product_type=product_type,
+    )
+    _save_workspace(request, sealed_context.stage_session_id, sealed_context.workspace)
     sealed_context = _stage_session_context(request)
     with session_scope(request.app.state.engine) as session:
         events = list_stage_session_events(session, sealed_context.stage_session_id)
@@ -1152,24 +1239,16 @@ async def seal(request: Request):
 @router.post("/delivery/notify-qq")
 async def notify_qq(request: Request) -> dict:
     payload = await _request_payload(request)
-    context = _active_context_for_write(request, fields=payload)
+    context = _stage_session_context(request, fields=payload)
+    _require_readable_workbench(context)
     async with _session_write_lock(context.stage_session_id):
-        workspace = context.workspace
-        workbench = workspace.setdefault("buildWorkbench", {})
-        notifications = workbench.setdefault("deliveryNotifications", [])
-        if not isinstance(notifications, list):
-            notifications = []
-            workbench["deliveryNotifications"] = notifications
-        notification = {
-            "id": f"delivery_{uuid4().hex}",
-            "channel": "qq",
-            "stageSessionId": context.stage_session_id,
-            "ownerUserId": context.owner_user_id,
-            "artifactIds": _list(payload.get("artifactIds")),
-            "status": "recorded",
-        }
-        notifications.append(notification)
-        _save_workspace_and_touch(request, context.stage_session_id, workspace)
+        notification = await _record_and_send_qq_notification(
+            request,
+            context,
+            artifact_ids=[item for item in _list(payload.get("artifactIds")) if isinstance(item, str)],
+            product_type=_text(payload.get("productType")) or "scenario",
+        )
+        _save_notification_workspace(request, context)
         return {"ok": True, "notification": notification}
 
 

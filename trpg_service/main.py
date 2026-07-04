@@ -1,4 +1,6 @@
 import logging
+import asyncio
+from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI
 
@@ -21,6 +23,7 @@ from trpg_service.ai.providers.metrics import (
     ModelProviderMetrics,
 )
 from trpg_service.build_workbench.sessions import BuildWorkbenchSessionService
+from trpg_service.build_workbench.sweeper import sweep_once
 from trpg_service.config import Settings, resolve_web_search_openai_config
 from trpg_service.diagnostics import (
     build_napcat_runtime_diagnostics,
@@ -71,10 +74,50 @@ from trpg_service.storage.stage_routes import StageRouteBindingStore
 logger = logging.getLogger(__name__)
 
 
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    session_service = getattr(app.state, "build_workbench_session_service", None)
+    settings = getattr(app.state, "settings", None)
+    if session_service is not None and settings is not None:
+        sweep_once(
+            app.state.engine,
+            session_service,
+            settings.trpg_artifact_root,
+        )
+    stop_task = None
+    if session_service is not None and settings is not None:
+        stop_task = asyncio.create_task(
+            _workbench_sweeper_loop(
+                app,
+                session_service,
+                settings.trpg_artifact_root,
+            )
+        )
+    try:
+        yield
+    finally:
+        if stop_task is not None:
+            stop_task.cancel()
+            try:
+                await stop_task
+            except asyncio.CancelledError:
+                pass
+
+
+async def _workbench_sweeper_loop(
+    app: FastAPI,
+    session_service: BuildWorkbenchSessionService,
+    artifact_root,
+) -> None:
+    while True:
+        await asyncio.sleep(3600)
+        sweep_once(app.state.engine, session_service, artifact_root)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     configure_logging()
     settings = settings or Settings()
-    app = FastAPI(title="Obsidian Gate", version="0.1.0")
+    app = FastAPI(title="Obsidian Gate", version="0.1.0", lifespan=_lifespan)
     app.state.settings = settings
     app.state.engine = create_sqlite_engine(settings.trpg_db_url)
     create_tables(app.state.engine)

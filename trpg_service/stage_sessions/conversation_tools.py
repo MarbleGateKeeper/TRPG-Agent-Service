@@ -28,11 +28,12 @@ class StageConversationTools:
         scope = _string_value(runtime_context.get("scope"))
         group_id = _string_value(runtime_context.get("groupId"))
         user_id = _string_value(runtime_context.get("userId"))
+        stage_session_id = _string_value(runtime_context.get("stageSessionId"))
         if stage is None or scope is None:
             return {"ok": False, "reason": "missing_stage_context"}
-        if scope == "group" and group_id is None:
+        if stage_session_id is None and scope == "group" and group_id is None:
             return {"ok": False, "reason": "missing_group_context"}
-        if scope == "private" and user_id is None:
+        if stage_session_id is None and scope == "private" and user_id is None:
             return {"ok": False, "reason": "missing_user_context"}
 
         coverage = _coverage_mode(request.get("coverage"))
@@ -41,17 +42,22 @@ class StageConversationTools:
         offset = _non_negative_int(request.get("offset"), default=0)
 
         with session_scope(self.engine) as session:
-            stage_session = session.scalar(
-                select(StageSessionRecord).where(
-                    StageSessionRecord.stage == stage,
-                    StageSessionRecord.scope == scope,
-                    StageSessionRecord.group_id == group_id,
-                    StageSessionRecord.user_id == (
-                        None if scope == "group" else user_id
-                    ),
-                    StageSessionRecord.status == "active",
+            if stage_session_id is not None:
+                stage_session = session.get(StageSessionRecord, stage_session_id)
+                if stage_session is not None and stage_session.stage != stage:
+                    stage_session = None
+            else:
+                stage_session = session.scalar(
+                    select(StageSessionRecord).where(
+                        StageSessionRecord.stage == stage,
+                        StageSessionRecord.scope == scope,
+                        StageSessionRecord.group_id == group_id,
+                        StageSessionRecord.user_id == (
+                            None if scope == "group" else user_id
+                        ),
+                        StageSessionRecord.status == "active",
+                    )
                 )
-            )
             if stage_session is None:
                 return {"ok": False, "reason": "stage_session_not_found"}
             inbound_events = [

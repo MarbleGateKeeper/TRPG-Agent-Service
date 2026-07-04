@@ -58,6 +58,17 @@ from trpg_service.stage_sessions.build_patch_tools import StageBuildPatchTools
 NOW = datetime(2026, 6, 26, 9, 0, tzinfo=timezone.utc)
 
 
+class FakeNotificationDispatcher:
+    def __init__(self, *, ok: bool = True, reason: str | None = None):
+        self.ok = ok
+        self.reason = reason
+        self.group_messages = []
+
+    async def send_group_text(self, group_id, text):
+        self.group_messages.append({"groupId": group_id, "text": text})
+        return type("DispatchResult", (), {"ok": self.ok, "reason": self.reason})()
+
+
 def make_source_root(root: Path) -> Path:
     (root / "skills" / "build-world").mkdir(parents=True)
     (root / "skills" / "prepare-world").mkdir(parents=True)
@@ -1435,11 +1446,6 @@ def test_message_endpoint_records_author_request_and_logs_processing(tmp_path, c
         ("post", "/build-workbench/api/seal", {"json": {"productType": "scenario"}}),
         (
             "post",
-            "/build-workbench/api/delivery/notify-qq",
-            {"json": {"artifactIds": ["art_terminal"]}},
-        ),
-        (
-            "post",
             "/build-workbench/api/sessions/archive-and-create",
             {"json": {"commandText": "/build world blocked"}},
         ),
@@ -2055,6 +2061,74 @@ def test_seal_success_keeps_seal_time_artifact_retention(tmp_path, monkeypatch):
         session_response.json()["session"]["artifactRetentionExpiresAt"]
         == expected_retention
     )
+
+
+def test_seal_sends_group_notification(tmp_path, monkeypatch):
+    client = owner_cookie_client(tmp_path, workspace=ready_scenario_workspace())
+    dispatcher = FakeNotificationDispatcher()
+    client.app.state.napcat_dispatcher = dispatcher
+
+    class FakeBundleTools:
+        def seal_scenario_bundle(self, request, workspace):
+            workspace.setdefault("buildWorkbench", {}).setdefault("session", {})[
+                "sealedArtifacts"
+            ] = {"scenario": {"artifactId": "art_notice"}}
+            return {
+                "ok": True,
+                "scenarioBundle": {
+                    "artifactId": "art_notice",
+                    "draftId": "draft_scn_1",
+                },
+            }
+
+    monkeypatch.setattr(
+        "trpg_service.api.build_workbench._bundle_tools",
+        lambda request: FakeBundleTools(),
+    )
+
+    response = client.post("/build-workbench/api/seal", json={"productType": "scenario"})
+
+    assert response.status_code == 200
+    assert dispatcher.group_messages == [
+        {
+            "groupId": "group-100",
+            "text": "创世织机封包完成：Cobalt Observatory（scenario）。作者可在工作台下载。",
+        }
+    ]
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        [notification] = record.workspace["buildWorkbench"]["deliveryNotifications"]
+        assert notification["channel"] == "qq"
+        assert notification["status"] == "sent"
+        assert notification["groupId"] == "group-100"
+        assert notification["artifactIds"] == ["art_notice"]
+
+
+def test_notify_qq_allows_sealed_and_records_dispatch_failure(tmp_path):
+    client = terminal_owner_cookie_client(
+        tmp_path,
+        status="sealed",
+        workspace=ready_scenario_workspace(),
+    )
+    dispatcher = FakeNotificationDispatcher(ok=False, reason="not_connected")
+    client.app.state.napcat_dispatcher = dispatcher
+
+    response = client.post(
+        "/build-workbench/api/delivery/notify-qq",
+        json={"artifactIds": ["art_terminal"], "productType": "scenario"},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["notification"]["status"] == "failed"
+    assert payload["notification"]["reason"] == "not_connected"
+    assert dispatcher.group_messages[0]["groupId"] == "group-100"
+    assert "创世织机" in dispatcher.group_messages[0]["text"]
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        [notification] = record.workspace["buildWorkbench"]["deliveryNotifications"]
+        assert notification["status"] == "failed"
+        assert notification["artifactIds"] == ["art_terminal"]
 
 
 def test_messages_converges_model_seal(tmp_path, monkeypatch):
