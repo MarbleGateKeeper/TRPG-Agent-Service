@@ -533,7 +533,7 @@ class RunTurnRunner:
         request = RuntimeContextRequest(
             run_id=run_id,
             input_artifact_ids=tuple(input_artifact_ids),
-            current_seat_id=_current_seat_id(messages),
+            current_seat_ids=_current_seat_ids(messages),
             mentioned_ids=tuple(_mentioned_ids(messages)),
             budget=budget,
         )
@@ -1009,20 +1009,38 @@ def _missing_rule_rejection_trace(
 
 
 def _current_seat_id(messages: list[dict]) -> str | None:
-    for message in reversed(messages):
+    seat_ids = _current_seat_ids(messages)
+    return seat_ids[-1] if seat_ids else None
+
+
+def _current_seat_ids(messages: list[dict]) -> tuple[str, ...]:
+    seat_ids: list[str] = []
+    for message in messages:
         if not isinstance(message, dict):
             continue
         for key in ("seat", "seatId", "seatKey"):
             value = message.get(key)
-            if isinstance(value, str) and value:
-                return value
-    return None
+            if isinstance(value, str) and value and value not in seat_ids:
+                seat_ids.append(value)
+                break
+    return tuple(seat_ids)
 
 
 def _private_owner_seat_id(context: BudgetedRuntimeContext) -> str | None:
     private_context = context.private_seat_context
     if not isinstance(private_context, dict):
         return None
+    if "seatId" not in private_context:
+        seat_contexts = [
+            value for value in private_context.values() if isinstance(value, dict)
+        ]
+        if len(seat_contexts) != 1:
+            return None
+        value = seat_contexts[0].get("seatId")
+        if not isinstance(value, str):
+            return None
+        stripped = value.strip()
+        return stripped or None
     value = private_context.get("seatId")
     if not isinstance(value, str):
         return None

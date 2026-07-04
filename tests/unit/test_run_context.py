@@ -2074,6 +2074,37 @@ async def test_run_turn_runner_prompt_treats_private_seat_context_as_private_by_
 
 
 @pytest.mark.asyncio
+async def test_run_turn_runner_prompt_loads_private_context_for_each_speaking_seat(
+    tmp_path,
+):
+    package = _prepared_session_package(tmp_path, read_first_private_seats=True)
+    provider = RecordingProvider()
+    runner = RunTurnRunner(provider=provider)
+
+    await runner.run_turn(
+        run_id="run_1",
+        input_artifact_ids=["prepared.storm-gate"],
+        messages=[
+            {"seat": "s1", "channel": "public", "text": "I listen."},
+            {"seat": "s2", "channel": "public", "text": "I keep watch."},
+        ],
+        prepared_bundle_paths=[package],
+    )
+
+    runtime_context = _runtime_context_payload(provider.requests[0].messages)
+
+    assert list(runtime_context["privateSeatContext"]) == ["s1", "s2"]
+    assert (
+        runtime_context["privateSeatContext"]["s1"]["seatNotes"]
+        == "PRIVATE_S1_SENTINEL"
+    )
+    assert (
+        runtime_context["privateSeatContext"]["s2"]["seatNotes"]
+        == "PRIVATE_S2_SENTINEL"
+    )
+
+
+@pytest.mark.asyncio
 async def test_run_turn_runner_stamps_private_output_with_selected_owner_seat(
     tmp_path,
 ):

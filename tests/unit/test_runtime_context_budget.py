@@ -141,7 +141,9 @@ def test_budgeted_runtime_context_serializes_without_local_paths_or_private_text
             {"id": "npc_warden", "notesPath": r"C:\Projects\TRPG-Service\npcs.md"},
         ),
         recent_history=({"summary": "The party arrived."},),
-        private_seat_context={"seatId": "s1", "summary": "Authorized private summary."},
+        private_seat_context={
+            "s1": {"seatId": "s1", "summary": "Authorized private summary."}
+        },
         rule_context={"packages": []},
         run_state_view={"pending": []},
         tool_results=(
@@ -184,7 +186,7 @@ def test_budgeted_runtime_context_serializes_without_local_paths_or_private_text
     assert "Agent Works" not in payload_json
     assert "/tmp/private" not in payload_json
     assert private_source_text not in payload_json
-    assert payload["privateSeatContext"]["summary"] == "Authorized private summary."
+    assert payload["privateSeatContext"]["s1"]["summary"] == "Authorized private summary."
 
 
 def test_budgeted_runtime_context_serializes_relation_subgraph():
@@ -990,6 +992,7 @@ def _build_prepared_context(
     *,
     budget: RuntimeContextBudget | None = None,
     current_seat_id: str | None = None,
+    current_seat_ids: tuple[str, ...] | None = None,
     mentioned_ids: tuple[str, ...] = ("npc_warden",),
     profile: str = "run",
     messages: tuple[dict, ...] = (),
@@ -999,6 +1002,7 @@ def _build_prepared_context(
     request = RuntimeContextRequest(
         run_id="run_1",
         current_seat_id=current_seat_id,
+        **({"current_seat_ids": current_seat_ids} if current_seat_ids is not None else {}),
         mentioned_ids=mentioned_ids,
         profile=profile,
         budget=budget or RuntimeContextBudget(),
@@ -1010,6 +1014,14 @@ def _build_prepared_context(
         messages=messages,
         tool_results=tool_results,
     )
+
+
+def _private_context_for(payload: dict, seat_id: str = "s1") -> dict:
+    private_context = payload["privateSeatContext"]
+    assert isinstance(private_context, dict)
+    seat_context = private_context.get(seat_id)
+    assert isinstance(seat_context, dict)
+    return seat_context
 
 
 def test_table_state_capped_at_injection_even_under_budget(tmp_path):
@@ -2169,7 +2181,10 @@ def test_runtime_context_builder_rejects_group_visible_private_json_without_seat
     payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
 
     assert "PRIVATE_GROUP_JSON_BODY" not in payload_json
-    assert payload["privateSeatContext"].get("memberId") != "private.role-json"
+    assert all(
+        context.get("memberId") != "private.role-json"
+        for context in payload["privateSeatContext"].values()
+    )
     assert "private.role-json" not in payload["diagnostics"]["selected_member_ids"]
     assert any(
         member["member_id"] == "private.role-json"
@@ -2195,7 +2210,10 @@ def test_runtime_context_builder_rejects_group_visible_private_json_with_matchin
     payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
 
     assert "PRIVATE_GROUP_JSON_BODY" not in payload_json
-    assert payload["privateSeatContext"].get("memberId") != "private.role-json"
+    assert all(
+        context.get("memberId") != "private.role-json"
+        for context in payload["privateSeatContext"].values()
+    )
     assert "private.role-json" not in payload["diagnostics"]["selected_member_ids"]
     assert any(
         member["member_id"] == "private.role-json"
@@ -2219,7 +2237,7 @@ def test_runtime_context_builder_rejects_private_member_claiming_other_seat(tmp_
     payload = context.to_prompt_payload()
     payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
 
-    assert payload["privateSeatContext"]["seatNotes"] == "PRIVATE_S1_SENTINEL"
+    assert _private_context_for(payload)["seatNotes"] == "PRIVATE_S1_SENTINEL"
     assert "PRIVATE_S2_SENTINEL" not in payload_json
     assert "session.private-seat-s2" not in payload["diagnostics"]["selected_member_ids"]
     assert any(
@@ -2271,8 +2289,8 @@ def test_runtime_context_builder_authorizes_private_member_by_visibility_without
     payload = context.to_prompt_payload()
     payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
 
-    assert payload["privateSeatContext"]["seatId"] == "s1"
-    assert payload["privateSeatContext"]["seatNotes"] == "PRIVATE_S1_SENTINEL"
+    assert _private_context_for(payload)["seatId"] == "s1"
+    assert _private_context_for(payload)["seatNotes"] == "PRIVATE_S1_SENTINEL"
     assert "private.s1.notes" in payload["diagnostics"]["selected_member_ids"]
     assert "PRIVATE_S2_SENTINEL" not in payload_json
 
@@ -2299,7 +2317,7 @@ def test_runtime_context_builder_scene_fallback_does_not_mark_selected_private_m
     )
     payload = context.to_prompt_payload()
 
-    assert payload["privateSeatContext"]["memberId"] == "session.private-seat-s1"
+    assert _private_context_for(payload)["memberId"] == "session.private-seat-s1"
     assert not any(
         member["member_id"] == "session.private-seat-s1"
         and member["reason"] == PRIVATE_MEMBER_NOT_AUTHORIZED
@@ -2321,8 +2339,8 @@ def test_runtime_context_builder_allows_private_seat_member_without_suffix_match
     payload = context.to_prompt_payload()
     payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
 
-    assert payload["privateSeatContext"]["seatId"] == "s1"
-    assert payload["privateSeatContext"]["seatNotes"] == "PRIVATE_S1_SENTINEL"
+    assert _private_context_for(payload)["seatId"] == "s1"
+    assert _private_context_for(payload)["seatNotes"] == "PRIVATE_S1_SENTINEL"
     assert "private.s1.log" in payload["diagnostics"]["selected_member_ids"]
     assert "private.s1.log" not in payload["runStateView"]["members"]
     assert "PRIVATE_S2_SENTINEL" not in payload_json
@@ -2355,8 +2373,8 @@ def test_runtime_context_builder_includes_matching_private_seat_context(tmp_path
     context = _build_prepared_context(package_path, current_seat_id="s1")
     payload = context.to_prompt_payload()
 
-    assert payload["privateSeatContext"]["seatId"] == "s1"
-    assert payload["privateSeatContext"]["seatNotes"] == "PRIVATE_S1_SENTINEL"
+    assert _private_context_for(payload)["seatId"] == "s1"
+    assert _private_context_for(payload)["seatNotes"] == "PRIVATE_S1_SENTINEL"
     assert "session.private-seat-s1" in payload["diagnostics"]["selected_member_ids"]
     public_payload = {
         key: value for key, value in payload.items() if key != "privateSeatContext"
@@ -2366,6 +2384,54 @@ def test_runtime_context_builder_includes_matching_private_seat_context(tmp_path
         ensure_ascii=False,
     )
     assert "PRIVATE_S2_SENTINEL" not in json.dumps(payload, ensure_ascii=False)
+
+
+def test_private_context_loaded_for_every_speaking_seat(tmp_path):
+    package_path = _prepared_session_package(
+        tmp_path,
+        read_first_private_seats=True,
+    )
+
+    context = _build_prepared_context(
+        package_path,
+        current_seat_ids=("s1", "s2"),
+        messages=(
+            {"seat": "s1", "channel": "public", "text": "I check the lock."},
+            {"seat": "s2", "channel": "public", "text": "I watch the road."},
+        ),
+    )
+    payload = context.to_prompt_payload()
+
+    assert list(payload["privateSeatContext"]) == ["s1", "s2"]
+    assert _private_context_for(payload, "s1")["seatNotes"] == "PRIVATE_S1_SENTINEL"
+    assert _private_context_for(payload, "s2")["seatNotes"] == "PRIVATE_S2_SENTINEL"
+    assert "session.private-seat-s1" in payload["diagnostics"]["selected_member_ids"]
+    assert "session.private-seat-s2" in payload["diagnostics"]["selected_member_ids"]
+
+
+def test_other_seat_member_still_never_leaks(tmp_path):
+    package_path = _prepared_session_package(
+        tmp_path,
+        read_first_private_seats=True,
+    )
+
+    context = _build_prepared_context(
+        package_path,
+        current_seat_ids=("s1",),
+        messages=({"seat": "s1", "channel": "public", "text": "I move quietly."},),
+    )
+    payload = context.to_prompt_payload()
+    payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+    assert list(payload["privateSeatContext"]) == ["s1"]
+    assert "PRIVATE_S1_SENTINEL" in payload_json
+    assert "PRIVATE_S2_SENTINEL" not in payload_json
+    assert "session.private-seat-s2" not in payload["diagnostics"]["selected_member_ids"]
+    assert any(
+        member["member_id"] == "session.private-seat-s2"
+        and member["reason"] == PRIVATE_MEMBER_NOT_AUTHORIZED
+        for member in payload["diagnostics"]["omitted_members"]
+    )
 
 
 def test_runtime_context_builder_prioritizes_metadata_private_member_without_private_or_seat_id(tmp_path):
@@ -2684,7 +2750,7 @@ def test_runtime_context_builder_truncates_private_member_to_member_budget(tmp_p
     payload = context.to_prompt_payload()
     payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
 
-    assert payload["privateSeatContext"]["seatId"] == "s1"
+    assert _private_context_for(payload)["seatId"] == "s1"
     assert "PRIVATE_S1_SENTINEL" in payload_json
     assert "PRIVATE_S1_TAIL_SENTINEL" not in payload_json
     assert any(

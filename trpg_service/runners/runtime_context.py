@@ -85,12 +85,26 @@ class RuntimeContextRequest:
     run_id: str
     input_artifact_ids: tuple[str, ...] = ()
     current_seat_id: str | None = None
+    current_seat_ids: tuple[str, ...] = ()
     mentioned_ids: tuple[str, ...] = ()
     profile: str = "run"
     budget: RuntimeContextBudget = field(default_factory=RuntimeContextBudget)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "input_artifact_ids", tuple(self.input_artifact_ids))
+        seat_ids: list[str] = []
+        for seat_id in self.current_seat_ids:
+            if isinstance(seat_id, str) and seat_id and seat_id not in seat_ids:
+                seat_ids.append(seat_id)
+        if not seat_ids and isinstance(self.current_seat_id, str) and self.current_seat_id:
+            seat_ids.append(self.current_seat_id)
+        current_seat_id = self.current_seat_id
+        if seat_ids and (
+            not isinstance(current_seat_id, str) or current_seat_id not in seat_ids
+        ):
+            current_seat_id = seat_ids[-1]
+        object.__setattr__(self, "current_seat_ids", tuple(seat_ids))
+        object.__setattr__(self, "current_seat_id", current_seat_id)
         object.__setattr__(self, "mentioned_ids", tuple(self.mentioned_ids))
 
     def to_json_dict(self) -> dict[str, Any]:
@@ -98,6 +112,7 @@ class RuntimeContextRequest:
             "run_id": self.run_id,
             "input_artifact_ids": list(self.input_artifact_ids),
             "current_seat_id": self.current_seat_id,
+            "current_seat_ids": list(self.current_seat_ids),
             "mentioned_ids": list(self.mentioned_ids),
             "profile": self.profile,
             "budget": self.budget.to_json_dict(),
@@ -348,12 +363,14 @@ class SelectionCandidate:
 class SelectedMember:
     member_id: str
     payload: dict[str, Any] | None = None
+    seat_id: str | None = None
     omitted_reason: str | None = None
 
 
 @dataclass(frozen=True)
 class PrivateSeatContextCandidate:
     member_id: str
+    seat_id: str | None
     payload: dict[str, Any] | None
     visible_to_current_seat: bool
 
@@ -426,7 +443,7 @@ class RuntimeContextBuilder:
         member_summaries: dict[str, dict[str, Any]] = {}
         current_scene: dict[str, Any] | None = None
         selected_entities: list[dict[str, Any]] = []
-        private_seat_context: dict[str, Any] | None = None
+        private_seat_context: dict[str, dict[str, Any]] = {}
         rule_context: dict[str, Any] = {}
         inline_members: dict[str, Any] = {}
         private_member_ids: set[str] = set()
@@ -533,11 +550,11 @@ class RuntimeContextBuilder:
                     max_member_tokens=budget.max_member_tokens,
                     truncated_members=truncated_members,
                     omitted_members=omitted_members,
-                    private_seat_context_already_selected=private_seat_context is not None,
+                    selected_private_seat_ids=frozenset(private_seat_context),
                 )
                 if selected is not None:
-                    if selected.payload is not None:
-                        private_seat_context = selected.payload
+                    if selected.payload is not None and selected.seat_id is not None:
+                        private_seat_context[selected.seat_id] = selected.payload
                         _append_unique(selected_member_ids, selected.member_id)
                     continue
                 if member.role == "rule-package-manifest":
@@ -706,11 +723,11 @@ class RuntimeContextBuilder:
                     max_member_tokens=budget.max_member_tokens,
                     truncated_members=truncated_members,
                     omitted_members=omitted_members,
-                    private_seat_context_already_selected=private_seat_context is not None,
+                    selected_private_seat_ids=frozenset(private_seat_context),
                 )
                 if selected is not None:
-                    if selected.payload is not None:
-                        private_seat_context = selected.payload
+                    if selected.payload is not None and selected.seat_id is not None:
+                        private_seat_context[selected.seat_id] = selected.payload
                         _append_unique(selected_member_ids, selected.member_id)
                     continue
                 if not _is_json_prompt_member(member):
@@ -754,7 +771,7 @@ class RuntimeContextBuilder:
 
             for member in all_members:
                 if (
-                    request.current_seat_id is not None
+                    request.current_seat_ids
                     and _member_requires_private_seat_handling(member)
                     and member.id not in selected_member_ids
                     and not _has_omission_for_member(omitted_members, member.id)
@@ -798,7 +815,8 @@ class RuntimeContextBuilder:
             run_state_view["lastTurnValidation"] = last_turn_validation
         if current_scene_id:
             relation_seed_ids.add(current_scene_id)
-        relation_seed_ids.update(_current_seat_pc_ids(run_state, request.current_seat_id))
+        for seat_id in request.current_seat_ids:
+            relation_seed_ids.update(_current_seat_pc_ids(run_state, seat_id))
         relation_subgraph = select_relation_subgraph(
             entity_relations=_dict_value(run_state.get("entityRelations")),
             seed_ids=relation_seed_ids,
@@ -825,7 +843,7 @@ class RuntimeContextBuilder:
             relation_subgraph=relation_subgraph,
             recent_history=recent_history,
             history_summary=history_summary,
-            private_seat_context=private_seat_context,
+            private_seat_context=private_seat_context or None,
             rule_context=rule_context,
             run_state_view=run_state_view,
             inline_members=inline_members,
@@ -844,12 +862,13 @@ def _audience_for_request(
     request: RuntimeContextRequest,
 ) -> AudienceContext:
     roles = {"group", "gm"}
-    if request.current_seat_id:
+    seat_id = request.current_seat_ids[0] if len(request.current_seat_ids) == 1 else None
+    if seat_id:
         roles.add("seat")
     return AudienceContext(
         group_id="run",
         owner_user_id=_string_value(manifest_source.get("ownerUserId")),
-        seat_id=request.current_seat_id,
+        seat_id=seat_id,
         roles=frozenset(roles),
     )
 
@@ -860,10 +879,19 @@ def _seat_rule_audience_for_request(
 ) -> AudienceContext | None:
     if not request.current_seat_id:
         return None
+    return _seat_rule_audience_for_seat(manifest_source, request.current_seat_id)
+
+
+def _seat_rule_audience_for_seat(
+    manifest_source: dict[str, Any],
+    seat_id: str | None,
+) -> AudienceContext | None:
+    if not seat_id:
+        return None
     return AudienceContext(
         group_id="run",
         owner_user_id=_string_value(manifest_source.get("ownerUserId")),
-        seat_id=request.current_seat_id,
+        seat_id=seat_id,
         roles=frozenset({"seat"}),
     )
 
@@ -1168,18 +1196,29 @@ def _select_private_member_candidate(
     max_member_tokens: int,
     truncated_members: list[RuntimeContextMemberDiagnostic],
     omitted_members: list[RuntimeContextMemberDiagnostic],
-    private_seat_context_already_selected: bool,
+    selected_private_seat_ids: frozenset[str],
 ) -> SelectedMember | None:
     if not candidate.is_private:
         return None
-    seat_candidate = _private_seat_context_candidate(
-        candidate=candidate,
-        reader=reader,
-        manifest_source=manifest_source,
-        request=request,
+    available_seat_ids = tuple(
+        seat_id
+        for seat_id in request.current_seat_ids
+        if seat_id not in selected_private_seat_ids
+    )
+    seat_candidates = tuple(
+        _private_seat_context_candidate(
+            candidate=candidate,
+            reader=reader,
+            manifest_source=manifest_source,
+            seat_id=seat_id,
+        )
+        for seat_id in available_seat_ids
+    )
+    visible_to_current_seat = any(
+        seat_candidate.visible_to_current_seat for seat_candidate in seat_candidates
     )
     if not _is_json_prompt_member(candidate.member):
-        if seat_candidate.visible_to_current_seat:
+        if visible_to_current_seat:
             omitted_members.append(
                 RuntimeContextMemberDiagnostic(
                     member_id=candidate.member.id,
@@ -1193,9 +1232,23 @@ def _select_private_member_candidate(
             member_id=candidate.member_id,
             omitted_reason=omitted_members[-1].reason,
         )
-    if private_seat_context_already_selected:
+    if not available_seat_ids and request.current_seat_ids:
         return SelectedMember(member_id=candidate.member_id)
-    if seat_candidate.payload is None:
+    if not available_seat_ids:
+        _record_private_member_omission(omitted_members, candidate.member)
+        return SelectedMember(
+            member_id=candidate.member_id,
+            omitted_reason=PRIVATE_MEMBER_NOT_AUTHORIZED,
+        )
+    seat_candidate = next(
+        (
+            seat_candidate
+            for seat_candidate in seat_candidates
+            if seat_candidate.payload is not None and seat_candidate.seat_id is not None
+        ),
+        None,
+    )
+    if seat_candidate is None:
         _record_private_member_omission(omitted_members, candidate.member)
         return SelectedMember(
             member_id=candidate.member_id,
@@ -1209,6 +1262,7 @@ def _select_private_member_candidate(
             max_member_tokens,
             truncated_members,
         ),
+        seat_id=seat_candidate.seat_id,
     )
 
 
@@ -1217,11 +1271,12 @@ def _private_seat_context_candidate(
     candidate: SelectionCandidate,
     reader: ArtifactPackageReader,
     manifest_source: dict[str, Any],
-    request: RuntimeContextRequest,
+    seat_id: str,
 ) -> PrivateSeatContextCandidate:
     if not candidate.is_private:
         return PrivateSeatContextCandidate(
             member_id=candidate.member_id,
+            seat_id=seat_id,
             payload=None,
             visible_to_current_seat=False,
         )
@@ -1229,11 +1284,12 @@ def _private_seat_context_candidate(
         reader=reader,
         member_id=candidate.member_id,
         manifest_source=manifest_source,
-        request=request,
+        seat_id=seat_id,
     )
     if not _is_json_prompt_member(candidate.member):
         return PrivateSeatContextCandidate(
             member_id=candidate.member_id,
+            seat_id=seat_id,
             payload=None,
             visible_to_current_seat=visible_to_current_seat,
         )
@@ -1241,10 +1297,11 @@ def _private_seat_context_candidate(
         reader=reader,
         member_id=candidate.member_id,
         manifest_source=manifest_source,
-        request=request,
+        seat_id=seat_id,
     )
     return PrivateSeatContextCandidate(
         member_id=candidate.member_id,
+        seat_id=seat_id,
         payload=private_payload,
         visible_to_current_seat=visible_to_current_seat,
     )
@@ -1498,18 +1555,18 @@ def _read_authorized_private_member(
     reader: ArtifactPackageReader,
     member_id: str,
     manifest_source: dict[str, Any],
-    request: RuntimeContextRequest,
+    seat_id: str,
 ) -> Any | None:
-    seat_rule_audience = _seat_rule_audience_for_request(manifest_source, request)
+    seat_rule_audience = _seat_rule_audience_for_seat(manifest_source, seat_id)
     if seat_rule_audience is None:
         return None
     private_payload = _read_json_member(reader, member_id, seat_rule_audience)
     if isinstance(private_payload, dict):
         payload_seat_id = private_payload.get("seatId")
-        if "seatId" in private_payload and payload_seat_id != request.current_seat_id:
+        if "seatId" in private_payload and payload_seat_id != seat_id:
             return None
-        if "seatId" not in private_payload and request.current_seat_id is not None:
-            return {**private_payload, "seatId": request.current_seat_id}
+        if "seatId" not in private_payload:
+            return {**private_payload, "seatId": seat_id}
         return private_payload
     return None
 
@@ -1519,9 +1576,9 @@ def _private_member_visible_to_current_seat(
     reader: ArtifactPackageReader,
     member_id: str,
     manifest_source: dict[str, Any],
-    request: RuntimeContextRequest,
+    seat_id: str,
 ) -> bool:
-    seat_audience = _seat_rule_audience_for_request(manifest_source, request)
+    seat_audience = _seat_rule_audience_for_seat(manifest_source, seat_id)
     if seat_audience is None:
         return False
     try:
