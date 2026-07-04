@@ -8,6 +8,7 @@ from trpg_service.ai.providers.openai_compatible import OpenAICompatibleProvider
 from trpg_service.runners import run_turn as run_turn_module
 from trpg_service.runners import runtime_context as runtime_context_module
 from trpg_service.runners.runtime_context import RuntimeContextBudget
+from trpg_service.runners.run_turn_prompt import _system_prompt
 from trpg_service.runners.run_turn import RunTurnRunner
 from trpg_service.runners.tokenizer import TokenCount
 from tests.unit.test_runtime_context_budget import (
@@ -92,6 +93,22 @@ def _write_current_run_state(tmp_path, current_run_state: dict):
         encoding="utf-8",
     )
     return current_run
+
+
+def test_run_system_prompt_declares_full_runtime_context_contract():
+    prompt = _system_prompt()
+
+    for keyword in {
+        "inlineMembers",
+        "relation_subgraph",
+        "historySummary",
+        "revealedSecrets",
+        "seatSecrets",
+    }:
+        assert keyword in prompt
+    assert "privateSeatContext is keyed by seat id" in prompt
+    assert "private channel" in prompt
+    assert "safety.perPlayer" in prompt
 
 
 def test_build_payload_sets_max_tokens():
@@ -247,7 +264,7 @@ async def test_primary_prompt_over_small_budget_is_tightened_before_send(
     monkeypatch,
 ):
     budget = RuntimeContextBudget(
-        max_prompt_tokens=1300,
+        max_prompt_tokens=1800,
         max_context_tokens=9000,
         max_member_tokens=1200,
         max_recent_log_entries=8,
@@ -283,7 +300,7 @@ async def test_repair_prompt_over_small_budget_shrinks_excerpt_before_send(
     monkeypatch,
 ):
     budget = RuntimeContextBudget(
-        max_prompt_tokens=1250,
+        max_prompt_tokens=1800,
         max_context_tokens=9000,
         max_member_tokens=1200,
         max_recent_log_entries=8,
