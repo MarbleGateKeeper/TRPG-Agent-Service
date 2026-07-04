@@ -8,6 +8,7 @@ from tests.support.artifact_package_compat import (
 )
 
 from datetime import datetime, timezone
+from copy import deepcopy
 import hashlib
 import json
 import re
@@ -49,6 +50,7 @@ from trpg_service.storage.models import (
 from trpg_service.storage.repositories import add_artifact, list_stage_session_events
 from tests.support.packages import write_v2_scenario_package
 from trpg_service.stage_sessions.types import StageSessionResult
+from trpg_service.stage_sessions.build_patch_tools import StageBuildPatchTools
 
 
 NOW = datetime(2026, 6, 26, 9, 0, tzinfo=timezone.utc)
@@ -1072,10 +1074,40 @@ def test_message_endpoint_targets_existing_stage_session(tmp_path, monkeypatch):
             "owner_user_id": "owner-200",
             "text": "Please revise the premise.",
             "selected_review_block_id": "rb:scenario:premise",
+            "selected_patch_proposal_id": None,
             "selected_material_ids": ["mat_1"],
             "correlation_id": correlation_id,
         }
     ]
+
+
+def test_message_endpoint_passes_selected_patch_proposal_id(tmp_path, monkeypatch):
+    client = owner_cookie_client(tmp_path)
+    calls: list[dict] = []
+
+    class FakeRunner:
+        def __init__(self, stage_session_service):
+            self.stage_session_service = stage_session_service
+
+        async def send_message(self, **kwargs):
+            calls.append(kwargs)
+            return StageSessionResult(public_replies=["Queued."])
+
+    monkeypatch.setattr(
+        "trpg_service.api.build_workbench.BuildWorkbenchSessionRunner",
+        FakeRunner,
+    )
+
+    response = client.post(
+        "/build-workbench/api/messages",
+        json={
+            "text": "Map the author edit.",
+            "selectedPatchProposalId": "patch_abc",
+        },
+    )
+
+    assert response.status_code == 200
+    assert calls[0]["selected_patch_proposal_id"] == "patch_abc"
 
 
 def test_message_endpoint_logs_processing_summary_without_token(
@@ -1489,6 +1521,80 @@ def test_patch_endpoints_create_validate_apply(tmp_path):
         )
         review_block = record.workspace["buildWorkbench"]["reviewBlocks"][0]
         assert review_block["status"] == "edited"
+
+
+def test_message_ai_patch_mapping_then_apply_clears_patch_blocker(tmp_path, monkeypatch):
+    client = owner_cookie_client(tmp_path, workspace=ready_scenario_workspace())
+    created = client.post(
+        "/build-workbench/api/patch-proposals",
+        json={
+            "reviewBlockId": "rb:scenario:premise",
+            "authorEditedMarkdown": "A meteor opens the observatory vault.",
+        },
+    )
+    assert created.status_code == 200
+    proposal_id = created.json()["proposal"]["id"]
+
+    class ScriptedRunner:
+        def __init__(self, stage_session_service):
+            self.stage_session_service = stage_session_service
+
+        async def send_message(self, **kwargs):
+            with session_scope(client.app.state.engine) as session:
+                record = session.get(StageSessionRecord, kwargs["stage_session_id"])
+                workspace = deepcopy(record.workspace)
+                result = StageBuildPatchTools().map_patch_proposal(
+                    {
+                        "proposalId": kwargs["selected_patch_proposal_id"],
+                        "structuredPatch": [
+                            {
+                                "op": "replace",
+                                "path": "/premise",
+                                "value": "A meteor opens the observatory vault.",
+                            }
+                        ],
+                    },
+                    workspace,
+                )
+                record.workspace = workspace
+                session.flush()
+            return StageSessionResult(
+                public_replies=[f"Mapped: {result['status']}"],
+            )
+
+    monkeypatch.setattr(
+        "trpg_service.api.build_workbench.BuildWorkbenchSessionRunner",
+        ScriptedRunner,
+    )
+
+    mapped = client.post(
+        "/build-workbench/api/messages",
+        json={
+            "text": "请把作者编辑映射成结构化补丁。",
+            "selectedPatchProposalId": proposal_id,
+        },
+    )
+    applied = client.post(
+        f"/build-workbench/api/patch-proposals/{proposal_id}/apply",
+    )
+
+    assert mapped.status_code == 200
+    assert mapped.json()["result"]["publicReplies"] == ["Mapped: ready"]
+    assert applied.status_code == 200
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        proposals = record.workspace["buildWorkbench"]["patchProposals"]
+        proposal = proposals[0]
+        assert proposal["status"] == "applied"
+        assert record.workspace["draftVersions"][-1]["version"] == 2
+        assert record.workspace["draftVersions"][-1]["content"]["premise"] == (
+            "A meteor opens the observatory vault."
+        )
+        readiness = record.workspace["buildWorkbench"]["readiness"]
+        assert not any(
+            blocker.get("reason") == "open_patch_proposal"
+            for blocker in readiness["blockers"]
+        )
 
 
 def test_patch_malformed_map_persists_validation_failure_and_refreshes_lifecycle(
@@ -2246,6 +2352,8 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
         "export async function recordReviewBlockShown",
         "export async function recordReviewBlockDecision",
         "export async function createPatchProposal",
+        "export async function mapPatchProposalViaAi",
+        "export async function validatePatchProposal",
         "export async function applyPatchProposal",
         "export async function rejectPatchProposal",
         "export async function sealWorkbench",
@@ -2259,6 +2367,7 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
         '`/build-workbench/api/review-blocks/${encodeURIComponent(reviewBlockId)}/shown`',
         '`/build-workbench/api/review-blocks/${encodeURIComponent(reviewBlockId)}/decision`',
         '"/build-workbench/api/patch-proposals"',
+        '`/build-workbench/api/patch-proposals/${encodeURIComponent(proposalId)}/validate`',
         '`/build-workbench/api/patch-proposals/${encodeURIComponent(proposalId)}/apply`',
         '`/build-workbench/api/patch-proposals/${encodeURIComponent(proposalId)}/reject`',
         '"/build-workbench/api/seal"',
@@ -2272,6 +2381,8 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
         "recordReviewBlockShown(",
         "recordReviewBlockDecision(",
         "createPatchProposal(",
+        "mapPatchProposalViaAi(",
+        "validatePatchProposal(",
         "applyPatchProposal(",
         "rejectPatchProposal(",
         "sealWorkbench(",
@@ -2290,10 +2401,12 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
     assert '"accepted"' in inspector_source
     assert '"edited"' in inspector_source
     assert '"rejected"' in inspector_source
-    assert '["mapped", "ready"].includes(patch.status)' in inspector_source
+    assert '["drafted", "validation-failed"].includes(patch.status)' in inspector_source
+    assert 'patch.status === "mapped"' in inspector_source
+    assert 'patch.status === "ready"' in inspector_source
     assert "Array.isArray(patch.structuredPatch)" in inspector_source
-    assert 'patch.status === "ready"' not in inspector_source
-    assert '["ready", "mapped", "drafted", "validation-failed"]' not in inspector_source
+    assert "请求 AI 映射" in inspector_source
+    assert "校验" in inspector_source
     assert "onUpload" in material_source
     assert "grid-auto-rows: minmax(min-content, max-content);" in styles_source
     assert "flex: 1 1 auto;" in styles_source

@@ -823,6 +823,7 @@ async def send_message(request: Request) -> dict:
         raise HTTPException(status_code=400, detail="message_text_empty")
     correlation_id = f"bwmsg_{uuid4().hex}"
     selected_review_block_id = _text(payload.get("selectedReviewBlockId"))
+    selected_patch_proposal_id = _text(payload.get("selectedPatchProposalId"))
     selected_material_ids = [
         item for item in _list(payload.get("selectedMaterialIds")) if isinstance(item, str)
     ]
@@ -849,6 +850,7 @@ async def send_message(request: Request) -> dict:
         owner_user_id=context.owner_user_id,
         text=text,
         selected_review_block_id=selected_review_block_id,
+        selected_patch_proposal_id=selected_patch_proposal_id,
         selected_material_ids=selected_material_ids,
         correlation_id=correlation_id,
     )

@@ -179,6 +179,16 @@ def default_stage_tool_specs() -> dict[str, str]:
             "it is not a QQ command and does not parse natural-language "
             "service commands."
         ),
+        "list_patch_proposals": (
+            "List author edit patch proposals in the build workbench with compact "
+            "status, reviewBlockId, authorEditedMarkdown, and baseDraftPath fields."
+        ),
+        "map_patch_proposal": (
+            "Map one author edit patch proposal into JSON Patch operations and "
+            "validate it immediately. Payload: proposalId and structuredPatch "
+            'such as [{"op":"replace","path":"/scenes/0/title","value":"..."}]. '
+            "Paths must stay under the proposal baseDraftPath review block."
+        ),
         "seal_scenario_bundle": (
             "Package a validated build-world scenario draft into a scenario "
             "bundle artifact for prepare-world handoff only after the "

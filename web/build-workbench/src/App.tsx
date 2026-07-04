@@ -3,12 +3,14 @@ import {
   applyPatchProposal,
   createPatchProposal,
   loadWorkbenchPreview,
+  mapPatchProposalViaAi,
   recordReviewBlockDecision,
   recordReviewBlockShown,
   rejectPatchProposal,
   sealWorkbench,
   sendWorkbenchMessage,
   uploadWorkbenchMaterial,
+  validatePatchProposal,
 } from "./api";
 import AppShell from "./components/AppShell";
 import CommandBar from "./components/CommandBar";
@@ -256,6 +258,8 @@ export default function App() {
             onShowReviewBlock={showReviewBlock}
             onDecision={updateReviewDecision}
             onCreatePatchProposal={createReviewPatch}
+            onMapPatchProposal={mapExistingPatch}
+            onValidatePatchProposal={validateExistingPatch}
             onApplyPatchProposal={applyExistingPatch}
             onRejectPatchProposal={rejectExistingPatch}
             onSeal={sealCurrentWorkbench}
@@ -488,6 +492,48 @@ export default function App() {
     }
   }
 
+  async function mapExistingPatch(proposalId: string) {
+    if (isReadOnlySession) {
+      return;
+    }
+
+    setIsReviewMutating(true);
+    setOperationStatus("正在请求创世织机映射修改建议...");
+    try {
+      const response = await mapPatchProposalViaAi(proposalId);
+      if (response.preview) {
+        applyPreview(response.preview);
+      } else {
+        await refreshPreview();
+      }
+      setOperationStatus(response.processing?.authorMessage ?? "修改建议已请求映射。");
+    } catch (error) {
+      setOperationStatus(errorMessage(error));
+      throw error;
+    } finally {
+      setIsReviewMutating(false);
+    }
+  }
+
+  async function validateExistingPatch(proposalId: string) {
+    if (isReadOnlySession) {
+      return;
+    }
+
+    setIsReviewMutating(true);
+    setOperationStatus("正在校验修改建议...");
+    try {
+      await validatePatchProposal(proposalId, productType);
+      await refreshPreview();
+      setOperationStatus("修改建议已校验。");
+    } catch (error) {
+      setOperationStatus(errorMessage(error));
+      throw error;
+    } finally {
+      setIsReviewMutating(false);
+    }
+  }
+
   async function rejectExistingPatch(proposalId: string) {
     if (isReadOnlySession) {
       return;
@@ -579,6 +625,8 @@ export default function App() {
           onShowReviewBlock={showReviewBlock}
           onDecision={updateReviewDecision}
           onCreatePatchProposal={createReviewPatch}
+          onMapPatchProposal={mapExistingPatch}
+          onValidatePatchProposal={validateExistingPatch}
           onApplyPatchProposal={applyExistingPatch}
           onRejectPatchProposal={rejectExistingPatch}
           onSeal={sealCurrentWorkbench}

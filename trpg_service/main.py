@@ -38,6 +38,7 @@ from trpg_service.materials import ConfigurableWebSearcher
 from trpg_service.runners.runtime_context import budget_from_context_window
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
 from trpg_service.stage_sessions.build_ledger_tools import StageBuildLedgerTools
+from trpg_service.stage_sessions.build_patch_tools import StageBuildPatchTools
 from trpg_service.stage_sessions.build_tools import StageBuildTools
 from trpg_service.stage_sessions.conversation_tools import StageConversationTools
 from trpg_service.stage_sessions.artifact_delivery_tools import ArtifactDeliveryTools
@@ -134,6 +135,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         ).tool_handlers()
     )
+    stage_tool_handlers.update(StageBuildPatchTools().tool_handlers())
     stage_tool_handlers.update(
         StageBuildBundleTools(
             engine=app.state.engine,

@@ -58,6 +58,7 @@ _MAX_SELECTED_MATERIAL_IDS = 4
 _MAX_SELECTED_ID_LENGTH = 96
 _MAX_REVIEW_BLOCK_ID_LENGTH = 120
 _SAFE_MATERIAL_ID_RE = re.compile(r"^mat_[A-Za-z0-9_-]{1,80}$")
+_SAFE_PATCH_PROPOSAL_ID_RE = re.compile(r"^patch_[A-Za-z0-9_-]{1,80}$")
 _SAFE_REVIEW_BLOCK_ID_RE = re.compile(
     r"^rb:[A-Za-z0-9_-]{1,32}:[A-Za-z0-9_-]{1,64}$"
 )
@@ -908,6 +909,10 @@ def _safe_inbound_raw_for_prompt(inbound: StageInbound) -> dict:
     safe_review_block_id = _safe_review_block_id(selected_review_block_id)
     if safe_review_block_id is not None:
         safe_raw["selectedReviewBlockId"] = safe_review_block_id
+    selected_patch_proposal_id = raw.get("selectedPatchProposalId")
+    safe_patch_proposal_id = _safe_patch_proposal_id(selected_patch_proposal_id)
+    if safe_patch_proposal_id is not None:
+        safe_raw["selectedPatchProposalId"] = safe_patch_proposal_id
     selected_material_ids = raw.get("selectedMaterialIds")
     if isinstance(selected_material_ids, list):
         safe_selected = _safe_selected_material_ids(selected_material_ids)
@@ -1001,6 +1006,19 @@ def _safe_review_block_id(value) -> str | None:
     if len(value) > _MAX_REVIEW_BLOCK_ID_LENGTH:
         return None
     if not _SAFE_REVIEW_BLOCK_ID_RE.fullmatch(value):
+        return None
+    if contains_unsafe_prompt_string(value):
+        return None
+    return value
+
+
+def _safe_patch_proposal_id(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if len(value) > _MAX_SELECTED_ID_LENGTH:
+        return None
+    if not _SAFE_PATCH_PROPOSAL_ID_RE.fullmatch(value):
         return None
     if contains_unsafe_prompt_string(value):
         return None

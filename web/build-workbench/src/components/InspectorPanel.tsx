@@ -22,6 +22,8 @@ interface InspectorPanelProps {
   onShowReviewBlock: (reviewBlockId: string) => Promise<void>;
   onDecision: (reviewBlockId: string, decision: ReviewDecisionLabel) => Promise<void>;
   onCreatePatchProposal: (reviewBlockId: string, authorEditedMarkdown: string) => Promise<void>;
+  onMapPatchProposal: (proposalId: string) => Promise<void>;
+  onValidatePatchProposal: (proposalId: string) => Promise<void>;
   onApplyPatchProposal: (proposalId: string) => Promise<void>;
   onRejectPatchProposal: (proposalId: string) => Promise<void>;
   onSeal: () => Promise<void>;
@@ -54,7 +56,15 @@ function patchTextDefault(reviewBlock: ReviewBlock): string {
 }
 
 function canApplyPatch(patch: PatchProposal): boolean {
-  return ["mapped", "ready"].includes(patch.status) && Array.isArray(patch.structuredPatch);
+  return patch.status === "ready" && Array.isArray(patch.structuredPatch);
+}
+
+function canRequestAiMapping(patch: PatchProposal): boolean {
+  return ["drafted", "validation-failed"].includes(patch.status);
+}
+
+function canValidatePatch(patch: PatchProposal): boolean {
+  return patch.status === "mapped" && Array.isArray(patch.structuredPatch);
 }
 
 function patchSummary(patch: PatchProposal): string {
@@ -81,6 +91,8 @@ export default function InspectorPanel({
   onShowReviewBlock,
   onDecision,
   onCreatePatchProposal,
+  onMapPatchProposal,
+  onValidatePatchProposal,
   onApplyPatchProposal,
   onRejectPatchProposal,
   onSeal,
@@ -257,6 +269,24 @@ export default function InspectorPanel({
               <p>{patch.authorEditedMarkdown ?? patchStatusLabel[patch.status] ?? statusLabel(patch.status)}</p>
               <p className="patch-summary">{patchSummary(patch)}</p>
               <div className="patch-actions">
+                {canRequestAiMapping(patch) && (
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => runAction(() => onMapPatchProposal(patch.id), "已请求 AI 映射。")}
+                  >
+                    请求 AI 映射
+                  </button>
+                )}
+                {canValidatePatch(patch) && (
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => runAction(() => onValidatePatchProposal(patch.id), "修改建议已校验。")}
+                  >
+                    校验
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={disabled || !canApplyPatch(patch)}

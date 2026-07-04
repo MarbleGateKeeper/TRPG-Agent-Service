@@ -164,6 +164,7 @@ export async function loadWorkbenchPreview(): Promise<WorkbenchPreview> {
 export async function sendWorkbenchMessage(payload: {
   text: string;
   selectedReviewBlockId?: string;
+  selectedPatchProposalId?: string;
   selectedMaterialIds?: string[];
 }): Promise<{
   result: unknown;
@@ -235,6 +236,28 @@ export async function applyPatchProposal(
 ): Promise<{ ok: boolean; proposalId: string; draftId?: string; draftVersion?: number }> {
   return postJson<{ ok: boolean; proposalId: string; draftId?: string; draftVersion?: number }>(
     `/build-workbench/api/patch-proposals/${encodeURIComponent(proposalId)}/apply`,
+    { productType },
+  );
+}
+
+export async function mapPatchProposalViaAi(proposalId: string): Promise<{
+  result: unknown;
+  processing: WorkbenchProcessingSummary;
+  pendingLaunchIntent?: WorkbenchSession["pendingLaunchIntent"];
+  preview?: WorkbenchPreview;
+}> {
+  return sendWorkbenchMessage({
+    text: "请根据作者编辑内容生成结构化补丁。",
+    selectedPatchProposalId: proposalId,
+  });
+}
+
+export async function validatePatchProposal(
+  proposalId: string,
+  productType?: ProductType,
+): Promise<{ ok: boolean; proposalId: string; status: string; operationCount?: number }> {
+  return postJson<{ ok: boolean; proposalId: string; status: string; operationCount?: number }>(
+    `/build-workbench/api/patch-proposals/${encodeURIComponent(proposalId)}/validate`,
     { productType },
   );
 }

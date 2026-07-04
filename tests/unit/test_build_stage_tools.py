@@ -1096,3 +1096,16 @@ def test_build_world_stage_exposes_playability_record_tools_and_specs():
         description = specs[tool_name]
         assert "internal build-world evidence" in description
         assert "not a QQ command" in description
+
+
+def test_build_world_stage_exposes_patch_mapping_tools_and_specs():
+    tool_names = {
+        "list_patch_proposals",
+        "map_patch_proposal",
+    }
+
+    assert tool_names <= STAGE_SPECIFIC_TOOLS["build-world"]
+
+    specs = default_stage_tool_specs()
+    for tool_name in tool_names:
+        assert tool_name in specs

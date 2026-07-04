@@ -46,6 +46,8 @@ STAGE_SPECIFIC_TOOLS = {
             "record_play_unit_graph",
             "record_playability_contract",
             "record_rule_package_verification_report",
+            "list_patch_proposals",
+            "map_patch_proposal",
             "save_background_package_draft",
             "save_rule_package_draft",
             "save_scenario_draft",
