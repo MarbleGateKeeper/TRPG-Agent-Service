@@ -478,6 +478,8 @@ def _prepared_session_package(
     malformed_run_read_on_demand: bool = False,
     session_safety: dict | None = None,
     initial_gm_run_state: dict | None = None,
+    npc_name: str | None = None,
+    npc_aliases: list[str] | None = None,
 ):
     large_tower_body = " ".join(["VERY_LARGE_TOWER_SENTINEL"] * 500)
     scenario_content = {
@@ -828,6 +830,8 @@ def _prepared_session_package(
             "memberId": "scenario.carried",
             "jsonPointer": "/npcs/99" if bad_relevant_pointer else "/npcs/0",
             "summary": "Warden at the gate",
+            **({"name": npc_name} if npc_name is not None else {}),
+            **({"aliases": npc_aliases} if npc_aliases is not None else {}),
         },
     ]
     if chunk_current_scene_only:
@@ -1834,6 +1838,71 @@ def test_runtime_context_builder_message_mentions_require_exact_entity_id_bounda
     colon_payload = colon_context.to_prompt_payload()
     assert "npc:warden" in {
         entity["id"] for entity in colon_payload["selectedEntities"]
+    }
+
+
+def test_entity_matched_by_cjk_name_in_message(tmp_path):
+    package_path = _prepared_session_package(
+        tmp_path,
+        npc_entity_id="npc.warden",
+        npc_name="看守人凯斯勒",
+        npc_aliases=["凯斯勒"],
+    )
+
+    context = _build_prepared_context(
+        package_path,
+        mentioned_ids=(),
+        messages=({"role": "user", "content": "我去找凯斯勒问话"},),
+    )
+    payload = context.to_prompt_payload()
+
+    assert "npc.warden" in {
+        entity["id"] for entity in payload["selectedEntities"]
+    }
+
+
+def test_short_generic_name_does_not_overmatch(tmp_path):
+    cjk_package_path = _prepared_session_package(
+        tmp_path,
+        npc_entity_id="npc.door",
+        npc_name="门",
+    )
+
+    cjk_context = _build_prepared_context(
+        cjk_package_path,
+        mentioned_ids=(),
+        messages=({"role": "user", "content": "我推门进去"},),
+    )
+    cjk_payload = cjk_context.to_prompt_payload()
+
+    assert "npc.door" not in {
+        entity["id"] for entity in cjk_payload["selectedEntities"]
+    }
+
+    ascii_package_path = _prepared_session_package(
+        tmp_path,
+        npc_entity_id="npc.guard",
+        npc_name="Guard",
+    )
+
+    embedded_context = _build_prepared_context(
+        ascii_package_path,
+        mentioned_ids=(),
+        messages=({"role": "user", "content": "Ask BodyGuard for help"},),
+    )
+    embedded_payload = embedded_context.to_prompt_payload()
+    assert "npc.guard" not in {
+        entity["id"] for entity in embedded_payload["selectedEntities"]
+    }
+
+    exact_context = _build_prepared_context(
+        ascii_package_path,
+        mentioned_ids=(),
+        messages=({"role": "user", "content": "Ask Guard for help"},),
+    )
+    exact_payload = exact_context.to_prompt_payload()
+    assert "npc.guard" in {
+        entity["id"] for entity in exact_payload["selectedEntities"]
     }
 
 

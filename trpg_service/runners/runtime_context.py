@@ -2106,12 +2106,41 @@ def _mentioned_entity_ids_for_plan(
         if not isinstance(entry, dict):
             continue
         entity_id = entry.get("id")
-        if isinstance(entity_id, str) and _contains_exact_entity_id(
-            message_text,
-            entity_id,
-        ):
+        if not isinstance(entity_id, str):
+            continue
+        if _contains_exact_entity_id(message_text, entity_id):
             mentioned.add(entity_id)
+            continue
+        for label in _entity_labels(entry):
+            if _label_mentioned(message_text, label):
+                mentioned.add(entity_id)
+                break
     return mentioned
+
+
+def _entity_labels(entry: dict) -> list[str]:
+    labels: list[str] = []
+    name = entry.get("name")
+    if isinstance(name, str) and name.strip():
+        labels.append(name.strip())
+    aliases = entry.get("aliases")
+    if isinstance(aliases, list | tuple):
+        for alias in aliases:
+            if isinstance(alias, str) and alias.strip():
+                labels.append(alias.strip())
+    return labels
+
+
+def _label_mentioned(text: str, label: str) -> bool:
+    if len(label) < 2:
+        return False
+    if any(_is_cjk_char(char) for char in label):
+        return label in text
+    return _contains_exact_entity_id(text, label)
+
+
+def _is_cjk_char(char: str) -> bool:
+    return "\u4e00" <= char <= "\u9fff"
 
 
 _ENTITY_ID_CHARS = frozenset(
