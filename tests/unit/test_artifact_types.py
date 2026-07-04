@@ -13,17 +13,17 @@ from trpg_service.artifacts.types import (
 
 
 def test_detects_compound_json_kinds():
-    assert detect_artifact_kind("demo.scn.json") == ArtifactKind.SCENARIO_JSON
-    assert detect_artifact_kind("demo.session.json") == ArtifactKind.SESSION_JSON
-    assert detect_artifact_kind("demo.run.json") == ArtifactKind.RUN_JSON
-    assert detect_artifact_kind("demo.camp.json") == ArtifactKind.CAMPAIGN_JSON
-    assert detect_artifact_kind("demo.bgpkg.json") == ArtifactKind.BACKGROUND_PACKAGE
-    assert detect_artifact_kind("demo.ruleengine.json") == ArtifactKind.RULE_PACKAGE
+    assert detect_artifact_kind("demo.scn.json") == ArtifactKind.OTHER
+    assert detect_artifact_kind("demo.session.json") == ArtifactKind.OTHER
+    assert detect_artifact_kind("demo.run.json") == ArtifactKind.OTHER
+    assert detect_artifact_kind("demo.camp.json") == ArtifactKind.OTHER
+    assert detect_artifact_kind("demo.bgpkg.json") == ArtifactKind.OTHER
+    assert detect_artifact_kind("demo.ruleengine.json") == ArtifactKind.OTHER
 
 
 def test_detects_bundle_kinds():
-    assert detect_artifact_kind("demo.scenario-bundle.zip") == ArtifactKind.SCENARIO_BUNDLE
-    assert detect_artifact_kind("demo.prepared-bundle.zip") == ArtifactKind.PREPARED_BUNDLE
+    assert detect_artifact_kind("demo.scenario-bundle.zip") == ArtifactKind.OTHER
+    assert detect_artifact_kind("demo.prepared-bundle.zip") == ArtifactKind.OTHER
 
 
 def test_detects_artifact_package_zip():

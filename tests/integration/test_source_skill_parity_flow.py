@@ -105,7 +105,7 @@ def install_lightweight_stage_tools(app, artifact_root: Path) -> None:
         engine=app.state.engine,
         artifact_root=artifact_root,
         validation_bridge=AlwaysOkValidationBridge(),
-        bundle_bridge=AlwaysOkBundleBridge(),
+        
     )
     app.state.stage_session_service.tool_handlers.update(build_tools.tool_handlers())
     app.state.stage_session_service.tool_handlers.update(
@@ -124,7 +124,7 @@ def install_lightweight_stage_tools(app, artifact_root: Path) -> None:
             engine=app.state.engine,
             artifact_root=artifact_root,
             validation_bridge=AlwaysOkValidationBridge(),
-            bundle_bridge=AlwaysOkBundleBridge(),
+            
         ).tool_handlers()
     )
 

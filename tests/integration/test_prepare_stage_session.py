@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
@@ -7,6 +8,7 @@ from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.floor.runtime import FloorRuntime
+from trpg_service.artifact_packages import ArtifactPackageReader
 from trpg_service.stage_sessions.material_tools import StageMaterialTools
 from trpg_service.stage_sessions.prepare_player_tools import StagePreparePlayerTools
 from trpg_service.stage_sessions.prepare_tools import PrepareStageTools
@@ -14,6 +16,7 @@ from trpg_service.stage_sessions.service import InMemoryStageSessionService
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
+from tests.support.packages import write_v2_scenario_package
 
 
 class SequentialProvider:
@@ -33,18 +36,48 @@ def add_artifact_record(
     bundle_manifest: dict | None,
     path: str | None = None,
 ) -> str:
+    scenario_id = (
+        bundle_manifest.get("scenarioId")
+        if isinstance(bundle_manifest, dict)
+        else None
+    ) or "dragon-gate"
+    package_root = Path(engine.url.database).parent / "artifacts" / "prepare-stage-fixtures"
+    package_path = write_v2_scenario_package(
+        package_root,
+        scenario={
+            "meta": {
+                "scenarioId": scenario_id,
+                "title": scenario_id,
+                "contentMode": "authored-scenario",
+            },
+            "playerSetup": {
+                "briefSpoilerFree": "A dragon gate waits.",
+                "characterCreation": {
+                    "hardRequirements": [
+                        "Bring an external concept into table standards."
+                    ],
+                },
+            },
+            "difficultyPresets": [{"id": "normal", "experienceNote": "Balanced."}],
+        },
+    )
+    manifest = ArtifactPackageReader(package_path).manifest().to_json_dict()
     artifact = ArtifactRecord(
-        kind=kind,
+        kind="artifact-package",
         project_id=None,
-        path=path or f"memory://{kind}",
+        path=str(package_path),
         sha256="8" * 64,
-        size_bytes=1,
-        schema_name=None,
-        validation_status="skipped",
+        size_bytes=package_path.stat().st_size,
+        validation_status="valid",
         validation_report=None,
-        bundle_status="valid",
-        bundle_manifest=bundle_manifest,
-        source={"type": "test"},
+        package_format_version=manifest["artifactFormatVersion"],
+        package_kind=manifest["packageKind"],
+        domain_type=manifest["domainType"],
+        stage_produced_by=manifest["stage"]["producedBy"],
+        stage_handoff_to=manifest["stage"]["handoffTo"],
+        primary_member_id=manifest["primaryMemberId"],
+        manifest=manifest,
+        source={"type": "build-world-stage", "groupId": "100"},
     )
     with session_scope(engine) as session:
         return add_artifact(session, artifact).id
@@ -145,12 +178,11 @@ async def test_prepare_ai_selects_scenario_bundle_through_tool(tmp_path):
     assert actions[0]["params"]["message"] == (
         "这扇门可以打开。我会先带大家确认想以什么身份进入这个龙族世界。"
     )
-    assert stage_service.workspace["prepareWorkspace"]["sourceScenario"] == {
-        "artifactId": scenario_id,
-        "scenarioId": "dragon-gate",
-        "path": "memory://scenario-bundle",
-    }
-    assert "scenario-bundle" not in actions[0]["params"]["message"]
+    source_scenario = stage_service.workspace["prepareWorkspace"]["sourceScenario"]
+    assert source_scenario["artifactId"] == scenario_id
+    assert source_scenario["scenarioId"] == "dragon-gate"
+    assert source_scenario["path"].endswith(".artifact-package.zip")
+    assert "artifact-package.zip" not in actions[0]["params"]["message"]
     assert "/trpg" not in actions[0]["params"]["message"]
     second_prompt = provider.requests[1].messages[-1]["content"]
     assert "select_scenario_bundle" in second_prompt
@@ -229,7 +261,7 @@ async def test_prepare_ai_can_list_candidate_scenarios_before_selecting(tmp_path
     first_tool_result_prompt = provider.requests[1].messages[-1]["content"]
     assert "list_artifact_candidates" in first_tool_result_prompt
     assert scenario_id in first_tool_result_prompt
-    assert "memory://scenario-bundle" not in first_tool_result_prompt
+    assert ".artifact-package.zip" not in first_tool_result_prompt
     assert actions[0]["params"]["message"] == "我找到了最近可进入的世界，会先开启入场大厅。"
     assert stage_service.workspace["prepareWorkspace"]["sourceScenario"][
         "artifactId"
@@ -316,11 +348,10 @@ async def test_prepare_runtime_does_not_extract_artifact_id_before_model(tmp_pat
     assert actions[0]["params"]["message"] == (
         "We can use that world and keep room for self-built dragons."
     )
-    assert stage_service.workspace["prepareWorkspace"]["sourceScenario"] == {
-        "artifactId": scenario_id,
-        "scenarioId": "dragon-gate",
-        "path": "memory://scenario-bundle",
-    }
+    source_scenario = stage_service.workspace["prepareWorkspace"]["sourceScenario"]
+    assert source_scenario["artifactId"] == scenario_id
+    assert source_scenario["scenarioId"] == "dragon-gate"
+    assert source_scenario["path"].endswith(".artifact-package.zip")
 
 
 @pytest.mark.asyncio

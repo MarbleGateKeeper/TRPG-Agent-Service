@@ -26,6 +26,7 @@ from trpg_service.runners.run_state_validation import (
     RUN_STATE_PATCH_INVALID_SHAPE,
     RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,
 )
+from trpg_service.artifacts.hashing import sha256_file
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import (
     add_artifact,
@@ -35,6 +36,7 @@ from trpg_service.storage.repositories import (
     get_run,
 )
 from trpg_service.storage.run_artifacts import (
+    _write_run_state_package,
     _safe_state_evolution,
     register_initial_run_from_prepared_bundle,
     register_next_run_after_turn,
@@ -355,21 +357,36 @@ def test_apply_run_state_patch_ignores_invalid_party_indexes():
 
 
 def create_run_from_state(db_session, tmp_path: Path, run_state: dict):
-    current_run = tmp_path / "current.run.json"
-    current_run.write_text(json.dumps(run_state, ensure_ascii=False), encoding="utf-8")
+    package = _write_run_state_package(
+        target_dir=tmp_path / "initial-run-state",
+        package_id="test.initial.run-state",
+        title="Initial test run state",
+        run_state=run_state,
+        public_session_log=list(run_state.get("sessionLog") or []),
+        private_logs={},
+        patch_trace=[],
+        rule_trace=list(run_state.get("ruleTraceLog") or []),
+        runtime_context_diagnostics={},
+        source={"type": "test"},
+    )
+    manifest = ArtifactPackageReader(package.path).manifest().to_json_dict()
     artifact = add_artifact(
         db_session,
         ArtifactRecord(
-            kind="run-json",
+            kind="artifact-package",
             project_id=None,
-            path=str(current_run),
-            sha256="8" * 64,
-            size_bytes=current_run.stat().st_size,
-            schema_name="run-state",
+            path=str(package.path),
+            sha256=sha256_file(package.path),
+            size_bytes=package.path.stat().st_size,
             validation_status="valid",
             validation_report=None,
-            bundle_status="not-bundle",
-            bundle_manifest=None,
+            package_format_version=manifest["artifactFormatVersion"],
+            package_kind=manifest["packageKind"],
+            domain_type=manifest["domainType"],
+            stage_produced_by=manifest["stage"]["producedBy"],
+            stage_handoff_to=manifest["stage"]["handoffTo"],
+            primary_member_id=manifest["primaryMemberId"],
+            manifest=manifest,
             source={"type": "test"},
         ),
     )
@@ -2774,7 +2791,11 @@ def package_member(
     )
 
 
-def write_prepared_session_package_with_content_rules(path: Path) -> tuple[Path, dict]:
+def write_prepared_session_package_with_content_rules(
+    path: Path,
+    *,
+    run_state: dict | None = None,
+) -> tuple[Path, dict]:
     rule_dir = "deps/obsidian-gate-core@0.1.0.ruleengine"
     rule_manifest_file = f"{rule_dir}/obsidian-gate-core.ruleengine.json"
     engine_file = f"{rule_dir}/engine.py"
@@ -2787,7 +2808,7 @@ def write_prepared_session_package_with_content_rules(path: Path) -> tuple[Path,
         "file": rule_manifest_file,
         "members": [engine_file, content_schema_file, vocab_file],
     }
-    run_state = {
+    run_state = run_state or {
         "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
         "activeScenario": {"scenarioId": "observatory"},
         "worldState": {"basePins": [], "overlay": {}},
@@ -3064,11 +3085,8 @@ def create_run_with_prepared_bundle(
             path=str(prepared_bundle),
             sha256="5" * 64,
             size_bytes=prepared_bundle.stat().st_size,
-            schema_name=None,
             validation_status="valid",
             validation_report=None,
-            bundle_status="valid",
-            bundle_manifest=None,
             source={"type": "test"},
         ),
     )
@@ -3085,11 +3103,8 @@ def create_run_with_prepared_bundle(
             path=str(current_run),
             sha256="6" * 64,
             size_bytes=current_run.stat().st_size,
-            schema_name="run-state",
             validation_status="valid",
             validation_report=None,
-            bundle_status="not-bundle",
-            bundle_manifest=None,
             source={"type": "test"},
         ),
     )
@@ -3119,11 +3134,8 @@ def create_run_with_prepared_package(
             path=str(prepared_package),
             sha256="a" * 64,
             size_bytes=prepared_package.stat().st_size,
-            schema_name=None,
             validation_status="valid",
             validation_report=None,
-            bundle_status="not-bundle",
-            bundle_manifest=None,
             package_format_version=manifest["artifactFormatVersion"],
             package_kind=manifest["packageKind"],
             domain_type=manifest["domainType"],
@@ -3157,20 +3169,14 @@ def test_register_next_run_rejects_run_content_extension_without_run_permission(
     artifact_root,
     tmp_path,
 ):
-    prepared_bundle = write_prepared_bundle_with_content_rules(
-        tmp_path / "observatory.prepared-bundle.zip"
+    prepared_package, manifest = write_prepared_session_package_with_content_rules(
+        tmp_path / "observatory.artifact-package.zip"
     )
-    run_state = {
-        "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
-        "activeScenario": {"scenarioId": "observatory"},
-        "worldState": {"basePins": [], "overlay": {}},
-        "sessionLog": [],
-    }
-    run = create_run_with_prepared_bundle(
+    run = create_run_with_prepared_package(
         db_session,
-        tmp_path,
-        prepared_bundle,
-        run_state,
+        artifact_root,
+        prepared_package,
+        manifest,
     )
     original_artifact_id = run.current_run_artifact_id
 
@@ -3245,9 +3251,6 @@ def test_register_next_run_accepts_valid_run_extension_without_revalidating_prep
     artifact_root,
     tmp_path,
 ):
-    prepared_bundle = write_prepared_bundle_with_content_rules(
-        tmp_path / "observatory.prepared-bundle.zip"
-    )
     prepare_extension = {
         "type": "background",
         "id": "custom.background.clockmaker",
@@ -3269,11 +3272,15 @@ def test_register_next_run_accepts_valid_run_extension_without_revalidating_prep
         "contentExtensions": [prepare_extension],
         "sessionLog": [],
     }
-    run = create_run_with_prepared_bundle(
+    prepared_package, manifest = write_prepared_session_package_with_content_rules(
+        tmp_path / "observatory.artifact-package.zip",
+        run_state=run_state,
+    )
+    run = create_run_with_prepared_package(
         db_session,
-        tmp_path,
-        prepared_bundle,
-        run_state,
+        artifact_root,
+        prepared_package,
+        manifest,
     )
 
     next_artifact = register_next_run_after_turn(
@@ -3354,36 +3361,16 @@ def test_register_next_run_adds_turn_seq_to_rule_trace_patch(
     artifact_root,
     tmp_path,
 ):
-    current_run = tmp_path / "current.run.json"
-    current_run.write_text(
-        json.dumps(
-            {
-                "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
-                "activeScenario": {"scenarioId": "demo"},
-                "worldState": {"basePins": [], "overlay": {}},
-                "sessionLog": [],
-            }
-        ),
-        encoding="utf-8",
-    )
-    artifact = add_artifact(
+    run, _artifact = create_run_from_state(
         db_session,
-        ArtifactRecord(
-            kind="run-json",
-            project_id=None,
-            path=str(current_run),
-            sha256="7" * 64,
-            size_bytes=current_run.stat().st_size,
-            schema_name="run-state",
-            validation_status="valid",
-            validation_report=None,
-            bundle_status="not-bundle",
-            bundle_manifest=None,
-            source={"type": "test"},
-        ),
+        tmp_path,
+        {
+            "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
+            "activeScenario": {"scenarioId": "demo"},
+            "worldState": {"basePins": [], "overlay": {}},
+            "sessionLog": [],
+        },
     )
-    table = create_table(db_session, name="Table")
-    run = create_run(db_session, table_id=table.id, current_run_artifact_id=artifact.id)
 
     next_artifact = register_next_run_after_turn(
         session=db_session,
@@ -3421,41 +3408,21 @@ def test_register_next_run_keeps_private_outputs_out_of_public_session_log(
     artifact_root,
     tmp_path,
 ):
-    current_run = tmp_path / "current.run.json"
-    current_run.write_text(
-        json.dumps(
-            {
-                "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
-                "activeScenario": {"scenarioId": "demo"},
-                "worldState": {"basePins": [], "overlay": {}},
-                "position": {"scene": "opening"},
-                "party": [
-                    {"id": "pc1", "seatId": "s1", "name": "Lin"},
-                    {"id": "pc2", "seatId": "s2", "name": "Mara"},
-                ],
-                "sessionLog": [],
-            }
-        ),
-        encoding="utf-8",
-    )
-    artifact = add_artifact(
+    run, _artifact = create_run_from_state(
         db_session,
-        ArtifactRecord(
-            kind="run-json",
-            project_id=None,
-            path=str(current_run),
-            sha256="9" * 64,
-            size_bytes=current_run.stat().st_size,
-            schema_name="run-state",
-            validation_status="valid",
-            validation_report=None,
-            bundle_status="not-bundle",
-            bundle_manifest=None,
-            source={"type": "test"},
-        ),
+        tmp_path,
+        {
+            "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
+            "activeScenario": {"scenarioId": "demo"},
+            "worldState": {"basePins": [], "overlay": {}},
+            "position": {"scene": "opening"},
+            "party": [
+                {"id": "pc1", "seatId": "s1", "name": "Lin"},
+                {"id": "pc2", "seatId": "s2", "name": "Mara"},
+            ],
+            "sessionLog": [],
+        },
     )
-    table = create_table(db_session, name="Table")
-    run = create_run(db_session, table_id=table.id, current_run_artifact_id=artifact.id)
 
     next_artifact = register_next_run_after_turn(
         session=db_session,
@@ -3491,37 +3458,17 @@ def test_register_next_run_ignores_unknown_and_unsafe_private_seat_keys(
     artifact_root,
     tmp_path,
 ):
-    current_run = tmp_path / "current.run.json"
-    current_run.write_text(
-        json.dumps(
-            {
-                "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
-                "activeScenario": {"scenarioId": "demo"},
-                "worldState": {"basePins": [], "overlay": {}},
-                "party": [{"id": "pc1", "seatId": "s1", "name": "Lin"}],
-                "sessionLog": [],
-            }
-        ),
-        encoding="utf-8",
-    )
-    artifact = add_artifact(
+    run, _artifact = create_run_from_state(
         db_session,
-        ArtifactRecord(
-            kind="run-json",
-            project_id=None,
-            path=str(current_run),
-            sha256="b" * 64,
-            size_bytes=current_run.stat().st_size,
-            schema_name="run-state",
-            validation_status="valid",
-            validation_report=None,
-            bundle_status="not-bundle",
-            bundle_manifest=None,
-            source={"type": "test"},
-        ),
+        tmp_path,
+        {
+            "meta": {"campaignId": "camp1", "schemaVersion": "0.1"},
+            "activeScenario": {"scenarioId": "demo"},
+            "worldState": {"basePins": [], "overlay": {}},
+            "party": [{"id": "pc1", "seatId": "s1", "name": "Lin"}],
+            "sessionLog": [],
+        },
     )
-    table = create_table(db_session, name="Table")
-    run = create_run(db_session, table_id=table.id, current_run_artifact_id=artifact.id)
 
     next_artifact = register_next_run_after_turn(
         session=db_session,
@@ -3567,11 +3514,8 @@ def test_register_next_run_rejects_non_run_state_package_current_artifact(
             path=str(prepared_package),
             sha256="c" * 64,
             size_bytes=prepared_package.stat().st_size,
-            schema_name=None,
             validation_status="valid",
             validation_report=None,
-            bundle_status="not-bundle",
-            bundle_manifest=None,
             package_format_version=manifest["artifactFormatVersion"],
             package_kind=manifest["packageKind"],
             domain_type=manifest["domainType"],
@@ -3606,7 +3550,7 @@ def test_register_initial_run_enriches_party_with_session_seats(
     artifact_root,
     tmp_path,
 ):
-    prepared_bundle = tmp_path / "demo.prepared-bundle.zip"
+    prepared_package = tmp_path / "demo.artifact-package.zip"
     session_doc = {
         "meta": {"scenarioId": "demo", "schemaVersion": "0.1"},
         "playerCharacters": [
@@ -3625,24 +3569,67 @@ def test_register_initial_run_enriches_party_with_session_seats(
         "party": session_doc["playerCharacters"],
         "sessionLog": [],
     }
-    with ZipFile(prepared_bundle, "w") as archive:
-        archive.writestr(
-            "manifest.json",
-            json.dumps(
-                {
-                    "bundleType": "prepared",
-                    "primary": {"role": "session", "file": "demo.session.json"},
-                    "liveSave": {"file": "demo.run.json"},
-                }
+    manifest = ArtifactManifest(
+        artifact_format_version="1.0",
+        package_kind="artifact-package",
+        domain_type="prepared-session",
+        schema_version="0.1",
+        id="demo.prepared-session",
+        title="demo prepared session",
+        stage=PackageStage(produced_by="prepare", handoff_to="run"),
+        primary_member_id="session.public",
+        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        source={"type": "test"},
+        capabilities={
+            "preparedSession": {
+                "sessionMemberId": "session.public",
+                "scenarioMemberId": "scenario.carried",
+                "runPublicMemberId": "run.initial-public",
+                "runGmMemberId": "run.initial-gm",
+            }
+        },
+        dependencies=[],
+    )
+    spec = ArtifactPackageSpec(
+        manifest=manifest,
+        members=[
+            package_member("session.public", "session-public", "content/session-public.json"),
+            package_member("scenario.carried", "scenario", "content/scenario.json"),
+            package_member("run.initial-public", "run-public", "runtime/initial-public.json"),
+            package_member(
+                "run.initial-gm",
+                "run-gm",
+                "runtime/initial-gm.json",
+                visibility="gm",
             ),
-        )
-        archive.writestr("demo.session.json", json.dumps(session_doc))
-        archive.writestr("demo.run.json", json.dumps(run_state))
+        ],
+        ai_index={"readProfiles": {"run": {"readFirst": ["session.public"]}}},
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[
+                VisibilityRule(member="session.public", audience="group"),
+                VisibilityRule(member="scenario.carried", audience="group"),
+                VisibilityRule(member="run.initial-public", audience="group"),
+                VisibilityRule(member="run.initial-gm", audience="gm"),
+            ],
+        ),
+        provenance={"producingStage": "prepare"},
+        member_contents={
+            "session.public": session_doc,
+            "scenario.carried": {"meta": {"scenarioId": "demo"}},
+            "run.initial-public": run_state,
+            "run.initial-gm": run_state,
+        },
+    )
+    ArtifactPackageWriter(prepared_package.parent).write(
+        spec,
+        file_name=prepared_package.name,
+    )
 
     artifact = register_initial_run_from_prepared_bundle(
         session=db_session,
         artifact_root=artifact_root,
-        prepared_bundle_path=prepared_bundle,
+        prepared_bundle_path=prepared_package,
         prepared_bundle_artifact_id="prepared_demo",
     )
 

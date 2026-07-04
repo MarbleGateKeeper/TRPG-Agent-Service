@@ -462,9 +462,6 @@ def _artifact_record_snapshot(
         "domainType": record.domain_type,
         "manifest": record.manifest if isinstance(record.manifest, dict) else {},
         "source": record.source if isinstance(record.source, dict) else {},
-        "bundleManifest": record.bundle_manifest
-        if isinstance(record.bundle_manifest, dict)
-        else {},
         "validationReport": record.validation_report
         if isinstance(record.validation_report, dict)
         else {},
@@ -616,7 +613,7 @@ def _runtime_context_diagnostics_from_artifacts(records: list[dict]) -> list[dic
             record["resolvedPath"],
             "audit/runtime-context-diagnostics.json",
         )
-        if isinstance(payload, dict):
+        if isinstance(payload, dict) and payload:
             diagnostics.append(payload)
     return diagnostics
 

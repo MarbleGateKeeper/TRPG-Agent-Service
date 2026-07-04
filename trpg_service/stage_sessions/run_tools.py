@@ -1,14 +1,9 @@
 from dataclasses import dataclass
-import json
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
 from sqlalchemy.engine import Engine
 
-from trpg_service.artifacts.contracts import (
-    PREPARED_TO_RUN,
-    artifact_satisfies_bundle_contract,
-)
 from trpg_service.artifact_packages.contracts import (
     PREPARED_SESSION_TO_RUN_V2,
     package_satisfies_contract,
@@ -77,7 +72,6 @@ class RunStageTools:
                     "reason": "invalid_prepared_bundle",
                     "artifactId": artifact_id,
                     "kind": artifact.kind,
-                    "bundleStatus": artifact.bundle_status,
                 }
             source_prepared_bundle = {
                 "artifactId": artifact.id,
@@ -117,7 +111,6 @@ class RunStageTools:
                     "reason": "invalid_prepared_bundle",
                     "artifactId": artifact_id,
                     "kind": artifact.kind,
-                    "bundleStatus": artifact.bundle_status,
                 }
             artifact_path = self._artifact_path_value(artifact)
         try:
@@ -130,7 +123,6 @@ class RunStageTools:
             BadZipFile,
             OSError,
             KeyError,
-            json.JSONDecodeError,
         ) as exc:
             return {
                 "ok": False,
@@ -224,7 +216,6 @@ class RunStageTools:
                     "reason": "invalid_prepared_bundle",
                     "artifactId": artifact_id,
                     "kind": artifact.kind,
-                    "bundleStatus": artifact.bundle_status,
                 }
             if artifact.kind == "artifact-package":
                 artifact_path = self._artifact_path(artifact)
@@ -280,12 +271,6 @@ class RunStageTools:
         run_workspace["activeRun"] = active_run
         return {"ok": True, **active_run}
 
-    def _session_id_from_manifest(self, manifest: dict | None) -> str | None:
-        if not isinstance(manifest, dict):
-            return None
-        session_id = manifest.get("sessionId")
-        return session_id if isinstance(session_id, str) else None
-
     def _session_id_from_artifact(self, artifact) -> str | None:
         if artifact.kind == "artifact-package" and isinstance(artifact.manifest, dict):
             source = artifact.manifest.get("source")
@@ -294,19 +279,19 @@ class RunStageTools:
                 if isinstance(session_id, str):
                     return session_id
             return None
-        return self._session_id_from_manifest(artifact.bundle_manifest)
+        return None
 
     def _artifact_satisfies_prepared_to_run(self, artifact, workspace: dict) -> bool:
-        if artifact.kind == "artifact-package" and artifact.domain_type == "prepared-session":
-            try:
-                return package_satisfies_contract(
-                    ArtifactPackageReader(self._artifact_path(artifact)),
-                    PREPARED_SESSION_TO_RUN_V2,
-                    _package_audience_for_workspace(workspace),
-                )
-            except (OSError, BadZipFile, ValueError):
-                return False
-        return artifact_satisfies_bundle_contract(artifact, PREPARED_TO_RUN)
+        if artifact.kind != "artifact-package" or artifact.domain_type != "prepared-session":
+            return False
+        try:
+            return package_satisfies_contract(
+                ArtifactPackageReader(self._artifact_path(artifact)),
+                PREPARED_SESSION_TO_RUN_V2,
+                _package_audience_for_workspace(workspace),
+            )
+        except (OSError, BadZipFile, ValueError):
+            return False
 
     def _artifact_root(self) -> Path:
         if self.artifact_root is not None:
@@ -326,33 +311,9 @@ class RunStageTools:
     def _read_prepared_zip_context(self, artifact_id: str, path: Path) -> dict:
         with ZipFile(path, "r") as archive:
             names = set(archive.namelist())
-            if "package.json" in names or "artifact.json" in names:
+            if "package.json" in names:
                 return self._read_prepared_package_context(artifact_id, path)
-            manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
-            primary_file = self._manifest_file(manifest, "primary")
-            scenario_file = self._manifest_file(manifest, "carriedScenario")
-            live_save_file = self._manifest_file(manifest, "liveSave")
-            session_doc = json.loads(archive.read(primary_file).decode("utf-8"))
-            scenario_doc = (
-                json.loads(archive.read(scenario_file).decode("utf-8"))
-                if scenario_file
-                else None
-            )
-            live_save = (
-                json.loads(archive.read(live_save_file).decode("utf-8"))
-                if live_save_file
-                else None
-            )
-        context = {
-            "artifactId": artifact_id,
-            "manifest": manifest,
-            "session": session_doc,
-        }
-        if scenario_doc is not None:
-            context["scenario"] = scenario_doc
-        if live_save is not None:
-            context["liveSave"] = live_save
-        return context
+            raise KeyError("package.json")
 
     def _read_prepared_package_context(self, artifact_id: str, path: Path) -> dict:
         reader = ArtifactPackageReader(path)
@@ -378,13 +339,6 @@ class RunStageTools:
             ).json,
         }
         return context
-
-    def _manifest_file(self, manifest: dict, key: str) -> str | None:
-        entry = manifest.get(key)
-        if not isinstance(entry, dict):
-            return None
-        file_name = entry.get("file")
-        return file_name if isinstance(file_name, str) and file_name.strip() else None
 
     def _group_id(self, workspace: dict) -> str | None:
         runtime_context = workspace.get("_runtimeContext")

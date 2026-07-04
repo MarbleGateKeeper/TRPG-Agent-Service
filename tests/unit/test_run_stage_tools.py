@@ -2,11 +2,7 @@ import json
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from trpg_service.artifacts.contracts import PREPARED_TO_RUN
-from trpg_service.artifact_packages import (
-    ArtifactMember,
-    ArtifactPackageReader,
-)
+from trpg_service.artifact_packages import ArtifactPackageReader
 from trpg_service.runners.run_context import load_run_state
 from trpg_service.stage_sessions.run_tools import RunStageTools
 from trpg_service.storage.artifact_repository import artifact_abs_path
@@ -19,37 +15,25 @@ from trpg_service.storage.repositories import (
     get_run,
     get_table,
 )
-from tests.support.packages import write_v2_prepared_session_package
+from tests.support.packages import (
+    write_v2_prepared_session_package,
+    write_v2_scenario_package,
+)
 
 
 def test_select_prepared_bundle_validates_contract_and_updates_workspace(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-tools.db'}")
     create_tables(engine)
-    with session_scope(engine) as session:
-        artifact = add_artifact(
-            session,
-            ArtifactRecord(
-                id="art_abc123",
-                kind=PREPARED_TO_RUN.kind,
-                project_id=None,
-                path=str(tmp_path / "prepared.zip"),
-                sha256="0" * 64,
-                size_bytes=10,
-                schema_name=None,
-                validation_status="skipped",
-                validation_report=None,
-                bundle_status="valid",
-                bundle_manifest={
-                    "bundleType": PREPARED_TO_RUN.bundle_type,
-                    "producedBy": PREPARED_TO_RUN.produced_by,
-                    "handoffTo": PREPARED_TO_RUN.handoff_to,
-                    "primary": {"role": PREPARED_TO_RUN.primary_role, "file": "session.json"},
-                    "sessionId": "session_dragon_table",
-                },
-                source={"type": "test"},
-            ),
-        )
-        artifact_id = artifact.id
+    prepared_path, manifest = write_prepared_session_package(
+        tmp_path / "dragon-gate.artifact-package.zip"
+    )
+    manifest["source"]["sessionId"] = "session_dragon_table"
+    artifact_id = add_prepared_package_artifact(
+        engine,
+        prepared_path,
+        manifest,
+        source={"type": "imported-local"},
+    )
 
     workspace = {}
     result = RunStageTools(engine).select_prepared_bundle(
@@ -59,7 +43,7 @@ def test_select_prepared_bundle_validates_contract_and_updates_workspace(tmp_pat
 
     assert result["ok"] is True
     assert result["sourcePreparedBundle"] == {
-        "artifactId": "art_abc123",
+        "artifactId": artifact_id,
         "sessionId": "session_dragon_table",
     }
     assert {
@@ -68,34 +52,35 @@ def test_select_prepared_bundle_validates_contract_and_updates_workspace(tmp_pat
         if key != "path"
     } == result["sourcePreparedBundle"]
     assert workspace["runWorkspace"]["sourcePreparedBundle"]["path"] == str(
-        tmp_path / "prepared.zip"
+        prepared_path
     )
 
 
 def test_select_prepared_bundle_rejects_wrong_contract(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-tools-invalid.db'}")
     create_tables(engine)
+    scenario_path = write_v2_scenario_package(tmp_path / "scenario-package")
+    scenario_manifest = ArtifactPackageReader(scenario_path).manifest().to_json_dict()
     with session_scope(engine) as session:
         artifact = add_artifact(
             session,
             ArtifactRecord(
                 id="art_wrong",
-                kind="scenario-bundle",
+                kind="artifact-package",
                 project_id=None,
-                path=str(tmp_path / "scenario.zip"),
+                path=str(scenario_path),
                 sha256="1" * 64,
-                size_bytes=10,
-                schema_name=None,
+                size_bytes=scenario_path.stat().st_size,
                 validation_status="skipped",
                 validation_report=None,
-                bundle_status="valid",
-                bundle_manifest={
-                    "bundleType": "scenario",
-                    "producedBy": "build",
-                    "handoffTo": "prepare",
-                    "primary": {"role": "scenario", "file": "scenario.json"},
-                },
-                source={"type": "test"},
+                package_format_version=scenario_manifest["artifactFormatVersion"],
+                package_kind=scenario_manifest["packageKind"],
+                domain_type=scenario_manifest["domainType"],
+                stage_produced_by=scenario_manifest["stage"]["producedBy"],
+                stage_handoff_to=scenario_manifest["stage"]["handoffTo"],
+                primary_member_id=scenario_manifest["primaryMemberId"],
+                manifest=scenario_manifest,
+                source={"type": "imported-local"},
             ),
         )
         artifact_id = artifact.id
@@ -110,8 +95,7 @@ def test_select_prepared_bundle_rejects_wrong_contract(tmp_path):
         "ok": False,
         "reason": "invalid_prepared_bundle",
         "artifactId": "art_wrong",
-        "kind": "scenario-bundle",
-        "bundleStatus": "valid",
+        "kind": "artifact-package",
     }
     assert workspace == {}
 
@@ -196,8 +180,15 @@ def test_read_prepared_package_context_resolves_renamed_members_from_capabilitie
 def test_read_prepared_bundle_context_loads_session_and_live_save(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-context.db'}")
     create_tables(engine)
-    prepared_path = write_prepared_bundle(tmp_path / "dragon-gate.prepared-bundle.zip")
-    prepared_id = add_prepared_artifact(engine, prepared_path)
+    prepared_path, manifest = write_prepared_session_package(
+        tmp_path / "dragon-gate.artifact-package.zip"
+    )
+    prepared_id = add_prepared_package_artifact(
+        engine,
+        prepared_path,
+        manifest,
+        source={"type": "imported-local"},
+    )
     workspace = {
         "runWorkspace": {
             "sourcePreparedBundle": {
@@ -211,31 +202,28 @@ def test_read_prepared_bundle_context_loads_session_and_live_save(tmp_path):
 
     assert result["ok"] is True
     assert result["preparedBundleContext"]["artifactId"] == prepared_id
-    assert result["preparedBundleContext"]["manifest"]["scenarioId"] == "dragon-gate"
-    assert result["preparedBundleContext"]["session"]["meta"]["scenarioId"] == "dragon-gate"
-    assert result["preparedBundleContext"]["session"]["seats"] == [
-        {"seatId": "s1", "pcId": "pc_drake"}
-    ]
+    assert result["preparedBundleContext"]["manifest"]["domainType"] == "prepared-session"
+    assert result["preparedBundleContext"]["session"]["meta"]["scenarioId"] == "scenario.test"
+    assert result["preparedBundleContext"]["session"]["seats"] == []
     assert result["preparedBundleContext"]["liveSave"]["activeScenario"] == {
         "scenarioId": "dragon-gate"
     }
     assert "scenario" not in result["preparedBundleContext"]
     assert workspace["runWorkspace"]["preparedBundleContext"]["scenario"]["scenes"] == [
-        {"id": "scene_gate", "title": "Storm Gate"},
-        {"id": "scene_tower", "title": "Signal Tower"},
+        {"id": "scene.gate", "name": "Obsidian Gate"},
     ]
 
     slice_result = RunStageTools(engine).read_relevant_scenario_slice(
-        {"ids": ["scene_gate"]},
+        {"ids": ["scene.gate"]},
         workspace,
     )
 
     assert slice_result == {
         "ok": True,
         "slice": {
-            "scenarioId": "dragon-gate",
-            "requestedIds": ["scene_gate"],
-            "items": [{"id": "scene_gate", "title": "Storm Gate"}],
+            "scenarioId": "scenario.test",
+            "requestedIds": ["scene.gate"],
+            "items": [{"id": "scene.gate", "name": "Obsidian Gate"}],
         },
     }
 
@@ -245,10 +233,29 @@ def test_read_prepared_bundle_context_bounds_model_visible_session_and_live_save
 ):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-context.db'}")
     create_tables(engine)
-    prepared_path = write_large_prepared_bundle(
-        tmp_path / "large.prepared-bundle.zip"
+    large_run_state = {
+        "meta": {"campaignId": "camp_dragon-gate", "schemaVersion": "0.1"},
+        "activeScenario": {"scenarioId": "dragon-gate"},
+        "worldState": {
+            "overlay": {
+                "long": "VERY_LARGE_LIVE_SAVE_LOG_SENTINEL" * 20,
+            }
+        },
+        "sessionLog": [
+            {"seq": index, "recap": f"VERY_LARGE_LIVE_SAVE_LOG_SENTINEL {index}"}
+            for index in range(30)
+        ],
+    }
+    prepared_path, manifest = write_prepared_session_package(
+        tmp_path / "large.artifact-package.zip",
+        run_state=large_run_state,
     )
-    prepared_id = add_prepared_artifact(engine, prepared_path)
+    prepared_id = add_prepared_package_artifact(
+        engine,
+        prepared_path,
+        manifest,
+        source={"type": "imported-local"},
+    )
     workspace = {
         "runWorkspace": {
             "sourcePreparedBundle": {
@@ -264,25 +271,17 @@ def test_read_prepared_bundle_context_bounds_model_visible_session_and_live_save
     internal_context = workspace["runWorkspace"]["preparedBundleContext"]
     assert result["ok"] is True
     assert model_context["artifactId"] == prepared_id
-    assert model_context["manifest"]["scenarioId"] == "dragon-gate"
-    assert model_context["session"]["meta"]["scenarioId"] == "dragon-gate"
-    assert model_context["session"]["seatCount"] == 1
-    assert model_context["session"]["playerCharacterCount"] == 1
+    assert model_context["manifest"]["domainType"] == "prepared-session"
+    assert model_context["session"]["meta"]["scenarioId"] == "scenario.test"
+    assert model_context["session"]["seatCount"] == 0
+    assert model_context["session"]["playerCharacterCount"] == 0
     assert model_context["liveSave"]["activeScenario"] == {"scenarioId": "dragon-gate"}
     assert model_context["liveSave"]["sessionLogCount"] == 30
     assert model_context["truncated"] is True
     assert "session.playerCharacters" in model_context["omittedKeys"]
     assert "liveSave.sessionLog" in model_context["omittedKeys"]
-    assert "VERY_LARGE_SESSION_EXTENSION_SENTINEL" not in json.dumps(
-        model_context,
-        ensure_ascii=False,
-    )
     assert "VERY_LARGE_LIVE_SAVE_LOG_SENTINEL" not in json.dumps(
         model_context,
-        ensure_ascii=False,
-    )
-    assert "VERY_LARGE_SESSION_EXTENSION_SENTINEL" in json.dumps(
-        internal_context,
         ensure_ascii=False,
     )
     assert "VERY_LARGE_LIVE_SAVE_LOG_SENTINEL" in json.dumps(
@@ -294,10 +293,13 @@ def test_read_prepared_bundle_context_bounds_model_visible_session_and_live_save
 def test_read_prepared_bundle_context_hides_stage_artifact_from_other_group(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-context.db'}")
     create_tables(engine)
-    prepared_path = write_prepared_bundle(tmp_path / "dragon-gate.prepared-bundle.zip")
-    prepared_id = add_prepared_artifact(
+    prepared_path, manifest = write_prepared_session_package(
+        tmp_path / "dragon-gate.artifact-package.zip"
+    )
+    prepared_id = add_prepared_package_artifact(
         engine,
         prepared_path,
+        manifest,
         source={
             "type": "prepare-world-stage",
             "sourceArtifactId": "art_scenario",
@@ -563,83 +565,13 @@ def test_read_relevant_scenario_slice_returns_explicit_nested_id_as_own_item(tmp
     assert result["slice"]["items"][1]["secret"] == "do not leak"
 
 
-def write_prepared_bundle(path: Path) -> Path:
-    scenario_doc = {
-        "meta": {"scenarioId": "dragon-gate", "schemaVersion": "0.1"},
-        "scenes": [
-            {"id": "scene_gate", "title": "Storm Gate"},
-            {"id": "scene_tower", "title": "Signal Tower"},
-        ],
-        "npcs": [{"id": "npc_warden", "name": "Warden"}],
-    }
-    session_doc = {
-        "meta": {"scenarioId": "dragon-gate", "schemaVersion": "0.1"},
-        "playerCharacters": [{"id": "pc_drake", "name": "Drake", "stats": {}}],
-        "seats": [{"seatId": "s1", "pcId": "pc_drake"}],
-        "selectedDifficulty": "normal",
-        "selectedOptionalRules": [],
-        "safety": {"stopSignal": "pause"},
-    }
-    run_state = {
-        "meta": {"campaignId": "camp_dragon-gate", "schemaVersion": "0.1"},
-        "activeScenario": {"scenarioId": "dragon-gate"},
-        "worldState": {"basePins": [], "overlay": {}},
-        "party": [{"id": "pc_drake", "name": "Drake", "stats": {}}],
-        "sessionLog": [],
-    }
-    with ZipFile(path, "w") as archive:
-        archive.writestr(
-            "manifest.json",
-            json.dumps(
-                {
-                    "bundleType": PREPARED_TO_RUN.bundle_type,
-                    "schemaVersion": "0.1",
-                    "scenarioId": "dragon-gate",
-                    "producedBy": PREPARED_TO_RUN.produced_by,
-                    "handoffTo": PREPARED_TO_RUN.handoff_to,
-                    "primary": {
-                        "role": PREPARED_TO_RUN.primary_role,
-                        "file": "dragon-gate.session.json",
-                    },
-                    "carriedScenario": {"file": "dragon-gate.scn.json"},
-                    "liveSave": {"file": "dragon-gate.run.json"},
-                }
-            ),
-        )
-        archive.writestr("dragon-gate.scn.json", json.dumps(scenario_doc))
-        archive.writestr("dragon-gate.session.json", json.dumps(session_doc))
-        archive.writestr("dragon-gate.run.json", json.dumps(run_state))
-    return path
-
-
-def package_member(
-    member_id: str,
-    role: str,
-    path: str,
-    *,
-    visibility: str = "group",
-    read_priority: str = "read-first",
-) -> ArtifactMember:
-    return ArtifactMember(
-        id=member_id,
-        path=path,
-        role=role,
-        media_type="application/json" if path.endswith(".json") else "text/markdown",
-        schema=None,
-        sha256="",
-        size_bytes=0,
-        visibility=visibility,
-        summary=member_id,
-        read_priority=read_priority,
-    )
-
-
 def write_prepared_session_package(
     path: Path,
     *,
     member_ids: dict[str, str] | None = None,
+    run_state: dict | None = None,
 ) -> tuple[Path, dict]:
-    run_state = {
+    run_state = run_state or {
         "meta": {"campaignId": "camp_dragon-gate", "schemaVersion": "0.1"},
         "activeScenario": {"scenarioId": "dragon-gate"},
         "worldState": {"basePins": [], "overlay": {}},
@@ -669,89 +601,6 @@ def tamper_zip_member(path: Path, member_name: str, payload: bytes) -> None:
     temp_path.replace(path)
 
 
-def write_large_prepared_bundle(path: Path) -> Path:
-    manifest = {
-        "bundleType": PREPARED_TO_RUN.bundle_type,
-        "schemaVersion": "0.1",
-        "scenarioId": "dragon-gate",
-        "producedBy": PREPARED_TO_RUN.produced_by,
-        "handoffTo": PREPARED_TO_RUN.handoff_to,
-        "primary": {
-            "role": PREPARED_TO_RUN.primary_role,
-            "file": "dragon-gate.session.json",
-        },
-        "carriedScenario": {"file": "dragon-gate.scn.json"},
-        "liveSave": {"file": "dragon-gate.run.json"},
-    }
-    scenario_doc = {
-        "meta": {"scenarioId": "dragon-gate", "schemaVersion": "0.1"},
-        "scenes": [{"id": "scene_gate", "title": "Storm Gate"}],
-    }
-    session_doc = {
-        "meta": {"scenarioId": "dragon-gate", "schemaVersion": "0.1"},
-        "playerCharacters": [
-            {
-                "id": "pc_drake",
-                "name": "Drake",
-                "bio": "VERY_LARGE_SESSION_EXTENSION_SENTINEL" * 20,
-            }
-        ],
-        "seats": [{"seatId": "s1", "pcId": "pc_drake"}],
-        "contentExtensions": {
-            "long": "VERY_LARGE_SESSION_EXTENSION_SENTINEL" * 20,
-        },
-    }
-    run_state = {
-        "meta": {"campaignId": "camp_dragon-gate", "schemaVersion": "0.1"},
-        "activeScenario": {"scenarioId": "dragon-gate"},
-        "worldState": {
-            "overlay": {
-                "long": "VERY_LARGE_LIVE_SAVE_LOG_SENTINEL" * 20,
-            }
-        },
-        "sessionLog": [
-            {"recap": f"VERY_LARGE_LIVE_SAVE_LOG_SENTINEL {index}"}
-            for index in range(30)
-        ],
-    }
-    with ZipFile(path, "w") as archive:
-        archive.writestr("manifest.json", json.dumps(manifest))
-        archive.writestr("dragon-gate.scn.json", json.dumps(scenario_doc))
-        archive.writestr("dragon-gate.session.json", json.dumps(session_doc))
-        archive.writestr("dragon-gate.run.json", json.dumps(run_state))
-    return path
-
-
-def add_prepared_artifact(engine, path: Path, source: dict | None = None) -> str:
-    with session_scope(engine) as session:
-        return add_artifact(
-            session,
-            ArtifactRecord(
-                id="art_prepared",
-                kind=PREPARED_TO_RUN.kind,
-                project_id=None,
-                path=str(path),
-                sha256="2" * 64,
-                size_bytes=path.stat().st_size,
-                schema_name=None,
-                validation_status="valid",
-                validation_report=None,
-                bundle_status="valid",
-                bundle_manifest={
-                    "bundleType": PREPARED_TO_RUN.bundle_type,
-                    "producedBy": PREPARED_TO_RUN.produced_by,
-                    "handoffTo": PREPARED_TO_RUN.handoff_to,
-                    "primary": {
-                        "role": PREPARED_TO_RUN.primary_role,
-                        "file": "dragon-gate.session.json",
-                    },
-                    "liveSave": {"file": "dragon-gate.run.json"},
-                },
-                source=source or {"type": "test"},
-            ),
-        ).id
-
-
 def add_prepared_package_artifact(
     engine,
     path: Path,
@@ -773,11 +622,8 @@ def add_prepared_package_artifact(
                 path=str(path),
                 sha256="3" * 64,
                 size_bytes=path.stat().st_size,
-                schema_name=None,
                 validation_status="valid",
                 validation_report=None,
-                bundle_status="not-bundle",
-                bundle_manifest=None,
                 package_format_version=manifest["artifactFormatVersion"],
                 package_kind=manifest["packageKind"],
                 domain_type=manifest["domainType"],
@@ -823,10 +669,13 @@ def test_select_prepared_bundle_hides_v1_package_without_visibility_source(tmp_p
 def test_select_prepared_bundle_hides_stage_artifact_from_other_group(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-tools.db'}")
     create_tables(engine)
-    prepared_path = write_prepared_bundle(tmp_path / "dragon-gate.prepared-bundle.zip")
-    prepared_id = add_prepared_artifact(
+    prepared_path, manifest = write_prepared_session_package(
+        tmp_path / "dragon-gate.artifact-package.zip"
+    )
+    prepared_id = add_prepared_package_artifact(
         engine,
         prepared_path,
+        manifest,
         source={
             "type": "prepare-world-stage",
             "sourceArtifactId": "art_scenario",
@@ -853,8 +702,10 @@ def test_select_prepared_bundle_hides_stage_artifact_from_other_group(tmp_path):
 def test_start_run_from_prepared_bundle_registers_initial_run_and_binding(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-start.db'}")
     create_tables(engine)
-    prepared_path = write_prepared_bundle(tmp_path / "dragon-gate.prepared-bundle.zip")
-    prepared_id = add_prepared_artifact(engine, prepared_path)
+    prepared_path, manifest = write_prepared_session_package(
+        tmp_path / "dragon-gate.artifact-package.zip"
+    )
+    prepared_id = add_prepared_package_artifact(engine, prepared_path, manifest)
     workspace = {
         "_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"},
         "runWorkspace": {
@@ -976,10 +827,13 @@ def test_start_run_from_prepared_package_returns_structured_error_for_unreadable
 def test_start_run_from_prepared_bundle_hides_stage_artifact_from_other_group(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-start.db'}")
     create_tables(engine)
-    prepared_path = write_prepared_bundle(tmp_path / "dragon-gate.prepared-bundle.zip")
-    prepared_id = add_prepared_artifact(
+    prepared_path, manifest = write_prepared_session_package(
+        tmp_path / "dragon-gate.artifact-package.zip"
+    )
+    prepared_id = add_prepared_package_artifact(
         engine,
         prepared_path,
+        manifest,
         source={
             "type": "prepare-world-stage",
             "sourceArtifactId": "art_scenario",
@@ -1014,14 +868,19 @@ def test_start_run_from_prepared_bundle_hides_stage_artifact_from_other_group(tm
 def test_start_run_from_prepared_bundle_imports_prepare_seat_bindings(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-start.db'}")
     create_tables(engine)
-    prepared_path = write_prepared_bundle(tmp_path / "dragon-gate.prepared-bundle.zip")
-    prepared_id = add_prepared_artifact(engine, prepared_path)
-    with session_scope(engine) as session:
-        artifact = session.get(ArtifactRecord, prepared_id)
-        artifact.source = {
+    prepared_path, manifest = write_prepared_session_package(
+        tmp_path / "dragon-gate.artifact-package.zip"
+    )
+    prepared_id = add_prepared_package_artifact(
+        engine,
+        prepared_path,
+        manifest,
+        source={
             "type": "prepare-world-stage",
+            "groupId": "100",
             "prepareSeatBindings": {"200": "s1"},
-        }
+        },
+    )
     workspace = {
         "_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"},
         "runWorkspace": {

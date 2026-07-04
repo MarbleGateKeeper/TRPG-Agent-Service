@@ -20,12 +20,8 @@ from trpg_service.build_workbench.material_registry import (
 from trpg_service.artifacts.registry import ArtifactRegistry
 from trpg_service.artifacts.store import ArtifactStore
 from trpg_service.artifacts.types import (
-    ArtifactKind,
-    BundleManifestRejected,
-    detect_artifact_kind,
-    detect_artifact_kind_from_manifest,
+    ArtifactPackageUnsupported,
     read_artifact_manifest,
-    read_bundle_manifest,
 )
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import utcnow
@@ -35,25 +31,6 @@ from trpg_service.storage.repositories import (
     list_unrevoked_build_workbench_tokens,
 )
 
-
-_BUNDLE_CANDIDATE_KINDS = {
-    ArtifactKind.SCENARIO_BUNDLE,
-    ArtifactKind.PREPARED_BUNDLE,
-    ArtifactKind.BACKGROUND_PACKAGE,
-    ArtifactKind.RULE_PACKAGE,
-}
-
-_IMPORTABLE_KINDS = {
-    ArtifactKind.SCENARIO_BUNDLE,
-    ArtifactKind.PREPARED_BUNDLE,
-    ArtifactKind.BACKGROUND_PACKAGE,
-    ArtifactKind.RULE_PACKAGE,
-    ArtifactKind.SCENARIO_JSON,
-    ArtifactKind.SESSION_JSON,
-    ArtifactKind.RUN_JSON,
-    ArtifactKind.CAMPAIGN_JSON,
-    ArtifactKind.ARTIFACT_PACKAGE,
-}
 
 _STREAM_CHUNK_SIZE = 1024 * 1024
 _MAX_UPLOAD_BYTES = 25 * 1024 * 1024
@@ -170,7 +147,6 @@ class BuildWorkbenchMaterialService:
         *,
         artifact_root: str | Path,
         validation_bridge,
-        bundle_bridge,
         lifecycle: WorkbenchLifecyclePolicy | None = None,
     ):
         self.engine = engine
@@ -181,7 +157,6 @@ class BuildWorkbenchMaterialService:
         self.registry = ArtifactRegistry(
             artifact_root=self.artifact_root,
             validation_bridge=validation_bridge,
-            bundle_bridge=bundle_bridge,
         )
 
     def store_upload(
@@ -211,8 +186,6 @@ class BuildWorkbenchMaterialService:
                 "status": "stored",
                 "parseStatus": "unrecognized",
                 "artifactId": None,
-                "bundleStatus": "not_bundle",
-                "bundleManifest": None,
                 "retentionExpiresAt": None,
                 "source": {
                     "type": "build-workbench-upload",
@@ -438,27 +411,12 @@ class BuildWorkbenchMaterialService:
     ) -> None:
         try:
             artifact_manifest = read_artifact_manifest(source_path)
-            manifest = read_bundle_manifest(source_path)
-        except BundleManifestRejected as exc:
-            raise ValueError(str(exc)) from exc
-        candidate_kind = (
-            ArtifactKind.ARTIFACT_PACKAGE
-            if artifact_manifest is not None
-            else detect_artifact_kind_from_manifest(manifest)
-            or detect_artifact_kind(source_path.name)
-        )
-        if manifest is not None:
-            material["bundleManifest"] = manifest
-        if (
-            source_path.suffix.lower() == ".zip"
-            and candidate_kind in _BUNDLE_CANDIDATE_KINDS
-            and manifest is None
-        ):
+        except ArtifactPackageUnsupported as exc:
             material["status"] = "verification_failed"
             material["parseStatus"] = "candidate"
-            material["validationReason"] = "bundle_manifest_missing_or_invalid"
+            material["validationReason"] = exc.reason
             return
-        if candidate_kind not in _IMPORTABLE_KINDS:
+        if artifact_manifest is None:
             return
         material["parseStatus"] = "recognized"
         artifact = self.registry.import_file(
@@ -480,46 +438,15 @@ class BuildWorkbenchMaterialService:
         artifact.source = source
 
     def _apply_import_result(self, material: dict, artifact) -> None:
-        if artifact.kind == ArtifactKind.ARTIFACT_PACKAGE.value:
-            material.pop("bundleStatus", None)
-            material.pop("bundleManifest", None)
-            material["packageFormatVersion"] = artifact.package_format_version
-            material["packageKind"] = artifact.package_kind
-            material["domainType"] = artifact.domain_type
-            material["stageProducedBy"] = artifact.stage_produced_by
-            material["stageHandoffTo"] = artifact.stage_handoff_to
-            material["primaryMemberId"] = artifact.primary_member_id
-            material["manifest"] = _safe_manifest(artifact.manifest)
-        else:
-            material["bundleStatus"] = artifact.bundle_status
-            material["bundleManifest"] = artifact.bundle_manifest
+        material["packageFormatVersion"] = artifact.package_format_version
+        material["packageKind"] = artifact.package_kind
+        material["domainType"] = artifact.domain_type
+        material["stageProducedBy"] = artifact.stage_produced_by
+        material["stageHandoffTo"] = artifact.stage_handoff_to
+        material["primaryMemberId"] = artifact.primary_member_id
+        material["manifest"] = _safe_manifest(artifact.manifest)
         material["parseStatus"] = "recognized"
-        if artifact.kind == ArtifactKind.ARTIFACT_PACKAGE.value:
-            if artifact.validation_status in {"valid", "skipped"}:
-                material["status"] = "verified"
-                material["artifactId"] = artifact.id
-            else:
-                material["status"] = "verification_failed"
-                material["artifactId"] = None
-                material["validationReason"] = self._validation_reason(artifact)
-            return
-        if artifact.kind.endswith("-bundle"):
-            if artifact.bundle_status == "valid":
-                material["status"] = "verified"
-                material["artifactId"] = artifact.id
-            else:
-                material["status"] = "verification_failed"
-                material["artifactId"] = None
-                material["validationReason"] = self._validation_reason(artifact)
-            return
-        if artifact.kind in {
-            ArtifactKind.BACKGROUND_PACKAGE.value,
-            ArtifactKind.RULE_PACKAGE.value,
-            ArtifactKind.SCENARIO_JSON.value,
-            ArtifactKind.SESSION_JSON.value,
-            ArtifactKind.RUN_JSON.value,
-            ArtifactKind.CAMPAIGN_JSON.value,
-        } and artifact.validation_status in {"valid", "skipped"}:
+        if artifact.validation_status in {"valid", "skipped"}:
             material["status"] = "verified"
             material["artifactId"] = artifact.id
             return
@@ -528,8 +455,6 @@ class BuildWorkbenchMaterialService:
         material["validationReason"] = self._validation_reason(artifact)
 
     def _validation_reason(self, artifact) -> str:
-        if artifact.bundle_status == "invalid":
-            return "bundle_verification_failed"
         if artifact.validation_status == "invalid":
             return "artifact_validation_failed"
         return "artifact_not_importable"
@@ -558,20 +483,7 @@ def safe_artifact_summary(engine: Engine, artifact_id: str | None) -> dict | Non
             "manifest": _safe_manifest(artifact.manifest),
             "source": source,
         }
-        if _include_legacy_bundle_fields(artifact):
-            payload["bundleStatus"] = artifact.bundle_status
-            payload["bundleManifest"] = artifact.bundle_manifest
         return payload
-
-
-def _include_legacy_bundle_fields(artifact) -> bool:
-    if artifact.kind == ArtifactKind.ARTIFACT_PACKAGE.value:
-        return False
-    if artifact.kind != ArtifactKind.ARTIFACT_PACKAGE.value and artifact.kind.endswith("-bundle"):
-        return True
-    if artifact.bundle_manifest is not None:
-        return True
-    return artifact.bundle_status not in {None, "not-bundle"}
 
 
 def _safe_manifest(value):

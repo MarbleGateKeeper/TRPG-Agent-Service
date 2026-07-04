@@ -27,6 +27,7 @@ from trpg_service.storage.repositories import (
     get_artifact,
 )
 from trpg_service.storage.run_artifacts import register_next_run_after_turn
+from tests.unit.test_run_artifacts import create_run_from_state as _create_v2_run_from_state
 
 
 def _engine(tmp_path, name="hardening-diagnostics.db"):
@@ -363,26 +364,8 @@ def _base_run_state() -> dict:
 
 
 def _create_run_from_state(session, tmp_path, run_state: dict):
-    current_run = tmp_path / "current.run.json"
-    current_run.write_text(json.dumps(run_state, ensure_ascii=False), encoding="utf-8")
-    artifact = add_artifact(
-        session,
-        ArtifactRecord(
-            kind="run-json",
-            project_id=None,
-            path=str(current_run),
-            sha256="8" * 64,
-            size_bytes=current_run.stat().st_size,
-            schema_name="run-state",
-            validation_status="valid",
-            validation_report=None,
-            bundle_status="not-bundle",
-            bundle_manifest=None,
-            source={"type": "test"},
-        ),
-    )
-    table = create_table(session, name="Table")
-    return create_run(session, table_id=table.id, current_run_artifact_id=artifact.id)
+    run, _artifact = _create_v2_run_from_state(session, tmp_path, run_state)
+    return run
 
 
 def test_active_session_report_counts_sessions_without_workspace_private_text(tmp_path):
@@ -1310,7 +1293,6 @@ def test_failed_run_settlement_report_ignores_unrelated_artifact_trace_metadata(
                 path=str(tmp_path / "scenario-package.zip"),
                 sha256="9" * 64,
                 size_bytes=123,
-                schema_name="scenario",
                 validation_status="valid",
                 validation_report={
                     "patchTrace": {
@@ -1318,13 +1300,7 @@ def test_failed_run_settlement_report_ignores_unrelated_artifact_trace_metadata(
                         "reason": "never_count_validation_report",
                     }
                 },
-                bundle_status="valid",
-                bundle_manifest={
-                    "ruleTrace": {
-                        "status": "failed",
-                        "reason": "never_count_bundle_manifest",
-                    }
-                },
+                
                 package_format_version="1.0",
                 package_kind="artifact-package",
                 domain_type="scenario",

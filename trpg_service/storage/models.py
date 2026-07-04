@@ -50,48 +50,6 @@ class ArtifactRecord(Base):
     source: Mapped[dict] = mapped_column(JSON, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
-    def __init__(self, **kwargs):
-        bundle_manifest = kwargs.pop("bundle_manifest", None)
-        self._legacy_bundle_status_value = kwargs.pop("bundle_status", None)
-        self._legacy_schema_name_value = kwargs.pop("schema_name", None)
-        if bundle_manifest is not None and kwargs.get("manifest") is None:
-            kwargs["manifest"] = bundle_manifest
-        super().__init__(**kwargs)
-
-    def __getattr__(self, name: str):
-        if name == "bundle_status":
-            return self._legacy_bundle_status()
-        if name == "bundle_manifest":
-            return self.manifest if _is_legacy_bundle_manifest(self.manifest) else None
-        if name == "schema_name":
-            if self._legacy_schema_name_value is not None:
-                return self._legacy_schema_name_value
-            return self.domain_type
-        raise AttributeError(name)
-
-    def _legacy_bundle_status(self) -> str:
-        explicit = getattr(self, "_legacy_bundle_status_value", None)
-        if explicit is not None:
-            return str(explicit)
-        if _is_legacy_bundle_manifest(self.manifest):
-            return "valid"
-        if self.kind in {
-            "scenario-bundle",
-            "prepared-bundle",
-            "background-package",
-            "rule-package",
-        }:
-            return "valid" if self.validation_status != "invalid" else "invalid"
-        if self.kind == "artifact-package" and self.domain_type in {
-            "scenario",
-            "prepared-session",
-            "background-package",
-            "rule-package",
-        }:
-            return "valid" if self.validation_status != "invalid" else "invalid"
-        return "not-bundle"
-
-
 class ArtifactDeliveryRecord(Base):
     __tablename__ = "artifact_deliveries"
 
@@ -436,7 +394,3 @@ class SeatBindingRecord(Base):
         ),
         Index("ix_seat_bindings_platform_user_status", "platform", "user_id", "status"),
     )
-
-
-def _is_legacy_bundle_manifest(value: object) -> bool:
-    return isinstance(value, dict) and "bundleType" in value

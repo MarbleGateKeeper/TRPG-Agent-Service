@@ -506,7 +506,6 @@ def _sealed_artifact_prompt_entry(value) -> dict:
     return {
         "sealed": True,
         "kind": value.get("kind"),
-        "bundleStatus": value.get("bundleStatus"),
         "validationStatus": value.get("validationStatus"),
     }
 

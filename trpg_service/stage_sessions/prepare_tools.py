@@ -4,10 +4,6 @@ from zipfile import BadZipFile
 
 from sqlalchemy.engine import Engine
 
-from trpg_service.artifacts.contracts import (
-    SCENARIO_TO_PREPARE,
-    artifact_satisfies_bundle_contract,
-)
 from trpg_service.artifact_packages import ArtifactPackageReader, AudienceContext
 from trpg_service.artifact_packages.contracts import (
     SCENARIO_TO_PREPARE_V2,
@@ -60,7 +56,6 @@ class PrepareStageTools:
                     "artifactId": artifact_id,
                     "kind": artifact.kind,
                     "domainType": artifact.domain_type,
-                    "bundleStatus": artifact.bundle_status,
                 }
             source_scenario = {
                 "artifactId": artifact.id,
@@ -105,7 +100,6 @@ class PrepareStageTools:
                     "artifactId": artifact_id,
                     "kind": artifact.kind,
                     "domainType": artifact.domain_type,
-                    "bundleStatus": artifact.bundle_status,
                 }
             source_scenario = {
                 "artifactId": artifact.id,
@@ -136,18 +130,12 @@ class PrepareStageTools:
             "lobby": bundle.lobby,
         }
 
-    def _scenario_id_from_manifest(self, manifest: dict | None) -> str | None:
-        if not isinstance(manifest, dict):
-            return None
-        scenario_id = manifest.get("scenarioId")
-        return scenario_id if isinstance(scenario_id, str) else None
-
     def _scenario_id_from_artifact(self, artifact) -> str | None:
         if isinstance(artifact.manifest, dict):
             artifact_id = artifact.manifest.get("id")
             if isinstance(artifact_id, str) and artifact_id.strip():
                 return artifact_id.strip()
-        return self._scenario_id_from_manifest(artifact.bundle_manifest)
+        return None
 
     def _artifact_id_from_request_or_workspace(
         self,
@@ -184,9 +172,10 @@ def _model_visible_source_scenario(source_scenario: dict) -> dict:
 
 
 def _artifact_satisfies_scenario_to_prepare(artifact, artifact_root: Path) -> bool:
-    if artifact.kind == "artifact-package":
-        return _artifact_package_satisfies_scenario_to_prepare(artifact, artifact_root)
-    return artifact_satisfies_bundle_contract(artifact, SCENARIO_TO_PREPARE)
+    return (
+        artifact.kind == "artifact-package"
+        and _artifact_package_satisfies_scenario_to_prepare(artifact, artifact_root)
+    )
 
 
 def _artifact_package_satisfies_scenario_to_prepare(artifact, artifact_root: Path) -> bool:

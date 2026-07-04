@@ -127,7 +127,7 @@ def install_lightweight_build_stage_tools(app, artifact_root: Path) -> None:
         engine=app.state.engine,
         artifact_root=artifact_root,
         validation_bridge=AlwaysOkValidationBridge(),
-        bundle_bridge=AlwaysOkBundleBridge(),
+        
     )
     app.state.stage_session_service.tool_handlers.update(build_tools.tool_handlers())
     app.state.stage_session_service.tool_handlers.update(
@@ -285,11 +285,8 @@ def add_scenario_artifact(app) -> str:
         path=str(written.path),
         sha256="9" * 64,
         size_bytes=written.path.stat().st_size,
-        schema_name=None,
         validation_status="skipped",
         validation_report=None,
-        bundle_status="not-bundle",
-        bundle_manifest=None,
         package_format_version=manifest_json["artifactFormatVersion"],
         package_kind=manifest_json["packageKind"],
         domain_type=manifest_json["domainType"],
@@ -304,28 +301,10 @@ def add_scenario_artifact(app) -> str:
 
 
 def add_prepared_artifact(app) -> str:
-    artifact = ArtifactRecord(
-        kind="prepared-bundle",
-        project_id=None,
-        path="memory://prepared-bundle",
-        sha256="7" * 64,
-        size_bytes=1,
-        schema_name=None,
-        validation_status="skipped",
-        validation_report=None,
-        bundle_status="valid",
-        bundle_manifest={
-            "bundleType": "prepared",
-            "schemaVersion": "0.1",
-            "sessionId": "dragon-table",
-            "producedBy": "prepare",
-            "handoffTo": "run",
-            "primary": {"role": "session", "file": "dragon-table.session.json"},
-        },
-        source={"type": "test"},
+    bundle_path = write_prepared_bundle(
+        Path(app.state.settings.trpg_artifact_root) / "test-prepared.artifact-package.zip"
     )
-    with session_scope(app.state.engine) as session:
-        return add_artifact(session, artifact).id
+    return add_real_prepared_artifact(app, bundle_path)
 
 
 def package_member(
@@ -660,7 +639,7 @@ def test_seal_scenario_bundle_returns_v1_package_metadata(tmp_path):
         engine=app.state.engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=AlwaysOkValidationBridge(),
-        bundle_bridge=AlwaysOkBundleBridge(),
+        
     )
     workspace = ready_build_stage_workspace(stage_build_playable_scenario())
 
@@ -688,7 +667,7 @@ def test_seal_prepared_bundle_returns_v1_package_metadata(tmp_path):
         engine=app.state.engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=AlwaysOkValidationBridge(),
-        bundle_bridge=AlwaysOkBundleBridge(),
+        
     )
     workspace = prepared_stage_workspace(source_artifact_id)
 
@@ -718,11 +697,8 @@ def add_real_prepared_artifact(app, bundle_path: Path) -> str:
         path=str(bundle_path),
         sha256="8" * 64,
         size_bytes=bundle_path.stat().st_size,
-        schema_name=None,
         validation_status="valid",
         validation_report=None,
-        bundle_status="not-bundle",
-        bundle_manifest=None,
         package_format_version=manifest["artifactFormatVersion"],
         package_kind=manifest["packageKind"],
         domain_type=manifest["domainType"],
@@ -744,11 +720,8 @@ def add_real_prepared_artifact_with_seat_binding(app, bundle_path: Path) -> str:
         path=str(bundle_path),
         sha256="a" * 64,
         size_bytes=bundle_path.stat().st_size,
-        schema_name=None,
         validation_status="valid",
         validation_report=None,
-        bundle_status="not-bundle",
-        bundle_manifest=None,
         package_format_version=manifest["artifactFormatVersion"],
         package_kind=manifest["packageKind"],
         domain_type=manifest["domainType"],

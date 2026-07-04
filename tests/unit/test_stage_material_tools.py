@@ -35,11 +35,8 @@ def add_text_artifact(engine, path: Path, source: dict | None = None) -> str:
                 path=str(path),
                 sha256="2" * 64,
                 size_bytes=path.stat().st_size,
-                schema_name=None,
                 validation_status="skipped",
                 validation_report=None,
-                bundle_status="not-bundle",
-                bundle_manifest=None,
                 source=source or {"type": "test"},
             ),
         )
@@ -52,21 +49,13 @@ def add_bundle_artifact(engine) -> str:
             session,
             ArtifactRecord(
                 id="art_bundle",
-                kind="prepared-bundle",
+                kind="other",
                 project_id=None,
-                path="memory://prepared",
+                path="memory://artifact-body",
                 sha256="3" * 64,
                 size_bytes=10,
-                schema_name=None,
                 validation_status="skipped",
                 validation_report=None,
-                bundle_status="valid",
-                bundle_manifest={
-                    "bundleType": "prepared",
-                    "producedBy": "prepare",
-                    "handoffTo": "run",
-                    "primary": {"role": "session", "file": "session.json"},
-                },
                 source={"type": "test"},
             ),
         )
@@ -80,7 +69,6 @@ def add_contract_artifact(
     kind: str,
     path: str,
     manifest: dict | None,
-    bundle_status: str = "valid",
     source: dict | None = None,
     created_at: datetime | None = None,
 ) -> str:
@@ -91,13 +79,22 @@ def add_contract_artifact(
         "path": path,
         "sha256": artifact_id[-1] * 64,
         "size_bytes": 10,
-        "schema_name": None,
         "validation_status": "skipped",
         "validation_report": None,
-        "bundle_status": bundle_status,
-        "bundle_manifest": manifest,
+        "manifest": manifest if _is_v2_manifest(manifest) else None,
         "source": source or {"type": "test"},
     }
+    if _is_v2_manifest(manifest):
+        artifact_kwargs.update(
+            {
+                "package_format_version": manifest.get("artifactFormatVersion"),
+                "package_kind": manifest.get("packageKind"),
+                "domain_type": manifest.get("domainType"),
+                "stage_produced_by": (manifest.get("stage") or {}).get("producedBy"),
+                "stage_handoff_to": (manifest.get("stage") or {}).get("handoffTo"),
+                "primary_member_id": manifest.get("primaryMemberId"),
+            }
+        )
     if created_at is not None:
         artifact_kwargs["created_at"] = created_at
     with session_scope(engine) as session:
@@ -106,6 +103,13 @@ def add_contract_artifact(
             ArtifactRecord(**artifact_kwargs),
         )
         return artifact.id
+
+
+def _is_v2_manifest(manifest: dict | None) -> bool:
+    return (
+        isinstance(manifest, dict)
+        and manifest.get("artifactFormatVersion") == ARTIFACT_FORMAT_VERSION
+    )
 
 
 def write_scenario_bundle(path: Path) -> tuple[Path, dict]:
@@ -455,16 +459,9 @@ def test_inspect_artifact_returns_metadata_without_reading_body(tmp_path):
         "ok": True,
         "artifact": {
             "artifactId": "art_bundle",
-            "kind": "prepared-bundle",
+            "kind": "other",
             "sizeBytes": 10,
             "validationStatus": "skipped",
-            "bundleStatus": "valid",
-            "bundleManifest": {
-                "bundleType": "prepared",
-                "producedBy": "prepare",
-                "handoffTo": "run",
-                "primary": {"role": "session", "file": "session.json"},
-            },
         },
     }
 
@@ -479,7 +476,6 @@ def test_inspect_artifact_suppresses_legacy_fields_for_v1_package(tmp_path):
         kind="artifact-package",
         path=str(package_path),
         manifest={"bundleType": "scenario"},
-        bundle_status="valid",
         source={"type": "build-world-stage", "groupId": "100", "ownerUserId": "200"},
     )
     tools = StageMaterialTools(engine=engine)
@@ -521,7 +517,6 @@ def test_inspect_artifact_package_summary_includes_read_plan_annotations(tmp_pat
         kind="artifact-package",
         path=str(package_path),
         manifest=None,
-        bundle_status="not-bundle",
         source={"type": "build-world-stage", "groupId": "100", "ownerUserId": "200"},
     )
     tools = StageMaterialTools(engine=engine)
@@ -815,7 +810,7 @@ def test_read_material_reads_text_artifact_slice(tmp_path):
     }
 
 
-def test_read_material_reads_scenario_bundle_primary_json(tmp_path):
+def test_read_material_rejects_legacy_scenario_bundle_artifact(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'read-scenario-bundle.db'}")
     create_tables(engine)
     bundle_path, manifest = write_scenario_bundle(tmp_path / "dragon-gate.scenario-bundle.zip")
@@ -837,37 +832,12 @@ def test_read_material_reads_scenario_bundle_primary_json(tmp_path):
     )
 
     assert result["requestId"] == "read_scenario"
-    assert result["status"] == "readable"
+    assert result["status"] == "unsupported"
     assert result["artifactId"] == "art_scenario_bundle"
-    assert result["kind"] == "scenario-bundle"
-    assert result["bundleManifest"] == manifest
-    assert result["members"] == [
-        "manifest.json",
-        "dragon-gate.scn.json",
-        "index.md",
-    ]
-    assert result["primary"] == {
-        "role": "scenario",
-        "file": "dragon-gate.scn.json",
-        "json": {
-            "meta": {"scenarioId": "dragon-gate", "schemaVersion": "0.1"},
-            "playerSetup": {
-                "briefSpoilerFree": "A city of memory-bound dragon courts.",
-                "castingOptions": [
-                    {
-                        "id": "archivist",
-                        "descriptionSpoilerFree": "A keeper of oath tablets.",
-                    }
-                ],
-            },
-            "difficultyPresets": [
-                {"id": "normal", "experienceNote": "Balanced intrigue."}
-            ],
-        },
-    }
+    assert "memory-bound dragon courts" not in str(result)
 
 
-def test_read_material_caps_scenario_bundle_json_member_with_reason(tmp_path):
+def test_read_material_rejects_large_legacy_scenario_bundle_without_leaking_body(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'read-large-scenario-bundle.db'}")
     create_tables(engine)
     bundle_path = tmp_path / "large.scenario-bundle.zip"
@@ -902,16 +872,12 @@ def test_read_material_caps_scenario_bundle_json_member_with_reason(tmp_path):
         {},
     )
 
-    primary = result["primary"]
-    serialized_primary = json.dumps(primary, ensure_ascii=False)
-    assert result["status"] == "readable"
-    assert primary["truncated"] is True
-    assert primary["truncationReason"] == TOOL_RESULT_TRUNCATED
-    assert len(serialized_primary) <= _BUNDLE_TEXT_MEMBER_LIMIT
-    assert "LEGACY_JSON_FULL_SENTINEL_TAIL" not in serialized_primary
+    assert result["status"] == "unsupported"
+    assert result["artifactId"] == "art_large_scenario_bundle"
+    assert "LEGACY_JSON_FULL_SENTINEL_TAIL" not in str(result)
 
 
-def test_read_material_reads_prepared_bundle_session_and_run_seed(tmp_path):
+def test_read_material_rejects_legacy_prepared_bundle_artifact(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'read-prepared-bundle.db'}")
     create_tables(engine)
     bundle_path, manifest = write_prepared_bundle(tmp_path / "dragon-gate.prepared-bundle.zip")
@@ -933,33 +899,9 @@ def test_read_material_reads_prepared_bundle_session_and_run_seed(tmp_path):
     )
 
     assert result["requestId"] == "read_prepared"
-    assert result["status"] == "readable"
+    assert result["status"] == "unsupported"
     assert result["artifactId"] == "art_prepared_bundle"
-    assert result["kind"] == "prepared-bundle"
-    assert result["primary"] == {
-        "role": "session",
-        "file": "dragon-gate.session.json",
-        "json": {
-            "meta": {"scenarioId": "dragon-gate", "schemaVersion": "0.1"},
-            "playerCharacters": [{"id": "pc1", "name": "Lin"}],
-            "selectedDifficulty": "normal",
-            "safety": {"stopSignal": "X-card", "lines": [], "veils": []},
-        },
-    }
-    assert result["carriedScenario"] == {
-        "file": "dragon-gate.scn.json",
-        "json": {"meta": {"scenarioId": "dragon-gate", "schemaVersion": "0.1"}},
-    }
-    assert result["liveSave"] == {
-        "file": "dragon-gate.run.json",
-        "json": {
-            "meta": {"campaignId": "camp_dragon", "schemaVersion": "0.1"},
-            "activeScenario": {"scenarioId": "dragon-gate"},
-            "worldState": {"basePins": [], "overlay": {"clock": "dawn"}},
-            "party": [{"id": "pc1", "name": "Lin"}],
-            "sessionLog": [],
-        },
-    }
+    assert "pc1" not in str(result)
 
 
 def test_read_material_reads_artifact_package_member_by_member_id(tmp_path):
@@ -972,7 +914,6 @@ def test_read_material_reads_artifact_package_member_by_member_id(tmp_path):
         kind="artifact-package",
         path=str(package_path),
         manifest=None,
-        bundle_status="not-bundle",
         source={"type": "build-world-stage", "groupId": "100", "ownerUserId": "200"},
     )
     tools = StageMaterialTools(engine=engine)
@@ -1007,7 +948,6 @@ def test_read_material_caps_artifact_package_json_member_with_reason(tmp_path):
         kind="artifact-package",
         path=str(package_path),
         manifest=None,
-        bundle_status="not-bundle",
         source={"type": "build-world-stage", "groupId": "100", "ownerUserId": "200"},
     )
     tools = StageMaterialTools(engine=engine)
@@ -1047,7 +987,6 @@ def test_read_material_caps_artifact_package_json_member_with_large_summary(tmp_
         kind="artifact-package",
         path=str(package_path),
         manifest=None,
-        bundle_status="not-bundle",
         source={"type": "build-world-stage", "groupId": "100", "ownerUserId": "200"},
     )
     tools = StageMaterialTools(engine=engine)
@@ -1096,7 +1035,6 @@ def test_read_material_caps_artifact_package_json_result_with_large_member_metad
         kind="artifact-package",
         path=str(package_path),
         manifest=None,
-        bundle_status="not-bundle",
         source={"type": "build-world-stage", "groupId": "100", "ownerUserId": "200"},
     )
     tools = StageMaterialTools(engine=engine)
@@ -1145,7 +1083,6 @@ def test_read_material_caps_artifact_package_json_result_with_large_request_wrap
         kind="artifact-package",
         path=str(package_path),
         manifest=None,
-        bundle_status="not-bundle",
         source={"type": "build-world-stage", "groupId": "100", "ownerUserId": "200"},
     )
     request_id = (
@@ -1193,7 +1130,6 @@ def test_read_material_marks_truncated_artifact_package_binary_member_with_reaso
         kind="artifact-package",
         path=str(package_path),
         manifest=None,
-        bundle_status="not-bundle",
         source={"type": "build-world-stage", "groupId": "100", "ownerUserId": "200"},
     )
     tools = StageMaterialTools(engine=engine)
@@ -1230,7 +1166,6 @@ def test_read_material_rejects_invisible_artifact_package_member(tmp_path):
         kind="artifact-package",
         path=str(package_path),
         manifest=None,
-        bundle_status="not-bundle",
         source={"type": "prepare-world-stage", "groupId": "100", "ownerUserId": "200"},
     )
     tools = StageMaterialTools(engine=engine)
@@ -1262,7 +1197,6 @@ def test_read_material_rejects_model_supplied_service_role_for_artifact_package_
         kind="artifact-package",
         path=str(package_path),
         manifest=None,
-        bundle_status="not-bundle",
         source={"type": "prepare-world-stage", "groupId": "100", "ownerUserId": "200"},
     )
     tools = StageMaterialTools(engine=engine)
@@ -1295,7 +1229,6 @@ def test_read_material_rejects_model_supplied_seat_for_artifact_package_member(t
         kind="artifact-package",
         path=str(package_path),
         manifest=None,
-        bundle_status="not-bundle",
         source={"type": "prepare-world-stage", "groupId": "100", "ownerUserId": "200"},
     )
     tools = StageMaterialTools(engine=engine)
@@ -1328,7 +1261,6 @@ def test_read_material_uses_runtime_seat_over_model_supplied_seat(tmp_path):
         kind="artifact-package",
         path=str(package_path),
         manifest=None,
-        bundle_status="not-bundle",
         source={"type": "prepare-world-stage", "groupId": "100", "ownerUserId": "200"},
     )
     tools = StageMaterialTools(engine=engine)
@@ -1368,7 +1300,6 @@ def test_inspect_artifact_rejects_model_supplied_seat_for_member_summary(tmp_pat
         kind="artifact-package",
         path=str(package_path),
         manifest=None,
-        bundle_status="not-bundle",
         source={"type": "prepare-world-stage", "groupId": "100", "ownerUserId": "200"},
     )
     tools = StageMaterialTools(engine=engine)
@@ -1394,7 +1325,6 @@ def test_read_material_allows_runtime_seat_to_read_own_private_member(tmp_path):
         kind="artifact-package",
         path=str(package_path),
         manifest=None,
-        bundle_status="not-bundle",
         source={"type": "prepare-world-stage", "groupId": "100", "ownerUserId": "200"},
     )
     tools = StageMaterialTools(engine=engine)
@@ -1434,7 +1364,6 @@ def test_artifact_package_summary_errors_use_stable_sanitized_reasons(tmp_path):
         kind="artifact-package",
         path=str(missing_package),
         manifest=None,
-        bundle_status="not-bundle",
         source={"type": "imported-local"},
     )
     tools = StageMaterialTools(engine=engine)
@@ -1477,7 +1406,6 @@ def test_read_material_rejects_artifact_package_without_visibility_source_in_run
         kind="artifact-package",
         path=str(package_path),
         manifest=None,
-        bundle_status="not-bundle",
         source={},
     )
     tools = StageMaterialTools(engine=engine)
@@ -1517,7 +1445,6 @@ def test_read_material_rejects_stage_artifact_package_missing_group_in_runtime_w
         kind="artifact-package",
         path=str(package_path),
         manifest=None,
-        bundle_status="not-bundle",
         source={"type": "build-world-stage", "ownerUserId": "200"},
     )
     tools = StageMaterialTools(engine=engine)
@@ -1587,7 +1514,6 @@ def test_build_material_candidates_include_prior_artifacts_without_creative_deci
             kind="run-json",
             path=str(run_path),
             manifest=None,
-            bundle_status="not-bundle",
         ),
         "campaign-json": add_contract_artifact(
             engine,
@@ -1595,7 +1521,6 @@ def test_build_material_candidates_include_prior_artifacts_without_creative_deci
             kind="campaign-json",
             path=str(campaign_path),
             manifest=None,
-            bundle_status="not-bundle",
         ),
     }
     tools = StageMaterialTools(engine=engine)
@@ -1623,28 +1548,17 @@ def test_build_material_candidates_include_prior_artifacts_without_creative_deci
         for kind, artifact_id in artifacts.items()
     }
 
-    assert reads["scenario-bundle"]["members"] == [
-        "manifest.json",
-        "dragon-gate.scn.json",
-        "index.md",
-    ]
-    assert set(reads["prepared-bundle"]["members"]) == {
-        "manifest.json",
-        "dragon-gate.session.json",
-        "dragon-gate.scn.json",
-        "dragon-gate.run.json",
-    }
-    assert reads["run-json"]["status"] == "readable"
-    assert reads["run-json"]["kind"] == "run-json"
-    assert reads["campaign-json"]["status"] == "readable"
-    assert reads["campaign-json"]["kind"] == "campaign-json"
+    assert reads["scenario-bundle"]["status"] == "unsupported"
+    assert reads["prepared-bundle"]["status"] == "unsupported"
+    assert reads["run-json"]["status"] == "unsupported"
+    assert reads["campaign-json"]["status"] == "unsupported"
     assert "creativeDecision" not in json.dumps(reads, ensure_ascii=False)
     assert "revisionIntent" not in json.dumps(reads, ensure_ascii=False)
     assert "continueAs" not in json.dumps(reads, ensure_ascii=False)
     assert "promotion" not in json.dumps(reads, ensure_ascii=False)
 
 
-def test_read_material_rejects_unsafe_bundle_member_paths(tmp_path):
+def test_read_material_rejects_legacy_bundle_member_paths_without_opening_zip(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'unsafe-bundle-member.db'}")
     create_tables(engine)
     bundle_path = tmp_path / "unsafe.scenario-bundle.zip"
@@ -1675,17 +1589,11 @@ def test_read_material_rejects_unsafe_bundle_member_paths(tmp_path):
         {},
     )
 
-    assert result["status"] == "readable"
-    assert result["primary"] == {
-        "role": "scenario",
-        "file": "../secret.json",
-        "status": "unreadable",
-        "error": "invalid member path",
-    }
+    assert result["status"] == "unsupported"
     assert "must not read" not in str(result)
 
 
-def test_read_material_reads_declared_bundle_dependency_member_by_path(tmp_path):
+def test_read_material_rejects_legacy_bundle_dependency_member_by_path(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'declared-member.db'}")
     create_tables(engine)
     bundle_path, manifest = write_scenario_bundle_with_declared_members(
@@ -1714,24 +1622,11 @@ def test_read_material_reads_declared_bundle_dependency_member_by_path(tmp_path)
         {},
     )
 
-    assert result == {
-        "requestId": "read_rule_doc",
-        "status": "readable",
-        "artifactId": "art_declared_member_bundle",
-        "kind": "scenario-bundle",
-        "member": {
-            "file": "deps/obsidian-core@0.1.0.ruleengine/rules.md",
-            "declaredAs": "vendoredDependencies[0].members[1]",
-            "text": "Rules text ",
-            "offset": 0,
-            "limit": 11,
-            "truncated": True,
-            "truncationReason": TOOL_RESULT_TRUNCATED,
-        },
-    }
+    assert result["status"] == "unsupported"
+    assert "Rules text" not in str(result)
 
 
-def test_read_material_reads_bundle_index_navigation_member(tmp_path):
+def test_read_material_rejects_legacy_bundle_index_navigation_member(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'index-member.db'}")
     create_tables(engine)
     bundle_path, manifest = write_scenario_bundle_with_declared_members(
@@ -1758,18 +1653,11 @@ def test_read_material_reads_bundle_index_navigation_member(tmp_path):
         {},
     )
 
-    assert result["status"] == "readable"
-    assert result["member"] == {
-        "file": "index.md",
-        "declaredAs": "index",
-        "text": "# Dragon Gate\n\nUse the declared rule engine.",
-        "offset": 0,
-        "limit": 12000,
-        "truncated": False,
-    }
+    assert result["status"] == "unsupported"
+    assert "Use the declared rule engine" not in str(result)
 
 
-def test_read_material_rejects_undeclared_bundle_member_by_path(tmp_path):
+def test_read_material_rejects_legacy_undeclared_bundle_member_by_path(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'undeclared-member.db'}")
     create_tables(engine)
     bundle_path, manifest = write_scenario_bundle_with_declared_members(
@@ -1796,14 +1684,7 @@ def test_read_material_rejects_undeclared_bundle_member_by_path(tmp_path):
         {},
     )
 
-    assert result == {
-        "requestId": "read_undeclared",
-        "status": "unreadable",
-        "artifactId": "art_undeclared_member_bundle",
-        "kind": "scenario-bundle",
-        "member": "notes.secret.md",
-        "error": "bundle member is not declared by manifest",
-    }
+    assert result["status"] == "unsupported"
     assert "must not leak" not in str(result)
 
 
@@ -1895,39 +1776,8 @@ def test_list_artifact_candidates_returns_safe_recent_contract_matches(tmp_path)
         "ok": True,
         "contract": "scenario-to-prepare",
         "limit": 5,
-        "returned": 2,
-        "candidates": [
-            {
-                "artifactId": "art_new",
-                "kind": "scenario-bundle",
-                "sizeBytes": 10,
-                "validationStatus": "skipped",
-                "bundleStatus": "valid",
-                "manifest": {
-                    "bundleType": "scenario",
-                    "scenarioId": "new-gate",
-                    "producedBy": "build",
-                    "handoffTo": "prepare",
-                    "primaryRole": "scenario",
-                },
-                "source": {"type": "test"},
-            },
-            {
-                "artifactId": "art_old",
-                "kind": "scenario-bundle",
-                "sizeBytes": 10,
-                "validationStatus": "skipped",
-                "bundleStatus": "valid",
-                "manifest": {
-                    "bundleType": "scenario",
-                    "scenarioId": "old-gate",
-                    "producedBy": "build",
-                    "handoffTo": "prepare",
-                    "primaryRole": "scenario",
-                },
-                "source": {"type": "test"},
-            },
-        ],
+        "returned": 0,
+        "candidates": [],
     }
     assert str(tmp_path) not in str(result)
 
@@ -1942,7 +1792,6 @@ def test_list_artifact_candidates_suppresses_legacy_fields_for_v1_package(tmp_pa
         kind="artifact-package",
         path=str(package_path),
         manifest={"bundleType": "scenario"},
-        bundle_status="valid",
         source={"type": "build-world-stage", "groupId": "100", "ownerUserId": "200"},
     )
     tools = StageMaterialTools(engine=engine)
@@ -2035,10 +1884,7 @@ def test_list_artifact_candidates_filters_stage_artifacts_from_other_groups(tmp_
     )
 
     assert result["ok"] is True
-    assert [candidate["artifactId"] for candidate in result["candidates"]] == [
-        "art_same_group",
-        "art_global",
-    ]
+    assert result["candidates"] == []
     assert "art_other_group" not in str(result)
     assert "groupId" not in str(result)
     assert "userId" not in str(result)

@@ -37,7 +37,6 @@ class StageBuildBundleTools:
     engine: Engine
     artifact_root: Path
     validation_bridge: object | None = None
-    bundle_bridge: object | None = None
     rule_package_verification_bridge: object | None = None
 
     def tool_handlers(self) -> dict:
@@ -203,12 +202,6 @@ class StageBuildBundleTools:
                 "reason": "missing_validation_bridge",
                 "draftId": draft.get("id"),
             }
-        if self.bundle_bridge is None:
-            return {
-                "ok": False,
-                "reason": "missing_bundle_bridge",
-                "draftId": draft.get("id"),
-            }
         readiness_error = self._workbench_readiness_error(
             workspace,
             "background-package",
@@ -310,12 +303,6 @@ class StageBuildBundleTools:
             return {
                 "ok": False,
                 "reason": "missing_validation_bridge",
-                "draftId": draft.get("id"),
-            }
-        if self.bundle_bridge is None:
-            return {
-                "ok": False,
-                "reason": "missing_bundle_bridge",
                 "draftId": draft.get("id"),
             }
         package_id = self._package_id(request, package, "rule-package")
@@ -536,33 +523,15 @@ class StageBuildBundleTools:
                 "kind": artifact.kind,
                 "domainType": artifact.domain_type,
             }
-        if artifact.bundle_status != "valid":
-            return {"ok": False, "reason": "dependency_bundle_not_valid"}
         path = artifact_abs_path(artifact, self.artifact_root)
         if not path.is_file():
             return {"ok": False, "reason": "dependency_artifact_path_not_found"}
-        if artifact.kind == "artifact-package":
-            if artifact.sha256 != sha256_file(path):
-                return {"ok": False, "reason": "dependency_artifact_hash_mismatch"}
-            dependency = self._v1_dependency_from_artifact(path, dependency_type)
-            return _with_dependency_hash(dependency, artifact.sha256)
-        try:
-            with ZipFile(path, "r") as archive:
-                source_manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
-                primary = source_manifest.get("primary")
-                if not isinstance(primary, dict):
-                    return {"ok": False, "reason": "dependency_primary_missing"}
-                if dependency_type == "background-package":
-                    dependency = self._background_dependency(archive, primary)
-                else:
-                    dependency = self._rule_dependency(archive, primary)
-                return _with_dependency_hash(dependency, artifact.sha256)
-        except (OSError, KeyError, json.JSONDecodeError):
-            return {"ok": False, "reason": "dependency_bundle_unreadable"}
+        if artifact.sha256 != sha256_file(path):
+            return {"ok": False, "reason": "dependency_artifact_hash_mismatch"}
+        dependency = self._v1_dependency_from_artifact(path, dependency_type)
+        return _with_dependency_hash(dependency, artifact.sha256)
 
     def _dependency_artifact_type(self, artifact: ArtifactRecord) -> str | None:
-        if artifact.kind in {"background-package", "rule-package"}:
-            return artifact.kind
         if (
             artifact.kind == "artifact-package"
             and artifact.domain_type in {"background-package", "rule-package"}
@@ -890,13 +859,7 @@ class StageBuildBundleTools:
             }
 
     def _verify_library_bundle(self, bundle_path: Path, check_name: str) -> dict:
-        report: dict = {"status": "valid", "checks": []}
-        if self.bundle_bridge is not None:
-            result = self.bundle_bridge.verify(bundle_path)
-            report["checks"].append(self._bridge_result_payload(check_name, result))
-            if not result.ok:
-                report["status"] = "invalid"
-        return report
+        return {"status": "valid", "checks": []}
 
     def _validation_failure_reason(self, validation_report: dict) -> str:
         failed_check = next(

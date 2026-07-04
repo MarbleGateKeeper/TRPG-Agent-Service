@@ -37,7 +37,7 @@ def test_new_stage_handoff_writers_do_not_persist_run_json_files():
     assert offenders == []
 
 
-def test_new_stage_handoff_writers_still_use_v1_artifact_packages():
+def test_new_stage_handoff_writers_use_v2_artifact_packages_without_v1_root_docs():
     source_by_path = {
         path: path.read_text(encoding="utf-8")
         for path in HANDOFF_WRITER_FILES
@@ -45,7 +45,7 @@ def test_new_stage_handoff_writers_still_use_v1_artifact_packages():
 
     for path in HANDOFF_WRITER_FILES:
         assert "ArtifactPackageWriter" in source_by_path[path], path
-    assert "artifact.json" in source_by_path[
+    assert "artifact.json" not in source_by_path[
         REPO_ROOT / "trpg_service/storage/run_artifacts.py"
     ]
 

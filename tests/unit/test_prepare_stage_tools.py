@@ -222,11 +222,8 @@ def add_scenario_artifact(engine, path: str, manifest: dict, source: dict | None
                 path=path,
                 sha256="8" * 64,
                 size_bytes=1,
-                schema_name=None,
                 validation_status="valid",
                 validation_report=None,
-                bundle_status="not_bundle",
-                bundle_manifest=None,
                 package_format_version=manifest["artifactFormatVersion"],
                 package_kind=manifest["packageKind"],
                 domain_type=manifest["domainType"],
@@ -258,11 +255,8 @@ def add_legacy_scenario_artifact(engine, path: str, manifest: dict) -> str:
                 path=path,
                 sha256="7" * 64,
                 size_bytes=1,
-                schema_name=None,
                 validation_status="valid",
                 validation_report=None,
-                bundle_status="valid",
-                bundle_manifest=manifest,
                 source={"type": "legacy-test"},
             ),
         ).id
@@ -412,7 +406,7 @@ def test_select_scenario_bundle_rejects_v1_package_without_prepare_read_profile(
     assert "prepareWorkspace" not in workspace
 
 
-def test_select_legacy_memory_scenario_bundle_but_read_still_rejects_unreadable(
+def test_select_legacy_memory_scenario_bundle_is_rejected(
     tmp_path,
 ):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'prepare-tools.db'}")
@@ -435,28 +429,11 @@ def test_select_legacy_memory_scenario_bundle_but_read_still_rejects_unreadable(
 
     select_result = tools.select_scenario_bundle({"artifactId": artifact_id}, workspace)
 
-    assert select_result == {
-        "ok": True,
-        "sourceScenario": {
-            "artifactId": artifact_id,
-            "scenarioId": "dragon-gate",
-        },
-    }
-    assert workspace["prepareWorkspace"]["sourceScenario"] == {
-        "artifactId": artifact_id,
-        "scenarioId": "dragon-gate",
-        "path": "memory://scenario-bundle",
-    }
-
-    read_result = tools.read_scenario_lobby({}, workspace)
-
-    assert read_result == {
-        "ok": False,
-        "reason": "unreadable_source_scenario",
-        "artifactId": artifact_id,
-    }
-    assert "path" not in select_result["sourceScenario"]
-    assert "lobby" not in workspace["prepareWorkspace"]["sourceScenario"]
+    assert select_result["ok"] is False
+    assert select_result["reason"] == "invalid_scenario_bundle"
+    assert select_result["artifactId"] == artifact_id
+    assert select_result["kind"] == "scenario-bundle"
+    assert "prepareWorkspace" not in workspace
 
 
 def test_select_scenario_bundle_rejects_memory_v1_artifact_package(tmp_path):

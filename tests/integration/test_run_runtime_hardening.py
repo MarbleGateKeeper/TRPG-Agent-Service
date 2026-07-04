@@ -36,6 +36,7 @@ from trpg_service.storage.run_artifacts import (
     register_initial_run_from_prepared_bundle,
     register_next_run_after_turn,
 )
+from tests.unit.test_run_artifacts import create_run_from_state as _create_v2_run_from_state
 from tests.unit.test_run_artifacts import _resolve_test_artifact_path
 
 
@@ -403,11 +404,8 @@ def _add_prepared_package_artifact(db_session, package: Path, manifest: dict) ->
             path=str(package),
             sha256="a" * 64,
             size_bytes=package.stat().st_size,
-            schema_name=None,
             validation_status="valid",
             validation_report=None,
-            bundle_status="not-bundle",
-            bundle_manifest=None,
             package_format_version=manifest["artifactFormatVersion"],
             package_kind=manifest["packageKind"],
             domain_type=manifest["domainType"],
@@ -441,26 +439,9 @@ def _create_run_from_prepared_package(db_session, artifact_root, package: Path, 
 
 
 def _create_run_from_state(db_session, tmp_path: Path, run_state: dict):
-    current_run = tmp_path / "current.run.json"
-    current_run.write_text(json.dumps(run_state), encoding="utf-8")
-    artifact = add_artifact(
-        db_session,
-        ArtifactRecord(
-            kind="run-json",
-            project_id=None,
-            path=str(current_run),
-            sha256="b" * 64,
-            size_bytes=current_run.stat().st_size,
-            schema_name="run-state",
-            validation_status="valid",
-            validation_report=None,
-            bundle_status="not-bundle",
-            bundle_manifest=None,
-            source={"type": "integration-test"},
-        ),
-    )
-    table = create_table(db_session, name="Runtime Hardening Table")
-    return create_run(db_session, table_id=table.id, current_run_artifact_id=artifact.id)
+    run, artifact = _create_v2_run_from_state(db_session, tmp_path, run_state)
+    artifact.source = {"type": "integration-test"}
+    return run
 
 
 def _read_run_package(path: str | Path) -> dict:

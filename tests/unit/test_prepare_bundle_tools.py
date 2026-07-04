@@ -49,16 +49,6 @@ class RecordingValidationBridge:
         return BridgeResult(self.ok, ["validate", str(artifact_path)])
 
 
-class RecordingBundleBridge:
-    def __init__(self, ok: bool = True):
-        self.ok = ok
-        self.calls = []
-
-    def verify(self, bundle_path: Path):
-        self.calls.append(Path(bundle_path))
-        return BridgeResult(self.ok, ["bundle", "verify", str(bundle_path)])
-
-
 def write_scenario_bundle(path: Path) -> tuple[Path, dict]:
     scenario = {
         "meta": {"scenarioId": "dragon-gate", "contentMode": "authored-scenario"},
@@ -332,11 +322,8 @@ def add_scenario_artifact(engine, path: Path, manifest: dict) -> str:
                 path=str(path),
                 sha256="9" * 64,
                 size_bytes=path.stat().st_size,
-                schema_name=None,
                 validation_status="valid",
                 validation_report=None,
-                bundle_status="not_bundle",
-                bundle_manifest=None,
                 package_format_version=manifest["artifactFormatVersion"],
                 package_kind=manifest["packageKind"],
                 domain_type=manifest["domainType"],
@@ -362,7 +349,6 @@ def prepared_artifacts(engine) -> list[dict]:
                 "id": artifact.id,
                 "kind": artifact.kind,
                 "path": str(artifact_abs_path(artifact, artifact_root)),
-                "bundle_status": artifact.bundle_status,
                 "validation_status": artifact.validation_status,
                 "source": artifact.source,
                 "manifest": artifact.manifest,
@@ -522,12 +508,10 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
     )
     scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
     validator = RecordingValidationBridge(ok=True)
-    bundle_bridge = RecordingBundleBridge(ok=True)
     tools = StagePrepareBundleTools(
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=validator,
-        bundle_bridge=bundle_bridge,
     )
     workspace = {
         "prepareWorkspace": readiness_ready_prepare_workspace(scenario_artifact_id),
@@ -554,7 +538,6 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
     [artifact] = prepared_artifacts(engine)
     assert artifact["id"] == artifact_id
     assert artifact["kind"] == "artifact-package"
-    assert artifact["bundle_status"] == "valid"
     assert artifact["validation_status"] == "valid"
     assert artifact["package_format_version"] == ARTIFACT_FORMAT_VERSION
     assert artifact["package_kind"] == "artifact-package"
@@ -634,7 +617,6 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
     assert run_gm["party"][0]["id"] == "pc_drake"
     assert carried_scenario["playerSetup"]["briefSpoilerFree"] == "A dragon gate waits."
     assert validator.calls[0]["path"].name == "session-public.json"
-    assert bundle_bridge.calls == []
     assert all("audiences" in member for member in members)
 
     material_tools = StageMaterialTools(engine=engine)
@@ -698,7 +680,7 @@ def test_seal_prepared_bundle_carries_v2_rule_quality_and_indexes(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = {
         "prepareWorkspace": readiness_ready_prepare_workspace(scenario_artifact_id),
@@ -793,7 +775,7 @@ def test_seal_carries_public_safety_into_initial_run_state(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     draft = session_draft()
     draft["safety"] = {
@@ -849,7 +831,7 @@ def test_seal_prepared_bundle_rejects_missing_table_confirmation(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     prepare_workspace = readiness_ready_prepare_workspace(scenario_artifact_id)
     prepare_workspace["confirmationLedger"].pop("table")
@@ -888,7 +870,7 @@ def test_seal_prepared_bundle_blocks_duplicate_user_binding_with_readiness_witho
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     prepare_workspace = readiness_ready_prepare_workspace(scenario_artifact_id)
     prepare_workspace["playerCharacterDrafts"].append(
@@ -958,7 +940,7 @@ def test_seal_prepared_bundle_blocks_workspace_readiness_gaps_even_when_draft_is
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
 
     cases = []
@@ -1009,7 +991,7 @@ def test_seal_prepared_bundle_blocks_confirmed_extension_draft_without_payload(t
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     prepare_workspace = readiness_ready_prepare_workspace(scenario_artifact_id)
     prepare_workspace["contentExtensionDrafts"] = [
@@ -1061,7 +1043,7 @@ def test_seal_prepared_bundle_blocks_malformed_content_extensions_structure(tmp_
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
 
     for content_extensions in ({"id": "custom.background.clockmaker"}, ["not-a-dict"]):
@@ -1102,7 +1084,7 @@ def test_seal_prepared_bundle_rejects_missing_private_safety_term(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = {
         "prepareWorkspace": readiness_ready_prepare_workspace(scenario_artifact_id),
@@ -1141,7 +1123,7 @@ def test_seal_prepared_bundle_rejects_incomplete_session_readiness(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
 
     cases = [
@@ -1181,7 +1163,7 @@ def test_seal_prepared_bundle_uses_source_mode_over_spoofed_workspace_lobby(tmp_
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = {
         "prepareWorkspace": {
@@ -1229,7 +1211,7 @@ def test_seal_prepared_bundle_returns_unreadable_for_malformed_source_json(tmp_p
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = {
         "prepareWorkspace": readiness_ready_prepare_workspace(scenario_artifact_id),
@@ -1263,7 +1245,7 @@ def test_seal_prepared_bundle_allows_toolkit_without_characters_or_difficulty(tm
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = {
         "prepareWorkspace": toolkit_ready_prepare_workspace(scenario_artifact_id),
@@ -1305,7 +1287,7 @@ def test_seal_prepared_bundle_allows_hybrid_table_generation_without_authored_ch
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = {
         "prepareWorkspace": toolkit_ready_prepare_workspace(scenario_artifact_id),
@@ -1343,7 +1325,7 @@ def test_seal_prepared_bundle_rejects_toolkit_without_table_generation_setup(tmp
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     session_doc = toolkit_session_draft()
     session_doc.pop("tableGenSetup")
@@ -1393,7 +1375,7 @@ def test_seal_prepared_bundle_validates_prepare_content_extensions(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     extension = {
         "id": "custom.background.clockmaker",
@@ -1446,7 +1428,7 @@ def test_seal_prepared_bundle_fails_closed_on_unreadable_extension_source_even_i
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     extension = {
         "id": "custom.background.clockmaker",
@@ -1509,7 +1491,7 @@ def test_seal_prepared_bundle_rejects_invalid_prepare_content_extensions(tmp_pat
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     extension = {
         "id": "custom.background.banned",
@@ -1559,7 +1541,7 @@ def test_seal_prepared_bundle_records_prepare_seat_bindings_as_source_metadata(t
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = {
         "prepareWorkspace": {
@@ -1653,7 +1635,7 @@ def test_seal_prepared_bundle_rejects_validation_failure_without_registering(tmp
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=False),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = {
         "prepareWorkspace": readiness_ready_prepare_workspace(scenario_artifact_id),

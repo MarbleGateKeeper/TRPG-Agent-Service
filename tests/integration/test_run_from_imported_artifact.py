@@ -137,7 +137,7 @@ async def test_run_turn_from_imported_prepared_bundle(db_session, artifact_root,
     registry = ArtifactRegistry(
         artifact_root=artifact_root,
         validation_bridge=FakeValidationBridge(),
-        bundle_bridge=FakeBundleBridge(),
+        
     )
     artifact = registry.import_file(db_session, source, source_type="imported-local")
     provider = FakeModelProvider(

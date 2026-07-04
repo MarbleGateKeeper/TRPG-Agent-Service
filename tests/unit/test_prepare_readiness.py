@@ -132,11 +132,11 @@ def test_prepare_readiness_blocks_non_string_character_draft_pc_id_with_characte
 def test_prepare_readiness_source_identity_metadata_and_path_redaction():
     workspace = _complete_workspace()
     workspace["prepareWorkspace"]["sourceScenario"].update(
-        {
-            "artifactId": "art_public",
-            "kind": "scenario",
-            "domainType": "fantasy",
-            "bundleStatus": "sealed",
+            {
+                "artifactId": "art_public",
+                "kind": "scenario",
+                "domainType": "fantasy",
+                "bundleStatus": "sealed",
             "packageKind": "prepared-scenario",
             "packageId": "pkg_public",
             "packageFormatVersion": "1.0",
@@ -150,13 +150,12 @@ def test_prepare_readiness_source_identity_metadata_and_path_redaction():
         "status": "present",
         "hasLobby": True,
         "scenarioId": "scn",
-        "artifactId": "art_public",
-        "kind": "scenario",
-        "domainType": "fantasy",
-        "bundleStatus": "sealed",
-        "packageKind": "prepared-scenario",
-        "packageId": "pkg_public",
-        "packageFormatVersion": "1.0",
+            "artifactId": "art_public",
+            "kind": "scenario",
+            "domainType": "fantasy",
+            "packageKind": "prepared-scenario",
+            "packageId": "pkg_public",
+            "packageFormatVersion": "1.0",
         "contentMode": "authored-scenario",
         "hasBriefSpoilerFree": True,
     }

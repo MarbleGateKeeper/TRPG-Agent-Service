@@ -8,11 +8,6 @@ from zipfile import BadZipFile, ZipFile
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
 
-from trpg_service.artifacts.contracts import (
-    PREPARED_TO_RUN,
-    SCENARIO_TO_PREPARE,
-    artifact_satisfies_bundle_contract,
-)
 from trpg_service.artifact_packages import (
     ArtifactPackageError,
     ArtifactPackageReader,
@@ -53,10 +48,7 @@ _TEXT_MATERIAL_SUFFIXES = {
 }
 
 _TEXT_ARTIFACT_KINDS = {
-    "campaign-json",
     "other",
-    "review-md",
-    "run-json",
 }
 
 _BUNDLE_TEXT_MEMBER_LIMIT = 12000
@@ -140,8 +132,6 @@ class StageMaterialTools:
                 "kind": artifact.kind,
                 "sizeBytes": artifact.size_bytes,
                 "validationStatus": artifact.validation_status,
-                "bundleStatus": artifact.bundle_status,
-                "bundleManifest": artifact.bundle_manifest,
             },
         }
 
@@ -315,15 +305,6 @@ class StageMaterialTools:
                     material_ref,
                     workspace,
                 )
-            if artifact.kind.endswith("-bundle"):
-                if "member" in material_ref:
-                    return self._read_bundle_member_material(
-                        request_id,
-                        artifact,
-                        path,
-                        material_ref,
-                    )
-                return self._read_bundle_material(request_id, artifact, path)
         except (BadZipFile, OSError, KeyError, ValueError) as exc:
             return {
                 "requestId": request_id,
@@ -471,100 +452,6 @@ class StageMaterialTools:
             "kind": artifact.kind,
             "member": member_payload,
         }
-
-    def _read_bundle_material(self, request_id: str | None, artifact, path: Path) -> dict:
-        payload = {
-            "requestId": request_id,
-            "status": "readable",
-            "artifactId": artifact.id,
-            "kind": artifact.kind,
-            "bundleManifest": artifact.bundle_manifest,
-        }
-        with ZipFile(path, "r") as archive:
-            members = archive.namelist()[:50]
-            manifest = self._bundle_manifest(archive, artifact.bundle_manifest)
-            payload["bundleManifest"] = manifest
-            payload["members"] = members
-            primary = _manifest_member_entry(manifest, "primary")
-            if primary is not None:
-                payload["primary"] = self._read_manifest_member(archive, primary)
-            carried_scenario = _manifest_member_entry(manifest, "carriedScenario")
-            if carried_scenario is not None:
-                payload["carriedScenario"] = self._read_manifest_member(
-                    archive,
-                    carried_scenario,
-                )
-            live_save = _manifest_member_entry(manifest, "liveSave")
-            if live_save is not None:
-                payload["liveSave"] = self._read_manifest_member(archive, live_save)
-        return payload
-
-    def _read_bundle_member_material(
-        self,
-        request_id: str | None,
-        artifact,
-        path: Path,
-        material_ref: dict,
-    ) -> dict:
-        requested_member = material_ref.get("member")
-        member = _safe_zip_member(requested_member)
-        if member is None:
-            return {
-                "requestId": request_id,
-                "status": "unreadable",
-                "artifactId": artifact.id,
-                "kind": artifact.kind,
-                "member": requested_member,
-                "error": "invalid member path",
-            }
-        with ZipFile(path, "r") as archive:
-            manifest = self._bundle_manifest(archive, artifact.bundle_manifest)
-            declared = _declared_bundle_members(manifest)
-            declared_as = declared.get(member)
-            if declared_as is None:
-                return {
-                    "requestId": request_id,
-                    "status": "unreadable",
-                    "artifactId": artifact.id,
-                    "kind": artifact.kind,
-                    "member": member,
-                    "error": "bundle member is not declared by manifest",
-                }
-            if member not in archive.namelist():
-                return {
-                    "requestId": request_id,
-                    "status": "missing",
-                    "artifactId": artifact.id,
-                    "kind": artifact.kind,
-                    "member": member,
-                    "declaredAs": declared_as,
-                }
-            offset = _non_negative_int(material_ref.get("offset"), default=0)
-            limit = _positive_int(
-                material_ref.get("limit"),
-                default=_BUNDLE_TEXT_MEMBER_LIMIT,
-            )
-            return {
-                "requestId": request_id,
-                "status": "readable",
-                "artifactId": artifact.id,
-                "kind": artifact.kind,
-                "member": self._read_zip_member(
-                    archive,
-                    member,
-                    declared_as=declared_as,
-                    offset=offset,
-                    limit=limit,
-                ),
-            }
-
-    def _bundle_manifest(self, archive: ZipFile, stored_manifest: dict | None) -> dict | None:
-        if isinstance(stored_manifest, dict):
-            return stored_manifest
-        if "manifest.json" not in archive.namelist():
-            return None
-        loaded = json.loads(archive.read("manifest.json").decode("utf-8"))
-        return loaded if isinstance(loaded, dict) else None
 
     def _read_manifest_member(self, archive: ZipFile, entry: dict) -> dict:
         member = _safe_zip_member(entry.get("file"))
@@ -881,10 +768,8 @@ def _contract_name(value) -> str:
     normalized = value.strip().casefold().replace("_", "-")
     aliases = {
         "scenario": "scenario-to-prepare",
-        "scenario-bundle": "scenario-to-prepare",
         "scenario-to-prepare": "scenario-to-prepare",
         "prepared": "prepared-to-run",
-        "prepared-bundle": "prepared-to-run",
         "prepared-to-run": "prepared-to-run",
     }
     return aliases.get(normalized, normalized or "any")
@@ -903,23 +788,19 @@ def _artifact_matches_contract(
     artifact_root: Path,
 ) -> bool:
     if contract == "scenario-to-prepare":
-        if artifact.kind == "artifact-package":
-            return _artifact_package_matches_contract(
-                artifact,
-                SCENARIO_TO_PREPARE_V2,
-                workspace,
-                artifact_root,
-            )
-        return artifact_satisfies_bundle_contract(artifact, SCENARIO_TO_PREPARE)
+        return artifact.kind == "artifact-package" and _artifact_package_matches_contract(
+            artifact,
+            SCENARIO_TO_PREPARE_V2,
+            workspace,
+            artifact_root,
+        )
     if contract == "prepared-to-run":
-        if artifact.kind == "artifact-package":
-            return _artifact_package_matches_contract(
-                artifact,
-                PREPARED_SESSION_TO_RUN_V2,
-                workspace,
-                artifact_root,
-            )
-        return artifact_satisfies_bundle_contract(artifact, PREPARED_TO_RUN)
+        return artifact.kind == "artifact-package" and _artifact_package_matches_contract(
+            artifact,
+            PREPARED_SESSION_TO_RUN_V2,
+            workspace,
+            artifact_root,
+        )
     return True
 
 
@@ -983,53 +864,6 @@ def _material_result_member(result: dict) -> str | None:
     if isinstance(member, str) and member.strip():
         return member.strip()
     return None
-
-
-def _manifest_member_entry(manifest: dict | None, key: str) -> dict | None:
-    if not isinstance(manifest, dict):
-        return None
-    entry = manifest.get(key)
-    if not isinstance(entry, dict):
-        return None
-    if not isinstance(entry.get("file"), str):
-        return None
-    return entry
-
-
-def _declared_bundle_members(manifest: dict | None) -> dict[str, str]:
-    if not isinstance(manifest, dict):
-        return {}
-    declared: dict[str, str] = {}
-    _add_declared_member(declared, "index.md", "index")
-    for key in ("primary", "carriedScenario", "liveSave"):
-        entry = manifest.get(key)
-        if isinstance(entry, dict):
-            _add_declared_member(declared, entry.get("file"), key)
-    for index, dependency in enumerate(manifest.get("vendoredDependencies") or []):
-        if not isinstance(dependency, dict):
-            continue
-        _add_declared_member(
-            declared,
-            dependency.get("file"),
-            f"vendoredDependencies[{index}].file",
-        )
-        for member_index, member in enumerate(dependency.get("members") or []):
-            _add_declared_member(
-                declared,
-                member,
-                f"vendoredDependencies[{index}].members[{member_index}]",
-            )
-    for index, shard in enumerate(manifest.get("shards") or []):
-        if isinstance(shard, dict):
-            _add_declared_member(declared, shard.get("file"), f"shards[{index}].file")
-    return declared
-
-
-def _add_declared_member(declared: dict[str, str], value, label: str) -> None:
-    member = _safe_zip_member(value)
-    if member is None:
-        return
-    declared.setdefault(member, label)
 
 
 def _safe_zip_member(value) -> str | None:
@@ -1107,8 +941,6 @@ def _candidate_view(artifact, workspace: dict, artifact_root: Path) -> dict:
             ),
         }
         candidate.update(_without_none(package_fields))
-    else:
-        candidate["bundleStatus"] = artifact.bundle_status
     return candidate
 
 
@@ -1117,30 +949,10 @@ def _candidate_manifest_summary(
     workspace: dict,
     artifact_root: Path,
 ) -> dict | None:
-    if artifact.kind == "artifact-package":
-        manifest = _artifact_package_manifest_json(artifact, artifact_root)
-        return _artifact_package_manifest_summary(manifest)
-    return _manifest_summary(artifact.bundle_manifest)
-
-
-def _manifest_summary(manifest: dict | None) -> dict | None:
-    if not isinstance(manifest, dict):
+    if artifact.kind != "artifact-package":
         return None
-    if manifest.get("artifactFormatVersion") == "1.0":
-        return _artifact_package_manifest_summary(manifest)
-    primary = manifest.get("primary")
-    primary_role = primary.get("role") if isinstance(primary, dict) else None
-    keys = (
-        "bundleType",
-        "scenarioId",
-        "sessionId",
-        "producedBy",
-        "handoffTo",
-    )
-    summary = {key: manifest[key] for key in keys if key in manifest}
-    if isinstance(primary_role, str) and primary_role.strip():
-        summary["primaryRole"] = primary_role.strip()
-    return summary
+    manifest = _artifact_package_manifest_json(artifact, artifact_root)
+    return _artifact_package_manifest_summary(manifest)
 
 
 def _artifact_package_manifest_json(artifact, artifact_root: Path) -> dict | None:

@@ -22,11 +22,8 @@ def _register_artifact(tmp_path, package_path):
                 path=str(package_path),
                 sha256="0" * 64,
                 size_bytes=package_path.stat().st_size,
-                schema_name=None,
                 validation_status="valid",
                 validation_report=None,
-                bundle_status="not-bundle",
-                bundle_manifest=None,
                 source={"type": "test"},
             ),
         )

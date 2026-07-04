@@ -6,10 +6,6 @@ from trpg_service.build_workbench.playability import playability_readiness
 from trpg_service.build_workbench.seal_policy import BuildSealPolicy
 from trpg_service.stage_sessions.workspace_state import build_workbench
 
-
-VALID_ARTIFACT_STATUSES = {"valid", "skipped"}
-
-
 def build_workbench_readiness(workspace, product_type) -> dict:
     workspace = workspace if isinstance(workspace, dict) else {}
     product_type = product_type if isinstance(product_type, str) else ""
@@ -75,7 +71,8 @@ def _material_readiness(workspace: dict) -> tuple[dict, list[dict]]:
                     "materialId": material_id,
                     "artifactId": artifact_id,
                     "status": material.get("status"),
-                    "bundleStatus": material.get("bundleStatus"),
+                    "packageFormatVersion": material.get("packageFormatVersion"),
+                    "packageKind": material.get("packageKind"),
                 }
             )
     return (
@@ -150,8 +147,6 @@ def _parse_iso(value) -> datetime | None:
 def _artifact_verified(material: dict) -> bool:
     if material.get("status") != "verified":
         return False
-    if material.get("bundleStatus") in VALID_ARTIFACT_STATUSES:
-        return True
     return (
         material.get("packageFormatVersion") == "1.0"
         and material.get("packageKind") == "artifact-package"

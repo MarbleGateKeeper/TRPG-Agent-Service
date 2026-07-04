@@ -9,10 +9,6 @@ from zipfile import BadZipFile
 
 from sqlalchemy.engine import Engine
 
-from trpg_service.artifacts.contracts import (
-    SCENARIO_TO_PREPARE,
-    artifact_satisfies_bundle_contract,
-)
 from trpg_service.artifacts.hashing import sha256_file
 from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
@@ -54,7 +50,6 @@ class StagePrepareBundleTools:
     engine: Engine
     artifact_root: Path
     validation_bridge: object | None = None
-    bundle_bridge: object | None = None
 
     def tool_handlers(self) -> dict:
         return {"seal_prepared_bundle": self.seal_prepared_bundle}
@@ -94,7 +89,6 @@ class StagePrepareBundleTools:
                     "artifactId": source_artifact_id,
                     "kind": source_artifact.kind,
                     "domainType": source_artifact.domain_type,
-                    "bundleStatus": source_artifact.bundle_status,
                 }
             if source_artifact.path.startswith("memory://"):
                 return {
@@ -139,7 +133,7 @@ class StagePrepareBundleTools:
                 if isinstance(readiness_error, dict):
                     return {"ok": False, **readiness_error}
                 return {"ok": False, "reason": readiness_error}
-            if self.validation_bridge is None or self.bundle_bridge is None:
+            if self.validation_bridge is None:
                 return {"ok": False, "reason": "missing_validation_bridge"}
 
             session_scenario_id = (session_doc.get("meta") or {}).get("scenarioId")
@@ -347,21 +341,19 @@ class StagePrepareBundleTools:
         return {"ok": result.ok, "errors": result.errors}
 
     def _source_satisfies_scenario_to_prepare(self, artifact) -> bool:
-        if artifact.kind == "artifact-package":
-            if artifact.path.startswith("memory://"):
-                return False
-            try:
-                reader = ArtifactPackageReader(
-                    artifact_abs_path(artifact, self.artifact_root)
-                )
-                return package_satisfies_contract(
-                    reader,
-                    SCENARIO_TO_PREPARE_V2,
-                    _artifact_prepare_audience(artifact),
-                )
-            except OSError:
-                return False
-        return artifact_satisfies_bundle_contract(artifact, SCENARIO_TO_PREPARE)
+        if artifact.kind != "artifact-package" or artifact.path.startswith("memory://"):
+            return False
+        try:
+            reader = ArtifactPackageReader(
+                artifact_abs_path(artifact, self.artifact_root)
+            )
+            return package_satisfies_contract(
+                reader,
+                SCENARIO_TO_PREPARE_V2,
+                _artifact_prepare_audience(artifact),
+            )
+        except OSError:
+            return False
 
     def _readiness_error(
         self,
@@ -861,11 +853,8 @@ class StagePrepareBundleTools:
             path=relative_artifact_path(path, self.artifact_root),
             sha256=sha256_file(path),
             size_bytes=path.stat().st_size,
-            schema_name=None,
             validation_status=validation_report.get("status") or "skipped",
             validation_report=validation_report,
-            bundle_status="valid",
-            bundle_manifest=None,
             package_format_version=manifest.get("artifactFormatVersion"),
             package_kind=manifest.get("packageKind"),
             domain_type=manifest.get("domainType"),

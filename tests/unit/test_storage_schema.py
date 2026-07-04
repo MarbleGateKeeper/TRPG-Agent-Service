@@ -264,7 +264,7 @@ def test_artifact_path_stored_relative(tmp_path):
     registry = ArtifactRegistry(
         artifact_root,
         validation_bridge=None,
-        bundle_bridge=None,
+        
     )
 
     with session_scope(engine) as session:

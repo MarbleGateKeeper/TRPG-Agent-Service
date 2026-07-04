@@ -8,11 +8,6 @@ from pathlib import Path
 from typing import Any
 from zipfile import BadZipFile, LargeZipFile, ZipFile, is_zipfile
 
-from trpg_service.artifacts.types import (
-    MAX_BUNDLE_MANIFEST_BYTES,
-    MAX_BUNDLE_MANIFEST_COMPRESSION_RATIO,
-    _MANIFEST_COMPRESSION_RATIO_MIN_BYTES,
-)
 from trpg_service.artifact_packages.ai_index import (
     read_plan_for_profile,
     resolve_read_plan,
@@ -51,6 +46,9 @@ LEGACY_REQUIRED_ROOT_FILES = (
 )
 REQUIRED_ROOT_FILES = (V2_ROOT_FILE,)
 ROOT_METADATA_FILES = (V2_ROOT_FILE, *LEGACY_REQUIRED_ROOT_FILES)
+MAX_ROOT_METADATA_BYTES = 1024 * 1024
+MAX_ROOT_METADATA_COMPRESSION_RATIO = 200
+_ROOT_METADATA_COMPRESSION_RATIO_MIN_BYTES = 64 * 1024
 MAX_MEMBER_PAYLOAD_BYTES = 32 * 1024 * 1024
 MAX_MEMBER_COMPRESSION_RATIO = 200
 _MEMBER_COMPRESSION_RATIO_MIN_BYTES = 64 * 1024
@@ -183,18 +181,18 @@ def _wrap_parse_error(reason: str, root_file: str, error: Exception) -> Artifact
 
 
 def _reject_unsafe_root_metadata(info) -> None:
-    if info.file_size > MAX_BUNDLE_MANIFEST_BYTES:
+    if info.file_size > MAX_ROOT_METADATA_BYTES:
         raise ArtifactPackageError(
-            reason="bundle_manifest_too_large",
+            reason="root_metadata_too_large",
             detail=f"{info.filename} is too large",
         )
     if (
-        info.file_size > _MANIFEST_COMPRESSION_RATIO_MIN_BYTES
+        info.file_size > _ROOT_METADATA_COMPRESSION_RATIO_MIN_BYTES
         and info.compress_size > 0
-        and info.file_size / info.compress_size > MAX_BUNDLE_MANIFEST_COMPRESSION_RATIO
+        and info.file_size / info.compress_size > MAX_ROOT_METADATA_COMPRESSION_RATIO
     ):
         raise ArtifactPackageError(
-            reason="bundle_manifest_compression_ratio_too_high",
+            reason="root_metadata_compression_ratio_too_high",
             detail=f"{info.filename} compression ratio is too high",
         )
 

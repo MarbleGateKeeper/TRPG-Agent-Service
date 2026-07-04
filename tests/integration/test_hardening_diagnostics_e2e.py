@@ -17,6 +17,7 @@ from trpg_service.storage.repositories import (
     get_artifact,
 )
 from trpg_service.storage.run_artifacts import register_next_run_after_turn
+from tests.unit.test_run_artifacts import create_run_from_state as _create_v2_run_from_state
 
 
 PRIVATE_SENTINEL = "PRIVATE_SENTINEL_NEVER_LEAK"
@@ -57,31 +58,17 @@ def _base_run_state() -> dict:
 
 
 def _create_run_from_state(session, tmp_path, run_state: dict):
-    current_run = tmp_path / "NeverLeakLocal" / "current.run.json"
-    current_run.parent.mkdir()
-    current_run.write_text(json.dumps(run_state, ensure_ascii=False), encoding="utf-8")
-    artifact = add_artifact(
+    run, artifact = _create_v2_run_from_state(
         session,
-        ArtifactRecord(
-            kind="run-json",
-            project_id=None,
-            path=str(current_run),
-            sha256="8" * 64,
-            size_bytes=current_run.stat().st_size,
-            schema_name="run-state",
-            validation_status="valid",
-            validation_report=None,
-            bundle_status="not-bundle",
-            bundle_manifest=None,
-            source={
-                "type": "test",
-                "localPath": LOCAL_PATH_SENTINEL,
-                "full_prompt": PROMPT_SENTINEL,
-            },
-        ),
+        tmp_path / "NeverLeakLocal",
+        run_state,
     )
-    table = create_table(session, name="Table")
-    return create_run(session, table_id=table.id, current_run_artifact_id=artifact.id)
+    artifact.source = {
+        "type": "test",
+        "localPath": LOCAL_PATH_SENTINEL,
+        "full_prompt": PROMPT_SENTINEL,
+    }
+    return run
 
 
 def _playability_records(draft_id: str, draft_version: int, content_hash: str) -> dict:

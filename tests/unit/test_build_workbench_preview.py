@@ -322,11 +322,15 @@ def test_preview_includes_downloadable_artifacts_with_retention():
                     "id": "art_scenario",
                     "sha256": "c" * 64,
                     "sizeBytes": 789,
-                    "bundleManifest": {
-                        "bundleType": "scenario",
-                        "producedBy": "build",
-                        "handoffTo": "prepare",
-                        "primary": {"role": "scenario", "file": "dragon.scn.json"},
+                    "manifest": {
+                        "artifactFormatVersion": "1.0",
+                        "packageKind": "artifact-package",
+                        "domainType": "scenario",
+                        "schemaVersion": "1.0",
+                        "id": "scenario.dragon",
+                        "title": "Dragon Scenario",
+                        "primaryMemberId": "scenario.main",
+                        "stage": {"producedBy": "build", "handoffTo": "prepare"},
                     },
                 }
             },
@@ -364,10 +368,15 @@ def test_preview_includes_downloadable_artifacts_with_retention():
         {
             "artifactId": "art_scenario",
             "manifestSummary": {
-                "bundleType": "scenario",
-                "producedBy": "build",
-                "handoffTo": "prepare",
-                "primary": {"role": "scenario", "file": "dragon.scn.json"},
+                "artifactFormatVersion": "1.0",
+                "packageKind": "artifact-package",
+                "domainType": "scenario",
+                "schemaVersion": "1.0",
+                "id": "scenario.dragon",
+                "title": "Dragon Scenario",
+                "primaryMemberId": "scenario.main",
+                "stageProducedBy": "build",
+                "stageHandoffTo": "prepare",
             },
             "sha256": "c" * 64,
             "sizeBytes": 789,
@@ -659,12 +668,18 @@ def test_preview_redacts_internal_paths_from_frontend_visible_payloads():
                     "sha256": "f" * 64,
                     "sizeBytes": 100,
                     "path": r"F:\private\artifact.zip",
-                    "bundleManifest": {
-                        "bundleType": "scenario",
-                        "primary": {
-                            "role": "scenario",
-                            "file": "safe.scn.json",
-                            "path": r"F:\private\unsafe.scn.json",
+                    "manifest": {
+                        "artifactFormatVersion": "1.0",
+                        "packageKind": "artifact-package",
+                        "domainType": "scenario",
+                        "schemaVersion": "1.0",
+                        "id": "scenario.pathy",
+                        "title": "Pathy Scenario",
+                        "primaryMemberId": "scenario.main",
+                        "stage": {
+                            "producedBy": "build",
+                            "handoffTo": "prepare",
+                            "path": r"F:\private\stage.json",
                         },
                         "sourcePath": r"F:\private\manifest-source.zip",
                     },
@@ -691,9 +706,16 @@ def test_preview_redacts_internal_paths_from_frontend_visible_payloads():
     assert _forbidden_keys(preview["downloads"]) == []
     assert _forbidden_keys(preview["ledgers"]) == []
     assert _forbidden_keys(preview["readiness"]) == []
-    assert preview["downloads"][0]["manifestSummary"]["primary"] == {
-        "role": "scenario",
-        "file": "safe.scn.json",
+    assert preview["downloads"][0]["manifestSummary"] == {
+        "artifactFormatVersion": "1.0",
+        "packageKind": "artifact-package",
+        "domainType": "scenario",
+        "schemaVersion": "1.0",
+        "id": "scenario.pathy",
+        "title": "Pathy Scenario",
+        "primaryMemberId": "scenario.main",
+        "stageProducedBy": "build",
+        "stageHandoffTo": "prepare",
     }
 
 

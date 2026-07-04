@@ -68,7 +68,6 @@ SAFE_SOURCE_METADATA_KEYS = (
     "artifactId",
     "kind",
     "domainType",
-    "bundleStatus",
     "packageKind",
     "packageId",
     "packageFormatVersion",

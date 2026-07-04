@@ -265,9 +265,9 @@ def _public_proposal(proposal: dict) -> dict:
 
 
 def _artifact_manifest_summary(artifact) -> dict | None:
-    if artifact.kind == "artifact-package":
-        return _manifest_summary(artifact.manifest)
-    return _manifest_summary(artifact.bundle_manifest)
+    if artifact.kind != "artifact-package":
+        return None
+    return _manifest_summary(artifact.manifest)
 
 
 def _manifest_summary(manifest: dict | None) -> dict | None:

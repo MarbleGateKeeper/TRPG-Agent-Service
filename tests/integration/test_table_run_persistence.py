@@ -18,11 +18,8 @@ def prepared_bundle_artifact() -> ArtifactRecord:
         path="memory://prepared.zip",
         sha256="0" * 64,
         size_bytes=1,
-        schema_name=None,
         validation_status="skipped",
         validation_report=None,
-        bundle_status="valid",
-        bundle_manifest=None,
         source={"type": "imported-local", "sourcePath": "memory://prepared.zip"},
     )
 

@@ -7,8 +7,7 @@ from pydantic import BaseModel, Field
 from trpg_service.api.auth import require_admin_token
 from trpg_service.api.multipart import parse_multipart_request
 from trpg_service.artifacts.registry import ArtifactRegistry
-from trpg_service.artifacts.types import ArtifactPackageUnsupported, BundleManifestRejected
-from trpg_service.engine_bridge.bundle import BundleBridge
+from trpg_service.artifacts.types import ArtifactPackageUnsupported
 from trpg_service.engine_bridge.validate import ValidationBridge
 from trpg_service.skill_source.loader import SkillSourceError, SkillSourceLoader
 from trpg_service.storage.db import session_scope
@@ -58,20 +57,7 @@ def artifact_payload(artifact) -> dict:
         "manifest": _safe_manifest(artifact.manifest),
         "source": source,
     }
-    if _include_legacy_bundle_fields(artifact):
-        payload["bundleStatus"] = artifact.bundle_status
-        payload["bundleManifest"] = artifact.bundle_manifest
     return payload
-
-
-def _include_legacy_bundle_fields(artifact) -> bool:
-    if artifact.kind == "artifact-package":
-        return False
-    if artifact.kind != "artifact-package" and artifact.kind.endswith("-bundle"):
-        return True
-    if artifact.bundle_manifest is not None:
-        return True
-    return artifact.bundle_status not in {None, "not-bundle"}
 
 
 def _safe_manifest(value):
@@ -141,7 +127,6 @@ def import_artifact(payload: ImportArtifactRequest, request: Request) -> dict:
     registry = ArtifactRegistry(
         artifact_root=settings.trpg_artifact_root,
         validation_bridge=ValidationBridge(settings.trpg_skill_source),
-        bundle_bridge=BundleBridge(settings.trpg_skill_source),
     )
     with session_scope(request.app.state.engine) as session:
         try:
@@ -151,8 +136,6 @@ def import_artifact(payload: ImportArtifactRequest, request: Request) -> dict:
                 status_code=400,
                 detail={"code": exc.reason, "detail": exc.detail},
             ) from exc
-        except BundleManifestRejected as exc:
-            raise HTTPException(status_code=413, detail=str(exc)) from exc
         return _safe_artifact_payload(artifact)
 
 
@@ -168,7 +151,6 @@ async def upload_artifact(request: Request) -> dict:
     registry = ArtifactRegistry(
         artifact_root=settings.trpg_artifact_root,
         validation_bridge=ValidationBridge(settings.trpg_skill_source),
-        bundle_bridge=BundleBridge(settings.trpg_skill_source),
     )
     with TemporaryDirectory(prefix="artifact-upload-", dir=settings.trpg_artifact_root) as temp_dir:
         source_path = _write_upload_to_temp_file(file.filename, file.content, Path(temp_dir))
@@ -189,8 +171,6 @@ async def upload_artifact(request: Request) -> dict:
                     status_code=400,
                     detail={"code": exc.reason, "detail": exc.detail},
                 ) from exc
-            except BundleManifestRejected as exc:
-                raise HTTPException(status_code=413, detail=str(exc)) from exc
             return _safe_artifact_payload(artifact)
 
 

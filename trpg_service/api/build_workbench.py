@@ -46,7 +46,6 @@ from trpg_service.build_workbench.tokens import BuildWorkbenchTokenService
 from trpg_service.build_workbench.workspace_view import (
     patch_proposals as workspace_patch_proposals,
 )
-from trpg_service.engine_bridge.bundle import BundleBridge
 from trpg_service.engine_bridge.rule_package import RulePackageVerificationBridge
 from trpg_service.engine_bridge.validate import ValidationBridge
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
@@ -73,7 +72,6 @@ def _material_service(request: Request) -> BuildWorkbenchMaterialService:
         request.app.state.engine,
         artifact_root=settings.trpg_artifact_root,
         validation_bridge=ValidationBridge(settings.trpg_skill_source),
-        bundle_bridge=BundleBridge(settings.trpg_skill_source),
         lifecycle=getattr(session_service, "lifecycle", None),
     )
 
@@ -109,7 +107,6 @@ def _bundle_tools(request: Request) -> StageBuildBundleTools:
         engine=request.app.state.engine,
         artifact_root=settings.trpg_artifact_root,
         validation_bridge=ValidationBridge(settings.trpg_skill_source),
-        bundle_bridge=BundleBridge(settings.trpg_skill_source),
         rule_package_verification_bridge=RulePackageVerificationBridge(
             settings.trpg_skill_source
         ),
@@ -714,12 +711,7 @@ async def upload_material(request: Request) -> dict:
         detail = str(exc)
         status_code = (
             413
-            if detail
-            in {
-                "upload_too_large",
-                "bundle_manifest_too_large",
-                "bundle_manifest_compression_ratio_too_high",
-            }
+            if detail == "upload_too_large"
             else 400
         )
         raise HTTPException(status_code=status_code, detail=detail) from exc

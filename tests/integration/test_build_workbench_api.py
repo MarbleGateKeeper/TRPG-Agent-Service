@@ -45,6 +45,7 @@ from trpg_service.storage.models import (
     StageSessionRecord,
 )
 from trpg_service.storage.repositories import add_artifact, list_stage_session_events
+from tests.support.packages import write_v2_scenario_package
 from trpg_service.stage_sessions.types import StageSessionResult
 
 
@@ -1792,16 +1793,9 @@ def test_sealed_token_can_download_until_retention_expires(tmp_path):
                 path=str(artifact_file),
                 sha256="5" * 64,
                 size_bytes=len(artifact_bytes),
-                schema_name=None,
                 validation_status="valid",
                 validation_report=None,
-                bundle_status="valid",
-                bundle_manifest={
-                    "bundleType": "scenario",
-                    "producedBy": "build",
-                    "handoffTo": "prepare",
-                    "primary": {"role": "scenario", "file": "sealed.scn.json"},
-                },
+                
                 source={
                     "type": "build-world-stage",
                     "stageSessionId": "stg_workbench_api",
@@ -1846,11 +1840,9 @@ def test_download_endpoint_requires_owner_cookie(tmp_path):
                 path=str(artifact_file),
                 sha256="2" * 64,
                 size_bytes=len(b"downloadable bytes"),
-                schema_name=None,
                 validation_status="skipped",
                 validation_report=None,
-                bundle_status="valid",
-                bundle_manifest={"bundleType": "prepared", "producedBy": "prepare"},
+                
                 source={
                     "type": "build-world-stage",
                     "stageSessionId": "stg_workbench_api",
@@ -1890,11 +1882,9 @@ def test_download_endpoint_maps_lifecycle_expiry_to_gone(tmp_path):
                 path=str(artifact_file),
                 sha256="3" * 64,
                 size_bytes=len(b"downloadable bytes"),
-                schema_name=None,
                 validation_status="skipped",
                 validation_report=None,
-                bundle_status="valid",
-                bundle_manifest={"bundleType": "prepared", "producedBy": "prepare"},
+                
                 source={
                     "type": "build-world-stage",
                     "stageSessionId": "stg_workbench_api",
@@ -1947,11 +1937,9 @@ def test_download_endpoint_maps_archived_workbench_to_gone(tmp_path):
                 path=str(artifact_file),
                 sha256="4" * 64,
                 size_bytes=len(b"downloadable bytes"),
-                schema_name=None,
                 validation_status="skipped",
                 validation_report=None,
-                bundle_status="valid",
-                bundle_manifest={"bundleType": "prepared", "producedBy": "prepare"},
+                
                 source={
                     "type": "build-world-stage",
                     "stageSessionId": "stg_workbench_api",
@@ -2056,26 +2044,22 @@ def test_workbench_attach_reference_material_from_json_records_selection(tmp_pat
         assert record.workspace["buildWorkbench"]["selectedMaterialIds"] == [material_id]
 
 
-def test_workbench_upload_scenario_bundle_registers_artifact(tmp_path):
+def test_workbench_upload_scenario_package_registers_artifact(tmp_path):
     client = make_client(tmp_path)
     create_stage_session(client)
     token = issue_owner_token(client)
-    manifest = {
-        "bundleType": "scenario",
-        "schemaVersion": "0.1",
-        "scenarioId": "observatory",
-        "producedBy": "build",
-        "handoffTo": "prepare",
-        "primary": {"role": "scenario", "file": "observatory.scn.json"},
-    }
+    package = write_v2_scenario_package(
+        tmp_path / "incoming" / "observatory-package",
+        scenario={"meta": {"scenarioId": "observatory", "title": "Observatory"}},
+    )
 
     response = client.post(
         "/build-workbench/api/materials/upload",
         data={"stageSessionId": "stg_workbench_api", "ownerUserId": "owner-200"},
         files={
             "file": (
-                "observatory.scenario-bundle.zip",
-                make_bundle_bytes(manifest),
+                package.name,
+                package.read_bytes(),
                 "application/zip",
             )
         },
@@ -2086,8 +2070,10 @@ def test_workbench_upload_scenario_bundle_registers_artifact(tmp_path):
     payload = response.json()
     assert payload["material"]["status"] == "verified"
     assert payload["material"]["artifactId"].startswith("art_")
-    assert payload["artifact"]["bundleManifest"] == manifest
-    assert payload["artifact"]["kind"] == "scenario-bundle"
+    assert payload["artifact"]["kind"] == "artifact-package"
+    assert payload["artifact"]["domainType"] == "scenario"
+    assert payload["artifact"]["stageProducedBy"] == "build"
+    assert payload["artifact"]["stageHandoffTo"] == "prepare"
     assert payload["artifact"]["source"]["stageSessionId"] == "stg_workbench_api"
     assert payload["artifact"]["source"]["ownerUserId"] == "owner-200"
     assert payload["artifact"]["source"]["groupId"] == "group-100"
@@ -2157,16 +2143,9 @@ def test_download_endpoint_streams_file_without_local_path_leak(tmp_path):
                 path=str(artifact_file),
                 sha256="2" * 64,
                 size_bytes=len(b"downloadable bytes"),
-                schema_name=None,
                 validation_status="skipped",
                 validation_report=None,
-                bundle_status="valid",
-                bundle_manifest={
-                    "bundleType": "prepared",
-                    "producedBy": "prepare",
-                    "handoffTo": "run",
-                    "primary": {"role": "session", "file": "observatory.session.json"},
-                },
+                
                 source={
                     "type": "build-world-stage",
                     "stageSessionId": "stg_workbench_api",
@@ -2241,8 +2220,10 @@ def test_workbench_upload_rejects_oversized_bundle_manifest(tmp_path):
         headers=owner_headers(token),
     )
 
-    assert response.status_code == 413
-    assert response.json()["detail"] == "bundle_manifest_too_large"
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["material"]["status"] == "stored"
+    assert "artifact" not in payload
 
 
 def test_workbench_frontend_wires_mutating_controls_to_api():

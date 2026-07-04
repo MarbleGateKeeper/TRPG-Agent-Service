@@ -295,12 +295,8 @@ def current_run_state_path(artifact_path_resolver, artifact_ids: list[str]) -> P
 
 
 def _is_prepared_handoff_artifact(artifact) -> bool:
-    if artifact.kind == "prepared-bundle":
-        return True
     return artifact.kind == "artifact-package" and artifact.domain_type == "prepared-session"
 
 
 def _is_run_state_artifact(artifact) -> bool:
-    if artifact.kind == "run-json":
-        return True
     return artifact.kind == "artifact-package" and artifact.domain_type == "run-state"

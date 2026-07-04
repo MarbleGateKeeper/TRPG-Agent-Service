@@ -132,6 +132,104 @@ def write_v2_prepared_session_fixture(
     return ArtifactPackageWriter(bundle_path.parent).write(spec, file_name=bundle_path.name)
 
 
+def write_v2_scenario_fixture(
+    bundle_path: Path,
+    *,
+    source: dict,
+    scenario: dict,
+    created_at: datetime,
+) -> WrittenArtifactPackage:
+    lobby = {
+        "title": "Observatory",
+        "briefSpoilerFree": scenario.get("playerSetup", {}).get(
+            "briefSpoilerFree",
+            "The old observatory waits.",
+        ),
+    }
+    player_setup = scenario.get("playerSetup") or {}
+    manifest = ArtifactManifest(
+        artifact_format_version=ARTIFACT_FORMAT_VERSION,
+        package_kind="artifact-package",
+        domain_type="scenario",
+        schema_version="0.1",
+        id="scenario.observatory",
+        title="Observatory Scenario",
+        stage=PackageStage(produced_by="build", handoff_to="prepare"),
+        primary_member_id="scenario.main",
+        created_at=created_at,
+        source=source,
+        capabilities={
+            "scenario": {
+                "mainMemberId": "scenario.main",
+                "lobbyMemberId": "scenario.lobby",
+                "playerSetupMemberId": "scenario.player-setup",
+            }
+        },
+        dependencies=(),
+    )
+    spec = ArtifactPackageSpec(
+        manifest=manifest,
+        members=[
+            _member(
+                "scenario.main",
+                "scenario",
+                "content/scenario.json",
+                "Scenario source.",
+                audiences=_group(),
+            ),
+            _member(
+                "scenario.lobby",
+                "scenario-lobby",
+                "content/lobby.json",
+                "Lobby-facing scenario preview.",
+                audiences=_group(),
+            ),
+            _member(
+                "scenario.player-setup",
+                "scenario-player-setup",
+                "content/player-setup.json",
+                "Player setup guidance.",
+                audiences=_group(),
+            ),
+            _member(
+                "validation.scenario",
+                "validation-report",
+                "audit/validation-scenario.json",
+                "Scenario validation report.",
+                audiences=_audit(),
+            ),
+        ],
+        read_profiles={
+            "prepare": ReadProfile(
+                read=(
+                    ReadPlanEntry(ref="scenario.lobby", inline="full", max_tokens=1200),
+                    ReadPlanEntry(
+                        ref="scenario.player-setup",
+                        inline="full",
+                        max_tokens=1200,
+                    ),
+                    ReadPlanEntry(ref="scenario.main", inline="summary"),
+                ),
+                forbidden=("audit.*",),
+            ),
+            "audit": ReadProfile(
+                read=(ReadPlanEntry(ref="validation.scenario", inline="full"),),
+            ),
+        },
+        provenance=source,
+        member_contents={
+            "scenario.main": scenario,
+            "scenario.lobby": lobby,
+            "scenario.player-setup": player_setup,
+            "validation.scenario": {
+                "status": "valid",
+                "checks": [{"check": "offline-smoke-fixture", "ok": True}],
+            },
+        },
+    )
+    return ArtifactPackageWriter(bundle_path.parent).write(spec, file_name=bundle_path.name)
+
+
 def _member(
     member_id: str,
     role: str,

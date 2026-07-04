@@ -2,13 +2,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-import json
 from pathlib import Path
 from typing import TYPE_CHECKING
-from zipfile import ZipFile
 
 from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
 from trpg_service.adapters.napcat.onebot_api import onebot_action
+from trpg_service.artifact_packages.models import ArtifactPackageError, AudienceContext
+from trpg_service.artifact_packages.reader import ArtifactPackageReader
 from trpg_service.floor.commands import STRUCTURED_STOP_SIGNALS as _STRUCTURED_STOP_SIGNALS
 from trpg_service.runners.safety_matching import normalize_stop_signal
 
@@ -286,7 +286,10 @@ class SafetyPauseController:
         resolved = None
         if hasattr(self.artifact_path_resolver, "resolve"):
             resolved = self.artifact_path_resolver.resolve(artifact_id)
-            if resolved is None or resolved.kind != "prepared-bundle":
+            if resolved is None or not (
+                resolved.kind == "artifact-package"
+                and resolved.domain_type == "prepared-session"
+            ):
                 return None
             path = resolved.path
         else:
@@ -294,13 +297,13 @@ class SafetyPauseController:
         if path is None:
             return None
         try:
-            with ZipFile(path, "r") as archive:
-                manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
-                session_file = (manifest.get("primary") or {}).get("file")
-                if not session_file:
-                    return None
-                session = json.loads(archive.read(session_file).decode("utf-8"))
-        except (OSError, KeyError, json.JSONDecodeError):
+            reader = ArtifactPackageReader(path)
+            manifest = reader.manifest()
+            session = reader.read_member(
+                manifest.primary_member_id,
+                AudienceContext(roles=frozenset({"group", "gm", "audit"})),
+            ).json
+        except (ArtifactPackageError, OSError, KeyError):
             return None
         safety = session.get("safety") if isinstance(session, dict) else None
         if not isinstance(safety, dict):

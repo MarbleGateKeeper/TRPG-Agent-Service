@@ -43,11 +43,8 @@ def add_artifact_record(app, kind: str, bundle_status: str = "not-bundle") -> st
         path=f"memory://{kind}",
         sha256="3" * 64,
         size_bytes=1,
-        schema_name=None,
         validation_status="valid" if kind.endswith("-json") else "skipped",
         validation_report=None,
-        bundle_status=bundle_status,
-        bundle_manifest=None,
         source={"type": "imported-local", "sourcePath": f"memory://{kind}"},
     )
     with session_scope(app.state.engine) as session:
@@ -68,11 +65,8 @@ def add_run_state_artifact_record(app) -> str:
         path=str(run_state_path),
         sha256="3" * 64,
         size_bytes=run_state_path.stat().st_size,
-        schema_name="run-state",
         validation_status="valid",
         validation_report=None,
-        bundle_status="not-bundle",
-        bundle_manifest=None,
         source={"type": "test", "sourcePath": str(run_state_path)},
     )
     with session_scope(app.state.engine) as session:
@@ -90,11 +84,8 @@ def add_bundle_artifact_record(app, bundle_path: Path, kind: str) -> str:
                 path=str(bundle_path),
                 sha256="6" * 64,
                 size_bytes=bundle_path.stat().st_size,
-                schema_name=None,
                 validation_status="skipped",
                 validation_report=None,
-                bundle_status="not-bundle",
-                bundle_manifest=None,
                 package_format_version=artifact_manifest["artifactFormatVersion"],
                 package_kind=artifact_manifest["packageKind"],
                 domain_type=artifact_manifest["domainType"],
@@ -116,11 +107,8 @@ def add_bundle_artifact_record(app, bundle_path: Path, kind: str) -> str:
         path=str(bundle_path),
         sha256="6" * 64,
         size_bytes=bundle_path.stat().st_size,
-        schema_name=None,
         validation_status="skipped",
         validation_report=None,
-        bundle_status="valid",
-        bundle_manifest=bundle_manifest,
         source={"type": "imported-local", "sourcePath": str(bundle_path)},
     )
     with session_scope(app.state.engine) as session:
@@ -2108,7 +2096,7 @@ def test_napcat_private_safety_signal_pauses_before_run_processing(tmp_path):
     assert app.state.floor_runtime.run_controls[binding["runId"]].safety.active is True
 
 
-def test_napcat_custom_session_stop_signal_waits_for_run_processing(tmp_path):
+def test_napcat_custom_session_stop_signal_pauses_before_run_processing(tmp_path):
     app = create_app(
         settings=Settings(
             trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}",
@@ -2179,17 +2167,22 @@ def test_napcat_custom_session_stop_signal_waits_for_run_processing(tmp_path):
                 "raw_message": "/go",
             }
         )
-        public = receive_run_public_output(websocket)
+        paused = websocket.receive_json()
 
-    assert public["params"]["message"] == "The custom stop word is treated as table input."
-    assert app.state.floor_runtime.messages["857"].text == "I open the red door."
-    assert app.state.floor_runtime.messages["858"].text == "brake"
-    assert app.state.floor_runtime.run_controls.get(binding["runId"]) is None
+    assert paused["action"] == "send_group_msg"
+    assert "安全" in paused["params"]["message"] or "暂停" in paused["params"]["message"]
+    assert "The custom stop word is treated as table input." not in paused["params"]["message"]
+    assert "857" not in app.state.floor_runtime.messages
+    assert "858" not in app.state.floor_runtime.messages
+    safety = app.state.floor_runtime.run_controls[binding["runId"]].safety
+    assert safety.active is True
+    assert safety.signal == "brake"
+    assert safety.channel == "public"
 
 
 def test_napcat_enter_world_command_rejects_non_prepared_bundle(tmp_path):
     app = create_app(settings=Settings(trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}"))
-    scenario_bundle_id = add_artifact_record(app, "scenario-bundle", bundle_status="valid")
+    scenario_bundle_id = add_artifact_record(app, "scenario-bundle", )
     app.state.stage_session_service.provider = SequencedProvider(
         [
             json.dumps(

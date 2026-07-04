@@ -20,11 +20,8 @@ def add_prepared_bundle(app) -> str:
         path="memory://prepared.zip",
         sha256="1" * 64,
         size_bytes=1,
-        schema_name=None,
         validation_status="skipped",
         validation_report=None,
-        bundle_status="valid",
-        bundle_manifest=None,
         source={"type": "imported-local", "sourcePath": "memory://prepared.zip"},
     )
     with session_scope(app.state.engine) as session:

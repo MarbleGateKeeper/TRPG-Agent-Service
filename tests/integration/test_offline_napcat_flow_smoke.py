@@ -11,13 +11,11 @@ def test_offline_napcat_flow_smoke_runs_representative_build_prepare_run(tmp_pat
     assert report["ok"] is True
     assert report["build"]["scenarioBundleId"].startswith("art_")
     assert report["build"]["source"] == "fixture"
-    assert report["build"]["bundleStatus"] == "valid"
     assert report["prepare"]["preparedBundleId"].startswith("art_")
     assert report["prepare"]["source"] == "fixture"
     assert report["prepare"]["sourceScenarioBundleId"] == report["build"][
         "scenarioBundleId"
     ]
-    assert report["prepare"]["bundleStatus"] == "valid"
     prepared_path = Path(report["root"]) / "fixtures" / "observatory.artifact-package.zip"
     with ZipFile(prepared_path) as archive:
         names = set(archive.namelist())

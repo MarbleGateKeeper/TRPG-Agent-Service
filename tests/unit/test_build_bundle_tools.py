@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -7,8 +8,16 @@ from sqlalchemy import select
 from trpg_service.artifacts.hashing import sha256_file
 from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
     ArtifactPackageReader,
+    ArtifactPackageWriter,
     AudienceContext,
+    MemberAudience,
+    PackageStage,
+    ReadPlanEntry,
+    ReadProfile,
 )
 from trpg_service.build_workbench import playability
 from trpg_service.build_workbench.playability import canonical_content_hash
@@ -23,6 +32,7 @@ from trpg_service.storage.db import create_sqlite_engine, create_tables, session
 from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.models import ArtifactRecord, StageSessionRecord
 from trpg_service.storage.repositories import add_artifact
+from tests.support.packages import write_v2_rule_package as write_support_rule_package
 
 
 class BridgeResult:
@@ -200,65 +210,76 @@ def rule_package_draft_with_bodies() -> dict:
 
 
 def write_background_package_bundle(path: Path) -> Path:
-    manifest = {
-        "bundleType": "background-package",
-        "schemaVersion": "0.1",
-        "okfVersion": "0.1",
-        "scenarioId": "old-city",
-        "producedBy": "build",
-        "primary": {"role": "background-package", "file": "old-city.bgpkg.json"},
-        "vendoredDependencies": [],
-        "mustNotContain": ["*.review.md", "*.camp.json"],
-    }
-    with ZipFile(path, "w") as archive:
-        archive.writestr("manifest.json", json.dumps(manifest))
-        archive.writestr("old-city.bgpkg.json", json.dumps(background_package_draft()))
-    return path
+    spec = ArtifactPackageSpec(
+        manifest=ArtifactManifest(
+            artifact_format_version=ARTIFACT_FORMAT_VERSION,
+            package_kind="artifact-package",
+            domain_type="background-package",
+            schema_version="1.0",
+            id="old-city",
+            title="Old City",
+            stage=PackageStage(produced_by="build", handoff_to="none"),
+            primary_member_id="background.main",
+            created_at=datetime(2026, 7, 3, tzinfo=timezone.utc),
+            source={"type": "test-builder"},
+            capabilities={"backgroundPackage": {"mainMemberId": "background.main"}},
+            dependencies=[],
+        ),
+        members=[
+            ArtifactMember(
+                id="background.main",
+                path="content/background-package.json",
+                role="background-package",
+                media_type="application/json",
+                schema="background-package",
+                sha256="",
+                size_bytes=0,
+                summary="Background package.",
+                audiences=(MemberAudience("group"),),
+            )
+        ],
+        read_profiles={
+            "prepare": ReadProfile(
+                read=(ReadPlanEntry(ref="background.main", inline="summary"),)
+            )
+        },
+        provenance={"producingStage": "build"},
+        member_contents={"background.main": background_package_draft()},
+    )
+    return ArtifactPackageWriter(path.parent).write(
+        spec,
+        file_name=path.name,
+    ).path
 
 
 def write_rule_package_bundle(path: Path) -> Path:
-    manifest = {
-        "bundleType": "rule-package",
-        "schemaVersion": "0.1",
-        "okfVersion": "0.1",
-        "scenarioId": "risk-die",
-        "producedBy": "build",
-        "primary": {"role": "rule-engine", "file": "risk-die.ruleengine.json"},
-        "vendoredDependencies": [],
-        "mustNotContain": ["*.review.md", "*.camp.json"],
-    }
-    with ZipFile(path, "w") as archive:
-        archive.writestr("manifest.json", json.dumps(manifest))
-        archive.writestr("risk-die.ruleengine.json", json.dumps(rule_package_draft()))
-        archive.writestr(
-            "engine.py",
-            (
-                "def resolve(request, state):\n"
-                "    return {'ok': True}\n\n"
-                "def run_examples():\n"
-                "    return []\n"
-            ),
-        )
-        archive.writestr("rules.md", "# Risk Die\n")
-        archive.writestr("content/moves.json", json.dumps([{"id": "push"}]))
-    return path
+    return write_support_rule_package(
+        path.parent,
+        package_id="risk-die",
+        controlled_paths=("content/moves.json",),
+    )
 
 
 def add_library_artifact(engine, kind: str, path: Path, manifest: dict) -> str:
+    manifest = ArtifactPackageReader(path).manifest().to_json_dict()
     with session_scope(engine) as session:
         return add_artifact(
             session,
             ArtifactRecord(
-                kind=kind,
+                kind="artifact-package",
                 project_id=None,
                 path=str(path),
                 sha256=sha256_file(path),
                 size_bytes=path.stat().st_size,
-                schema_name=None,
                 validation_status="valid",
                 validation_report={"status": "valid"},
-                bundle_status="valid",
-                bundle_manifest=manifest,
+                package_format_version=manifest["artifactFormatVersion"],
+                package_kind=manifest["packageKind"],
+                domain_type=manifest["domainType"],
+                stage_produced_by=manifest["stage"]["producedBy"],
+                stage_handoff_to=manifest["stage"]["handoffTo"],
+                primary_member_id=manifest["primaryMemberId"],
+                manifest=manifest,
                 source={"type": "test"},
             ),
         ).id
@@ -445,7 +466,6 @@ def scenario_artifacts(engine) -> list[dict]:
                 "id": artifact.id,
                 "kind": artifact.kind,
                 "path": str(artifact_abs_path(artifact, artifact_root)),
-                "bundle_status": artifact.bundle_status,
                 "validation_status": artifact.validation_status,
                 "package_format_version": artifact.package_format_version,
                 "package_kind": artifact.package_kind,
@@ -458,7 +478,6 @@ def scenario_artifacts(engine) -> list[dict]:
                 "owner_user_id": artifact.owner_user_id,
                 "stage_session_id": artifact.stage_session_id,
                 "source": artifact.source,
-                "bundle_manifest": artifact.bundle_manifest,
             }
             for artifact in records
         ]
@@ -479,7 +498,6 @@ def artifacts_of_kind(engine, kind: str) -> list[dict]:
                 "id": artifact.id,
                 "kind": artifact.kind,
                 "path": str(artifact_abs_path(artifact, artifact_root)),
-                "bundle_status": artifact.bundle_status,
                 "validation_status": artifact.validation_status,
                 "package_format_version": artifact.package_format_version,
                 "package_kind": artifact.package_kind,
@@ -492,7 +510,6 @@ def artifacts_of_kind(engine, kind: str) -> list[dict]:
                 "owner_user_id": artifact.owner_user_id,
                 "stage_session_id": artifact.stage_session_id,
                 "source": artifact.source,
-                "bundle_manifest": artifact.bundle_manifest,
             }
             for artifact in records
         ]
@@ -927,7 +944,7 @@ def test_seal_scenario_rejects_unconfirmed_review_blocks(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = workbench_scenario_workspace()
     [first_block, *_] = derive_review_blocks(workspace)
@@ -958,7 +975,7 @@ def test_seal_scenario_rejects_open_patch_proposals(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = workbench_scenario_workspace()
     accept_all_workbench_review_blocks(workspace)
@@ -989,7 +1006,7 @@ def test_seal_scenario_rejects_stale_review_block_hash(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = workbench_scenario_workspace()
     accept_all_workbench_review_blocks(workspace)
@@ -1013,7 +1030,7 @@ def test_seal_scenario_records_sealed_workbench_metadata(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = _ready_workspace_with_current_playability_records()
     workspace["buildWorkbench"]["session"].update(
@@ -1134,12 +1151,11 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
     create_tables(engine)
     validator = RecordingValidationBridge(ok=True)
-    bundle_bridge = RecordingBundleBridge(ok=True)
     tools = StageBuildBundleTools(
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=validator,
-        bundle_bridge=bundle_bridge,
+        
     )
     scenario = scenario_draft()
     scenario["scenes"] = [{"id": "scene.gate", "name": "Dragon Gate"}]
@@ -1229,7 +1245,6 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
     [artifact] = scenario_artifacts(engine)
     assert artifact["id"] == artifact_id
     assert artifact["kind"] == "artifact-package"
-    assert artifact["bundle_status"] == "valid"
     assert artifact["validation_status"] == "valid"
     assert artifact["package_format_version"] == ARTIFACT_FORMAT_VERSION
     assert artifact["package_kind"] == "artifact-package"
@@ -1449,7 +1464,6 @@ def test_seal_scenario_bundle_validates_writes_registers_and_updates_workspace(t
     )
     assert "content/scenario.json" in index_md
     assert validator.calls[0]["path"].name == "dragon-gate.scn.json"
-    assert bundle_bridge.calls == []
 
 
 def test_seal_scenario_bundle_writes_playability_quality_members(tmp_path):
@@ -1459,7 +1473,7 @@ def test_seal_scenario_bundle_writes_playability_quality_members(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = _ready_workspace_with_current_playability_records()
     draft = workspace["draftVersions"][0]
@@ -1615,7 +1629,7 @@ def test_seal_scenario_bundle_rejects_private_quality_summary_without_leaking(
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = _ready_workspace_with_current_playability_records()
     draft = workspace["draftVersions"][0]
@@ -1675,7 +1689,7 @@ def test_seal_scenario_bundle_rejects_private_scope_without_leaking(
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = _ready_workspace_with_current_playability_records()
     draft = workspace["draftVersions"][0]
@@ -1717,7 +1731,7 @@ def test_seal_scenario_bundle_writes_generation_contract_when_present(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = _ready_workspace_with_current_playability_records(
         include_generation_contract=True,
@@ -1767,7 +1781,7 @@ def test_seal_scenario_bundle_keeps_lobby_spoiler_safe_player_setup_separate(tmp
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     scenario = scenario_draft()
     scenario["playerSetup"]["privateSpoiler"] = "The dragon is already awake."
@@ -1814,21 +1828,18 @@ def test_seal_scenario_bundle_vendors_referenced_library_artifacts(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
     create_tables(engine)
     validator = RecordingValidationBridge(ok=True)
-    bundle_bridge = RecordingBundleBridge(ok=True)
     tools = StageBuildBundleTools(
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=validator,
-        bundle_bridge=bundle_bridge,
+        
     )
     background_path = write_background_package_bundle(
-        tmp_path / "old-city.background-package-bundle.zip"
+        tmp_path / "old-city.artifact-package.zip"
     )
-    rule_path = write_rule_package_bundle(tmp_path / "risk-die.rule-package-bundle.zip")
-    with ZipFile(background_path, "r") as archive:
-        background_manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
-    with ZipFile(rule_path, "r") as archive:
-        rule_manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+    rule_path = write_rule_package_bundle(tmp_path / "risk-die.artifact-package.zip")
+    background_manifest = ArtifactPackageReader(background_path).manifest().to_json_dict()
+    rule_manifest = ArtifactPackageReader(rule_path).manifest().to_json_dict()
     background_artifact_id = add_library_artifact(
         engine,
         "background-package",
@@ -1893,13 +1904,15 @@ def test_seal_scenario_bundle_vendors_referenced_library_artifacts(tmp_path):
         },
         {
             "role": "rule-engine",
-            "package": "risk-die",
-            "version": "0.1.0",
-            "file": "deps/risk-die@0.1.0.ruleengine/risk-die.ruleengine.json",
+            "package": "rule-package",
+            "version": "0.0.0",
+            "file": "deps/rule-package@0.0.0.ruleengine/rule-package.ruleengine.json",
             "members": [
-                "deps/risk-die@0.1.0.ruleengine/engine.py",
-                "deps/risk-die@0.1.0.ruleengine/rules.md",
-                "deps/risk-die@0.1.0.ruleengine/content/moves.json",
+                "deps/rule-package@0.0.0.ruleengine/engine.py",
+                "deps/rule-package@0.0.0.ruleengine/resolve-request.schema.json",
+                "deps/rule-package@0.0.0.ruleengine/resolve-result.schema.json",
+                "deps/rule-package@0.0.0.ruleengine/rules.md",
+                "deps/rule-package@0.0.0.ruleengine/content/moves.json",
             ],
         },
     ]
@@ -1908,16 +1921,20 @@ def test_seal_scenario_bundle_vendors_referenced_library_artifacts(tmp_path):
     )
     assert "content/scenario.json" in names
     assert "deps/old-city@0.1.0.bgpkg.json" in names
-    assert "deps/risk-die@0.1.0.ruleengine/risk-die.ruleengine.json" in names
-    assert "deps/risk-die@0.1.0.ruleengine/engine.py" in names
-    assert "deps/risk-die@0.1.0.ruleengine/rules.md" in names
-    assert "deps/risk-die@0.1.0.ruleengine/content/moves.json" in names
+    assert "deps/rule-package@0.0.0.ruleengine/rule-package.ruleengine.json" in names
+    assert "deps/rule-package@0.0.0.ruleengine/engine.py" in names
+    assert "deps/rule-package@0.0.0.ruleengine/resolve-request.schema.json" in names
+    assert "deps/rule-package@0.0.0.ruleengine/resolve-result.schema.json" in names
+    assert "deps/rule-package@0.0.0.ruleengine/rules.md" in names
+    assert "deps/rule-package@0.0.0.ruleengine/content/moves.json" in names
     assert {
         "deps/old-city@0.1.0.bgpkg.json",
-        "deps/risk-die@0.1.0.ruleengine/risk-die.ruleengine.json",
-        "deps/risk-die@0.1.0.ruleengine/engine.py",
-        "deps/risk-die@0.1.0.ruleengine/rules.md",
-        "deps/risk-die@0.1.0.ruleengine/content/moves.json",
+        "deps/rule-package@0.0.0.ruleengine/rule-package.ruleengine.json",
+        "deps/rule-package@0.0.0.ruleengine/engine.py",
+        "deps/rule-package@0.0.0.ruleengine/resolve-request.schema.json",
+        "deps/rule-package@0.0.0.ruleengine/resolve-result.schema.json",
+        "deps/rule-package@0.0.0.ruleengine/rules.md",
+        "deps/rule-package@0.0.0.ruleengine/content/moves.json",
     } <= {member["path"] for member in members}
 
 
@@ -1928,7 +1945,7 @@ def test_seal_scenario_bundle_accepts_v1_background_package_dependency(tmp_path)
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     background_workspace = {
         "buildWorkspace": {"confirmationLedger": background_confirmation_ledger()},
@@ -2006,7 +2023,7 @@ def test_seal_scenario_bundle_rejects_duplicate_v1_background_dependency_targets
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     first_workspace = {
         "buildWorkspace": {"confirmationLedger": background_confirmation_ledger()},
@@ -2082,7 +2099,7 @@ def test_seal_scenario_bundle_rejects_tampered_v1_background_dependency_member(
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     background_workspace = {
         "buildWorkspace": {"confirmationLedger": background_confirmation_ledger()},
@@ -2135,7 +2152,7 @@ def test_seal_scenario_bundle_accepts_v1_rule_package_dependency(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
         rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
     )
     rule_workspace = {
@@ -2256,7 +2273,7 @@ def test_seal_scenario_bundle_rejects_tampered_v1_rule_dependency_member(tmp_pat
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
         rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
     )
     rule_workspace = {
@@ -2310,7 +2327,7 @@ def test_seal_scenario_bundle_rejects_v1_rule_dependency_target_collision(tmp_pa
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
         rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
     )
     rule_workspace = {
@@ -2364,12 +2381,11 @@ def test_seal_scenario_bundle_rejects_v1_rule_dependency_target_collision(tmp_pa
 def test_seal_background_package_bundle_verifies_registers_and_updates_workspace(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
     create_tables(engine)
-    bundle_bridge = RecordingBundleBridge(ok=True)
     tools = StageBuildBundleTools(
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=bundle_bridge,
+        
     )
     workspace = {
         "buildWorkspace": {
@@ -2426,7 +2442,6 @@ def test_seal_background_package_bundle_verifies_registers_and_updates_workspace
     assert artifact["stage_produced_by"] == "build"
     assert artifact["stage_handoff_to"] == "none"
     assert artifact["primary_member_id"] == "background.main"
-    assert artifact["bundle_status"] == "valid"
     assert artifact["validation_status"] == "valid"
     assert artifact["source"] == {
         "type": "build-world-stage",
@@ -2475,8 +2490,6 @@ def test_seal_background_package_bundle_verifies_registers_and_updates_workspace
         "background-package-canon-fidelity",
     ]
     assert "content/background-package.json" in index_md
-    assert bundle_bridge.calls == [bundle_path]
-
     reader = ArtifactPackageReader(bundle_path)
     group_audience = AudienceContext(group_id="100", roles=frozenset({"group"}))
     assert reader.ai_index(group_audience, "prepare")["readFirst"] == [
@@ -2494,7 +2507,7 @@ def test_seal_background_package_allows_workbench_side_product(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = {
         "buildWorkbench": {"session": {"status": "active"}, "reviewBlocks": []},
@@ -2531,13 +2544,12 @@ def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_regis
 ):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
     create_tables(engine)
-    bundle_bridge = RecordingBundleBridge(ok=True)
     rule_bridge = PassingRulePackageVerificationBridge()
     tools = StageBuildBundleTools(
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=bundle_bridge,
+        
         rule_package_verification_bridge=rule_bridge,
     )
     workspace = {
@@ -2592,7 +2604,6 @@ def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_regis
     assert artifact["stage_produced_by"] == "build"
     assert artifact["stage_handoff_to"] == "none"
     assert artifact["primary_member_id"] == "rule.entry"
-    assert artifact["bundle_status"] == "valid"
     assert artifact["validation_status"] == "valid"
     assert workspace["buildWorkspace"]["sealedRulePackage"]["artifactId"] == artifact_id
     assert workspace["buildWorkspace"]["sealedRulePackage"][
@@ -2676,7 +2687,6 @@ def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_regis
     assert "'source': 'draft'" in engine_py
     assert rules_md == "# Risk Die\nRoll one die from the validated draft."
     assert moves == [{"id": "draft-push"}]
-    assert bundle_bridge.calls == [bundle_path, bundle_path]
     assert len(rule_bridge.calls) == 1
     assert not rule_bridge.calls[0].exists()
     assert rule_bridge.calls[0].parent.name.startswith(
@@ -2710,7 +2720,7 @@ def test_seal_rule_package_allows_workbench_side_product(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
         rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
     )
     workspace = {
@@ -2750,7 +2760,7 @@ def test_seal_rule_package_request_bodies_do_not_override_validated_draft(tmp_pa
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
         rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
     )
     workspace = {
@@ -2803,7 +2813,7 @@ def test_seal_rule_package_reads_bodies_from_files_map(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
         rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
     )
     package = rule_package_draft()
@@ -2851,7 +2861,7 @@ def test_seal_rule_package_rejects_missing_engine_source_without_writing(tmp_pat
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
         rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
     )
     package = rule_package_draft()
@@ -2888,7 +2898,7 @@ def test_seal_rule_package_rejects_engine_without_required_exports(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
         rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
     )
     package = rule_package_draft()
@@ -2929,7 +2939,7 @@ def test_seal_rule_package_rejects_missing_rules_text_without_writing(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
         rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
     )
     package = rule_package_draft()
@@ -2971,7 +2981,7 @@ def test_seal_rule_package_rejects_declared_member_without_body(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
         rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
     )
     package = rule_package_draft()
@@ -3016,7 +3026,7 @@ def test_seal_rule_package_rejects_missing_member_body_with_request_bundle_id(
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
         rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
     )
     package = rule_package_draft_with_bodies()
@@ -3050,37 +3060,6 @@ def test_seal_rule_package_rejects_missing_member_body_with_request_bundle_id(
     assert "sealedRulePackage" not in workspace["buildWorkspace"]
 
 
-def test_seal_background_package_rejects_bundle_verification_failure(tmp_path):
-    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
-    create_tables(engine)
-    tools = StageBuildBundleTools(
-        engine=engine,
-        artifact_root=tmp_path / "artifacts",
-        validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=False),
-    )
-    workspace = {
-        "buildWorkspace": {"confirmationLedger": background_confirmation_ledger()},
-        "draftVersions": [
-            {
-                "id": "draft_bg_1",
-                "draftType": "background-package",
-                "version": 1,
-                "content": background_package_draft(),
-                "validation": validation_ok("background-package"),
-            }
-        ],
-    }
-
-    result = tools.seal_background_package({"draftId": "draft_bg_1"}, workspace)
-
-    assert result["ok"] is False
-    assert result["reason"] == "background_package_bundle_verification_failed"
-    assert result["verificationReport"]["status"] == "invalid"
-    assert artifacts_of_kind(engine, "background-package") == []
-    assert "sealedBackgroundPackage" not in workspace["buildWorkspace"]
-
-
 def test_seal_rule_package_rejects_source_verification_failure(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
     create_tables(engine)
@@ -3089,7 +3068,7 @@ def test_seal_rule_package_rejects_source_verification_failure(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
         rule_package_verification_bridge=failing_bridge,
     )
     workspace = {
@@ -3136,7 +3115,7 @@ def test_seal_rule_package_rejects_truthy_malformed_ok(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
         rule_package_verification_bridge=malformed_bridge,
     )
     workspace = {
@@ -3177,7 +3156,7 @@ def test_seal_rule_package_bounds_source_verification_failure_payload(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
         rule_package_verification_bridge=noisy_bridge,
     )
     workspace = {
@@ -3230,7 +3209,7 @@ def test_seal_rule_package_rejects_missing_source_verification_bridge(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = {
         "buildWorkspace": {"confirmationLedger": rule_confirmation_ledger()},
@@ -3264,7 +3243,7 @@ def test_seal_background_package_rejects_missing_confirmation_ledger(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = {
         "draftVersions": [
@@ -3296,7 +3275,7 @@ def test_seal_background_package_rejects_wrong_confirmation_product(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = {
         "buildWorkspace": {"confirmationLedger": build_confirmation_ledger()},
@@ -3330,7 +3309,7 @@ def test_seal_background_package_rejects_unconfirmed_canon_requirement(tmp_path)
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     ledger = background_confirmation_ledger()
     ledger["requiredConfirmations"] = [
@@ -3370,7 +3349,7 @@ def test_seal_background_package_rejects_pending_review_in_draft(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     package = background_package_draft()
     package["canon"]["entities"][0]["coreFacts"] = [
@@ -3412,7 +3391,7 @@ def test_seal_rule_package_rejects_missing_confirmation_ledger(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = {
         "draftVersions": [
@@ -3444,7 +3423,7 @@ def test_seal_rule_package_uses_product_specific_confirmation_ledger(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
         rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
     )
     workspace = {
@@ -3483,7 +3462,7 @@ def test_seal_rule_package_rejects_unconfirmed_mechanics(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     ledger = rule_confirmation_ledger()
     ledger["requiredConfirmations"] = [
@@ -3522,7 +3501,7 @@ def test_seal_rule_package_rejects_missing_validation_bridge_without_writing(tmp
     tools = StageBuildBundleTools(
         engine=engine,
         artifact_root=tmp_path / "artifacts",
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = {
         "buildWorkspace": {"confirmationLedger": rule_confirmation_ledger()},
@@ -3548,38 +3527,6 @@ def test_seal_rule_package_rejects_missing_validation_bridge_without_writing(tmp
     assert not (tmp_path / "artifacts" / "rule-package").exists()
 
 
-def test_seal_rule_package_rejects_missing_bundle_bridge_without_writing(tmp_path):
-    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
-    create_tables(engine)
-    tools = StageBuildBundleTools(
-        engine=engine,
-        artifact_root=tmp_path / "artifacts",
-        validation_bridge=RecordingValidationBridge(ok=True),
-    )
-    workspace = {
-        "buildWorkspace": {"confirmationLedger": rule_confirmation_ledger()},
-        "draftVersions": [
-            {
-                "id": "draft_rule_1",
-                "draftType": "rule-package",
-                "version": 1,
-                "content": rule_package_draft(),
-                "validation": validation_ok("rule-package"),
-            }
-        ],
-    }
-
-    result = tools.seal_rule_package({"draftId": "draft_rule_1"}, workspace)
-
-    assert result == {
-        "ok": False,
-        "reason": "missing_bundle_bridge",
-        "draftId": "draft_rule_1",
-    }
-    assert artifacts_of_kind(engine, "rule-package") == []
-    assert not (tmp_path / "artifacts" / "rule-package").exists()
-
-
 def test_seal_rule_package_ignores_unsafe_declared_members(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
     create_tables(engine)
@@ -3587,7 +3534,7 @@ def test_seal_rule_package_ignores_unsafe_declared_members(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
         rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
     )
     package = rule_package_draft_with_bodies()
@@ -3633,7 +3580,7 @@ def test_seal_rule_package_ignores_unsafe_draft_file_contents(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
         rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
     )
     package = rule_package_draft_with_bodies()
@@ -3699,7 +3646,7 @@ def test_seal_scenario_bundle_uses_current_scenario_draft_pointer(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = {
         "buildWorkspace": {
@@ -3735,7 +3682,7 @@ def test_seal_scenario_bundle_rejects_missing_build_confirmation_ledger(tmp_path
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = validated_scenario_workspace()
 
@@ -3757,7 +3704,7 @@ def test_seal_scenario_bundle_rejects_missing_canon_fidelity_report(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = validated_scenario_workspace(
         ledger=build_confirmation_ledger(),
@@ -3782,7 +3729,7 @@ def test_seal_scenario_bundle_rejects_stale_canon_fidelity_report(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = validated_scenario_workspace(
         ledger=build_confirmation_ledger(),
@@ -3807,7 +3754,7 @@ def test_seal_scenario_bundle_rejects_failed_canon_fidelity_report(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     report = canon_fidelity_report()
     report["status"] = "needs-review"
@@ -3836,7 +3783,7 @@ def test_seal_scenario_bundle_rejects_unconfirmed_build_milestone(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     ledger = build_confirmation_ledger()
     ledger["milestones"].pop("player_packaging")
@@ -3864,7 +3811,7 @@ def test_seal_scenario_bundle_rejects_stale_build_confirmation_ledger(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     ledger = build_confirmation_ledger(draft_id="draft_old")
     workspace = validated_scenario_workspace(
@@ -3891,7 +3838,7 @@ def test_seal_scenario_bundle_rejects_open_build_clearance_item(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     ledger = build_confirmation_ledger()
     ledger["clearanceItems"] = [
@@ -3928,7 +3875,7 @@ def test_seal_scenario_bundle_rejects_workspace_index_pending_fact(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = validated_scenario_workspace(
         ledger=build_confirmation_ledger(),
@@ -3964,7 +3911,7 @@ def test_seal_scenario_bundle_rejects_workspace_index_review_item(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = validated_scenario_workspace(
         ledger=build_confirmation_ledger(),
@@ -4000,7 +3947,7 @@ def test_seal_scenario_bundle_rejects_pending_review_in_draft(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     scenario = scenario_draft()
     scenario["nodeGraph"] = {
@@ -4043,7 +3990,7 @@ def test_seal_scenario_bundle_rejects_missing_validation_bridge_without_writing(
     tools = StageBuildBundleTools(
         engine=engine,
         artifact_root=tmp_path / "artifacts",
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = validated_scenario_workspace(
         ledger=build_confirmation_ledger(),
@@ -4091,7 +4038,7 @@ def test_seal_scenario_bundle_rejects_missing_dependency_artifact_without_regist
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = {
         "buildWorkspace": {
@@ -4133,7 +4080,7 @@ def test_build_sealing_rejects_unvalidated_drafts_without_registering(tmp_path):
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     cases = [
         (
@@ -4192,7 +4139,7 @@ def test_build_sealing_rejects_failed_draft_validation_without_registering(tmp_p
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = {
         "draftVersions": [
@@ -4235,7 +4182,7 @@ def test_seal_scenario_bundle_rejects_failed_readiness_validation_without_regist
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=True),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     validation = {
         "ok": False,
@@ -4279,7 +4226,7 @@ def test_seal_scenario_bundle_rejects_validation_failure_without_registering(tmp
         engine=engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=RecordingValidationBridge(ok=False),
-        bundle_bridge=RecordingBundleBridge(ok=True),
+        
     )
     workspace = {
         "buildWorkspace": {

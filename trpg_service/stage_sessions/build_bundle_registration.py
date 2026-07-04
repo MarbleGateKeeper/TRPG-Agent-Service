@@ -33,11 +33,8 @@ class BuildArtifactRegistrar:
             path=_stored_path(bundle_path, artifact_root),
             sha256=sha256_file(bundle_path),
             size_bytes=bundle_path.stat().st_size,
-            schema_name=None,
             validation_status=validation_report.get("status") or "skipped",
             validation_report=validation_report,
-            bundle_status="valid",
-            bundle_manifest=None,
             package_format_version=_string_or_none(
                 manifest.get("artifactFormatVersion")
             ),
@@ -80,11 +77,8 @@ class BuildArtifactRegistrar:
             path=_stored_path(bundle_path, artifact_root),
             sha256=sha256_file(bundle_path),
             size_bytes=bundle_path.stat().st_size,
-            schema_name=None,
             validation_status=verification_report.get("status") or "skipped",
             validation_report=verification_report,
-            bundle_status="valid",
-            bundle_manifest=None,
             package_format_version=_string_or_none(
                 manifest.get("artifactFormatVersion")
             ),

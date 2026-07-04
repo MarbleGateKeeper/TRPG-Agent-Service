@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from numbers import Real
 from pathlib import Path
-from zipfile import BadZipFile, ZipFile
+from zipfile import BadZipFile
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -181,31 +181,17 @@ def register_initial_run_from_prepared_bundle(
     prepared_bundle_artifact_id: str,
 ) -> ArtifactRecord:
     prepared_path = Path(prepared_bundle_path)
-    if _is_artifact_package(prepared_path):
-        reader = ArtifactPackageReader(prepared_path)
-        audience = _package_audience()
-        capabilities = reader.manifest().capabilities
-        session_doc = reader.read_member(
-            prepared_session_member_id(capabilities, "session"),
-            audience,
-        ).json
-        run_state = reader.read_member(
-            prepared_session_member_id(capabilities, "run_gm"),
-            audience,
-        ).json
-    else:
-        with ZipFile(prepared_path, "r") as archive:
-            manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
-            run_file = (manifest.get("liveSave") or {}).get("file")
-            if not run_file:
-                raise ValueError("prepared bundle manifest must include liveSave.file")
-            run_state = json.loads(archive.read(run_file).decode("utf-8"))
-            session_file = (manifest.get("primary") or {}).get("file")
-            session_doc = (
-                json.loads(archive.read(session_file).decode("utf-8"))
-                if session_file
-                else None
-            )
+    reader = ArtifactPackageReader(prepared_path)
+    audience = _package_audience()
+    capabilities = reader.manifest().capabilities
+    session_doc = reader.read_member(
+        prepared_session_member_id(capabilities, "session"),
+        audience,
+    ).json
+    run_state = reader.read_member(
+        prepared_session_member_id(capabilities, "run_gm"),
+        audience,
+    ).json
     if isinstance(session_doc, dict):
         _enrich_party_with_session_seats(run_state, session_doc)
 
@@ -294,7 +280,7 @@ def register_next_run_after_turn(
             run_id,
         )
         return None
-    if current_artifact.kind not in {"run-json", "artifact-package"}:
+    if current_artifact.kind != "artifact-package":
         logger.warning(
             "run turn persist aborted: %s (run_id=%s)",
             "current_artifact_invalid",
@@ -577,15 +563,6 @@ def _run_state_package_sort_key(record: ArtifactRecord) -> tuple[int, datetime]:
     return turn, record.created_at
 
 
-def _is_artifact_package(path: Path) -> bool:
-    try:
-        with ZipFile(path, "r") as archive:
-            names = set(archive.namelist())
-            return "package.json" in names or "artifact.json" in names
-    except OSError:
-        return False
-
-
 def _package_audience() -> AudienceContext:
     return AudienceContext(group_id="run", roles=frozenset({"group", "gm", "audit"}))
 
@@ -651,24 +628,12 @@ def _read_current_run_artifact(
             history_summary,
         )
 
-    run_state = json.loads(artifact_path.read_text(encoding="utf-8"))
-    return (
-        run_state,
-        list(run_state.get("sessionLog") or []),
-        _private_logs_from_legacy_state(run_state),
-        None,
-    )
-
 
 def _seat_id_from_private_member(member: ArtifactMember) -> str | None:
     path = member.path
     if not path.startswith("private/seat-") or not path.endswith("-log.json"):
         return None
     return path.removeprefix("private/seat-").removesuffix("-log.json")
-
-
-def _private_logs_from_legacy_state(run_state: dict) -> dict[str, list[dict]]:
-    return {}
 
 
 def split_run_state_for_package(
@@ -1550,10 +1515,6 @@ def _known_refs_from_prepared_artifact(
     artifact_root: str | Path,
 ) -> tuple[set[str], set[str]]:
     try:
-        if artifact.kind == "prepared-bundle":
-            return _known_refs_from_prepared_bundle(
-                artifact_abs_path(artifact, artifact_root)
-            )
         if artifact.kind == "artifact-package" and artifact.domain_type == "prepared-session":
             return _known_refs_from_prepared_session_package(
                 artifact_abs_path(artifact, artifact_root)
@@ -1561,16 +1522,6 @@ def _known_refs_from_prepared_artifact(
     except (ArtifactPackageError, BadZipFile, OSError, KeyError, json.JSONDecodeError):
         return set(), set()
     return set(), set()
-
-
-def _known_refs_from_prepared_bundle(path: Path) -> tuple[set[str], set[str]]:
-    with ZipFile(path, "r") as archive:
-        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
-        scenario_file = (manifest.get("carriedScenario") or {}).get("file")
-        if not scenario_file:
-            return set(), set()
-        scenario_doc = json.loads(archive.read(scenario_file).decode("utf-8"))
-    return _known_refs_from_scenario_doc(scenario_doc)
 
 
 def _known_refs_from_prepared_session_package(path: Path) -> tuple[set[str], set[str]]:
@@ -2505,11 +2456,8 @@ def _register_run_state_package_artifact(
         path=relative_artifact_path(path, artifact_root),
         sha256=sha256_file(path),
         size_bytes=path.stat().st_size,
-        schema_name="run-state",
         validation_status="valid",
         validation_report=None,
-        bundle_status="not-bundle",
-        bundle_manifest=None,
         package_format_version=manifest.get("artifactFormatVersion"),
         package_kind=manifest.get("packageKind"),
         domain_type=manifest.get("domainType"),
@@ -2520,11 +2468,6 @@ def _register_run_state_package_artifact(
         source=source,
     )
     return add_artifact(session, artifact)
-
-
-def _read_zip_text(path: Path, member: str) -> str:
-    with ZipFile(path, "r") as archive:
-        return archive.read(member).decode("utf-8")
 
 
 def _public_outputs(envelopes: list[AudienceEnvelope]) -> list[dict]:
@@ -2669,12 +2612,11 @@ def _validate_run_content_extensions(
     prepared_bundle_artifact = get_artifact(session, table.prepared_bundle_artifact_id)
     if prepared_bundle_artifact is None:
         return False
-    if prepared_bundle_artifact.kind != "prepared-bundle":
-        if not (
-            prepared_bundle_artifact.kind == "artifact-package"
-            and prepared_bundle_artifact.domain_type == "prepared-session"
-        ):
-            return False
+    if not (
+        prepared_bundle_artifact.kind == "artifact-package"
+        and prepared_bundle_artifact.domain_type == "prepared-session"
+    ):
+        return False
     result = validate_content_extensions(
         artifact_abs_path(prepared_bundle_artifact, artifact_root),
         content_extensions,

@@ -12,7 +12,10 @@ from trpg_service.artifact_packages import ArtifactPackageReader
 from trpg_service.artifacts.hashing import sha256_file
 from trpg_service.config import Settings
 from trpg_service.main import create_app
-from trpg_service.smoke._fixtures import write_v2_prepared_session_fixture
+from trpg_service.smoke._fixtures import (
+    write_v2_prepared_session_fixture,
+    write_v2_scenario_fixture,
+)
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.models import ArtifactRecord
@@ -128,16 +131,8 @@ def run_offline_napcat_flow(root: str | Path | None = None) -> dict:
 
 
 def _register_build_fixture(app: Any, root_path: Path) -> dict:
-    bundle_path = root_path / "fixtures" / "observatory.scenario-bundle.zip"
+    bundle_path = root_path / "fixtures" / "observatory.artifact-package.zip"
     bundle_path.parent.mkdir(parents=True, exist_ok=True)
-    manifest = {
-        "bundleType": "scenario",
-        "schemaVersion": "0.1",
-        "scenarioId": "observatory",
-        "producedBy": "build",
-        "handoffTo": "prepare",
-        "primary": {"role": "scenario", "file": "observatory.scn.json"},
-    }
     scenario = {
         "meta": {
             "scenarioId": "observatory",
@@ -147,20 +142,23 @@ def _register_build_fixture(app: Any, root_path: Path) -> dict:
             "briefSpoilerFree": "The old observatory waits under locked stars.",
         },
     }
-    with ZipFile(bundle_path, "w") as archive:
-        archive.writestr("manifest.json", json.dumps(manifest))
-        archive.writestr("observatory.scn.json", json.dumps(scenario))
-    artifact_id = _register_artifact(
+    source = {"type": "offline-smoke-fixture", "stage": "build-world"}
+    written = write_v2_scenario_fixture(
+        bundle_path,
+        source=source,
+        scenario=scenario,
+        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+    )
+    manifest = ArtifactPackageReader(written.path).manifest().to_json_dict()
+    artifact_id = _register_artifact_package(
         app,
-        kind="scenario-bundle",
-        path=bundle_path,
+        path=written.path,
         manifest=manifest,
         source={"type": "offline-smoke-fixture", "stage": "build-world"},
     )
     return {
         "source": "fixture",
         "scenarioBundleId": artifact_id,
-        "bundleStatus": "valid",
     }
 
 
@@ -229,7 +227,6 @@ def _register_prepare_fixture(
         "source": "fixture",
         "sourceScenarioBundleId": scenario_bundle_id,
         "preparedBundleId": artifact_id,
-        "bundleStatus": "valid",
     }
 
 
@@ -257,34 +254,6 @@ def _script_run_stage_start(app: Any, prepared_bundle_id: str) -> None:
         }
     )
 
-def _register_artifact(
-    app: Any,
-    *,
-    kind: str,
-    path: Path,
-    manifest: dict,
-    source: dict,
-) -> str:
-    with session_scope(app.state.engine) as session:
-        artifact = add_artifact(
-            session,
-            ArtifactRecord(
-                kind=kind,
-                project_id=None,
-                path=str(path),
-                sha256=sha256_file(path),
-                size_bytes=path.stat().st_size,
-                schema_name=None,
-                validation_status="valid",
-                validation_report=None,
-                bundle_status="valid",
-                bundle_manifest=manifest,
-                source=source,
-            ),
-        )
-        return artifact.id
-
-
 def _register_artifact_package(
     app: Any,
     *,
@@ -301,11 +270,8 @@ def _register_artifact_package(
                 path=str(path),
                 sha256=sha256_file(path),
                 size_bytes=path.stat().st_size,
-                schema_name=None,
                 validation_status="valid",
                 validation_report=None,
-                bundle_status="not-bundle",
-                bundle_manifest=None,
                 package_format_version=manifest["artifactFormatVersion"],
                 package_kind=manifest["packageKind"],
                 domain_type=manifest["domainType"],

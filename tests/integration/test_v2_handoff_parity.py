@@ -142,7 +142,7 @@ def _build_prepare_and_start_run_with_rule(tmp_path) -> tuple[Path, Path]:
         engine=engine,
         artifact_root=artifact_root,
         validation_bridge=RecordingValidationBridge(),
-        bundle_bridge=RecordingBundleBridge(),
+        
         rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
     )
     rule_result = build_tools.seal_rule_package(
@@ -167,7 +167,7 @@ def _build_prepare_and_start_run_with_rule(tmp_path) -> tuple[Path, Path]:
         engine=engine,
         artifact_root=artifact_root,
         validation_bridge=RecordingValidationBridge(),
-        bundle_bridge=RecordingBundleBridge(),
+        
     )
     prepare_result = prepare_tools.seal_prepared_bundle(
         {"draftId": "draft_session_1", "bundleId": "dragon-gate"},

@@ -37,10 +37,16 @@ def test_run_durability_columns_exist_and_migration_is_idempotent(tmp_path):
 
 def _seed_run(session, tmp_path):
     art = add_artifact(session, ArtifactRecord(
-        kind="run-json", project_id=None, path=str(tmp_path / "r.json"),
-        sha256="8" * 64, size_bytes=1, schema_name="run-state",
+        kind="artifact-package", project_id=None, path=str(tmp_path / "r.zip"),
+        sha256="8" * 64, size_bytes=1, 
         validation_status="valid", validation_report=None,
-        bundle_status="not-bundle", bundle_manifest=None, source={"type": "t"},
+        package_format_version="1.0",
+        package_kind="artifact-package",
+        domain_type="run-state",
+        stage_produced_by="run",
+        stage_handoff_to="run",
+        primary_member_id="run.current-public",
+        source={"type": "t"},
     ))
     table = create_table(session, name="T")
     return create_run(session, table_id=table.id, current_run_artifact_id=art.id)
@@ -49,16 +55,19 @@ def _seed_run(session, tmp_path):
 def _seed_artifact(session, tmp_path, artifact_id: str):
     return add_artifact(session, ArtifactRecord(
         id=artifact_id,
-        kind="run-json",
+        kind="artifact-package",
         project_id=None,
-        path=str(tmp_path / f"{artifact_id}.json"),
+        path=str(tmp_path / f"{artifact_id}.zip"),
         sha256="9" * 64,
         size_bytes=1,
-        schema_name="run-state",
         validation_status="valid",
         validation_report=None,
-        bundle_status="not-bundle",
-        bundle_manifest=None,
+        package_format_version="1.0",
+        package_kind="artifact-package",
+        domain_type="run-state",
+        stage_produced_by="run",
+        stage_handoff_to="run",
+        primary_member_id="run.current-public",
         source={"type": "t"},
     ))
 

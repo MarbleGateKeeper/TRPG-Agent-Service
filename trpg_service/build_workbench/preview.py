@@ -369,8 +369,6 @@ def _sealed_artifact_ids(build_workbench: dict, build_workspace: dict) -> list[s
 def _manifest_summary(metadata: dict) -> dict:
     manifest = metadata.get("manifestSummary")
     if not isinstance(manifest, dict):
-        manifest = metadata.get("bundleManifest")
-    if not isinstance(manifest, dict):
         manifest = metadata.get("manifest")
     if not isinstance(manifest, dict):
         return {}

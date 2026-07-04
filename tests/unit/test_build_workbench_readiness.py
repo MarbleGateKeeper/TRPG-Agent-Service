@@ -877,13 +877,15 @@ def test_readiness_is_ready_when_scenario_reviews_ledgers_canon_and_materials_ar
         ],
         "buildWorkbench": {
             "materials": [
-                {
-                    "id": "mat_verified",
-                    "status": "verified",
-                    "artifactId": "art_verified",
-                    "bundleStatus": "valid",
-                    "retentionExpiresAt": "2999-01-01T00:00:00+00:00",
-                }
+                    {
+                        "id": "mat_verified",
+                        "status": "verified",
+                        "artifactId": "art_verified",
+                        "packageFormatVersion": "1.0",
+                        "packageKind": "artifact-package",
+                        "domainType": "scenario",
+                        "retentionExpiresAt": "2999-01-01T00:00:00+00:00",
+                    }
             ],
             "selectedMaterialIds": ["mat_verified"],
             "patchProposals": [{"id": "patch_done", "status": "applied"}],

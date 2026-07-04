@@ -14,27 +14,10 @@ from trpg_service.build_workbench.materials import (
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord, StageSessionRecord
 from trpg_service.storage.repositories import add_artifact
+from tests.support.packages import write_v2_prepared_session_package
 
 
 NOW = datetime(2026, 6, 26, 9, 0, tzinfo=timezone.utc)
-
-
-class FakeBundleBridge:
-    def __init__(self, *, ok: bool = True):
-        self.ok = ok
-        self.verified_paths: list[Path] = []
-
-    def verify(self, bundle_path: Path):
-        self.verified_paths.append(Path(bundle_path))
-
-        class Result:
-            def __init__(self, ok: bool):
-                self.ok = ok
-                self.stdout = "bundle ok" if ok else ""
-                self.stderr = "" if ok else "bundle invalid"
-                self.returncode = 0 if ok else 1
-
-        return Result(self.ok)
 
 
 class FakeValidationBridge:
@@ -117,7 +100,7 @@ def test_register_uploaded_reference_material_records_hash_status_and_retention(
         engine,
         artifact_root=artifact_root,
         validation_bridge=FakeValidationBridge(),
-        bundle_bridge=FakeBundleBridge(),
+        
     )
     content = b"reference material bytes"
 
@@ -148,7 +131,7 @@ def test_register_uploaded_reference_material_records_hash_status_and_retention(
     assert persisted == [material]
 
 
-def test_bundle_upload_imports_artifact_and_records_verified_material(tmp_path):
+def test_package_upload_imports_artifact_and_records_verified_material(tmp_path):
     engine = _create_engine(tmp_path)
     stage_session_id = _create_stage_session(engine)
     artifact_root = tmp_path / "artifacts"
@@ -156,33 +139,26 @@ def test_bundle_upload_imports_artifact_and_records_verified_material(tmp_path):
         engine,
         artifact_root=artifact_root,
         validation_bridge=FakeValidationBridge(),
-        bundle_bridge=FakeBundleBridge(),
+        
     )
-    manifest = {
-        "bundleType": "prepared",
-        "schemaVersion": "0.1",
-        "scenarioId": "observatory",
-        "producedBy": "prepare",
-        "handoffTo": "run",
-        "primary": {"role": "session", "file": "observatory.session.json"},
-        "carriedScenario": {"file": "observatory.scn.json"},
-        "liveSave": {"file": "observatory.run.json"},
-    }
+    package = write_v2_prepared_session_package(tmp_path / "prepared-package")
 
     material = service.store_upload(
         stage_session_id=stage_session_id,
         owner_user_id="owner-200",
         group_id="group-100",
-        filename="observatory.prepared-bundle.zip",
+        filename=package.name,
         content_type="application/zip",
-        stream=BytesIO(_make_bundle_bytes(manifest)),
+        stream=BytesIO(package.read_bytes()),
         now=NOW,
     )
 
     assert material["status"] == "verified"
     assert material["artifactId"].startswith("art_")
-    assert material["bundleStatus"] == "valid"
-    assert material["bundleManifest"] == manifest
+    assert material["packageKind"] == "artifact-package"
+    assert material["domainType"] == "prepared-session"
+    assert material["stageProducedBy"] == "prepare"
+    assert material["stageHandoffTo"] == "run"
     assert material["parseStatus"] == "recognized"
 
 
@@ -207,11 +183,9 @@ def test_safe_artifact_summary_suppresses_legacy_bundle_fields_for_v1_package(tm
                 path="memory://stage-created",
                 sha256="6" * 64,
                 size_bytes=123,
-                schema_name=None,
                 validation_status="valid",
                 validation_report=None,
-                bundle_status="valid",
-                bundle_manifest={"bundleType": "scenario"},
+                
                 package_format_version="1.0",
                 package_kind="artifact-package",
                 domain_type="scenario",
@@ -256,15 +230,16 @@ def test_later_material_import_refreshes_build_workbench_material_index(tmp_path
         engine,
         artifact_root=artifact_root,
         validation_bridge=FakeValidationBridge(),
-        bundle_bridge=FakeBundleBridge(),
+        
     )
+    package = write_v2_prepared_session_package(tmp_path / "prepared-package")
     material = service.store_upload(
         stage_session_id=stage_session_id,
         owner_user_id="owner-200",
         group_id="group-100",
-        filename="observatory.ruleengine.json",
-        content_type="application/json",
-        stream=BytesIO(b'{"rules":["lantern"]}'),
+        filename=package.name,
+        content_type="application/zip",
+        stream=BytesIO(package.read_bytes()),
         now=NOW,
     )
     with session_scope(engine) as session:
@@ -295,8 +270,8 @@ def test_later_material_import_refreshes_build_workbench_material_index(tmp_path
         {
             "id": material["id"],
             "kind": "build-workbench-upload",
-            "title": "observatory.ruleengine.json",
-            "summary": "作者上传的参考材料：observatory.ruleengine.json",
+            "title": package.name,
+            "summary": f"作者上传的参考材料：{package.name}",
             "artifactId": refreshed["artifactId"],
             "source": "build-workbench",
             "status": "verified",
@@ -312,7 +287,7 @@ def test_invalid_bundle_stays_as_material_but_is_not_selectable_artifact(tmp_pat
         engine,
         artifact_root=artifact_root,
         validation_bridge=FakeValidationBridge(),
-        bundle_bridge=FakeBundleBridge(),
+        
     )
 
     material = service.store_upload(
@@ -327,7 +302,7 @@ def test_invalid_bundle_stays_as_material_but_is_not_selectable_artifact(tmp_pat
 
     assert material["status"] in {"stored", "verification_failed"}
     assert material["artifactId"] is None
-    assert material["validationReason"] == "bundle_manifest_missing_or_invalid"
+    assert material.get("validationReason") in {None, "unsupported_artifact_type"}
     assert _materials(engine, stage_session_id)[0]["id"] == material["id"]
 
 
@@ -337,7 +312,7 @@ def test_material_retention_expiry_blocks_new_ai_attachment(tmp_path):
         engine,
         artifact_root=tmp_path / "artifacts",
         validation_bridge=FakeValidationBridge(),
-        bundle_bridge=FakeBundleBridge(),
+        
     )
     workspace = {
         "buildWorkbench": {

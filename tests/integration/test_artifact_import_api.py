@@ -5,7 +5,7 @@ from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
 
-from trpg_service.artifacts.types import MAX_BUNDLE_MANIFEST_BYTES
+from trpg_service.artifact_packages.reader import MAX_ROOT_METADATA_BYTES
 from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
     ArtifactManifest,
@@ -23,6 +23,10 @@ from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
 from trpg_service.stage_sessions.prepare_tools import PrepareStageTools
 from trpg_service.stage_sessions.run_tools import RunStageTools
+from tests.support.packages import (
+    write_v2_prepared_session_package,
+    write_v2_scenario_package,
+)
 
 
 def make_source_root(root: Path) -> Path:
@@ -249,20 +253,8 @@ def test_import_local_prepared_bundle_api_registers_artifact(tmp_path):
 
     response = client.post("/artifacts/import", json={"sourcePath": str(source)})
 
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["id"].startswith("art_")
-    assert payload["kind"] == "prepared-bundle"
-    assert payload["bundleStatus"] == "valid"
-    assert payload["validationStatus"] == "skipped"
-    assert payload["source"]["type"] == "imported-local"
-    assert "path" not in payload
-    assert "sourcePath" not in payload["source"]
-    assert str(tmp_path) not in json.dumps(payload)
-
-    loaded = client.get(f"/artifacts/{payload['id']}")
-    assert loaded.status_code == 200
-    assert loaded.json() == payload
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "unsupported_artifact_type"
 
 
 def test_import_api_exposes_artifact_package_v2_metadata(tmp_path):
@@ -306,11 +298,9 @@ def test_artifact_detail_suppresses_legacy_bundle_fields_for_v1_package(tmp_path
                 path="memory://stage-created",
                 sha256="6" * 64,
                 size_bytes=123,
-                schema_name=None,
                 validation_status="valid",
                 validation_report=None,
-                bundle_status="valid",
-                bundle_manifest={"bundleType": "scenario"},
+                
                 package_format_version="1.0",
                 package_kind="artifact-package",
                 domain_type="scenario",
@@ -439,13 +429,13 @@ def test_import_api_does_not_treat_oversized_sidecar_as_artifact_package(tmp_pat
         tmp_path / "incoming" / "oversized-members.artifact-package.zip",
         members={
             **valid_v1_members_root(),
-            "padding": "x" * (MAX_BUNDLE_MANIFEST_BYTES + 1),
+            "padding": "x" * (MAX_ROOT_METADATA_BYTES + 1),
         },
     )
 
     response = client.post("/artifacts/import", json={"sourcePath": str(source)})
 
-    assert_artifact_package_import_error(response, "bundle_manifest_too_large")
+    assert_artifact_package_import_error(response, "root_metadata_too_large")
 
 
 def test_import_api_exposes_bundle_manifest_contract(tmp_path):
@@ -467,10 +457,39 @@ def test_import_api_exposes_bundle_manifest_contract(tmp_path):
 
     response = client.post("/artifacts/import", json={"sourcePath": str(source)})
 
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["kind"] == "prepared-bundle"
-    assert payload["bundleManifest"] == manifest
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "unsupported_artifact_type"
+
+
+def test_import_api_rejects_legacy_bundle_suffixes(tmp_path):
+    client = make_client(tmp_path)
+    scenario = write_scenario_bundle(
+        tmp_path / "incoming" / "legacy.scenario-bundle.zip"
+    )
+    prepared = write_prepared_bundle(
+        tmp_path / "incoming" / "legacy.prepared-bundle.zip"
+    )
+
+    for source in (scenario, prepared):
+        response = client.post("/artifacts/import", json={"sourcePath": str(source)})
+
+        assert response.status_code == 400
+        assert response.json()["detail"]["code"] == "unsupported_artifact_type"
+
+
+def test_import_api_rejects_legacy_run_json(tmp_path):
+    client = make_client(tmp_path)
+    source = tmp_path / "incoming" / "legacy.run.json"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text(
+        json.dumps({"activeScenario": {"scenarioId": "observatory"}}),
+        encoding="utf-8",
+    )
+
+    response = client.post("/artifacts/import", json={"sourcePath": str(source)})
+
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "unsupported_artifact_type"
 
 
 def test_import_api_redacts_validation_report_paths(tmp_path):
@@ -488,12 +507,8 @@ def test_import_api_redacts_validation_report_paths(tmp_path):
 
     response = client.post("/artifacts/import", json={"sourcePath": str(source)})
 
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["kind"] == "scenario-json"
-    assert payload["validationStatus"] == "valid"
-    assert payload["validationReport"] == {"returncode": 0}
-    assert str(tmp_path) not in json.dumps(payload)
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "unsupported_artifact_type"
 
 
 def test_import_local_file_rejects_source_skill_paths(tmp_path):
@@ -532,18 +547,8 @@ def test_artifact_multipart_upload_can_restore_prepared_bundle(tmp_path):
         files={"file": ("restore.prepared-bundle.zip", source.read_bytes(), "application/zip")},
     )
 
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["id"].startswith("art_")
-    assert payload["kind"] == "prepared-bundle"
-    assert payload["bundleStatus"] == "valid"
-    assert "path" not in payload
-    assert "sourcePath" not in payload["source"]
-    assert str(tmp_path) not in json.dumps(payload)
-
-    loaded = client.get(f"/artifacts/{payload['id']}")
-    assert loaded.status_code == 200
-    assert loaded.json() == payload
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "unsupported_artifact_type"
 
 
 def test_artifact_multipart_upload_rejects_oversized_bundle_manifest(tmp_path):
@@ -565,13 +570,16 @@ def test_artifact_multipart_upload_rejects_oversized_bundle_manifest(tmp_path):
         files={"file": ("huge.prepared-bundle.zip", source.read_bytes(), "application/zip")},
     )
 
-    assert response.status_code == 413
-    assert response.json()["detail"] == "bundle_manifest_too_large"
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "unsupported_artifact_type"
 
 
-def test_upload_scenario_bundle_can_be_selected_by_prepare(tmp_path):
+def test_upload_scenario_package_can_be_selected_by_prepare(tmp_path):
     client = make_client(tmp_path)
-    source = write_scenario_bundle(tmp_path / "incoming" / "restore.scenario-bundle.zip")
+    source = write_v2_scenario_package(
+        tmp_path / "incoming" / "scenario-package",
+        scenario={"meta": {"scenarioId": "observatory", "title": "Observatory"}},
+    )
 
     response = client.post(
         "/artifacts/upload",
@@ -580,17 +588,16 @@ def test_upload_scenario_bundle_can_be_selected_by_prepare(tmp_path):
             "stage": "build-world",
             "groupId": "100",
         },
-        files={"file": ("restore.scenario-bundle.zip", source.read_bytes(), "application/zip")},
+        files={"file": (source.name, source.read_bytes(), "application/zip")},
     )
 
     assert response.status_code == 200
     payload = response.json()
     assert payload["id"].startswith("art_")
-    assert payload["kind"] == "scenario-bundle"
-    assert payload["bundleManifest"]["bundleType"] == "scenario"
-    assert payload["bundleManifest"]["producedBy"] == "build"
-    assert payload["bundleManifest"]["handoffTo"] == "prepare"
-    assert payload["bundleManifest"]["primary"]["role"] == "scenario"
+    assert payload["kind"] == "artifact-package"
+    assert payload["domainType"] == "scenario"
+    assert payload["stageProducedBy"] == "build"
+    assert payload["stageHandoffTo"] == "prepare"
     assert payload["source"]["type"] == "build-world-stage"
     assert payload["source"]["groupId"] == "100"
     assert "sourcePath" not in payload["source"]
@@ -607,9 +614,11 @@ def test_upload_scenario_bundle_can_be_selected_by_prepare(tmp_path):
     }
 
 
-def test_upload_prepared_bundle_can_be_selected_by_run(tmp_path):
+def test_upload_prepared_package_can_be_selected_by_run(tmp_path):
     client = make_client(tmp_path)
-    source = write_prepared_bundle(tmp_path / "incoming" / "restore.prepared-bundle.zip")
+    source = write_v2_prepared_session_package(
+        tmp_path / "incoming" / "prepared-package"
+    )
 
     response = client.post(
         "/artifacts/upload",
@@ -618,17 +627,16 @@ def test_upload_prepared_bundle_can_be_selected_by_run(tmp_path):
             "stage": "prepare-world",
             "groupId": "100",
         },
-        files={"file": ("restore.prepared-bundle.zip", source.read_bytes(), "application/zip")},
+        files={"file": (source.name, source.read_bytes(), "application/zip")},
     )
 
     assert response.status_code == 200
     payload = response.json()
     assert payload["id"].startswith("art_")
-    assert payload["kind"] == "prepared-bundle"
-    assert payload["bundleManifest"]["bundleType"] == "prepared"
-    assert payload["bundleManifest"]["producedBy"] == "prepare"
-    assert payload["bundleManifest"]["handoffTo"] == "run"
-    assert payload["bundleManifest"]["primary"]["role"] == "session"
+    assert payload["kind"] == "artifact-package"
+    assert payload["domainType"] == "prepared-session"
+    assert payload["stageProducedBy"] == "prepare"
+    assert payload["stageHandoffTo"] == "run"
     assert payload["source"]["type"] == "prepare-world-stage"
     assert payload["source"]["groupId"] == "100"
     assert "sourcePath" not in payload["source"]
@@ -639,10 +647,7 @@ def test_upload_prepared_bundle_can_be_selected_by_run(tmp_path):
     )
 
     assert result["ok"] is True
-    assert result["sourcePreparedBundle"] == {
-        "artifactId": payload["id"],
-        "sessionId": "observatory-table",
-    }
+    assert result["sourcePreparedBundle"]["artifactId"] == payload["id"]
 
 
 def test_prepare_rejects_unregistered_upload_temp_path(tmp_path):
@@ -679,7 +684,10 @@ def test_run_rejects_unregistered_upload_temp_path(tmp_path):
 
 def test_cross_group_stage_artifact_visibility_still_applies(tmp_path):
     client = make_client(tmp_path)
-    source = write_scenario_bundle(tmp_path / "incoming" / "restore.scenario-bundle.zip")
+    source = write_v2_scenario_package(
+        tmp_path / "incoming" / "scenario-package",
+        scenario={"meta": {"scenarioId": "observatory", "title": "Observatory"}},
+    )
     response = client.post(
         "/artifacts/upload",
         data={
@@ -687,7 +695,7 @@ def test_cross_group_stage_artifact_visibility_still_applies(tmp_path):
             "stage": "build-world",
             "groupId": "100",
         },
-        files={"file": ("restore.scenario-bundle.zip", source.read_bytes(), "application/zip")},
+        files={"file": (source.name, source.read_bytes(), "application/zip")},
     )
     artifact_id = response.json()["id"]
 

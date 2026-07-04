@@ -5,7 +5,7 @@ from typing import Any
 
 from trpg_service.artifacts.hashing import sha256_file
 from trpg_service.artifacts.types import ArtifactKind, read_artifact_manifest
-from trpg_service.domain.enums import BundleStatus, ValidationStatus
+from trpg_service.domain.enums import ValidationStatus
 from trpg_service.storage.artifact_paths import relative_artifact_path
 from trpg_service.storage.models import ArtifactRecord
 
@@ -67,11 +67,8 @@ def _artifact_record_from_package_file(
         path=stored_path,
         sha256=sha256,
         size_bytes=size_bytes,
-        schema_name=None,
         validation_status=ValidationStatus.SKIPPED.value,
         validation_report=None,
-        bundle_status=BundleStatus.NOT_BUNDLE.value,
-        bundle_manifest=None,
         package_format_version=_string_or_none(manifest.get("artifactFormatVersion")),
         package_kind=_string_or_none(manifest.get("packageKind")),
         domain_type=_string_or_none(manifest.get("domainType")),
