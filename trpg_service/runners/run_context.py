@@ -51,15 +51,26 @@ def load_run_state(run_state_path: str | Path) -> dict:
                         run_state_member_id(capabilities, "session_log"),
                         audience,
                     ).json
+                    history_summary = None
+                    try:
+                        history_summary = reader.read_member(
+                            run_state_member_id(capabilities, "history_summary"),
+                            audience,
+                        ).json
+                    except ArtifactPackageError:
+                        history_summary = None
                     from trpg_service.storage.run_artifacts import (
                         _merge_or_passthrough_run_state,
                     )
 
-                    return _merge_or_passthrough_run_state(
+                    merged = _merge_or_passthrough_run_state(
                         public_state,
                         gm_payload,
                         public_log if isinstance(public_log, list) else [],
                     )
+                    if isinstance(history_summary, dict):
+                        merged["historySummary"] = history_summary
+                    return merged
         except ArtifactPackageError as exc:
             raise RunContextError(f"run state package is unreadable: {path}: {exc}") from exc
         except (BadZipFile, OSError):

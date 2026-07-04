@@ -177,6 +177,7 @@ class BudgetedRuntimeContext:
         default_factory=lambda: {"entities": [], "relations": []}
     )
     recent_history: tuple[dict, ...] = ()
+    history_summary: dict | None = None
     private_seat_context: dict | None = None
     rule_context: dict = field(default_factory=dict)
     run_state_view: dict = field(default_factory=dict)
@@ -269,6 +270,7 @@ class RuntimeContextResolver:
             if current_run_state is not None
             else package_initial_run_state(paths, cache=cache)
         )
+        builder_succeeded = False
         try:
             context = RuntimeContextBuilder().build(
                 request=request,
@@ -278,6 +280,7 @@ class RuntimeContextResolver:
                 tool_results=tool_results,
                 package_reader_cache=cache,
             )
+            builder_succeeded = True
         except (ArtifactPackageError, RuntimeContextBudgetError, OSError, ValueError) as error:
             if has_v1_packages:
                 context = bounded_runtime_context_fallback(
@@ -298,7 +301,7 @@ class RuntimeContextResolver:
                         token_estimate=0,
                     ),
                 )
-        if has_v1_packages and not context.source_artifacts:
+        if has_v1_packages and not builder_succeeded and not context.source_artifacts:
             context = bounded_runtime_context_fallback(
                 run_id=request.run_id,
                 input_artifact_ids=list(request.input_artifact_ids),
@@ -369,7 +372,8 @@ class RuntimeContextBuilder:
         package_reader_cache: PackageReaderCache | None = None,
     ) -> BudgetedRuntimeContext:
         budget = request.budget
-        run_state = current_run_state or {}
+        run_state = dict(current_run_state) if isinstance(current_run_state, dict) else {}
+        raw_history_summary = run_state.pop("historySummary", None)
         current_position = _dict_value(run_state.get("position"))
         current_scene_id = _string_value(current_position.get("scene"))
         recent_history = tuple(
@@ -391,6 +395,16 @@ class RuntimeContextBuilder:
             _dict_value(run_state.get("tableState")),
             budget.max_member_tokens,
             truncated_members,
+        )
+        history_summary = (
+            _fit_member_payload(
+                "run.history-summary",
+                raw_history_summary,
+                min(800, budget.max_member_tokens),
+                truncated_members,
+            )
+            if isinstance(raw_history_summary, dict)
+            else None
         )
         selected_tools = tuple(
             _fit_tool_results(
@@ -801,6 +815,7 @@ class RuntimeContextBuilder:
             selected_entities=tuple(selected_entities),
             relation_subgraph=relation_subgraph,
             recent_history=recent_history,
+            history_summary=history_summary,
             private_seat_context=private_seat_context,
             rule_context=rule_context,
             run_state_view=run_state_view,
@@ -2266,6 +2281,7 @@ def _enforce_context_budget(
         ("run_state_view", {}),
         ("private_seat_context", None),
         ("selected_entities", _compact_selected_entities(context.selected_entities)),
+        ("history_summary", _compact_history_summary(context.history_summary)),
         ("relation_subgraph", _compact_relation_subgraph(context.relation_subgraph)),
         ("table_state", _compact_table_state(context.table_state)),
     )
@@ -2395,6 +2411,16 @@ def _compact_named_payload(value: Any) -> Any:
         if key in value:
             compacted[key] = value[key]
     return compacted
+
+
+def _compact_history_summary(history_summary: dict | None) -> dict | None:
+    if not isinstance(history_summary, dict):
+        return history_summary
+    return {
+        key: history_summary.get(key)
+        for key in ("coversTurns", "recap", "stateHighlights")
+        if key in history_summary
+    }
 
 
 def _compact_rule_context(value: dict) -> dict:
@@ -2842,6 +2868,16 @@ def bounded_runtime_context_fallback(
             if isinstance(run_state.get("sessionLog"), list)
             else []
         ),
+        history_summary=(
+            _fit_member_payload(
+                "run.history-summary",
+                run_state.get("historySummary"),
+                min(800, budget.max_member_tokens),
+                truncated_members,
+            )
+            if isinstance(run_state.get("historySummary"), dict)
+            else None
+        ),
         run_state_view=_fallback_run_state_view(run_state, messages, budget),
         tool_results=selected_tools,
         diagnostics=RuntimeContextDiagnostics(
@@ -2984,6 +3020,25 @@ def _fit_fallback_context_to_budget(
             ),
         ),
     ]
+    if budget.max_prompt_tokens < RuntimeContextBudget().max_prompt_tokens:
+        candidates.append(
+            _copy_context(
+                context,
+                source_artifacts=(),
+                current_position={},
+                table_state={},
+                recent_history=(),
+                history_summary=None,
+                private_seat_context=None,
+                rule_context={},
+                run_state_view={},
+                tool_results=(),
+                diagnostics=_fallback_diagnostics(
+                    context.diagnostics,
+                    base_omissions,
+                ),
+            )
+        )
     result = candidates[-1]
     for candidate in candidates:
         candidate = _with_fallback_token_estimate(candidate)
@@ -3345,6 +3400,7 @@ def _copy_context(
         "selected_entities": context.selected_entities,
         "relation_subgraph": context.relation_subgraph,
         "recent_history": context.recent_history,
+        "history_summary": context.history_summary,
         "private_seat_context": context.private_seat_context,
         "rule_context": context.rule_context,
         "run_state_view": context.run_state_view,
@@ -3401,6 +3457,8 @@ def _budgeted_runtime_context_payload(context: BudgetedRuntimeContext) -> dict[s
     }
     if context.inline_members:
         payload["inlineMembers"] = context.inline_members
+    if context.history_summary is not None:
+        payload["historySummary"] = context.history_summary
     if not _relation_subgraph_is_empty(context.relation_subgraph):
         payload["relation_subgraph"] = context.relation_subgraph
     return payload

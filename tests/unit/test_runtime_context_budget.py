@@ -1079,6 +1079,60 @@ def test_tool_results_are_individually_capped_before_prompt_injection(tmp_path):
     )
 
 
+def test_history_summary_enters_prompt_payload(tmp_path):
+    package_path = _prepared_session_package(tmp_path)
+    recap = [
+        "The party learned the black gate opens only under moonless rain.",
+        "Kessler hid the obsidian token beneath the altar.",
+        "The old bell woke something below the harbor.",
+    ]
+    run_state = {
+        "position": {"scene": "scene_gate"},
+        "sessionLog": [{"seq": 9, "recap": "The party reached the gate."}],
+        "historySummary": {
+            "coversTurns": {"from": 1, "to": 8},
+            "recap": recap,
+            "stateHighlights": ["The obsidian token is still missing."],
+        },
+    }
+
+    context = _build_prepared_context(
+        package_path,
+        current_run_state=run_state,
+    )
+    payload = context.to_prompt_payload()
+
+    assert payload["historySummary"]["recap"] == recap
+    assert "historySummary" not in payload["runStateView"]
+    assert (
+        estimate_tokens(payload["historySummary"])
+        <= min(800, context.diagnostics.budget.max_member_tokens)
+    )
+
+
+def test_history_summary_not_model_editable():
+    from trpg_service.runners.run_state_validation import (
+        RUN_STATE_PATCH_FORBIDDEN_PATH,
+        RunStatePatchValidator,
+    )
+
+    result = RunStatePatchValidator().validate(
+        run_state={"position": {"scene": "scene_gate"}},
+        patch={
+            "edits": [
+                {
+                    "op": "set",
+                    "path": "historySummary.recap",
+                    "value": ["Overwrite the folded history."],
+                }
+            ]
+        },
+    )
+
+    assert not result.ok
+    assert RUN_STATE_PATCH_FORBIDDEN_PATH in result.reasons
+
+
 def test_fallback_context_caps_tool_results_even_when_total_context_fits():
     budget = RuntimeContextBudget(max_context_tokens=9000, max_member_tokens=120)
     large_payload = "fallback工具结果无空格" * 500 + "FALLBACK_TOOL_FULL_SENTINEL_TAIL"

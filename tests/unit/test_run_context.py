@@ -24,7 +24,7 @@ from trpg_service.floor.seat_authorization import SeatAuthorization
 from trpg_service.floor.runtime import FloorRuntime
 import trpg_service.runners.run_turn as run_turn_module
 from trpg_service.runners.run_turn import RunTurnRunner
-from trpg_service.runners.run_context import RunContextError
+from trpg_service.runners.run_context import RunContextError, load_run_state
 from trpg_service.runners.numeric_fallback import SeedMaterial, resolve_numeric
 from trpg_service.runners.numeric_fallback_trace import (
     verified_numeric_fallback_trace_paths,
@@ -50,6 +50,7 @@ from trpg_service.runners.run_turn_safety import (
 )
 from trpg_service.runners.run_turn_output import split_run_state_patch
 from trpg_service.runners.rule_patch import merge_rule_tool_patch
+from trpg_service.storage.run_artifacts import _write_run_state_package
 from tests.unit.test_runtime_context_budget import (
     _current_run_state as current_artifact_package_run_state,
     _prepared_session_package,
@@ -69,6 +70,36 @@ def _runtime_context_payload(messages: list[dict]) -> dict:
 def _write_json(path: Path, value: dict) -> Path:
     path.write_text(json.dumps(value), encoding="utf-8")
     return path
+
+
+def test_load_run_state_carries_history_summary(tmp_path):
+    package = _write_run_state_package(
+        target_dir=tmp_path / "run-state",
+        package_id="test.run-state.summary",
+        title="Run State With Summary",
+        run_state={
+            "position": {"scene": "scene_gate"},
+            "sessionLog": [{"seq": 9, "recap": "The recent door opened."}],
+        },
+        public_session_log=[{"seq": 9, "recap": "The recent door opened."}],
+        private_logs={},
+        patch_trace=[],
+        rule_trace=[],
+        runtime_context_diagnostics={},
+        source={"type": "test"},
+        history_summary={
+            "memberId": "run.history-summary",
+            "coversTurns": {"from": 1, "to": 8},
+            "recap": ["The party found the old gate key."],
+            "stateHighlights": ["The black gate remains sealed."],
+        },
+    )
+
+    run_state = load_run_state(package.path)
+
+    assert run_state["historySummary"]["recap"] == [
+        "The party found the old gate key."
+    ]
 
 
 def write_prepared_bundle(path: Path) -> Path:
