@@ -1,12 +1,14 @@
 from dataclasses import dataclass
+
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 import json
 
 from trpg_service.stage_sessions.workspace_state import build_workspace
 
 
 @dataclass
-class StageBuildLedgerTools:
-    def tool_handlers(self) -> dict:
+class StageBuildLedgerTools(ToolDefinitionProviderMixin):
+    def _tool_handlers(self) -> dict:
         return {
             "record_build_clearance": self.record_build_clearance,
             "record_build_confirmation": self.record_build_confirmation,

@@ -1,4 +1,6 @@
 from dataclasses import dataclass
+
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 import hashlib
 import json
 from pathlib import Path
@@ -33,13 +35,13 @@ from trpg_service.stage_sessions.ledger_prompt import compact_confirmation_ledge
 
 
 @dataclass
-class StageBuildBundleTools:
+class StageBuildBundleTools(ToolDefinitionProviderMixin):
     engine: Engine
     artifact_root: Path
     validation_bridge: object | None = None
     rule_package_verification_bridge: object | None = None
 
-    def tool_handlers(self) -> dict:
+    def _tool_handlers(self) -> dict:
         return {
             "seal_background_package": self.seal_background_package,
             "seal_rule_package": self.seal_rule_package,

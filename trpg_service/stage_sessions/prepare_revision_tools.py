@@ -1,5 +1,7 @@
 from dataclasses import dataclass
 
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
+
 from trpg_service.stage_sessions.prepare_safety import safety_source_event_ids
 from trpg_service.stage_sessions.prepare_state import (
     merged_unique as _merged_unique,
@@ -10,8 +12,8 @@ from trpg_service.stage_sessions.prepare_state import (
 
 
 @dataclass
-class StagePrepareRevisionTools:
-    def tool_handlers(self) -> dict:
+class StagePrepareRevisionTools(ToolDefinitionProviderMixin):
+    def _tool_handlers(self) -> dict:
         return {
             "clear_seat_pc": self.clear_seat_pc,
             "remove_prepare_seat": self.remove_prepare_seat,

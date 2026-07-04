@@ -5,8 +5,10 @@ from trpg_service.build_workbench.playability import (
     required_obligation_ids,
 )
 from trpg_service.stage_sessions.build_tools import StageBuildTools
-from trpg_service.stage_sessions.tool_runner import STAGE_SPECIFIC_TOOLS
-from trpg_service.stage_sessions.tool_specs import default_stage_tool_specs
+from trpg_service.stage_sessions.tool_registry import (
+    DEFAULT_TOOL_DESCRIPTIONS,
+    STAGE_SPECIFIC_TOOLS,
+)
 
 
 class RecordingValidationBridge:
@@ -1090,7 +1092,7 @@ def test_build_world_stage_exposes_playability_record_tools_and_specs():
     assert tool_names <= set(StageBuildTools().tool_handlers())
     assert tool_names <= STAGE_SPECIFIC_TOOLS["build-world"]
 
-    specs = default_stage_tool_specs()
+    specs = DEFAULT_TOOL_DESCRIPTIONS
     for tool_name in tool_names:
         assert tool_name in specs
         description = specs[tool_name]
@@ -1106,6 +1108,6 @@ def test_build_world_stage_exposes_patch_mapping_tools_and_specs():
 
     assert tool_names <= STAGE_SPECIFIC_TOOLS["build-world"]
 
-    specs = default_stage_tool_specs()
+    specs = DEFAULT_TOOL_DESCRIPTIONS
     for tool_name in tool_names:
         assert tool_name in specs

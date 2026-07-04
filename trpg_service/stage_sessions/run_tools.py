@@ -1,4 +1,6 @@
 from dataclasses import dataclass
+
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
@@ -32,11 +34,11 @@ _SCENARIO_SLICE_MAX_STRING_LENGTH = 120
 
 
 @dataclass
-class RunStageTools:
+class RunStageTools(ToolDefinitionProviderMixin):
     engine: Engine
     artifact_root: Path | None = None
 
-    def tool_handlers(self) -> dict:
+    def _tool_handlers(self) -> dict:
         return {
             "select_prepared_bundle": self.select_prepared_bundle,
             "read_prepared_bundle_context": self.read_prepared_bundle_context,

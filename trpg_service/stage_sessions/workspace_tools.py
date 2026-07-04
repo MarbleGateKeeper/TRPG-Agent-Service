@@ -1,4 +1,6 @@
 from dataclasses import dataclass
+
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 from uuid import uuid4
 
 from trpg_service.stage_sessions.workspace_state import (
@@ -17,8 +19,8 @@ INDEX_KINDS = {
 
 
 @dataclass
-class StageWorkspaceTools:
-    def tool_handlers(self) -> dict:
+class StageWorkspaceTools(ToolDefinitionProviderMixin):
+    def _tool_handlers(self) -> dict:
         return {
             "update_workspace_summary": self.update_workspace_summary,
             "update_workspace_index": self.update_workspace_index,

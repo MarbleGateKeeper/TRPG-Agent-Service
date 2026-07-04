@@ -1,5 +1,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass
+
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 import json
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
@@ -55,13 +57,13 @@ _BUNDLE_TEXT_MEMBER_LIMIT = 12000
 
 
 @dataclass
-class StageMaterialTools:
+class StageMaterialTools(ToolDefinitionProviderMixin):
     engine: Engine | None
     url_material_fetcher: UrlMaterialFetcher | None = None
     web_searcher: Callable[[dict], dict] | None = None
     artifact_root: Path | None = None
 
-    def tool_handlers(self) -> dict:
+    def _tool_handlers(self) -> dict:
         return {
             "inspect_artifact": self.inspect_artifact,
             "list_artifact_candidates": self.list_artifact_candidates,

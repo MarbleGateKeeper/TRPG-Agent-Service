@@ -1,5 +1,7 @@
 from dataclasses import dataclass
 
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
+
 from trpg_service.stage_sessions.workspace_tools import (
     StageWorkspaceTools,
     latest_draft_by_id,
@@ -7,10 +9,10 @@ from trpg_service.stage_sessions.workspace_tools import (
 
 
 @dataclass
-class StagePrepareDraftTools:
+class StagePrepareDraftTools(ToolDefinitionProviderMixin):
     validation_bridge: object | None = None
 
-    def tool_handlers(self) -> dict:
+    def _tool_handlers(self) -> dict:
         return {
             "save_session_draft": self.save_session_draft,
             "validate_session_draft": self.validate_session_draft,

@@ -1,4 +1,6 @@
 from dataclasses import dataclass
+
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 from datetime import datetime, timezone
 import copy
 import json
@@ -56,12 +58,12 @@ from trpg_service.stage_sessions.workspace_tools import latest_draft_by_id
 
 
 @dataclass
-class StagePrepareBundleTools:
+class StagePrepareBundleTools(ToolDefinitionProviderMixin):
     engine: Engine
     artifact_root: Path
     validation_bridge: object | None = None
 
-    def tool_handlers(self) -> dict:
+    def _tool_handlers(self) -> dict:
         return {"seal_prepared_bundle": self.seal_prepared_bundle}
 
     def seal_prepared_bundle(self, request: dict, workspace: dict) -> dict:

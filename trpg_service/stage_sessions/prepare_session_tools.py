@@ -1,4 +1,6 @@
 from dataclasses import dataclass
+
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 import copy
 from pathlib import Path
 
@@ -28,8 +30,8 @@ from trpg_service.prompt_safety import contains_unsafe_prompt_string
 
 
 @dataclass
-class StagePrepareSessionTools:
-    def tool_handlers(self) -> dict:
+class StagePrepareSessionTools(ToolDefinitionProviderMixin):
+    def _tool_handlers(self) -> dict:
         return {
             "assemble_session_draft": self.assemble_session_draft,
             "read_prepare_readiness_status": self.read_prepare_readiness_status,

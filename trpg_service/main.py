@@ -57,7 +57,7 @@ from trpg_service.stage_sessions.profile_tools import StageProfileTools
 from trpg_service.stage_sessions.profiles import StageProfileProvider
 from trpg_service.stage_sessions.run_tools import RunStageTools
 from trpg_service.stage_sessions.service import InMemoryStageSessionService
-from trpg_service.stage_sessions.tool_specs import default_stage_tool_specs
+from trpg_service.stage_sessions.tool_registry import ToolRegistry
 from trpg_service.stage_sessions.validation import StageJsonValidationBridge
 from trpg_service.stage_sessions.workspace_tools import StageWorkspaceTools
 from trpg_service.storage.artifact_paths import DatabaseArtifactPathResolver
@@ -167,19 +167,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         broker=app.state.napcat_broker,
         artifact_root=settings.trpg_artifact_root,
     )
-    stage_tool_handlers = StageWorkspaceTools().tool_handlers()
-    stage_tool_handlers.update(StageConversationTools(app.state.engine).tool_handlers())
-    stage_tool_handlers.update(StageProfileTools(stage_profile_provider).tool_handlers())
-    stage_tool_handlers.update(
+    stage_tool_providers = [
+        StageWorkspaceTools(),
+        StageConversationTools(app.state.engine),
+        StageProfileTools(stage_profile_provider),
         StageBuildTools(
             validation_bridge=StageJsonValidationBridge(
                 ValidationBridge(settings.trpg_skill_source),
                 settings.trpg_artifact_root / ".stage-validation",
             )
-        ).tool_handlers()
-    )
-    stage_tool_handlers.update(StageBuildPatchTools().tool_handlers())
-    stage_tool_handlers.update(
+        ),
+        StageBuildPatchTools(),
         StageBuildBundleTools(
             engine=app.state.engine,
             artifact_root=settings.trpg_artifact_root,
@@ -187,49 +185,42 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             rule_package_verification_bridge=RulePackageVerificationBridge(
                 settings.trpg_skill_source
             ),
-        ).tool_handlers()
-    )
-    stage_tool_handlers.update(StageBuildLedgerTools().tool_handlers())
-    stage_tool_handlers.update(
-        stage_material_tools.tool_handlers()
-    )
-    stage_tool_handlers.update(napcat_material_tools.tool_handlers())
-    stage_tool_handlers.update(artifact_delivery_tools.tool_handlers())
-    stage_tool_handlers.update(
+        ),
+        StageBuildLedgerTools(),
+        stage_material_tools,
+        napcat_material_tools,
+        artifact_delivery_tools,
         StagePrepareDraftTools(
             validation_bridge=StageJsonValidationBridge(
                 ValidationBridge(settings.trpg_skill_source),
                 settings.trpg_artifact_root / ".stage-validation",
             )
-        ).tool_handlers()
-    )
-    stage_tool_handlers.update(
+        ),
         StagePrepareBundleTools(
             engine=app.state.engine,
             artifact_root=settings.trpg_artifact_root,
             validation_bridge=ValidationBridge(settings.trpg_skill_source),
-        ).tool_handlers()
-    )
-    stage_tool_handlers.update(StagePreparePlayerTools().tool_handlers())
-    stage_tool_handlers.update(StagePrepareRevisionTools().tool_handlers())
-    stage_tool_handlers.update(StagePrepareSessionTools().tool_handlers())
-    stage_tool_handlers.update(
+        ),
+        StagePreparePlayerTools(),
+        StagePrepareRevisionTools(),
+        StagePrepareSessionTools(),
         PrepareStageTools(
             app.state.engine,
             artifact_root=settings.trpg_artifact_root,
-        ).tool_handlers()
-    )
-    stage_tool_handlers.update(
+        ),
         RunStageTools(
             app.state.engine,
             artifact_root=settings.trpg_artifact_root,
-        ).tool_handlers()
-    )
+        ),
+    ]
+    stage_tool_registry = ToolRegistry.collect(stage_tool_providers)
     app.state.stage_session_service = InMemoryStageSessionService(
         provider=model_provider,
         engine=app.state.engine,
-        tool_handlers=stage_tool_handlers,
-        tool_specs=default_stage_tool_specs(),
+        tool_handlers=stage_tool_registry.handlers(),
+        tool_specs=stage_tool_registry.specs(),
+        tool_input_schemas=stage_tool_registry.input_schemas(),
+        tool_stage_allowlists=stage_tool_registry.stage_allowlists(),
         stage_profiles=stage_profile_provider,
     )
     app.state.build_workbench_session_service = BuildWorkbenchSessionService(

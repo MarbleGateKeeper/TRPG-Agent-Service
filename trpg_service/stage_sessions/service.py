@@ -39,6 +39,7 @@ from trpg_service.stage_sessions.tool_runner import (
     tool_parse_failures_from_model_tool_calls,
     tool_requests_from_model_tool_calls,
 )
+from trpg_service.stage_sessions.tool_registry import default_stage_allowlists
 from trpg_service.stage_sessions.tool_results import (
     normalized_tool_status,
     safe_tool_exception_payload,
@@ -80,6 +81,10 @@ class StageSessionService:
     provider: ModelProvider
     tool_handlers: dict[str, StageToolHandler] = field(default_factory=dict)
     tool_specs: dict[str, str] = field(default_factory=dict)
+    tool_input_schemas: dict[str, dict] = field(default_factory=dict)
+    tool_stage_allowlists: dict[str, frozenset[str]] = field(
+        default_factory=default_stage_allowlists
+    )
     events: deque[dict] = field(default_factory=lambda: deque(maxlen=_MAX_SERVICE_EVENTS))
     workspace: dict = field(default_factory=dict)
     engine: Engine | None = None
@@ -355,6 +360,7 @@ class StageSessionService:
                     tools=stage_tool_specs_for_model(
                         available_tools,
                         self.tool_specs,
+                        self.tool_input_schemas,
                     ),
                     tool_choice="auto" if available_tools else None,
                 )
@@ -620,7 +626,11 @@ class StageSessionService:
         state: StageSessionCallState,
         stage: str,
     ) -> StageToolResult:
-        if not tool_available_for_stage(request.tool, stage):
+        if not tool_available_for_stage(
+            request.tool,
+            stage,
+            self.tool_stage_allowlists,
+        ):
             return StageToolResult(
                 tool=request.tool,
                 request_id=request.id,
@@ -822,7 +832,7 @@ class StageSessionService:
         return {
             name: handler
             for name, handler in self.tool_handlers.items()
-            if tool_available_for_stage(name, stage)
+            if tool_available_for_stage(name, stage, self.tool_stage_allowlists)
         }
 
     def _tool_guide_prompt(

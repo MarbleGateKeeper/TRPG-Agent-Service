@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from trpg_service.build_workbench.patches import create_patch_proposal
 from trpg_service.stage_sessions.build_patch_tools import StageBuildPatchTools
-from trpg_service.stage_sessions.tool_runner import STAGE_SPECIFIC_TOOLS
+from trpg_service.stage_sessions.tool_registry import STAGE_SPECIFIC_TOOLS
 
 
 def _scenario_content(**overrides) -> dict:

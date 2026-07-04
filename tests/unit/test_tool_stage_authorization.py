@@ -1,10 +1,10 @@
-from trpg_service.stage_sessions.tool_runner import (
+from trpg_service.stage_sessions.tool_registry import (
+    DEFAULT_TOOL_DESCRIPTIONS,
     PRODUCT_STAGE_TOOLS,
     SHARED_STAGE_TOOLS,
     STAGE_SPECIFIC_TOOLS,
-    tool_available_for_stage,
 )
-from trpg_service.stage_sessions.tool_specs import default_stage_tool_specs
+from trpg_service.stage_sessions.tool_runner import tool_available_for_stage
 
 
 def test_unregistered_tool_is_denied_for_every_stage():
@@ -26,7 +26,7 @@ def test_build_ledger_verification_tool_is_build_only():
 
 
 def test_every_spec_listed_tool_is_stage_registered():
-    missing = sorted(set(default_stage_tool_specs()) - PRODUCT_STAGE_TOOLS)
+    missing = sorted(set(DEFAULT_TOOL_DESCRIPTIONS) - PRODUCT_STAGE_TOOLS)
     assert missing == [], f"tools with specs but no stage registration: {missing}"
 
 

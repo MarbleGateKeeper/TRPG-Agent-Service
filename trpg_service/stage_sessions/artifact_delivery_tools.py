@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 from pathlib import Path
 from uuid import uuid4
 
@@ -20,12 +22,12 @@ _CONFIRMATION_DECISIONS = {"accepted", "confirmed", "yes", "y", "确认", "同�
 
 
 @dataclass
-class ArtifactDeliveryTools:
+class ArtifactDeliveryTools(ToolDefinitionProviderMixin):
     engine: Engine | None
     broker: object
     artifact_root: Path | None = None
 
-    def tool_handlers(self) -> dict:
+    def _tool_handlers(self) -> dict:
         return {
             "propose_artifact_delivery": self.propose_artifact_delivery,
             "record_artifact_delivery_confirmation": (

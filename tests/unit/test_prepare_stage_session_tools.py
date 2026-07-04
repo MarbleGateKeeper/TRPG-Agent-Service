@@ -9,7 +9,7 @@ from trpg_service.stage_sessions.tool_runner import (
     stage_tool_specs_for_model,
     tool_available_for_stage,
 )
-from trpg_service.stage_sessions.tool_specs import default_stage_tool_specs
+from trpg_service.stage_sessions.tool_registry import DEFAULT_TOOL_DESCRIPTIONS
 
 
 def blocker_reasons(result: dict) -> set[str]:
@@ -361,7 +361,7 @@ def test_read_prepare_readiness_status_is_available_only_for_prepare_world():
 
 
 def test_read_prepare_readiness_status_has_default_model_spec():
-    specs = default_stage_tool_specs()
+    specs = DEFAULT_TOOL_DESCRIPTIONS
     handlers = {"read_prepare_readiness_status": lambda request, workspace: {}}
 
     assert "read_prepare_readiness_status" in specs

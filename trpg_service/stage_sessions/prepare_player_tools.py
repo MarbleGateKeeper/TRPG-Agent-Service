@@ -1,5 +1,7 @@
 from dataclasses import dataclass
 
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
+
 from trpg_service.stage_sessions.prepare_character_validation import (
     validate_prepare_character_entry,
 )
@@ -10,8 +12,8 @@ from trpg_service.stage_sessions.prepare_seat_consistency import (
 
 
 @dataclass
-class StagePreparePlayerTools:
-    def tool_handlers(self) -> dict:
+class StagePreparePlayerTools(ToolDefinitionProviderMixin):
+    def _tool_handlers(self) -> dict:
         return {
             "assign_prepare_seat": self.assign_prepare_seat,
             "save_player_character_draft": self.save_player_character_draft,

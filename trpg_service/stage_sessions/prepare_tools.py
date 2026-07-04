@@ -1,4 +1,6 @@
 from dataclasses import dataclass
+
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 from pathlib import Path
 from zipfile import BadZipFile
 
@@ -29,11 +31,11 @@ SCENARIO_COUPLED_RESET_KEYS = (
 
 
 @dataclass
-class PrepareStageTools:
+class PrepareStageTools(ToolDefinitionProviderMixin):
     engine: Engine
     artifact_root: Path | None = None
 
-    def tool_handlers(self) -> dict:
+    def _tool_handlers(self) -> dict:
         return {
             "read_scenario_lobby": self.read_scenario_lobby,
             "select_scenario_bundle": self.select_scenario_bundle,

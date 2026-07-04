@@ -1,5 +1,7 @@
 from dataclasses import dataclass
 
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
+
 from sqlalchemy.engine import Engine
 from sqlalchemy import select
 
@@ -12,10 +14,10 @@ from trpg_service.storage.models import (
 
 
 @dataclass
-class StageConversationTools:
+class StageConversationTools(ToolDefinitionProviderMixin):
     engine: Engine
 
-    def tool_handlers(self) -> dict:
+    def _tool_handlers(self) -> dict:
         return {
             "read_conversation_events": self.read_conversation_events,
         }

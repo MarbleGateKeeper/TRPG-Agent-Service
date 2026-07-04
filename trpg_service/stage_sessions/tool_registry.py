@@ -1,4 +1,20 @@
-def default_stage_tool_specs() -> dict[str, str]:
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+
+from trpg_service.ai.providers.base import ModelToolSpec
+from trpg_service.stage_sessions.types import StageToolHandler
+
+STAGE_KINDS = frozenset({"build-world", "prepare-world", "run-world"})
+SHARED_STAGE = "shared"
+DEFAULT_INPUT_SCHEMA = {
+    "type": "object",
+    "additionalProperties": True,
+}
+
+
+def _default_tool_descriptions() -> dict[str, str]:
     return {
         "update_workspace_summary": (
             "Save a compact long-context summary with source event ids after "
@@ -332,3 +348,334 @@ def default_stage_tool_specs() -> dict[str, str]:
             "the selected prepared bundle when the run AI decides to enter play."
         ),
     }
+
+DEFAULT_TOOL_DESCRIPTIONS = _default_tool_descriptions()
+SHARED_STAGE_TOOLS = frozenset(
+    {
+        "commit_artifact_group_upload",
+        "inspect_artifact",
+        "fetch_group_file",
+        "import_message_attachment",
+        "list_artifact_candidates",
+        "list_group_files",
+        "list_message_attachments",
+        "read_conversation_events",
+        "read_draft_version",
+        "read_stage_reference",
+        "read_material",
+        "read_artifact_delivery_status",
+        "record_workspace_note",
+        "record_artifact_delivery_confirmation",
+        "register_authoring_material",
+        "register_material_ref",
+        "propose_artifact_delivery",
+        "save_draft_version",
+        "search_web",
+        "update_workspace_index",
+        "update_workspace_summary",
+    }
+)
+STAGE_SPECIFIC_TOOLS = {
+    "build-world": frozenset(
+        {
+            "record_build_clearance",
+            "record_build_confirmation",
+            "record_build_semantic_gate_report",
+            "record_canon_fidelity_report",
+            "record_generation_contract",
+            "record_play_unit_graph",
+            "record_playability_contract",
+            "record_rule_package_verification_report",
+            "list_patch_proposals",
+            "map_patch_proposal",
+            "save_background_package_draft",
+            "save_rule_package_draft",
+            "save_scenario_draft",
+            "seal_background_package",
+            "seal_rule_package",
+            "seal_scenario_bundle",
+            "validate_background_package_draft",
+            "validate_rule_package_draft",
+            "validate_scenario_draft",
+        }
+    ),
+    "prepare-world": frozenset(
+        {
+            "assemble_session_draft",
+            "assign_prepare_seat",
+            "clear_seat_pc",
+            "read_prepare_readiness_status",
+            "read_scenario_lobby",
+            "record_table_confirmation",
+            "remove_prepare_seat",
+            "remove_private_safety_term",
+            "retire_player_character",
+            "save_player_character_draft",
+            "save_prepare_content_extension",
+            "save_safety_draft",
+            "save_session_draft",
+            "save_table_gen_setup",
+            "save_table_choices",
+            "seal_prepared_bundle",
+            "select_scenario_bundle",
+            "unbind_seat_user",
+            "validate_session_draft",
+            "withdraw_content_extension",
+        }
+    ),
+    "run-world": frozenset(
+        {
+            "read_prepared_bundle_context",
+            "read_relevant_scenario_slice",
+            "select_prepared_bundle",
+            "start_run_from_prepared_bundle",
+        }
+    ),
+}
+PRODUCT_STAGE_TOOLS = frozenset().union(
+    SHARED_STAGE_TOOLS,
+    *STAGE_SPECIFIC_TOOLS.values(),
+)
+DEFAULT_STAGE_ALLOWLISTS = {
+    stage: frozenset(SHARED_STAGE_TOOLS | tools)
+    for stage, tools in STAGE_SPECIFIC_TOOLS.items()
+}
+DEFAULT_STAGES_BY_TOOL = {
+    **{name: frozenset({SHARED_STAGE}) for name in SHARED_STAGE_TOOLS},
+    **{
+        name: frozenset({stage})
+        for stage, tools in STAGE_SPECIFIC_TOOLS.items()
+        for name in tools
+    },
+}
+
+
+def object_schema(
+    properties: dict,
+    *,
+    required: list[str],
+    additional_properties: bool = True,
+) -> dict:
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": additional_properties,
+    }
+
+
+def default_stage_allowlists() -> dict[str, frozenset[str]]:
+    return dict(DEFAULT_STAGE_ALLOWLISTS)
+
+
+DEFAULT_INPUT_SCHEMAS = {
+    "save_player_character_draft": object_schema(
+        {
+            "pcId": {"type": "string"},
+            "name": {"type": "string"},
+            "draft": {"type": "object"},
+            "reviewStatus": {"type": "string"},
+            "sourceEventIds": {"type": "array", "items": {"type": "string"}},
+        },
+        required=["pcId"],
+    ),
+    "assign_prepare_seat": object_schema(
+        {
+            "seatId": {"type": "string"},
+            "label": {"type": "string"},
+            "platform": {"type": "string"},
+            "userId": {"type": "string"},
+            "pcId": {"type": "string"},
+        },
+        required=["seatId"],
+    ),
+    "save_safety_draft": object_schema(
+        {
+            "stopSignal": {"type": "string"},
+            "lines": {"type": "array", "items": {"type": "string"}},
+            "veils": {"type": "array", "items": {"type": "string"}},
+            "visibility": {"type": "string"},
+            "seatId": {"type": "string"},
+            "userId": {"type": "string"},
+            "noConcerns": {"type": "boolean"},
+        },
+        required=[],
+    ),
+    "save_table_choices": object_schema(
+        {
+            "selectedDifficulty": {"type": "string"},
+            "selectedOptionalRules": {"type": "array", "items": {"type": "string"}},
+            "replaceOptionalRules": {"type": "boolean"},
+            "sourceEventIds": {"type": "array", "items": {"type": "string"}},
+        },
+        required=[],
+    ),
+    "save_prepare_content_extension": object_schema(
+        {
+            "extensionId": {"type": "string"},
+            "kind": {"type": "string"},
+            "content": {"type": "object"},
+            "status": {"type": "string"},
+            "sourceEventIds": {"type": "array", "items": {"type": "string"}},
+        },
+        required=["extensionId", "kind", "content"],
+    ),
+    "map_patch_proposal": object_schema(
+        {
+            "proposalId": {"type": "string"},
+            "structuredPatch": {"type": "array", "items": {"type": "object"}},
+        },
+        required=["proposalId", "structuredPatch"],
+    ),
+    "read_stage_reference": object_schema(
+        {"name": {"type": "string"}},
+        required=["name"],
+    ),
+    "save_draft_version": object_schema(
+        {
+            "draftId": {"type": "string"},
+            "draftType": {"type": "string"},
+            "title": {"type": "string"},
+            "content": {"type": "object"},
+            "sourceEventIds": {"type": "array", "items": {"type": "string"}},
+        },
+        required=["draftType", "content"],
+    ),
+    "record_playability_contract": object_schema(
+        {
+            "draftId": {"type": "string"},
+            "productType": {"type": "string"},
+            "contract": {"type": "object"},
+        },
+        required=["draftId", "contract"],
+    ),
+    "resolve_numeric": object_schema(
+        {
+            "expression": {"type": "string"},
+            "context": {"type": "object"},
+        },
+        required=["expression"],
+    ),
+}
+
+
+@dataclass(frozen=True)
+class ToolDefinition:
+    name: str
+    description: str
+    stages: frozenset[str]
+    handler: StageToolHandler
+    input_schema: dict = field(default_factory=lambda: dict(DEFAULT_INPUT_SCHEMA))
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError("tool name is required")
+        if not isinstance(self.description, str) or not self.description.strip():
+            raise ValueError(f"tool {self.name!r} description is required")
+        if self.stages == frozenset({SHARED_STAGE}):
+            return
+        if not self.stages or SHARED_STAGE in self.stages:
+            raise ValueError(f"invalid stage set for tool {self.name!r}: {self.stages!r}")
+        invalid = sorted(self.stages - STAGE_KINDS)
+        if invalid:
+            raise ValueError(f"invalid stage for tool {self.name!r}: {invalid[0]}")
+
+
+class ToolRegistry:
+    def __init__(self, definitions: Iterable[ToolDefinition]):
+        definitions_by_name: dict[str, ToolDefinition] = {}
+        for definition in definitions:
+            if definition.name in definitions_by_name:
+                raise ValueError(f"duplicate tool definition: {definition.name}")
+            definitions_by_name[definition.name] = definition
+        self._definitions_by_name = definitions_by_name
+
+    @classmethod
+    def collect(cls, providers: Iterable[object]) -> "ToolRegistry":
+        definitions: list[ToolDefinition] = []
+        for provider in providers:
+            if callable(provider):
+                definitions.extend(provider())
+                continue
+            producer = getattr(provider, "tool_definitions", None)
+            if callable(producer):
+                definitions.extend(producer())
+                continue
+            raise TypeError(
+                f"tool provider {type(provider).__name__} must expose "
+                "tool_definitions()"
+            )
+        return cls(definitions)
+
+    def handlers(self) -> dict[str, StageToolHandler]:
+        return {
+            name: definition.handler
+            for name, definition in self._definitions_by_name.items()
+        }
+
+    def specs(self) -> dict[str, str]:
+        return {
+            name: definition.description
+            for name, definition in self._definitions_by_name.items()
+        }
+
+    def input_schemas(self) -> dict[str, dict]:
+        return {
+            name: definition.input_schema
+            for name, definition in self._definitions_by_name.items()
+        }
+
+    def stage_allowlist(self, stage: str) -> frozenset[str]:
+        allowed = {
+            name
+            for name, definition in self._definitions_by_name.items()
+            if definition.stages == frozenset({SHARED_STAGE}) or stage in definition.stages
+        }
+        return frozenset(allowed)
+
+    def stage_allowlists(self) -> dict[str, frozenset[str]]:
+        return {stage: self.stage_allowlist(stage) for stage in STAGE_KINDS}
+
+    def model_specs(self, stage: str) -> list[ModelToolSpec]:
+        return [
+            ModelToolSpec(
+                name=name,
+                description=definition.description,
+                input_schema=definition.input_schema,
+            )
+            for name, definition in sorted(self._definitions_by_name.items())
+            if name in self.stage_allowlist(stage)
+        ]
+
+
+def definitions_from_handlers(
+    handlers: dict[str, StageToolHandler],
+    *,
+    descriptions: dict[str, str] | None = None,
+    stages_by_tool: dict[str, frozenset[str]] | None = None,
+    input_schemas: dict[str, dict] | None = None,
+) -> list[ToolDefinition]:
+    descriptions = descriptions or DEFAULT_TOOL_DESCRIPTIONS
+    stages_by_tool = stages_by_tool or DEFAULT_STAGES_BY_TOOL
+    schemas = input_schemas or DEFAULT_INPUT_SCHEMAS
+    return [
+        ToolDefinition(
+            name=name,
+            description=descriptions[name],
+            stages=stages_by_tool[name],
+            handler=handler,
+            input_schema=schemas.get(name, dict(DEFAULT_INPUT_SCHEMA)),
+        )
+        for name, handler in handlers.items()
+    ]
+
+
+class ToolDefinitionProviderMixin:
+    def tool_definitions(self) -> list[ToolDefinition]:
+        return definitions_from_handlers(self._tool_handlers())
+
+    def tool_handlers(self) -> dict[str, StageToolHandler]:
+        return {
+            definition.name: definition.handler
+            for definition in self.tool_definitions()
+        }

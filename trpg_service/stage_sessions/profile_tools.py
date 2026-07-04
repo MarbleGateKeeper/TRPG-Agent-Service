@@ -1,5 +1,7 @@
 from dataclasses import dataclass
 
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
+
 from trpg_service.stage_sessions.profiles import StageProfileProvider
 
 
@@ -7,10 +9,10 @@ _MAX_REFERENCE_CHARS = 16000
 
 
 @dataclass
-class StageProfileTools:
+class StageProfileTools(ToolDefinitionProviderMixin):
     provider: StageProfileProvider
 
-    def tool_handlers(self) -> dict:
+    def _tool_handlers(self) -> dict:
         return {
             "read_stage_reference": self.read_stage_reference,
         }

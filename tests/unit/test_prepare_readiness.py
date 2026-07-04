@@ -68,7 +68,7 @@ def _blocker_reasons(report: dict) -> set[str]:
 
 def test_repair_hints_reference_registered_prepare_tools():
     from trpg_service.stage_sessions.prepare_readiness import REPAIR_HINTS
-    from trpg_service.stage_sessions.tool_runner import (
+    from trpg_service.stage_sessions.tool_registry import (
         SHARED_STAGE_TOOLS,
         STAGE_SPECIFIC_TOOLS,
     )

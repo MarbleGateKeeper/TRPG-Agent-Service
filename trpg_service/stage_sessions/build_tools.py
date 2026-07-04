@@ -1,6 +1,8 @@
 from copy import deepcopy
 from dataclasses import dataclass
 
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
+
 from trpg_service.build_workbench.playability import (
     current_playability_snapshot,
     validate_generation_contract,
@@ -16,10 +18,10 @@ from trpg_service.stage_sessions.workspace_tools import StageWorkspaceTools
 
 
 @dataclass
-class StageBuildTools:
+class StageBuildTools(ToolDefinitionProviderMixin):
     validation_bridge: object | None = None
 
-    def tool_handlers(self) -> dict:
+    def _tool_handlers(self) -> dict:
         return {
             "save_background_package_draft": self.save_background_package_draft,
             "save_rule_package_draft": self.save_rule_package_draft,

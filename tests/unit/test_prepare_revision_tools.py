@@ -3,7 +3,7 @@ from trpg_service.stage_sessions.prepare_revision_tools import (
 )
 from trpg_service.stage_sessions.prepare_session_tools import StagePrepareSessionTools
 from trpg_service.stage_sessions.tool_runner import tool_available_for_stage
-from trpg_service.stage_sessions.tool_specs import default_stage_tool_specs
+from trpg_service.stage_sessions.tool_registry import DEFAULT_TOOL_DESCRIPTIONS
 
 
 REVISION_TOOL_NAMES = {
@@ -111,7 +111,7 @@ def _prepare_workspace(workspace: dict) -> dict:
 
 
 def test_revision_tools_are_registered_for_prepare_world_with_specs():
-    specs = default_stage_tool_specs()
+    specs = DEFAULT_TOOL_DESCRIPTIONS
     handlers = _revision_tools().tool_handlers()
 
     assert set(handlers) == REVISION_TOOL_NAMES

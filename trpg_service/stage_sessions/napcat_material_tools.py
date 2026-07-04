@@ -1,4 +1,6 @@
 from dataclasses import dataclass
+
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 from uuid import uuid4
 
 from trpg_service.adapters.napcat.onebot_api import (
@@ -12,10 +14,10 @@ from trpg_service.adapters.napcat.onebot_api import (
 
 
 @dataclass
-class NapCatMaterialTools:
+class NapCatMaterialTools(ToolDefinitionProviderMixin):
     broker: object
 
-    def tool_handlers(self) -> dict:
+    def _tool_handlers(self) -> dict:
         return {
             "fetch_group_file": self.fetch_group_file,
             "import_message_attachment": self.import_message_attachment,

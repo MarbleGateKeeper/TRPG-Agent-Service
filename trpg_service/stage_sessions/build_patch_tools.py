@@ -1,4 +1,6 @@
 from dataclasses import dataclass
+
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 from copy import deepcopy
 
 from trpg_service.build_workbench.patches import (
@@ -12,8 +14,8 @@ _MAX_AUTHOR_EDIT_CHARS = 4000
 
 
 @dataclass
-class StageBuildPatchTools:
-    def tool_handlers(self) -> dict:
+class StageBuildPatchTools(ToolDefinitionProviderMixin):
+    def _tool_handlers(self) -> dict:
         return {
             "list_patch_proposals": self.list_patch_proposals,
             "map_patch_proposal": self.map_patch_proposal,
