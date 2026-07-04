@@ -1,14 +1,12 @@
 from dataclasses import dataclass
 
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
 
 from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
 from trpg_service.storage.db import session_scope
-from trpg_service.storage.inbound_repository import (
-    get_inbound_event,
-    record_inbound_event_once,
-    set_inbound_event_runtime_message,
-)
+from trpg_service.storage.inbound_queue import conversation_key_for, inbound_queue_key
+from trpg_service.storage.models import InboundQueueRecord, utcnow
 
 
 @dataclass(frozen=True)
@@ -25,45 +23,50 @@ class SqliteInboundEventStore:
     def record_once(self, event: NormalizedNapCatEvent) -> InboundEventLookup:
         if event.message_id is None:
             return InboundEventLookup(is_new=True)
+        key = _queue_key(self.platform, event)
         with session_scope(self.engine) as session:
-            record = record_inbound_event_once(
-                session=session,
-                platform=self.platform,
-                kind=event.kind,
-                scope=event.scope,
-                group_id=event.group_id,
-                user_id=event.user_id,
-                message_id=event.message_id,
-                raw=event.raw,
+            record = session.scalar(
+                select(InboundQueueRecord).where(InboundQueueRecord.dedupe_key == key)
             )
-            if record is not None:
-                return InboundEventLookup(is_new=True)
-            existing = get_inbound_event(
-                session=session,
-                platform=self.platform,
-                scope=event.scope,
-                group_id=event.group_id,
-                user_id=event.user_id,
-                message_id=event.message_id,
-            )
+            was_new = record is None or record.handled_at is None
+            if record is None:
+                record = InboundQueueRecord(
+                    dedupe_key=key,
+                    platform=self.platform,
+                    scope=event.scope,
+                    group_id=event.group_id,
+                    user_id=event.user_id,
+                    message_id=event.message_id,
+                    conversation_key=conversation_key_for(
+                        platform=self.platform,
+                        scope=event.scope,
+                        group_id=event.group_id,
+                        user_id=event.user_id,
+                    ),
+                    status="consumed",
+                    text=event.text,
+                    raw=dict(event.raw),
+                    attachments=[dict(item) for item in event.attachments],
+                )
+                session.add(record)
+            record.status = "consumed"
+            record.handled_at = record.handled_at or utcnow()
+            session.flush()
+            session.refresh(record)
             return InboundEventLookup(
-                is_new=False,
-                runtime_message=existing.runtime_message if existing is not None else None,
+                is_new=was_new,
+                runtime_message=record.runtime_message,
             )
 
     def lookup(self, event: NormalizedNapCatEvent) -> InboundEventLookup | None:
         if event.message_id is None:
             return None
+        key = _queue_key(self.platform, event)
         with session_scope(self.engine) as session:
-            existing = get_inbound_event(
-                session=session,
-                platform=self.platform,
-                scope=event.scope,
-                group_id=event.group_id,
-                user_id=event.user_id,
-                message_id=event.message_id,
+            existing = session.scalar(
+                select(InboundQueueRecord).where(InboundQueueRecord.dedupe_key == key)
             )
-            if existing is None:
+            if existing is None or existing.handled_at is None:
                 return None
             return InboundEventLookup(
                 is_new=False,
@@ -77,13 +80,21 @@ class SqliteInboundEventStore:
     ) -> None:
         if event.message_id is None:
             return
+        key = _queue_key(self.platform, event)
         with session_scope(self.engine) as session:
-            set_inbound_event_runtime_message(
-                session=session,
-                platform=self.platform,
-                scope=event.scope,
-                group_id=event.group_id,
-                user_id=event.user_id,
-                message_id=event.message_id,
-                runtime_message=runtime_message,
+            record = session.scalar(
+                select(InboundQueueRecord).where(InboundQueueRecord.dedupe_key == key)
             )
+            if record is None:
+                return
+            record.runtime_message = runtime_message
+
+
+def _queue_key(platform: str, event: NormalizedNapCatEvent) -> str:
+    return inbound_queue_key(
+        platform=platform,
+        scope=event.scope,
+        group_id=event.group_id,
+        user_id=event.user_id,
+        message_id=event.message_id,
+    )

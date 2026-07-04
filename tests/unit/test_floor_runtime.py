@@ -4,6 +4,8 @@ import threading
 import pytest
 from zipfile import ZipFile
 
+from sqlalchemy import select
+
 from trpg_service.adapters.napcat.onebot_events import normalize_event
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.ai.providers.fake import FakeModelProvider
@@ -16,6 +18,7 @@ from trpg_service.runners.run_turn_output import RunTurnOutput
 from trpg_service.runners.tokenizer import TokenCount
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.artifact_repository import artifact_abs_path
+from trpg_service.storage.inbound_queue import InboundQueueStore, inbound_queue_key
 from trpg_service.storage.repositories import (
     get_artifact,
     get_run,
@@ -23,7 +26,7 @@ from trpg_service.storage.repositories import (
     list_outbox_items,
 )
 from trpg_service.storage.inbound_events import SqliteInboundEventStore
-from trpg_service.storage.models import SeatBindingRecord, utcnow
+from trpg_service.storage.models import InboundQueueRecord, SeatBindingRecord, utcnow
 from trpg_service.storage.seat_bindings import SeatBindingStore
 from trpg_service.storage.run_state_store import DatabaseRunStateStore, PersistTurnResult
 from trpg_service.stage_sessions.types import StageSessionResult
@@ -291,6 +294,102 @@ async def test_duplicate_returns_empty_not_fake_action(tmp_path):
 
     assert first and first[0]["action"] == "send_group_msg"
     assert second == []
+
+
+def _queue_record_for_event(engine, event) -> InboundQueueRecord:
+    key = inbound_queue_key(
+        platform="napcat",
+        scope=event.scope,
+        group_id=event.group_id,
+        user_id=event.user_id,
+        message_id=event.message_id,
+    )
+    with session_scope(engine) as session:
+        record = session.scalar(
+            select(InboundQueueRecord).where(InboundQueueRecord.dedupe_key == key)
+        )
+        assert record is not None
+        session.expunge(record)
+        return record
+
+
+@pytest.mark.asyncio
+async def test_handled_marker_lives_on_queue_row(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'dedupe.db'}")
+    create_tables(engine)
+    event = group_message("I check the carved door.", user_id=200, message_id=702)
+    InboundQueueStore(engine).enqueue_event(
+        platform="napcat",
+        scope=event.scope,
+        group_id=event.group_id,
+        user_id=event.user_id,
+        message_id=event.message_id,
+        text=event.text,
+        raw=event.raw,
+        attachments=[],
+    )
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        context_resolver=lambda _event: RuntimeContext(
+            table_id="table_q",
+            run_id="run_q",
+            platform_group_id="100",
+        ),
+        inbound_event_store=SqliteInboundEventStore(engine),
+    )
+
+    assert await runtime.handle_event(event) == []
+
+    record = _queue_record_for_event(engine, event)
+    assert record.status == "consumed"
+    assert record.handled_at is not None
+    assert record.runtime_message == {
+        "id": "702",
+        "table_id": "table_q",
+        "run_id": "run_q",
+        "seat_key": None,
+        "channel": "public",
+        "text": "I check the carved door.",
+        "platform_user_id": "200",
+    }
+
+    replay_runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        inbound_event_store=SqliteInboundEventStore(engine),
+    )
+    assert await replay_runtime.handle_event(event) == []
+    assert replay_runtime.messages["702"].text == "I check the carved door."
+
+
+@pytest.mark.asyncio
+async def test_unqueued_direct_event_still_dedupes(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'dedupe.db'}")
+    create_tables(engine)
+    event = group_message("I mark the wall with chalk.", user_id=201, message_id=703)
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        context_resolver=lambda _event: RuntimeContext(
+            table_id="table_direct",
+            run_id="run_direct",
+            platform_group_id="100",
+        ),
+        inbound_event_store=SqliteInboundEventStore(engine),
+    )
+
+    assert await runtime.handle_event(event) == []
+
+    record = _queue_record_for_event(engine, event)
+    assert record.status == "consumed"
+    assert record.handled_at is not None
+    assert record.text == "I mark the wall with chalk."
+    assert record.runtime_message["id"] == "703"
+
+    replay_runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        inbound_event_store=SqliteInboundEventStore(engine),
+    )
+    assert await replay_runtime.handle_event(event) == []
+    assert replay_runtime.messages["703"].run_id == "run_direct"
 
 
 @pytest.mark.asyncio
