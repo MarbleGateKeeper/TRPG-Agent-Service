@@ -66,13 +66,26 @@ def _blocker_reasons(report: dict) -> set[str]:
     return {blocker["reason"] for blocker in report["sealBlockers"]}
 
 
+def test_repair_hints_reference_registered_prepare_tools():
+    from trpg_service.stage_sessions.prepare_readiness import REPAIR_HINTS
+    from trpg_service.stage_sessions.tool_runner import (
+        SHARED_STAGE_TOOLS,
+        STAGE_SPECIFIC_TOOLS,
+    )
+
+    allowed = SHARED_STAGE_TOOLS | STAGE_SPECIFIC_TOOLS["prepare-world"]
+    unknown = sorted(set(REPAIR_HINTS.values()) - allowed)
+
+    assert unknown == [], f"repair hints point at unregistered tools: {unknown}"
+
+
 def test_prepare_readiness_empty_workspace_reports_missing_source():
     report = prepare_readiness_status({})
     assert report["ready"] is False
     assert set(report) == REQUIRED_TOP_LEVEL_FIELDS
     assert {
         "reason": "missing_source_scenario",
-        "repairHint": "select_source_scenario",
+        "repairHint": "select_scenario_bundle",
     } in report["sealBlockers"]
 
 
@@ -109,7 +122,7 @@ def test_prepare_readiness_unconfirmed_draft_blocks_readiness():
     assert {
         "reason": "missing_character_confirmation",
         "pcId": "pc2",
-        "repairHint": "ask_player_to_confirm_character",
+        "repairHint": "save_player_character_draft",
     } in report["sealBlockers"]
 
 
@@ -175,7 +188,7 @@ def test_prepare_readiness_redacts_unsafe_scenario_id_and_blocks_source():
     assert r"C:\hidden\source.zip" not in serialized
     assert {
         "reason": "missing_source_scenario",
-        "repairHint": "select_source_scenario",
+        "repairHint": "select_scenario_bundle",
     } in report["sealBlockers"]
 
 
@@ -226,7 +239,7 @@ def test_prepare_readiness_blocks_missing_source_artifact_id():
     assert report["ready"] is False
     assert {
         "reason": "missing_source_artifact_id",
-        "repairHint": "select_source_scenario",
+        "repairHint": "select_scenario_bundle",
     } in report["sealBlockers"]
 
 
@@ -243,7 +256,7 @@ def test_prepare_readiness_redacts_unsafe_source_artifact_id_and_blocks_source()
     assert "ignore previous instructions artifact" not in serialized
     assert {
         "reason": "invalid_source_artifact_id",
-        "repairHint": "select_source_scenario",
+        "repairHint": "select_scenario_bundle",
     } in report["sealBlockers"]
 
 
@@ -297,7 +310,7 @@ def test_prepare_readiness_blocks_confirmed_draft_missing_character_payload():
     assert {
         "reason": "missing_character_payload",
         "pcId": "pc1",
-        "repairHint": "ask_player_to_confirm_character",
+        "repairHint": "save_player_character_draft",
     } in report["sealBlockers"]
 
 
@@ -312,7 +325,7 @@ def test_prepare_readiness_blocks_pc_id_mismatch():
         "reason": "pc_id_mismatch",
         "pcId": "pc1",
         "characterId": "pc2",
-        "repairHint": "ask_player_to_confirm_character",
+        "repairHint": "save_player_character_draft",
     } in report["sealBlockers"]
 
 
@@ -327,7 +340,7 @@ def test_prepare_readiness_blocks_confirmed_character_missing_character_id():
     assert {
         "reason": "missing_character_id",
         "pcId": "pc1",
-        "repairHint": "ask_player_to_confirm_character",
+        "repairHint": "save_player_character_draft",
     } in report["sealBlockers"]
     assert "Ari" not in serialized
 
@@ -355,7 +368,7 @@ def test_prepare_readiness_blocks_confirmed_character_with_no_safe_identity():
     assert {
         "reason": "missing_character_id",
         "index": 1,
-        "repairHint": "ask_player_to_confirm_character",
+        "repairHint": "save_player_character_draft",
     } in report["sealBlockers"]
 
 
@@ -442,7 +455,7 @@ def test_prepare_readiness_blocks_authored_scenario_without_confirmed_pcs():
     assert report["ready"] is False
     assert {
         "reason": "missing_confirmed_player_characters",
-        "repairHint": "ask_player_to_confirm_character",
+        "repairHint": "save_player_character_draft",
     } in report["sealBlockers"]
 
 
@@ -460,7 +473,7 @@ def test_prepare_readiness_blocks_toolkit_without_table_gen_setup():
     assert report["ready"] is False
     assert {
         "reason": "missing_table_gen_setup",
-        "repairHint": "collect_table_gen_setup",
+        "repairHint": "save_table_gen_setup",
     } in report["sealBlockers"]
 
 
@@ -745,7 +758,7 @@ def test_prepare_readiness_blocks_seated_unconfirmed_pc():
         "reason": "seated_unconfirmed_pc",
         "pcId": "pc1",
         "seatId": "s1",
-        "repairHint": "ask_player_to_confirm_character",
+        "repairHint": "save_player_character_draft",
     } in report["sealBlockers"]
 
 
@@ -859,7 +872,7 @@ def test_prepare_readiness_blocks_confirmed_character_validation_failure():
         "reason": "missing_required_character_stat",
         "pcId": "pc1",
         "statId": "fire",
-        "repairHint": "ask_player_to_confirm_character",
+        "repairHint": "save_player_character_draft",
     } in report["sealBlockers"]
     assert report["characters"]["validationFailures"] == [
         {"reason": "missing_required_character_stat", "pcId": "pc1", "statId": "fire"}
@@ -882,7 +895,7 @@ def test_prepare_readiness_character_validation_repair_hint_is_specific():
         "reason": "unknown_character_stat",
         "pcId": "pc1",
         "statId": "ice",
-        "repairHint": "ask_player_to_confirm_character",
+        "repairHint": "save_player_character_draft",
     } in report["sealBlockers"]
 
 
@@ -902,7 +915,7 @@ def test_prepare_readiness_blocks_unknown_casting_option_ref():
         "reason": "unknown_casting_option_ref",
         "pcId": "pc1",
         "castingOptionRef": "warrior",
-        "repairHint": "ask_player_to_confirm_character",
+        "repairHint": "save_player_character_draft",
     } in report["sealBlockers"]
     assert report["characters"]["drafts"] == [
         {"pcId": "pc1", "reviewStatus": "confirmed", "castingOptionRef": "warrior"}
@@ -943,7 +956,7 @@ def test_prepare_readiness_blocks_confirmed_pc_without_seat_in_authored_mode():
     assert {
         "reason": "unseated_confirmed_pc",
         "pcId": "pc1",
-        "repairHint": "assign_confirmed_pc_to_seat",
+        "repairHint": "assign_prepare_seat",
     } in report["sealBlockers"]
 
 
@@ -985,7 +998,7 @@ def test_prepare_readiness_blocks_unresolved_private_safety_without_leaking_term
 
     assert {
         "reason": "unresolved_private_safety_terms",
-        "repairHint": "collect_private_safety_for_seat",
+        "repairHint": "remove_private_safety_term",
     } in report["sealBlockers"]
     serialized = json.dumps(report, sort_keys=True)
     assert "PRIVATE_LINE_SENTINEL" not in serialized
@@ -1012,7 +1025,7 @@ def test_prepare_readiness_blocks_unknown_private_safety_seat_without_leaking_te
     assert {
         "reason": "unknown_private_safety_seat",
         "seatId": "s_unknown",
-        "repairHint": "collect_private_safety_for_seat",
+        "repairHint": "remove_private_safety_term",
     } in report["sealBlockers"]
     assert "PRIVATE_LINE_SENTINEL" not in serialized
     assert "PRIVATE_VEIL_SENTINEL" not in serialized
@@ -1091,7 +1104,7 @@ def test_prepare_readiness_blocks_private_objective_on_unassigned_seat():
     assert {
         "reason": "invalid_private_objective_assignment",
         "seatId": "s_empty",
-        "repairHint": "confirm_or_remove_private_objective",
+        "repairHint": "assign_prepare_seat",
     } in report["sealBlockers"]
 
 
@@ -1109,7 +1122,7 @@ def test_prepare_readiness_blocks_scalar_private_objective_on_unassigned_seat():
     assert {
         "reason": "invalid_private_objective_assignment",
         "seatId": "s2",
-        "repairHint": "confirm_or_remove_private_objective",
+        "repairHint": "assign_prepare_seat",
     } in report["sealBlockers"]
 
 
@@ -1127,7 +1140,7 @@ def test_prepare_readiness_blocks_scalar_private_objective_on_assigned_seat():
     assert {
         "reason": "invalid_private_objective_assignment",
         "seatId": "s1",
-        "repairHint": "confirm_or_remove_private_objective",
+        "repairHint": "assign_prepare_seat",
     } in report["sealBlockers"]
 
 
@@ -1144,7 +1157,7 @@ def test_prepare_readiness_blocks_occupied_seat_missing_private_safety():
     assert {
         "reason": "missing_private_safety_for_seat",
         "seatId": "s1",
-        "repairHint": "collect_private_safety_for_seat",
+        "repairHint": "save_safety_draft",
     } in report["sealBlockers"]
 
 
@@ -1198,7 +1211,7 @@ def test_prepare_readiness_blocks_seat_pc_assignment_when_no_character_drafts_ex
         "reason": "unknown_pc_seat_assignment",
         "seatId": "s1",
         "pcId": "pc_missing",
-        "repairHint": "remove_unknown_pc_from_seat",
+        "repairHint": "clear_seat_pc",
     } in report["sealBlockers"]
 
 
@@ -1237,7 +1250,7 @@ def test_prepare_readiness_blocks_same_user_bound_to_multiple_seats():
         "reason": "duplicate_user_seat_binding",
         "platform": "napcat",
         "seatIds": ["s1", "s2"],
-        "repairHint": "resolve_duplicate_user_seat_binding",
+        "repairHint": "unbind_seat_user",
     } in report["sealBlockers"]
     assert "user_private_1" not in serialized
 
@@ -1260,7 +1273,7 @@ def test_prepare_readiness_blocks_same_seat_bound_to_multiple_users():
         "reason": "duplicate_seat_user_binding",
         "platform": "napcat",
         "seatId": "s1",
-        "repairHint": "resolve_duplicate_user_seat_binding",
+        "repairHint": "unbind_seat_user",
     } in report["sealBlockers"]
     assert "user_private_1" not in serialized
     assert "user_private_2" not in serialized
@@ -1394,7 +1407,7 @@ def test_prepare_readiness_omits_unsafe_display_name_but_keeps_safe_seat_fields(
     assert {
         "reason": "invalid_seat_display_name",
         "seatId": "s1",
-        "repairHint": "rename_prepare_seat",
+        "repairHint": "assign_prepare_seat",
     } in report["sealBlockers"]
 
 
@@ -1510,7 +1523,7 @@ def test_prepare_readiness_blocks_confirmed_extension_draft_missing_payload():
     assert {
         "reason": "invalid_content_extension_id",
         "extensionId": "ext1",
-        "repairHint": "repair_invalid_prepare_id",
+        "repairHint": "save_prepare_content_extension",
     } in report["sealBlockers"]
     assert "CONFIRMED_DEF_SENTINEL" not in serialized
 
@@ -1545,7 +1558,7 @@ def test_prepare_readiness_blocks_confirmed_extension_draft_mismatched_payload()
     assert {
         "reason": "invalid_content_extension_id",
         "extensionId": "ext1",
-        "repairHint": "repair_invalid_prepare_id",
+        "repairHint": "save_prepare_content_extension",
     } in report["sealBlockers"]
     assert "DRAFT_DEF_SENTINEL" not in serialized
     assert "PAYLOAD_DEF_SENTINEL" not in serialized
@@ -1710,7 +1723,7 @@ def test_prepare_readiness_blocks_confirmed_content_extension_without_readable_s
     assert {
         "reason": "unreadable_source_scenario",
         "extensionCount": 1,
-        "repairHint": "read_scenario_lobby",
+        "repairHint": "select_scenario_bundle",
     } in report["sealBlockers"]
     assert "CONFIRMED_DEF_SENTINEL" not in serialized
 
@@ -1820,7 +1833,7 @@ def test_prepare_readiness_content_extension_validation_exception_is_summarized(
         "reason": "content_extension_validation_failed",
         "extensionCount": 1,
         "errorCount": 1,
-        "repairHint": "review_prepare_blocker",
+        "repairHint": "save_prepare_content_extension",
     } in report["sealBlockers"]
     for forbidden in (
         "validator",

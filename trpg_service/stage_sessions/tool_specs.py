@@ -225,9 +225,39 @@ def default_stage_tool_specs() -> dict[str, str]:
             "Persist prepare-world seat metadata and optional NapCat user-to-seat "
             "binding for later private delivery routing."
         ),
+        "remove_prepare_seat": (
+            "Remove a prepare-world seat by seatId and clear any user binding for "
+            "that seat when players change the table roster."
+        ),
+        "clear_seat_pc": (
+            "Clear a seat's assigned pcId and private objective by seatId while "
+            "keeping the seat itself."
+        ),
+        "retire_player_character": (
+            "Retire a prepare-world player character by pcId, removing its draft, "
+            "confirmation ledger entry, and seat assignments."
+        ),
+        "unbind_seat_user": (
+            "Remove a NapCat or platform user binding by platform and userId "
+            "without changing seat metadata."
+        ),
+        "remove_private_safety_term": (
+            "Remove one private safety term by seat, or by userId when the term "
+            "was recorded before seat binding."
+        ),
+        "withdraw_content_extension": (
+            "Withdraw a prepare-stage content extension by extensionId, keeping "
+            "the draft audit trail while removing the confirmed payload."
+        ),
         "save_table_choices": (
             "Save prepare-world difficulty and optional-rule choices after the "
-            "AI has confirmed them through natural conversation."
+            "AI has confirmed them through natural conversation. Pass "
+            "replaceOptionalRules to replace selected optional rules instead "
+            "of merging them."
+        ),
+        "save_table_gen_setup": (
+            "Save a non-empty tableGenSetup object for toolkit-generator or "
+            "hybrid prepare flows; the payload replaces the previous setup."
         ),
         "save_safety_draft": (
             "Save prepare-world stop signal, lines, and veils after natural "

@@ -390,6 +390,42 @@ def test_save_table_choices_merges_difficulty_and_optional_rules():
     }
 
 
+def test_save_table_choices_can_replace_optional_rules():
+    tools = StagePrepareSessionTools()
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {
+                "lobby": {
+                    "optionalRules": [
+                        {"id": "sky-duels", "label": "Sky Duels"},
+                        {"id": "wound-clock", "label": "Wound Clock"},
+                    ]
+                }
+            },
+            "tableChoices": {
+                "selectedDifficulty": "normal",
+                "selectedOptionalRules": ["sky-duels", "wound-clock"],
+                "sourceEventIds": ["sev_1"],
+            },
+        }
+    }
+
+    result = tools.save_table_choices(
+        {
+            "replaceOptionalRules": ["wound-clock"],
+            "sourceEventIds": ["sev_2"],
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert workspace["prepareWorkspace"]["tableChoices"] == {
+        "selectedDifficulty": "normal",
+        "selectedOptionalRules": ["wound-clock"],
+        "sourceEventIds": ["sev_1", "sev_2"],
+    }
+
+
 def test_save_table_choices_rejects_unknown_difficulty_from_lobby():
     tools = StagePrepareSessionTools()
     workspace = {

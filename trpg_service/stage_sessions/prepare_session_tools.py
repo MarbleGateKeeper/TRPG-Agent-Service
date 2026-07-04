@@ -10,13 +10,17 @@ from trpg_service.stage_sessions.prepare_content_extension_state import (
     prepare_content_extension_validation_state,
 )
 from trpg_service.stage_sessions.prepare_draft_tools import StagePrepareDraftTools
-from trpg_service.stage_sessions.prepare_readiness import prepare_readiness_status
+from trpg_service.stage_sessions.prepare_readiness import (
+    _contains_instruction_like_string,
+    prepare_readiness_status,
+)
 from trpg_service.stage_sessions.prepare_safety import (
     safety_request_is_private,
     safety_source_event_ids,
     save_private_safety_terms,
     session_safety_from_workspace_safety,
 )
+from trpg_service.prompt_safety import contains_unsafe_prompt_string
 
 
 @dataclass
@@ -28,6 +32,7 @@ class StagePrepareSessionTools:
             "record_table_confirmation": self.record_table_confirmation,
             "save_prepare_content_extension": self.save_prepare_content_extension,
             "save_safety_draft": self.save_safety_draft,
+            "save_table_gen_setup": self.save_table_gen_setup,
             "save_table_choices": self.save_table_choices,
         }
 
@@ -41,11 +46,22 @@ class StagePrepareSessionTools:
             if isinstance(request.get("selectedOptionalRules"), list)
             else None
         )
-        if selected_difficulty is None and selected_optional_rules is None:
+        replacing_optional_rules = isinstance(request.get("replaceOptionalRules"), list)
+        replacement_optional_rules = (
+            _string_list(request["replaceOptionalRules"])
+            if replacing_optional_rules
+            else None
+        )
+        effective_optional_rules = (
+            replacement_optional_rules
+            if replacing_optional_rules
+            else selected_optional_rules
+        )
+        if selected_difficulty is None and effective_optional_rules is None:
             return {"ok": False, "reason": "missing_table_choice"}
         choice_error = self._table_choice_membership_error(
             selected_difficulty,
-            selected_optional_rules,
+            effective_optional_rules,
             workspace,
         )
         if choice_error is not None:
@@ -54,7 +70,9 @@ class StagePrepareSessionTools:
         table_choices = prepare_workspace.setdefault("tableChoices", {})
         if selected_difficulty is not None:
             table_choices["selectedDifficulty"] = selected_difficulty
-        if selected_optional_rules is not None:
+        if replacing_optional_rules:
+            table_choices["selectedOptionalRules"] = replacement_optional_rules or []
+        elif selected_optional_rules is not None:
             table_choices["selectedOptionalRules"] = _merged_unique(
                 _string_list(table_choices.get("selectedOptionalRules")),
                 selected_optional_rules,
@@ -64,6 +82,23 @@ class StagePrepareSessionTools:
             _string_list(request.get("sourceEventIds")),
         )
         return {"ok": True, "tableChoices": dict(table_choices)}
+
+    def save_table_gen_setup(self, request: dict, workspace: dict) -> dict:
+        table_gen_setup = request.get("tableGenSetup")
+        if not isinstance(table_gen_setup, dict) or not table_gen_setup:
+            return {"ok": False, "reason": "invalid_table_gen_setup"}
+        if _has_unsafe_table_gen_setup(table_gen_setup):
+            return {"ok": False, "reason": "unsafe_table_gen_setup"}
+        prepare_workspace = workspace.setdefault("prepareWorkspace", {})
+        prepare_workspace["tableGenSetup"] = copy.deepcopy(table_gen_setup)
+        _append_revision_log(
+            prepare_workspace,
+            request,
+            workspace,
+            tool="save_table_gen_setup",
+            target={"tableGenSetup": True},
+        )
+        return {"ok": True, "tableGenSetup": copy.deepcopy(table_gen_setup)}
 
     def _table_choice_membership_error(
         self,
@@ -650,6 +685,24 @@ def _merged_unique(existing: list[str], incoming: list[str]) -> list[str]:
     return list(dict.fromkeys([*existing, *incoming]))
 
 
+def _append_revision_log(
+    prepare_workspace: dict,
+    request: dict,
+    workspace: dict,
+    *,
+    tool: str,
+    target: dict,
+) -> None:
+    log = prepare_workspace.setdefault("revisionLog", [])
+    log.append(
+        {
+            "tool": tool,
+            "target": target,
+            "sourceEventIds": safety_source_event_ids(request, workspace),
+        }
+    )
+
+
 def _upsert_by_key(items: list, key: str, entry: dict) -> None:
     value = entry.get(key)
     stored = {field: data for field, data in entry.items() if data is not None}
@@ -685,3 +738,15 @@ def _character_content_refs(character: dict) -> list[str]:
 
     visit(character.get("mechanics"))
     return list(dict.fromkeys(refs))
+
+
+def _has_unsafe_table_gen_setup(value) -> bool:
+    if isinstance(value, str):
+        return contains_unsafe_prompt_string(value) or _contains_instruction_like_string(
+            value
+        )
+    if isinstance(value, dict):
+        return any(_has_unsafe_table_gen_setup(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_has_unsafe_table_gen_setup(item) for item in value)
+    return False
