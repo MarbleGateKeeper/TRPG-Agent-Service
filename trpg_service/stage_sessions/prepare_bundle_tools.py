@@ -47,6 +47,11 @@ from trpg_service.stage_sessions.prepare_character_validation import (
 )
 from trpg_service.stage_sessions.prepare_readiness import prepare_readiness_status
 from trpg_service.stage_sessions.prepare_safety import missing_private_safety_term_error
+from trpg_service.stage_sessions.prepare_state import (
+    adapt_content_extensions_for_readiness as _adapt_content_extensions_for_readiness,
+    request_string as _request_string,
+    string_list as _string_list,
+)
 from trpg_service.stage_sessions.workspace_tools import latest_draft_by_id
 
 
@@ -63,6 +68,9 @@ class StagePrepareBundleTools:
         source_artifact_id = self._source_scenario_artifact_id(workspace)
         if source_artifact_id is None:
             readiness = prepare_readiness_status(workspace)
+            readiness_error = _readiness_blocker_error(readiness)
+            if readiness_error is not None:
+                return {"ok": False, **readiness_error, "readiness": readiness}
             return {
                 "ok": False,
                 "reason": "prepare_readiness_blocked",
@@ -123,12 +131,9 @@ class StagePrepareBundleTools:
                 source_lobby=scenario_bundle.lobby,
             )
             readiness = prepare_readiness_status(readiness_workspace)
-            if not readiness.get("ready"):
-                return {
-                    "ok": False,
-                    "reason": "prepare_readiness_blocked",
-                    "readiness": readiness,
-                }
+            readiness_error = _readiness_blocker_error(readiness)
+            if readiness_error is not None:
+                return {"ok": False, **readiness_error, "readiness": readiness}
             readiness_error = self._readiness_error(
                 session_doc,
                 workspace,
@@ -390,12 +395,6 @@ class StagePrepareBundleTools:
         private_safety_error = self._private_safety_error(safety, workspace)
         if private_safety_error is not None:
             return private_safety_error
-        confirmation_error = self._confirmation_error(
-            player_characters=player_characters,
-            workspace=workspace,
-        )
-        if confirmation_error is not None:
-            return confirmation_error
         return None
 
     def _content_mode(self, workspace: dict, *, source_lobby: dict | None = None) -> str:
@@ -970,42 +969,16 @@ class StagePrepareBundleTools:
         return bindings
 
 
-def _request_string(request: dict, key: str) -> str | None:
-    value = request.get(key)
-    if not isinstance(value, str):
-        return None
-    value = value.strip()
-    return value or None
-
-
 def _without_ok(value: dict) -> dict:
     return {key: item for key, item in value.items() if key != "ok"}
 
 
-def _string_list(value) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    return [item.strip() for item in value if isinstance(item, str) and item.strip()]
-
-
-def _adapt_content_extensions_for_readiness(prepare_workspace: dict) -> None:
-    content_extensions = prepare_workspace.get("contentExtensions")
-    if not isinstance(content_extensions, list):
-        return
-    prepare_workspace["contentExtensions"] = [
-        _readiness_content_extension_item(item) for item in content_extensions
-    ]
-
-
-def _readiness_content_extension_item(item):
-    if not isinstance(item, dict):
-        return item
-    if "id" not in item:
-        return {}
-    extension_id = item.get("id")
-    if isinstance(extension_id, str):
-        extension_id = extension_id.strip()
-    return {**item, "id": extension_id}
+def _readiness_blocker_error(readiness: dict) -> dict | None:
+    blockers = readiness.get("sealBlockers")
+    if not isinstance(blockers, list) or not blockers:
+        return None
+    blocker = blockers[0]
+    return dict(blocker) if isinstance(blocker, dict) else None
 
 
 def _runtime_source_context(workspace: dict) -> dict:

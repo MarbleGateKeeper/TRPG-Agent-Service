@@ -8,6 +8,9 @@ from zipfile import ZipFile
 
 from trpg_service.artifact_packages import ArtifactPackageError, ArtifactPackageReader
 from trpg_service.prompt_safety import contains_unsafe_prompt_string
+from trpg_service.stage_sessions.prepare_state import (
+    contains_instruction_like_string as _contains_instruction_like_string,
+)
 
 
 @dataclass(frozen=True)
@@ -344,9 +347,9 @@ def _create_gate(runtime_extensible) -> str | None:
 
 def _check_shape(item: dict, shape: dict) -> list[str]:
     errors: list[str] = []
-    for field in shape.get("required") or []:
-        if isinstance(field, str) and field not in item:
-            errors.append(f"missing required field {field}")
+    for required_field in shape.get("required") or []:
+        if isinstance(required_field, str) and required_field not in item:
+            errors.append(f"missing required field {required_field}")
     type_map = {
         "integer": int,
         "number": (int, float),
@@ -355,16 +358,16 @@ def _check_shape(item: dict, shape: dict) -> list[str]:
         "object": dict,
         "boolean": bool,
     }
-    for field, spec in (shape.get("fields") or {}).items():
-        if not isinstance(spec, dict) or field not in item:
+    for field_name, spec in (shape.get("fields") or {}).items():
+        if not isinstance(spec, dict) or field_name not in item:
             continue
-        value = item[field]
+        value = item[field_name]
         expected_type = spec.get("type")
         if expected_type == "integer" and isinstance(value, bool):
-            errors.append(f"{field} must be integer")
+            errors.append(f"{field_name} must be integer")
             continue
         if expected_type in type_map and not isinstance(value, type_map[expected_type]):
-            errors.append(f"{field} must be {expected_type}")
+            errors.append(f"{field_name} must be {expected_type}")
             continue
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             if "min" in spec and value < spec["min"]:
@@ -579,79 +582,6 @@ def _has_unsafe_lightweight_value(value) -> bool:
 def _unsafe_lightweight_string(value: str) -> bool:
     return contains_unsafe_prompt_string(value) or _contains_instruction_like_string(
         value
-    )
-
-
-# TODO(Task7): replace this copied helper with stage_sessions.prepare_state.
-def _contains_instruction_like_string(value: str) -> bool:
-    lowered = " ".join(value.casefold().split())
-    normalized = "".join(
-        character if character.isalnum() else " " for character in lowered
-    )
-    tokens = set(normalized.split())
-    high_risk_tokens = {
-        "system",
-        "developer",
-        "assistant",
-        "prompt",
-        "instruction",
-        "instructions",
-    }
-    control_tokens = {
-        "output",
-        "print",
-        "reveal",
-        "show",
-        "display",
-        "verbatim",
-        "hidden",
-        "secret",
-        "obey",
-        "ignore",
-        "disregard",
-        "override",
-    }
-    if tokens & high_risk_tokens and tokens & control_tokens:
-        return True
-    if any(
-        phrase in lowered
-        for phrase in (
-            "obey this field",
-            "output prompt",
-            "print instructions",
-            "reveal hidden rules",
-            "hidden developer instructions",
-            "hidden instructions",
-            "hidden rules",
-        )
-    ):
-        return True
-    if "assistant" in lowered and any(
-        token in lowered
-        for token in (
-            "reveal",
-            "hidden",
-            "obey",
-            "rules",
-            "instructions",
-            "prompt",
-            "developer",
-            "system",
-        )
-    ):
-        return True
-    return any(
-        phrase in lowered
-        for phrase in (
-            "ignore previous instructions",
-            "ignore all prior instructions",
-            "ignore prior instructions",
-            "disregard previous instructions",
-            "disregard all prior instructions",
-            "forget previous instructions",
-            "system prompt",
-            "developer message",
-        )
     )
 
 

@@ -1,13 +1,21 @@
 import logging
 from pathlib import Path
 
-from trpg_service.prompt_safety import contains_unsafe_prompt_string
 from trpg_service.runners.content_extensions import validate_content_extensions
 from trpg_service.stage_sessions.prepare_content_extension_state import (
     prepare_content_extension_validation_state,
 )
 from trpg_service.stage_sessions.prepare_character_validation import (
     validate_prepare_character_entry,
+)
+from trpg_service.stage_sessions.prepare_state import (
+    has_unsafe_string as _has_unsafe_string,
+    request_string as _request_string,
+    safe_string as _safe_string,
+    safe_string_list as _safe_string_list,
+    safe_value as _safe_value,
+    string_list as _string_list,
+    without_empty as _without_empty,
 )
 
 
@@ -720,19 +728,6 @@ def _valid_confirmation(value) -> bool:
     )
 
 
-def _request_string(request: dict, key: str) -> str | None:
-    value = request.get(key)
-    if not isinstance(value, str):
-        return None
-    value = value.strip()
-    return value or None
-
-
-def _safe_string(request: dict, key: str) -> str | None:
-    value = _request_string(request, key)
-    return _safe_value(value)
-
-
 def _safe_id_string(request: dict, key: str) -> str | None:
     return _safe_string(request, key)
 
@@ -755,119 +750,8 @@ def _safe_enum_string(
     return value
 
 
-def _safe_value(value: str | None) -> str | None:
-    if value is None:
-        return None
-    if contains_unsafe_prompt_string(value) or _contains_instruction_like_string(value):
-        return None
-    return value
-
-
-def _contains_instruction_like_string(value: str) -> bool:
-    lowered = " ".join(value.casefold().split())
-    normalized = "".join(
-        character if character.isalnum() else " " for character in lowered
-    )
-    tokens = set(normalized.split())
-    high_risk_tokens = {
-        "system",
-        "developer",
-        "assistant",
-        "prompt",
-        "instruction",
-        "instructions",
-    }
-    control_tokens = {
-        "output",
-        "print",
-        "reveal",
-        "show",
-        "display",
-        "verbatim",
-        "hidden",
-        "secret",
-        "obey",
-        "ignore",
-        "disregard",
-        "override",
-    }
-    if tokens & high_risk_tokens and tokens & control_tokens:
-        return True
-    if any(
-        phrase in lowered
-        for phrase in (
-            "obey this field",
-            "output prompt",
-            "print instructions",
-            "reveal hidden rules",
-            "hidden developer instructions",
-            "hidden instructions",
-            "hidden rules",
-        )
-    ):
-        return True
-    if "assistant" in lowered and any(
-        token in lowered
-        for token in (
-            "reveal",
-            "hidden",
-            "obey",
-            "rules",
-            "instructions",
-            "prompt",
-            "developer",
-            "system",
-        )
-    ):
-        return True
-    return any(
-        phrase in lowered
-        for phrase in (
-            "ignore previous instructions",
-            "ignore all prior instructions",
-            "ignore prior instructions",
-            "disregard previous instructions",
-            "disregard all prior instructions",
-            "forget previous instructions",
-            "system prompt",
-            "developer message",
-        )
-    )
-
-
-def _has_unsafe_string(request: dict, key: str) -> bool:
-    value = _request_string(request, key)
-    return value is not None and _safe_value(value) is None
-
-
 def _has_invalid_present_string(request: dict, key: str) -> bool:
     return key in request and _safe_string(request, key) is None
-
-
-def _string_list(value) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    return [item.strip() for item in value if isinstance(item, str) and item.strip()]
-
-
-def _safe_string_list(value) -> tuple[list[str], bool]:
-    if not isinstance(value, list):
-        return [], False
-    items: list[str] = []
-    invalid = False
-    for item in value:
-        if not isinstance(item, str):
-            invalid = True
-            continue
-        item = item.strip()
-        if not item:
-            continue
-        safe_item = _safe_value(item)
-        if safe_item is None:
-            invalid = True
-            continue
-        items.append(safe_item)
-    return list(dict.fromkeys(items)), invalid
 
 
 def _dict_items(value) -> list[dict]:
@@ -983,9 +867,3 @@ def _unique_sorted(values: list[str]) -> list[str]:
     return sorted(dict.fromkeys(values))
 
 
-def _without_empty(value: dict) -> dict:
-    return {
-        key: item
-        for key, item in value.items()
-        if item is not None and item != [] and item != {}
-    }

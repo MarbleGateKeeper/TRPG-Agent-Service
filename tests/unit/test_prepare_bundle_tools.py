@@ -6,6 +6,7 @@ from tests.support.artifact_package_compat import (
     VisibilityRule,
 )
 import json
+import copy
 from datetime import datetime, timezone
 from pathlib import Path
 from zipfile import ZipFile
@@ -24,6 +25,7 @@ from trpg_service.artifact_packages.contracts import (
     package_satisfies_contract,
 )
 from trpg_service.stage_sessions.prepare_bundle_tools import StagePrepareBundleTools
+from trpg_service.stage_sessions.prepare_session_tools import StagePrepareSessionTools
 from trpg_service.stage_sessions.material_tools import StageMaterialTools
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.artifact_repository import artifact_abs_path
@@ -1046,7 +1048,7 @@ def test_seal_prepared_bundle_rejects_missing_table_confirmation(tmp_path):
     result = tools.seal_prepared_bundle({"draftId": "draft_session_1"}, workspace)
 
     assert result["ok"] is False
-    assert result["reason"] == "prepare_readiness_blocked"
+    assert result["reason"] == "missing_table_confirmation"
     assert any(
         blocker["reason"] == "missing_table_confirmation"
         for blocker in result["readiness"]["sealBlockers"]
@@ -1115,7 +1117,7 @@ def test_seal_prepared_bundle_blocks_duplicate_user_binding_with_readiness_witho
     result = tools.seal_prepared_bundle({"draftId": "draft_session_1"}, workspace)
 
     assert result["ok"] is False
-    assert result["reason"] == "prepare_readiness_blocked"
+    assert result["reason"] == "duplicate_user_seat_binding"
     assert any(
         blocker["reason"] == "duplicate_user_seat_binding"
         for blocker in result["readiness"]["sealBlockers"]
@@ -1167,7 +1169,7 @@ def test_seal_prepared_bundle_blocks_workspace_readiness_gaps_even_when_draft_is
         result = tools.seal_prepared_bundle({"draftId": f"draft_{reason}"}, workspace)
 
         assert result["ok"] is False
-        assert result["reason"] == "prepare_readiness_blocked"
+        assert result["reason"] == reason
         assert any(
             blocker["reason"] == reason
             for blocker in result["readiness"]["sealBlockers"]
@@ -1217,7 +1219,7 @@ def test_seal_prepared_bundle_blocks_confirmed_extension_draft_without_payload(t
     result = tools.seal_prepared_bundle({"draftId": "draft_session_1"}, workspace)
 
     assert result["ok"] is False
-    assert result["reason"] == "prepare_readiness_blocked"
+    assert result["reason"] == "invalid_content_extension_id"
     assert any(
         blocker["reason"] == "invalid_content_extension_id"
         for blocker in result["readiness"]["sealBlockers"]
@@ -1260,7 +1262,7 @@ def test_seal_prepared_bundle_blocks_malformed_content_extensions_structure(tmp_
         result = tools.seal_prepared_bundle({"draftId": "draft_session_1"}, workspace)
 
         assert result["ok"] is False
-        assert result["reason"] == "prepare_readiness_blocked"
+        assert result["reason"] == "invalid_content_extension_id"
         assert any(
             blocker["reason"] == "invalid_content_extension_id"
             for blocker in result["readiness"]["sealBlockers"]
@@ -1306,6 +1308,72 @@ def test_seal_prepared_bundle_rejects_missing_private_safety_term(tmp_path):
     }
     assert prepared_artifacts(engine) == []
     assert "sealedPreparedBundle" not in workspace["prepareWorkspace"]
+
+
+def test_assemble_and_seal_share_readiness_verdict(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-shared-readiness.db'}")
+    create_tables(engine)
+    scenario_path, scenario_manifest = write_scenario_bundle(
+        tmp_path / "dragon-gate.artifact-package.zip"
+    )
+    scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
+    assemble_tools = StagePrepareSessionTools()
+    seal_tools = StagePrepareBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+    )
+    prepare_workspace = readiness_ready_prepare_workspace(scenario_artifact_id)
+    prepare_workspace["sourceScenario"].update(
+        {
+            "scenarioId": "dragon-gate",
+            "lobby": {"contentMode": "authored-scenario"},
+        }
+    )
+    prepare_workspace.pop("tableChoices")
+    workspace = {
+        "prepareWorkspace": prepare_workspace,
+        "draftVersions": [
+            {
+                "id": "draft_missing_difficulty",
+                "draftType": "session",
+                "version": 1,
+                "content": session_draft(),
+            }
+        ],
+    }
+
+    assemble_result = assemble_tools.assemble_session_draft({}, copy.deepcopy(workspace))
+    seal_result = seal_tools.seal_prepared_bundle(
+        {"draftId": "draft_missing_difficulty"},
+        workspace,
+    )
+
+    assert assemble_result["ok"] is False
+    assert seal_result["ok"] is False
+    assert assemble_result["reason"] == "missing_selected_difficulty"
+    assert seal_result["reason"] == "missing_selected_difficulty"
+    assert assemble_result["repairHint"] == "save_table_choices"
+    assert seal_result["repairHint"] == "save_table_choices"
+    assert prepared_artifacts(engine) == []
+
+    ready_workspace = {
+        "prepareWorkspace": readiness_ready_prepare_workspace(scenario_artifact_id)
+    }
+    ready_workspace["prepareWorkspace"]["sourceScenario"].update(
+        {
+            "scenarioId": "dragon-gate",
+            "lobby": {"contentMode": "authored-scenario"},
+        }
+    )
+
+    ready_assemble = assemble_tools.assemble_session_draft(
+        {"draftId": "draft_ready"},
+        ready_workspace,
+    )
+
+    assert ready_assemble["ok"] is True
+    assert ready_assemble["session"]["selectedDifficulty"] == "normal"
 
 
 def test_seal_prepared_bundle_rejects_incomplete_session_readiness(tmp_path):
@@ -1387,7 +1455,7 @@ def test_seal_prepared_bundle_uses_source_mode_over_spoofed_workspace_lobby(tmp_
     result = tools.seal_prepared_bundle({"draftId": "draft_spoofed_toolkit"}, workspace)
 
     assert result["ok"] is False
-    assert result["reason"] == "prepare_readiness_blocked"
+    assert result["reason"] == "missing_confirmed_player_characters"
     assert any(
         blocker["reason"] == "missing_confirmed_player_characters"
         for blocker in result["readiness"]["sealBlockers"]
@@ -1551,7 +1619,7 @@ def test_seal_prepared_bundle_rejects_toolkit_without_table_generation_setup(tmp
     result = tools.seal_prepared_bundle({"draftId": "draft_toolkit"}, workspace)
 
     assert result["ok"] is False
-    assert result["reason"] == "prepare_readiness_blocked"
+    assert result["reason"] == "missing_table_gen_setup"
     assert any(
         blocker["reason"] == "missing_table_gen_setup"
         for blocker in result["readiness"]["sealBlockers"]
@@ -1636,6 +1704,13 @@ def test_seal_prepared_bundle_fails_closed_on_unreadable_extension_source_even_i
     prepare_workspace = readiness_ready_prepare_workspace(scenario_artifact_id)
     prepare_workspace["sourceScenario"]["path"] = "memory://dragon-gate.artifact-package.zip"
     prepare_workspace["contentExtensions"] = [extension]
+    prepare_workspace["contentExtensionDrafts"] = [
+        {
+            "extensionId": extension["id"],
+            "contentExtension": extension,
+            "reviewStatus": "confirmed",
+        }
+    ]
     workspace = {
         "prepareWorkspace": prepare_workspace,
         "draftVersions": [
@@ -1665,7 +1740,7 @@ def test_seal_prepared_bundle_fails_closed_on_unreadable_extension_source_even_i
     )
 
     assert result["ok"] is False
-    assert result["reason"] == "prepare_readiness_blocked"
+    assert result["reason"] == "unreadable_source_scenario"
     blockers = result["readiness"]["sealBlockers"]
     assert any(
         blocker["reason"] == "unreadable_source_scenario"
@@ -1812,7 +1887,7 @@ def test_seal_prepared_bundle_rejects_missing_source_scenario_without_registerin
     result = tools.seal_prepared_bundle({"draftId": "draft_session_1"}, workspace)
 
     assert result["ok"] is False
-    assert result["reason"] == "prepare_readiness_blocked"
+    assert result["reason"] == "missing_source_scenario"
     assert any(
         blocker["reason"] == "missing_source_scenario"
         for blocker in result["readiness"]["sealBlockers"]

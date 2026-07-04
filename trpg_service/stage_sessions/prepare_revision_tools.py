@@ -1,10 +1,11 @@
 from dataclasses import dataclass
 
-from trpg_service.stage_sessions.prepare_safety import (
-    _request_string,
-    _string_list,
-    _without_empty,
-    safety_source_event_ids,
+from trpg_service.stage_sessions.prepare_safety import safety_source_event_ids
+from trpg_service.stage_sessions.prepare_state import (
+    merged_unique as _merged_unique,
+    request_string as _request_string,
+    string_list as _string_list,
+    without_empty as _without_empty,
 )
 
 
@@ -296,6 +297,3 @@ def _list_value(container: dict, key: str) -> list:
     container[key] = value
     return value
 
-
-def _merged_unique(existing: list[str], incoming: list[str]) -> list[str]:
-    return list(dict.fromkeys([*existing, *incoming]))

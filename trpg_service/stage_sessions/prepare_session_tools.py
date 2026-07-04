@@ -10,15 +10,19 @@ from trpg_service.stage_sessions.prepare_content_extension_state import (
     prepare_content_extension_validation_state,
 )
 from trpg_service.stage_sessions.prepare_draft_tools import StagePrepareDraftTools
-from trpg_service.stage_sessions.prepare_readiness import (
-    _contains_instruction_like_string,
-    prepare_readiness_status,
-)
+from trpg_service.stage_sessions.prepare_readiness import prepare_readiness_status
 from trpg_service.stage_sessions.prepare_safety import (
     safety_request_is_private,
     safety_source_event_ids,
     save_private_safety_terms,
     session_safety_from_workspace_safety,
+)
+from trpg_service.stage_sessions.prepare_state import (
+    adapt_content_extensions_for_readiness as _adapt_content_extensions_for_readiness,
+    contains_instruction_like_string as _contains_instruction_like_string,
+    merged_unique as _merged_unique,
+    request_string as _request_string,
+    string_list as _string_list,
 )
 from trpg_service.prompt_safety import contains_unsafe_prompt_string
 
@@ -239,14 +243,16 @@ class StagePrepareSessionTools:
         return {"ok": True, "contentExtensionDraft": entry}
 
     def assemble_session_draft(self, request: dict, workspace: dict) -> dict:
-        readiness_workspace = self._readiness_workspace_for_assemble(request, workspace)
+        readiness_workspace, request_safety_error = self._readiness_workspace_for_assemble(
+            request,
+            workspace,
+        )
+        if request_safety_error is not None:
+            return request_safety_error
         readiness = prepare_readiness_status(readiness_workspace)
-        if not readiness.get("ready"):
-            return {
-                "ok": False,
-                "reason": "prepare_not_ready",
-                "readiness": readiness,
-            }
+        readiness_error = _readiness_blocker_error(readiness)
+        if readiness_error is not None:
+            return {"ok": False, **readiness_error, "readiness": readiness}
         readiness_prepare_workspace = readiness_workspace.get("prepareWorkspace")
         if not isinstance(readiness_prepare_workspace, dict):
             readiness_prepare_workspace = {}
@@ -261,15 +267,8 @@ class StagePrepareSessionTools:
         is_toolkit = content_mode in {"toolkit-generator", "hybrid"}
         if is_toolkit:
             player_characters = []
-            if not isinstance(prepare_workspace.get("tableGenSetup"), dict):
-                return {"ok": False, "reason": "missing_table_gen_setup"}
         else:
             player_characters = self._confirmed_player_characters(prepare_workspace)
-            if not player_characters:
-                return {
-                    "ok": False,
-                    "reason": "missing_confirmed_player_characters",
-                }
             character_validation_error = validate_confirmed_prepare_characters(
                 prepare_workspace,
             )
@@ -288,8 +287,6 @@ class StagePrepareSessionTools:
                     "selectedDifficulty",
                 )
             )
-            if selected_difficulty is None:
-                return {"ok": False, "reason": "missing_selected_difficulty"}
         safety = request.get("safety")
         if not isinstance(safety, dict):
             safety = prepare_workspace.get("safetyDraft")
@@ -306,12 +303,6 @@ class StagePrepareSessionTools:
         )
         if safety_error is not None:
             return safety_error
-        confirmation_error = self._confirmation_error(
-            prepare_workspace,
-            player_characters,
-        )
-        if confirmation_error is not None:
-            return confirmation_error
         session = {
             "meta": {"scenarioId": scenario_id, "schemaVersion": "0.1"},
             "playerCharacters": player_characters,
@@ -360,7 +351,11 @@ class StagePrepareSessionTools:
             return result
         return {"ok": True, "session": session, "draft": result["draft"]}
 
-    def _readiness_workspace_for_assemble(self, request: dict, workspace: dict) -> dict:
+    def _readiness_workspace_for_assemble(
+        self,
+        request: dict,
+        workspace: dict,
+    ) -> tuple[dict, dict | None]:
         effective_workspace = copy.deepcopy(workspace) if isinstance(workspace, dict) else {}
         prepare_workspace = effective_workspace.setdefault("prepareWorkspace", {})
         if not isinstance(prepare_workspace, dict):
@@ -384,12 +379,15 @@ class StagePrepareSessionTools:
 
         safety = request.get("safety")
         if isinstance(safety, dict):
-            prepare_workspace["safetyDraft"] = _readiness_safety_draft_from_request(
+            safety_draft, safety_error = _readiness_safety_draft_from_request(
                 safety
             )
+            if safety_error is not None:
+                return effective_workspace, safety_error
+            prepare_workspace["safetyDraft"] = safety_draft
 
         _adapt_content_extensions_for_readiness(prepare_workspace)
-        return effective_workspace
+        return effective_workspace, None
 
     def _scenario_id(self, prepare_workspace: dict) -> str | None:
         source_scenario = prepare_workspace.get("sourceScenario")
@@ -609,21 +607,7 @@ class StagePrepareSessionTools:
         }
 
 
-def _request_string(request: dict, key: str) -> str | None:
-    value = request.get(key)
-    if not isinstance(value, str):
-        return None
-    value = value.strip()
-    return value or None
-
-
-def _string_list(value) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    return [item.strip() for item in value if isinstance(item, str) and item.strip()]
-
-
-def _readiness_safety_draft_from_request(safety: dict) -> dict:
+def _readiness_safety_draft_from_request(safety: dict) -> tuple[dict, dict | None]:
     safety_draft = copy.deepcopy(safety)
     per_player_terms = []
     for entry in safety.get("perPlayer") or []:
@@ -631,7 +615,10 @@ def _readiness_safety_draft_from_request(safety: dict) -> dict:
             continue
         seat = _request_string(entry, "seat") or _request_string(entry, "seatId")
         if seat is None:
-            continue
+            return safety_draft, {
+                "ok": False,
+                "reason": "unresolved_private_safety_terms",
+            }
         sentinel = {"seat": seat}
         source_event_ids = _string_list(entry.get("sourceEventIds"))
         if source_event_ids:
@@ -646,27 +633,7 @@ def _readiness_safety_draft_from_request(safety: dict) -> dict:
         private_terms.extend(per_player_terms)
         safety_draft["privateTerms"] = private_terms
     safety_draft.pop("perPlayer", None)
-    return safety_draft
-
-
-def _adapt_content_extensions_for_readiness(prepare_workspace: dict) -> None:
-    content_extensions = prepare_workspace.get("contentExtensions")
-    if not isinstance(content_extensions, list):
-        return
-    prepare_workspace["contentExtensions"] = [
-        _readiness_content_extension_item(item) for item in content_extensions
-    ]
-
-
-def _readiness_content_extension_item(item):
-    if not isinstance(item, dict):
-        return item
-    if "id" not in item:
-        return {}
-    extension_id = item.get("id")
-    if isinstance(extension_id, str):
-        extension_id = extension_id.strip()
-    return {**item, "id": extension_id}
+    return safety_draft, None
 
 
 def _lobby_option_ids(value) -> list[str]:
@@ -681,10 +648,6 @@ def _lobby_option_ids(value) -> list[str]:
             if option_id is not None:
                 option_ids.append(option_id)
     return list(dict.fromkeys(option_ids))
-
-
-def _merged_unique(existing: list[str], incoming: list[str]) -> list[str]:
-    return list(dict.fromkeys([*existing, *incoming]))
 
 
 def _append_revision_log(
@@ -721,6 +684,14 @@ def _valid_draft_confirmation(value) -> bool:
     return _request_string(value, "summary") is not None and bool(
         _string_list(value.get("sourceEventIds"))
     )
+
+
+def _readiness_blocker_error(readiness: dict) -> dict | None:
+    blockers = readiness.get("sealBlockers")
+    if not isinstance(blockers, list) or not blockers:
+        return None
+    blocker = blockers[0]
+    return dict(blocker) if isinstance(blocker, dict) else None
 
 
 def _character_content_refs(character: dict) -> list[str]:

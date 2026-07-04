@@ -1338,7 +1338,7 @@ def test_assemble_session_draft_blocks_duplicate_user_binding_with_readiness_wit
     result = tools.assemble_session_draft({"draftId": "draft_duplicate"}, workspace)
 
     assert result["ok"] is False
-    assert result["reason"] == "prepare_not_ready"
+    assert result["reason"] == "duplicate_user_seat_binding"
     assert "duplicate_user_seat_binding" in blocker_reasons(result)
     assert workspace == before
     assert "draftVersions" not in workspace
@@ -1378,7 +1378,7 @@ def test_assemble_session_draft_rejects_confirmed_character_without_confirmation
     result = tools.assemble_session_draft({}, workspace)
 
     assert result["ok"] is False
-    assert result["reason"] == "prepare_not_ready"
+    assert result["reason"] == "missing_character_confirmation"
     assert "missing_character_confirmation" in blocker_reasons(result)
     assert "draftVersions" not in workspace
 
@@ -1424,7 +1424,7 @@ def test_assemble_session_draft_rejects_missing_table_confirmation():
     result = tools.assemble_session_draft({}, workspace)
 
     assert result["ok"] is False
-    assert result["reason"] == "prepare_not_ready"
+    assert result["reason"] == "missing_table_confirmation"
     assert "missing_table_confirmation" in blocker_reasons(result)
     assert "draftVersions" not in workspace
 
@@ -1480,7 +1480,7 @@ def test_assemble_session_draft_rejects_unresolved_private_safety_terms():
     result = tools.assemble_session_draft({}, workspace)
 
     assert result["ok"] is False
-    assert result["reason"] == "prepare_not_ready"
+    assert result["reason"] == "unresolved_private_safety_terms"
     assert "unresolved_private_safety_terms" in blocker_reasons(result)
     assert "draftVersions" not in workspace
 
@@ -1504,7 +1504,7 @@ def test_assemble_session_draft_blocks_confirmed_extension_draft_without_payload
     result = tools.assemble_session_draft({"draftId": "draft_extension_gap"}, workspace)
 
     assert result["ok"] is False
-    assert result["reason"] == "prepare_not_ready"
+    assert result["reason"] == "invalid_content_extension_id"
     assert "invalid_content_extension_id" in blocker_reasons(result)
     assert "draftVersions" not in workspace
 
@@ -1522,7 +1522,7 @@ def test_assemble_session_draft_blocks_malformed_content_extensions_before_savin
         )
 
         assert result["ok"] is False
-        assert result["reason"] == "prepare_not_ready"
+        assert result["reason"] == "invalid_content_extension_id"
         assert "invalid_content_extension_id" in blocker_reasons(result)
         assert "draftVersions" not in workspace
 
@@ -1570,6 +1570,24 @@ def test_assemble_session_draft_rejects_invalid_confirmed_content_extension(tmp_
                     },
                 }
             ],
+            "contentExtensionDrafts": [
+                {
+                    "extensionId": "custom.background.banned",
+                    "contentExtension": {
+                        "id": "custom.background.banned",
+                        "type": "background",
+                        "rulePackage": "obsidian-gate-core",
+                        "stage": "prepare",
+                        "def": {
+                            "name": "Banned",
+                            "features": ["Break gates"],
+                            "forbidden": True,
+                        },
+                    },
+                    "reviewStatus": "confirmed",
+                    "sourceEventIds": ["sev_extension"],
+                }
+            ],
             "confirmationLedger": {
                 "playerCharacters": [
                     {
@@ -1589,7 +1607,7 @@ def test_assemble_session_draft_rejects_invalid_confirmed_content_extension(tmp_
     result = tools.assemble_session_draft({}, workspace)
 
     assert result["ok"] is False
-    assert result["reason"] == "prepare_not_ready"
+    assert result["reason"] == "content_extension_validation_failed"
     assert "content_extension_validation_failed" in blocker_reasons(result)
     validation_failures = result["readiness"]["contentExtensions"]["validationFailures"]
     assert validation_failures == [
@@ -1618,6 +1636,14 @@ def test_assemble_session_draft_fails_closed_on_unreadable_extension_source_even
         "memory://dragon-gate.artifact-package.zip"
     )
     workspace["prepareWorkspace"]["contentExtensions"] = [extension]
+    workspace["prepareWorkspace"]["contentExtensionDrafts"] = [
+        {
+            "extensionId": extension["id"],
+            "contentExtension": extension,
+            "reviewStatus": "confirmed",
+            "sourceEventIds": ["sev_extension"],
+        }
+    ]
     monkeypatch.setattr(
         StagePrepareSessionTools,
         "_content_extension_validation_error",
@@ -1627,7 +1653,7 @@ def test_assemble_session_draft_fails_closed_on_unreadable_extension_source_even
     result = tools.assemble_session_draft({"draftId": "draft_session_1"}, workspace)
 
     assert result["ok"] is False
-    assert result["reason"] == "prepare_not_ready"
+    assert result["reason"] == "unreadable_source_scenario"
     blockers = result["readiness"]["sealBlockers"]
     assert any(
         blocker["reason"] == "unreadable_source_scenario"
@@ -1656,7 +1682,7 @@ def test_assemble_session_draft_rejects_missing_source_without_mutation():
     result = tools.assemble_session_draft({}, workspace)
 
     assert result["ok"] is False
-    assert result["reason"] == "prepare_not_ready"
+    assert result["reason"] == "missing_source_scenario"
     assert "missing_source_scenario" in blocker_reasons(result)
     assert "draftVersions" not in workspace
 
@@ -1670,13 +1696,7 @@ def test_assemble_session_draft_rejects_missing_confirmed_characters():
                 "scenarioId": "dragon-gate",
                 "lobby": {"contentMode": "authored-scenario"},
             },
-            "playerCharacterDrafts": [
-                {
-                    "pcId": "pc_drake",
-                    "character": {"id": "pc_drake", "name": "Drake", "stats": {}},
-                    "reviewStatus": "draft",
-                }
-            ],
+            "playerCharacterDrafts": [],
             "tableChoices": {"selectedDifficulty": "normal"},
             "safetyDraft": {"stopSignal": "pause"},
         }
@@ -1685,7 +1705,7 @@ def test_assemble_session_draft_rejects_missing_confirmed_characters():
     result = tools.assemble_session_draft({}, workspace)
 
     assert result["ok"] is False
-    assert result["reason"] == "prepare_not_ready"
+    assert result["reason"] == "missing_confirmed_player_characters"
     assert "missing_confirmed_player_characters" in blocker_reasons(result)
     assert "draftVersions" not in workspace
 
@@ -1704,6 +1724,10 @@ def test_assemble_session_draft_rejects_missing_selected_difficulty_without_muta
                     "pcId": "pc_drake",
                     "character": {"id": "pc_drake", "name": "Drake", "stats": {}},
                     "reviewStatus": "confirmed",
+                    "confirmation": {
+                        "summary": "Drake confirmed.",
+                        "sourceEventIds": ["sev_confirm_pc"],
+                    },
                 }
             ],
             "seatDrafts": [{"seatId": "s1", "pcId": "pc_drake"}],
@@ -1711,13 +1735,26 @@ def test_assemble_session_draft_rejects_missing_selected_difficulty_without_muta
                 "stopSignal": "pause",
                 "privateTerms": [{"seat": "s1", "sourceEventIds": ["sev_private_safety"]}],
             },
+            "confirmationLedger": {
+                "playerCharacters": [
+                    {
+                        "pcId": "pc_drake",
+                        "summary": "Drake confirmed.",
+                        "sourceEventIds": ["sev_confirm_pc"],
+                    }
+                ],
+                "table": {
+                    "summary": "Table confirmed.",
+                    "sourceEventIds": ["sev_confirm_table"],
+                },
+            },
         }
     }
 
     result = tools.assemble_session_draft({}, workspace)
 
     assert result["ok"] is False
-    assert result["reason"] == "prepare_not_ready"
+    assert result["reason"] == "missing_selected_difficulty"
     assert "missing_selected_difficulty" in blocker_reasons(result)
     assert "draftVersions" not in workspace
 
@@ -1736,17 +1773,34 @@ def test_assemble_session_draft_rejects_missing_safety_without_mutation():
                     "pcId": "pc_drake",
                     "character": {"id": "pc_drake", "name": "Drake", "stats": {}},
                     "reviewStatus": "confirmed",
+                    "confirmation": {
+                        "summary": "Drake confirmed.",
+                        "sourceEventIds": ["sev_confirm_pc"],
+                    },
                 }
             ],
             "seatDrafts": [{"seatId": "s1", "pcId": "pc_drake"}],
             "tableChoices": {"selectedDifficulty": "normal"},
+            "confirmationLedger": {
+                "playerCharacters": [
+                    {
+                        "pcId": "pc_drake",
+                        "summary": "Drake confirmed.",
+                        "sourceEventIds": ["sev_confirm_pc"],
+                    }
+                ],
+                "table": {
+                    "summary": "Table confirmed.",
+                    "sourceEventIds": ["sev_confirm_table"],
+                },
+            },
         }
     }
 
     result = tools.assemble_session_draft({}, workspace)
 
     assert result["ok"] is False
-    assert result["reason"] == "prepare_not_ready"
+    assert result["reason"] == "missing_safety"
     assert "missing_safety" in blocker_reasons(result)
     assert "draftVersions" not in workspace
 
@@ -1795,6 +1849,6 @@ def test_assemble_session_draft_rejects_confirmed_character_with_invalid_stats()
     result = tools.assemble_session_draft({}, workspace)
 
     assert result["ok"] is False
-    assert result["reason"] == "prepare_not_ready"
+    assert result["reason"] == "character_stat_above_max"
     assert "character_stat_above_max" in blocker_reasons(result)
     assert "draftVersions" not in workspace
