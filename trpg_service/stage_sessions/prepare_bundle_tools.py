@@ -41,6 +41,10 @@ from trpg_service.stage_sessions.build_bundle_registration import stage_artifact
 from trpg_service.stage_sessions.prepare_content_extension_state import (
     prepare_content_extension_validation_state,
 )
+from trpg_service.stage_sessions.prepare_character_validation import (
+    validate_confirmed_prepare_characters,
+    validate_prepare_character_entry,
+)
 from trpg_service.stage_sessions.prepare_readiness import prepare_readiness_status
 from trpg_service.stage_sessions.prepare_safety import missing_private_safety_term_error
 from trpg_service.stage_sessions.workspace_tools import latest_draft_by_id
@@ -134,6 +138,12 @@ class StagePrepareBundleTools:
                 if isinstance(readiness_error, dict):
                     return {"ok": False, **readiness_error}
                 return {"ok": False, "reason": readiness_error}
+            consistency_error = self._session_consistency_error(
+                session_doc,
+                readiness_workspace,
+            )
+            if consistency_error is not None:
+                return {"ok": False, **consistency_error}
             if self.validation_bridge is None:
                 return {"ok": False, "reason": "missing_validation_bridge"}
 
@@ -407,6 +417,64 @@ class StagePrepareBundleTools:
         if not isinstance(prepare_workspace, dict):
             return None
         return missing_private_safety_term_error(prepare_workspace, safety)
+
+    def _session_consistency_error(
+        self,
+        session_doc: dict,
+        workspace: dict,
+    ) -> dict | None:
+        prepare_workspace = workspace.get("prepareWorkspace")
+        if not isinstance(prepare_workspace, dict):
+            return None
+        player_characters = session_doc.get("playerCharacters")
+        if not isinstance(player_characters, list):
+            player_characters = []
+        confirmed_drafts = {}
+        casting_by_pc_id = {}
+        for draft in prepare_workspace.get("playerCharacterDrafts") or []:
+            if not isinstance(draft, dict) or draft.get("reviewStatus") != "confirmed":
+                continue
+            pc_id = _request_string(draft, "pcId")
+            character = draft.get("character")
+            if pc_id is None or not isinstance(character, dict):
+                continue
+            confirmed_drafts[pc_id] = character
+            casting_by_pc_id[pc_id] = _request_string(draft, "castingOptionRef")
+        session_pc_ids = set()
+        for character in player_characters:
+            if not isinstance(character, dict):
+                continue
+            pc_id = _request_string(character, "id")
+            if pc_id is None:
+                continue
+            session_pc_ids.add(pc_id)
+            validation_error = validate_prepare_character_entry(
+                prepare_workspace=prepare_workspace,
+                pc_id=pc_id,
+                character=character,
+                casting_option_ref=casting_by_pc_id.get(pc_id),
+                strict_required=True,
+            )
+            if validation_error is not None:
+                return _without_ok(validation_error)
+            confirmed_character = confirmed_drafts.get(pc_id)
+            if confirmed_character is None:
+                return {"reason": "missing_character_confirmation", "pcId": pc_id}
+            if json.dumps(character, sort_keys=True) != json.dumps(
+                confirmed_character,
+                sort_keys=True,
+            ):
+                return {"reason": "session_character_mismatch", "pcId": pc_id}
+        missing_pc_ids = sorted(set(confirmed_drafts) - session_pc_ids)
+        if missing_pc_ids:
+            return {
+                "reason": "missing_confirmed_character_in_session",
+                "pcId": missing_pc_ids[0],
+            }
+        validation_error = validate_confirmed_prepare_characters(prepare_workspace)
+        if validation_error is not None:
+            return _without_ok(validation_error)
+        return None
 
     def _confirmation_error(
         self,
@@ -908,6 +976,10 @@ def _request_string(request: dict, key: str) -> str | None:
         return None
     value = value.strip()
     return value or None
+
+
+def _without_ok(value: dict) -> dict:
+    return {key: item for key, item in value.items() if key != "ok"}
 
 
 def _string_list(value) -> list[str]:

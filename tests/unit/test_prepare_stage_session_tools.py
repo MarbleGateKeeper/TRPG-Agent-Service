@@ -321,6 +321,18 @@ def add_private_validator_state_sentinels(workspace: dict, bundle_path) -> None:
     ]
 
 
+def set_confirmed_content_extension(prepare_workspace: dict, extension: dict) -> None:
+    prepare_workspace["contentExtensions"] = [extension]
+    prepare_workspace["contentExtensionDrafts"] = [
+        {
+            "extensionId": extension["id"],
+            "contentExtension": extension,
+            "reviewStatus": "confirmed",
+            "sourceEventIds": extension.get("sourceEventIds", []),
+        }
+    ]
+
+
 def test_read_prepare_readiness_status_is_read_only():
     tools = StagePrepareSessionTools()
     workspace = authored_prepare_workspace_with_confirmed_character()
@@ -915,6 +927,14 @@ def test_assemble_session_draft_builds_schema_shaped_session_from_workspace(tmp_
                 ],
             },
             "contentExtensions": [extension],
+            "contentExtensionDrafts": [
+                {
+                    "extensionId": extension["id"],
+                    "contentExtension": extension,
+                    "reviewStatus": "confirmed",
+                    "sourceEventIds": extension.get("sourceEventIds", []),
+                }
+            ],
             "confirmationLedger": {
                 "playerCharacters": [
                     {
@@ -992,7 +1012,7 @@ def test_assemble_session_draft_preserves_character_refs_to_confirmed_content_ex
     }
     workspace = authored_prepare_workspace_with_confirmed_character()
     workspace["prepareWorkspace"]["sourceScenario"]["path"] = str(bundle_path)
-    workspace["prepareWorkspace"]["contentExtensions"] = [extension]
+    set_confirmed_content_extension(workspace["prepareWorkspace"], extension)
     workspace["prepareWorkspace"]["playerCharacterDrafts"][0]["character"]["mechanics"] = [
         {"contentRef": "ext_career_skycartographer"}
     ]
@@ -1022,7 +1042,7 @@ def test_assemble_session_draft_allows_state_sensitive_confirmed_content_extensi
     }
     workspace = authored_prepare_workspace_with_confirmed_character()
     workspace["prepareWorkspace"]["sourceScenario"]["path"] = str(bundle_path)
-    workspace["prepareWorkspace"]["contentExtensions"] = [extension]
+    set_confirmed_content_extension(workspace["prepareWorkspace"], extension)
 
     result = tools.assemble_session_draft({"draftId": "draft_state_sensitive"}, workspace)
 
@@ -1055,7 +1075,7 @@ def test_assemble_session_draft_leaks_raw_validator_state_without_sanitizer(
         "stage": "prepare",
         "def": {"name": "Clockmaker", "features": ["Repair old gates"]},
     }
-    workspace["prepareWorkspace"]["contentExtensions"] = [extension]
+    set_confirmed_content_extension(workspace["prepareWorkspace"], extension)
 
     result = tools.assemble_session_draft({"draftId": "draft_privacy_probe"}, workspace)
 

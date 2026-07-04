@@ -696,6 +696,151 @@ def test_seal_packages_latest_session_draft_for_reused_id(tmp_path):
     assert sealed_session["selectedDifficulty"] == "hard"
 
 
+def test_seal_rejects_session_character_diverging_from_confirmed_draft(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-mismatch.db'}")
+    create_tables(engine)
+    scenario_path, scenario_manifest = write_scenario_bundle(
+        tmp_path / "dragon-gate.artifact-package.zip"
+    )
+    scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
+    tools = StagePrepareBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+    )
+    draft = session_draft()
+    draft["playerCharacters"][0]["stats"] = {"fire": 1}
+    workspace = {
+        "prepareWorkspace": readiness_ready_prepare_workspace(scenario_artifact_id),
+        "draftVersions": [
+            {
+                "id": "draft_session_1",
+                "draftType": "session",
+                "version": 1,
+                "content": draft,
+            }
+        ],
+    }
+
+    result = tools.seal_prepared_bundle({"draftId": "draft_session_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "session_character_mismatch",
+        "pcId": "pc_drake",
+    }
+    assert prepared_artifacts(engine) == []
+
+
+def test_seal_rejects_missing_confirmed_character(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-missing-pc.db'}")
+    create_tables(engine)
+    scenario_path, scenario_manifest = write_scenario_bundle(
+        tmp_path / "dragon-gate.artifact-package.zip"
+    )
+    scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
+    tools = StagePrepareBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+    )
+    prepare_workspace = readiness_ready_prepare_workspace(scenario_artifact_id)
+    prepare_workspace["playerCharacterDrafts"].append(
+        {
+            "pcId": "pc_riven",
+            "character": {"id": "pc_riven", "name": "Riven", "stats": {}},
+            "reviewStatus": "confirmed",
+            "confirmation": {
+                "summary": "Riven confirmed.",
+                "sourceEventIds": ["sev_confirm_riven"],
+            },
+        }
+    )
+    prepare_workspace["seatDrafts"].append({"seatId": "s2", "pcId": "pc_riven"})
+    prepare_workspace["safetyDraft"]["privateTerms"].append(
+        {"seat": "s2", "noConcerns": True, "sourceEventIds": ["sev_private_riven"]}
+    )
+    prepare_workspace["confirmationLedger"]["playerCharacters"].append(
+        {
+            "pcId": "pc_riven",
+            "summary": "Riven confirmed.",
+            "sourceEventIds": ["sev_confirm_riven"],
+        }
+    )
+    workspace = {
+        "prepareWorkspace": prepare_workspace,
+        "draftVersions": [
+            {
+                "id": "draft_session_1",
+                "draftType": "session",
+                "version": 1,
+                "content": {
+                    **session_draft(),
+                    "safety": {
+                        "stopSignal": "pause",
+                        "perPlayer": [
+                            {"seat": "s1", "lines": ["memory erasure"]},
+                            {"seat": "s2", "noConcerns": True},
+                        ],
+                    },
+                },
+            }
+        ],
+    }
+
+    result = tools.seal_prepared_bundle({"draftId": "draft_session_1"}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "missing_confirmed_character_in_session",
+        "pcId": "pc_riven",
+    }
+    assert prepared_artifacts(engine) == []
+
+
+def test_seal_runs_stat_validation(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-stat.db'}")
+    create_tables(engine)
+    scenario_path = write_v2_scenario_package(
+        tmp_path / "stat-gate",
+        scenario={
+            "meta": {"scenarioId": "dragon-gate", "contentMode": "authored-scenario"},
+            "playerSetup": {"briefSpoilerFree": "A stat gate waits."},
+            "statSchema": {"dimensions": [{"id": "fire", "max": 2}]},
+        },
+    )
+    scenario_manifest = ArtifactPackageReader(scenario_path).manifest().to_json_dict()
+    scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
+    tools = StagePrepareBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+    )
+    prepare_workspace = readiness_ready_prepare_workspace(scenario_artifact_id)
+    prepare_workspace["playerCharacterDrafts"][0]["character"]["stats"] = {"fire": 1}
+    draft = session_draft()
+    draft["playerCharacters"][0]["stats"] = {"fire": 5}
+    workspace = {
+        "prepareWorkspace": prepare_workspace,
+        "draftVersions": [
+            {
+                "id": "draft_session_1",
+                "draftType": "session",
+                "version": 1,
+                "content": draft,
+            }
+        ],
+    }
+
+    result = tools.seal_prepared_bundle({"draftId": "draft_session_1"}, workspace)
+
+    assert result["ok"] is False
+    assert result["reason"] == "character_stat_above_max"
+    assert result["pcId"] == "pc_drake"
+    assert result["statId"] == "fire"
+    assert prepared_artifacts(engine) == []
+
+
 def test_seal_prepared_bundle_carries_v2_rule_quality_and_indexes(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-v2.db'}")
     create_tables(engine)

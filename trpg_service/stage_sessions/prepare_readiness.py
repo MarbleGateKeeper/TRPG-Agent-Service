@@ -48,6 +48,7 @@ REPAIR_HINTS = {
     "unknown_optional_rules": "save_table_choices",
     "unreadable_source_scenario": "select_scenario_bundle",
     "content_extension_validation_failed": "save_prepare_content_extension",
+    "withdrawn_extension_still_confirmed": "withdraw_content_extension",
     "invalid_seat_display_name": "assign_prepare_seat",
     "missing_source_artifact_id": "select_scenario_bundle",
     "invalid_source_artifact_id": "select_scenario_bundle",
@@ -509,6 +510,7 @@ def _safety_status(
 
 def _content_extension_status(prepare_workspace: dict, blockers: list[dict]) -> dict:
     drafts = []
+    draft_status_by_id = {}
     confirmed_draft_ids = []
     confirmed_ids = []
     confirmed_extensions = []
@@ -543,6 +545,7 @@ def _content_extension_status(prepare_workspace: dict, blockers: list[dict]) -> 
         if extension_id is None:
             continue
         drafts.append({"extensionId": extension_id, "reviewStatus": review_status})
+        draft_status_by_id[extension_id] = review_status
         if review_status == "confirmed":
             confirmed_draft_ids.append(extension_id)
     for extension in confirmed_entries:
@@ -553,6 +556,13 @@ def _content_extension_status(prepare_workspace: dict, blockers: list[dict]) -> 
         if extension_id is not None:
             confirmed_ids.append(extension_id)
             confirmed_extensions.append(extension)
+            if draft_status_by_id.get(extension_id) in {None, "withdrawn"}:
+                blockers.append(
+                    {
+                        "reason": "withdrawn_extension_still_confirmed",
+                        "extensionId": extension_id,
+                    }
+                )
     confirmed_payload_ids = set(confirmed_ids)
     for extension_id in _unique_sorted(confirmed_draft_ids):
         if extension_id not in confirmed_payload_ids:
