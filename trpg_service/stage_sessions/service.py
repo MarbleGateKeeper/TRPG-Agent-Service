@@ -24,7 +24,11 @@ from trpg_service.stage_sessions.prompting import (
     tool_result_payload_prompt_view,
     workspace_prompt_view,
 )
-from trpg_service.stage_sessions.store import StageSessionCallState, StageSessionStore
+from trpg_service.stage_sessions.store import (
+    StageSessionCallState,
+    StageSessionStore,
+    recent_event_prompt_views,
+)
 from trpg_service.stage_sessions.tool_runner import (
     parse_stage_tool_requests,
     stage_tool_parse_failure,
@@ -500,13 +504,13 @@ class StageSessionService:
         }
         self.events.append(event)
         state.recent_events.append(
-            recent_event_prompt_view(
-                "model-response",
-                {
+            {
+                "kind": "model-response",
+                "payload": {
                     "stage": stage,
                     "text": event_text,
                 },
-            )
+            }
         )
         state.recent_events = state.recent_events[-self.recent_event_limit :]
         self._persist_event(
@@ -752,7 +756,11 @@ class StageSessionService:
                 {
                     "role": "user",
                     "content": "STAGE_RECENT_EVENTS\n"
-                    + _stable_json(state.recent_events[-self.recent_event_limit :]),
+                    + _stable_json(
+                        recent_event_prompt_views(
+                            state.recent_events[-self.recent_event_limit :]
+                        )
+                    ),
                 }
             )
         if state.conversation_health:

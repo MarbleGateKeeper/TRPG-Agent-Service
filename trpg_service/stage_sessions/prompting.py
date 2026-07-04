@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import re
 
 from trpg_service.prompt_safety import (
@@ -11,6 +12,7 @@ from trpg_service.stage_sessions.prepare_safety import redacted_private_safety_t
 
 _MAX_PROMPT_TEXT_LENGTH = 160
 _MAX_INBOUND_PROMPT_TEXT_LENGTH = 2048
+_MAX_MODEL_REPLY_PROMPT_TEXT_LENGTH = 600
 _TRUNCATED_PROMPT_TEXT_MARKER = " [truncated]"
 _MAX_PROMPT_ID_LENGTH = 96
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$")
@@ -100,6 +102,10 @@ def workspace_prompt_view(workspace: dict) -> dict:
             for draft in workspace["draftVersions"]
             if isinstance(draft, dict)
         ]
+    if isinstance(workspace.get("buildWorkbench"), dict):
+        workbench_summary = _workbench_prompt_summary(workspace["buildWorkbench"])
+        if workbench_summary:
+            view["buildWorkbench"] = workbench_summary
     for key in ("buildWorkspace", "prepareWorkspace", "runWorkspace"):
         stage_workspace = workspace.get(key)
         if isinstance(stage_workspace, dict):
@@ -107,7 +113,12 @@ def workspace_prompt_view(workspace: dict) -> dict:
     return view
 
 
-def recent_event_prompt_view(kind: str, payload: dict) -> dict:
+def recent_event_prompt_view(
+    kind: str,
+    payload: dict,
+    *,
+    include_text: bool = False,
+) -> dict:
     if kind == "inbound":
         return {
             "kind": kind,
@@ -123,13 +134,18 @@ def recent_event_prompt_view(kind: str, payload: dict) -> dict:
         }
     if kind == "model-response":
         text = payload.get("text")
+        event_payload = {
+            "stage": payload.get("stage"),
+            "hasText": isinstance(text, str) and bool(text),
+            "textLength": len(text) if isinstance(text, str) else 0,
+        }
+        if include_text:
+            safe_text = _bounded_model_reply_text(text)
+            if safe_text is not None:
+                event_payload["text"] = safe_text
         return {
             "kind": kind,
-            "payload": {
-                "stage": payload.get("stage"),
-                "hasText": isinstance(text, str) and bool(text),
-                "textLength": len(text) if isinstance(text, str) else 0,
-            },
+            "payload": event_payload,
         }
     if kind == "tool-result":
         result_payload = payload.get("payload")
@@ -173,6 +189,143 @@ def _validation_prompt_entry(validation: dict) -> dict:
         for key in ("ok", "schema", "errorCount", "errors")
         if key in validation
     }
+
+
+def _workbench_prompt_summary(workbench: dict) -> dict:
+    summary: dict = {}
+    session = _workbench_session_prompt_summary(workbench.get("session"))
+    if session:
+        summary["session"] = session
+    readiness = _workbench_readiness_prompt_summary(workbench.get("readiness"))
+    if readiness:
+        summary["readiness"] = readiness
+    review_blocks = _workbench_review_blocks_prompt_summary(
+        workbench.get("reviewBlocks")
+    )
+    if review_blocks:
+        summary["reviewBlocks"] = review_blocks
+    patch_proposals = _workbench_patch_proposals_prompt_summary(
+        workbench.get("patchProposals")
+    )
+    if patch_proposals:
+        summary["patchProposals"] = patch_proposals
+    materials = _workbench_materials_prompt_summary(workbench)
+    if materials:
+        summary["materials"] = materials
+    return summary
+
+
+def _workbench_session_prompt_summary(value) -> dict:
+    if not isinstance(value, dict):
+        return {}
+    status = _safe_prompt_text(value.get("status"))
+    return {"status": status} if status is not None else {}
+
+
+def _workbench_readiness_prompt_summary(value) -> dict:
+    if not isinstance(value, dict):
+        return {}
+    entry = {}
+    if isinstance(value.get("ready"), bool):
+        entry["ready"] = value["ready"]
+    reasons = _workbench_blocker_reasons(value.get("blockers"))
+    if reasons:
+        entry["blockerReasons"] = reasons
+    return entry
+
+
+def _workbench_blocker_reasons(value) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    reasons = []
+    seen = set()
+    for blocker in value:
+        if not isinstance(blocker, dict):
+            continue
+        reason = _safe_prompt_text(blocker.get("reason"))
+        if reason is None or reason in seen:
+            continue
+        reasons.append(reason)
+        seen.add(reason)
+        if len(reasons) >= 5:
+            break
+    return reasons
+
+
+def _workbench_review_blocks_prompt_summary(value) -> list[dict]:
+    if not isinstance(value, list):
+        return []
+    blocks = []
+    for block in value:
+        if not isinstance(block, dict):
+            continue
+        entry = {}
+        block_id = _safe_prompt_id(block.get("id"))
+        status = _safe_prompt_text(block.get("status"))
+        if block_id is not None:
+            entry["id"] = block_id
+        if status is not None:
+            entry["status"] = status
+        if entry:
+            blocks.append(entry)
+        if len(blocks) >= 12:
+            break
+    return blocks
+
+
+def _workbench_patch_proposals_prompt_summary(value) -> list[dict]:
+    if not isinstance(value, list):
+        return []
+    proposals = []
+    for proposal in value:
+        if not isinstance(proposal, dict):
+            continue
+        entry = {}
+        proposal_id = _safe_prompt_id(proposal.get("id"))
+        status = _safe_prompt_text(proposal.get("status"))
+        review_block_id = _safe_prompt_id(proposal.get("reviewBlockId"))
+        if proposal_id is not None:
+            entry["id"] = proposal_id
+        if status is not None:
+            entry["status"] = status
+        if review_block_id is not None:
+            entry["reviewBlockId"] = review_block_id
+        if entry:
+            proposals.append(entry)
+        if len(proposals) >= 8:
+            break
+    return proposals
+
+
+def _workbench_materials_prompt_summary(workbench: dict) -> list[dict]:
+    materials = workbench.get("materials")
+    if not isinstance(materials, list):
+        return []
+    selected_ids = {
+        material_id
+        for key in ("selectedMaterialIds", "messageAttachments")
+        for material_id in _safe_prompt_id_list(workbench.get(key))
+    }
+    entries = []
+    now = datetime.now(timezone.utc)
+    for material in materials:
+        if not isinstance(material, dict):
+            continue
+        material_id = _safe_prompt_id(material.get("id"))
+        entry = {}
+        if material_id is not None:
+            entry["id"] = material_id
+        title = _safe_prompt_text(material.get("title") or material.get("fileName"))
+        if title is not None:
+            entry["title"] = title
+        if material_id is not None:
+            entry["selected"] = material_id in selected_ids
+        entry["expired"] = _is_expired_iso(material.get("retentionExpiresAt"), now)
+        if entry:
+            entries.append(entry)
+        if len(entries) >= 4:
+            break
+    return entries
 
 
 def _material_prompt_entry(material: dict) -> dict:
@@ -397,6 +550,27 @@ def _safe_memory_text(value) -> str | None:
         return None
     text = safe_inbound_text_for_prompt(value)
     return text or None
+
+
+def _bounded_model_reply_text(value) -> str | None:
+    text = _safe_memory_text(value)
+    if text is None:
+        return None
+    if len(text) <= _MAX_MODEL_REPLY_PROMPT_TEXT_LENGTH:
+        return text
+    return text[:_MAX_MODEL_REPLY_PROMPT_TEXT_LENGTH].rstrip()
+
+
+def _is_expired_iso(value, now: datetime) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed <= now
 
 
 def _safe_prompt_id_list(value) -> list[str]:

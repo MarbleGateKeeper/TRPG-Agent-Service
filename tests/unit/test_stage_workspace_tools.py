@@ -789,7 +789,7 @@ async def test_recent_event_prompt_uses_sanitized_event_views(tmp_path):
             "model-response",
             {
                 "stage": "build-world",
-                "text": "NEVER_PROMPT_MODEL_TEXT",
+                "text": "RECENT_MODEL_TEXT",
             },
         )
         append_stage_session_event(
@@ -827,7 +827,7 @@ async def test_recent_event_prompt_uses_sanitized_event_views(tmp_path):
     assert "STAGE_RECENT_EVENTS" in first_prompt
     assert "model-response" in first_prompt
     assert "read_draft_version" in first_prompt
-    assert "NEVER_PROMPT_MODEL_TEXT" not in first_prompt
+    assert "RECENT_MODEL_TEXT" in first_prompt
     assert "NEVER_PROMPT_TOOL_PAYLOAD" not in first_prompt
     with session_scope(engine) as session:
         stage_session = get_or_create_stage_session(
@@ -841,7 +841,7 @@ async def test_recent_event_prompt_uses_sanitized_event_views(tmp_path):
             event.payload
             for event in list_stage_session_events(session, stage_session.id)
         ]
-    assert any(event.get("text") == "NEVER_PROMPT_MODEL_TEXT" for event in events)
+    assert any(event.get("text") == "RECENT_MODEL_TEXT" for event in events)
 
 
 @pytest.mark.asyncio

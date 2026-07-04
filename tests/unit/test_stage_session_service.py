@@ -15,6 +15,7 @@ from trpg_service.stage_sessions.profiles import StageProfileProvider
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import StageSessionRecord
 from trpg_service.storage.repositories import (
+    append_stage_session_event,
     get_or_create_stage_session,
     list_stage_session_events,
 )
@@ -1720,6 +1721,65 @@ async def test_stage_session_prompt_bounds_inbound_text_and_recent_event_text():
     assert recent_inbound_text.endswith("[truncated]")
     assert "结尾不应出现" not in inbound_payload["text"]
     assert "结尾不应出现" not in recent_inbound_text
+
+
+@pytest.mark.asyncio
+async def test_recent_events_keep_last_two_model_reply_texts(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'recent-model-texts.db'}")
+    create_tables(engine)
+    with session_scope(engine) as session:
+        stage_session = get_or_create_stage_session(
+            session,
+            stage="build-world",
+            scope="group",
+            group_id="100",
+            user_id=None,
+        )
+        for index in range(5):
+            append_stage_session_event(
+                session,
+                stage_session.id,
+                "model-response",
+                {
+                    "stage": "build-world",
+                    "text": f"assistant reply {index} " + ("detail " * 200),
+                },
+            )
+
+    provider = SequentialProvider(["Continuing."])
+    service = InMemoryStageSessionService(provider=provider, engine=engine)
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            group_id="100",
+            user_id="200",
+            message_id="recent_model_texts",
+            text="Continue.",
+            raw={},
+        )
+    )
+
+    recent_events_prompt = next(
+        message["content"]
+        for message in provider.requests[0].messages
+        if message["content"].startswith("STAGE_RECENT_EVENTS\n")
+    )
+    recent_events = json.loads(
+        recent_events_prompt.removeprefix("STAGE_RECENT_EVENTS\n")
+    )
+    model_events = [
+        event for event in recent_events if event["kind"] == "model-response"
+    ]
+
+    assert len(model_events) == 5
+    assert [event["payload"].get("text") for event in model_events[-2:]] == [
+        ("assistant reply 3 " + ("detail " * 200))[:600].rstrip(),
+        ("assistant reply 4 " + ("detail " * 200))[:600].rstrip(),
+    ]
+    assert all("text" not in event["payload"] for event in model_events[:-2])
+    assert all(len(event["payload"]["text"]) <= 600 for event in model_events[-2:])
 
 
 @pytest.mark.asyncio

@@ -112,10 +112,12 @@ class StageSessionStore:
             else:
                 workspace = {}
             events = list_stage_session_events(session, stage_session.id)
-            recent_events = [
-                recent_event_prompt_view(event.kind, dict(event.payload))
-                for event in events[-self.recent_event_limit :]
-            ]
+            recent_events = recent_event_prompt_views(
+                [
+                    {"kind": event.kind, "payload": dict(event.payload)}
+                    for event in events[-self.recent_event_limit :]
+                ]
+            )
             conversation_health = conversation_health_prompt_view(
                 events=events,
                 workspace=workspace,
@@ -213,3 +215,55 @@ def _workspace_revision(workspace: dict) -> int:
     if isinstance(value, str) and value.strip().isdigit():
         return int(value.strip())
     return 0
+
+
+def recent_event_prompt_views(events: list[dict]) -> list[dict]:
+    include_indexes = _last_model_response_indexes(events, limit=2)
+    return [
+        _recent_event_prompt_view_from_event(event, include_text=index in include_indexes)
+        for index, event in enumerate(events)
+    ]
+
+
+def _recent_event_prompt_view_from_event(event: dict, *, include_text: bool) -> dict:
+    kind = str(event.get("kind") or "")
+    if _is_prompt_event_view(event):
+        payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+        if kind == "model-response":
+            return {
+                "kind": kind,
+                "payload": {
+                    key: value
+                    for key, value in payload.items()
+                    if include_text or key != "text"
+                },
+            }
+        return event
+    return recent_event_prompt_view(
+        kind,
+        event.get("payload") if isinstance(event.get("payload"), dict) else {},
+        include_text=include_text,
+    )
+
+
+def _is_prompt_event_view(event: dict) -> bool:
+    payload = event.get("payload")
+    if not isinstance(payload, dict):
+        return False
+    if event.get("kind") == "model-response":
+        return "hasText" in payload or "textLength" in payload
+    if event.get("kind") == "inbound":
+        return "text" in payload and "inbound" not in payload
+    if event.get("kind") == "tool-result":
+        return "payloadShape" in payload
+    return False
+
+
+def _last_model_response_indexes(events: list[dict], *, limit: int) -> set[int]:
+    indexes: list[int] = []
+    for index in range(len(events) - 1, -1, -1):
+        if events[index].get("kind") == "model-response":
+            indexes.append(index)
+            if len(indexes) >= limit:
+                break
+    return set(indexes)
