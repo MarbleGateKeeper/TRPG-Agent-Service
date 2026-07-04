@@ -14,6 +14,7 @@ from trpg_service.stage_sessions.workspace_state import build_workbench
 
 
 OPEN_PATCH_STATUSES = {"drafted", "mapped", "ready", "stale", "validation-failed"}
+SUPPORTED_PRODUCT_TYPES = {"scenario", "background-package", "rule-package"}
 
 
 @dataclass(frozen=True)
@@ -23,7 +24,7 @@ class BuildSealPolicy:
     def blockers(self, workspace, product_type) -> list[dict]:
         workspace = workspace if isinstance(workspace, dict) else {}
         product_type = product_type if isinstance(product_type, str) else ""
-        if product_type != self.primary_product_type:
+        if product_type not in SUPPORTED_PRODUCT_TYPES:
             return [
                 {
                     "reason": "unsupported_primary_product_type",

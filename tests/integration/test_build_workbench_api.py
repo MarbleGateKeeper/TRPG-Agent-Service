@@ -220,6 +220,41 @@ def scenario_workspace(
     }
 
 
+def _package_confirmation_ledger(product_type: str, draft_id: str, version: int) -> dict:
+    required = (
+        (
+            "background-package-scope",
+            "background-package-canon-contents",
+            "background-package-hard-constraints",
+            "background-package-canon-fidelity",
+        )
+        if product_type == "background-package"
+        else (
+            "rule-package-input-scope",
+            "rule-package-mechanics-full",
+            "rule-package-content-catalog-runtime-extensible",
+            "rule-package-worked-examples-coverage",
+            "rule-package-overrides-conflicts",
+        )
+    )
+    return {
+        "productType": product_type,
+        "milestones": {},
+        "requiredConfirmations": [
+            {
+                "kind": kind,
+                "status": "accepted",
+                "summary": f"Confirmed {kind}.",
+                "sourceEventIds": [f"evt_{kind}"],
+                "appliesToDraftId": draft_id,
+                "appliesToDraftVersion": version,
+            }
+            for kind in required
+        ],
+        "clearanceItems": [],
+    }
+
+
 def _playability_gate_result(obligation_id: str, scope: dict | None = None) -> dict:
     return {
         "obligationId": obligation_id,
@@ -1821,7 +1856,7 @@ def test_seal_endpoint_returns_readiness_blockers_when_not_ready(tmp_path, monke
         assert token_record.expires_at == datetime(2026, 7, 11, 12, 0)
 
 
-def test_seal_endpoint_rejects_non_scenario_primary_product_before_tools(
+def test_seal_endpoint_rejects_unknown_primary_product_before_tools(
     tmp_path,
     monkeypatch,
 ):
@@ -1837,15 +1872,113 @@ def test_seal_endpoint_rejects_non_scenario_primary_product_before_tools(
 
     response = client.post(
         "/build-workbench/api/seal",
-        json={"productType": "rule-package"},
+        json={"productType": "unknown-package"},
     )
 
     assert response.status_code == 400
     assert response.json()["detail"] == {
         "ok": False,
         "reason": "unsupported_primary_product_type",
-        "productType": "rule-package",
+        "productType": "unknown-package",
     }
+
+
+def test_seal_endpoint_accepts_background_and_rule(tmp_path, monkeypatch):
+    workspace = scenario_workspace()
+    workspace["draftVersions"] = [
+        {
+            "id": "draft_bg_1",
+            "draftType": "background-package",
+            "version": 1,
+            "title": "Old City",
+            "content": {"facts": [{"id": "gate", "text": "The gate remembers."}]},
+            "validation": {"ok": True},
+        },
+        {
+            "id": "draft_rule_1",
+            "draftType": "rule-package",
+            "version": 1,
+            "title": "Lantern Rules",
+            "content": {"rules": [{"id": "move", "text": "Roll a lantern die."}]},
+            "validation": {"ok": True},
+        },
+    ]
+    workspace["buildWorkspace"] = {
+        "confirmationLedgers": {
+            "background-package": _package_confirmation_ledger(
+                "background-package",
+                "draft_bg_1",
+                1,
+            ),
+            "rule-package": _package_confirmation_ledger(
+                "rule-package",
+                "draft_rule_1",
+                1,
+            ),
+        }
+    }
+    for block in derive_review_blocks(workspace):
+        record_review_block_shown(workspace, block["id"], f"evt_show_{block['id']}")
+        record_review_block_decision(
+            workspace,
+            block["id"],
+            "accepted",
+            "Ready.",
+            f"evt_accept_{block['id']}",
+            "owner-200",
+        )
+    client = owner_cookie_client(tmp_path, workspace=workspace)
+
+    class FakeBundleTools:
+        def seal_background_package(self, request, workspace):
+            workspace.setdefault("buildWorkbench", {}).setdefault("session", {})[
+                "sealedArtifacts"
+            ] = {"background-package": {"artifactId": "art_bg"}}
+            return {
+                "ok": True,
+                "backgroundPackage": {
+                    "artifactId": "art_bg",
+                    "draftId": "draft_bg_1",
+                },
+            }
+
+        def seal_rule_package(self, request, workspace):
+            workspace.setdefault("buildWorkbench", {}).setdefault("session", {})[
+                "sealedArtifacts"
+            ] = {"rule-package": {"artifactId": "art_rule"}}
+            return {
+                "ok": True,
+                "rulePackage": {
+                    "artifactId": "art_rule",
+                    "draftId": "draft_rule_1",
+                },
+            }
+
+    monkeypatch.setattr(
+        "trpg_service.api.build_workbench._bundle_tools",
+        lambda request: FakeBundleTools(),
+    )
+
+    background = client.post(
+        "/build-workbench/api/seal",
+        json={"productType": "background-package"},
+    )
+    assert background.status_code == 200
+    assert background.json()["backgroundPackage"]["artifactId"] == "art_bg"
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        record.status = "active"
+        workspace = deepcopy(record.workspace)
+        workspace["buildWorkbench"]["session"]["status"] = "active"
+        workspace["buildWorkbench"]["session"]["sealedArtifactIds"] = []
+        record.workspace = workspace
+
+    rule = client.post(
+        "/build-workbench/api/seal",
+        json={"productType": "rule-package"},
+    )
+    assert rule.status_code == 200
+    assert rule.json()["rulePackage"]["artifactId"] == "art_rule"
 
 
 def test_seal_success_keeps_seal_time_artifact_retention(tmp_path, monkeypatch):

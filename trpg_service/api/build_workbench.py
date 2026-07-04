@@ -1093,7 +1093,12 @@ async def seal(request: Request):
     context = _stage_session_context(request, fields=payload)
     _require_active_writable_workbench(context)
     product_type = _text(payload.get("productType")) or "scenario"
-    if product_type != "scenario":
+    seal_handlers = {
+        "scenario": "seal_scenario_bundle",
+        "background-package": "seal_background_package",
+        "rule-package": "seal_rule_package",
+    }
+    if product_type not in seal_handlers:
         raise HTTPException(
             status_code=400,
             detail={
@@ -1116,7 +1121,7 @@ async def seal(request: Request):
     tools = _bundle_tools(request)
     previous_runtime_context = _stamp_runtime_context_for_registration(context)
     try:
-        result = tools.seal_scenario_bundle(payload, context.workspace)
+        result = getattr(tools, seal_handlers[product_type])(payload, context.workspace)
     finally:
         _restore_runtime_context(context, previous_runtime_context)
     if result.get("ok") is not True:
@@ -1132,7 +1137,7 @@ async def seal(request: Request):
         sealed_context.workspace,
         events,
     )
-    _ensure_preview_readiness(preview_payload, sealed_context.workspace, "scenario")
+    _ensure_preview_readiness(preview_payload, sealed_context.workspace, product_type)
     preview_payload["materials"] = deepcopy(preview_payload.get("sourceMaterials", []))
     return _redact_paths(
         {

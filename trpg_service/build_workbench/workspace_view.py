@@ -55,6 +55,10 @@ def current_review_blocks(workspace: dict) -> list[dict]:
     scenario = latest_drafts.get("scenario")
     if scenario is not None:
         blocks.extend(_scenario_review_blocks(scenario))
+    for product_type in ("background-package", "rule-package"):
+        draft = latest_drafts.get(product_type)
+        if draft is not None:
+            blocks.append(_package_review_block(product_type, draft))
     return blocks
 
 
@@ -86,6 +90,26 @@ def _scenario_review_blocks(draft: dict) -> list[dict]:
             }
         )
     return blocks
+
+
+def _package_review_block(product_type: str, draft: dict) -> dict:
+    content = draft.get("content")
+    return {
+        "id": f"rb:{product_type}:package-content",
+        "kind": "package-content",
+        "productType": product_type,
+        "blockType": "package-content",
+        "required": True,
+        "status": "drafted",
+        "draftId": draft.get("id"),
+        "draftVersion": _version(draft),
+        "draftPath": ["content"],
+        "contentHash": _content_hash(content),
+        "title": _title(product_type),
+        "shownEventIds": [],
+        "decisionEventIds": [],
+        "decisions": [],
+    }
 
 
 def _content_hash(value) -> str:

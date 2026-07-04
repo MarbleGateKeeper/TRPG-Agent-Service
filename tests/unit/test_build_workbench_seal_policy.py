@@ -89,13 +89,13 @@ def _validated_scenario_workspace() -> dict:
     }
 
 
-def test_policy_blocks_non_scenario_primary_product():
-    result = BuildSealPolicy().blockers({}, "rule-package")
+def test_policy_blocks_unknown_primary_product():
+    result = BuildSealPolicy().blockers({}, "unknown-package")
 
     assert result == [
         {
             "reason": "unsupported_primary_product_type",
-            "productType": "rule-package",
+            "productType": "unknown-package",
         }
     ]
 

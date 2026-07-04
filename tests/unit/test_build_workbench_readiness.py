@@ -11,6 +11,7 @@ from trpg_service.build_workbench.review_blocks import (
     record_review_block_decision,
     record_review_block_shown,
 )
+from trpg_service.build_workbench.workspace_view import current_review_blocks
 
 
 def _content_hash(value) -> str:
@@ -60,6 +61,38 @@ def _done_confirmation(draft_id: str, version: int, **extra) -> dict:
     }
     confirmation.update(extra)
     return confirmation
+
+
+def _package_confirmation_ledger(
+    product_type: str,
+    draft_id: str,
+    version: int,
+) -> dict:
+    required = (
+        (
+            "background-package-scope",
+            "background-package-canon-contents",
+            "background-package-hard-constraints",
+            "background-package-canon-fidelity",
+        )
+        if product_type == "background-package"
+        else (
+            "rule-package-input-scope",
+            "rule-package-mechanics-full",
+            "rule-package-content-catalog-runtime-extensible",
+            "rule-package-worked-examples-coverage",
+            "rule-package-overrides-conflicts",
+        )
+    )
+    return {
+        "productType": product_type,
+        "milestones": {},
+        "requiredConfirmations": [
+            _done_confirmation(draft_id, version, kind=kind)
+            for kind in required
+        ],
+        "clearanceItems": [],
+    }
 
 
 def _passing_scenario_build_workspace(draft_id: str, version: int) -> dict:
@@ -889,16 +922,119 @@ def test_readiness_blocks_missing_supported_product_draft():
     } in readiness["blockers"]
 
 
-def test_readiness_blocks_non_scenario_primary_product_type():
+def test_readiness_for_background_package():
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_bg_1",
+                "draftType": "background-package",
+                "version": 1,
+                "title": "Old City",
+                "content": {"facts": [{"id": "gate", "text": "The gate remembers."}]},
+                "validation": {"ok": True},
+            }
+        ],
+        "buildWorkbench": {"materials": []},
+        "buildWorkspace": {
+            "confirmationLedgers": {
+                "background-package": _package_confirmation_ledger(
+                    "background-package",
+                    "draft_bg_1",
+                    1,
+                )
+            }
+        },
+    }
+    _accept_current_review_blocks(workspace, "background-package")
+
+    readiness = build_workbench_readiness(workspace, "background-package")
+
+    assert readiness["ready"] is True
+    assert readiness["counts"]["requiredReviewBlocks"] == 1
+    assert readiness["counts"]["confirmedReviewBlocks"] == 1
+    without_ledger = {
+        **workspace,
+        "buildWorkspace": {"confirmationLedgers": {}},
+    }
+    missing = build_workbench_readiness(without_ledger, "background-package")
+    assert {
+        "reason": "missing_build_confirmation_ledger",
+        "productType": "background-package",
+        "draftId": "draft_bg_1",
+    } in missing["blockers"]
+
+
+def test_workspace_view_generates_package_review_block():
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_bg_1",
+                "draftType": "background-package",
+                "version": 1,
+                "title": "Old City",
+                "content": {"facts": [{"id": "gate", "text": "The gate remembers."}]},
+                "validation": {"ok": True},
+            },
+            {
+                "id": "draft_rule_1",
+                "draftType": "rule-package",
+                "version": 1,
+                "title": "Lantern Rules",
+                "content": {"rules": [{"id": "move", "text": "Roll a lantern die."}]},
+                "validation": {"ok": True},
+            },
+        ]
+    }
+
+    blocks = current_review_blocks(workspace)
+
+    assert {
+        (block["id"], block["kind"], block["productType"], block["blockType"])
+        for block in blocks
+    } >= {
+        (
+            "rb:background-package:package-content",
+            "package-content",
+            "background-package",
+            "package-content",
+        ),
+        (
+            "rb:rule-package:package-content",
+            "package-content",
+            "rule-package",
+            "package-content",
+        ),
+    }
+    original_hash = next(
+        block["contentHash"]
+        for block in blocks
+        if block["id"] == "rb:background-package:package-content"
+    )
+    workspace["draftVersions"][0] = {
+        **workspace["draftVersions"][0],
+        "version": 2,
+        "content": {"facts": [{"id": "gate", "text": "The gate opens."}]},
+    }
+
+    changed_hash = next(
+        block["contentHash"]
+        for block in current_review_blocks(workspace)
+        if block["id"] == "rb:background-package:package-content"
+    )
+
+    assert changed_hash != original_hash
+
+
+def test_readiness_blocks_unknown_primary_product_type():
     readiness = build_workbench_readiness(
         {"buildWorkbench": {"materials": []}, "buildWorkspace": {}},
-        "rule-package",
+        "unknown-package",
     )
 
     assert readiness["ready"] is False
     assert {
         "reason": "unsupported_primary_product_type",
-        "productType": "rule-package",
+        "productType": "unknown-package",
     } in readiness["blockers"]
 
 
