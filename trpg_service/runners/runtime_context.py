@@ -802,11 +802,7 @@ class RuntimeContextBuilder:
                     )
                 )
 
-        message_view = (
-            _turn_message_view(messages, budget.max_recent_log_entries)
-            if not prepared_package_paths
-            else _public_message_view(messages, budget.max_recent_log_entries)
-        )
+        message_view = _turn_message_view(messages, budget.max_recent_log_entries)
         run_state_view: dict[str, Any] = {"messages": message_view}
         if member_summaries:
             run_state_view["members"] = member_summaries
@@ -2233,22 +2229,6 @@ def _message_text(messages: Sequence[dict]) -> str:
     return "\n".join(parts)
 
 
-def _public_message_view(messages: Sequence[dict], limit: int) -> list[dict[str, Any]]:
-    public_messages: list[dict[str, Any]] = []
-    for message in messages:
-        if not isinstance(message, dict) or message.get("channel") != "public":
-            continue
-        public_message: dict[str, Any] = {}
-        if "seat" in message:
-            public_message["seat"] = message.get("seat")
-        public_message["channel"] = "public"
-        text = message.get("text")
-        if isinstance(text, str):
-            public_message["text"] = text
-        public_messages.append(public_message)
-    return list(_take_last(public_messages, limit))
-
-
 def _turn_message_view(messages: Sequence[dict], limit: int) -> list[dict[str, Any]]:
     turn_messages: list[dict[str, Any]] = []
     for message in messages:
@@ -2299,7 +2279,7 @@ def _fallback_run_state_view(
     budget: RuntimeContextBudget,
 ) -> dict[str, Any]:
     view: dict[str, Any] = {
-        "messages": _public_message_view(
+        "messages": _turn_message_view(
             messages,
             budget.max_recent_log_entries,
         )
