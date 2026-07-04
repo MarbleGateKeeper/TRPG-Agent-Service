@@ -12,7 +12,9 @@ from trpg_service.artifact_packages import ArtifactPackageReader
 from trpg_service.stage_sessions.material_tools import StageMaterialTools
 from trpg_service.stage_sessions.prepare_player_tools import StagePreparePlayerTools
 from trpg_service.stage_sessions.prepare_tools import PrepareStageTools
-from trpg_service.stage_sessions.service import InMemoryStageSessionService
+from trpg_service.stage_sessions.service import (
+    InMemoryStageSessionService as _InMemoryStageSessionService,
+)
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
@@ -28,6 +30,11 @@ class SequentialProvider:
         self.requests.append(request)
         index = min(len(self.requests) - 1, len(self.responses) - 1)
         return ModelResponse(text=self.responses[index], raw={"index": index})
+
+
+def InMemoryStageSessionService(*args, **kwargs):
+    kwargs.setdefault("debug_snapshots", True)
+    return _InMemoryStageSessionService(*args, **kwargs)
 
 
 def add_artifact_record(

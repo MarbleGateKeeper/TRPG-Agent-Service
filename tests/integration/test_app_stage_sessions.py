@@ -91,13 +91,15 @@ class AlwaysOkBundleBridge:
 
 
 def make_app(tmp_path: Path):
-    return create_app(
+    app = create_app(
         settings=Settings(
             trpg_db_url=f"sqlite:///{tmp_path / 'app-stage.db'}",
             trpg_artifact_root=tmp_path / "artifacts",
             model_provider="fake",
         )
     )
+    app.state.stage_session_service.debug_snapshots = True
+    return app
 
 
 def receive_stage_entry_outputs(websocket, *, group_id: int | None = None) -> dict:
@@ -195,7 +197,7 @@ def make_skill_source(root: Path) -> Path:
 
 
 def make_app_with_skill_source(tmp_path: Path):
-    return create_app(
+    app = create_app(
         settings=Settings(
             trpg_db_url=f"sqlite:///{tmp_path / 'app-stage.db'}",
             trpg_artifact_root=tmp_path / "artifacts",
@@ -203,6 +205,8 @@ def make_app_with_skill_source(tmp_path: Path):
             model_provider="fake",
         )
     )
+    app.state.stage_session_service.debug_snapshots = True
+    return app
 
 
 def add_scenario_artifact(app) -> str:

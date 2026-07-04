@@ -90,13 +90,15 @@ class AlwaysOkBundleBridge:
 
 
 def make_app(tmp_path: Path):
-    return create_app(
+    app = create_app(
         settings=Settings(
             trpg_db_url=f"sqlite:///{tmp_path / 'source-parity.db'}",
             trpg_artifact_root=tmp_path / "artifacts",
             model_provider="fake",
         )
     )
+    app.state.stage_session_service.debug_snapshots = True
+    return app
 
 
 def install_lightweight_stage_tools(app, artifact_root: Path) -> None:

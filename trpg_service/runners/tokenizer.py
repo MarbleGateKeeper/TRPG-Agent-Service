@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, fields, is_dataclass
 from typing import Any, Protocol
@@ -11,6 +10,7 @@ _CJK_TOKENS_PER_CHAR = 1.6
 _ASCII_CHARS_PER_TOKEN = 4.0
 _MIN_CALIBRATION_RATIO = 0.5
 _MAX_CALIBRATION_RATIO = 2.0
+_CJK_PUNCTUATION = "，。、；：？！「」『』（）【】《》—…"
 
 
 @dataclass(frozen=True)
@@ -84,15 +84,16 @@ def _deduplicated_key(base_key: str, *, existing_keys) -> str:
 
 
 def _is_cjk(char: str) -> bool:
-    if char in "，。、；：？！「」『』（）【】《》—…":
+    if char in _CJK_PUNCTUATION:
         return True
-    name = unicodedata.name(char, "")
     return (
-        "CJK" in name
-        or "FULLWIDTH" in name
-        or "HIRAGANA" in name
-        or "KATAKANA" in name
-        or "HANGUL" in name
+        0x4E00 <= ord(char) <= 0x9FFF
+        or 0x3400 <= ord(char) <= 0x4DBF
+        or 0x3040 <= ord(char) <= 0x30FF
+        or 0xAC00 <= ord(char) <= 0xD7AF
+        or 0x1100 <= ord(char) <= 0x11FF
+        or 0xFF00 <= ord(char) <= 0xFFEF
+        or 0x3000 <= ord(char) <= 0x303F
     )
 
 

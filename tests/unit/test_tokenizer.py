@@ -1,9 +1,11 @@
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import unicodedata
 
 import pytest
 
+import trpg_service.runners.tokenizer as tokenizer_module
 from trpg_service.runners.tokenizer import HeuristicTokenizer, TokenCount
 
 
@@ -31,6 +33,44 @@ class _InvalidCountingProvider:
 class _FailingCountingProvider:
     def count_tokens(self, text: str) -> int:
         raise RuntimeError("count endpoint down")
+
+
+def _legacy_is_cjk_by_name(char: str) -> bool:
+    if char in "，。、；：？！「」『』（）【】《》—…":
+        return True
+    name = unicodedata.name(char, "")
+    return (
+        "CJK" in name
+        or "FULLWIDTH" in name
+        or "HIRAGANA" in name
+        or "KATAKANA" in name
+        or "HANGUL" in name
+    )
+
+
+def test_heuristic_cjk_ranges_match_legacy_name_detector(monkeypatch):
+    sample = (
+        "ASCII a1 "
+        "一㐀ぁア가ᄀ"
+        "．［］｛｝＃"
+        "，。、；：？！「」『』（）【】《》—…"
+    )
+    expected_cjk_chars = sum(1 for char in sample if _legacy_is_cjk_by_name(char))
+    expected_ascii_chars = len(sample) - expected_cjk_chars
+
+    if hasattr(tokenizer_module, "unicodedata"):
+        monkeypatch.setattr(
+            tokenizer_module.unicodedata,
+            "name",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(
+                AssertionError("hot path should not call unicodedata.name")
+            ),
+        )
+
+    result = HeuristicTokenizer().count(sample)
+
+    assert result.cjk_chars == expected_cjk_chars
+    assert result.ascii_chars == expected_ascii_chars
 
 
 def test_heuristic_counts_cjk_above_bytes_over_four():

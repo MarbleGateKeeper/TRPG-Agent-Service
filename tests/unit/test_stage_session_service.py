@@ -389,6 +389,7 @@ async def test_stage_session_executes_tool_request_and_reprompts_with_result():
     service = InMemoryStageSessionService(
         provider=provider,
         tool_handlers={"record_workspace_note": record_workspace_note},
+        debug_snapshots=True,
     )
 
     result = await service.handle_inbound(
@@ -477,6 +478,7 @@ async def test_stage_service_executes_native_tool_calls_before_fallback_json():
         tool_handlers={"record_workspace_note": record_note},
         tool_specs={"record_workspace_note": "Record a note."},
         max_tool_rounds=1,
+        debug_snapshots=True,
     )
 
     result = await service.handle_inbound(
@@ -535,6 +537,7 @@ async def test_stage_service_executes_native_tool_calls_from_empty_text_response
         tool_handlers={"record_workspace_note": record_note},
         tool_specs={"record_workspace_note": "Record a note."},
         max_tool_rounds=1,
+        debug_snapshots=True,
     )
 
     await service.handle_inbound(
@@ -1439,6 +1442,7 @@ async def test_stage_session_awaits_async_tool_handler():
     service = InMemoryStageSessionService(
         provider=provider,
         tool_handlers={"fetch_group_file": fetch_napcat_material},
+        debug_snapshots=True,
     )
 
     result = await service.handle_inbound(
@@ -3039,6 +3043,98 @@ async def test_stage_session_injects_runtime_context_for_tools():
 
 
 @pytest.mark.asyncio
+async def test_debug_snapshots_default_off_and_can_be_enabled():
+    def record_note(request: dict, workspace: dict) -> dict:
+        workspace.setdefault("notes", []).append(request["note"])
+        return {"ok": True}
+
+    responses = [
+        json.dumps(
+            {
+                "toolRequests": [
+                    {
+                        "id": "note_1",
+                        "tool": "read_conversation_events",
+                        "note": "stored only in call state",
+                    }
+                ]
+            }
+        ),
+        "Noted.",
+    ]
+    default_service = InMemoryStageSessionService(
+        provider=SequentialProvider(responses),
+        tool_handlers={"read_conversation_events": record_note},
+        max_tool_rounds=1,
+    )
+
+    await default_service.handle_inbound(
+        StageInbound(
+            stage="run-world",
+            scope="group",
+            text="Record note without snapshots.",
+            group_id="100",
+            user_id="200",
+            message_id="m_no_snapshot",
+            raw={},
+        )
+    )
+
+    assert "notes" not in default_service.workspace
+
+    snapshot_service = InMemoryStageSessionService(
+        provider=SequentialProvider(responses),
+        tool_handlers={"read_conversation_events": record_note},
+        max_tool_rounds=1,
+        debug_snapshots=True,
+    )
+
+    await snapshot_service.handle_inbound(
+        StageInbound(
+            stage="run-world",
+            scope="group",
+            text="Record note with snapshots.",
+            group_id="100",
+            user_id="200",
+            message_id="m_snapshot",
+            raw={},
+        )
+    )
+
+    assert snapshot_service.workspace["notes"] == ["stored only in call state"]
+
+
+def test_stage_session_events_are_bounded_to_recent_tail():
+    service = InMemoryStageSessionService(provider=SequentialProvider(["Ready."]))
+
+    for index in range(510):
+        service.events.append({"index": index})
+
+    assert len(service.events) == 500
+    assert list(service.events)[0] == {"index": 10}
+    assert list(service.events)[-1] == {"index": 509}
+
+
+def test_session_lock_cache_prunes_unlocked_entries():
+    service = InMemoryStageSessionService(provider=SequentialProvider(["Ready."]))
+
+    for index in range(520):
+        service._session_lock(
+            StageInbound(
+                stage="run-world",
+                scope="group",
+                text="Lock test.",
+                group_id=str(index),
+                user_id="200",
+                message_id=f"m_lock_{index}",
+                raw={},
+            )
+        )
+
+    assert len(service.session_locks) <= 512
+
+
+@pytest.mark.asyncio
 async def test_slow_sync_tool_does_not_block_event_loop():
     def slow_read_events(_request: dict, _workspace: dict) -> dict:
         time.sleep(0.3)
@@ -3148,7 +3244,7 @@ async def test_stage_session_parses_structured_public_private_and_audit_deliveri
             "message": "Structured delivery used.",
         },
     ]
-    assert [event["kind"] for event in service.events[-3:]] == [
+    assert [event["kind"] for event in list(service.events)[-3:]] == [
         "delivery-plan",
         "audit-event",
         "audit-event",

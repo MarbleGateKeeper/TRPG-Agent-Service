@@ -1,3 +1,4 @@
+from collections import deque
 from dataclasses import dataclass, field
 from copy import deepcopy
 import asyncio
@@ -70,6 +71,8 @@ _SAFE_ATTACHMENT_KINDS = {"image", "file"}
 _SAFE_MIME_TYPE_RE = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9.+-]{0,63}/[A-Za-z0-9][A-Za-z0-9.+-]{0,63}$"
 )
+_MAX_SERVICE_EVENTS = 500
+_MAX_SESSION_LOCKS = 512
 
 
 @dataclass
@@ -77,13 +80,14 @@ class StageSessionService:
     provider: ModelProvider
     tool_handlers: dict[str, StageToolHandler] = field(default_factory=dict)
     tool_specs: dict[str, str] = field(default_factory=dict)
-    events: list[dict] = field(default_factory=list)
+    events: deque[dict] = field(default_factory=lambda: deque(maxlen=_MAX_SERVICE_EVENTS))
     workspace: dict = field(default_factory=dict)
     engine: Engine | None = None
     max_tool_rounds: int = 5
     recent_event_limit: int = 8
     recent_events: list[dict] = field(default_factory=list)
     stage_profiles: StageProfileProvider | None = None
+    debug_snapshots: bool = False
     summary_recommended_threshold: int = 6
     summary_required_threshold: int = 10
     session_locks: dict[tuple[str, str, str | None, str | None], asyncio.Lock] = field(
@@ -437,9 +441,18 @@ class StageSessionService:
         key = self._stage_store().session_lock_key(inbound)
         lock = self.session_locks.get(key)
         if lock is None:
+            if len(self.session_locks) >= _MAX_SESSION_LOCKS:
+                self._prune_session_locks()
             lock = asyncio.Lock()
             self.session_locks[key] = lock
         return lock
+
+    def _prune_session_locks(self) -> None:
+        unlocked_keys = [
+            key for key, lock in self.session_locks.items() if not lock.locked()
+        ]
+        for key in unlocked_keys:
+            self.session_locks.pop(key, None)
 
     def _load_persisted_session(
         self,
@@ -912,6 +925,8 @@ class StageSessionService:
         state.recent_events = state.recent_events[-self.recent_event_limit :]
 
     def _store_debug_snapshot(self, state: StageSessionCallState) -> None:
+        if not self.debug_snapshots:
+            return
         self.workspace = deepcopy(state.workspace)
         self.recent_events = deepcopy(state.recent_events)
 

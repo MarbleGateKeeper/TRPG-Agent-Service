@@ -4,7 +4,9 @@ import pytest
 from sqlalchemy import select
 
 from trpg_service.ai.providers.base import ModelResponse
-from trpg_service.stage_sessions.service import InMemoryStageSessionService
+from trpg_service.stage_sessions.service import (
+    InMemoryStageSessionService as _InMemoryStageSessionService,
+)
 from trpg_service.stage_sessions.types import StageInbound
 from trpg_service.stage_sessions.conversation_tools import StageConversationTools
 from trpg_service.stage_sessions.material_tools import StageMaterialTools
@@ -27,6 +29,11 @@ class QueueProvider:
     async def complete(self, request):
         self.requests.append(request)
         return ModelResponse(text=self.responses.pop(0))
+
+
+def InMemoryStageSessionService(*args, **kwargs):
+    kwargs.setdefault("debug_snapshots", True)
+    return _InMemoryStageSessionService(*args, **kwargs)
 
 
 def _prompt_section(request, heading: str) -> dict:
