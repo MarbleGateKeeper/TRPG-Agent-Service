@@ -1,4 +1,11 @@
 from __future__ import annotations
+from tests.support.artifact_package_compat import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    VisibilityPolicy,
+    VisibilityRule,
+)
 
 from datetime import datetime, timezone
 import hashlib
@@ -14,13 +21,8 @@ from sqlalchemy import select
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
-    ArtifactManifest,
-    ArtifactMember,
-    ArtifactPackageSpec,
     ArtifactPackageWriter,
     PackageStage,
-    VisibilityPolicy,
-    VisibilityRule,
 )
 from trpg_service.build_workbench.review_blocks import (
     derive_review_blocks,

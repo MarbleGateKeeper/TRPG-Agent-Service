@@ -1,14 +1,16 @@
+from tests.support.artifact_package_compat import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    VisibilityPolicy,
+    VisibilityRule,
+)
 from datetime import datetime, timezone
 from pathlib import Path
 
 from trpg_service.artifact_packages import (
-    ArtifactManifest,
-    ArtifactMember,
-    ArtifactPackageSpec,
     ArtifactPackageWriter,
     PackageStage,
-    VisibilityPolicy,
-    VisibilityRule,
 )
 from trpg_service.stage_sessions.prepare_tools import PrepareStageTools
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope

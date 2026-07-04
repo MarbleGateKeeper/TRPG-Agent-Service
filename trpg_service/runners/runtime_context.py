@@ -864,9 +864,15 @@ def _read_plan_with_fallback(
     try:
         plan = reader.ai_index(audience, profile)
     except ArtifactPackageError as error:
-        if error.reason != "artifact_ai_index_invalid":
+        if error.reason not in {
+            "artifact_ai_index_invalid",
+            "artifact_read_plan_invalid",
+        }:
             raise
-        if _should_record_ai_index_read_plan_problem(error):
+        if (
+            error.reason == "artifact_ai_index_invalid"
+            and _should_record_ai_index_read_plan_problem(error)
+        ):
             _append_unique(plan_problem_refs, _ai_index_read_plan_problem_ref(profile))
         plan = _fallback_read_plan(
             reader=reader,
@@ -987,7 +993,12 @@ def _filtered_read_plan_member_ids(
         *_string_list(plan.get("readFirst")),
         *_string_list(plan.get("readOnDemand")),
     }
-    return sorted(raw_member_ids - planned_member_ids)
+    forbidden_member_ids = {
+        member_id
+        for forbidden_ref in _string_list(plan.get("forbidden"))
+        for member_id in _resolve_member_refs((forbidden_ref,), all_members, ())
+    }
+    return sorted((raw_member_ids | forbidden_member_ids) - planned_member_ids)
 
 
 def _dedupe_strings(values: Sequence[str]) -> list[str]:
@@ -2588,10 +2599,16 @@ def package_initial_run_state(
             reader = cache.reader(path) if cache is not None else ArtifactPackageReader(path)
             capabilities = reader.manifest().capabilities
             member_ids = {member.id for member in reader.all_members()}
-            for member_id in (
-                run_state_member_id(capabilities, "gm"),
-                prepared_session_member_id(capabilities, "run_gm"),
+            candidate_member_ids: list[str] = []
+            for resolver, key in (
+                (run_state_member_id, "gm"),
+                (prepared_session_member_id, "run_gm"),
             ):
+                try:
+                    candidate_member_ids.append(resolver(capabilities, key))
+                except ArtifactPackageError:
+                    continue
+            for member_id in candidate_member_ids:
                 if member_id not in member_ids:
                     continue
                 payload = reader.read_member(member_id, audience).json

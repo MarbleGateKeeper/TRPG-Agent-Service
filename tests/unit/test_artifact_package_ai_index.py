@@ -1,24 +1,31 @@
+from tests.support.artifact_package_compat import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    VisibilityPolicy,
+    VisibilityRule,
+    read_profiles_from_ai_index,
+)
 from datetime import datetime, timezone
 
 import pytest
 
 from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
-    ArtifactManifest,
-    ArtifactMember,
     ArtifactPackageError,
     ArtifactPackageReader,
-    ArtifactPackageSpec,
     ArtifactPackageWriter,
     AudienceContext,
     MemberAudience,
     PackageStage,
     ReadPlanEntry,
     ReadProfile,
-    VisibilityPolicy,
-    VisibilityRule,
 )
 from trpg_service.artifact_packages.ai_index import read_plan_for_profile
+
+
+def read_profile(ai_index: dict, profile: str) -> ReadProfile:
+    return read_profiles_from_ai_index(ai_index)[profile]
 
 
 def make_member(member_id: str, role: str, visibility: str = "group") -> ArtifactMember:
@@ -115,10 +122,14 @@ def test_artifact_member_allows_numeric_fallback_audit_role():
 
 def test_read_plan_resolves_member_ids_roles_and_wildcards():
     members = [
-        make_member("run.current-public", "run-public"),
-        make_member("session.public", "session-public"),
-        make_member("scenario.carried", "scenario"),
-        make_member("private.seat-s1.log", "run-seat-private-log", "seat"),
+        make_v2_member("run.current-public", "run-public"),
+        make_v2_member("session.public", "session-public"),
+        make_v2_member("scenario.carried", "scenario"),
+        make_v2_member(
+            "private.seat-s1.log",
+            "run-seat-private-log",
+            (MemberAudience("seat", seat_id="s1"),),
+        ),
     ]
     ai_index = {
         "readProfiles": {
@@ -134,19 +145,9 @@ def test_read_plan_resolves_member_ids_roles_and_wildcards():
     }
 
     plan = read_plan_for_profile(
-        ai_index,
+        read_profile(ai_index, "run"),
         members,
         AudienceContext(group_id="100", seat_id="s1", roles=frozenset({"group", "seat"})),
-        "run",
-        visibility_policy=VisibilityPolicy(
-            default="deny",
-            rules=[
-                VisibilityRule(member="run.current-public", audience="group"),
-                VisibilityRule(member="session.public", audience="group"),
-                VisibilityRule(member="scenario.carried", audience="group"),
-                VisibilityRule(member="private.seat-*", audience="seat", seat_id="s1"),
-            ],
-        ),
     )
 
     assert plan["readFirst"] == ["run.current-public", "session.public"]
@@ -156,13 +157,12 @@ def test_read_plan_resolves_member_ids_roles_and_wildcards():
 def test_missing_non_optional_ref_fails_validation():
     with pytest.raises(ArtifactPackageError) as error:
         read_plan_for_profile(
-            {"readProfiles": {"prepare": {"readFirst": ["scenario.missing"]}}},
+            read_profile({"readProfiles": {"prepare": {"readFirst": ["scenario.missing"]}}}, "prepare"),
             [make_member("scenario.main", "scenario")],
             AudienceContext(group_id="100", roles=frozenset({"group"})),
-            "prepare",
         )
 
-    assert error.value.reason == "artifact_ai_index_invalid"
+    assert error.value.reason == "artifact_read_plan_invalid"
     assert "scenario.missing" in error.value.detail
 
 
@@ -181,10 +181,9 @@ def test_forbidden_refs_are_removed_even_when_other_selectors_match():
     }
 
     plan = read_plan_for_profile(
-        ai_index,
+        read_profile(ai_index, "run"),
         members,
         AudienceContext(group_id="100", roles=frozenset({"group"})),
-        "run",
     )
 
     assert plan["readFirst"] == ["scenario.main"]
@@ -212,10 +211,11 @@ def test_symbolic_seat_visibility_does_not_grant_standalone_read_plan_access():
     }
 
     plan = read_plan_for_profile(
-        ai_index,
+        read_profile(ai_index, "run"),
         members,
         AudienceContext(group_id="100", seat_id="s1", roles=frozenset({"group", "seat"})),
-        "run",
+        entity_index=ai_index["entityIndex"],
+        chunk_refs=ai_index["chunkRefs"],
     )
 
     assert plan["readOnDemand"] == []
@@ -249,10 +249,11 @@ def test_read_plan_filters_entity_index_and_chunk_refs_for_invisible_members():
     }
 
     plan = read_plan_for_profile(
-        ai_index,
+        read_profile(ai_index, "run"),
         members,
         AudienceContext(group_id="100", roles=frozenset({"group"})),
-        "run",
+        entity_index=ai_index["entityIndex"],
+        chunk_refs=ai_index["chunkRefs"],
     )
 
     assert plan["entityIndex"] == [{"memberId": "scenario.main", "summary": "public summary"}]
@@ -288,10 +289,11 @@ def test_read_plan_keeps_only_visible_member_id_index_entries():
     }
 
     plan = read_plan_for_profile(
-        ai_index,
+        read_profile(ai_index, "run"),
         members,
         AudienceContext(group_id="100", roles=frozenset({"group"})),
-        "run",
+        entity_index=ai_index["entityIndex"],
+        chunk_refs=ai_index["chunkRefs"],
     )
 
     assert plan["entityIndex"] == [{"memberId": "scenario.main", "summary": "public summary"}]
@@ -321,13 +323,12 @@ def test_read_plan_sanitizes_token_budget_hints():
     }
 
     plan = read_plan_for_profile(
-        ai_index,
+        read_profile(ai_index, "run"),
         members,
         AudienceContext(group_id="100", roles=frozenset({"group"})),
-        "run",
     )
 
-    assert plan["tokenBudgetHints"] == {"maxTokens": 1200, "softBudget": 800.5}
+    assert plan["tokenBudgetHints"] == {}
     assert "private.seat-s1.log" not in repr(plan)
     assert "private seat summary" not in repr(plan)
     assert "private token label" not in repr(plan)
@@ -388,10 +389,11 @@ def test_read_plan_filters_forbidden_refs_that_resolve_to_invisible_members():
     }
 
     plan = read_plan_for_profile(
-        ai_index,
+        read_profile(ai_index, "run"),
         members,
         AudienceContext(group_id="100", roles=frozenset({"group"})),
-        "run",
+        entity_index=ai_index["entityIndex"],
+        chunk_refs=ai_index["chunkRefs"],
     )
 
     assert plan["forbidden"] == []

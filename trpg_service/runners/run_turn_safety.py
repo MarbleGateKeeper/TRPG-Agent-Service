@@ -39,38 +39,6 @@ class SafetyTerms:
                 self.veils.append(compiled)
 
 
-def safety_terms_from_contexts(prepared_contexts: list) -> SafetyTerms:
-    lines: list[str] = []
-    veils: list[str] = []
-    patterns: list[dict] = []
-    for context in prepared_contexts:
-        run_state_safety = _run_state_safety(context)
-        if run_state_safety is not None:
-            has_public_terms = _extend_public_safety_terms(
-                run_state_safety,
-                lines,
-                veils,
-                patterns,
-            )
-            legacy_safety = _context_session_safety(context)
-            if legacy_safety is not None:
-                if has_public_terms:
-                    _extend_per_player_safety_terms(
-                        legacy_safety,
-                        lines,
-                        veils,
-                        patterns,
-                    )
-                else:
-                    _extend_legacy_safety_terms(legacy_safety, lines, veils, patterns)
-            continue
-        safety = _context_session_safety(context)
-        if not isinstance(safety, dict):
-            continue
-        _extend_legacy_safety_terms(safety, lines, veils, patterns)
-    return SafetyTerms(lines=lines, veils=veils, patterns=patterns)
-
-
 def apply_safety_gate(
     output: RunTurnOutput,
     safety_terms: SafetyTerms,
@@ -131,96 +99,12 @@ def _safety_checked_envelope(
     return envelope, None
 
 
-def _string_list(value) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    return [item for item in value if isinstance(item, str)]
-
-
-def _run_state_safety(context) -> dict | None:
-    run_state = getattr(context, "run_state", None)
-    if isinstance(run_state, dict):
-        safety = run_state.get("safety")
-        if isinstance(safety, dict):
-            return safety
-    return None
-
-
-def _context_session_safety(context) -> dict | None:
-    session = getattr(context, "session", None)
-    safety = session.get("safety") if isinstance(session, dict) else None
-    return safety if isinstance(safety, dict) else None
-
-
-def _extend_public_safety_terms(
-    safety: dict,
-    lines: list[str],
-    veils: list[str],
-    patterns: list[dict],
-) -> bool:
-    public_lines = _gateable_strings(safety.get("lines"))
-    public_veils = _gateable_strings(safety.get("veils"))
-    public_patterns = _gateable_patterns(safety.get("patterns"))
-    lines.extend(public_lines)
-    veils.extend(public_veils)
-    patterns.extend(public_patterns)
-    return bool(public_lines or public_veils or public_patterns)
-
-
-def _extend_legacy_safety_terms(
-    safety: dict,
-    lines: list[str],
-    veils: list[str],
-    patterns: list[dict],
-) -> None:
-    _extend_public_safety_terms(safety, lines, veils, patterns)
-    _extend_per_player_safety_terms(safety, lines, veils, patterns)
-
-
-def _extend_per_player_safety_terms(
-    safety: dict,
-    lines: list[str],
-    veils: list[str],
-    patterns: list[dict],
-) -> None:
-    per_player = safety.get("perPlayer")
-    if isinstance(per_player, list):
-        for entry in per_player:
-            if not isinstance(entry, dict):
-                continue
-            lines.extend(_string_list(entry.get("lines")))
-            veils.extend(_string_list(entry.get("veils")))
-            patterns.extend(_pattern_list(entry.get("patterns")))
-
-
 def _compile_terms(values: list[str]) -> list[CompiledSafetyTerm]:
     return [
         compiled
         for compiled in (compile_safety_term(value) for value in values)
         if compiled.literals
     ]
-
-
-def _gateable_strings(value) -> list[str]:
-    return [
-        item
-        for item in _string_list(value)
-        if compile_safety_term(item).literals
-    ]
-
-
-def _gateable_patterns(value) -> list[dict]:
-    return [
-        item
-        for item in _pattern_list(value)
-        if _is_gateable_pattern(item)
-    ]
-
-
-def _is_gateable_pattern(pattern: dict) -> bool:
-    if pattern.get("target") not in {"line", "lines", "veil", "veils"}:
-        return False
-    return bool(compile_safety_term(pattern).literals)
 
 
 def _pattern_list(value) -> list[dict]:

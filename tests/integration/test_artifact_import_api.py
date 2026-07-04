@@ -1,3 +1,10 @@
+from tests.support.artifact_package_compat import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    VisibilityPolicy,
+    VisibilityRule,
+)
 from datetime import datetime, timezone
 from pathlib import Path
 import json
@@ -8,13 +15,8 @@ from fastapi.testclient import TestClient
 from trpg_service.artifact_packages.reader import MAX_ROOT_METADATA_BYTES
 from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
-    ArtifactManifest,
-    ArtifactMember,
-    ArtifactPackageSpec,
     ArtifactPackageWriter,
     PackageStage,
-    VisibilityPolicy,
-    VisibilityRule,
 )
 from trpg_service.config import Settings
 from trpg_service.main import create_app
@@ -347,7 +349,7 @@ def test_import_api_does_not_treat_partial_manifest_as_artifact_package(tmp_path
 
     assert_artifact_package_import_error(
         response,
-        "artifact_package_missing_root_file",
+        "artifact_format_unsupported",
     )
 
 
@@ -393,7 +395,7 @@ def test_import_api_does_not_treat_missing_primary_member_as_artifact_package(tm
 
     response = client.post("/artifacts/import", json={"sourcePath": str(source)})
 
-    assert_artifact_package_import_error(response, "artifact_members_invalid")
+    assert_artifact_package_import_error(response, "artifact_format_unsupported")
 
 
 def test_import_api_does_not_treat_invalid_visibility_ref_as_artifact_package(tmp_path):
@@ -408,7 +410,7 @@ def test_import_api_does_not_treat_invalid_visibility_ref_as_artifact_package(tm
 
     response = client.post("/artifacts/import", json={"sourcePath": str(source)})
 
-    assert_artifact_package_import_error(response, "artifact_visibility_invalid")
+    assert_artifact_package_import_error(response, "artifact_format_unsupported")
 
 
 def test_import_api_does_not_treat_non_object_ai_index_as_artifact_package(tmp_path):
@@ -420,7 +422,7 @@ def test_import_api_does_not_treat_non_object_ai_index_as_artifact_package(tmp_p
 
     response = client.post("/artifacts/import", json={"sourcePath": str(source)})
 
-    assert_artifact_package_import_error(response, "artifact_ai_index_invalid")
+    assert_artifact_package_import_error(response, "artifact_format_unsupported")
 
 
 def test_import_api_does_not_treat_oversized_sidecar_as_artifact_package(tmp_path):
@@ -435,7 +437,7 @@ def test_import_api_does_not_treat_oversized_sidecar_as_artifact_package(tmp_pat
 
     response = client.post("/artifacts/import", json={"sourcePath": str(source)})
 
-    assert_artifact_package_import_error(response, "root_metadata_too_large")
+    assert_artifact_package_import_error(response, "artifact_format_unsupported")
 
 
 def test_import_api_exposes_bundle_manifest_contract(tmp_path):

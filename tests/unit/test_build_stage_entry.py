@@ -7,7 +7,7 @@ from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.build_workbench.sessions import BuildWorkbenchSessionService
 from trpg_service.floor.runtime import FloorRuntime
-from trpg_service.stage_sessions.scripted import ScriptedStageSessionService
+from tests.support.scripted import ScriptedStageSessionService
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import StageSessionRecord
 from trpg_service.storage.stage_routes import StageRouteBindingStore

@@ -1,3 +1,10 @@
+from tests.support.artifact_package_compat import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    VisibilityPolicy,
+    VisibilityRule,
+)
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -9,15 +16,10 @@ import pytest
 from trpg_service.adapters.napcat.onebot_events import normalize_event
 from trpg_service.api.napcat import ENTRY_ACK
 from trpg_service.artifact_packages import (
-    ArtifactManifest,
-    ArtifactMember,
     ArtifactPackageReader,
-    ArtifactPackageSpec,
     ArtifactPackageWriter,
     AudienceContext,
     PackageStage,
-    VisibilityPolicy,
-    VisibilityRule,
 )
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.floor.pacing import RUN_LEAD_IN
@@ -100,7 +102,6 @@ def add_bundle_artifact_record(app, bundle_path: Path, kind: str) -> str:
             if artifact_manifest["domainType"] == "prepared-session":
                 script_stage_run_start(app, artifact_id)
             return artifact_id
-        bundle_manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
     artifact = ArtifactRecord(
         kind=kind,
         project_id=None,

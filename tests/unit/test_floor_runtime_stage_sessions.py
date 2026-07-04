@@ -6,7 +6,7 @@ from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.stage_sessions.service import InMemoryStageSessionService
-from trpg_service.stage_sessions.scripted import ScriptedStageSessionService
+from tests.support.scripted import ScriptedStageSessionService
 from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import StageSessionRecord

@@ -7,11 +7,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass, fields, is_dataclass
 from typing import Any, Protocol
 
-try:  # optional dependency; degrade gracefully if absent
-    import tiktoken as _tiktoken
-except ImportError:  # pragma: no cover - exercised by the tiktoken-absent test
-    _tiktoken = None
-
 _CJK_TOKENS_PER_CHAR = 1.6
 _ASCII_CHARS_PER_TOKEN = 4.0
 _MIN_CALIBRATION_RATIO = 0.5

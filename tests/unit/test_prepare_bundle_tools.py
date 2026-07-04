@@ -1,3 +1,10 @@
+from tests.support.artifact_package_compat import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    VisibilityPolicy,
+    VisibilityRule,
+)
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -7,15 +14,10 @@ from sqlalchemy import select
 
 from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
-    ArtifactManifest,
-    ArtifactMember,
     ArtifactPackageReader,
-    ArtifactPackageSpec,
     ArtifactPackageWriter,
     AudienceContext,
     PackageStage,
-    VisibilityPolicy,
-    VisibilityRule,
 )
 from trpg_service.artifact_packages.contracts import (
     PREPARED_SESSION_TO_RUN_V2,

@@ -50,16 +50,6 @@ def test_heuristic_counts_cjk_above_bytes_over_four():
     assert result.tokens > bytes_over_four
 
 
-def test_heuristic_degrades_without_tiktoken(monkeypatch):
-    import trpg_service.runners.tokenizer as tok
-
-    monkeypatch.setattr(tok, "_tiktoken", None)
-    result = tok.HeuristicTokenizer().count("hello world")
-
-    assert result.tokens >= 1
-    assert result.method == "heuristic_cjk"
-
-
 def test_heuristic_counts_fullwidth_punctuation_as_cjk():
     fullwidth_string = "．［］｛｝＃"
 

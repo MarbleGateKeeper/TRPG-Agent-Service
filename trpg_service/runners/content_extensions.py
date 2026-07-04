@@ -34,9 +34,6 @@ def validate_content_extensions(
             names = set(archive.namelist())
             if "package.json" in names:
                 dependencies = _artifact_package_rule_dependencies(bundle_path)
-            elif "artifact.json" in names:
-                manifest = _read_json_member(archive, "artifact.json")
-                dependencies = _v1_rule_dependencies(bundle_path, manifest)
             else:
                 manifest = _read_json_member(archive, "manifest.json")
                 dependencies = [
@@ -111,34 +108,6 @@ def _artifact_package_rule_dependencies(bundle_path: str | Path) -> list[dict]:
                 "version": dependency.version,
                 "file": package_member.path,
                 "members": [member.path for member in dependency_members],
-            }
-        )
-    return dependencies
-
-
-def _v1_rule_dependencies(bundle_path: str | Path, manifest: dict) -> list[dict]:
-    reader = ArtifactPackageReader(bundle_path)
-    members_by_path = {member.path: member for member in reader.all_members()}
-    dependencies = []
-    for dependency in manifest.get("dependencies") or []:
-        if not isinstance(dependency, dict) or dependency.get("role") != "rule-engine":
-            continue
-        package_file = _safe_member_path(dependency.get("file"))
-        if package_file is None:
-            continue
-        member_paths = [package_file]
-        for member_path in dependency.get("members") or []:
-            safe_member = _safe_member_path(member_path)
-            if safe_member is not None:
-                member_paths.append(safe_member)
-        existing_member_paths = [
-            member_path for member_path in dict.fromkeys(member_paths) if member_path in members_by_path
-        ]
-        dependencies.append(
-            {
-                **dependency,
-                "file": package_file,
-                "members": existing_member_paths,
             }
         )
     return dependencies

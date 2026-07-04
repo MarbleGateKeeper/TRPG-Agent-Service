@@ -1,4 +1,11 @@
 from __future__ import annotations
+from tests.support.artifact_package_compat import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    VisibilityPolicy,
+    VisibilityRule,
+)
 
 import importlib
 import json
@@ -12,14 +19,9 @@ import pytest
 from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
     PACKAGE_KIND,
-    ArtifactManifest,
-    ArtifactMember,
     ArtifactPackageError,
-    ArtifactPackageSpec,
     ArtifactPackageWriter,
     PackageStage,
-    VisibilityPolicy,
-    VisibilityRule,
 )
 import trpg_service.runners.rule_tools as rule_tools_module
 from trpg_service.runners.rule_abi import RuleAbi

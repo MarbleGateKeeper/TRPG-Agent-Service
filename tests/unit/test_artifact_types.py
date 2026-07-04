@@ -45,7 +45,7 @@ def test_read_artifact_manifest_rejects_partial_package_zip(tmp_path):
 
     with pytest.raises(ArtifactPackageUnsupported) as error:
         read_artifact_manifest(source)
-    assert error.value.reason == "artifact_package_missing_root_file"
+    assert error.value.reason == "artifact_format_unsupported"
 
 
 def test_v2_package_manifest_is_read(tmp_path):

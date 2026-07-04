@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-from trpg_service.artifact_packages.models import (
-    ArtifactPackageError,
-    capability_member_id,
-)
+from trpg_service.artifact_packages.models import capability_member_id
 
 
 PREPARED_SESSION_KEYS = {
@@ -20,27 +17,8 @@ RUN_STATE_KEYS = {
     "history_summary": ("runState", "historySummaryMemberId"),
 }
 
-# v1 shim fallback, removed in Phase 2c.
-_V1_FALLBACK = {
-    ("preparedSession", "sessionMemberId"): "session.public",
-    ("preparedSession", "scenarioMemberId"): "scenario.carried",
-    ("preparedSession", "runPublicMemberId"): "run.initial-public",
-    ("preparedSession", "runGmMemberId"): "run.initial-gm",
-    ("runState", "publicMemberId"): "run.current-public",
-    ("runState", "gmMemberId"): "run.current-gm",
-    ("runState", "sessionLogMemberId"): "session-log.public",
-    ("runState", "historySummaryMemberId"): "run.history-summary",
-}
-
-
 def resolve_member_id(manifest_capabilities: dict, domain: str, key: str) -> str:
-    try:
-        return capability_member_id(manifest_capabilities, domain, key)
-    except ArtifactPackageError:
-        fallback = _V1_FALLBACK.get((domain, key))
-        if fallback is not None:
-            return fallback
-        raise
+    return capability_member_id(manifest_capabilities, domain, key)
 
 
 def prepared_session_member_id(manifest_capabilities: dict, key: str) -> str:

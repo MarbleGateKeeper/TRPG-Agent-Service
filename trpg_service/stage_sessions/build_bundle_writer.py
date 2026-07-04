@@ -1147,6 +1147,10 @@ def _dependency_package_members(
             if isinstance(payload, dict) and isinstance(payload.get("target"), str)
         ]
         dependency_entry = dict(manifest_entry)
+        if "packageId" not in dependency_entry:
+            package_id = dependency_entry.get("package")
+            if isinstance(package_id, str) and package_id:
+                dependency_entry["packageId"] = package_id
         dependency_entry.setdefault("sha256", _dependency_sha256(dependency, payloads))
         if payloads:
             dependency_entry.setdefault("memberPrefix", base_id)

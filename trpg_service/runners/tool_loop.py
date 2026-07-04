@@ -49,14 +49,6 @@ def parse_tool_requests(text: str) -> list[dict]:
     return tool_requests[:3]
 
 
-def parse_material_tool_requests(text: str) -> list[dict]:
-    return [
-        request
-        for request in parse_tool_requests(text)
-        if request.get("tool") == "read_material"
-    ]
-
-
 def has_tool_requests(text: str) -> bool:
     return bool(parse_tool_requests(text))
 
@@ -82,13 +74,6 @@ def run_tool_requests(
         ):
             results.append(numeric_resolver(tool_request))
     return results
-
-
-def run_material_tool_requests(
-    text: str,
-    material_reader: Callable[[dict], dict] | None,
-) -> list[dict]:
-    return run_tool_requests(text, material_reader=material_reader)
 
 
 def strip_json_fence(text: str) -> str:

@@ -183,7 +183,7 @@ def _compact_world_facts(local_canon: dict) -> list[dict]:
 def load_scenario_bundle_lobby(bundle_path: str | Path) -> ScenarioBundleLobby:
     with ZipFile(bundle_path, "r") as archive:
         names = set(archive.namelist())
-    if "package.json" in names or "artifact.json" in names:
+    if "package.json" in names:
         return _read_artifact_package_scenario_lobby(bundle_path)
     with ZipFile(bundle_path, "r") as archive:
         manifest = _read_json_member(archive, "manifest.json")

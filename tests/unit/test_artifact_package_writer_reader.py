@@ -1,3 +1,10 @@
+from tests.support.artifact_package_compat import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    VisibilityPolicy,
+    VisibilityRule,
+)
 import json
 import hashlib
 from datetime import datetime, timezone
@@ -7,19 +14,14 @@ import pytest
 
 from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
-    ArtifactManifest,
-    ArtifactMember,
     ArtifactPackageError,
     ArtifactPackageReader,
-    ArtifactPackageSpec,
     ArtifactPackageWriter,
     AudienceContext,
     MemberAudience,
     PackageStage,
     ReadPlanEntry,
     ReadProfile,
-    VisibilityPolicy,
-    VisibilityRule,
 )
 
 
@@ -321,19 +323,13 @@ def test_member_payload_decompression_guard(tmp_path):
     assert error.value.reason == "artifact_member_compression_ratio_too_high"
 
 
-def test_reader_still_reads_v1_package_via_shim(tmp_path):
+def test_reader_rejects_v1_five_file_package(tmp_path):
     package = write_legacy_v1_package(tmp_path)
-    reader = ArtifactPackageReader(package)
 
-    manifest = reader.manifest()
-    member = reader.read_member(
-        "scenario.main",
-        AudienceContext(group_id="100", roles=frozenset({"group"})),
-    )
+    with pytest.raises(ArtifactPackageError) as error:
+        ArtifactPackageReader(package).manifest()
 
-    assert manifest.id == "scenario.legacy-gate"
-    assert member.json == {"meta": {"scenarioId": "legacy-gate"}}
-    assert reader.all_members()[0].audiences == (MemberAudience("group"),)
+    assert error.value.reason == "artifact_format_unsupported"
 
 
 def test_writer_rejects_file_name_that_escapes_root(tmp_path):
@@ -447,8 +443,7 @@ def test_reader_rejects_missing_root_file(tmp_path):
     with pytest.raises(ArtifactPackageError) as error:
         ArtifactPackageReader(package).manifest()
 
-    assert error.value.reason == "artifact_package_missing_root_file"
-    assert "members.json" in error.value.detail
+    assert error.value.reason == "artifact_format_unsupported"
 
 
 def test_reader_wraps_bad_zip_namelist_as_package_invalid(tmp_path, monkeypatch):
@@ -499,7 +494,7 @@ def test_reader_all_members_rejects_unsafe_member_path_from_members_root(tmp_pat
     with pytest.raises(ArtifactPackageError) as error:
         ArtifactPackageReader(package).all_members()
 
-    assert error.value.reason == "artifact_member_path_unsafe"
+    assert error.value.reason == "artifact_format_unsupported"
 
 
 def test_reader_rejects_unsafe_member_path(tmp_path):
@@ -520,8 +515,7 @@ def test_reader_rejects_unsafe_member_path(tmp_path):
     unsafe_spec = ArtifactPackageSpec(
         manifest=spec.manifest,
         members=[unsafe, spec.members[1]],
-        ai_index=spec.ai_index,
-        visibility=spec.visibility,
+        read_profiles=spec.read_profiles,
         provenance=spec.provenance,
         member_contents={"scenario.main": {"meta": {"scenarioId": "bad"}}},
     )
@@ -884,7 +878,7 @@ def test_reader_wraps_malformed_manifest_root_as_artifact_error(tmp_path):
     with pytest.raises(ArtifactPackageError) as error:
         ArtifactPackageReader(package).manifest()
 
-    assert error.value.reason == "artifact_manifest_invalid"
+    assert error.value.reason == "artifact_format_unsupported"
 
 
 def test_reader_wraps_malformed_members_root_as_artifact_error(tmp_path):
@@ -894,13 +888,13 @@ def test_reader_wraps_malformed_members_root_as_artifact_error(tmp_path):
         archive.writestr("artifact.json", json.dumps(spec.manifest.to_json_dict()))
         archive.writestr("members.json", json.dumps({"memberz": []}))
         archive.writestr("ai-index.json", "{}")
-        archive.writestr("visibility.json", json.dumps(spec.visibility.to_json_dict()))
+        archive.writestr("visibility.json", json.dumps({"default": "deny", "rules": []}))
         archive.writestr("provenance.json", "{}")
 
     with pytest.raises(ArtifactPackageError) as error:
         ArtifactPackageReader(package).all_members()
 
-    assert error.value.reason == "artifact_members_invalid"
+    assert error.value.reason == "artifact_format_unsupported"
 
 
 def test_reader_wraps_malformed_visibility_root_as_artifact_error(tmp_path):
@@ -919,4 +913,4 @@ def test_reader_wraps_malformed_visibility_root_as_artifact_error(tmp_path):
             AudienceContext(group_id="100", roles=frozenset({"group"})),
         )
 
-    assert error.value.reason == "artifact_visibility_invalid"
+    assert error.value.reason == "artifact_format_unsupported"

@@ -1,3 +1,10 @@
+from tests.support.artifact_package_compat import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    VisibilityPolicy,
+    VisibilityRule,
+)
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -7,13 +14,8 @@ from zipfile import ZipFile
 import pytest
 
 from trpg_service.artifact_packages import (
-    ArtifactManifest,
-    ArtifactMember,
-    ArtifactPackageSpec,
     ArtifactPackageWriter,
     PackageStage,
-    VisibilityPolicy,
-    VisibilityRule,
 )
 from trpg_service.ai.providers.base import ModelRequest, ModelResponse
 from trpg_service.adapters.napcat.onebot_events import normalize_event
@@ -22,7 +24,7 @@ from trpg_service.floor.seat_authorization import SeatAuthorization
 from trpg_service.floor.runtime import FloorRuntime
 import trpg_service.runners.run_turn as run_turn_module
 from trpg_service.runners.run_turn import RunTurnRunner
-from trpg_service.runners.run_context import RunContextError, load_prepared_bundle_context
+from trpg_service.runners.run_context import RunContextError
 from trpg_service.runners.numeric_fallback import SeedMaterial, resolve_numeric
 from trpg_service.runners.numeric_fallback_trace import (
     verified_numeric_fallback_trace_paths,
@@ -45,9 +47,7 @@ from trpg_service.runners.run_turn_prompt import RunTurnPromptBuilder
 from trpg_service.runners.run_turn_safety import (
     SafetyTerms,
     apply_safety_gate,
-    safety_terms_from_contexts,
 )
-from trpg_service.runners.safety_matching import nfkc_normalize, term_matches
 from trpg_service.runners.run_turn_output import split_run_state_patch
 from trpg_service.runners.rule_patch import merge_rule_tool_patch
 from tests.unit.test_runtime_context_budget import (
@@ -751,66 +751,6 @@ def _runner_validation_state() -> dict:
         ],
         "sessionLog": [],
     }
-
-
-def test_load_prepared_bundle_context_reads_manifest_session_scenario_and_run(tmp_path):
-    bundle = write_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
-
-    context = load_prepared_bundle_context(bundle)
-
-    assert context.bundle_type == "prepared"
-    assert context.scenario["playerSetup"]["briefSpoilerFree"] == "A locked observatory waits."
-    assert context.session["playerCharacters"][0]["name"] == "Lin"
-    assert context.run_state["position"]["location"] == "observatory"
-
-
-def test_load_prepared_bundle_context_resolves_renamed_package_members(tmp_path):
-    bundle = write_v2_prepared_session_package(
-        tmp_path / "demo-renamed",
-        member_ids={
-            "session": "sess.custom",
-            "scenario": "scn.custom",
-            "run_public": "state.public.custom",
-            "run_gm": "state.gm.custom",
-        },
-    )
-
-    context = load_prepared_bundle_context(bundle)
-
-    assert context.session["tableName"] == "Test Table"
-    assert context.scenario["meta"]["scenarioId"] == "scenario.test"
-    assert context.run_state["meta"]["campaignId"] == "camp_test"
-
-
-def test_load_prepared_bundle_context_indexes_vendored_rule_packages(tmp_path):
-    bundle = write_rule_package_prepared_bundle(tmp_path / "demo.prepared-bundle.zip")
-
-    context = load_prepared_bundle_context(bundle)
-
-    assert context.rule_packages == [
-        {
-            "role": "rule-engine",
-            "package": "obsidian-d6",
-            "version": "0.1.0",
-            "file": "deps/obsidian-d6@0.1.0.ruleengine/obsidian-d6.ruleengine.json",
-            "members": [
-                "deps/obsidian-d6@0.1.0.ruleengine/engine.py",
-                "deps/obsidian-d6@0.1.0.ruleengine/risk.py",
-                "deps/obsidian-d6@0.1.0.ruleengine/rules.md",
-                "deps/obsidian-d6@0.1.0.ruleengine/content/moves.json",
-            ],
-            "manifest": {
-                "meta": {"id": "obsidian-d6", "version": "0.1.0", "title": "Obsidian d6"},
-                "entry": "engine.py",
-                "rulesDoc": "rules.md",
-                "modules": ["risk.py"],
-                "content": ["content/moves.json"],
-            },
-            "rulesDocText": (
-                "Resolve checks by rolling 2d6. 10+ is clean success; 7-9 has a cost."
-            ),
-        }
-    ]
 
 
 @pytest.mark.asyncio
@@ -1548,147 +1488,6 @@ async def test_run_turn_runner_applies_v1_session_safety_patterns(tmp_path):
     assert output.safety_blocked is True
     assert output.safety_reason == "session-safety-line"
     assert output.run_state_patch is None
-
-
-def test_safety_terms_from_contexts_prefers_run_state_safety_block():
-    context = SimpleNamespace(
-        run_state={
-            "safety": {
-                "lines": ["活体解剖"],
-                "patterns": [{"target": "veil", "alias": ["刑讯细节"]}],
-            }
-        },
-        session={"safety": {"lines": ["legacy-only"]}},
-    )
-
-    terms = safety_terms_from_contexts([context])
-
-    assert any(
-        term_matches(nfkc_normalize("这是活体解剖过程"), term)
-        for term in terms.lines
-    )
-    assert not any(
-        term_matches(nfkc_normalize("legacy-only"), term)
-        for term in terms.lines
-    )
-    assert any(
-        term_matches(nfkc_normalize("刑讯细节被描述"), term)
-        for term in terms.veils
-    )
-
-
-def test_safety_terms_from_contexts_ignores_run_state_safety_per_player():
-    context = SimpleNamespace(
-        run_state={
-            "safety": {
-                "lines": ["public line"],
-                "perPlayer": [{"seat": "s1", "lines": ["private-only"]}],
-            }
-        },
-        session={"safety": {"lines": ["legacy-only"]}},
-    )
-
-    terms = safety_terms_from_contexts([context])
-
-    assert any(
-        term_matches(nfkc_normalize("A public line appears."), term)
-        for term in terms.lines
-    )
-    assert not any(
-        term_matches(nfkc_normalize("private-only"), term)
-        for term in terms.lines
-    )
-    assert not any(
-        term_matches(nfkc_normalize("legacy-only"), term)
-        for term in terms.lines
-    )
-
-
-def test_safety_terms_from_contexts_preserves_legacy_per_player_fallback():
-    context = SimpleNamespace(
-        session={
-            "safety": {
-                "perPlayer": [{"seat": "s1", "lines": ["legacy private"]}]
-            }
-        }
-    )
-
-    terms = safety_terms_from_contexts([context])
-
-    assert any(
-        term_matches(nfkc_normalize("legacy private"), term)
-        for term in terms.lines
-    )
-
-
-def test_safety_terms_from_contexts_uses_legacy_per_player_when_run_state_stop_signal_only():
-    context = SimpleNamespace(
-        run_state={"safety": {"stopSignal": "X"}},
-        session={
-            "safety": {
-                "perPlayer": [{"seat": "s1", "lines": ["private-only"]}]
-            }
-        },
-    )
-
-    terms = safety_terms_from_contexts([context])
-
-    assert any(
-        term_matches(nfkc_normalize("private-only"), term)
-        for term in terms.lines
-    )
-
-
-def test_safety_terms_from_contexts_uses_legacy_when_invalid_root_pattern_nongateable():
-    context = SimpleNamespace(
-        run_state={"safety": {"patterns": [{"target": "note", "alias": ["x"]}]}},
-        session={
-            "safety": {
-                "lines": ["legacy public"],
-                "perPlayer": [{"seat": "s1", "lines": ["legacy private"]}],
-            }
-        },
-    )
-
-    terms = safety_terms_from_contexts([context])
-
-    assert any(
-        term_matches(nfkc_normalize("legacy public"), term)
-        for term in terms.lines
-    )
-    assert any(
-        term_matches(nfkc_normalize("legacy private"), term)
-        for term in terms.lines
-    )
-    assert not any(term_matches(nfkc_normalize("x"), term) for term in terms.lines)
-    assert not any(term_matches(nfkc_normalize("x"), term) for term in terms.veils)
-
-
-def test_safety_terms_from_contexts_combines_run_state_public_with_legacy_per_player():
-    context = SimpleNamespace(
-        run_state={"safety": {"lines": ["public line"]}},
-        session={
-            "safety": {
-                "lines": ["legacy-only"],
-                "perPlayer": [{"seat": "s1", "lines": ["private-only"]}],
-            }
-        },
-    )
-
-    terms = safety_terms_from_contexts([context])
-
-    assert any(
-        term_matches(nfkc_normalize("A public line appears."), term)
-        for term in terms.lines
-    )
-    assert any(
-        term_matches(nfkc_normalize("private-only"), term)
-        for term in terms.lines
-    )
-    assert not any(
-        term_matches(nfkc_normalize("legacy-only"), term)
-        for term in terms.lines
-    )
 
 
 def test_runtime_resolver_uses_legacy_per_player_when_run_state_stop_signal_only(

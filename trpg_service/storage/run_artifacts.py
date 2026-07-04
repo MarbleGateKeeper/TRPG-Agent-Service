@@ -607,8 +607,18 @@ def _read_current_run_artifact(
         )
         history_summary = None
         member_ids = {member.id for member in reader.all_members()}
-        history_summary_member_id = run_state_member_id(capabilities, "history_summary")
-        if history_summary_member_id in member_ids:
+        run_state_capabilities = (
+            capabilities.get("runState") if isinstance(capabilities, dict) else None
+        )
+        history_summary_member_id = (
+            run_state_capabilities.get("historySummaryMemberId")
+            if isinstance(run_state_capabilities, dict)
+            else None
+        )
+        if (
+            isinstance(history_summary_member_id, str)
+            and history_summary_member_id in member_ids
+        ):
             result = reader.read_member(history_summary_member_id, audience)
             if isinstance(result.json, dict):
                 history_summary = result.json

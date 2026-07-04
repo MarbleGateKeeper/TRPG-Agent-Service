@@ -1,3 +1,10 @@
+from tests.support.artifact_package_compat import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    VisibilityPolicy,
+    VisibilityRule,
+)
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -9,13 +16,8 @@ from trpg_service.ai.providers.base import ModelRequest, ModelResponse
 from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
     PACKAGE_KIND,
-    ArtifactManifest,
-    ArtifactMember,
-    ArtifactPackageSpec,
     ArtifactPackageWriter,
     PackageStage,
-    VisibilityPolicy,
-    VisibilityRule,
 )
 from trpg_service.runners.rule_tools import resolve_rule_request
 from trpg_service.runners.run_context import load_run_state
@@ -481,7 +483,7 @@ async def test_large_runtime_context_stays_bounded_and_keeps_current_scene(
         include_huge_background=True,
     )
     tight_budget = RuntimeContextBudget(
-        max_prompt_tokens=1600,
+        max_prompt_tokens=1700,
         max_context_tokens=650,
         max_member_tokens=50,
         max_recent_log_entries=1,

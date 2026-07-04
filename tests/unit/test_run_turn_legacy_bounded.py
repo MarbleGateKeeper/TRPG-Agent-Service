@@ -1,3 +1,10 @@
+from tests.support.artifact_package_compat import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    VisibilityPolicy,
+    VisibilityRule,
+)
 from datetime import datetime, timezone
 import json
 from zipfile import ZipFile
@@ -5,13 +12,8 @@ from zipfile import ZipFile
 import pytest
 
 from trpg_service.artifact_packages import (
-    ArtifactManifest,
-    ArtifactMember,
-    ArtifactPackageSpec,
     ArtifactPackageWriter,
     PackageStage,
-    VisibilityPolicy,
-    VisibilityRule,
 )
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.runners.run_context import RunContextError

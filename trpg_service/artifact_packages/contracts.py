@@ -120,19 +120,16 @@ def evaluate_contract(
         if missing_roles:
             return _fail(f"required_roles_missing: {sorted(missing_roles)}")
 
-        is_legacy_v1 = getattr(reader, "_is_legacy_v1", False)
-        if not is_legacy_v1:
-            capability_result = _capabilities_pass(
-                manifest.capabilities,
-                contract,
-                members_by_id,
-                visible_member_ids,
-            )
-            if not capability_result.ok:
-                return capability_result
+        capability_result = _capabilities_pass(
+            manifest.capabilities,
+            contract,
+            members_by_id,
+            visible_member_ids,
+        )
+        if not capability_result.ok:
+            return capability_result
 
         dependency_result = _dependencies_self_contained(
-            is_legacy_v1,
             manifest.dependencies,
             all_members,
         )
@@ -185,20 +182,14 @@ def _capabilities_pass(
 
 
 def _dependencies_self_contained(
-    is_legacy_v1: bool,
     dependencies: Sequence[Any],
     members: Sequence[ArtifactMember],
 ) -> ContractResult:
-    if is_legacy_v1:
-        return ContractResult(ok=True)
     member_ids = [member.id for member in members]
-    member_paths = {member.path for member in members}
     for dependency in dependencies:
         if not isinstance(dependency, PackageDependency):
             continue
         if dependency.role == "rule-engine" and not dependency.member_prefix:
-            if _legacy_dependency_members_self_contained(dependency, member_paths):
-                continue
             return _fail("dependency_members_missing: rule-engine dependency missing memberPrefix")
         if dependency.member_prefix and not any(
             member_id.startswith(dependency.member_prefix) for member_id in member_ids
@@ -208,17 +199,6 @@ def _dependencies_self_contained(
                 f"{dependency.role} prefix {dependency.member_prefix!r} has no members"
             )
     return ContractResult(ok=True)
-
-
-def _legacy_dependency_members_self_contained(
-    dependency: PackageDependency,
-    member_paths: set[str],
-) -> bool:
-    raw_members = dependency.extra.get("members")
-    if not isinstance(raw_members, list) or not raw_members:
-        return False
-    declared = {item for item in raw_members if isinstance(item, str) and item}
-    return bool(declared) and declared <= member_paths
 
 
 def _validation_reports_pass(

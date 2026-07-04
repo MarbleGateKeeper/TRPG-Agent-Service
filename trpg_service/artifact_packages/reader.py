@@ -13,7 +13,6 @@ from trpg_service.artifact_packages.ai_index import (
     resolve_read_plan,
 )
 from trpg_service.artifact_packages.models import (
-    ARTIFACT_FORMAT_VERSION,
     PACKAGE_KIND,
     SUPPORTED_FORMAT_MAJOR,
     ArtifactManifest,
@@ -23,29 +22,18 @@ from trpg_service.artifact_packages.models import (
     AudienceContext,
     PackageStage,
     ReadProfile,
-    VisibilityPolicy,
-    VisibilityRule,
     capability_member_id,
     parse_format_version,
 )
 from trpg_service.artifact_packages.paths import (
     ensure_resolved_under_package_root,
-    member_ref_matches,
     validate_member_path,
 )
 from trpg_service.artifact_packages.visibility import member_visible
 
 
 V2_ROOT_FILE = "package.json"
-LEGACY_REQUIRED_ROOT_FILES = (
-    "artifact.json",
-    "members.json",
-    "ai-index.json",
-    "visibility.json",
-    "provenance.json",
-)
-REQUIRED_ROOT_FILES = (V2_ROOT_FILE,)
-ROOT_METADATA_FILES = (V2_ROOT_FILE, *LEGACY_REQUIRED_ROOT_FILES)
+ROOT_METADATA_FILES = (V2_ROOT_FILE,)
 MAX_ROOT_METADATA_BYTES = 1024 * 1024
 MAX_ROOT_METADATA_COMPRESSION_RATIO = 200
 _ROOT_METADATA_COMPRESSION_RATIO_MIN_BYTES = 64 * 1024
@@ -70,9 +58,7 @@ class PackageDocument:
     entity_index: tuple[dict[str, Any], ...]
     chunk_refs: tuple[dict[str, Any], ...]
     provenance: dict[str, Any]
-    visibility_policy: VisibilityPolicy
     ai_index: dict[str, Any]
-    legacy_v1: bool = False
 
 
 def _manifest_from_v2_json(
@@ -97,57 +83,7 @@ def _manifest_from_v2_json(
     )
 
 
-def _manifest_from_legacy_json(data: dict[str, Any]) -> ArtifactManifest:
-    format_version = data.get("artifactFormatVersion")
-    if format_version != ARTIFACT_FORMAT_VERSION:
-        # v1 shim: removed in Phase 2c. Legacy root files are normalized to the
-        # current in-memory manifest type while the reader tracks legacy_v1.
-        format_version = ARTIFACT_FORMAT_VERSION
-    return ArtifactManifest(
-        artifact_format_version=format_version,
-        package_kind=data["packageKind"],
-        domain_type=data["domainType"],
-        schema_version=data["schemaVersion"],
-        id=data["id"],
-        title=data["title"],
-        stage=PackageStage.from_json_dict(data["stage"]),
-        primary_member_id=data["primaryMemberId"],
-        created_at=datetime.fromisoformat(data["createdAt"]),
-        source=data["source"],
-        capabilities=data["capabilities"],
-        dependencies=data["dependencies"],
-    )
-
-
-def _visibility_from_json(data: dict[str, Any]) -> VisibilityPolicy:
-    return VisibilityPolicy(
-        default=data["default"],
-        rules=[
-            VisibilityRule(
-                member=rule["member"],
-                audience=rule["audience"],
-                seat_id=rule.get("seatId"),
-            )
-            for rule in data.get("rules", [])
-        ],
-    )
-
-
-def _visibility_from_members(members: tuple[ArtifactMember, ...]) -> VisibilityPolicy:
-    rules: list[VisibilityRule] = []
-    for member in members:
-        for audience in member.audiences:
-            rules.append(
-                VisibilityRule(
-                    member=member.id,
-                    audience=audience.audience,
-                    seat_id=audience.seat_id,
-                )
-            )
-    return VisibilityPolicy(default="deny", rules=tuple(rules))
-
-
-def _legacy_ai_index_from_read_profiles(
+def _ai_index_from_read_profiles(
     read_profiles: dict[str, ReadProfile],
     entity_index: tuple[dict[str, Any], ...],
     chunk_refs: tuple[dict[str, Any], ...],
@@ -226,7 +162,6 @@ class ArtifactPackageReader:
         self._is_zip = self.path.is_file() and is_zipfile(self.path)
         self._cached: PackageDocument | None = None
         self._file_cache: dict[str, bytes] = {}
-        self._is_legacy_v1 = False  # v1 shim: removed in Phase 2c
 
     def manifest(self) -> ArtifactManifest:
         return self._document().manifest
@@ -234,7 +169,6 @@ class ArtifactPackageReader:
     def validate_metadata(self) -> ArtifactManifest:
         document = self._document()
         self._validate_member_set(document.manifest, document.members)
-        self._validate_visibility_rules(document.members, document.visibility_policy)
         return document.manifest
 
     def all_members(self) -> tuple[ArtifactMember, ...]:
@@ -257,26 +191,6 @@ class ArtifactPackageReader:
                 detail=(
                     "primaryMemberId must reference a package member; got "
                     f"{manifest.primary_member_id!r}"
-                ),
-            )
-
-    def _validate_visibility_rules(
-        self,
-        members: tuple[ArtifactMember, ...],
-        policy: VisibilityPolicy,
-    ) -> None:
-        member_ids = [member.id for member in members]
-        unknown_members = {
-            rule.member
-            for rule in policy.rules
-            if not any(member_ref_matches(rule.member, member_id) for member_id in member_ids)
-        }
-        if unknown_members:
-            raise ArtifactPackageError(
-                reason="artifact_visibility_invalid",
-                detail=(
-                    "visibility rules reference unknown members: "
-                    f"{sorted(unknown_members)}"
                 ),
             )
 
@@ -355,12 +269,19 @@ class ArtifactPackageReader:
 
     def ai_index(self, audience: AudienceContext, profile: str) -> dict[str, Any]:
         document = self._document()
+        try:
+            read_profile = document.read_profiles[profile]
+        except KeyError as error:
+            raise ArtifactPackageError(
+                reason="artifact_ai_index_invalid",
+                detail=f"read profile not found: {profile!r}",
+            ) from error
         return read_plan_for_profile(
-            document.ai_index,
+            read_profile,
             document.members,
             audience,
-            profile,
-            visibility_policy=document.visibility_policy,
+            entity_index=document.entity_index,
+            chunk_refs=document.chunk_refs,
         )
 
     def raw_ai_index_document(self) -> dict[str, Any]:
@@ -401,9 +322,6 @@ class ArtifactPackageReader:
             detail=f"member {member.id!r} is not visible to the requested audience",
         )
 
-    def _visibility_policy(self) -> VisibilityPolicy:
-        return self._document().visibility_policy
-
     def _document(self) -> PackageDocument:
         if self._cached is not None:
             return self._cached
@@ -411,14 +329,16 @@ class ArtifactPackageReader:
         if V2_ROOT_FILE in names:
             document = self._load_v2_document()
         elif "artifact.json" in names:
-            document = self._load_v1_document(names)
+            raise ArtifactPackageError(
+                reason="artifact_format_unsupported",
+                detail="artifact.json v1 packages are no longer supported",
+            )
         else:
             raise ArtifactPackageError(
                 reason="artifact_package_missing_root_file",
                 detail="missing required root file: package.json",
             )
         self._cached = document
-        self._is_legacy_v1 = document.legacy_v1
         return document
 
     def _load_v2_document(self) -> PackageDocument:
@@ -472,7 +392,6 @@ class ArtifactPackageReader:
             except ArtifactPackageError as error:
                 if error.reason != "artifact_read_plan_invalid":
                     raise
-            visibility_policy = _visibility_from_members(members)
             return PackageDocument(
                 manifest=manifest,
                 members=members,
@@ -480,8 +399,7 @@ class ArtifactPackageReader:
                 entity_index=entity_index,
                 chunk_refs=chunk_refs,
                 provenance=provenance,
-                visibility_policy=visibility_policy,
-                ai_index=_legacy_ai_index_from_read_profiles(
+                ai_index=_ai_index_from_read_profiles(
                     read_profiles,
                     entity_index,
                     chunk_refs,
@@ -491,82 +409,6 @@ class ArtifactPackageReader:
             raise
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
             raise _wrap_parse_error("artifact_manifest_invalid", V2_ROOT_FILE, error) from error
-
-    def _load_v1_document(self, names: set[str]) -> PackageDocument:
-        # v1 shim: removed in Phase 2c.
-        missing = [name for name in LEGACY_REQUIRED_ROOT_FILES if name not in names]
-        if missing:
-            raise ArtifactPackageError(
-                reason="artifact_package_missing_root_file",
-                detail=f"missing required root files: {', '.join(missing)}",
-            )
-        try:
-            manifest = _manifest_from_legacy_json(
-                self._read_json_root("artifact.json", reason="artifact_manifest_invalid")
-            )
-        except ArtifactPackageError:
-            raise
-        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
-            raise _wrap_parse_error("artifact_manifest_invalid", "artifact.json", error) from error
-        try:
-            members_root = self._read_json_object_root(
-                "members.json",
-                reason="artifact_members_invalid",
-            )
-            raw_members = members_root["members"]
-            if not isinstance(raw_members, list):
-                raise TypeError("members must be a list")
-            members = tuple(ArtifactMember.from_json_dict(member) for member in raw_members)
-            for member in members:
-                validate_member_path(member.path)
-        except ArtifactPackageError:
-            raise
-        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
-            raise _wrap_parse_error("artifact_members_invalid", "members.json", error) from error
-        try:
-            ai_index = self._read_json_object_root(
-                "ai-index.json",
-                reason="artifact_ai_index_invalid",
-            )
-            visibility = _visibility_from_json(
-                self._read_json_root(
-                    "visibility.json",
-                    reason="artifact_visibility_invalid",
-                )
-            )
-            provenance = self._read_json_object_root(
-                "provenance.json",
-                reason="artifact_provenance_invalid",
-            )
-        except ArtifactPackageError:
-            raise
-        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
-            raise _wrap_parse_error("artifact_visibility_invalid", "visibility.json", error) from error
-
-        spec = ArtifactPackageSpec(
-            manifest=manifest,
-            members=members,
-            ai_index=ai_index,
-            visibility=visibility,
-            provenance=provenance,
-        )
-        entity_index = tuple(
-            entry for entry in ai_index.get("entityIndex", []) if isinstance(entry, dict)
-        )
-        chunk_refs = tuple(
-            entry for entry in ai_index.get("chunkRefs", []) if isinstance(entry, dict)
-        )
-        return PackageDocument(
-            manifest=manifest,
-            members=spec.members,
-            read_profiles=spec.read_profiles,
-            entity_index=entity_index,
-            chunk_refs=chunk_refs,
-            provenance=provenance,
-            visibility_policy=spec.visibility,
-            ai_index=ai_index,
-            legacy_v1=True,
-        )
 
     def _ensure_root_files(self) -> None:
         self._document()

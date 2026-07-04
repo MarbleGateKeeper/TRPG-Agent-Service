@@ -1,3 +1,10 @@
+from tests.support.artifact_package_compat import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    VisibilityPolicy,
+    VisibilityRule,
+)
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -7,13 +14,8 @@ from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.artifacts.registry import ArtifactRegistry
 from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
-    ArtifactManifest,
-    ArtifactMember,
-    ArtifactPackageSpec,
     ArtifactPackageWriter,
     PackageStage,
-    VisibilityPolicy,
-    VisibilityRule,
 )
 from trpg_service.floor.delivery_plan import create_delivery_plan
 from trpg_service.runners.run_turn import RunTurnRunner

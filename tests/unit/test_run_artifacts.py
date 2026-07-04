@@ -1,3 +1,10 @@
+from tests.support.artifact_package_compat import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    VisibilityPolicy,
+    VisibilityRule,
+)
 import json
 import re
 from datetime import datetime, timezone
@@ -5,14 +12,9 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from trpg_service.artifact_packages import (
-    ArtifactManifest,
-    ArtifactMember,
     ArtifactPackageReader,
-    ArtifactPackageSpec,
     ArtifactPackageWriter,
     PackageStage,
-    VisibilityPolicy,
-    VisibilityRule,
 )
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.runners.numeric_fallback import SeedMaterial, resolve_numeric
@@ -516,6 +518,27 @@ def base_run_state(**overrides) -> dict:
     }
     run_state.update(overrides)
     return run_state
+
+
+def test_register_next_run_accepts_initial_package_without_history_summary(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run, artifact = create_run_from_state(db_session, tmp_path, base_run_state())
+
+    next_artifact = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="The gate opens.")],
+        run_state_patch={},
+    )
+
+    next_artifact = persisted_artifact(db_session, next_artifact)
+    assert run.current_run_artifact_id == next_artifact.id
+    assert run.current_run_artifact_id != artifact.id
 
 
 def numeric_trace(

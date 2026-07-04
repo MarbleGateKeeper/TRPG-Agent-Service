@@ -1,21 +1,23 @@
+from tests.support.artifact_package_compat import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    VisibilityPolicy,
+    VisibilityRule,
+)
 from datetime import datetime, timezone
 
 import pytest
 
 from trpg_service.artifact_packages.models import (
     ARTIFACT_FORMAT_VERSION,
-    ArtifactManifest,
-    ArtifactMember,
     ArtifactPackageError,
-    ArtifactPackageSpec,
     AudienceContext,
     MemberAudience,
     PackageDependency,
     PackageStage,
     ReadPlanEntry,
     ReadProfile,
-    VisibilityPolicy,
-    VisibilityRule,
     capability_member_id,
     parse_format_version,
 )

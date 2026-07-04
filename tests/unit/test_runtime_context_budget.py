@@ -1,3 +1,10 @@
+from tests.support.artifact_package_compat import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    VisibilityPolicy,
+    VisibilityRule,
+)
 import inspect
 import json
 from datetime import datetime, timezone
@@ -7,13 +14,8 @@ import pytest
 import trpg_service.runners.runtime_context as runtime_context_module
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.artifact_packages import (
-    ArtifactManifest,
-    ArtifactMember,
-    ArtifactPackageSpec,
     ArtifactPackageWriter,
     PackageStage,
-    VisibilityPolicy,
-    VisibilityRule,
 )
 from trpg_service.artifact_packages.reader import ArtifactPackageReader
 from trpg_service.runners.run_turn import RunTurnRunner
@@ -896,6 +898,8 @@ def _prepared_session_package(
             else []
         ),
     ]
+    if chunk_current_scene_only:
+        read_on_demand_refs.append("scenario.carried")
     if include_missing_read_on_demand_ref:
         read_on_demand_refs.append("scenario.missing-required")
     run_read_profile = {
@@ -903,6 +907,8 @@ def _prepared_session_package(
         "readOnDemand": "rule.manifest" if malformed_run_read_on_demand else read_on_demand_refs,
         "optionalRefs": [private_s1_read_ref or read_on_demand_private_selector],
     }
+    if include_invisible_read_first_member:
+        run_read_profile["forbidden"] = ["owner.secret"]
     read_profiles = {"run": run_read_profile}
     if include_prepare_profile_sentinel:
         read_profiles["prepare"] = {

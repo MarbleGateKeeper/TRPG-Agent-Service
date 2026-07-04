@@ -22,15 +22,11 @@ def _request_group_id(request) -> str:
         content = message.get("content")
         if not isinstance(content, str) or not content.startswith("STAGE_INBOUND\n"):
             continue
-        import json
-
         return str(json.loads(content.split("\n", 1)[1])["groupId"])
     raise AssertionError("request did not contain STAGE_INBOUND")
 
 
 def _request_workspace(request) -> dict:
-    import json
-
     for message in request.messages:
         content = message.get("content")
         if not isinstance(content, str) or not content.startswith("STAGE_WORKSPACE\n"):
@@ -371,7 +367,6 @@ def test_stage_session_service_persists_structured_delivery_audit_events(tmp_pat
 
 def test_stage_session_service_isolates_concurrent_group_workspaces(tmp_path):
     import asyncio
-    import json
 
     class BarrierProvider:
         def __init__(self):
@@ -466,7 +461,6 @@ def test_stage_session_service_isolates_concurrent_group_workspaces(tmp_path):
 
 def test_stage_session_service_serializes_concurrent_writes_to_same_session(tmp_path):
     import asyncio
-    import json
 
     class SameSessionBarrierProvider:
         def __init__(self):
