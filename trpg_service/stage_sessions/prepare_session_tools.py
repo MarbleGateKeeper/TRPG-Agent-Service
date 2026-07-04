@@ -151,7 +151,8 @@ class StagePrepareSessionTools:
         stop_signal = _request_string(request, "stopSignal")
         lines = _string_list(request.get("lines")) if isinstance(request.get("lines"), list) else None
         veils = _string_list(request.get("veils")) if isinstance(request.get("veils"), list) else None
-        if stop_signal is None and lines is None and veils is None:
+        no_concerns = request.get("noConcerns") is True
+        if stop_signal is None and lines is None and veils is None and not no_concerns:
             return {"ok": False, "reason": "missing_safety_choice"}
         prepare_workspace = workspace.setdefault("prepareWorkspace", {})
         source_event_ids = safety_source_event_ids(request, workspace)
@@ -162,6 +163,7 @@ class StagePrepareSessionTools:
                 prepare_workspace,
                 lines=lines or [],
                 veils=veils or [],
+                no_concerns=no_concerns,
                 source_event_ids=source_event_ids,
             )
         safety = prepare_workspace.setdefault("safetyDraft", {})

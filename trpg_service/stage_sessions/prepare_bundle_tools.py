@@ -617,7 +617,7 @@ class StagePrepareBundleTools:
             payload = payloads.setdefault(seat_id, {"seatId": seat_id})
             payload["privateSafety"] = {
                 key: term[key]
-                for key in ("lines", "veils", "sourceEventIds")
+                for key in ("lines", "veils", "noConcerns", "sourceEventIds")
                 if key in term
             }
         return payloads

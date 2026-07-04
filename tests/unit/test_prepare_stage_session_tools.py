@@ -2,6 +2,7 @@ import copy
 import json
 from zipfile import ZipFile
 
+from trpg_service.stage_sessions.prepare_bundle_tools import StagePrepareBundleTools
 from trpg_service.stage_sessions.prepare_session_tools import StagePrepareSessionTools
 from trpg_service.stage_sessions.prepare_readiness import prepare_readiness_status
 from trpg_service.stage_sessions.tool_runner import (
@@ -557,6 +558,87 @@ def test_save_private_safety_draft_records_private_terms_by_seat_without_public_
                 "sourceEventIds": ["sev_private"],
             }
         ],
+    }
+
+
+def test_private_term_saved_before_seat_binding_merges_after_binding():
+    tools = StagePrepareSessionTools()
+    workspace = authored_prepare_workspace_with_confirmed_character()
+    workspace["_runtimeContext"] = {
+        "scope": "private",
+        "userId": "201",
+        "messageId": "sev_private_before",
+    }
+    workspace["prepareWorkspace"]["safetyDraft"]["privateTerms"] = []
+
+    first = tools.save_safety_draft(
+        {"visibility": "private", "lines": ["memory erasure"]},
+        workspace,
+    )
+    workspace["_runtimeContext"]["messageId"] = "sev_private_after"
+    workspace["prepareWorkspace"]["seatBindings"] = [
+        {"platform": "napcat", "userId": "201", "seatId": "s1"}
+    ]
+    second = tools.save_safety_draft(
+        {"visibility": "private", "lines": ["body possession"]},
+        workspace,
+    )
+
+    assert first["ok"] is True
+    assert second["ok"] is True
+    assert workspace["prepareWorkspace"]["safetyDraft"]["privateTerms"] == [
+        {
+            "seat": "s1",
+            "userId": "201",
+            "lines": ["memory erasure", "body possession"],
+            "sourceEventIds": ["sev_private_before", "sev_private_after"],
+        }
+    ]
+    assert prepare_readiness_status(workspace)["ready"] is True
+
+
+def test_no_concerns_shortcut_satisfies_seat_safety():
+    tools = StagePrepareSessionTools()
+    workspace = authored_prepare_workspace_with_confirmed_character()
+    workspace["_runtimeContext"] = {
+        "scope": "private",
+        "userId": "201",
+        "messageId": "sev_no_concerns",
+    }
+    workspace["prepareWorkspace"]["seatBindings"] = [
+        {"platform": "napcat", "userId": "201", "seatId": "s1"}
+    ]
+    workspace["prepareWorkspace"]["safetyDraft"]["privateTerms"] = []
+
+    result = tools.save_safety_draft(
+        {"visibility": "private", "noConcerns": True},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert workspace["prepareWorkspace"]["safetyDraft"]["privateTerms"] == [
+        {
+            "seat": "s1",
+            "userId": "201",
+            "noConcerns": True,
+            "sourceEventIds": ["sev_no_concerns"],
+        }
+    ]
+    readiness = prepare_readiness_status(workspace)
+    assert readiness["ready"] is True
+    assert {"seatId": "s1", "status": "present"} in readiness["safety"][
+        "privateSafetyBySeat"
+    ]
+    payloads = StagePrepareBundleTools(
+        engine=None,
+        artifact_root=".",
+    )._private_seat_payloads(
+        {"seats": [{"seatId": "s1", "pcId": "pc_drake"}]},
+        workspace,
+    )
+    assert payloads["s1"]["privateSafety"] == {
+        "noConcerns": True,
+        "sourceEventIds": ["sev_no_concerns"],
     }
 
 

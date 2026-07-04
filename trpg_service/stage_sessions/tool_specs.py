@@ -264,7 +264,8 @@ def default_stage_tool_specs() -> dict[str, str]:
             "conversation. When a player gives safety terms privately, call "
             "this with visibility/private context so the raw terms are kept "
             "as internal per-seat safety and are not merged into public table "
-            "summary text."
+            "summary text. For a private player with no private concerns, pass "
+            "noConcerns true."
         ),
         "read_prepare_readiness_status": (
             "read-only prepare-world readiness/status report before assembly "

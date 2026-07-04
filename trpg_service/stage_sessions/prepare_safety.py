@@ -37,6 +37,7 @@ def save_private_safety_terms(
     *,
     lines: list[str],
     veils: list[str],
+    no_concerns: bool = False,
     source_event_ids: list[str],
 ) -> dict:
     user_id = (
@@ -57,6 +58,7 @@ def save_private_safety_terms(
         "userId": user_id,
         "lines": lines,
         "veils": veils,
+        "noConcerns": True if no_concerns else None,
         "sourceEventIds": source_event_ids,
     }
     private_terms = safety.setdefault("privateTerms", [])
@@ -101,6 +103,7 @@ def session_safety_from_workspace_safety(
                 "seat": seat,
                 "lines": _string_list(entry.get("lines")),
                 "veils": _string_list(entry.get("veils")),
+                "noConcerns": True if entry.get("noConcerns") is True else None,
             }
         )
 
@@ -124,6 +127,13 @@ def session_safety_from_workspace_safety(
             _string_list(per_player.get("veils")),
             _string_list(private_term.get("veils")),
         )
+        if private_term.get("noConcerns") is True and not (
+            _string_list(private_term.get("lines"))
+            or _string_list(private_term.get("veils"))
+        ):
+            per_player["noConcerns"] = True
+        if _string_list(per_player.get("lines")) or _string_list(per_player.get("veils")):
+            per_player.pop("noConcerns", None)
 
     per_player_entries = [
         _without_empty(per_player)
@@ -170,6 +180,8 @@ def missing_private_safety_term_error(
             actual = set(_string_list(per_player.get(key)))
             if not expected <= actual:
                 return {"reason": "missing_private_safety_term", "seat": seat}
+        if private_term.get("noConcerns") is True and per_player.get("noConcerns") is not True:
+            return {"reason": "missing_private_safety_term", "seat": seat}
     return None
 
 
@@ -186,6 +198,7 @@ def redacted_private_safety_terms(value) -> list[dict]:
                 "userId": _request_string(term, "userId"),
                 "lineCount": len(_string_list(term.get("lines"))),
                 "veilCount": len(_string_list(term.get("veils"))),
+                "noConcerns": True if term.get("noConcerns") is True else None,
                 "sourceEventIds": _string_list(term.get("sourceEventIds")),
             }
         )
@@ -214,13 +227,17 @@ def _seat_for_user(prepare_workspace: dict, user_id: str | None) -> str | None:
 
 
 def _upsert_private_term(items: list, entry: dict) -> None:
-    key = _request_string(entry, "seat") or _request_string(entry, "userId")
+    seat = _request_string(entry, "seat")
+    user_id = _request_string(entry, "userId")
     stored = _without_empty(entry)
     for index, item in enumerate(items):
         if not isinstance(item, dict):
             continue
-        item_key = _request_string(item, "seat") or _request_string(item, "userId")
-        if key is not None and item_key == key:
+        item_seat = _request_string(item, "seat")
+        item_user = _request_string(item, "userId")
+        same_seat = seat is not None and item_seat == seat
+        same_user = user_id is not None and item_user == user_id
+        if same_seat or same_user:
             merged = {
                 **item,
                 **stored,
@@ -237,6 +254,10 @@ def _upsert_private_term(items: list, entry: dict) -> None:
                     _string_list(stored.get("sourceEventIds")),
                 ),
             }
+            if stored.get("noConcerns") is True:
+                merged["noConcerns"] = True
+            if _string_list(stored.get("lines")) or _string_list(stored.get("veils")):
+                merged.pop("noConcerns", None)
             items[index] = _without_empty(merged)
             return
     items.append(stored)
