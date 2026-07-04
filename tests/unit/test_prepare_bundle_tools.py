@@ -812,13 +812,15 @@ def test_seal_carries_public_safety_into_initial_run_state(tmp_path):
         )
     assert run_gm["safety"] == {
         "stopSignal": "pause",
+        "perPlayer": [{"seat": "s1", "lines": ["memory erasure"]}],
         "lines": ["活体解剖"],
         "veils": ["刑讯细节"],
         "patterns": [{"target": "line", "alias": ["了结"]}],
         "stopSignalCommands": ["/x-card", "/xcard"],
     }
-    assert run_public["safety"] == run_gm["safety"]
-    assert "perPlayer" not in run_gm["safety"]
+    assert run_public["safety"] == {
+        key: value for key, value in run_gm["safety"].items() if key != "perPlayer"
+    }
     assert private_s1["privateSafety"]["lines"] == ["memory erasure"]
 
 
@@ -1583,7 +1585,7 @@ def test_seal_prepared_bundle_records_prepare_seat_bindings_as_source_metadata(t
         non_private_payloads = {
             name: archive.read(name).decode("utf-8")
             for name in archive.namelist()
-            if not name.startswith("private/")
+            if not name.startswith("private/") and name != "runtime/initial-gm.json"
         }
     private_members = [
         member for member in members if member["role"] == "session-seat-private"
@@ -1591,8 +1593,9 @@ def test_seal_prepared_bundle_records_prepare_seat_bindings_as_source_metadata(t
     assert private_members[0]["id"] == "session.private-seat-s1"
     assert private_members[0]["path"] == "private/session-seat-s1.json"
     assert "secretObjective" not in json.dumps(sealed_session, ensure_ascii=False)
-    assert "secretObjective" not in json.dumps(run_gm, ensure_ascii=False)
-    assert "Open the gate alone." not in json.dumps(run_gm, ensure_ascii=False)
+    assert run_gm["seatSecrets"] == {
+        "s1": {"pcId": "pc_drake", "secretObjective": "Open the gate alone."}
+    }
     assert private_seat["secretObjective"] == "Open the gate alone."
     for name, payload in non_private_payloads.items():
         assert "secretObjective" not in payload, name

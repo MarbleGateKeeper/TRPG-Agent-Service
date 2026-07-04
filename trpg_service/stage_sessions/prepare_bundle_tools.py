@@ -517,13 +517,10 @@ class StagePrepareBundleTools:
             run_state["contentExtensions"] = session_doc["contentExtensions"]
         safety = session_doc.get("safety")
         if isinstance(safety, dict):
-            public_safety = {
-                key: value for key, value in safety.items() if key != "perPlayer"
-            }
-            if public_safety:
-                run_state["safety"] = json.loads(
-                    json.dumps(public_safety, ensure_ascii=False)
-                )
+            run_state["safety"] = json.loads(json.dumps(safety, ensure_ascii=False))
+        seat_secrets = self._seat_secrets(session_doc)
+        if seat_secrets:
+            run_state["seatSecrets"] = seat_secrets
         return run_state
 
     def _run_party(self, session_doc: dict) -> list[dict]:
@@ -567,7 +564,28 @@ class StagePrepareBundleTools:
         public_state = json.loads(json.dumps(run_state, ensure_ascii=False))
         overlay = ((public_state.get("worldState") or {}).get("overlay") or {})
         overlay.pop("secretObjectives", None)
+        public_state.pop("seatSecrets", None)
+        safety = public_state.get("safety")
+        if isinstance(safety, dict):
+            safety.pop("perPlayer", None)
         return public_state
+
+    def _seat_secrets(self, session_doc: dict) -> dict[str, dict]:
+        secrets: dict[str, dict] = {}
+        for seat in session_doc.get("seats") or []:
+            if not isinstance(seat, dict) or "secretObjective" not in seat:
+                continue
+            seat_id = _request_string(seat, "seatId") or _request_string(seat, "seat")
+            if seat_id is None:
+                continue
+            payload = {
+                key: seat[key]
+                for key in ("pcId", "secretObjective")
+                if key in seat
+            }
+            if payload:
+                secrets[seat_id] = payload
+        return secrets
 
     def _private_seat_payloads(self, session_doc: dict, workspace: dict) -> dict[str, dict]:
         payloads: dict[str, dict] = {}

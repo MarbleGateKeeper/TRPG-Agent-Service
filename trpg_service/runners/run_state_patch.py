@@ -10,6 +10,7 @@ _ALLOWED_EDIT_PREFIXES = (
     "party.",
     "contentExtensions",
     "entityRelations",
+    "revealedSecrets",
 )
 _MEMORY_LIST_ITEM_SET_ROOTS = frozenset({"pending", "focusMemory", "foreshadowState"})
 _ENTITY_RELATIONS_COLLECTIONS = frozenset({"entities", "relations"})

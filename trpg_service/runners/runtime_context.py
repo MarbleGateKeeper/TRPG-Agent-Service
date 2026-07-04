@@ -2876,7 +2876,7 @@ def _run_state_safety_terms(
     safety = run_state.get("safety")
     if not isinstance(safety, dict):
         return None
-    return _gateable_public_safety_terms_from_block(safety)
+    return _gateable_safety_terms_from_block(safety)
 
 
 def _safety_terms_have_terms(
@@ -2915,6 +2915,24 @@ def _gateable_public_safety_terms_from_block(
         tuple(_gateable_strings(safety.get("veils"))),
         tuple(_gateable_patterns(safety.get("patterns"))),
     )
+
+
+def _gateable_safety_terms_from_block(
+    safety: dict,
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[dict, ...]]:
+    lines, veils, patterns = _gateable_public_safety_terms_from_block(safety)
+    line_list = list(lines)
+    veil_list = list(veils)
+    pattern_list = list(patterns)
+    per_player = safety.get("perPlayer")
+    if isinstance(per_player, list):
+        for entry in per_player:
+            if not isinstance(entry, dict):
+                continue
+            line_list.extend(_gateable_strings(entry.get("lines")))
+            veil_list.extend(_gateable_strings(entry.get("veils")))
+            pattern_list.extend(_gateable_patterns(entry.get("patterns")))
+    return tuple(line_list), tuple(veil_list), tuple(pattern_list)
 
 
 def _safety_terms_from_block(

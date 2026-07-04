@@ -47,8 +47,9 @@ def apply_private_context_leak_gate(
     output: RunTurnOutput,
     *,
     private_context: dict | None,
+    revealed: tuple[str, ...] = (),
 ) -> RunTurnOutput:
-    terms = _compiled_private_context_terms(private_context)
+    terms = _compiled_private_context_terms(private_context, revealed=revealed)
     if not terms:
         return output
 
@@ -100,16 +101,42 @@ def apply_private_context_leak_gate(
 
 def _compiled_private_context_terms(
     private_context: dict | None,
+    *,
+    revealed: tuple[str, ...] = (),
 ) -> tuple[CompiledSafetyTerm, ...]:
     if not isinstance(private_context, dict):
         return ()
+    revealed_terms = _normalized_revealed_terms(revealed)
     return tuple(
         term
         for term in (
             compile_safety_term(fragment)
             for fragment in _private_context_fragments(private_context)
+            if not _fragment_is_revealed(fragment, revealed_terms)
         )
         if term.literals
+    )
+
+
+def _normalized_revealed_terms(revealed: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(
+        normalized
+        for normalized in (
+            nfkc_normalize(item).strip()
+            for item in revealed
+            if isinstance(item, str)
+        )
+        if normalized
+    )
+
+
+def _fragment_is_revealed(fragment: str, revealed_terms: tuple[str, ...]) -> bool:
+    normalized = nfkc_normalize(fragment).strip()
+    return any(
+        normalized == revealed
+        or normalized in revealed
+        or revealed in normalized
+        for revealed in revealed_terms
     )
 
 

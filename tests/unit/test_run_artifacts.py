@@ -40,8 +40,10 @@ from trpg_service.storage.repositories import (
 from trpg_service.storage.run_artifacts import (
     _write_run_state_package,
     _safe_state_evolution,
+    merge_run_state_from_package,
     register_initial_run_from_prepared_bundle,
     register_next_run_after_turn,
+    split_run_state_for_package,
 )
 
 APPEND_KEEP_WINDOW = RuntimeContextBudget().max_recent_log_entries
@@ -74,6 +76,31 @@ def test_apply_run_state_patch_allows_overlay_and_rule_trace():
     assert state["pending"] == [{"id": "p1"}]
     assert state["meta"]["schemaVersion"] == "0.1"
     assert state["ruleTraceLog"] == [{"ruleRef": "r1", "seq": 3}]
+
+
+def test_run_state_package_keeps_per_player_and_seat_secrets_in_gm_overlay():
+    run_state = {
+        "meta": {"campaignId": "camp", "schemaVersion": "0.1"},
+        "safety": {
+            "lines": ["public line"],
+            "perPlayer": [{"seat": "s1", "lines": ["private line"]}],
+        },
+        "seatSecrets": {
+            "s1": {"pcId": "pc1", "secretObjective": "Open the gate alone."}
+        },
+        "sessionLog": [{"seq": 1, "recap": "Started."}],
+    }
+    public_log = [{"seq": 1, "recap": "Started."}]
+
+    public_state, gm_overlay = split_run_state_for_package(run_state, public_log)
+    merged = merge_run_state_from_package(public_state, gm_overlay, public_log)
+
+    assert public_state["safety"] == {"lines": ["public line"]}
+    assert "seatSecrets" not in public_state
+    assert gm_overlay["safety"] == run_state["safety"]
+    assert gm_overlay["seatSecrets"] == run_state["seatSecrets"]
+    assert merged["safety"] == run_state["safety"]
+    assert merged["seatSecrets"] == run_state["seatSecrets"]
 
 
 def test_apply_run_state_patch_ignores_invalid_shapes():

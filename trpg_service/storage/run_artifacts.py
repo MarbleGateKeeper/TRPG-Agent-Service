@@ -118,7 +118,10 @@ _RUN_STATE_TRACE_ROOTS = frozenset(
         "pending",
         "position",
         "ruleTraceLog",
+        "revealedSecrets",
+        "safety",
         "sessionLog",
+        "seatSecrets",
         "worldState",
     }
 )
@@ -568,7 +571,13 @@ def _package_audience() -> AudienceContext:
     return AudienceContext(group_id="run", roles=frozenset({"group", "gm", "audit"}))
 
 
-_GM_OVERLAY_ROOTS = ("ruleTraceLog", "entityRelations", "lastTurnValidation")
+_GM_OVERLAY_ROOTS = (
+    "ruleTraceLog",
+    "entityRelations",
+    "lastTurnValidation",
+    "seatSecrets",
+    "revealedSecrets",
+)
 _FULL_RUN_STATE_MARKERS = (
     "meta",
     "activeScenario",
@@ -655,6 +664,15 @@ def split_run_state_for_package(
     public_state.pop("sessionLog", None)
 
     gm_overlay: dict = {}
+    safety = public_state.get("safety")
+    if isinstance(safety, dict) and "perPlayer" in safety:
+        gm_overlay["safety"] = deepcopy(safety)
+        public_safety = deepcopy(safety)
+        public_safety.pop("perPlayer", None)
+        if public_safety:
+            public_state["safety"] = public_safety
+        else:
+            public_state.pop("safety", None)
     for root in _GM_OVERLAY_ROOTS:
         if root in public_state:
             gm_overlay[root] = public_state.pop(root)

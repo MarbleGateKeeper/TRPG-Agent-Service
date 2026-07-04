@@ -324,6 +324,7 @@ class RunTurnRunner:
             apply_private_context_leak_gate(
                 parsed_output,
                 private_context=resolved_context.context.private_seat_context,
+                revealed=_revealed_secrets(current_run_state),
             ),
             safety_terms,
         )
@@ -384,6 +385,7 @@ class RunTurnRunner:
             apply_private_context_leak_gate(
                 repaired_parsed_output,
                 private_context=resolved_context.context.private_seat_context,
+                revealed=_revealed_secrets(current_run_state),
             ),
             safety_terms,
         )
@@ -1046,6 +1048,15 @@ def _private_owner_seat_id(context: BudgetedRuntimeContext) -> str | None:
         return None
     stripped = value.strip()
     return stripped or None
+
+
+def _revealed_secrets(current_run_state: dict | None) -> tuple[str, ...]:
+    if not isinstance(current_run_state, dict):
+        return ()
+    value = current_run_state.get("revealedSecrets")
+    if not isinstance(value, list):
+        return ()
+    return tuple(item for item in value if isinstance(item, str) and item.strip())
 
 
 def _mentioned_ids(messages: list[dict]) -> list[str]:

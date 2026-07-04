@@ -46,6 +46,7 @@ _NUMERIC_TRACE_EXEMPT_PREFIXES = ("campaignProgress.", "worldState.overlay.")
 # Narrative bookkeeping numbers are guarded by clock/progress regression and
 # range validators instead of dice traces (design decision D6).
 _ENTITY_RELATIONS_ROOT = "entityRelations"
+_REVEALED_SECRETS_ROOT = "revealedSecrets"
 _ENTITY_RELATIONS_COLLECTIONS = frozenset({"entities", "relations"})
 _ALLOWED_ENTITY_TYPES = frozenset({"npc", "pc", "faction", "location", "item", "scene"})
 _ALLOWED_RELATION_TYPES = frozenset(
@@ -309,6 +310,10 @@ def _validate_edit_semantics(
     if content_extension_issue is not None:
         issues.append(content_extension_issue)
 
+    revealed_secrets_issue = _validate_revealed_secrets_shape(edit, path_tokens)
+    if revealed_secrets_issue is not None:
+        issues.append(revealed_secrets_issue)
+
     relation_issue = _validate_entity_relations_edit(
         run_state,
         edit,
@@ -354,6 +359,8 @@ def _is_allowed_runtime_path(
     root = path_tokens[0]
     if root == _ENTITY_RELATIONS_ROOT:
         return _is_allowed_entity_relations_path(run_state, path_tokens)
+    if root == _REVEALED_SECRETS_ROOT:
+        return len(path_tokens) == 1
     if root in _MEMORY_ROOTS:
         return _is_allowed_memory_path(run_state, path_tokens, edit["op"])
     if not isinstance(path_tokens[-1], str):
@@ -595,6 +602,32 @@ def _validate_content_extensions_shape(
         message="Run State Patch contentExtensions edits must add an object or set a list of objects.",
         edit=edit,
     )
+
+
+def _validate_revealed_secrets_shape(
+    edit: dict,
+    path_tokens: tuple[str | int, ...],
+) -> RunStatePatchIssue | None:
+    if path_tokens != (_REVEALED_SECRETS_ROOT,):
+        return None
+    op = edit["op"]
+    value = edit["value"]
+    if op == "add" and _is_valid_revealed_secret(value):
+        return None
+    if op == "set" and isinstance(value, list) and all(
+        _is_valid_revealed_secret(item) for item in value
+    ):
+        return None
+    return RunStatePatchIssue(
+        reason=RUN_STATE_PATCH_INVALID_SHAPE,
+        path=edit["path"],
+        message="revealedSecrets must be a list of non-empty strings up to 200 characters.",
+        edit=edit,
+    )
+
+
+def _is_valid_revealed_secret(value: Any) -> bool:
+    return isinstance(value, str) and 0 < len(value.strip()) <= 200
 
 
 def _initial_entity_relations_projection(run_state: dict) -> dict:

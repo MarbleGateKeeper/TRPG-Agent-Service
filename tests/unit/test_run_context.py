@@ -784,6 +784,22 @@ def _runner_validation_state() -> dict:
     }
 
 
+def test_revealed_secrets_patch_is_accepted_for_string_list_root():
+    validation = RunStatePatchValidator().validate(
+        run_state=_runner_validation_state(),
+        patch={
+            "edits": [
+                {"op": "add", "path": "revealedSecrets", "value": "红钥匙"},
+            ],
+        },
+    )
+
+    assert validation.ok is True
+    assert validation.accepted_patch == {
+        "edits": [{"op": "add", "path": "revealedSecrets", "value": "红钥匙"}]
+    }
+
+
 @pytest.mark.asyncio
 async def test_run_turn_runner_v1_context_keeps_static_context_separate_from_current_state(
     tmp_path,
@@ -1627,7 +1643,7 @@ async def test_run_turn_runner_applies_current_run_state_safety_patterns(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_run_turn_runner_ignores_current_run_state_safety_per_player_terms(tmp_path):
+async def test_run_turn_runner_applies_current_run_state_safety_per_player_terms(tmp_path):
     package = _prepared_session_package(tmp_path)
     current_run_state = current_artifact_package_run_state()
     current_run_state["safety"] = {
@@ -1646,8 +1662,8 @@ async def test_run_turn_runner_ignores_current_run_state_safety_per_player_terms
         ),
     )
 
-    assert output.safety_blocked is False
-    assert output.safety_reason is None
+    assert output.safety_blocked is True
+    assert output.safety_reason == "session-safety-line"
 
 
 @pytest.mark.asyncio
