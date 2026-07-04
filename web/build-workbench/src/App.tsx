@@ -2,10 +2,12 @@ import { useCallback, useEffect, useState } from "react";
 import {
   applyPatchProposal,
   createPatchProposal,
+  deselectWorkbenchMaterial,
   loadWorkbenchPreview,
   mapPatchProposalViaAi,
   recordReviewBlockDecision,
   recordReviewBlockShown,
+  removeWorkbenchMaterial,
   rejectPatchProposal,
   sealWorkbench,
   sendWorkbenchMessage,
@@ -279,6 +281,8 @@ export default function App() {
           selectedMaterialId={selectedMaterial?.id ?? ""}
           onSelectMaterial={selectMaterial}
           onUpload={uploadMaterial}
+          onDeselect={deselectMaterial}
+          onRemove={removeMaterial}
           isReadOnly={isReadOnlySession}
           isUploading={isUploadingMaterial}
           readOnlyGuidance={readOnlyGuidance}
@@ -393,6 +397,48 @@ export default function App() {
         setSelectedMaterialId(upload.material.id);
       }
       setOperationStatus(`${upload.material.title} 已上传并加入材料区。`);
+    } catch (error) {
+      setOperationStatus(errorMessage(error));
+      throw error;
+    } finally {
+      setIsUploadingMaterial(false);
+    }
+  }
+
+  async function deselectMaterial(materialId: string) {
+    if (isReadOnlySession) {
+      return;
+    }
+
+    setIsUploadingMaterial(true);
+    setOperationStatus("正在取消选择材料...");
+    try {
+      await deselectWorkbenchMaterial(materialId);
+      await refreshPreview();
+      setOperationStatus("材料已取消选择。");
+    } catch (error) {
+      setOperationStatus(errorMessage(error));
+      throw error;
+    } finally {
+      setIsUploadingMaterial(false);
+    }
+  }
+
+  async function removeMaterial(materialId: string) {
+    if (isReadOnlySession) {
+      return;
+    }
+
+    setIsUploadingMaterial(true);
+    setOperationStatus("正在移除材料...");
+    try {
+      await removeWorkbenchMaterial(materialId);
+      const refreshed = await refreshPreview();
+      const refreshedMaterials = materialList(refreshed);
+      if (!refreshedMaterials.some((material) => material.id === materialId)) {
+        setSelectedMaterialId(refreshedMaterials[0]?.id ?? "");
+      }
+      setOperationStatus("材料已移除。");
     } catch (error) {
       setOperationStatus(errorMessage(error));
       throw error;
@@ -646,6 +692,8 @@ export default function App() {
         selectedMaterialId={selectedMaterial?.id ?? ""}
         onSelectMaterial={selectMaterial}
         onUpload={uploadMaterial}
+        onDeselect={deselectMaterial}
+        onRemove={removeMaterial}
         isReadOnly={isReadOnlySession}
         isUploading={isUploadingMaterial}
         readOnlyGuidance={readOnlyGuidance}

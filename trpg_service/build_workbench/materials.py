@@ -97,6 +97,15 @@ def _workbench_attachments(workspace: dict) -> list[str]:
     return attachments
 
 
+def _workbench_selected_material_ids(workspace: dict) -> list[str]:
+    workbench = _build_workbench(workspace)
+    selected = workbench.get("selectedMaterialIds")
+    if not isinstance(selected, list):
+        selected = []
+    workbench["selectedMaterialIds"] = selected
+    return selected
+
+
 def _bump_workspace_revision(workspace: dict) -> None:
     workspace["_workspaceRevision"] = _workspace_revision(workspace) + 1
 
@@ -153,6 +162,51 @@ def _mime_type(content_type: str | None, filename: str) -> str:
         return content_type.strip()
     guessed, _ = mimetypes.guess_type(filename)
     return guessed or "application/octet-stream"
+
+
+def deselect_material(workspace, material_id) -> dict:
+    workspace = workspace if isinstance(workspace, dict) else {}
+    material_id = _text(material_id)
+    if material_id is None:
+        return {"ok": False, "reason": "material_not_found", "materialId": material_id}
+    selected = _workbench_selected_material_ids(workspace)
+    attachments = _workbench_attachments(workspace)
+    selected[:] = [item for item in selected if item != material_id]
+    attachments[:] = [item for item in attachments if item != material_id]
+    return {
+        "ok": True,
+        "materialId": material_id,
+        "selectedMaterialIds": list(selected),
+        "messageAttachments": list(attachments),
+    }
+
+
+def remove_material(workspace, material_id) -> dict:
+    workspace = workspace if isinstance(workspace, dict) else {}
+    material_id = _text(material_id)
+    if material_id is None:
+        return {"ok": False, "reason": "material_not_found", "materialId": material_id}
+    in_use = _confirmed_draft_reference(workspace, material_id)
+    if in_use is not None:
+        return {
+            "ok": False,
+            "reason": "material_in_use",
+            "materialId": material_id,
+            "draftId": in_use,
+        }
+    materials = _workbench_materials(workspace)
+    original_count = len(materials)
+    materials[:] = [
+        material
+        for material in materials
+        if not (isinstance(material, dict) and material.get("id") == material_id)
+    ]
+    if len(materials) == original_count:
+        return {"ok": False, "reason": "material_not_found", "materialId": material_id}
+    deselect_material(workspace, material_id)
+    _remove_material_index_entry(workspace, material_id)
+    sync_workbench_materials_to_material_index(workspace)
+    return {"ok": True, "materialId": material_id}
 
 
 class BuildWorkbenchMaterialService:
@@ -499,6 +553,63 @@ def safe_artifact_summary(engine: Engine, artifact_id: str | None) -> dict | Non
             "source": source,
         }
         return payload
+
+
+def _confirmed_draft_reference(workspace: dict, material_id: str) -> str | None:
+    drafts = workspace.get("draftVersions")
+    if not isinstance(drafts, list):
+        return None
+    for draft in drafts:
+        if not isinstance(draft, dict):
+            continue
+        if not _is_confirmed_draft(draft):
+            continue
+        refs = draft.get("materialRefs")
+        if _material_ref_contains(refs, material_id):
+            return _text(draft.get("id")) or "unknown"
+    return None
+
+
+def _is_confirmed_draft(draft: dict) -> bool:
+    status = _text(draft.get("status"))
+    review_status = _text(draft.get("reviewStatus"))
+    validation = draft.get("validation")
+    if status == "confirmed" or review_status == "confirmed":
+        return True
+    return isinstance(validation, dict) and validation.get("ok") is True
+
+
+def _material_ref_contains(refs, material_id: str) -> bool:
+    if isinstance(refs, str):
+        return refs == material_id
+    if not isinstance(refs, list):
+        return False
+    for ref in refs:
+        if isinstance(ref, str) and ref == material_id:
+            return True
+        if isinstance(ref, dict) and ref.get("materialId") == material_id:
+            return True
+        if isinstance(ref, dict) and ref.get("id") == material_id:
+            return True
+    return False
+
+
+def _remove_material_index_entry(workspace: dict, material_id: str) -> None:
+    material_index = workspace.get("materialIndex")
+    if not isinstance(material_index, list):
+        return
+    material_index[:] = [
+        entry
+        for entry in material_index
+        if not (isinstance(entry, dict) and entry.get("id") == material_id)
+    ]
+
+
+def _text(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value or None
 
 
 def _safe_manifest(value):

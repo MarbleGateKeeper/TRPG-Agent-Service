@@ -9,6 +9,8 @@ from zipfile import ZipFile
 
 from trpg_service.build_workbench.materials import (
     BuildWorkbenchMaterialService,
+    deselect_material,
+    remove_material,
     safe_artifact_summary,
 )
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
@@ -334,3 +336,84 @@ def test_material_retention_expiry_blocks_new_ai_attachment(tmp_path):
         "materialId": "mat_expired",
     }
     assert workspace["buildWorkbench"].get("messageAttachments") in (None, [])
+
+
+def test_deselect_material_clears_selection_and_message_attachment(tmp_path):
+    workspace = {
+        "buildWorkbench": {
+            "selectedMaterialIds": ["mat_keep", "mat_drop"],
+            "messageAttachments": ["mat_drop", "mat_keep"],
+            "materials": [
+                {"id": "mat_keep", "status": "stored"},
+                {"id": "mat_drop", "status": "stored"},
+            ],
+        }
+    }
+
+    result = deselect_material(workspace, "mat_drop")
+
+    assert result == {
+        "ok": True,
+        "materialId": "mat_drop",
+        "selectedMaterialIds": ["mat_keep"],
+        "messageAttachments": ["mat_keep"],
+    }
+    assert workspace["buildWorkbench"]["selectedMaterialIds"] == ["mat_keep"]
+    assert workspace["buildWorkbench"]["messageAttachments"] == ["mat_keep"]
+
+
+def test_remove_material_deletes_entry_and_cleans_references(tmp_path):
+    workspace = {
+        "buildWorkbench": {
+            "selectedMaterialIds": ["mat_remove", "mat_keep"],
+            "messageAttachments": ["mat_remove"],
+            "materials": [
+                {"id": "mat_remove", "status": "stored"},
+                {"id": "mat_keep", "status": "stored"},
+            ],
+        },
+        "materialIndex": [
+            {"id": "mat_remove", "title": "drop"},
+            {"id": "mat_keep", "title": "keep"},
+        ],
+    }
+
+    result = remove_material(workspace, "mat_remove")
+
+    assert result == {"ok": True, "materialId": "mat_remove"}
+    assert workspace["buildWorkbench"]["materials"] == [
+        {"id": "mat_keep", "status": "stored"}
+    ]
+    assert workspace["buildWorkbench"]["selectedMaterialIds"] == ["mat_keep"]
+    assert workspace["buildWorkbench"]["messageAttachments"] == []
+    assert workspace["materialIndex"] == [{"id": "mat_keep", "title": "keep"}]
+
+
+def test_remove_material_rejects_confirmed_draft_reference(tmp_path):
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_scn_1",
+                "draftType": "scenario",
+                "version": 1,
+                "status": "confirmed",
+                "materialRefs": ["mat_locked"],
+                "content": {},
+            }
+        ],
+        "buildWorkbench": {
+            "materials": [{"id": "mat_locked", "status": "stored"}],
+        },
+    }
+
+    result = remove_material(workspace, "mat_locked")
+
+    assert result == {
+        "ok": False,
+        "reason": "material_in_use",
+        "materialId": "mat_locked",
+        "draftId": "draft_scn_1",
+    }
+    assert workspace["buildWorkbench"]["materials"] == [
+        {"id": "mat_locked", "status": "stored"}
+    ]

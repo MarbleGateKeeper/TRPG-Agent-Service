@@ -111,6 +111,8 @@ def service_error(result: dict) -> WorkbenchServiceError:
             "base_draft_not_found",
             "current_draft_not_found",
         }
+        else 409
+        if reason in {"material_in_use"}
         else 400
     )
     return WorkbenchServiceError(

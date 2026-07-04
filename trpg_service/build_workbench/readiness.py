@@ -35,14 +35,6 @@ def build_workbench_readiness(workspace, product_type) -> dict:
 def _material_readiness(workspace: dict) -> tuple[dict, list[dict]]:
     materials = _materials(workspace)
     selected_ids = _selected_material_ids(workspace)
-    if not selected_ids:
-        selected_ids = {
-            material["id"]
-            for material in materials
-            if isinstance(material.get("id"), str)
-            and isinstance(material.get("artifactId"), str)
-            and material.get("artifactId").strip()
-        }
     now = datetime.now(timezone.utc)
     expired = 0
     unverified_artifacts = 0

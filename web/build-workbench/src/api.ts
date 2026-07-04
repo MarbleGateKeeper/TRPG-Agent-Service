@@ -205,6 +205,34 @@ export async function uploadWorkbenchMaterial(file: File): Promise<{
   return postForm<{ material: MaterialItem; artifact?: unknown }>("/build-workbench/api/materials/upload", formData);
 }
 
+export async function deselectWorkbenchMaterial(materialId: string): Promise<{
+  ok: boolean;
+  materialId: string;
+  selectedMaterialIds: string[];
+  messageAttachments: string[];
+}> {
+  return postJson<{
+    ok: boolean;
+    materialId: string;
+    selectedMaterialIds: string[];
+    messageAttachments: string[];
+  }>(`/build-workbench/api/materials/${encodeURIComponent(materialId)}/deselect`, {});
+}
+
+export async function removeWorkbenchMaterial(materialId: string): Promise<{
+  ok: boolean;
+  materialId: string;
+}> {
+  return fetchJson<{ ok: boolean; materialId: string }>(
+    `/build-workbench/api/materials/${encodeURIComponent(materialId)}`,
+    {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    },
+  );
+}
+
 export async function recordReviewBlockShown(
   reviewBlockId: string,
   productType?: ProductType,

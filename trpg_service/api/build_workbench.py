@@ -24,6 +24,8 @@ from trpg_service.build_workbench.facade import (
 )
 from trpg_service.build_workbench.materials import (
     BuildWorkbenchMaterialService,
+    deselect_material,
+    remove_material,
     safe_artifact_summary,
 )
 from trpg_service.build_workbench.patches import (
@@ -769,6 +771,32 @@ async def attach_material_to_message(materialId: str, request: Request) -> dict:
             raise HTTPException(status_code=400, detail=result["reason"])
         _save_workspace_and_touch(request, context.stage_session_id, workspace)
         return result
+
+
+@router.post("/materials/{materialId}/deselect")
+async def deselect_workbench_material(materialId: str, request: Request) -> dict:
+    payload = await _request_payload(request)
+    context = _active_context_for_write(request, fields=payload)
+    async with _session_write_lock(context.stage_session_id):
+        result = deselect_material(context.workspace, materialId)
+        if result.get("ok") is not True:
+            _raise_service_error(result)
+        _workbench_readiness(context.workspace, _text(payload.get("productType")) or "scenario")
+        _save_workspace_and_touch(request, context.stage_session_id, context.workspace)
+        return _redact_paths(result)
+
+
+@router.delete("/materials/{materialId}")
+async def remove_workbench_material(materialId: str, request: Request) -> dict:
+    payload = await _request_payload(request)
+    context = _active_context_for_write(request, fields=payload)
+    async with _session_write_lock(context.stage_session_id):
+        result = remove_material(context.workspace, materialId)
+        if result.get("ok") is not True:
+            _raise_service_error(result)
+        _workbench_readiness(context.workspace, _text(payload.get("productType")) or "scenario")
+        _save_workspace_and_touch(request, context.stage_session_id, context.workspace)
+        return _redact_paths(result)
 
 
 @router.post("/materials/{materialId}/import-artifact")

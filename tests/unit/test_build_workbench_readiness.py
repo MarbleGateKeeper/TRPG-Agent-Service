@@ -486,6 +486,52 @@ def test_readiness_includes_material_and_artifact_blockers():
     )
 
 
+def test_readiness_only_gates_explicitly_selected_materials():
+    workspace = {
+        "draftVersions": [
+            _scenario_draft(
+                {"premise": "The vault is awake."},
+                draft_id="draft_scn_1",
+                version=1,
+            )
+        ],
+        "buildWorkbench": {
+            "materials": [
+                {
+                    "id": "mat_expired",
+                    "status": "verified",
+                    "artifactId": "art_expired",
+                    "packageFormatVersion": "1.0",
+                    "packageKind": "artifact-package",
+                    "retentionExpiresAt": "2026-01-01T00:00:00+00:00",
+                }
+            ],
+        },
+        "buildWorkspace": _passing_scenario_build_workspace("draft_scn_1", 1),
+    }
+    _accept_current_review_blocks(workspace)
+    _attach_passing_playability(workspace)
+
+    readiness = build_workbench_readiness(workspace, "scenario")
+
+    assert readiness["ready"] is True
+    assert readiness["materials"] == {"expired": 0, "unverifiedArtifacts": 0}
+    assert not any(
+        blocker["reason"] == "material_expired"
+        for blocker in readiness["blockers"]
+    )
+
+    workspace["buildWorkbench"]["messageAttachments"] = ["mat_expired"]
+    readiness_with_attachment = build_workbench_readiness(workspace, "scenario")
+
+    assert readiness_with_attachment["ready"] is False
+    assert any(
+        blocker["reason"] == "material_expired"
+        and blocker["materialId"] == "mat_expired"
+        for blocker in readiness_with_attachment["blockers"]
+    )
+
+
 def test_readiness_accepts_verified_v1_package_material_without_legacy_bundle_status():
     workspace = {
         "draftVersions": [

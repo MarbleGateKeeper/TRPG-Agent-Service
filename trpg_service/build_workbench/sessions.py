@@ -467,6 +467,7 @@ class BuildWorkbenchSessionService:
         )
         session_data["status"] = "active"
         workbench["session"] = session_data
+        _renew_material_retention(workbench, timestamp + self.material_retention)
         workspace["buildWorkbench"] = workbench
         workspace["_workspaceRevision"] = _workspace_revision(workspace) + 1
         stage_session.workspace = workspace
@@ -491,6 +492,7 @@ class BuildWorkbenchSessionService:
         )
         session_data["status"] = "active"
         workbench["session"] = session_data
+        _renew_material_retention(workbench, timestamp + self.material_retention)
         workspace["buildWorkbench"] = workbench
         return workspace
 
@@ -740,3 +742,18 @@ def _workspace_revision(workspace: dict) -> int:
     if isinstance(value, str) and value.strip().isdigit():
         return int(value.strip())
     return 0
+
+
+def _renew_material_retention(workbench: dict, expires_at: datetime) -> None:
+    expires_at_text = _iso(expires_at)
+    session_data = workbench.get("session")
+    if not isinstance(session_data, dict):
+        session_data = {}
+        workbench["session"] = session_data
+    session_data["materialRetentionExpiresAt"] = expires_at_text
+    materials = workbench.get("materials")
+    if not isinstance(materials, list):
+        return
+    for material in materials:
+        if isinstance(material, dict):
+            material["retentionExpiresAt"] = expires_at_text

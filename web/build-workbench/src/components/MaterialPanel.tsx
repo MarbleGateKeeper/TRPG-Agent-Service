@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Archive, File as FileIcon, Image, Upload } from "lucide-react";
+import { Archive, File as FileIcon, Image, Trash2, Upload, X } from "lucide-react";
 import { statusLabel } from "../copy";
 import type { MaterialItem } from "../types";
 
@@ -8,6 +8,8 @@ interface MaterialPanelProps {
   selectedMaterialId: string;
   onSelectMaterial: (material: MaterialItem) => void;
   onUpload: (file: File) => Promise<void>;
+  onDeselect: (materialId: string) => Promise<void>;
+  onRemove: (materialId: string) => Promise<void>;
   isReadOnly: boolean;
   isUploading: boolean;
   readOnlyGuidance: string;
@@ -18,6 +20,8 @@ export default function MaterialPanel({
   selectedMaterialId,
   onSelectMaterial,
   onUpload,
+  onDeselect,
+  onRemove,
   isReadOnly,
   isUploading,
   readOnlyGuidance,
@@ -93,20 +97,41 @@ export default function MaterialPanel({
       <div className="material-list">
         {materials.map((material) => {
           const Icon = material.mediaType?.startsWith("image") ? Image : FileIcon;
+          const controlsDisabled = isReadOnly || isUploading;
           return (
-            <button
-              type="button"
+            <div
               className={`material-row ${material.id === selectedMaterialId ? "selected" : ""} status-${material.status}`}
               key={material.id}
-              onClick={() => onSelectMaterial(material)}
             >
-              <Icon size={16} />
-              <span>
-                <strong>{material.title}</strong>
-                <small>{material.fileName ?? "来源文件"}</small>
-              </span>
-              <em>{statusLabel(material.status)}</em>
-            </button>
+              <button type="button" className="material-row-main" onClick={() => onSelectMaterial(material)}>
+                <Icon size={16} />
+                <span>
+                  <strong>{material.title}</strong>
+                  <small>{material.fileName ?? "来源文件"}</small>
+                </span>
+                <em>{statusLabel(material.status)}</em>
+              </button>
+              <div className="material-row-actions" aria-label={`${material.title} 操作`}>
+                <button
+                  type="button"
+                  title="取消选择"
+                  disabled={controlsDisabled}
+                  onClick={() => onDeselect(material.id)}
+                >
+                  <X size={14} />
+                  <span>取消选择</span>
+                </button>
+                <button
+                  type="button"
+                  title="移除"
+                  disabled={controlsDisabled}
+                  onClick={() => onRemove(material.id)}
+                >
+                  <Trash2 size={14} />
+                  <span>移除</span>
+                </button>
+              </div>
+            </div>
           );
         })}
       </div>

@@ -2368,6 +2368,85 @@ def test_workbench_attach_reference_material_from_json_records_selection(tmp_pat
         assert record.workspace["buildWorkbench"]["selectedMaterialIds"] == [material_id]
 
 
+def test_workbench_deselect_and_remove_material(tmp_path):
+    client = make_client(tmp_path)
+    create_stage_session(client)
+    token = issue_owner_token(client)
+    upload = client.post(
+        "/build-workbench/api/materials/upload",
+        data={"stageSessionId": "stg_workbench_api", "ownerUserId": "owner-200"},
+        files={"file": ("notes.txt", b"reference upload text", "text/plain")},
+        headers=owner_headers(token),
+    )
+    material_id = upload.json()["material"]["id"]
+    attached = client.post(
+        f"/build-workbench/api/materials/{material_id}/attach-to-message",
+        json={"stageSessionId": "stg_workbench_api", "ownerUserId": "owner-200"},
+        headers=owner_headers(token),
+    )
+    assert attached.status_code == 200
+
+    deselected = client.post(
+        f"/build-workbench/api/materials/{material_id}/deselect",
+        json={"stageSessionId": "stg_workbench_api", "ownerUserId": "owner-200"},
+        headers=owner_headers(token),
+    )
+
+    assert deselected.status_code == 200
+    assert deselected.json()["selectedMaterialIds"] == []
+    assert deselected.json()["messageAttachments"] == []
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        assert record.workspace["buildWorkbench"]["selectedMaterialIds"] == []
+        assert record.workspace["buildWorkbench"]["messageAttachments"] == []
+
+    removed = client.request(
+        "DELETE",
+        f"/build-workbench/api/materials/{material_id}",
+        json={"stageSessionId": "stg_workbench_api", "ownerUserId": "owner-200"},
+        headers=owner_headers(token),
+    )
+
+    assert removed.status_code == 200
+    assert removed.json() == {"ok": True, "materialId": material_id}
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        assert record.workspace["buildWorkbench"]["materials"] == []
+
+
+def test_workbench_remove_material_in_confirmed_draft_returns_409(tmp_path):
+    client = make_client(tmp_path)
+    create_stage_session(client)
+    token = issue_owner_token(client)
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        workspace = deepcopy(record.workspace)
+        workspace["draftVersions"] = [
+            {
+                "id": "draft_scn_1",
+                "draftType": "scenario",
+                "version": 1,
+                "status": "confirmed",
+                "materialRefs": ["mat_locked"],
+                "content": scenario_content(),
+            }
+        ]
+        workspace["buildWorkbench"]["materials"] = [
+            {"id": "mat_locked", "status": "stored"}
+        ]
+        record.workspace = workspace
+
+    response = client.request(
+        "DELETE",
+        "/build-workbench/api/materials/mat_locked",
+        json={"stageSessionId": "stg_workbench_api", "ownerUserId": "owner-200"},
+        headers=owner_headers(token),
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "material_in_use"
+
+
 def test_workbench_upload_scenario_package_registers_artifact(tmp_path):
     client = make_client(tmp_path)
     create_stage_session(client)
@@ -2565,6 +2644,8 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
     expected_api_exports = [
         "export async function sendWorkbenchMessage",
         "export async function uploadWorkbenchMaterial",
+        "export async function deselectWorkbenchMaterial",
+        "export async function removeWorkbenchMaterial",
         "export async function recordReviewBlockShown",
         "export async function recordReviewBlockDecision",
         "export async function createPatchProposal",
@@ -2580,6 +2661,8 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
     expected_endpoints = [
         '"/build-workbench/api/messages"',
         '"/build-workbench/api/materials/upload"',
+        '`/build-workbench/api/materials/${encodeURIComponent(materialId)}/deselect`',
+        '`/build-workbench/api/materials/${encodeURIComponent(materialId)}`',
         '`/build-workbench/api/review-blocks/${encodeURIComponent(reviewBlockId)}/shown`',
         '`/build-workbench/api/review-blocks/${encodeURIComponent(reviewBlockId)}/decision`',
         '"/build-workbench/api/patch-proposals"',
@@ -2596,6 +2679,8 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
     expected_app_calls = [
         "sendWorkbenchMessage(",
         "uploadWorkbenchMaterial(",
+        "deselectWorkbenchMaterial(",
+        "removeWorkbenchMaterial(",
         "recordReviewBlockShown(",
         "recordReviewBlockDecision(",
         "createPatchProposal(",
@@ -2626,6 +2711,10 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
     assert "请求 AI 映射" in inspector_source
     assert "校验" in inspector_source
     assert "onUpload" in material_source
+    assert "onDeselect" in material_source
+    assert "onRemove" in material_source
+    assert "取消选择" in material_source
+    assert "移除" in material_source
     assert "grid-auto-rows: minmax(min-content, max-content);" in styles_source
     assert "flex: 1 1 auto;" in styles_source
     assert "min-height: 168px;" in styles_source

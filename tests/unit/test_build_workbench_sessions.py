@@ -647,6 +647,39 @@ def test_stale_workspace_write_conflicts(tmp_path):
         )
 
 
+def test_touch_renews_material_retention(tmp_path):
+    engine = _create_engine(tmp_path)
+    service = BuildWorkbenchSessionService(engine)
+    entry = service.ensure_workbench("100", "200", COMMAND_TEXT, now=NOW)
+    workspace = deepcopy(_stage_session(engine, entry.stage_session_id).workspace)
+    workspace["buildWorkbench"]["materials"] = [
+        {
+            "id": "mat_1",
+            "status": "stored",
+            "retentionExpiresAt": "2026-06-26T00:00:00+00:00",
+        },
+        {
+            "id": "mat_2",
+            "status": "verified",
+            "retentionExpiresAt": "2026-06-27T00:00:00+00:00",
+        },
+    ]
+    service.save_active_workspace(entry.stage_session_id, workspace, now=NOW)
+
+    service.touch_active(entry.stage_session_id, now=NOW + timedelta(days=1))
+
+    refreshed = _stage_session(engine, entry.stage_session_id).workspace
+    session_data = refreshed["buildWorkbench"]["session"]
+    assert session_data["materialRetentionExpiresAt"] == "2026-07-26T00:00:00+00:00"
+    assert {
+        material["id"]: material["retentionExpiresAt"]
+        for material in refreshed["buildWorkbench"]["materials"]
+    } == {
+        "mat_1": "2026-07-26T00:00:00+00:00",
+        "mat_2": "2026-07-26T00:00:00+00:00",
+    }
+
+
 def test_direct_active_mutators_reject_idle_expired_workbench(tmp_path):
     engine = _create_engine(tmp_path)
     service = BuildWorkbenchSessionService(engine)
