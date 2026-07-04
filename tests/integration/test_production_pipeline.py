@@ -128,6 +128,33 @@ def test_private_prepare_reply_goes_private_through_production_pipeline(tmp_path
     )
 
 
+def test_unbound_private_message_gets_guidance_reply(tmp_path):
+    app = create_app(settings=make_settings(tmp_path))
+    service = RecordingStageSessionService(
+        StageSessionResult(public_replies=["准备入口已打开"])
+    )
+    app.state.stage_session_service = service
+    app.state.floor_runtime.stage_session_service = service
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
+        websocket.send_json(private_message(150, "我可以直接私聊吗？", user_id=201))
+        websocket.send_json(group_message(151, "/prepare world open a lobby", user_id=999))
+        guidance = websocket.receive_json()
+        first_group_ack = websocket.receive_json()
+        websocket.send_json(private_message(152, "还在吗？", user_id=201))
+        websocket.send_json(group_message(153, "/prepare world keep the lobby open", user_id=999))
+        second_group_ack = websocket.receive_json()
+
+    assert guidance["action"] == "send_private_msg"
+    assert guidance["params"]["user_id"] == 201
+    assert "/prepare world" in guidance["params"]["message"]
+    assert "/enter world" in guidance["params"]["message"]
+    assert first_group_ack["action"] == "send_group_msg"
+    assert "门已打开" in first_group_ack["params"]["message"]
+    assert second_group_ack["action"] == "send_group_msg"
+
+
 def test_x_card_via_websocket_pauses_and_blocks_settlement(tmp_path):
     app = make_memory_runtime_app(tmp_path)
     provider = RecordingProvider("〔公开〕Should not settle.")

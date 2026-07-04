@@ -198,6 +198,13 @@ def receive_run_public_output(websocket) -> dict:
     return websocket.receive_json()
 
 
+def assert_unbound_private_guidance(action: dict, user_id: int) -> None:
+    assert action["action"] == "send_private_msg"
+    assert action["params"]["user_id"] == user_id
+    assert "/prepare world" in action["params"]["message"]
+    assert "/enter world" in action["params"]["message"]
+
+
 def receive_run_public_private_outputs(websocket) -> tuple[dict, dict]:
     public, private = receive_run_outputs(websocket, 2)
     return public, private
@@ -733,10 +740,12 @@ def test_napcat_leave_releases_joined_seat_and_private_context(tmp_path):
                 "raw_message": "/join",
             }
         )
+        guidance = websocket.receive_json()
         rejoined = websocket.receive_json()
 
     assert left["action"] == "send_group_msg"
     assert "已离开座位 s1" in left["params"]["message"]
+    assert_unbound_private_guidance(guidance, 200)
     assert rejoined["params"]["message"].endswith("s1")
     assert app.state.floor_runtime.seats.binding_for_user(table_id, "200") is None
     assert app.state.floor_runtime.seats.binding_for_user(table_id, "201").seat_key == "s1"
@@ -858,6 +867,8 @@ def test_napcat_swap_transfers_joined_seat_to_mentioned_user(tmp_path):
                 "raw_message": "/go",
             }
         )
+        former_guidance = websocket.receive_json()
+        assert_unbound_private_guidance(former_guidance, 200)
         receive_run_public_output(websocket)
 
     assert swapped["action"] == "send_group_msg"
@@ -1048,6 +1059,8 @@ def test_napcat_swapped_seat_binding_survives_restart(tmp_path):
                 "raw_message": "/go",
             }
         )
+        former_guidance = websocket.receive_json()
+        assert_unbound_private_guidance(former_guidance, 200)
         receive_run_public_output(websocket)
 
     assert restarted_app.state.floor_runtime.messages["534"].table_id == table_id

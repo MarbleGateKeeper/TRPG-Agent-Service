@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+from trpg_service.adapters.napcat.onebot_api import onebot_action
 from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent, normalize_event
 from trpg_service.floor.commands import (
     entry_body,
@@ -18,6 +19,10 @@ from trpg_service.floor.worker import _contains_at_bot
 router = APIRouter()
 
 ENTRY_ACK = "门已打开，我已接住这段内容。"
+_UNBOUND_PRIVATE_GUIDANCE = (
+    "我还没有和你建立跑团上下文。请先在群里使用 /prepare world 参与准备，"
+    "或在开团后使用 /enter world 进入跑团，再来私聊我。"
+)
 
 logger = logging.getLogger(__name__)
 
@@ -185,6 +190,7 @@ async def napcat_websocket(websocket: WebSocket) -> None:
     scheduler = websocket.app.state.conversation_worker_scheduler
     runtime = websocket.app.state.floor_runtime
     token = dispatcher.attach(websocket)
+    guided_private_users: set[str] = set()
     try:
         pending_actions = getattr(runtime.outbox, "pending_actions", None)
         if pending_actions is not None:
@@ -211,6 +217,25 @@ async def napcat_websocket(websocket: WebSocket) -> None:
                 continue
             stage = _stage_for_event(runtime, normalized)
             if stage is None:
+                if (
+                    normalized.scope == "private"
+                    and normalized.user_id is not None
+                    and normalized.user_id not in guided_private_users
+                ):
+                    try:
+                        user_id = int(normalized.user_id)
+                    except ValueError:
+                        continue
+                    guided_private_users.add(normalized.user_id)
+                    await dispatcher.send_action(
+                        onebot_action(
+                            "send_private_msg",
+                            {
+                                "user_id": user_id,
+                                "message": _UNBOUND_PRIVATE_GUIDANCE,
+                            },
+                        )
+                    )
                 continue
             entry_text_body = entry_body(text)
             route_group_id = normalized.group_id
