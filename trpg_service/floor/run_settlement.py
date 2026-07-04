@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 import logging
 from pathlib import Path
 
@@ -201,15 +203,18 @@ class RunSettlementController:
         )
         actions: list[dict] = []
         if run_state_store is not None:
-            persisted = run_state_store.persist_turn(
-                run_id=context.run_id,
-                messages=persistence_messages,
-                envelopes=persistent_envelopes,
-                run_state_patch=run_turn_output.run_state_patch,
-                run_state_invariant_context=run_turn_output.run_state_invariant_context,
-                runtime_context_diagnostics=run_turn_output.runtime_context_diagnostics,
-                numeric_fallback_trace=run_turn_output.numeric_fallback_trace,
-                deliveries_with_actions=deliveries_with_actions,
+            persisted = await asyncio.to_thread(
+                partial(
+                    run_state_store.persist_turn,
+                    run_id=context.run_id,
+                    messages=persistence_messages,
+                    envelopes=persistent_envelopes,
+                    run_state_patch=run_turn_output.run_state_patch,
+                    run_state_invariant_context=run_turn_output.run_state_invariant_context,
+                    runtime_context_diagnostics=run_turn_output.runtime_context_diagnostics,
+                    numeric_fallback_trace=run_turn_output.numeric_fallback_trace,
+                    deliveries_with_actions=deliveries_with_actions,
+                )
             )
             if persisted is None or getattr(persisted, "held", False):
                 batcher.reopen(batch)

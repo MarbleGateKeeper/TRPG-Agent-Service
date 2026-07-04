@@ -174,7 +174,7 @@ class StageSessionService:
             ),
             native_tool_calls=_model_response_has_native_tool_calls(response),
         )
-        self._persist_workspace(stage_session_id, state)
+        await self._persist_workspace(stage_session_id, state)
         tool_results: list[StageToolResult] = []
         memory_guard_sent = False
         for _tool_round in range(self.max_tool_rounds):
@@ -239,7 +239,7 @@ class StageSessionService:
                             response
                         ),
                     )
-                    self._persist_workspace(stage_session_id, state)
+                    await self._persist_workspace(stage_session_id, state)
                     continue
                 break
             for tool_request in tool_requests:
@@ -255,7 +255,7 @@ class StageSessionService:
                     tool_result,
                     state,
                 )
-            self._persist_workspace(stage_session_id, state)
+            await self._persist_workspace(stage_session_id, state)
             self._refresh_conversation_health(stage_session_id, state)
             response = await self._complete_model(
                 stage_session_id,
@@ -275,7 +275,7 @@ class StageSessionService:
                 ),
                 native_tool_calls=_model_response_has_native_tool_calls(response),
             )
-            self._persist_workspace(stage_session_id, state)
+            await self._persist_workspace(stage_session_id, state)
         else:
             if _model_response_has_tool_request(response):
                 tool_result = _tool_budget_exhausted_result()
@@ -286,7 +286,7 @@ class StageSessionService:
                     tool_result,
                     state,
                 )
-                self._persist_workspace(stage_session_id, state)
+                await self._persist_workspace(stage_session_id, state)
                 response = await self._complete_model(
                     stage_session_id,
                     inbound,
@@ -305,7 +305,7 @@ class StageSessionService:
                     ),
                     native_tool_calls=_model_response_has_native_tool_calls(response),
                 )
-                self._persist_workspace(stage_session_id, state)
+                await self._persist_workspace(stage_session_id, state)
         result = self._result_from_model_response(
             stage_session_id,
             inbound.stage,
@@ -459,13 +459,17 @@ class StageSessionService:
     ) -> None:
         self._stage_store().persist_event(stage_session_id, kind, payload)
 
-    def _persist_workspace(
+    async def _persist_workspace(
         self,
         stage_session_id: str | None,
         state: StageSessionCallState,
     ) -> None:
         self._store_debug_snapshot(state)
-        self._stage_store().persist_workspace(stage_session_id, state)
+        await asyncio.to_thread(
+            self._stage_store().persist_workspace,
+            stage_session_id,
+            state,
+        )
 
     def _refresh_conversation_health(
         self,
@@ -629,9 +633,16 @@ class StageSessionService:
                 },
             )
         try:
-            payload = handler(request.payload, state.workspace)
-            if inspect.isawaitable(payload):
-                payload = await payload
+            if inspect.iscoroutinefunction(handler):
+                payload = await handler(request.payload, state.workspace)
+            else:
+                payload = await asyncio.to_thread(
+                    handler,
+                    request.payload,
+                    state.workspace,
+                )
+                if inspect.isawaitable(payload):
+                    payload = await payload
         except Exception as error:
             logger.warning(
                 "stage_session_tool_error stage=%s tool=%s requestId=%s errorType=%s",

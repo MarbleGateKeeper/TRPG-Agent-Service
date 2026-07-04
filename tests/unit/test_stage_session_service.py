@@ -1,6 +1,7 @@
 import asyncio
 import json
 import re
+import time
 
 import pytest
 from sqlalchemy import select
@@ -3035,6 +3036,60 @@ async def test_stage_session_injects_runtime_context_for_tools():
             "attachments": [],
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_slow_sync_tool_does_not_block_event_loop():
+    def slow_read_events(_request: dict, _workspace: dict) -> dict:
+        time.sleep(0.3)
+        return {"ok": True}
+
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {"id": "slow_1", "tool": "read_conversation_events"},
+                    ]
+                }
+            ),
+            "Slow tool finished.",
+        ]
+    )
+    service = InMemoryStageSessionService(
+        provider=provider,
+        tool_handlers={"read_conversation_events": slow_read_events},
+        max_tool_rounds=1,
+    )
+    ticks = []
+    done = asyncio.Event()
+
+    async def heartbeat() -> None:
+        while not done.is_set():
+            ticks.append(time.perf_counter())
+            await asyncio.sleep(0.05)
+        ticks.append(time.perf_counter())
+
+    heartbeat_task = asyncio.create_task(heartbeat())
+    await asyncio.sleep(0)
+    try:
+        await service.handle_inbound(
+            StageInbound(
+                stage="run-world",
+                scope="group",
+                text="Run the slow tool.",
+                group_id="100",
+                user_id="200",
+                message_id="m_slow_tool",
+                raw={},
+            )
+        )
+    finally:
+        done.set()
+        await heartbeat_task
+
+    max_gap = max(after - before for before, after in zip(ticks, ticks[1:], strict=False))
+    assert max_gap < 0.25
 
 
 @pytest.mark.asyncio

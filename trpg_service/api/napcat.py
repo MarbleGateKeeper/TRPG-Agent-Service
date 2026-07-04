@@ -1,3 +1,4 @@
+import asyncio
 import hmac
 import logging
 from uuid import uuid4
@@ -247,25 +248,27 @@ async def napcat_websocket(websocket: WebSocket) -> None:
                 private_stage = _private_stage_context(runtime, normalized.user_id)
                 if private_stage is not None and private_stage[1] == stage:
                     route_group_id = private_stage[0]
-            result = queue.enqueue_event(
-                platform="napcat",
-                scope=normalized.scope,
-                group_id=route_group_id,
-                user_id=normalized.user_id,
-                message_id=normalized.message_id or f"no_id_{uuid4().hex}",
-                text=queue_text_for_pacing(normalized.text),
-                route_stage=stage,
-                route_text=(
-                    normalized.text
-                    if is_build_workbench_entry(text)
-                    else entry_text_body if entry_text_body is not None else normalized.text
-                ),
-                raw=normalized.raw,
-                attachments=normalized.attachments,
-                conversation_key_override=_conversation_key_override(
-                    runtime,
-                    normalized,
-                    stage,
+            result = await asyncio.to_thread(
+                lambda: queue.enqueue_event(
+                    platform="napcat",
+                    scope=normalized.scope,
+                    group_id=route_group_id,
+                    user_id=normalized.user_id,
+                    message_id=normalized.message_id or f"no_id_{uuid4().hex}",
+                    text=queue_text_for_pacing(normalized.text),
+                    route_stage=stage,
+                    route_text=(
+                        normalized.text
+                        if is_build_workbench_entry(text)
+                        else entry_text_body if entry_text_body is not None else normalized.text
+                    ),
+                    raw=normalized.raw,
+                    attachments=normalized.attachments,
+                    conversation_key_override=_conversation_key_override(
+                        runtime,
+                        normalized,
+                        stage,
+                    ),
                 ),
             )
             if not result.is_new:

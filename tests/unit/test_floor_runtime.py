@@ -1,5 +1,6 @@
 from datetime import timedelta
 import json
+import threading
 import pytest
 from zipfile import ZipFile
 
@@ -158,6 +159,16 @@ class RecordingRunStateStore:
             held=False,
             outbox_actions=tuple(outbox_actions),
         )
+
+
+class ThreadRecordingRunStateStore(RecordingRunStateStore):
+    def __init__(self):
+        super().__init__()
+        self.persist_thread_ids = []
+
+    def persist_turn(self, *args, **kwargs):
+        self.persist_thread_ids.append(threading.get_ident())
+        return super().persist_turn(*args, **kwargs)
 
 
 class FailingRunStateStore(RecordingRunStateStore):
@@ -1812,6 +1823,24 @@ async def test_settle_after_safety_rewrite_only_uses_post_rewrite_messages():
     assert "I check the window instead." in prompt
     assert "I open the red door." not in prompt
     assert "改写" not in prompt
+
+
+@pytest.mark.asyncio
+async def test_settle_persist_runs_off_loop():
+    run_state_store = ThreadRecordingRunStateStore()
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": "〔公开〕Noted."}),
+        run_state_store=run_state_store,
+    )
+    main_thread_id = threading.get_ident()
+
+    await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
+    await runtime.handle_event(group_message("I open the red door.", user_id=200, message_id=301))
+    settled = await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
+
+    assert settled
+    assert run_state_store.persist_thread_ids
+    assert all(thread_id != main_thread_id for thread_id in run_state_store.persist_thread_ids)
 
 
 @pytest.mark.asyncio

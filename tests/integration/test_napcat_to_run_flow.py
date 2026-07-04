@@ -528,6 +528,7 @@ def test_diagnostics_endpoint_reports_stage_route_counts_without_qq_ids(tmp_path
                 "raw_message": "/prepare world keep route diagnostics private",
             }
         )
+        receive_stage_entry_outputs(websocket, group_id=991001)
 
     response = client.get("/diagnostics")
 
