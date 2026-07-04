@@ -24,7 +24,7 @@ class ConversationWorker:
     async def run_once(self, conversation_key: str, *, stage: str) -> bool:
         records = self.store.pending_for_conversation(conversation_key)
         current_stage = _route_stage(records, stage)
-        if current_stage in {"build-world", "prepare-world"}:
+        if current_stage == "prepare-world":
             private_stage_records = [
                 record for record in records if getattr(record, "scope", None) == "private"
             ]

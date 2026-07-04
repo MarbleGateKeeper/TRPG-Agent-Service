@@ -531,10 +531,7 @@ class FloorRuntime:
         group_id: str | None,
         stage: str,
     ) -> None:
-        if user_id is not None and group_id is not None and stage in {
-            "build-world",
-            "prepare-world",
-        }:
+        if user_id is not None and group_id is not None and stage == "prepare-world":
             self._stage_routing_controller.bind_private_stage(user_id, group_id, stage)
 
     def _clear_group_stage(

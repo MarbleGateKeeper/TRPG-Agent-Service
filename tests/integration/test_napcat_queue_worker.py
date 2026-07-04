@@ -18,6 +18,7 @@ def enqueue(
     message_id: str,
     text: str,
     *,
+    scope: str = "group",
     group_id: str = "100",
     user_id: str = "200",
     raw: dict | None = None,
@@ -26,8 +27,8 @@ def enqueue(
 ):
     return store.enqueue_event(
         platform="napcat",
-        scope="group",
-        group_id=group_id,
+        scope=scope,
+        group_id=group_id if scope == "group" else None,
         user_id=user_id,
         message_id=message_id,
         text=text,
@@ -120,6 +121,11 @@ class SlowFirstWaitArbiter:
         )
 
 
+class AlwaysWaitArbiter:
+    def decide(self, *, stage, busy, messages):
+        return PacingDecision("wait", "no_fast_private_build", [])
+
+
 @pytest.mark.asyncio
 async def test_worker_waits_when_arbiter_waits(tmp_path):
     store = make_store(tmp_path)
@@ -135,6 +141,33 @@ async def test_worker_waits_when_arbiter_waits(tmp_path):
     ]
     assert runtime.stage_calls == []
     assert dispatcher.sent == []
+
+
+@pytest.mark.asyncio
+async def test_worker_does_not_fast_path_private_build_stage_messages(tmp_path):
+    store = make_store(tmp_path)
+    created = enqueue(
+        store,
+        "m_private_build",
+        "continue privately",
+        scope="private",
+        route_stage="build-world",
+    )
+    runtime = FakeRuntime()
+    dispatcher = FakeDispatcher()
+
+    worker = ConversationWorker(
+        store=store,
+        runtime=runtime,
+        dispatcher=dispatcher,
+        arbiter=AlwaysWaitArbiter(),
+    )
+    progressed = await worker.run_once(created.conversation_key, stage="build-world")
+
+    assert progressed is False
+    assert runtime.stage_calls == []
+    assert dispatcher.sent == []
+    assert store.pending_for_conversation(created.conversation_key)
 
 
 @pytest.mark.asyncio
