@@ -1900,17 +1900,14 @@ async def test_stage_session_prompt_redacts_standalone_secret_phrases():
 
     assert "Keep the ritual notes." in prompt_text
     assert "[secret]" in prompt_text
-    for phrase in (
-        "owner token",
-        "api key",
-        "token",
-        "password",
-        "authorization",
-        "cookie",
-        "session key",
-        "access key",
-    ):
+    for phrase in ("owner token", "api key", "session key", "access key"):
         assert re.search(rf"\b{re.escape(phrase)}\b", prompt_text, re.IGNORECASE) is None
+    for ordinary_word in ("token", "password", "authorization", "cookie"):
+        assert re.search(
+            rf"\b{re.escape(ordinary_word)}\b",
+            prompt_text,
+            re.IGNORECASE,
+        )
     assert "tokenizer" in prompt_text
     assert "passwordless" in prompt_text
 

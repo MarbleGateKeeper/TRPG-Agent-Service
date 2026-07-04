@@ -26,10 +26,10 @@ _TEXT_URL_RE = re.compile(
     re.IGNORECASE,
 )
 _TEXT_PATH_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(?:"
+    r"(?<![A-Za-z0-9_一-鿿])(?:"
     r"[A-Za-z]:[\\/][^\s\]\)\"']+|"
     r"\\\\[^\s\]\)\"']+|"
-    r"/[^\s\]\)\"']+|"
+    r"/(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+|"
     r"\.{1,2}[\\/][^\s\]\)\"']+|"
     r"(?:[A-Za-z0-9._-]+[\\/])+(?:[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,16})"
     r")"
@@ -41,14 +41,13 @@ _SECRET_ASSIGNMENT_RE = re.compile(
     re.IGNORECASE,
 )
 _SECRET_NATURAL_RE = re.compile(
-    r"\b(?:owner[_\s-]?token|token|api[_\s-]?key|password|authorization|cookie|"
-    r"session[_\s-]?key|access[_\s-]?key)"
-    r"(?:\s+is|:)?\s+[^\s\]\),;.]+",
+    r"\b(?:owner[_\s-]?token|api[_\s-]?key|session[_\s-]?key|access[_\s-]?key)"
+    r"(?:\s+is|:)?\s+[^\s\]\),;.]+|"
+    r"\b(?:token|password|authorization|cookie)(?:\s+is|:)\s+[^\s\]\),;.]+",
     re.IGNORECASE,
 )
 _SECRET_STANDALONE_RE = re.compile(
-    r"\b(?:owner[_\s-]?token|api[_\s-]?key|session[_\s-]?key|access[_\s-]?key|"
-    r"token|password|authorization|cookie)\b",
+    r"\b(?:owner[_\s-]?token|api[_\s-]?key|session[_\s-]?key|access[_\s-]?key)\b",
     re.IGNORECASE,
 )
 _BW_TOKEN_RE = re.compile(r"\bbw_[A-Za-z0-9_-]+\b", re.IGNORECASE)

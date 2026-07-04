@@ -4,7 +4,8 @@ import re
 
 
 PATH_LIKE_RE = re.compile(
-    r"(^[A-Za-z]:[\\/])|(^/{1}[^/])|(^\.{1,2}[\\/])|(^\\\\)|[\\/]"
+    r"(^[A-Za-z]:[\\/])|(^/{1}[^/])|(^\.{1,2}[\\/])|(^\\\\)|"
+    r"((?:[A-Za-z0-9._-]+[\\/]){2,}[A-Za-z0-9._-]+)"
 )
 URL_LIKE_RE = re.compile(r"(^[a-z][a-z0-9+.-]*://)|(^www\.)", re.IGNORECASE)
 SECRET_LIKE_RE = re.compile(

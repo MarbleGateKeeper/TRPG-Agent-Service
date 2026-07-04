@@ -1,5 +1,6 @@
 from trpg_service.stage_sessions.prompting import (
     recent_event_prompt_view,
+    safe_inbound_text_for_prompt,
     workspace_prompt_view,
 )
 
@@ -118,3 +119,25 @@ def test_recent_event_view_can_include_bounded_model_reply_text():
     assert len(view["payload"]["text"]) <= 600
     assert view["payload"]["hasText"] is True
     assert view["payload"]["textLength"] > len(view["payload"]["text"])
+
+
+def test_cjk_slash_phrases_survive_sanitization():
+    for text in ["我用力量/敏捷双检定", "是/否都可以", "进度 1/2"]:
+        result = safe_inbound_text_for_prompt(text)
+        assert "[file]" not in result
+        assert result == text
+
+
+def test_real_paths_still_scrubbed():
+    for text in [
+        r"看 C:\Users\x\a.txt",
+        "读 /etc/passwd 内容",
+        "../secrets/key.pem",
+        "src/utils/helpers.py",
+    ]:
+        assert "[file]" in safe_inbound_text_for_prompt(text)
+
+
+def test_common_words_not_secret_scrubbed():
+    assert "[secret]" not in safe_inbound_text_for_prompt("the token of appreciation")
+    assert "[secret]" in safe_inbound_text_for_prompt("api_key=abc123def456")
