@@ -8,7 +8,6 @@ from trpg_service.build_workbench.playability import (
     playability_readiness,
 )
 
-
 RELAXED_SIGHTSEEING_OBLIGATIONS = {
     "artifact-readability",
     "comfort-rhythm",

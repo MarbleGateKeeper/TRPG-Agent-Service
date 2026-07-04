@@ -1,9 +1,16 @@
-import logging
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI
 
+from trpg_service.adapters.napcat.broker import NapCatActionBroker
+from trpg_service.adapters.napcat.dispatcher import NapCatActionDispatcher
+from trpg_service.ai.providers.factory import create_model_provider
+from trpg_service.ai.providers.metrics import (
+    InstrumentedModelProvider,
+    ModelProviderMetrics,
+)
 from trpg_service.api import (
     artifacts,
     build_workbench,
@@ -15,13 +22,6 @@ from trpg_service.api import (
     tables,
 )
 from trpg_service.api.auth import require_admin_token
-from trpg_service.adapters.napcat.broker import NapCatActionBroker
-from trpg_service.adapters.napcat.dispatcher import NapCatActionDispatcher
-from trpg_service.ai.providers.factory import create_model_provider
-from trpg_service.ai.providers.metrics import (
-    InstrumentedModelProvider,
-    ModelProviderMetrics,
-)
 from trpg_service.build_workbench.sessions import BuildWorkbenchSessionService
 from trpg_service.build_workbench.sweeper import sweep_once
 from trpg_service.config import Settings, resolve_web_search_openai_config
@@ -30,21 +30,21 @@ from trpg_service.diagnostics import (
     build_stage_session_diagnostics,
     storage_diagnostics,
 )
-from trpg_service.operational_reports import build_operational_reports
 from trpg_service.engine_bridge.rule_package import RulePackageVerificationBridge
 from trpg_service.engine_bridge.validate import ValidationBridge
-from trpg_service.logging_setup import configure_logging
 from trpg_service.floor.pacing import GmPacingArbiter, ModelPacingArbiter
 from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.floor.worker import ConversationWorker, ConversationWorkerScheduler
+from trpg_service.logging_setup import configure_logging
 from trpg_service.materials import ConfigurableWebSearcher
+from trpg_service.operational_reports import build_operational_reports
 from trpg_service.runners.runtime_context import budget_from_context_window
+from trpg_service.stage_sessions.artifact_delivery_tools import ArtifactDeliveryTools
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
 from trpg_service.stage_sessions.build_ledger_tools import StageBuildLedgerTools
 from trpg_service.stage_sessions.build_patch_tools import StageBuildPatchTools
 from trpg_service.stage_sessions.build_tools import StageBuildTools
 from trpg_service.stage_sessions.conversation_tools import StageConversationTools
-from trpg_service.stage_sessions.artifact_delivery_tools import ArtifactDeliveryTools
 from trpg_service.stage_sessions.material_tools import StageMaterialTools
 from trpg_service.stage_sessions.napcat_material_tools import NapCatMaterialTools
 from trpg_service.stage_sessions.prepare_bundle_tools import StagePrepareBundleTools
@@ -62,14 +62,13 @@ from trpg_service.stage_sessions.validation import StageJsonValidationBridge
 from trpg_service.stage_sessions.workspace_tools import StageWorkspaceTools
 from trpg_service.storage.artifact_paths import DatabaseArtifactPathResolver
 from trpg_service.storage.db import create_sqlite_engine, create_tables
-from trpg_service.storage.inbound_queue import InboundQueueStore
 from trpg_service.storage.inbound_events import SqliteInboundEventStore
+from trpg_service.storage.inbound_queue import InboundQueueStore
 from trpg_service.storage.outbox import SqliteOutbox
-from trpg_service.storage.runtime_context import NapCatBindingRuntimeContextResolver
 from trpg_service.storage.run_state_store import DatabaseRunStateStore
+from trpg_service.storage.runtime_context import NapCatBindingRuntimeContextResolver
 from trpg_service.storage.seat_bindings import SeatBindingStore
 from trpg_service.storage.stage_routes import StageRouteBindingStore
-
 
 logger = logging.getLogger(__name__)
 

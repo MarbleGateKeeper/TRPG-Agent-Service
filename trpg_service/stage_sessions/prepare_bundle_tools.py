@@ -1,17 +1,14 @@
-from dataclasses import dataclass
-
-from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
-from datetime import datetime, timezone
 import copy
 import json
-from pathlib import Path
 import re
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
 from uuid import uuid4
 from zipfile import BadZipFile
 
 from sqlalchemy.engine import Engine
 
-from trpg_service.artifacts.hashing import sha256_file
 from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
     ArtifactManifest,
@@ -27,34 +24,40 @@ from trpg_service.artifact_packages import (
     ReadProfile,
 )
 from trpg_service.artifact_packages.contracts import (
-    SCENARIO_TO_PREPARE_V2,
     PREPARED_SESSION_TO_RUN_V2,
+    SCENARIO_TO_PREPARE_V2,
     evaluate_contract,
     package_satisfies_contract,
 )
+from trpg_service.artifacts.hashing import sha256_file
 from trpg_service.runners.content_extensions import validate_content_extensions
 from trpg_service.runners.prepare_lobby import PrepareLobbyError, load_scenario_bundle_lobby
-from trpg_service.storage.artifact_paths import relative_artifact_path
-from trpg_service.storage.artifact_repository import artifact_abs_path
-from trpg_service.storage.db import session_scope
-from trpg_service.storage.models import ArtifactRecord
-from trpg_service.storage.repositories import add_artifact, get_artifact
 from trpg_service.stage_sessions.build_bundle_registration import stage_artifact_payload
-from trpg_service.stage_sessions.prepare_content_extension_state import (
-    prepare_content_extension_validation_state,
-)
 from trpg_service.stage_sessions.prepare_character_validation import (
     validate_confirmed_prepare_characters,
     validate_prepare_character_entry,
+)
+from trpg_service.stage_sessions.prepare_content_extension_state import (
+    prepare_content_extension_validation_state,
 )
 from trpg_service.stage_sessions.prepare_readiness import prepare_readiness_status
 from trpg_service.stage_sessions.prepare_safety import missing_private_safety_term_error
 from trpg_service.stage_sessions.prepare_state import (
     adapt_content_extensions_for_readiness as _adapt_content_extensions_for_readiness,
+)
+from trpg_service.stage_sessions.prepare_state import (
     request_string as _request_string,
+)
+from trpg_service.stage_sessions.prepare_state import (
     string_list as _string_list,
 )
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 from trpg_service.stage_sessions.workspace_tools import latest_draft_by_id
+from trpg_service.storage.artifact_paths import relative_artifact_path
+from trpg_service.storage.artifact_repository import artifact_abs_path
+from trpg_service.storage.db import session_scope
+from trpg_service.storage.models import ArtifactRecord
+from trpg_service.storage.repositories import add_artifact, get_artifact
 
 
 @dataclass
@@ -721,7 +724,7 @@ class StagePrepareBundleTools(ToolDefinitionProviderMixin):
             title=f"{safe_id} prepared session",
             stage=PackageStage(produced_by="prepare", handoff_to="run"),
             primary_member_id="session.public",
-            created_at=datetime.now(timezone.utc),
+            created_at=datetime.now(UTC),
             source={
                 "type": "prepare-world-stage",
                 "sourceArtifactId": source_artifact.id,

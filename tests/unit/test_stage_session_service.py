@@ -6,13 +6,14 @@ import time
 import pytest
 from sqlalchemy import select
 
+from tests.support.providers import FailingProvider, SequentialProvider
+from trpg_service.adapters.napcat.onebot_events import normalize_event
 from trpg_service.ai.providers.base import ModelResponse, ModelToolCall
 from trpg_service.ai.providers.fake import FakeModelProvider
-from trpg_service.adapters.napcat.onebot_events import normalize_event
-from trpg_service.stage_sessions.service import InMemoryStageSessionService
 from trpg_service.stage_sessions.profile_tools import StageProfileTools
-from trpg_service.stage_sessions.types import StageInbound
 from trpg_service.stage_sessions.profiles import StageProfileProvider
+from trpg_service.stage_sessions.service import InMemoryStageSessionService
+from trpg_service.stage_sessions.types import StageInbound
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import StageSessionRecord
 from trpg_service.storage.repositories import (
@@ -20,17 +21,6 @@ from trpg_service.storage.repositories import (
     get_or_create_stage_session,
     list_stage_session_events,
 )
-
-
-class SequentialProvider:
-    def __init__(self, responses: list[str]):
-        self.responses = responses
-        self.requests = []
-
-    async def complete(self, request):
-        self.requests.append(request)
-        index = min(len(self.requests) - 1, len(self.responses) - 1)
-        return ModelResponse(text=self.responses[index], raw={"index": index})
 
 
 class SequentialModelResponseProvider:
@@ -44,14 +34,6 @@ class SequentialModelResponseProvider:
         return self.responses[index]
 
 
-class FailingProvider:
-    def __init__(self, error: Exception):
-        self.error = error
-        self.requests = []
-
-    async def complete(self, request):
-        self.requests.append(request)
-        raise self.error
 
 
 class BlockingProvider:
@@ -78,7 +60,6 @@ class BlockingProvider:
             self.active_calls -= 1
 
 
-@pytest.mark.asyncio
 async def test_stage_session_public_interface_survives_internal_extraction():
     provider = SequentialProvider(
         [
@@ -103,7 +84,6 @@ async def test_stage_session_public_interface_survives_internal_extraction():
     assert result.audit_events == []
 
 
-@pytest.mark.asyncio
 async def test_stage_session_can_target_existing_session_by_id(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'explicit-stage-session.db'}")
     create_tables(engine)
@@ -207,7 +187,6 @@ async def test_stage_session_can_target_existing_session_by_id(tmp_path):
     }
 
 
-@pytest.mark.asyncio
 async def test_stage_session_explicit_id_and_legacy_route_share_lock(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'canonical-lock.db'}")
     create_tables(engine)
@@ -271,7 +250,6 @@ async def test_stage_session_explicit_id_and_legacy_route_share_lock(tmp_path):
     assert len(provider.requests) == 2
 
 
-@pytest.mark.asyncio
 async def test_stage_session_id_must_match_stage(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'explicit-stage-mismatch.db'}")
     create_tables(engine)
@@ -314,7 +292,6 @@ async def test_stage_session_id_must_match_stage(tmp_path):
     assert events == []
 
 
-@pytest.mark.asyncio
 async def test_stage_session_provider_failure_returns_controlled_error_and_event(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-provider-error.db'}")
     create_tables(engine)
@@ -360,7 +337,6 @@ async def test_stage_session_provider_failure_returns_controlled_error_and_event
     }
 
 
-@pytest.mark.asyncio
 async def test_stage_session_executes_tool_request_and_reprompts_with_result():
     tool_calls = []
 
@@ -431,7 +407,6 @@ async def test_stage_session_executes_tool_request_and_reprompts_with_result():
     ]
 
 
-@pytest.mark.asyncio
 async def test_stage_service_executes_native_tool_calls_before_fallback_json():
     class NativeThenFinalProvider:
         def __init__(self):
@@ -509,7 +484,6 @@ async def test_stage_service_executes_native_tool_calls_before_fallback_json():
     ]
 
 
-@pytest.mark.asyncio
 async def test_stage_service_executes_native_tool_calls_from_empty_text_response():
     provider = FakeModelProvider(
         {
@@ -569,7 +543,6 @@ def test_default_tool_rounds_is_five():
     assert service.max_tool_rounds == 5
 
 
-@pytest.mark.asyncio
 async def test_budget_exhaustion_gets_final_answer_pass():
     class BudgetExhaustionProvider:
         def __init__(self):
@@ -637,7 +610,6 @@ async def test_budget_exhaustion_gets_final_answer_pass():
     ) in final_prompt
 
 
-@pytest.mark.asyncio
 async def test_native_tool_calls_in_final_response_withheld():
     provider = SequentialModelResponseProvider(
         [
@@ -702,7 +674,6 @@ async def test_native_tool_calls_in_final_response_withheld():
     assert any(event["kind"] == "withheld-model-output" for event in service.events)
 
 
-@pytest.mark.asyncio
 async def test_tool_payload_ok_false_becomes_error_status():
     provider = SequentialModelResponseProvider(
         [
@@ -746,7 +717,6 @@ async def test_tool_payload_ok_false_becomes_error_status():
     assert event["payload"]["reason"] == "draft_validation_failed"
 
 
-@pytest.mark.asyncio
 async def test_tool_result_log_includes_reason_without_payload_secret(caplog):
     provider = SequentialModelResponseProvider(
         [
@@ -796,7 +766,6 @@ async def test_tool_result_log_includes_reason_without_payload_secret(caplog):
     assert "NeverLog raw draft secret" not in rendered
 
 
-@pytest.mark.asyncio
 async def test_tool_exception_message_is_not_persisted_or_prompted():
     provider = SequentialModelResponseProvider(
         [
@@ -850,7 +819,6 @@ async def test_tool_exception_message_is_not_persisted_or_prompted():
     assert "RuntimeError" in events
 
 
-@pytest.mark.asyncio
 async def test_fallback_tool_request_id_is_sanitized_before_errors_are_recorded(
     tmp_path,
     caplog,
@@ -945,7 +913,6 @@ async def test_fallback_tool_request_id_is_sanitized_before_errors_are_recorded(
         assert "sk-live-123" not in rendered
 
 
-@pytest.mark.asyncio
 async def test_stage_service_rejects_malformed_native_tool_call_without_exposing_raw_arguments(
     tmp_path,
 ):
@@ -1042,7 +1009,6 @@ async def test_stage_service_rejects_malformed_native_tool_call_without_exposing
     ]
 
 
-@pytest.mark.asyncio
 async def test_stage_service_withholds_text_from_native_tool_parse_failure_response(
     tmp_path,
 ):
@@ -1136,7 +1102,6 @@ async def test_stage_service_withholds_text_from_native_tool_parse_failure_respo
     )
 
 
-@pytest.mark.asyncio
 async def test_stage_service_sanitizes_provider_native_tool_parse_failure_metadata(
     tmp_path,
 ):
@@ -1263,7 +1228,6 @@ async def test_stage_service_sanitizes_provider_native_tool_parse_failure_metada
     ]
 
 
-@pytest.mark.asyncio
 async def test_stage_service_sanitizes_successful_native_tool_call_id(
     tmp_path,
 ):
@@ -1351,7 +1315,6 @@ async def test_stage_service_sanitizes_successful_native_tool_call_id(
     )
 
 
-@pytest.mark.asyncio
 async def test_stage_service_adds_safe_native_tool_contract_fields_and_overrides_unsafe_arguments():
     class NativeThenFinalProvider:
         def __init__(self):
@@ -1416,7 +1379,6 @@ async def test_stage_service_adds_safe_native_tool_contract_fields_and_overrides
     assert "bw_secret_native" not in json.dumps(calls, ensure_ascii=False)
 
 
-@pytest.mark.asyncio
 async def test_stage_session_awaits_async_tool_handler():
     async def fetch_napcat_material(request: dict, workspace: dict) -> dict:
         workspace.setdefault("materials", []).append(request["name"])
@@ -1464,7 +1426,6 @@ async def test_stage_session_awaits_async_tool_handler():
     assert "coroutine" not in second_prompt
 
 
-@pytest.mark.asyncio
 async def test_stage_session_runtime_context_includes_current_attachments():
     seen_contexts = []
 
@@ -1520,7 +1481,6 @@ async def test_stage_session_runtime_context_includes_current_attachments():
     ]
 
 
-@pytest.mark.asyncio
 async def test_stage_session_prompt_omits_unsafe_attachment_payload():
     provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
     service = InMemoryStageSessionService(provider=provider)
@@ -1576,7 +1536,6 @@ async def test_stage_session_prompt_omits_unsafe_attachment_payload():
     assert '"path"' not in prompt
 
 
-@pytest.mark.asyncio
 async def test_stage_session_prompt_sanitizes_normalized_attachment_text():
     provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
     service = InMemoryStageSessionService(provider=provider)
@@ -1644,7 +1603,6 @@ async def test_stage_session_prompt_sanitizes_normalized_attachment_text():
     assert "token=" not in prompt
 
 
-@pytest.mark.asyncio
 async def test_stage_session_prompt_redacts_plain_www_urls_in_text():
     provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
     service = InMemoryStageSessionService(provider=provider)
@@ -1684,7 +1642,6 @@ async def test_stage_session_prompt_redacts_plain_www_urls_in_text():
     assert "hidden" not in prompt
 
 
-@pytest.mark.asyncio
 async def test_stage_session_prompt_bounds_inbound_text_and_recent_event_text():
     provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
     service = InMemoryStageSessionService(provider=provider)
@@ -1728,7 +1685,6 @@ async def test_stage_session_prompt_bounds_inbound_text_and_recent_event_text():
     assert "结尾不应出现" not in recent_inbound_text
 
 
-@pytest.mark.asyncio
 async def test_recent_events_keep_last_two_model_reply_texts(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'recent-model-texts.db'}")
     create_tables(engine)
@@ -1787,7 +1743,6 @@ async def test_recent_events_keep_last_two_model_reply_texts(tmp_path):
     assert all(len(event["payload"]["text"]) <= 600 for event in model_events[-2:])
 
 
-@pytest.mark.asyncio
 async def test_stage_session_prompt_redacts_non_windows_local_paths_in_text():
     provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
     service = InMemoryStageSessionService(provider=provider)
@@ -1831,7 +1786,6 @@ async def test_stage_session_prompt_redacts_non_windows_local_paths_in_text():
     assert "(/tmp/secret-map.png)" not in prompt
 
 
-@pytest.mark.asyncio
 async def test_stage_session_prompt_redacts_natural_language_secrets_and_relative_files():
     provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
     service = InMemoryStageSessionService(provider=provider)
@@ -1873,7 +1827,6 @@ async def test_stage_session_prompt_redacts_natural_language_secrets_and_relativ
     assert "private/notes.md" not in prompt
 
 
-@pytest.mark.asyncio
 async def test_stage_session_prompt_redacts_standalone_secret_phrases():
     provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
     service = InMemoryStageSessionService(provider=provider)
@@ -1917,7 +1870,6 @@ async def test_stage_session_prompt_redacts_standalone_secret_phrases():
     assert "passwordless" in prompt_text
 
 
-@pytest.mark.asyncio
 async def test_stage_session_prompt_redacts_spaced_secret_assignments():
     provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
     service = InMemoryStageSessionService(provider=provider)
@@ -1958,7 +1910,6 @@ async def test_stage_session_prompt_redacts_spaced_secret_assignments():
     assert "authorization=Bearer abc123" not in prompt_text
 
 
-@pytest.mark.asyncio
 async def test_stage_session_prompt_redacts_hyphen_and_underscore_api_key_phrases():
     provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
     service = InMemoryStageSessionService(provider=provider)
@@ -1997,7 +1948,6 @@ async def test_stage_session_prompt_redacts_hyphen_and_underscore_api_key_phrase
     assert "passwordless" in prompt_text
 
 
-@pytest.mark.asyncio
 async def test_build_workbench_selected_materials_enter_prompt():
     provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
     service = InMemoryStageSessionService(provider=provider)
@@ -2027,7 +1977,6 @@ async def test_build_workbench_selected_materials_enter_prompt():
     assert '"selectedMaterialIds":["mat_1"]' in prompt
 
 
-@pytest.mark.asyncio
 async def test_build_workbench_prompt_bounds_selected_metadata():
     provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
     service = InMemoryStageSessionService(provider=provider)
@@ -2083,7 +2032,6 @@ async def test_build_workbench_prompt_bounds_selected_metadata():
     assert "five.txt" not in prompt
 
 
-@pytest.mark.asyncio
 async def test_build_workbench_prompt_drops_secret_like_selected_ids():
     provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
     service = InMemoryStageSessionService(provider=provider)
@@ -2160,7 +2108,6 @@ async def test_build_workbench_prompt_drops_secret_like_selected_ids():
     assert '"selectedMaterialIds":["mat_safe","mat_safe-ref_2"]' in workspace_prompt
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "review_block_id",
     ["rb:owner_token:abc123", "rb:api_key:abc123"],
@@ -2199,7 +2146,6 @@ async def test_build_workbench_prompt_drops_secret_like_review_block_id(
     assert '"selectedMaterialIds":["mat_safe"]' in inbound_prompt
 
 
-@pytest.mark.asyncio
 async def test_stage_session_prompt_omits_unsafe_raw_payload():
     provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
     service = InMemoryStageSessionService(provider=provider)
@@ -2237,7 +2183,6 @@ async def test_stage_session_prompt_omits_unsafe_raw_payload():
     assert "ownerToken" not in prompt
 
 
-@pytest.mark.asyncio
 async def test_stage_session_returns_unknown_tool_as_controlled_tool_error():
     provider = SequentialProvider(
         [
@@ -2277,7 +2222,6 @@ async def test_stage_session_returns_unknown_tool_as_controlled_tool_error():
     assert "select_scenario_bundle" in second_prompt
 
 
-@pytest.mark.asyncio
 async def test_stage_session_prompt_lists_available_tools_and_call_format():
     provider = SequentialProvider(["I can continue naturally."])
     service = InMemoryStageSessionService(
@@ -2306,7 +2250,6 @@ async def test_stage_session_prompt_lists_available_tools_and_call_format():
     assert "update_workspace_summary" in system_prompt
 
 
-@pytest.mark.asyncio
 async def test_stage_session_prompt_explains_conversation_health_summary_duty():
     provider = SequentialProvider(["I can continue naturally."])
     service = InMemoryStageSessionService(provider=provider)
@@ -2330,7 +2273,6 @@ async def test_stage_session_prompt_explains_conversation_health_summary_duty():
     assert "Do not ask players to run summary commands" in system_prompt
 
 
-@pytest.mark.asyncio
 async def test_stage_session_prompt_includes_compact_tool_specs():
     provider = SequentialProvider(["I can continue naturally."])
     service = InMemoryStageSessionService(
@@ -2378,7 +2320,6 @@ async def test_stage_session_prompt_includes_compact_tool_specs():
     assert "Choose them yourself." in system_prompt
 
 
-@pytest.mark.asyncio
 async def test_stage_session_prompt_only_lists_tools_available_to_current_stage():
     provider = SequentialProvider(["I can continue naturally."])
     service = InMemoryStageSessionService(
@@ -2419,7 +2360,6 @@ async def test_stage_session_prompt_only_lists_tools_available_to_current_stage(
     assert "read_relevant_scenario_slice" not in system_prompt
 
 
-@pytest.mark.asyncio
 async def test_stage_session_rejects_tool_unavailable_to_current_stage_without_mutation():
     provider = SequentialProvider(
         [
@@ -2472,7 +2412,6 @@ async def test_stage_session_rejects_tool_unavailable_to_current_stage_without_m
     assert "build-world" in second_prompt
 
 
-@pytest.mark.asyncio
 async def test_stage_session_rejects_build_canon_report_tool_from_prepare_stage():
     provider = SequentialProvider(
         [
@@ -2528,7 +2467,6 @@ async def test_stage_session_rejects_build_canon_report_tool_from_prepare_stage(
     assert "prepare-world" in second_prompt
 
 
-@pytest.mark.asyncio
 async def test_stage_session_workspace_prompt_redacts_private_safety_terms():
     provider = SequentialProvider(["Safety noted without public details."])
     service = InMemoryStageSessionService(provider=provider)
@@ -2585,7 +2523,6 @@ async def test_stage_session_workspace_prompt_redacts_private_safety_terms():
     assert "body possession" not in workspace_prompt
 
 
-@pytest.mark.asyncio
 async def test_prepare_prompt_includes_extensions_and_gen_setup():
     provider = SequentialProvider(["Prepare state visible."])
     service = InMemoryStageSessionService(provider=provider)
@@ -2651,7 +2588,6 @@ async def test_prepare_prompt_includes_extensions_and_gen_setup():
     ]
 
 
-@pytest.mark.asyncio
 async def test_stage_session_workspace_prompt_sanitizes_material_index_entries():
     provider = SequentialProvider(["Material index checked."])
     service = InMemoryStageSessionService(provider=provider)
@@ -2749,7 +2685,6 @@ async def test_stage_session_workspace_prompt_sanitizes_material_index_entries()
     assert "sourceEventIds" not in workspace_prompt
 
 
-@pytest.mark.asyncio
 async def test_stage_session_workspace_prompt_sanitizes_memory_text_lanes():
     provider = SequentialProvider(["Workspace memory checked."])
     service = InMemoryStageSessionService(provider=provider)
@@ -2835,7 +2770,6 @@ async def test_stage_session_workspace_prompt_sanitizes_memory_text_lanes():
     assert len(workspace_payload["workspaceIndex"]["decisions"][0]["summary"]) <= 2048
 
 
-@pytest.mark.asyncio
 async def test_stage_session_prompt_includes_matching_skill_profile(tmp_path):
     source = tmp_path / "skill-source"
     for stage, body in {
@@ -2872,7 +2806,6 @@ async def test_stage_session_prompt_includes_matching_skill_profile(tmp_path):
     assert "RUN WORLD PROFILE" not in system_prompt
 
 
-@pytest.mark.asyncio
 async def test_system_prompt_contains_reference_directory_not_content(tmp_path):
     source = tmp_path / "skill-source"
     for stage, body in {
@@ -2933,7 +2866,6 @@ async def test_system_prompt_contains_reference_directory_not_content(tmp_path):
     assert "RUN SESSION STATE REFERENCE" not in system_prompt
 
 
-@pytest.mark.asyncio
 async def test_read_stage_reference_tool_returns_bounded_content(tmp_path):
     source = tmp_path / "skill-source"
     skill_dir = source / "skills" / "build-world"
@@ -2993,7 +2925,6 @@ async def test_read_stage_reference_tool_returns_bounded_content(tmp_path):
     assert event["payload"]["truncated"] is True
 
 
-@pytest.mark.asyncio
 async def test_stage_session_injects_runtime_context_for_tools():
     seen_contexts = []
 
@@ -3042,7 +2973,6 @@ async def test_stage_session_injects_runtime_context_for_tools():
     ]
 
 
-@pytest.mark.asyncio
 async def test_debug_snapshots_default_off_and_can_be_enabled():
     def record_note(request: dict, workspace: dict) -> dict:
         workspace.setdefault("notes", []).append(request["note"])
@@ -3134,7 +3064,6 @@ def test_session_lock_cache_prunes_unlocked_entries():
     assert len(service.session_locks) <= 512
 
 
-@pytest.mark.asyncio
 async def test_slow_sync_tool_does_not_block_event_loop():
     def slow_read_events(_request: dict, _workspace: dict) -> dict:
         time.sleep(0.3)
@@ -3188,7 +3117,6 @@ async def test_slow_sync_tool_does_not_block_event_loop():
     assert max_gap < 0.25
 
 
-@pytest.mark.asyncio
 async def test_stage_session_parses_structured_public_private_and_audit_deliveries():
     provider = SequentialProvider(
         [
@@ -3251,7 +3179,6 @@ async def test_stage_session_parses_structured_public_private_and_audit_deliveri
     ]
 
 
-@pytest.mark.asyncio
 async def test_stage_session_resolves_private_delivery_by_prepare_seat_binding():
     provider = SequentialProvider(
         [
@@ -3292,7 +3219,6 @@ async def test_stage_session_resolves_private_delivery_by_prepare_seat_binding()
     assert result.audit_events == []
 
 
-@pytest.mark.asyncio
 async def test_stage_session_withholds_unroutable_private_delivery():
     provider = SequentialProvider(
         [

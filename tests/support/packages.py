@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -19,8 +19,7 @@ from trpg_service.artifact_packages import (
     ReadProfile,
 )
 
-
-_CREATED_AT = datetime(2026, 7, 3, tzinfo=timezone.utc)
+_CREATED_AT = datetime(2026, 7, 3, tzinfo=UTC)
 
 
 def write_v2_scenario_package(

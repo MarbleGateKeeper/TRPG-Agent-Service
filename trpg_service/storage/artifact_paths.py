@@ -3,8 +3,8 @@ from pathlib import Path, PurePosixPath
 
 from sqlalchemy.engine import Engine
 
-from trpg_service.storage.db import session_scope
 from trpg_service.storage.artifact_repository import artifact_abs_path, get_artifact
+from trpg_service.storage.db import session_scope
 
 
 @dataclass(frozen=True)

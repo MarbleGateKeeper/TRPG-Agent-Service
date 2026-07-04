@@ -1,3 +1,8 @@
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from zipfile import ZipFile
+
 from tests.support.artifact_package_compat import (
     ArtifactManifest,
     ArtifactMember,
@@ -5,11 +10,7 @@ from tests.support.artifact_package_compat import (
     VisibilityPolicy,
     VisibilityRule,
 )
-import json
-from datetime import datetime, timezone
-from pathlib import Path
-from zipfile import ZipFile
-
+from tests.support.packages import write_v2_scenario_package
 from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
     ArtifactPackageWriter,
@@ -17,13 +18,12 @@ from trpg_service.artifact_packages import (
 )
 from trpg_service.runners.runtime_context import TOOL_RESULT_TRUNCATED
 from trpg_service.stage_sessions.material_tools import (
-    StageMaterialTools,
     _BUNDLE_TEXT_MEMBER_LIMIT,
+    StageMaterialTools,
 )
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
-from tests.support.packages import write_v2_scenario_package
 
 
 def add_text_artifact(engine, path: Path, source: dict | None = None) -> str:
@@ -232,7 +232,7 @@ def write_v1_scenario_package(root: Path) -> Path:
             title="Dragon Gate",
             stage=PackageStage(produced_by="build", handoff_to="prepare"),
             primary_member_id="scenario.main",
-            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+            created_at=datetime(2026, 6, 28, tzinfo=UTC),
             source={"stageSessionId": "stg_1", "groupId": "100", "ownerUserId": "200"},
             capabilities={"canPrepare": True, "canRun": False},
             dependencies=[],
@@ -282,7 +282,7 @@ def write_v1_large_json_package(
             title="Large JSON Scenario",
             stage=PackageStage(produced_by="build", handoff_to="prepare"),
             primary_member_id=member_id,
-            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+            created_at=datetime(2026, 6, 28, tzinfo=UTC),
             source={
                 "stageSessionId": "stg_large",
                 "groupId": "100",
@@ -340,7 +340,7 @@ def write_v1_binary_package(root: Path) -> Path:
             title="Binary Scenario",
             stage=PackageStage(produced_by="build", handoff_to="prepare"),
             primary_member_id="scenario.binary",
-            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+            created_at=datetime(2026, 6, 28, tzinfo=UTC),
             source={
                 "stageSessionId": "stg_binary",
                 "groupId": "100",
@@ -389,7 +389,7 @@ def write_v1_prepared_package_with_private_seat(root: Path) -> Path:
             title="Dragon Gate Prepared Session",
             stage=PackageStage(produced_by="prepare", handoff_to="run"),
             primary_member_id="session.public",
-            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+            created_at=datetime(2026, 6, 28, tzinfo=UTC),
             source={"stageSessionId": "stg_2", "groupId": "100", "ownerUserId": "200"},
             capabilities={"canPrepare": False, "canRun": True},
             dependencies=[],
@@ -1737,7 +1737,7 @@ def test_list_artifact_candidates_returns_safe_recent_contract_matches(tmp_path)
             "handoffTo": "prepare",
             "primary": {"role": "scenario", "file": "old.scn.json"},
         },
-        created_at=datetime(2026, 6, 28, 12, 0, tzinfo=timezone.utc),
+        created_at=datetime(2026, 6, 28, 12, 0, tzinfo=UTC),
     )
     add_contract_artifact(
         engine,
@@ -1751,7 +1751,7 @@ def test_list_artifact_candidates_returns_safe_recent_contract_matches(tmp_path)
             "handoffTo": "run",
             "primary": {"role": "session", "file": "prepared.session.json"},
         },
-        created_at=datetime(2026, 6, 28, 12, 1, tzinfo=timezone.utc),
+        created_at=datetime(2026, 6, 28, 12, 1, tzinfo=UTC),
     )
     add_contract_artifact(
         engine,
@@ -1765,7 +1765,7 @@ def test_list_artifact_candidates_returns_safe_recent_contract_matches(tmp_path)
             "handoffTo": "prepare",
             "primary": {"role": "scenario", "file": "new.scn.json"},
         },
-        created_at=datetime(2026, 6, 28, 12, 2, tzinfo=timezone.utc),
+        created_at=datetime(2026, 6, 28, 12, 2, tzinfo=UTC),
     )
     tools = StageMaterialTools(engine=engine)
 
@@ -1847,7 +1847,7 @@ def test_list_artifact_candidates_filters_stage_artifacts_from_other_groups(tmp_
         path=str(tmp_path / "global.scenario-bundle.zip"),
         manifest=manifest,
         source={"type": "imported-local", "sourcePath": "memory://global"},
-        created_at=datetime(2026, 6, 28, 12, 0, tzinfo=timezone.utc),
+        created_at=datetime(2026, 6, 28, 12, 0, tzinfo=UTC),
     )
     add_contract_artifact(
         engine,
@@ -1861,7 +1861,7 @@ def test_list_artifact_candidates_filters_stage_artifacts_from_other_groups(tmp_
             "groupId": "999",
             "userId": "900",
         },
-        created_at=datetime(2026, 6, 28, 12, 1, tzinfo=timezone.utc),
+        created_at=datetime(2026, 6, 28, 12, 1, tzinfo=UTC),
     )
     add_contract_artifact(
         engine,
@@ -1875,7 +1875,7 @@ def test_list_artifact_candidates_filters_stage_artifacts_from_other_groups(tmp_
             "groupId": "100",
             "userId": "200",
         },
-        created_at=datetime(2026, 6, 28, 12, 2, tzinfo=timezone.utc),
+        created_at=datetime(2026, 6, 28, 12, 2, tzinfo=UTC),
     )
     tools = StageMaterialTools(engine=engine)
     workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}

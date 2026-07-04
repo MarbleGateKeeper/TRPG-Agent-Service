@@ -2,7 +2,6 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 
-
 STAGE_PROFILE_REFERENCE_ALLOWLIST: dict[str, tuple[str, ...]] = {
     "build-world": (
         "onboarding.md",

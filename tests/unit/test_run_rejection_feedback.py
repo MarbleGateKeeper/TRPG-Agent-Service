@@ -1,4 +1,3 @@
-import pytest
 
 from tests.unit.test_run_artifacts import (
     base_run_state,
@@ -104,7 +103,6 @@ def test_last_turn_validation_is_not_public_state(
     assert "lastTurnValidation" not in package["public_state"]
 
 
-@pytest.mark.asyncio
 async def test_last_turn_validation_is_injected_into_next_turn_prompt(
     db_session,
     artifact_root,

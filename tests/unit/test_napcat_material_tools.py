@@ -1,4 +1,3 @@
-import pytest
 
 from trpg_service.stage_sessions.napcat_material_tools import NapCatMaterialTools
 
@@ -82,7 +81,6 @@ def test_list_message_attachments_reads_runtime_context_only():
     assert "rawData" not in str(result)
 
 
-@pytest.mark.asyncio
 async def test_import_message_attachment_registers_controlled_material():
     broker = FakeBroker()
     tools = NapCatMaterialTools(broker)
@@ -117,7 +115,6 @@ async def test_import_message_attachment_registers_controlled_material():
     assert "C:/NapCat" not in str(result)
 
 
-@pytest.mark.asyncio
 async def test_list_group_files_uses_current_group_and_filters_query():
     broker = FakeBroker()
     tools = NapCatMaterialTools(broker)
@@ -144,7 +141,6 @@ async def test_list_group_files_uses_current_group_and_filters_query():
     }
 
 
-@pytest.mark.asyncio
 async def test_fetch_group_file_registers_url_material_without_local_path():
     broker = FakeBroker()
     tools = NapCatMaterialTools(broker)
@@ -172,7 +168,6 @@ async def test_fetch_group_file_registers_url_material_without_local_path():
     assert "C:/NapCat" not in str(result)
 
 
-@pytest.mark.asyncio
 async def test_group_file_tools_require_group_context():
     tools = NapCatMaterialTools(FakeBroker())
 

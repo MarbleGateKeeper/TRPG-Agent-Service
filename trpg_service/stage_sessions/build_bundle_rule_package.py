@@ -1,14 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 import hashlib
 import json
-from pathlib import Path
-from pathlib import PurePosixPath
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile
-from zipfile import ZIP_DEFLATED
-from zipfile import ZipFile
-
+from zipfile import ZIP_DEFLATED, ZipFile
 
 MAX_RULE_PACKAGE_REPORT_ERRORS = 10
 MAX_RULE_PACKAGE_REPORT_ERROR_LENGTH = 300

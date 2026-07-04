@@ -6,9 +6,10 @@ import json
 import os
 import re
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from trpg_service.artifact_packages.models import (
@@ -16,7 +17,6 @@ from trpg_service.artifact_packages.models import (
     ArtifactPackageSpec,
 )
 from trpg_service.artifact_packages.paths import validate_file_name, validate_member_path
-
 
 _ORPHAN_TEMP_GLOB = "*.artifact-package.zip.*.tmp"
 _ZIP_ENTRY_DATE_TIME = (1980, 1, 1, 0, 0, 0)

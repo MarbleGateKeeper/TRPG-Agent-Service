@@ -33,7 +33,9 @@ from trpg_service.storage.audit_sanitize import (
     _run_state_invariant_context,
     _safe_numeric_fallback_trace,
     _safe_runtime_context_diagnostics,
-    _safe_state_evolution,
+)
+from trpg_service.storage.audit_sanitize import (
+    _safe_state_evolution as _safe_state_evolution,
 )
 from trpg_service.storage.history_folding import (
     _RUN_HISTORY_KEEP_WINDOW,
@@ -52,16 +54,22 @@ from trpg_service.storage.repositories import (
     get_run,
     get_table,
 )
+
 # Source-level handoff guard: run-state packages still use ArtifactPackageWriter.
 from trpg_service.storage.run_package_assembly import (
     _append_private_package_logs,
-    _merge_or_passthrough_run_state,
     _read_current_run_artifact,
     _write_run_state_package,
-    merge_run_state_from_package,
-    split_run_state_for_package,
 )
-
+from trpg_service.storage.run_package_assembly import (
+    _merge_or_passthrough_run_state as _merge_or_passthrough_run_state,
+)
+from trpg_service.storage.run_package_assembly import (
+    merge_run_state_from_package as merge_run_state_from_package,
+)
+from trpg_service.storage.run_package_assembly import (
+    split_run_state_for_package as split_run_state_for_package,
+)
 
 logger = logging.getLogger(__name__)
 

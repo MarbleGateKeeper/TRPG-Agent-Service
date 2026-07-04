@@ -1,8 +1,7 @@
-from collections.abc import Callable
 import json
+from collections.abc import Callable
 
 import httpx
-
 
 PostJson = Callable[[str, dict, dict, float], dict]
 

@@ -1,8 +1,7 @@
+import json
 from dataclasses import dataclass
 
 from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
-import json
-
 from trpg_service.stage_sessions.workspace_state import build_workspace
 
 

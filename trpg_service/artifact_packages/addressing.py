@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from trpg_service.artifact_packages.models import capability_member_id
 
-
 PREPARED_SESSION_KEYS = {
     "session": ("preparedSession", "sessionMemberId"),
     "scenario": ("preparedSession", "scenarioMemberId"),

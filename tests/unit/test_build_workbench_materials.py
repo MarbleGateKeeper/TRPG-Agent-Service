@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from io import BytesIO
 import hashlib
 import json
+from datetime import UTC, datetime
+from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
 
+from tests.support.packages import write_v2_prepared_session_package
 from trpg_service.build_workbench.materials import (
     BuildWorkbenchMaterialService,
     deselect_material,
@@ -16,10 +17,8 @@ from trpg_service.build_workbench.materials import (
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord, StageSessionRecord
 from trpg_service.storage.repositories import add_artifact
-from tests.support.packages import write_v2_prepared_session_package
 
-
-NOW = datetime(2026, 6, 26, 9, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 6, 26, 9, 0, tzinfo=UTC)
 
 
 class FakeValidationBridge:

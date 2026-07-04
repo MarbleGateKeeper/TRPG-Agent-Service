@@ -1,7 +1,5 @@
 import asyncio
 
-import pytest
-
 from trpg_service.adapters.napcat.broker import NapCatActionBroker
 
 
@@ -19,7 +17,6 @@ class FakeDispatcher:
         )()
 
 
-@pytest.mark.asyncio
 async def test_broker_resolves_response_by_echo():
     dispatcher = FakeDispatcher()
     broker = NapCatActionBroker(dispatcher, default_timeout_sec=1)
@@ -48,7 +45,6 @@ async def test_broker_resolves_response_by_echo():
     assert broker.pending_count == 0
 
 
-@pytest.mark.asyncio
 async def test_broker_reports_send_failure():
     broker = NapCatActionBroker(FakeDispatcher(ok=False), default_timeout_sec=1)
 
@@ -58,7 +54,6 @@ async def test_broker_reports_send_failure():
     assert broker.pending_count == 0
 
 
-@pytest.mark.asyncio
 async def test_broker_reports_timeout_and_clears_pending():
     broker = NapCatActionBroker(FakeDispatcher(), default_timeout_sec=0.01)
 
@@ -69,7 +64,6 @@ async def test_broker_reports_timeout_and_clears_pending():
     assert broker.pending_count == 0
 
 
-@pytest.mark.asyncio
 async def test_broker_reports_napcat_error_response():
     dispatcher = FakeDispatcher()
     broker = NapCatActionBroker(dispatcher, default_timeout_sec=1)
@@ -97,7 +91,6 @@ async def test_broker_reports_napcat_error_response():
     }
 
 
-@pytest.mark.asyncio
 async def test_broker_fail_all_resolves_pending_calls():
     dispatcher = FakeDispatcher()
     broker = NapCatActionBroker(dispatcher, default_timeout_sec=1)

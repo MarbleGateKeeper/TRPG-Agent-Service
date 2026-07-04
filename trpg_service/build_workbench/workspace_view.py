@@ -5,7 +5,6 @@ import json
 
 from trpg_service.stage_sessions.workspace_state import build_workbench, draft_versions
 
-
 PRODUCT_TYPES = ("scenario", "background-package", "rule-package")
 
 SCENARIO_REQUIRED_BLOCKS = (

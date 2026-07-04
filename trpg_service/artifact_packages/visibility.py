@@ -6,7 +6,6 @@ from trpg_service.artifact_packages.models import (
     MemberAudience,
 )
 
-
 PRIVILEGED_ROLES = frozenset({"service", "audit", "gm"})
 
 

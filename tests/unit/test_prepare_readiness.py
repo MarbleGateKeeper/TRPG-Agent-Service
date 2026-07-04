@@ -5,7 +5,6 @@ from types import SimpleNamespace
 
 from trpg_service.stage_sessions.prepare_readiness import prepare_readiness_status
 
-
 REQUIRED_TOP_LEVEL_FIELDS = {
     "ok",
     "ready",

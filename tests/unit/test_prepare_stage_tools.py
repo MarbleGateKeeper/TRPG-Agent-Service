@@ -1,3 +1,6 @@
+from datetime import UTC, datetime
+from pathlib import Path
+
 from tests.support.artifact_package_compat import (
     ArtifactManifest,
     ArtifactMember,
@@ -5,9 +8,6 @@ from tests.support.artifact_package_compat import (
     VisibilityPolicy,
     VisibilityRule,
 )
-from datetime import datetime, timezone
-from pathlib import Path
-
 from trpg_service.artifact_packages import (
     ArtifactPackageWriter,
     PackageStage,
@@ -58,7 +58,7 @@ def write_scenario_package(
         title=scenario_id,
         stage=PackageStage(produced_by="build", handoff_to="prepare"),
         primary_member_id="scenario.main",
-        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        created_at=datetime(2026, 6, 28, tzinfo=UTC),
         source={"type": "test", "groupId": "100", "ownerUserId": "200"},
         capabilities={
             "scenario": {

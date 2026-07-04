@@ -2,7 +2,6 @@ from pathlib import Path
 
 from trpg_service.engine_bridge.rule_package import RulePackageVerificationBridge
 
-
 CAPTURE_LIMIT = 32768
 TRUNCATION_MARKER = "... [truncated]"
 

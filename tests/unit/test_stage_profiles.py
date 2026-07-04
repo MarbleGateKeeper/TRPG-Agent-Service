@@ -145,7 +145,7 @@ def test_profile_provider_ignores_missing_allowlisted_references(tmp_path):
         {
             "name": "canon-fidelity.md",
             "firstHeading": "",
-            "sizeBytes": len("build canon reference".encode("utf-8")),
+            "sizeBytes": len(b"build canon reference"),
         }
     ]
 
@@ -165,7 +165,7 @@ def test_reference_index_lists_names_without_content(tmp_path):
         {
             "name": "onboarding.md",
             "firstHeading": "Onboarding",
-            "sizeBytes": len("# Onboarding\n\nREFERENCE_BODY_SENTINEL".encode("utf-8")),
+            "sizeBytes": len(b"# Onboarding\n\nREFERENCE_BODY_SENTINEL"),
         }
     ]
     assert "REFERENCE_BODY_SENTINEL" not in str(index)

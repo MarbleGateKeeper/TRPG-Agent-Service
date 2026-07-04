@@ -1,11 +1,11 @@
-from collections import deque
-from dataclasses import dataclass, field
-from copy import deepcopy
 import asyncio
 import inspect
 import json
 import logging
 import re
+from collections import deque
+from copy import deepcopy
+from dataclasses import dataclass, field
 
 from sqlalchemy.engine import Engine
 
@@ -21,6 +21,11 @@ from trpg_service.stage_sessions.conversation_health import (
     conversation_health_with_current_inbound,
 )
 from trpg_service.stage_sessions.delivery import parse_delivery_result
+from trpg_service.stage_sessions.output_safety import (
+    has_control_json_keys,
+    safe_player_text,
+)
+from trpg_service.stage_sessions.profiles import StageProfileProvider
 from trpg_service.stage_sessions.prompting import (
     recent_event_prompt_view,
     safe_inbound_text_for_prompt,
@@ -32,6 +37,11 @@ from trpg_service.stage_sessions.store import (
     StageSessionStore,
     recent_event_prompt_views,
 )
+from trpg_service.stage_sessions.tool_registry import default_stage_allowlists
+from trpg_service.stage_sessions.tool_results import (
+    normalized_tool_status,
+    safe_tool_exception_payload,
+)
 from trpg_service.stage_sessions.tool_runner import (
     parse_stage_tool_requests,
     stage_tool_parse_failure,
@@ -41,22 +51,12 @@ from trpg_service.stage_sessions.tool_runner import (
     tool_parse_failures_from_model_tool_calls,
     tool_requests_from_model_tool_calls,
 )
-from trpg_service.stage_sessions.tool_registry import default_stage_allowlists
-from trpg_service.stage_sessions.tool_results import (
-    normalized_tool_status,
-    safe_tool_exception_payload,
-)
 from trpg_service.stage_sessions.types import (
     StageInbound,
     StageSessionResult,
     StageToolHandler,
     StageToolRequest,
     StageToolResult,
-)
-from trpg_service.stage_sessions.profiles import StageProfileProvider
-from trpg_service.stage_sessions.output_safety import (
-    has_control_json_keys,
-    safe_player_text,
 )
 
 logger = logging.getLogger(__name__)

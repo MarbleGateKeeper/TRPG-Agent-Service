@@ -7,7 +7,6 @@ from trpg_service.ai.providers.base import ModelProvider, ModelRequest
 from trpg_service.ai.providers.factory import create_model_provider
 from trpg_service.config import Settings
 
-
 SMOKE_PURPOSE = "diagnostics-live-smoke"
 LIVE_PROVIDER_NAMES = {"openai-compatible", "openai", "deepseek", "packyapi"}
 

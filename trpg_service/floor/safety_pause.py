@@ -5,8 +5,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
 from trpg_service.adapters.napcat.onebot_api import onebot_action
+from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
 from trpg_service.artifact_packages.models import ArtifactPackageError, AudienceContext
 from trpg_service.artifact_packages.reader import ArtifactPackageReader
 from trpg_service.floor.commands import STRUCTURED_STOP_SIGNALS as _STRUCTURED_STOP_SIGNALS

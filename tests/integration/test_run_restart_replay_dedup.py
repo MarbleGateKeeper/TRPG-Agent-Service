@@ -1,9 +1,9 @@
+from tests.unit.test_run_artifacts import base_run_state, create_run_from_state
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.floor.delivery_plan import Delivery
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.repositories import get_outbox_item, get_run, mark_outbox_receipt
 from trpg_service.storage.run_state_store import DatabaseRunStateStore
-from tests.unit.test_run_artifacts import base_run_state, create_run_from_state
 
 
 def test_restart_replay_does_not_apply_turn_twice(tmp_path):

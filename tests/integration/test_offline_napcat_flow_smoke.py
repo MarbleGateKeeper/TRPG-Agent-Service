@@ -3,6 +3,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from trpg_service.smoke.napcat_flow import run_offline_napcat_flow
+from trpg_service.texts import BUILD_WORKBENCH_OPENED_GROUP
 
 
 def test_offline_napcat_flow_smoke_runs_representative_build_prepare_run(tmp_path):
@@ -74,7 +75,7 @@ def test_offline_napcat_flow_smoke_runs_representative_build_prepare_run(tmp_pat
         "usesStageSessions": True,
         "buildTexts": [],
         "buildWorkbenchGroupAck": (
-            "创世织机已打开。我已把作者专属链接发到你的私聊，请从私聊进入创作台继续。"
+            BUILD_WORKBENCH_OPENED_GROUP
         ),
         "buildWorkbenchPrivateLinkSent": True,
         "groupRouteAfterBuildEntry": None,

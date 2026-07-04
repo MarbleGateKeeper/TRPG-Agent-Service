@@ -1,4 +1,3 @@
-import pytest
 
 from trpg_service.ai.providers.base import (
     ModelRequest,
@@ -57,7 +56,6 @@ class UsageProvider:
         )
 
 
-@pytest.mark.asyncio
 async def test_cached_provider_reuses_identical_model_request():
     inner = CountingProvider()
     provider = CachedModelProvider(inner, cache=InMemoryModelResponseCache())
@@ -76,7 +74,6 @@ async def test_cached_provider_reuses_identical_model_request():
     assert second.raw["cache"]["hit"] is True
 
 
-@pytest.mark.asyncio
 async def test_cached_provider_does_not_reuse_different_request_payload():
     inner = CountingProvider()
     provider = CachedModelProvider(inner, cache=InMemoryModelResponseCache())
@@ -142,7 +139,6 @@ def test_cache_hit_marks_entry_as_recent():
     assert cache.get("key-2").text == "third"
 
 
-@pytest.mark.asyncio
 async def test_cached_provider_preserves_native_tool_calls_on_cache_hits():
     inner = ToolCallProvider()
     provider = CachedModelProvider(inner, cache=InMemoryModelResponseCache())
@@ -174,7 +170,6 @@ async def test_cached_provider_preserves_native_tool_calls_on_cache_hits():
     assert second.raw["cache"]["hit"] is True
 
 
-@pytest.mark.asyncio
 async def test_cached_provider_preserves_usage_on_cache_hits():
     inner = UsageProvider()
     provider = CachedModelProvider(inner, cache=InMemoryModelResponseCache())
@@ -244,7 +239,6 @@ def test_cache_key_includes_structured_tool_request_fields():
     ) == 4
 
 
-@pytest.mark.asyncio
 async def test_cached_provider_respects_request_cache_disabled_metadata():
     inner = CountingProvider()
     provider = CachedModelProvider(inner, cache=InMemoryModelResponseCache())

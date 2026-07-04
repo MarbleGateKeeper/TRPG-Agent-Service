@@ -31,7 +31,6 @@ from trpg_service.artifact_packages.paths import (
 )
 from trpg_service.artifact_packages.visibility import member_visible
 
-
 V2_ROOT_FILE = "package.json"
 ROOT_METADATA_FILES = (V2_ROOT_FILE,)
 MAX_ROOT_METADATA_BYTES = 1024 * 1024

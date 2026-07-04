@@ -1,3 +1,11 @@
+import copy
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from zipfile import ZipFile
+
+from sqlalchemy import select
+
 from tests.support.artifact_package_compat import (
     ArtifactManifest,
     ArtifactMember,
@@ -5,14 +13,7 @@ from tests.support.artifact_package_compat import (
     VisibilityPolicy,
     VisibilityRule,
 )
-import json
-import copy
-from datetime import datetime, timezone
-from pathlib import Path
-from zipfile import ZipFile
-
-from sqlalchemy import select
-
+from tests.support.packages import write_v2_scenario_package
 from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
     ArtifactPackageReader,
@@ -24,14 +25,13 @@ from trpg_service.artifact_packages.contracts import (
     PREPARED_SESSION_TO_RUN_V2,
     package_satisfies_contract,
 )
+from trpg_service.stage_sessions.material_tools import StageMaterialTools
 from trpg_service.stage_sessions.prepare_bundle_tools import StagePrepareBundleTools
 from trpg_service.stage_sessions.prepare_session_tools import StagePrepareSessionTools
-from trpg_service.stage_sessions.material_tools import StageMaterialTools
-from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.artifact_repository import artifact_abs_path
+from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
-from tests.support.packages import write_v2_scenario_package
 
 
 class BridgeResult:
@@ -236,7 +236,7 @@ def write_scenario_package(
         title="dragon-gate",
         stage=PackageStage(produced_by="build", handoff_to="prepare"),
         primary_member_id="scenario.main",
-        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        created_at=datetime(2026, 6, 28, tzinfo=UTC),
         source={"type": "test", "groupId": "100", "ownerUserId": "200"},
         capabilities={
             "scenario": {

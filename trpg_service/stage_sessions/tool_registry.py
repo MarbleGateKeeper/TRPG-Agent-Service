@@ -591,7 +591,7 @@ class ToolRegistry:
         self._definitions_by_name = definitions_by_name
 
     @classmethod
-    def collect(cls, providers: Iterable[object]) -> "ToolRegistry":
+    def collect(cls, providers: Iterable[object]) -> ToolRegistry:
         definitions: list[ToolDefinition] = []
         for provider in providers:
             if callable(provider):

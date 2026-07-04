@@ -1,9 +1,8 @@
-from dataclasses import dataclass
-
-from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 import copy
+from dataclasses import dataclass
 from pathlib import Path
 
+from trpg_service.prompt_safety import contains_unsafe_prompt_string
 from trpg_service.runners.content_extensions import validate_content_extensions
 from trpg_service.stage_sessions.prepare_character_validation import (
     validate_confirmed_prepare_characters,
@@ -21,12 +20,20 @@ from trpg_service.stage_sessions.prepare_safety import (
 )
 from trpg_service.stage_sessions.prepare_state import (
     adapt_content_extensions_for_readiness as _adapt_content_extensions_for_readiness,
+)
+from trpg_service.stage_sessions.prepare_state import (
     contains_instruction_like_string as _contains_instruction_like_string,
+)
+from trpg_service.stage_sessions.prepare_state import (
     merged_unique as _merged_unique,
+)
+from trpg_service.stage_sessions.prepare_state import (
     request_string as _request_string,
+)
+from trpg_service.stage_sessions.prepare_state import (
     string_list as _string_list,
 )
-from trpg_service.prompt_safety import contains_unsafe_prompt_string
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 
 
 @dataclass

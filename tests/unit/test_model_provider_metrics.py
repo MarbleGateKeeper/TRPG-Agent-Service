@@ -18,7 +18,6 @@ class ScriptedProvider:
         return response
 
 
-@pytest.mark.asyncio
 async def test_metrics_records_model_requests_by_purpose_and_cache_status():
     metrics = ModelProviderMetrics()
     provider = InstrumentedModelProvider(
@@ -55,7 +54,6 @@ async def test_metrics_records_model_requests_by_purpose_and_cache_status():
     }
 
 
-@pytest.mark.asyncio
 async def test_metrics_records_failed_model_requests_without_swallowing_errors():
     metrics = ModelProviderMetrics()
     provider = InstrumentedModelProvider(

@@ -1,9 +1,9 @@
+import logging
+import re
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, field
-import logging
 from pathlib import Path
-import re
 from typing import TYPE_CHECKING, Protocol
 
 from trpg_service.adapters.napcat.onebot_api import onebot_action
@@ -23,9 +23,6 @@ from trpg_service.floor.delivery_plan import Delivery
 from trpg_service.floor.outbox import Outbox
 from trpg_service.floor.run_commands import RunCommandController
 from trpg_service.floor.run_settlement import RunSettlementController
-from trpg_service.runners.run_state_validation import RunStateInvariantContext
-from trpg_service.runners.runtime_context import RuntimeContextBudget
-from trpg_service.runners.tokenizer import ProviderTokenizer, Tokenizer
 from trpg_service.floor.safety_pause import (
     RunControlState,
     SafetyPauseController,
@@ -35,9 +32,17 @@ from trpg_service.floor.safety_pause import (
 from trpg_service.floor.seats import SeatManager
 from trpg_service.floor.stage_routing import StageRoutingController
 from trpg_service.runners.locks import RunLockRegistry
+from trpg_service.runners.run_state_validation import RunStateInvariantContext
+from trpg_service.runners.runtime_context import RuntimeContextBudget
+from trpg_service.runners.tokenizer import ProviderTokenizer, Tokenizer
 from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.table_run_repository import get_run_controls, set_run_controls
+from trpg_service.texts import (
+    BUILD_WORKBENCH_OPENED_GROUP,
+    BUILD_WORKBENCH_UNAVAILABLE,
+    build_workbench_owner_link_message,
+)
 
 if TYPE_CHECKING:
     from trpg_service.storage.run_state_store import PersistTurnResult
@@ -1059,7 +1064,7 @@ class FloorRuntime:
         if self.build_workbench_session_service is None:
             return self._group_message(
                 event.group_id,
-                "创世织机暂时不可用，请稍后再试。",
+                BUILD_WORKBENCH_UNAVAILABLE,
             )
         active_stage = self.active_group_stages.get(event.group_id)
         if active_stage is None and self.stage_route_store is not None:
@@ -1083,21 +1088,14 @@ class FloorRuntime:
                 "send_group_msg",
                 {
                     "group_id": int(event.group_id),
-                    "message": (
-                        "创世织机已打开。我已把作者专属链接发到你的私聊，请从私聊进入创作台继续。"
-                    ),
+                    "message": BUILD_WORKBENCH_OPENED_GROUP,
                 },
             ),
             onebot_action(
                 "send_private_msg",
                 {
                     "user_id": int(event.user_id),
-                    "message": (
-                        f"这是你的创世织机作者链接：{owner_url}\n"
-                        "这条链接可以在其他设备打开同一个创作台，但只属于你这个创作台，不要转发给其他人。\n"
-                        "长时间没有操作会自动关闭；封包完成后会保留一段时间供你下载和查看成果。\n"
-                        "进入页面后，你可以先确认刚才的创作想法，再决定是否开始整理设定。"
-                    ),
+                    "message": build_workbench_owner_link_message(owner_url),
                 },
             ),
         ]

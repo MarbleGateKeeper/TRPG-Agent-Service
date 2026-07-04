@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 import re
+from dataclasses import dataclass
 
 from trpg_service.adapters.napcat.onebot_api import onebot_action
 

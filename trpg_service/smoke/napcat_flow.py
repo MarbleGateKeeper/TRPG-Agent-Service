@@ -1,10 +1,10 @@
 import argparse
-from datetime import datetime, timezone
 import json
-from pathlib import Path
 import tempfile
-from typing import Any
 import warnings
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 from zipfile import BadZipFile, ZipFile
 
 from trpg_service.ai.providers.base import ModelResponse
@@ -16,12 +16,13 @@ from trpg_service.smoke._fixtures import (
     write_v2_prepared_session_fixture,
     write_v2_scenario_fixture,
 )
-from trpg_service.storage.db import session_scope
+from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
 from trpg_service.storage.artifact_repository import artifact_abs_path
+from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact, get_artifact
 from trpg_service.storage.stage_routes import StageRouteBindingStore
-from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
+from trpg_service.texts import BUILD_WORKBENCH_OPENED_GROUP
 
 
 class RecordingStageSessionService:
@@ -104,7 +105,7 @@ def run_offline_napcat_flow(root: str | Path | None = None) -> dict:
         "buildWorkbenchEntryDoesNotRouteGroupFollowups": stage_sessions[
             "buildWorkbenchGroupAck"
         ]
-        == "创世织机已打开。我已把作者专属链接发到你的私聊，请从私聊进入创作台继续。"
+        == BUILD_WORKBENCH_OPENED_GROUP
         and stage_sessions["buildTexts"] == []
         and stage_sessions["groupRouteAfterBuildEntry"] is None,
         "prepareStageSessionRoutesFollowups": stage_sessions[
@@ -147,7 +148,7 @@ def _register_build_fixture(app: Any, root_path: Path) -> dict:
         bundle_path,
         source=source,
         scenario=scenario,
-        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        created_at=datetime(2026, 6, 28, tzinfo=UTC),
     )
     manifest = ArtifactPackageReader(written.path).manifest().to_json_dict()
     artifact_id = _register_artifact_package(
@@ -214,7 +215,7 @@ def _register_prepare_fixture(
         session_doc=session_doc,
         scenario=scenario,
         run_state=run_state,
-        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        created_at=datetime(2026, 6, 28, tzinfo=UTC),
     )
     manifest = ArtifactPackageReader(written.path).manifest().to_json_dict()
     artifact_id = _register_artifact_package(

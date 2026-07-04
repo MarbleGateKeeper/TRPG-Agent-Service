@@ -1,6 +1,4 @@
 from dataclasses import dataclass
-
-from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 from pathlib import Path
 from zipfile import BadZipFile
 
@@ -12,11 +10,11 @@ from trpg_service.artifact_packages.contracts import (
     package_satisfies_contract,
 )
 from trpg_service.runners.prepare_lobby import PrepareLobbyError, load_scenario_bundle_lobby
+from trpg_service.stage_sessions.artifact_visibility import artifact_visible_to_workspace
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.repositories import get_artifact
-from trpg_service.stage_sessions.artifact_visibility import artifact_visible_to_workspace
-
 
 SCENARIO_COUPLED_RESET_KEYS = (
     "tableChoices",

@@ -50,7 +50,7 @@ def term_matches(normalized_text: str, term: CompiledSafetyTerm) -> bool:
     compact_text = str(normalized_text)
     boundary_text = getattr(normalized_text, "boundary_text", compact_text)
     boundary_literals = term.boundary_literals or term.literals
-    for literal, boundary_literal in zip(term.literals, boundary_literals):
+    for literal, boundary_literal in zip(term.literals, boundary_literals, strict=False):
         if not literal:
             continue
         if _requires_latin_word_boundary(boundary_literal):

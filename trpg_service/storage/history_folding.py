@@ -7,7 +7,6 @@ from trpg_service.storage.audit_sanitize import (
     _safe_private_log_seat_id,
 )
 
-
 _RUN_HISTORY_KEEP_WINDOW = 40
 
 

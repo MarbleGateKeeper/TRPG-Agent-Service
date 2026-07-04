@@ -1,37 +1,41 @@
-from dataclasses import dataclass
-
-from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 import hashlib
 import json
-from pathlib import Path
 import re
+from dataclasses import dataclass
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 from zipfile import ZipFile
 
 from sqlalchemy.engine import Engine
 
-from trpg_service.artifact_packages import ArtifactPackageReader
-from trpg_service.artifact_packages import ArtifactPackageError
-from trpg_service.artifact_packages import AudienceContext
-from trpg_service.artifact_packages.contracts import SCENARIO_TO_PREPARE_V2
-from trpg_service.artifact_packages.contracts import evaluate_contract
+from trpg_service.artifact_packages import (
+    ArtifactPackageError,
+    ArtifactPackageReader,
+    AudienceContext,
+)
+from trpg_service.artifact_packages.contracts import SCENARIO_TO_PREPARE_V2, evaluate_contract
 from trpg_service.artifacts.hashing import sha256_file
-from trpg_service.build_workbench.readiness import build_workbench_readiness
 from trpg_service.build_workbench.playability import current_playability_snapshot
-from trpg_service.storage.db import session_scope
-from trpg_service.storage.models import ArtifactRecord
-from trpg_service.storage.artifact_repository import artifact_abs_path
+from trpg_service.build_workbench.readiness import build_workbench_readiness
 from trpg_service.stage_sessions.build_bundle_preseal import BuildPresealPolicy
-from trpg_service.stage_sessions.build_bundle_registration import BuildArtifactRegistrar
-from trpg_service.stage_sessions.build_bundle_registration import stage_artifact_payload
-from trpg_service.stage_sessions.build_bundle_rule_package import RulePackageSourcePolicy
+from trpg_service.stage_sessions.build_bundle_registration import (
+    BuildArtifactRegistrar,
+    stage_artifact_payload,
+)
+from trpg_service.stage_sessions.build_bundle_rule_package import (
+    RulePackageSourcePolicy,
+    safe_zip_member_path,
+)
 from trpg_service.stage_sessions.build_bundle_rule_package import (
     relative_member as bundle_relative_member,
 )
-from trpg_service.stage_sessions.build_bundle_rule_package import safe_zip_member_path
 from trpg_service.stage_sessions.build_bundle_writer import BundleWriter
 from trpg_service.stage_sessions.ledger_prompt import compact_confirmation_ledger
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
+from trpg_service.storage.artifact_repository import artifact_abs_path
+from trpg_service.storage.db import session_scope
+from trpg_service.storage.models import ArtifactRecord
 
 
 @dataclass

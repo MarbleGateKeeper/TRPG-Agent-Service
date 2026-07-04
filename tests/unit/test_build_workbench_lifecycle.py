@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from trpg_service.build_workbench.lifecycle import (
     WorkbenchLifecyclePolicy,
@@ -8,15 +8,14 @@ from trpg_service.build_workbench.lifecycle import (
     workbench_permissions,
 )
 
-
-NOW = datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 6, 27, 12, 0, tzinfo=UTC)
 
 
 def test_active_idle_expiry_extends_from_last_activity():
     policy = WorkbenchLifecyclePolicy(active_ttl=timedelta(days=14))
 
     assert active_idle_expires_at(NOW, policy) == datetime(
-        2026, 7, 11, 12, 0, tzinfo=timezone.utc
+        2026, 7, 11, 12, 0, tzinfo=UTC
     )
 
 
@@ -24,7 +23,7 @@ def test_sealed_retention_expiry_extends_from_seal_time():
     policy = WorkbenchLifecyclePolicy(artifact_retention=timedelta(days=30))
 
     assert sealed_retention_expires_at(NOW, policy) == datetime(
-        2026, 7, 27, 12, 0, tzinfo=timezone.utc
+        2026, 7, 27, 12, 0, tzinfo=UTC
     )
 
 

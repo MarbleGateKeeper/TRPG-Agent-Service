@@ -1,14 +1,19 @@
 from dataclasses import dataclass
 
-from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
-
 from trpg_service.stage_sessions.prepare_safety import safety_source_event_ids
 from trpg_service.stage_sessions.prepare_state import (
     merged_unique as _merged_unique,
+)
+from trpg_service.stage_sessions.prepare_state import (
     request_string as _request_string,
+)
+from trpg_service.stage_sessions.prepare_state import (
     string_list as _string_list,
+)
+from trpg_service.stage_sessions.prepare_state import (
     without_empty as _without_empty,
 )
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 
 
 @dataclass

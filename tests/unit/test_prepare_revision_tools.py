@@ -2,9 +2,8 @@ from trpg_service.stage_sessions.prepare_revision_tools import (
     StagePrepareRevisionTools,
 )
 from trpg_service.stage_sessions.prepare_session_tools import StagePrepareSessionTools
-from trpg_service.stage_sessions.tool_runner import tool_available_for_stage
 from trpg_service.stage_sessions.tool_registry import DEFAULT_TOOL_DESCRIPTIONS
-
+from trpg_service.stage_sessions.tool_runner import tool_available_for_stage
 
 REVISION_TOOL_NAMES = {
     "clear_seat_pc",

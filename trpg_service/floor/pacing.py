@@ -1,7 +1,7 @@
-from dataclasses import dataclass
-from datetime import datetime, timezone
 import json
 import logging
+from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from trpg_service.ai.providers.base import ModelRequest
 from trpg_service.floor.commands import (
@@ -10,7 +10,6 @@ from trpg_service.floor.commands import (
     is_run_management_command,
     is_settle_request,
 )
-
 
 BUSY_REPLY = "\u6211\u8fd8\u5728\u5904\u7406\u4e0a\u4e00\u6bb5\u5185\u5bb9\uff0c\u7ed3\u675f\u540e\u4f1a\u7ee7\u7eed\u770b\u540e\u9762\u7684\u6d88\u606f\u3002"
 BUILD_LEAD_IN = "\u6211\u5f00\u59cb\u6574\u7406\u8fd9\u4e9b\u8bbe\u5b9a\u3002"
@@ -103,7 +102,7 @@ class GmPacingArbiter:
         messages: list[PendingMessage],
         now: datetime | None = None,
     ) -> PacingDecision:
-        now = now or datetime.now(timezone.utc)
+        now = now or datetime.now(UTC)
         if not messages:
             return PacingDecision("wait", "no_pending_messages", [])
         if busy:

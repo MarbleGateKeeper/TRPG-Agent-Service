@@ -1,12 +1,12 @@
 import pytest
 from sqlalchemy import select
 
+from tests.support.scripted import ScriptedStageSessionService
 from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
+from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.floor.runtime import FloorRuntime
-from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.stage_sessions.service import InMemoryStageSessionService
-from tests.support.scripted import ScriptedStageSessionService
 from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import StageSessionRecord
@@ -58,7 +58,6 @@ def test_runtime_public_stage_route_helpers_read_memory_and_store(tmp_path):
     assert runtime.private_stage_context("200") == ("100", "prepare-world")
 
 
-@pytest.mark.asyncio
 async def test_prepare_world_routes_tail_text_unchanged_to_stage_session():
     service = ScriptedStageSessionService(
         replies=["准备大厅已接住你的话。"],
@@ -91,7 +90,6 @@ async def test_prepare_world_routes_tail_text_unchanged_to_stage_session():
     }
 
 
-@pytest.mark.asyncio
 async def test_prepare_world_tail_keeps_artifact_mentions_as_natural_language():
     service = ScriptedStageSessionService(replies=["prepare started"])
     runtime = FloorRuntime(
@@ -117,7 +115,6 @@ async def test_prepare_world_tail_keeps_artifact_mentions_as_natural_language():
     )
 
 
-@pytest.mark.asyncio
 async def test_process_stage_events_preserves_order_and_attachments():
     service = ScriptedStageSessionService(replies=["stage batch accepted"])
     runtime = FloorRuntime(
@@ -168,7 +165,6 @@ async def test_process_stage_events_preserves_order_and_attachments():
     assert runtime.active_group_stages == {"100": "build-world"}
 
 
-@pytest.mark.asyncio
 async def test_stage_session_result_routes_public_private_and_ignores_audit_for_qq_actions():
     service = DeliveryStageSessionService(
         StageSessionResult(
@@ -214,7 +210,6 @@ async def test_stage_session_result_routes_public_private_and_ignores_audit_for_
     ]
 
 
-@pytest.mark.asyncio
 async def test_prepare_world_does_not_call_internal_prepare_scaffold_when_stage_session_exists():
     class ExplodingInternalScaffoldManager:
         def record_group_input(self, *args, **kwargs):
@@ -247,7 +242,6 @@ async def test_prepare_world_does_not_call_internal_prepare_scaffold_when_stage_
     assert actions[0]["params"]["message"] == "我会先确认你要进入哪一扇门。"
 
 
-@pytest.mark.asyncio
 async def test_create_world_followup_group_message_does_not_continue_active_stage_session():
     service = ScriptedStageSessionService(
         replies=["build started", "build continued"],
@@ -285,7 +279,6 @@ async def test_create_world_followup_group_message_does_not_continue_active_stag
     assert runtime.active_group_stages == {}
 
 
-@pytest.mark.asyncio
 async def test_prepare_world_followup_group_message_continues_active_stage_session():
     service = ScriptedStageSessionService(
         replies=["prepare started", "prepare continued"],
@@ -327,7 +320,6 @@ async def test_prepare_world_followup_group_message_continues_active_stage_sessi
     assert "m_prepare_follow" not in runtime.messages
 
 
-@pytest.mark.asyncio
 async def test_prepare_world_cancel_clears_active_stage_without_forwarding_to_model():
     service = ScriptedStageSessionService(
         replies=["prepare started", "should not receive cancel"],
@@ -386,7 +378,6 @@ async def test_prepare_world_cancel_clears_active_stage_without_forwarding_to_mo
     assert "m_after_cancel" not in runtime.messages
 
 
-@pytest.mark.asyncio
 async def test_stage_cancel_marks_persisted_session_cancelled_and_new_entry_is_fresh(
     tmp_path,
 ):
@@ -491,7 +482,6 @@ async def test_stage_cancel_marks_persisted_session_cancelled_and_new_entry_is_f
         assert "notes" not in active.workspace
 
 
-@pytest.mark.asyncio
 async def obsolete_create_world_cancel_clears_persisted_group_and_private_stage_routes(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'cancel-build-routes.db'}")
     create_tables(engine)
@@ -560,7 +550,6 @@ async def obsolete_create_world_cancel_clears_persisted_group_and_private_stage_
     assert second_service.inbounds == []
 
 
-@pytest.mark.asyncio
 async def obsolete_stage_creative_revision_that_says_cancel_this_is_forwarded_to_model():
     service = ScriptedStageSessionService(
         replies=["build started", "revision noted"],
@@ -604,7 +593,6 @@ async def obsolete_stage_creative_revision_that_says_cancel_this_is_forwarded_to
     assert runtime.active_group_stages == {"100": "build-world"}
 
 
-@pytest.mark.asyncio
 async def obsolete_removed_trpg_build_subcommand_is_ignored_during_active_stage_session():
     service = ScriptedStageSessionService(replies=["build started"])
     runtime = FloorRuntime(
@@ -640,7 +628,6 @@ async def obsolete_removed_trpg_build_subcommand_is_ignored_during_active_stage_
     assert "m_removed" not in runtime.messages
 
 
-@pytest.mark.asyncio
 async def obsolete_removed_trpg_build_control_is_ignored_during_active_stage_session():
     service = ScriptedStageSessionService(replies=["build started"])
     runtime = FloorRuntime(
@@ -676,7 +663,6 @@ async def obsolete_removed_trpg_build_control_is_ignored_during_active_stage_ses
     assert "m_removed_accept" not in runtime.messages
 
 
-@pytest.mark.asyncio
 async def obsolete_removed_stage_specific_cancel_command_does_not_cancel_active_stage():
     service = ScriptedStageSessionService(replies=["build started"])
     runtime = FloorRuntime(
@@ -714,7 +700,6 @@ async def obsolete_removed_stage_specific_cancel_command_does_not_cancel_active_
 
 
 @pytest.mark.parametrize("removed_command", ["/trpg cancel", "/trpg job cancel"])
-@pytest.mark.asyncio
 async def obsolete_removed_trpg_cancel_commands_do_not_cancel_active_stage(removed_command):
     service = ScriptedStageSessionService(replies=["build started"])
     runtime = FloorRuntime(
@@ -751,7 +736,6 @@ async def obsolete_removed_trpg_cancel_commands_do_not_cancel_active_stage(remov
     assert "m_removed_job_cancel" not in runtime.messages
 
 
-@pytest.mark.asyncio
 async def test_unknown_slash_command_is_ignored_during_active_stage_session():
     service = ScriptedStageSessionService(replies=["prepare started"])
     runtime = FloorRuntime(
@@ -787,7 +771,6 @@ async def test_unknown_slash_command_is_ignored_during_active_stage_session():
     assert "m_unknown_slash" not in runtime.messages
 
 
-@pytest.mark.asyncio
 async def test_removed_trpg_business_command_is_ignored_without_active_stage_session():
     class ExplodingScaffoldManager:
         def record_group_input(self, *args, **kwargs):
@@ -826,7 +809,6 @@ async def test_removed_trpg_business_command_is_ignored_without_active_stage_ses
     assert service.inbounds == []
 
 
-@pytest.mark.asyncio
 async def test_private_message_continues_active_prepare_stage_for_group_user():
     service = ScriptedStageSessionService(
         replies=["prepare started", "private safety noted"],
@@ -874,7 +856,6 @@ async def test_private_message_continues_active_prepare_stage_for_group_user():
     assert "m_private" not in runtime.messages
 
 
-@pytest.mark.asyncio
 async def test_private_stage_reply_binds_target_user_for_followup_private_message():
     service = DeliveryStageSessionService(
         StageSessionResult(private_replies=[("201", "Tell me your secret line.")])
@@ -919,7 +900,6 @@ async def test_private_stage_reply_binds_target_user_for_followup_private_messag
     }
 
 
-@pytest.mark.asyncio
 async def test_private_stage_cancel_clears_group_route_and_replies_privately(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'cancel-private-routes.db'}")
     create_tables(engine)
@@ -983,7 +963,6 @@ async def test_private_stage_cancel_clears_group_route_and_replies_privately(tmp
     assert group_after_cancel == []
 
 
-@pytest.mark.asyncio
 async def test_persisted_active_stage_routes_group_followup_after_restart(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-routes.db'}")
     create_tables(engine)
@@ -1035,7 +1014,6 @@ async def test_persisted_active_stage_routes_group_followup_after_restart(tmp_pa
     assert "m_follow" not in second_runtime.messages
 
 
-@pytest.mark.asyncio
 async def test_persisted_private_stage_route_survives_restart(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'private-stage-routes.db'}")
     create_tables(engine)
@@ -1089,7 +1067,6 @@ async def test_persisted_private_stage_route_survives_restart(tmp_path):
     }
 
 
-@pytest.mark.asyncio
 async def test_prepare_world_after_build_entry_sets_only_prepare_stage_routes(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'switch-stage-routes.db'}")
     create_tables(engine)
@@ -1151,7 +1128,6 @@ async def test_prepare_world_after_build_entry_sets_only_prepare_stage_routes(tm
     assert runtime.private_stage_contexts_by_user == {"200": ("100", "prepare-world")}
 
 
-@pytest.mark.asyncio
 async def test_prepare_world_after_build_entry_creates_prepare_session_only(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'switch-stage-session.db'}")
     create_tables(engine)
@@ -1208,7 +1184,6 @@ async def test_prepare_world_after_build_entry_creates_prepare_session_only(tmp_
         assert active_prepare is not None
 
 
-@pytest.mark.asyncio
 async def test_enter_world_clears_persisted_active_stage_route(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'cleared-stage-routes.db'}")
     create_tables(engine)

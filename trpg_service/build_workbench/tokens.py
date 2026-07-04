@@ -1,12 +1,14 @@
-from dataclasses import dataclass
-from datetime import datetime
 import hashlib
 import secrets
+from dataclasses import dataclass
+from datetime import datetime
 
 from sqlalchemy.engine import Engine
 
 from trpg_service.build_workbench.lifecycle import (
     aware_utc as _aware_utc,
+)
+from trpg_service.build_workbench.lifecycle import (
     token_expires_at_for_session,
 )
 from trpg_service.storage.db import session_scope

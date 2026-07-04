@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 import json
+from collections.abc import Sequence
+from dataclasses import dataclass
 from numbers import Real
-from typing import Sequence
 
 from trpg_service.runners.rule_abi import RuleAbi
 from trpg_service.runners.run_state_validation import (

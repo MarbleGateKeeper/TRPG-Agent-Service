@@ -32,7 +32,6 @@ from trpg_service.storage.models import (
     StageSessionRecord,
 )
 
-
 logger = logging.getLogger(__name__)
 
 

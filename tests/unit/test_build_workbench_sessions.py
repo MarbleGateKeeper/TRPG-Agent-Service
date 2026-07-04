@@ -1,5 +1,5 @@
 from copy import deepcopy
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import select, text
@@ -11,8 +11,7 @@ from trpg_service.storage.db import create_sqlite_engine, create_tables, session
 from trpg_service.storage.models import BuildWorkbenchTokenRecord, StageSessionRecord
 from trpg_service.storage.repositories import update_stage_session_workspace
 
-
-NOW = datetime(2026, 6, 25, tzinfo=timezone.utc)
+NOW = datetime(2026, 6, 25, tzinfo=UTC)
 COMMAND_TEXT = "/create world 海底天文台"
 
 

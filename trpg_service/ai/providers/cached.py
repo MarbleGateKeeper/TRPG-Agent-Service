@@ -1,8 +1,8 @@
+import json
 from collections import OrderedDict
 from copy import deepcopy
 from dataclasses import replace
 from hashlib import sha256
-import json
 from threading import Lock
 
 from trpg_service.ai.providers.base import (

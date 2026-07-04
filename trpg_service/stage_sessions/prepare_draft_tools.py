@@ -1,7 +1,6 @@
 from dataclasses import dataclass
 
 from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
-
 from trpg_service.stage_sessions.workspace_tools import (
     StageWorkspaceTools,
     latest_draft_by_id,

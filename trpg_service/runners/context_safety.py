@@ -1,22 +1,24 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
-from trpg_service.artifact_packages import ArtifactPackageError, ArtifactPackageReader, AudienceContext
+from trpg_service.artifact_packages import (
+    ArtifactPackageError,
+    ArtifactPackageReader,
+    AudienceContext,
+)
 from trpg_service.artifact_packages.addressing import (
     prepared_session_member_id,
     run_state_member_id,
 )
 from trpg_service.runners.context_budget import (
-    OVER_CONTEXT_BUDGET,
-    UNSUPPORTED_MEDIA_TYPE,
     BudgetedRuntimeContext,
     RuntimeContextBudget,
     RuntimeContextBudgetError,
     RuntimeContextDiagnostics,
     RuntimeContextMemberDiagnostic,
-    _compact_rule_context,
     _copy_context,
     _dedupe_diagnostics,
     _dict_list,

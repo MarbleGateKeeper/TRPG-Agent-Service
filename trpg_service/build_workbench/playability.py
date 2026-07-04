@@ -11,7 +11,6 @@ from typing import Any
 from trpg_service.build_workbench.workspace_view import latest_product_drafts
 from trpg_service.stage_sessions.workspace_state import latest_draft
 
-
 KNOWN_SOURCE_FLAGS = frozenset(
     {
         "authored",

@@ -1,8 +1,7 @@
 from dataclasses import dataclass
-
-from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 from uuid import uuid4
 
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 from trpg_service.stage_sessions.workspace_state import (
     append_draft,
     draft_versions,

@@ -1,7 +1,5 @@
-from datetime import datetime, timedelta, timezone
 import json
-
-import pytest
+from datetime import UTC, datetime, timedelta
 
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.floor.pacing import (
@@ -10,7 +8,6 @@ from trpg_service.floor.pacing import (
     PacingModelRequest,
     PendingMessage,
 )
-
 
 BUSY_REPLY = "\u6211\u8fd8\u5728\u5904\u7406\u4e0a\u4e00\u6bb5\u5185\u5bb9\uff0c\u7ed3\u675f\u540e\u4f1a\u7ee7\u7eed\u770b\u540e\u9762\u7684\u6d88\u606f\u3002"
 
@@ -281,7 +278,7 @@ def test_no_messages_waits():
 
 
 def test_stage_discussion_inside_quiet_window_waits_with_recheck():
-    now = datetime(2026, 6, 24, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 6, 24, 12, 0, tzinfo=UTC)
     result = GmPacingArbiter(quiet_window_sec=5).decide(
         stage="prepare-world",
         busy=False,
@@ -305,7 +302,7 @@ def test_stage_discussion_inside_quiet_window_waits_with_recheck():
 
 
 def test_entry_command_bypasses_quiet_window():
-    now = datetime(2026, 6, 24, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 6, 24, 12, 0, tzinfo=UTC)
     result = GmPacingArbiter(quiet_window_sec=5).decide(
         stage="build-world",
         busy=False,
@@ -327,7 +324,6 @@ def test_entry_command_bypasses_quiet_window():
     assert result.recheck_after_sec is None
 
 
-@pytest.mark.asyncio
 async def test_model_pacing_arbiter_can_select_stage_batch_after_quiet_window():
     provider = ScriptedPacingProvider(
         json.dumps(
@@ -358,7 +354,6 @@ async def test_model_pacing_arbiter_can_select_stage_batch_after_quiet_window():
     assert result.source == "model"
 
 
-@pytest.mark.asyncio
 async def test_model_pacing_arbiter_invalid_json_fails_conservative_wait():
     provider = ScriptedPacingProvider("not json")
     arbiter = ModelPacingArbiter(provider=provider)
@@ -376,7 +371,6 @@ async def test_model_pacing_arbiter_invalid_json_fails_conservative_wait():
     assert result.source == "model"
 
 
-@pytest.mark.asyncio
 async def test_model_pacing_arbiter_low_confidence_waits():
     provider = ScriptedPacingProvider(
         json.dumps(
@@ -403,7 +397,6 @@ async def test_model_pacing_arbiter_low_confidence_waits():
     assert result.source == "model"
 
 
-@pytest.mark.asyncio
 async def test_model_pacing_arbiter_rejects_process_run_outside_run_world():
     provider = ScriptedPacingProvider(
         json.dumps(
@@ -430,7 +423,6 @@ async def test_model_pacing_arbiter_rejects_process_run_outside_run_world():
     assert result.source == "model"
 
 
-@pytest.mark.asyncio
 async def test_gm_pacing_decide_async_uses_model_after_rules_wait():
     provider = ScriptedPacingProvider(
         json.dumps(
@@ -465,7 +457,6 @@ async def test_gm_pacing_decide_async_uses_model_after_rules_wait():
     assert len(provider.requests) == 1
 
 
-@pytest.mark.asyncio
 async def test_gm_pacing_decide_async_does_not_call_model_for_entry_command():
     provider = ScriptedPacingProvider("{}")
     arbiter = GmPacingArbiter(

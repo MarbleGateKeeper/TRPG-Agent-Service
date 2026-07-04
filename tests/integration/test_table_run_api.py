@@ -3,10 +3,10 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from trpg_service.config import Settings
+from trpg_service.main import create_app
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
-from trpg_service.main import create_app
 
 
 def make_app(tmp_path: Path):

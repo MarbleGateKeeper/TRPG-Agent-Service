@@ -3,8 +3,8 @@ import json
 import pytest
 
 from trpg_service.ai.providers.base import ModelResponse
-from trpg_service.stage_sessions.service import InMemoryStageSessionService
 from trpg_service.stage_sessions.output_safety import safe_player_text
+from trpg_service.stage_sessions.service import InMemoryStageSessionService
 from trpg_service.stage_sessions.types import StageInbound
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.repositories import (
@@ -42,7 +42,6 @@ def test_plain_text_remains_safe_player_text():
     assert safe_player_text("  我开始整理这一版。  ") == "我开始整理这一版。"
 
 
-@pytest.mark.asyncio
 async def test_stage_session_withholds_internal_json_output_from_player(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-output-safety.db'}")
     create_tables(engine)
@@ -105,7 +104,6 @@ async def test_stage_session_withholds_internal_json_output_from_player(tmp_path
     }
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("model_text", "expected_code"),
     [
@@ -184,7 +182,6 @@ async def test_stage_session_records_tool_request_parse_failure_without_exposing
     assert "bw_secret" not in json.dumps(events, ensure_ascii=False)
 
 
-@pytest.mark.asyncio
 async def test_stage_session_withholds_delivery_json_when_internal_keys_are_present():
     mixed_json = json.dumps(
         {
@@ -219,7 +216,6 @@ async def test_stage_session_withholds_delivery_json_when_internal_keys_are_pres
     assert all("This public text must be withheld." not in reply for reply in result.public_replies)
 
 
-@pytest.mark.asyncio
 async def test_stage_session_withholds_fenced_delivery_json_when_internal_keys_are_present():
     mixed_json = json.dumps(
         {

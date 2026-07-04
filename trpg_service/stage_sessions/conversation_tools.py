@@ -1,11 +1,10 @@
 from dataclasses import dataclass
 
-from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
-
-from sqlalchemy.engine import Engine
 from sqlalchemy import select
+from sqlalchemy.engine import Engine
 
 from trpg_service.stage_sessions.prompting import safe_inbound_text_for_prompt
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import (
     StageSessionEventRecord,

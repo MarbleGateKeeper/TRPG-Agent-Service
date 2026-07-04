@@ -3,7 +3,6 @@ from pathlib import Path
 
 from trpg_service.storage import repositories
 
-
 EXPECTED_EXPORTS = {
     "add_artifact",
     "add_build_workbench_token",

@@ -1,3 +1,9 @@
+import json
+from datetime import UTC, datetime
+from zipfile import ZipFile
+
+import pytest
+
 from tests.support.artifact_package_compat import (
     ArtifactManifest,
     ArtifactMember,
@@ -5,12 +11,6 @@ from tests.support.artifact_package_compat import (
     VisibilityPolicy,
     VisibilityRule,
 )
-import json
-from datetime import datetime, timezone
-from zipfile import ZipFile
-
-import pytest
-
 from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
     ArtifactPackageReader,
@@ -114,7 +114,7 @@ def write_package(
             title="Demo",
             stage=PackageStage(produced_by=produced_by, handoff_to=handoff_to),
             primary_member_id=primary_member_id,
-            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+            created_at=datetime(2026, 6, 28, tzinfo=UTC),
             source={"groupId": "100", "ownerUserId": "200"},
             capabilities=capabilities if capabilities is not None else capabilities_for(domain_type),
             dependencies=dependencies or [],

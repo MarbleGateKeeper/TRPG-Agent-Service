@@ -6,7 +6,6 @@ from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-
 FRONTEND_DIST = Path(__file__).resolve().parents[2] / "web" / "build-workbench" / "dist"
 RESERVED_WORKBENCH_PATHS = {"api", "assets"}
 

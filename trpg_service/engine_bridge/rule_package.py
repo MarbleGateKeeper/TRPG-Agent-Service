@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import textwrap
-
+from pathlib import Path
 
 MAX_REPORT_ERRORS = 10
 MAX_REPORT_ERROR_LENGTH = 300

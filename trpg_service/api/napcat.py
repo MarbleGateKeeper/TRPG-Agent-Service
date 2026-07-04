@@ -16,14 +16,12 @@ from trpg_service.floor.commands import (
     queue_text_for_pacing,
 )
 from trpg_service.floor.worker import _contains_at_bot
+from trpg_service.texts import NAPCAT_UNBOUND_PRIVATE_GUIDANCE
 
 router = APIRouter()
 
 ENTRY_ACK = "门已打开，我已接住这段内容。"
-_UNBOUND_PRIVATE_GUIDANCE = (
-    "我还没有和你建立跑团上下文。请先在群里使用 /prepare world 参与准备，"
-    "或在开团后使用 /enter world 进入跑团，再来私聊我。"
-)
+_UNBOUND_PRIVATE_GUIDANCE = NAPCAT_UNBOUND_PRIVATE_GUIDANCE
 
 logger = logging.getLogger(__name__)
 
@@ -248,28 +246,31 @@ async def napcat_websocket(websocket: WebSocket) -> None:
                 private_stage = _private_stage_context(runtime, normalized.user_id)
                 if private_stage is not None and private_stage[1] == stage:
                     route_group_id = private_stage[0]
-            result = await asyncio.to_thread(
-                lambda: queue.enqueue_event(
-                    platform="napcat",
-                    scope=normalized.scope,
-                    group_id=route_group_id,
-                    user_id=normalized.user_id,
-                    message_id=normalized.message_id or f"no_id_{uuid4().hex}",
-                    text=queue_text_for_pacing(normalized.text),
-                    route_stage=stage,
-                    route_text=(
-                        normalized.text
-                        if is_build_workbench_entry(text)
-                        else entry_text_body if entry_text_body is not None else normalized.text
-                    ),
-                    raw=normalized.raw,
-                    attachments=normalized.attachments,
-                    conversation_key_override=_conversation_key_override(
-                        runtime,
-                        normalized,
-                        stage,
-                    ),
+            route_text = (
+                normalized.text
+                if is_build_workbench_entry(text)
+                else entry_text_body if entry_text_body is not None else normalized.text
+            )
+            enqueue_kwargs = {
+                "platform": "napcat",
+                "scope": normalized.scope,
+                "group_id": route_group_id,
+                "user_id": normalized.user_id,
+                "message_id": normalized.message_id or f"no_id_{uuid4().hex}",
+                "text": queue_text_for_pacing(normalized.text),
+                "route_stage": stage,
+                "route_text": route_text,
+                "raw": normalized.raw,
+                "attachments": normalized.attachments,
+                "conversation_key_override": _conversation_key_override(
+                    runtime,
+                    normalized,
+                    stage,
                 ),
+            }
+            result = await asyncio.to_thread(
+                queue.enqueue_event,
+                **enqueue_kwargs,
             )
             if not result.is_new:
                 continue

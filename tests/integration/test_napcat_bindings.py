@@ -1,3 +1,10 @@
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from zipfile import BadZipFile, ZipFile
+
+from fastapi.testclient import TestClient
+
 from tests.support.artifact_package_compat import (
     ArtifactManifest,
     ArtifactMember,
@@ -5,14 +12,8 @@ from tests.support.artifact_package_compat import (
     VisibilityPolicy,
     VisibilityRule,
 )
-import json
-from datetime import datetime, timezone
-from pathlib import Path
-from zipfile import BadZipFile, ZipFile
-
-from fastapi.testclient import TestClient
-import pytest
-
+from tests.support.providers import SequencedProvider
+from tests.unit.test_run_artifacts import base_run_state
 from trpg_service.adapters.napcat.onebot_events import normalize_event
 from trpg_service.api.napcat import ENTRY_ACK
 from trpg_service.artifact_packages import (
@@ -21,16 +22,14 @@ from trpg_service.artifact_packages import (
     AudienceContext,
     PackageStage,
 )
-from trpg_service.ai.providers.base import ModelResponse
-from trpg_service.floor.pacing import RUN_LEAD_IN
 from trpg_service.config import Settings
+from trpg_service.floor.pacing import RUN_LEAD_IN
 from trpg_service.main import create_app
 from trpg_service.runners.run_context import load_run_state
 from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact, get_artifact
-from tests.unit.test_run_artifacts import base_run_state
 
 
 def make_client(tmp_path: Path) -> TestClient:
@@ -217,18 +216,8 @@ def receive_run_outputs(websocket, count: int) -> list[dict]:
     return [websocket.receive_json() for _ in range(count)]
 
 
-class SequencedProvider:
-    def __init__(self, response_texts: list[str]):
-        self.response_texts = response_texts
-        self.requests = []
-
-    async def complete(self, request):
-        self.requests.append(request)
-        index = min(len(self.requests) - 1, len(self.response_texts) - 1)
-        return ModelResponse(text=self.response_texts[index])
 
 
-@pytest.mark.asyncio
 async def test_napcat_unbound_group_messages_do_not_fall_back_to_default_run(tmp_path):
     app = create_app(
         settings=Settings(
@@ -324,7 +313,7 @@ def write_prepared_bundle(path: Path, safety: dict | None = None) -> Path:
         title="Observatory Prepared Session",
         stage=PackageStage(produced_by="prepare", handoff_to="run"),
         primary_member_id="session.public",
-        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        created_at=datetime(2026, 6, 28, tzinfo=UTC),
         source={"type": "prepare-world-stage", "groupId": "100", "sessionId": "observatory"},
         capabilities={},
         dependencies=[],
@@ -440,7 +429,7 @@ def write_rule_prepared_package(path: Path, engine_text: str | None = None) -> P
         title="Observatory Prepared Session With Rules",
         stage=PackageStage(produced_by="prepare", handoff_to="run"),
         primary_member_id="session.public",
-        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        created_at=datetime(2026, 6, 28, tzinfo=UTC),
         source={"type": "prepare-world-stage", "groupId": "100", "sessionId": "observatory"},
         capabilities={},
         dependencies=[

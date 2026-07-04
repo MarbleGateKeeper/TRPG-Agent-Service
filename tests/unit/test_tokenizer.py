@@ -1,7 +1,7 @@
-from dataclasses import dataclass
 import json
-from pathlib import Path
 import unicodedata
+from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 

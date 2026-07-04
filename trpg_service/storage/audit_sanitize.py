@@ -22,12 +22,13 @@ from trpg_service.runners.rule_routing import numeric_fallback_routing
 from trpg_service.runners.run_state_validation import (
     DefaultRangePolicy,
     RunStateInvariantContext,
+)
+from trpg_service.runners.run_state_validation import (
     _parse_patch_path as _parse_run_state_patch_path,
 )
 from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import get_artifact, get_table
-
 
 _NUMERIC_FALLBACK_STATUSES = frozenset({"fallback-resolved", "fallback-rejected"})
 

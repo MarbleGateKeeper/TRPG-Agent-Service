@@ -1,3 +1,10 @@
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from zipfile import ZipFile
+
+from fastapi.testclient import TestClient
+
 from tests.support.artifact_package_compat import (
     ArtifactManifest,
     ArtifactMember,
@@ -5,30 +12,23 @@ from tests.support.artifact_package_compat import (
     VisibilityPolicy,
     VisibilityRule,
 )
-from datetime import datetime, timezone
-from pathlib import Path
-import json
-from zipfile import ZipFile
-
-from fastapi.testclient import TestClient
-
-from trpg_service.artifact_packages.reader import MAX_ROOT_METADATA_BYTES
+from tests.support.packages import (
+    write_v2_prepared_session_package,
+    write_v2_scenario_package,
+)
 from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
     ArtifactPackageWriter,
     PackageStage,
 )
+from trpg_service.artifact_packages.reader import MAX_ROOT_METADATA_BYTES
 from trpg_service.config import Settings
 from trpg_service.main import create_app
+from trpg_service.stage_sessions.prepare_tools import PrepareStageTools
+from trpg_service.stage_sessions.run_tools import RunStageTools
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
-from trpg_service.stage_sessions.prepare_tools import PrepareStageTools
-from trpg_service.stage_sessions.run_tools import RunStageTools
-from tests.support.packages import (
-    write_v2_prepared_session_package,
-    write_v2_scenario_package,
-)
 
 
 def make_source_root(root: Path) -> Path:
@@ -117,7 +117,7 @@ def write_v1_scenario_package(root: Path) -> Path:
             title="Dragon Gate",
             stage=PackageStage(produced_by="build", handoff_to="prepare"),
             primary_member_id="scenario.main",
-            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+            created_at=datetime(2026, 6, 28, tzinfo=UTC),
             source={"stageSessionId": "stg_1", "groupId": "100", "ownerUserId": "200"},
             capabilities={"canPrepare": True, "canRun": False},
             dependencies=[],

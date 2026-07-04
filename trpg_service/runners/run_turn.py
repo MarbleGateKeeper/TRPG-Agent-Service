@@ -1,43 +1,54 @@
+import json
+import re
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path
-import json
-import re
 
+from trpg_service.ai.providers.base import ModelProvider, ModelRequest
 from trpg_service.artifact_packages.contracts import (
     PREPARED_SESSION_TO_RUN_V2,
     package_satisfies_contract,
 )
 from trpg_service.artifact_packages.models import ArtifactPackageError, AudienceContext
 from trpg_service.artifact_packages.reader import ArtifactPackageReader
-from trpg_service.ai.providers.base import ModelProvider, ModelRequest
 from trpg_service.floor.audience import AudienceEnvelope
+from trpg_service.runners.numeric_fallback import SeedMaterial, resolve_numeric
+from trpg_service.runners.numeric_fallback_trace import (
+    verified_numeric_fallback_trace_paths,
+)
+from trpg_service.runners.package_cache import PackageReaderCache
+from trpg_service.runners.private_context_guard import apply_private_context_leak_gate
 from trpg_service.runners.rule_abi import (
     RuleAbi,
     load_rule_abis_from_package,
     load_rule_abis_from_reader,
 )
 from trpg_service.runners.rule_routing import (
-    numeric_fallback_routing,
     RuleRoutingDecision,
+    numeric_fallback_routing,
     rule_routing_decision,
     successful_rule_edit_traces,
     successful_rule_trace_paths,
 )
+from trpg_service.runners.rule_tools import resolve_rule_request
 from trpg_service.runners.run_context import (
     RunContextError,
     load_run_state,
 )
-from trpg_service.runners.numeric_fallback import SeedMaterial, resolve_numeric
-from trpg_service.runners.numeric_fallback_trace import (
-    verified_numeric_fallback_trace_paths,
-)
-from trpg_service.runners.private_context_guard import apply_private_context_leak_gate
-from trpg_service.runners.package_cache import PackageReaderCache
 from trpg_service.runners.run_state_validation import (
     MISSING_MANDATORY_RULE_CALL,
     RunStateInvariantContext,
+)
+from trpg_service.runners.run_turn_output import RunTurnOutput, split_run_state_patch
+from trpg_service.runners.run_turn_parser import parse_run_turn_output
+from trpg_service.runners.run_turn_prompt import (
+    RunTurnPromptBuilder,
+    prompt_safe_messages,
+)
+from trpg_service.runners.run_turn_safety import (
+    SafetyTerms,
+    apply_safety_gate,
 )
 from trpg_service.runners.runtime_context import (
     BudgetedRuntimeContext,
@@ -49,24 +60,13 @@ from trpg_service.runners.runtime_context import (
     is_artifact_package_v1,
     safe_prompt_payload,
 )
-from trpg_service.runners.rule_tools import resolve_rule_request
-from trpg_service.runners.run_turn_output import RunTurnOutput, split_run_state_patch
-from trpg_service.runners.run_turn_parser import parse_run_turn_output
-from trpg_service.runners.run_turn_prompt import (
-    RunTurnPromptBuilder,
-    prompt_safe_messages,
-)
-from trpg_service.runners.run_turn_safety import (
-    SafetyTerms,
-    apply_safety_gate,
-)
-from trpg_service.runners.tool_loop import has_tool_requests, run_tool_requests
 from trpg_service.runners.tokenizer import ProviderTokenizer, Tokenizer
-
+from trpg_service.runners.tool_loop import has_tool_requests, run_tool_requests
+from trpg_service.texts import RUN_WITHHELD_PUBLIC_NOTICE
 
 _RUN_STATE_PATCH_FENCE = "```trpg-run-state-patch"
 _WITHHELD_AUDIENCE_TEXT = "Unroutable audience-labelled output withheld."
-_WITHHELD_PUBLIC_NOTICE = "GM 正在整理这一段叙事，本轮暂不推进，请稍后再试或重新描述行动。"
+_WITHHELD_PUBLIC_NOTICE = RUN_WITHHELD_PUBLIC_NOTICE
 _MENTIONED_ID_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_.:-]{1,80}\b")
 _MIN_REPAIR_EXCERPT_CHARS = 0
 _RULE_STATE_VIEW_ROOTS = (

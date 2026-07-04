@@ -1,3 +1,13 @@
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from zipfile import ZipFile
+
+import pytest
+
+import trpg_service.runners.run_turn as run_turn_module
+import trpg_service.runners.runtime_context as runtime_context_module
 from tests.support.artifact_package_compat import (
     ArtifactManifest,
     ArtifactMember,
@@ -5,58 +15,50 @@ from tests.support.artifact_package_compat import (
     VisibilityPolicy,
     VisibilityRule,
 )
-import json
-from datetime import datetime, timezone
-from pathlib import Path
-from types import SimpleNamespace
-from zipfile import ZipFile
-
-import pytest
-
+from tests.support.packages import write_v2_prepared_session_package
+from tests.support.providers import RecordingProvider, SequencedProvider
+from tests.unit.test_run_stage_tools import write_prepared_session_package
+from tests.unit.test_runtime_context_budget import (
+    _current_run_state as current_artifact_package_run_state,
+)
+from tests.unit.test_runtime_context_budget import (
+    _prepared_session_package,
+)
+from trpg_service.adapters.napcat.onebot_events import normalize_event
 from trpg_service.artifact_packages import (
     ArtifactPackageWriter,
     PackageStage,
 )
-from trpg_service.ai.providers.base import ModelRequest, ModelResponse
-from trpg_service.adapters.napcat.onebot_events import normalize_event
 from trpg_service.floor.audience import AudienceEnvelope
-from trpg_service.floor.seat_authorization import SeatAuthorization
 from trpg_service.floor.runtime import FloorRuntime
-import trpg_service.runners.run_turn as run_turn_module
-from trpg_service.runners.run_turn import RunTurnRunner
-from trpg_service.runners.run_context import RunContextError, load_run_state
+from trpg_service.floor.seat_authorization import SeatAuthorization
 from trpg_service.runners.numeric_fallback import SeedMaterial, resolve_numeric
 from trpg_service.runners.numeric_fallback_trace import (
     verified_numeric_fallback_trace_paths,
 )
+from trpg_service.runners.rule_patch import merge_rule_tool_patch
+from trpg_service.runners.run_context import RunContextError, load_run_state
 from trpg_service.runners.run_state_validation import (
     MISSING_MANDATORY_RULE_CALL,
     MISSING_NUMERIC_RESOLUTION,
     RunStatePatchValidator,
 )
-import trpg_service.runners.runtime_context as runtime_context_module
-from trpg_service.runners.runtime_context import (
-    BudgetedRuntimeContext,
-    RuntimeContextBudget,
-    RuntimeContextDiagnostics,
-    estimate_tokens,
-)
-from trpg_service.runners.run_turn_output import RunTurnOutput
+from trpg_service.runners.run_turn import RunTurnRunner
+from trpg_service.runners.run_turn_output import RunTurnOutput, split_run_state_patch
 from trpg_service.runners.run_turn_parser import parse_run_turn_output
 from trpg_service.runners.run_turn_prompt import RunTurnPromptBuilder
 from trpg_service.runners.run_turn_safety import (
     SafetyTerms,
     apply_safety_gate,
 )
-from trpg_service.runners.run_turn_output import split_run_state_patch
-from trpg_service.runners.rule_patch import merge_rule_tool_patch
-from trpg_service.storage.run_artifacts import _write_run_state_package
-from tests.unit.test_runtime_context_budget import (
-    _current_run_state as current_artifact_package_run_state,
-    _prepared_session_package,
+from trpg_service.runners.runtime_context import (
+    BudgetedRuntimeContext,
+    RuntimeContextBudget,
+    RuntimeContextDiagnostics,
+    estimate_tokens,
 )
-from tests.unit.test_run_stage_tools import write_prepared_session_package
-from tests.support.packages import write_v2_prepared_session_package
+from trpg_service.storage.run_artifacts import _write_run_state_package
+from trpg_service.texts import RUN_WITHHELD_PUBLIC_NOTICE
 
 
 def _prompt_payload(messages: list[dict]) -> dict:
@@ -348,7 +350,7 @@ def write_runtime_rule_package(path: Path) -> Path:
         title="Risk Die",
         stage=PackageStage(produced_by="build", handoff_to="run"),
         primary_member_id="rule.entry",
-        created_at=datetime(2026, 6, 29, tzinfo=timezone.utc),
+        created_at=datetime(2026, 6, 29, tzinfo=UTC),
         source={"type": "unit-test"},
         capabilities={
             "ruleEngine": {
@@ -444,7 +446,7 @@ def write_obsidian_runtime_rule_package(
         title="Obsidian D6",
         stage=PackageStage(produced_by="build", handoff_to="run"),
         primary_member_id="rule.entry",
-        created_at=datetime(2026, 6, 29, tzinfo=timezone.utc),
+        created_at=datetime(2026, 6, 29, tzinfo=UTC),
         source={"type": "unit-test"},
         capabilities={
             "ruleEngine": {
@@ -651,7 +653,7 @@ def write_prepared_session_rule_package(
         title=f"{title} Prepared Session",
         stage=PackageStage(produced_by="prepare", handoff_to="run"),
         primary_member_id="session.public",
-        created_at=datetime(2026, 6, 29, tzinfo=timezone.utc),
+        created_at=datetime(2026, 6, 29, tzinfo=UTC),
         source={"type": "unit-test", "groupId": "run"},
         capabilities={"canRun": True},
         dependencies=[
@@ -800,7 +802,6 @@ def test_revealed_secrets_patch_is_accepted_for_string_list_root():
     }
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_v1_context_keeps_static_context_separate_from_current_state(
     tmp_path,
 ):
@@ -840,7 +841,6 @@ async def test_run_turn_runner_v1_context_keeps_static_context_separate_from_cur
     assert runtime_context["toolResults"] == []
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_v1_context_excludes_message_ids_from_prompt(tmp_path):
     package = _prepared_session_package(tmp_path)
     sentinel = "MSG_ID_SENTINEL_NEVER_PROMPT"
@@ -1233,28 +1233,8 @@ def test_merge_rule_tool_patch_preserves_model_trace_and_rule_outputs():
     }
 
 
-class RecordingProvider:
-    def __init__(self, response_text: str = "〔公开〕The observatory door opens."):
-        self.requests: list[ModelRequest] = []
-        self.response_text = response_text
-
-    async def complete(self, request: ModelRequest) -> ModelResponse:
-        self.requests.append(request)
-        return ModelResponse(text=self.response_text)
 
 
-class SequencedProvider:
-    def __init__(self, response_texts: list[str]):
-        self.requests: list[ModelRequest] = []
-        self.response_texts = response_texts
-
-    async def complete(self, request: ModelRequest) -> ModelResponse:
-        self.requests.append(request)
-        response_index = min(len(self.requests) - 1, len(self.response_texts) - 1)
-        return ModelResponse(text=self.response_texts[response_index])
-
-
-@pytest.mark.asyncio
 async def test_run_turn_runner_sends_budget_diagnostics_in_request_metadata(tmp_path):
     package = _prepared_session_package(tmp_path)
     provider = RecordingProvider()
@@ -1284,7 +1264,6 @@ async def test_run_turn_runner_sends_budget_diagnostics_in_request_metadata(tmp_
     assert diagnostics["budget"]["max_tool_rounds"] == 3
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_keeps_current_state_in_budgeted_context(tmp_path):
     package = _prepared_session_package(tmp_path)
     current_run_state = current_artifact_package_run_state()
@@ -1315,7 +1294,6 @@ async def test_run_turn_runner_keeps_current_state_in_budgeted_context(tmp_path)
     ]
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_does_not_serialize_full_prepared_session_json(tmp_path):
     package = _prepared_session_package(tmp_path)
     current_run = tmp_path / "current.run.json"
@@ -1346,7 +1324,6 @@ async def test_run_turn_runner_does_not_serialize_full_prepared_session_json(tmp
     assert runtime_context["currentPosition"]["scene"] == "scene_gate"
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_maps_v1_private_pc_target_to_seat(tmp_path):
     package = _prepared_session_package(tmp_path)
     provider = RecordingProvider(
@@ -1380,7 +1357,6 @@ async def test_run_turn_runner_maps_v1_private_pc_target_to_seat(tmp_path):
     assert output.envelopes[0].text == "Only Lin hears the warden."
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_maps_v1_private_pc_target_to_seat_from_fallback_initial_state(
     tmp_path,
     monkeypatch,
@@ -1423,7 +1399,6 @@ async def test_run_turn_runner_maps_v1_private_pc_target_to_seat_from_fallback_i
     assert output.envelopes[0].seat_keys == ["s1"]
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_ignores_inbound_message_pc_seat_conflict_in_v1_fallback(
     tmp_path,
     monkeypatch,
@@ -1473,7 +1448,6 @@ async def test_run_turn_runner_ignores_inbound_message_pc_seat_conflict_in_v1_fa
     assert output.envelopes[0].seat_keys == ["s1"]
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_applies_v1_session_safety_lines(tmp_path):
     package = _prepared_session_package(
         tmp_path,
@@ -1506,7 +1480,6 @@ async def test_run_turn_runner_applies_v1_session_safety_lines(tmp_path):
     assert output.run_state_patch is None
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_applies_v1_session_safety_patterns(tmp_path):
     package = _prepared_session_package(
         tmp_path,
@@ -1610,7 +1583,6 @@ def test_runtime_resolver_combines_run_state_public_with_legacy_per_player(tmp_p
     assert resolved.safety_lines == ("public line", "private-only")
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_applies_current_run_state_safety_patterns(tmp_path):
     package = _prepared_session_package(tmp_path)
     current_run_state = current_artifact_package_run_state()
@@ -1642,7 +1614,6 @@ async def test_run_turn_runner_applies_current_run_state_safety_patterns(tmp_pat
     assert output.run_state_patch is None
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_applies_current_run_state_safety_per_player_terms(tmp_path):
     package = _prepared_session_package(tmp_path)
     current_run_state = current_artifact_package_run_state()
@@ -1666,7 +1637,6 @@ async def test_run_turn_runner_applies_current_run_state_safety_per_player_terms
     assert output.safety_reason == "session-safety-line"
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_keeps_current_run_state_safety_public_lines_with_per_player(
     tmp_path,
 ):
@@ -1693,7 +1663,6 @@ async def test_run_turn_runner_keeps_current_run_state_safety_public_lines_with_
     assert output.safety_reason == "session-safety-line"
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_uses_legacy_public_when_root_line_is_nongateable(
     tmp_path,
 ):
@@ -1727,7 +1696,6 @@ async def test_run_turn_runner_uses_legacy_public_when_root_line_is_nongateable(
     assert output.run_state_patch is None
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_uses_legacy_per_player_when_run_state_stop_signal_only(
     tmp_path,
 ):
@@ -1793,7 +1761,6 @@ def test_v1_safety_terms_extracts_declared_patterns(tmp_path):
     )
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_keeps_v1_builder_failure_on_runtime_context_prompt(
     tmp_path,
     monkeypatch,
@@ -1828,7 +1795,6 @@ async def test_run_turn_runner_keeps_v1_builder_failure_on_runtime_context_promp
     assert provider.requests[0].metadata["runtimeContextDiagnostics"]
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_rejects_mixed_v1_and_non_v1_prepared_paths(
     tmp_path,
 ):
@@ -1848,7 +1814,6 @@ async def test_run_turn_runner_rejects_mixed_v1_and_non_v1_prepared_paths(
     assert provider.requests == []
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_v1_fallback_context_stays_within_budget(
     tmp_path,
     monkeypatch,
@@ -1956,7 +1921,6 @@ def test_run_turn_runner_v1_fallback_compacts_rich_context_to_budget(
     assert "preparedBundleStaticContext" not in payload_text
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_includes_prepared_bundle_context_in_prompt(tmp_path):
     package = _prepared_session_package(tmp_path)
     provider = RecordingProvider()
@@ -1979,7 +1943,6 @@ async def test_run_turn_runner_includes_prepared_bundle_context_in_prompt(tmp_pa
     assert runtime_context["selectedEntities"][0]["id"] == "scene_gate"
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_keeps_prepared_context_as_stable_prompt_prefix(tmp_path):
     package = _prepared_session_package(tmp_path)
     first_run = tmp_path / "first.run.json"
@@ -2047,7 +2010,6 @@ async def test_run_turn_runner_keeps_prepared_context_as_stable_prompt_prefix(tm
     assert first_context["currentPosition"] != second_context["currentPosition"]
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_includes_vendored_rule_package_index_in_prompt(tmp_path):
     package = _prepared_session_package(tmp_path, read_first_rule_only=True)
     provider = RecordingProvider()
@@ -2066,7 +2028,6 @@ async def test_run_turn_runner_includes_vendored_rule_package_index_in_prompt(tm
     assert runtime_context["ruleContext"]["memberId"] == "rule.manifest"
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_prompt_treats_private_seat_context_as_private_by_seat(
     tmp_path,
 ):
@@ -2089,7 +2050,6 @@ async def test_run_turn_runner_prompt_treats_private_seat_context_as_private_by_
     assert "Do not reveal private seat content in public output" in system_content
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_prompt_loads_private_context_for_each_speaking_seat(
     tmp_path,
 ):
@@ -2120,7 +2080,6 @@ async def test_run_turn_runner_prompt_loads_private_context_for_each_speaking_se
     )
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_stamps_private_output_with_selected_owner_seat(
     tmp_path,
 ):
@@ -2156,7 +2115,6 @@ async def test_run_turn_runner_stamps_private_output_with_selected_owner_seat(
     assert "s1" in output.seat_authorization.known_seats
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_stamps_visibility_authorized_private_output_without_payload_seat_id(
     tmp_path,
 ):
@@ -2195,7 +2153,6 @@ async def test_run_turn_runner_stamps_visibility_authorized_private_output_witho
     assert private.owner_seat_id == "s1"
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_withholds_public_output_that_reveals_private_context(
     tmp_path,
 ):
@@ -2237,7 +2194,6 @@ async def test_run_turn_runner_withholds_public_output_that_reveals_private_cont
     assert output.numeric_fallback_trace == []
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_withholds_patch_that_reveals_private_context(
     tmp_path,
 ):
@@ -2279,7 +2235,6 @@ async def test_run_turn_runner_withholds_patch_that_reveals_private_context(
     assert output.numeric_fallback_trace == []
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_prompt_describes_internal_patch_contract(tmp_path):
     provider = RecordingProvider()
     runner = RunTurnRunner(provider=provider)
@@ -2302,7 +2257,6 @@ async def test_run_turn_runner_prompt_describes_internal_patch_contract(tmp_path
     assert "Do not patch activeScenario, meta, manifest, scenario, or session" in system_content
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_prompt_includes_source_profile_run_discipline(tmp_path):
     provider = RecordingProvider()
     runner = RunTurnRunner(provider=provider)
@@ -2320,7 +2274,6 @@ async def test_run_turn_runner_prompt_includes_source_profile_run_discipline(tmp
     assert "public/private/audit" in system_content
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_persists_world_tick_patch_without_private_leak(tmp_path):
     provider = RecordingProvider(
         json.dumps(
@@ -2355,7 +2308,6 @@ async def test_run_turn_runner_persists_world_tick_patch_without_private_leak(tm
     assert "private" not in output.envelopes[0].text.casefold()
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_lets_model_request_material_before_narrating(tmp_path):
     package = _prepared_session_package(tmp_path)
     provider = SequencedProvider(
@@ -2417,7 +2369,6 @@ async def test_run_turn_runner_lets_model_request_material_before_narrating(tmp_
     assert output.envelopes[0].text == "The lens follows the eclipse rule from the note."
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_lets_model_request_web_search_before_narrating(tmp_path):
     package = _prepared_session_package(tmp_path)
     provider = SequencedProvider(
@@ -2487,7 +2438,6 @@ async def test_run_turn_runner_lets_model_request_web_search_before_narrating(tm
     assert output.envelopes[0].text == "The clocktower omen resolves into three delayed chimes."
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_lets_model_request_rule_resolution_before_narrating(tmp_path):
     package = write_obsidian_prepared_session_rule_package(
         tmp_path / "obsidian-d6-prepared.artifact-package.zip"
@@ -2538,7 +2488,6 @@ async def test_run_turn_runner_lets_model_request_rule_resolution_before_narrati
     assert output.envelopes[0].text == "The lock gives way cleanly."
 
 
-@pytest.mark.asyncio
 async def test_rule_resolver_state_comes_from_service_not_model(tmp_path):
     package = write_prepared_session_rule_package(
         tmp_path / "echo-state-prepared.artifact-package.zip",
@@ -2610,7 +2559,6 @@ async def test_rule_resolver_state_comes_from_service_not_model(tmp_path):
     assert output.envelopes[0].text == "The service-resolved rule result is ready."
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_allows_chained_model_tool_requests(tmp_path):
     package = write_obsidian_prepared_session_rule_package(
         tmp_path / "obsidian-d6-prepared.artifact-package.zip",
@@ -2712,7 +2660,6 @@ async def test_run_turn_runner_allows_chained_model_tool_requests(tmp_path):
     }
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_merges_rule_engine_edits_and_trace_into_patch(tmp_path):
     package = write_obsidian_prepared_session_rule_package(
         tmp_path / "obsidian-d6-prepared.artifact-package.zip",
@@ -2775,7 +2722,6 @@ async def test_run_turn_runner_merges_rule_engine_edits_and_trace_into_patch(tmp
     }
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_preserves_model_rule_trace_when_merging_rule_engine_trace(
     tmp_path,
 ):
@@ -2859,7 +2805,6 @@ async def test_run_turn_runner_preserves_model_rule_trace_when_merging_rule_engi
     }
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_repairs_malformed_model_patch_even_with_rule_patch(tmp_path):
     package = write_obsidian_prepared_session_rule_package(
         tmp_path / "obsidian-d6-prepared.artifact-package.zip",
@@ -2923,7 +2868,6 @@ async def test_run_turn_runner_repairs_malformed_model_patch_even_with_rule_patc
     }
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_uses_current_run_state_over_bundle_initial_state(tmp_path):
     package = _prepared_session_package(tmp_path)
     current_run = tmp_path / "current.run.json"
@@ -2960,7 +2904,6 @@ async def test_run_turn_runner_uses_current_run_state_over_bundle_initial_state(
     }
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_extracts_patch_without_delivering_it():
     provider = RecordingProvider(
         "〔公开〕The bell advances.\n"
@@ -2990,7 +2933,6 @@ async def test_run_turn_runner_extracts_patch_without_delivering_it():
     }
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_strips_missing_rule_patch_without_blocking_narration(tmp_path):
     package = write_risk_die_prepared_session_rule_package(
         tmp_path / "risk-die-prepared.artifact-package.zip"
@@ -3052,7 +2994,6 @@ async def test_run_turn_runner_strips_missing_rule_patch_without_blocking_narrat
     assert validation.ok is True
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_marks_ungoverned_numeric_edit_for_fail_loud_validation():
     provider = RecordingProvider(
         json.dumps(
@@ -3302,7 +3243,6 @@ def test_run_turn_runner_trace_seed_must_replay():
     assert validation.reasons == (MISSING_NUMERIC_RESOLUTION,)
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_resolves_numeric_fallback_server_side(tmp_path):
     edit_path = "party.0.stats.gold"
     expected = resolve_numeric(
@@ -3389,7 +3329,6 @@ async def test_run_turn_runner_resolves_numeric_fallback_server_side(tmp_path):
     assert validation.ok is True
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_ignores_model_reported_numeric_fallback_trace(tmp_path):
     edit_path = "party.0.stats.gold"
     expected = resolve_numeric(
@@ -3464,7 +3403,6 @@ async def test_run_turn_runner_ignores_model_reported_numeric_fallback_trace(tmp
     assert "party.0.stats.hp" not in output.run_state_invariant_context.numeric_fallback_traces
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_persists_rule_tool_edits_with_trace(tmp_path):
     package = write_risk_die_prepared_session_rule_package(
         tmp_path / "risk-die-prepared.artifact-package.zip"
@@ -3544,7 +3482,6 @@ async def test_run_turn_runner_persists_rule_tool_edits_with_trace(tmp_path):
     assert validation.ok is True
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_accepts_structured_delivery_envelope():
     provider = RecordingProvider(
         json.dumps(
@@ -3591,7 +3528,6 @@ async def test_run_turn_runner_accepts_structured_delivery_envelope():
     }
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_maps_structured_audit_audience_to_gm_only():
     provider = RecordingProvider(
         json.dumps(
@@ -3617,7 +3553,6 @@ async def test_run_turn_runner_maps_structured_audit_audience_to_gm_only():
     assert output.envelopes[0].text == "Audit note for the host."
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_accepts_common_structured_private_target_aliases():
     provider = RecordingProvider(
         json.dumps(
@@ -3645,7 +3580,6 @@ async def test_run_turn_runner_accepts_common_structured_private_target_aliases(
     assert output.envelopes[0].text == "Only you hear the second bell."
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_maps_structured_private_pc_targets_to_seats(tmp_path):
     package = _prepared_session_package(
         tmp_path,
@@ -3678,7 +3612,6 @@ async def test_run_turn_runner_maps_structured_private_pc_targets_to_seats(tmp_p
     assert output.envelopes[0].text == "Only Lin sees the keyhole answer."
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_maps_structured_audience_pc_list_to_private_seats(tmp_path):
     package = _prepared_session_package(
         tmp_path,
@@ -3710,7 +3643,6 @@ async def test_run_turn_runner_maps_structured_audience_pc_list_to_private_seats
     assert output.envelopes[0].text == "Only Lin sees the keyhole answer."
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_attaches_seat_authorization_from_prepared_paths(monkeypatch):
     context = SimpleNamespace(
         session={
@@ -3762,7 +3694,6 @@ async def test_run_turn_runner_attaches_seat_authorization_from_prepared_paths(m
     assert output.seat_authorization.owner_seats("privateSafety") == {"s2"}
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_attaches_seat_authorization_from_renamed_session_member_ids(
     tmp_path,
 ):
@@ -3799,7 +3730,6 @@ async def test_run_turn_runner_attaches_seat_authorization_from_renamed_session_
     assert output.seat_authorization.known_seats == {"s1"}
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_loads_v2_prepared_package_by_capabilities(tmp_path):
     package = write_v2_prepared_session_package(
         tmp_path / "renamed-v2",
@@ -3842,7 +3772,6 @@ async def test_run_turn_runner_loads_v2_prepared_package_by_capabilities(tmp_pat
     assert output.seat_authorization.known_seats == {"s1"}
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_authorizes_known_seats_from_initial_run_state_party(
     tmp_path,
 ):
@@ -3878,7 +3807,6 @@ async def test_run_turn_runner_authorizes_known_seats_from_initial_run_state_par
     assert output.seat_authorization.owner_seats("secretObjective") == set()
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_authorizes_known_seats_from_prepared_artifact_source(
     tmp_path,
 ):
@@ -3909,7 +3837,6 @@ async def test_run_turn_runner_authorizes_known_seats_from_prepared_artifact_sou
     assert output.seat_authorization.owner_seats("secretObjective") == set()
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_repair_path_preserves_seat_authorization_from_renamed_package(
     tmp_path,
 ):
@@ -3960,7 +3887,6 @@ async def test_run_turn_runner_repair_path_preserves_seat_authorization_from_ren
     assert output.envelopes[1].seat_keys == ["s1"]
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_prompt_prefers_structured_delivery_envelope():
     provider = RecordingProvider()
     runner = RunTurnRunner(provider=provider)
@@ -3977,7 +3903,6 @@ async def test_run_turn_runner_prompt_prefers_structured_delivery_envelope():
     assert "runStatePatch" in system_content
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_ignores_malformed_patch_without_blocking_visible_output():
     provider = RecordingProvider(
         "〔公开〕The bell advances.\n"
@@ -3998,7 +3923,6 @@ async def test_run_turn_runner_ignores_malformed_patch_without_blocking_visible_
     assert output.run_state_patch is None
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_replaces_output_that_hits_session_safety_line(tmp_path):
     package = _prepared_session_package(
         tmp_path,
@@ -4019,7 +3943,6 @@ async def test_run_turn_runner_replaces_output_that_hits_session_safety_line(tmp
     assert "安全" in output.envelopes[0].text
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_drops_patch_when_output_hits_session_safety_line(tmp_path):
     package = _prepared_session_package(
         tmp_path,
@@ -4047,7 +3970,6 @@ async def test_run_turn_runner_drops_patch_when_output_hits_session_safety_line(
     assert output.run_state_patch is None
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_repairs_malformed_sensitive_audience_label_before_delivery():
     provider = SequencedProvider(
         [
@@ -4076,7 +3998,6 @@ async def test_run_turn_runner_repairs_malformed_sensitive_audience_label_before
     }
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_adds_neutral_notice_when_repair_still_control_shaped():
     control_output = json.dumps(
         {"toolRequests": [{"id": "req_1", "tool": "search_web", "query": "x"}]}
@@ -4092,9 +4013,7 @@ async def test_run_turn_runner_adds_neutral_notice_when_repair_still_control_sha
 
     assert len(provider.requests) == 2
     public_texts = [envelope.text for envelope in output.envelopes if envelope.kind == "public"]
-    assert public_texts == [
-        "GM 正在整理这一段叙事，本轮暂不推进，请稍后再试或重新描述行动。"
-    ]
+    assert public_texts == [RUN_WITHHELD_PUBLIC_NOTICE]
     assert all("toolRequests" not in text for text in public_texts)
     assert any(
         envelope.kind == "gm-only"
@@ -4103,7 +4022,6 @@ async def test_run_turn_runner_adds_neutral_notice_when_repair_still_control_sha
     )
 
 
-@pytest.mark.asyncio
 async def test_run_turn_runner_repairs_malformed_run_state_patch_before_persisting():
     provider = SequencedProvider(
         [
@@ -4161,7 +4079,6 @@ def group_message(text: str, user_id: int = 200, message_id: int = 300):
     )
 
 
-@pytest.mark.asyncio
 async def test_floor_runtime_resolves_prepared_bundle_paths_for_run_turn(tmp_path):
     package = _prepared_session_package(tmp_path)
     provider = RecordingProvider()

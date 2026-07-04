@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import select
@@ -108,7 +108,7 @@ def test_create_owner_token_defaults_to_active_workbench_idle_expiry(tmp_path):
         owner_user_id="owner-1",
     )
 
-    assert issued.expires_at == datetime(2026, 7, 11, 12, 0, tzinfo=timezone.utc)
+    assert issued.expires_at == datetime(2026, 7, 11, 12, 0, tzinfo=UTC)
 
 
 def test_extend_session_tokens_updates_existing_query_link_expiry(tmp_path):
@@ -119,13 +119,13 @@ def test_extend_session_tokens_updates_existing_query_link_expiry(tmp_path):
         stage_session_id=stage_session_id,
         group_id="group-1",
         owner_user_id="owner-1",
-        expires_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        expires_at=datetime(2026, 6, 28, tzinfo=UTC),
     )
 
     service.extend_session_tokens(
         stage_session_id=stage_session_id,
         owner_user_id="owner-1",
-        expires_at=datetime(2026, 7, 11, 12, 0, tzinfo=timezone.utc),
+        expires_at=datetime(2026, 7, 11, 12, 0, tzinfo=UTC),
     )
 
     assert service.consume_token(issued.token).ok is True

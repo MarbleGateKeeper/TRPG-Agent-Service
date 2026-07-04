@@ -1,3 +1,10 @@
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from sqlalchemy import inspect, text
+
 from tests.support.artifact_package_compat import (
     ArtifactManifest,
     ArtifactMember,
@@ -5,39 +12,18 @@ from tests.support.artifact_package_compat import (
     VisibilityPolicy,
     VisibilityRule,
 )
-import json
-from datetime import datetime, timezone
-from pathlib import Path
-
-from fastapi.testclient import TestClient
-from sqlalchemy import inspect, text
-
+from tests.support.providers import SequentialProvider
 from trpg_service.artifact_packages import (
     ArtifactPackageReader,
     ArtifactPackageWriter,
     PackageStage,
 )
-from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.config import Settings
 from trpg_service.main import create_app
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
-
-
-class SequentialProvider:
-    def __init__(self, responses_by_purpose: dict[str, list[str]]):
-        self.responses_by_purpose = responses_by_purpose
-        self.requests = []
-        self.counts: dict[str, int] = {}
-
-    async def complete(self, request):
-        self.requests.append(request)
-        responses = self.responses_by_purpose[request.purpose]
-        count = self.counts.get(request.purpose, 0)
-        self.counts[request.purpose] = count + 1
-        index = min(count, len(responses) - 1)
-        return ModelResponse(text=responses[index], raw={"index": index})
+from trpg_service.texts import BUILD_WORKBENCH_OPENED_GROUP
 
 
 def make_fake_skill_source(root: Path) -> Path:
@@ -160,7 +146,7 @@ def write_prepared_bundle(path: Path, *, with_seat: bool = True) -> Path:
         title="Observatory Prepared Session",
         stage=PackageStage(produced_by="prepare", handoff_to="run"),
         primary_member_id="session.public",
-        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        created_at=datetime(2026, 6, 28, tzinfo=UTC),
         source={"type": "prepare-world-stage", "groupId": "100", "sessionId": "observatory"},
         capabilities={},
         dependencies=[],
@@ -266,7 +252,7 @@ def test_napcat_create_world_routes_to_stage_session_without_job_scaffold(tmp_pa
     assert response["action"] == "send_group_msg"
     assert response["params"]["group_id"] == 100
     assert response["params"]["message"] == (
-        "创世织机已打开。我已把作者专属链接发到你的私聊，请从私聊进入创作台继续。"
+        BUILD_WORKBENCH_OPENED_GROUP
     )
     assert "bw_" not in response["params"]["message"]
     assert private_link["action"] == "send_private_msg"

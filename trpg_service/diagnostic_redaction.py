@@ -6,7 +6,6 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-
 _REDACTED = "[redacted]"
 _REDACTED_PATH = "[redacted-path]"
 _REDACTED_SECRET = "[redacted-secret]"

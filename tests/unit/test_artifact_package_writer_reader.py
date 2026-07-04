@@ -1,3 +1,10 @@
+import hashlib
+import json
+from datetime import UTC, datetime
+from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
+
+import pytest
+
 from tests.support.artifact_package_compat import (
     ArtifactManifest,
     ArtifactMember,
@@ -5,13 +12,6 @@ from tests.support.artifact_package_compat import (
     VisibilityPolicy,
     VisibilityRule,
 )
-import json
-import hashlib
-from datetime import datetime, timezone
-from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
-
-import pytest
-
 from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
     ArtifactPackageError,
@@ -35,7 +35,7 @@ def scenario_spec() -> ArtifactPackageSpec:
         title="Dragon Gate",
         stage=PackageStage(produced_by="build", handoff_to="prepare"),
         primary_member_id="scenario.main",
-        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        created_at=datetime(2026, 6, 28, tzinfo=UTC),
         source={"stageSessionId": "stg_1", "groupId": "100", "ownerUserId": "200"},
         capabilities={"scenario": {"mainMemberId": "scenario.main"}},
         dependencies=[],
@@ -120,7 +120,7 @@ def write_legacy_v1_package(tmp_path):
         "title": "Legacy Gate",
         "stage": {"producedBy": "build", "handoffTo": "prepare"},
         "primaryMemberId": "scenario.main",
-        "createdAt": datetime(2026, 6, 28, tzinfo=timezone.utc).isoformat(),
+        "createdAt": datetime(2026, 6, 28, tzinfo=UTC).isoformat(),
         "source": {"stageSessionId": "stg_legacy"},
         "capabilities": {"canPrepare": True},
         "dependencies": [],

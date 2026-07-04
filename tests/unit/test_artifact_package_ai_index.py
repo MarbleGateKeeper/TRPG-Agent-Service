@@ -1,3 +1,7 @@
+from datetime import UTC, datetime
+
+import pytest
+
 from tests.support.artifact_package_compat import (
     ArtifactManifest,
     ArtifactMember,
@@ -6,10 +10,6 @@ from tests.support.artifact_package_compat import (
     VisibilityRule,
     read_profiles_from_ai_index,
 )
-from datetime import datetime, timezone
-
-import pytest
-
 from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
     ArtifactPackageError,
@@ -84,7 +84,7 @@ def v2_read_plan_spec() -> ArtifactPackageSpec:
             title="Prepared Read Plan",
             stage=PackageStage(produced_by="prepare", handoff_to="run"),
             primary_member_id="run.current-public",
-            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+            created_at=datetime(2026, 6, 28, tzinfo=UTC),
             source={},
             capabilities={},
             dependencies=[],
@@ -414,7 +414,7 @@ def test_reader_ai_index_filters_metadata_with_package_visibility_policy(tmp_pat
             title="AI Index Leak",
             stage=PackageStage(produced_by="build", handoff_to="prepare"),
             primary_member_id="scenario.main",
-            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+            created_at=datetime(2026, 6, 28, tzinfo=UTC),
             source={},
             capabilities={},
             dependencies=[],
@@ -478,7 +478,7 @@ def test_reader_raw_ai_index_document_returns_unfiltered_root(tmp_path):
             title="Raw AI Index",
             stage=PackageStage(produced_by="build", handoff_to="prepare"),
             primary_member_id="scenario.main",
-            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+            created_at=datetime(2026, 6, 28, tzinfo=UTC),
             source={},
             capabilities={},
             dependencies=[],
@@ -537,7 +537,7 @@ def test_reader_ai_index_filters_forbidden_refs_with_package_visibility_policy(t
             title="AI Index Forbidden Leak",
             stage=PackageStage(produced_by="build", handoff_to="prepare"),
             primary_member_id="scenario.main",
-            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+            created_at=datetime(2026, 6, 28, tzinfo=UTC),
             source={},
             capabilities={},
             dependencies=[],

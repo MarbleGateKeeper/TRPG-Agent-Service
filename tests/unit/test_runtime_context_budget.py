@@ -1,3 +1,11 @@
+import inspect
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+import trpg_service.runners.runtime_context as runtime_context_module
 from tests.support.artifact_package_compat import (
     ArtifactManifest,
     ArtifactMember,
@@ -5,21 +13,14 @@ from tests.support.artifact_package_compat import (
     VisibilityPolicy,
     VisibilityRule,
 )
-import inspect
-import json
-from datetime import datetime, timezone
-from pathlib import Path
-
-import pytest
-import trpg_service.runners.runtime_context as runtime_context_module
-from trpg_service.ai.providers.base import ModelResponse
+from tests.support.packages import write_v2_prepared_session_package
+from tests.support.providers import StaticProvider as StaticRunProvider
 from trpg_service.artifact_packages import (
     ArtifactPackageWriter,
     PackageStage,
 )
 from trpg_service.artifact_packages.reader import ArtifactPackageReader
 from trpg_service.runners.run_turn import RunTurnRunner
-
 from trpg_service.runners.runtime_context import (
     AI_INDEX_MISSING_REF,
     FORBIDDEN_BY_VISIBILITY,
@@ -37,20 +38,6 @@ from trpg_service.runners.runtime_context import (
     estimate_tokens,
     safe_prompt_payload,
 )
-from tests.support.packages import write_v2_prepared_session_package
-
-
-class StaticRunProvider:
-    async def complete(self, request):
-        return ModelResponse(
-            text=json.dumps(
-                {
-                    "deliveries": [
-                        {"audience": "public", "text": "The table advances."}
-                    ]
-                }
-            )
-        )
 
 
 def _diagnostics() -> RuntimeContextDiagnostics:
@@ -951,7 +938,7 @@ def _prepared_session_package(
             title="Storm Gate Prepared Session",
             stage=PackageStage(produced_by="prepare", handoff_to="run"),
             primary_member_id="session.public",
-            created_at=datetime(2026, 6, 29, tzinfo=timezone.utc),
+            created_at=datetime(2026, 6, 29, tzinfo=UTC),
             source=source,
             capabilities={"canRun": True},
             dependencies=[],
@@ -1681,7 +1668,6 @@ def test_runtime_context_builder_executes_v2_inline_full_and_none(tmp_path):
     )
 
 
-@pytest.mark.asyncio
 async def test_run_turn_reuses_package_reader_for_same_prepared_package(
     tmp_path,
     monkeypatch,

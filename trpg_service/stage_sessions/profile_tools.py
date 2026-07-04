@@ -1,9 +1,7 @@
 from dataclasses import dataclass
 
-from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
-
 from trpg_service.stage_sessions.profiles import StageProfileProvider
-
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 
 _MAX_REFERENCE_CHARS = 16000
 

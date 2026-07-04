@@ -10,7 +10,6 @@ from trpg_service.runners.context_budget import (
     RuntimeContextDiagnostics,
 )
 
-
 _REDACTED_LOCAL_PATH = "[redacted-local-path]"
 
 

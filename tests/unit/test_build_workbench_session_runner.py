@@ -1,9 +1,8 @@
 import re
 
-import pytest
 from sqlalchemy import select
 
-from trpg_service.ai.providers.base import ModelResponse
+from tests.support.providers import StaticProvider
 from trpg_service.build_workbench.session_runner import BuildWorkbenchSessionRunner
 from trpg_service.stage_sessions.service import InMemoryStageSessionService
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
@@ -11,17 +10,6 @@ from trpg_service.storage.models import StageSessionRecord
 from trpg_service.storage.repositories import list_stage_session_events
 
 
-class StaticProvider:
-    def __init__(self, text: str):
-        self.text = text
-        self.requests = []
-
-    async def complete(self, request):
-        self.requests.append(request)
-        return ModelResponse(text=self.text, raw={})
-
-
-@pytest.mark.asyncio
 async def test_workbench_session_runner_sends_web_inbound_to_existing_session(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'workbench-runner.db'}")
     create_tables(engine)

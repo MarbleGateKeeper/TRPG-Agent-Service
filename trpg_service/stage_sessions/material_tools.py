@@ -1,8 +1,6 @@
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
-
-from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
-import json
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
@@ -25,16 +23,16 @@ from trpg_service.runners.runtime_context import (
     TOOL_RESULT_TRUNCATED,
     _truncate_value_to_token_budget,
 )
-from trpg_service.storage.artifact_repository import artifact_abs_path
-from trpg_service.storage.db import session_scope
-from trpg_service.storage.models import ArtifactRecord
-from trpg_service.storage.repositories import get_artifact
 from trpg_service.stage_sessions.artifact_visibility import (
     artifact_visible_to_group,
     artifact_visible_to_workspace,
     runtime_group_id,
 )
-
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
+from trpg_service.storage.artifact_repository import artifact_abs_path
+from trpg_service.storage.db import session_scope
+from trpg_service.storage.models import ArtifactRecord
+from trpg_service.storage.repositories import get_artifact
 
 _TEXT_MATERIAL_SUFFIXES = {
     ".txt",

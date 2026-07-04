@@ -1,6 +1,6 @@
 import json
-from pathlib import Path
 import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -39,7 +39,6 @@ class PurposeSequencedProvider:
         return ModelResponse(text=responses[count], raw={"index": count})
 
 
-@pytest.mark.asyncio
 async def test_purpose_sequenced_provider_fails_when_response_script_is_exhausted():
     provider = PurposeSequencedProvider({"build-world": ["first response"]})
     request = SimpleNamespace(purpose="build-world")
@@ -54,7 +53,6 @@ async def test_purpose_sequenced_provider_fails_when_response_script_is_exhauste
         await provider.complete(request)
 
 
-@pytest.mark.asyncio
 async def test_purpose_sequenced_provider_fails_when_purpose_is_unconfigured():
     provider = PurposeSequencedProvider({"build-world": ["first response"]})
 

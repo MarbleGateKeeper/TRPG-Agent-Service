@@ -1,14 +1,14 @@
-from dataclasses import dataclass
-
-from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 from copy import deepcopy
+from dataclasses import dataclass
 
 from trpg_service.build_workbench.patches import (
     map_patch_proposal as map_workspace_patch_proposal,
+)
+from trpg_service.build_workbench.patches import (
     validate_patch_proposal,
 )
 from trpg_service.build_workbench.workspace_view import patch_proposals
-
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 
 _MAX_AUTHOR_EDIT_CHARS = 4000
 

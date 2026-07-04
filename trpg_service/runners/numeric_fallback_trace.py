@@ -129,7 +129,7 @@ def _rolls_match(value: object, rolls: tuple[int, ...]) -> bool:
         return False
     if len(value) != len(rolls):
         return False
-    return all(_is_int(item) and item == roll for item, roll in zip(value, rolls))
+    return all(_is_int(item) and item == roll for item, roll in zip(value, rolls, strict=True))
 
 
 def _is_int(value: object) -> bool:

@@ -1,17 +1,19 @@
 import json
 
-import pytest
 from sqlalchemy import select
 
+from tests.support.scripted import ScriptedStageSessionService
 from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.build_workbench.sessions import BuildWorkbenchSessionService
 from trpg_service.floor.runtime import FloorRuntime
-from tests.support.scripted import ScriptedStageSessionService
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import StageSessionRecord
 from trpg_service.storage.stage_routes import StageRouteBindingStore
-
+from trpg_service.texts import (
+    BUILD_WORKBENCH_OPENED_GROUP,
+    BUILD_WORKBENCH_OWNER_LINK_PREFIX,
+)
 
 PUBLIC_BASE_URL = "https://workbench.example.test"
 
@@ -89,7 +91,6 @@ def private_link(actions: list[dict]) -> str:
     return message[start:].split()[0]
 
 
-@pytest.mark.asyncio
 async def test_create_world_creates_workbench_and_private_link(tmp_path):
     runtime, engine, stage_service = make_runtime(tmp_path)
 
@@ -105,17 +106,14 @@ async def test_create_world_creates_workbench_and_private_link(tmp_path):
     assert link.startswith(
         f"{PUBLIC_BASE_URL}/build-workbench/{workbenches[0].id}?token=bw_"
     )
-    assert private_messages(actions)[0].startswith("这是你的创世织机作者链接：")
+    assert private_messages(actions)[0].startswith(BUILD_WORKBENCH_OWNER_LINK_PREFIX)
     assert "不要转发" in private_messages(actions)[0]
     assert len(group_messages(actions)) == 1
-    assert group_messages(actions)[0] == (
-        "创世织机已打开。我已把作者专属链接发到你的私聊，请从私聊进入创作台继续。"
-    )
+    assert group_messages(actions)[0] == BUILD_WORKBENCH_OPENED_GROUP
     assert stage_service.inbounds == []
     assert runtime.active_group_stages == {}
 
 
-@pytest.mark.asyncio
 async def test_build_world_alias_creates_workbench_and_private_link(tmp_path):
     runtime, engine, stage_service = make_runtime(tmp_path)
 
@@ -132,13 +130,10 @@ async def test_build_world_alias_creates_workbench_and_private_link(tmp_path):
         f"{PUBLIC_BASE_URL}/build-workbench/{workbenches[0].id}?token=bw_"
     )
     assert len(group_messages(actions)) == 1
-    assert group_messages(actions)[0] == (
-        "创世织机已打开。我已把作者专属链接发到你的私聊，请从私聊进入创作台继续。"
-    )
+    assert group_messages(actions)[0] == BUILD_WORKBENCH_OPENED_GROUP
     assert stage_service.inbounds == []
 
 
-@pytest.mark.asyncio
 async def test_private_workbench_link_explains_expiry_and_cross_device_restore(tmp_path):
     runtime, _engine, _stage_service = make_runtime(tmp_path)
 
@@ -153,7 +148,6 @@ async def test_private_workbench_link_explains_expiry_and_cross_device_restore(t
     assert "不要转发" in private
 
 
-@pytest.mark.asyncio
 async def test_repeat_create_world_reuses_active_workbench(tmp_path):
     runtime, engine, _stage_service = make_runtime(tmp_path)
     first_actions = await runtime.handle_event(
@@ -172,7 +166,6 @@ async def test_repeat_create_world_reuses_active_workbench(tmp_path):
     assert private_link(first_actions) != private_link(second_actions)
 
 
-@pytest.mark.asyncio
 async def test_repeat_create_world_with_new_text_records_pending_intent(tmp_path):
     runtime, engine, _stage_service = make_runtime(tmp_path)
     await runtime.handle_event(
@@ -198,7 +191,6 @@ async def test_repeat_create_world_with_new_text_records_pending_intent(tmp_path
     assert workspace_text.count("add a glass moon over the capital") == 1
 
 
-@pytest.mark.asyncio
 async def test_group_ack_never_contains_owner_token(tmp_path):
     runtime, _engine, _stage_service = make_runtime(tmp_path)
 
@@ -212,7 +204,6 @@ async def test_group_ack_never_contains_owner_token(tmp_path):
         assert PUBLIC_BASE_URL not in message
 
 
-@pytest.mark.asyncio
 async def test_private_message_failure_does_not_leak_token_to_group(tmp_path):
     from trpg_service.floor.worker import ConversationWorker
     from trpg_service.storage.inbound_queue import InboundQueueStore
@@ -258,7 +249,6 @@ async def test_private_message_failure_does_not_leak_token_to_group(tmp_path):
     assert all("/build-workbench/" not in message for message in group_visible)
 
 
-@pytest.mark.asyncio
 async def test_queue_build_world_entry_preserves_full_command_and_opens_workbench(tmp_path):
     from trpg_service.floor.worker import ConversationWorker
     from trpg_service.storage.inbound_queue import InboundQueueStore
@@ -303,7 +293,6 @@ async def test_queue_build_world_entry_preserves_full_command_and_opens_workbenc
     ]
 
 
-@pytest.mark.asyncio
 async def test_worker_safety_signal_preempts_pacing_and_settlement(tmp_path):
     from trpg_service.floor.worker import ConversationWorker
     from trpg_service.storage.inbound_queue import InboundQueueStore
@@ -377,7 +366,6 @@ async def test_worker_safety_signal_preempts_pacing_and_settlement(tmp_path):
     assert dispatcher.actions[0]["params"]["message"] == "已暂停"
 
 
-@pytest.mark.asyncio
 async def test_create_world_clears_stale_build_stage_routes_before_workbench_entry(tmp_path):
     runtime, engine, stage_service = make_runtime(tmp_path)
     route_store = runtime.stage_route_store
@@ -413,7 +401,6 @@ async def test_create_world_clears_stale_build_stage_routes_before_workbench_ent
     assert workbench_after.workspace == workspace_before
 
 
-@pytest.mark.asyncio
 async def test_repeat_create_world_does_not_cancel_active_workbench_when_clearing_stale_route(tmp_path):
     runtime, engine, _stage_service = make_runtime(tmp_path)
     first_actions = await runtime.handle_event(
@@ -441,7 +428,6 @@ async def test_repeat_create_world_does_not_cancel_active_workbench_when_clearin
     ]["text"] == "add glass moon"
 
 
-@pytest.mark.asyncio
 async def test_group_messages_after_entry_do_not_continue_build_authoring(tmp_path):
     runtime, engine, stage_service = make_runtime(tmp_path)
     await runtime.handle_event(

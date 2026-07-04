@@ -1,7 +1,5 @@
 from dataclasses import dataclass
 
-from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
-
 from trpg_service.stage_sessions.prepare_character_validation import (
     validate_prepare_character_entry,
 )
@@ -9,6 +7,7 @@ from trpg_service.stage_sessions.prepare_seat_consistency import (
     normalized_prepare_seat_id,
     validate_prepare_seat_assignment,
 )
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 
 
 @dataclass

@@ -4,14 +4,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from trpg_service.artifact_packages.reader import ArtifactPackageReader
 from trpg_service.artifact_packages.models import (
     ArtifactManifest,
     ArtifactMember,
     ArtifactPackageError,
     PackageDependency,
 )
-
+from trpg_service.artifact_packages.reader import ArtifactPackageReader
 
 DEFAULT_RULE_TIMEOUT_MS = 5000
 MAX_RULE_TIMEOUT_MS = 30000

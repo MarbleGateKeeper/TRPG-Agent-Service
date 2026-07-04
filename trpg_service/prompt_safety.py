@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import re
 
-
 PATH_LIKE_RE = re.compile(
     r"(^[A-Za-z]:[\\/])|(^/{1}[^/])|(^\.{1,2}[\\/])|(^\\\\)|"
     r"((?:[A-Za-z0-9._-]+[\\/]){2,}[A-Za-z0-9._-]+)"

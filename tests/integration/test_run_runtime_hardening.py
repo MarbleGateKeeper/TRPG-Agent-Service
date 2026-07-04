@@ -1,3 +1,8 @@
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from zipfile import ZipFile
+
 from tests.support.artifact_package_compat import (
     ArtifactManifest,
     ArtifactMember,
@@ -5,14 +10,10 @@ from tests.support.artifact_package_compat import (
     VisibilityPolicy,
     VisibilityRule,
 )
-import json
-from datetime import datetime, timezone
-from pathlib import Path
-from zipfile import ZipFile
-
-import pytest
-
-from trpg_service.ai.providers.base import ModelRequest, ModelResponse
+from tests.support.providers import RecordingProvider, SequencedProvider
+from tests.unit.test_run_artifacts import _resolve_test_artifact_path
+from tests.unit.test_run_artifacts import create_run_from_state as _create_v2_run_from_state
+from trpg_service.ai.providers.base import ModelRequest
 from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
     PACKAGE_KIND,
@@ -38,29 +39,6 @@ from trpg_service.storage.run_artifacts import (
     register_initial_run_from_prepared_bundle,
     register_next_run_after_turn,
 )
-from tests.unit.test_run_artifacts import create_run_from_state as _create_v2_run_from_state
-from tests.unit.test_run_artifacts import _resolve_test_artifact_path
-
-
-class RecordingProvider:
-    def __init__(self, response_text: str):
-        self.requests: list[ModelRequest] = []
-        self.response_text = response_text
-
-    async def complete(self, request: ModelRequest) -> ModelResponse:
-        self.requests.append(request)
-        return ModelResponse(text=self.response_text)
-
-
-class SequencedProvider:
-    def __init__(self, response_texts: list[str]):
-        self.requests: list[ModelRequest] = []
-        self.response_texts = response_texts
-
-    async def complete(self, request: ModelRequest) -> ModelResponse:
-        self.requests.append(request)
-        index = min(len(self.requests) - 1, len(self.response_texts) - 1)
-        return ModelResponse(text=self.response_texts[index])
 
 
 def _member(
@@ -186,7 +164,7 @@ def _prepared_session_package(
         title="Observatory Prepared Session",
         stage=PackageStage(produced_by="prepare", handoff_to="run"),
         primary_member_id="session.public",
-        created_at=datetime(2026, 6, 30, tzinfo=timezone.utc),
+        created_at=datetime(2026, 6, 30, tzinfo=UTC),
         source={"type": "integration-test"},
         capabilities={
             "preparedSession": {
@@ -473,7 +451,6 @@ def _prompt_payload(request: ModelRequest) -> dict:
     return json.loads(request.messages[1]["content"])
 
 
-@pytest.mark.asyncio
 async def test_large_runtime_context_stays_bounded_and_keeps_current_scene(
     monkeypatch,
     tmp_path,
@@ -531,7 +508,6 @@ async def test_large_runtime_context_stays_bounded_and_keeps_current_scene(
     assert "BACKGROUND_OPTIONAL_SENTINEL" not in prompt_text
 
 
-@pytest.mark.asyncio
 async def test_private_seat_context_does_not_leak_to_public_prompt_or_log(
     db_session,
     artifact_root,
@@ -577,7 +553,6 @@ async def test_private_seat_context_does_not_leak_to_public_prompt_or_log(
     assert "PRIVATE_S2_SENTINEL" not in package_contents["public_log_text"]
 
 
-@pytest.mark.asyncio
 async def test_safe_narration_advances_with_rejected_patch_audit_trace(
     db_session,
     artifact_root,
@@ -635,7 +610,6 @@ async def test_safe_narration_advances_with_rejected_patch_audit_trace(
     ]
 
 
-@pytest.mark.asyncio
 async def test_rule_governed_numeric_edit_requires_rule_tool_output(
     db_session,
     artifact_root,
@@ -698,7 +672,6 @@ async def test_rule_governed_numeric_edit_requires_rule_tool_output(
     assert package_contents["patch_trace"][0]["reasons"] == [MISSING_MANDATORY_RULE_CALL]
 
 
-@pytest.mark.asyncio
 async def test_production_path_persists_missing_rule_audit_from_sanitized_runner_patch(
     db_session,
     artifact_root,
@@ -753,7 +726,6 @@ async def test_production_path_persists_missing_rule_audit_from_sanitized_runner
     ]
 
 
-@pytest.mark.asyncio
 async def test_rule_output_schema_failure_does_not_update_run_state(
     db_session,
     artifact_root,

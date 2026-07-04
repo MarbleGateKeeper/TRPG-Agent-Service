@@ -1,17 +1,17 @@
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from sqlalchemy import select
 
-from trpg_service.artifacts.hashing import sha256_file
+from tests.support.packages import write_v2_rule_package as write_support_rule_package
 from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
     ArtifactManifest,
     ArtifactMember,
-    ArtifactPackageSpec,
     ArtifactPackageReader,
+    ArtifactPackageSpec,
     ArtifactPackageWriter,
     AudienceContext,
     MemberAudience,
@@ -19,6 +19,7 @@ from trpg_service.artifact_packages import (
     ReadPlanEntry,
     ReadProfile,
 )
+from trpg_service.artifacts.hashing import sha256_file
 from trpg_service.build_workbench import playability
 from trpg_service.build_workbench.playability import canonical_content_hash
 from trpg_service.build_workbench.review_blocks import (
@@ -28,11 +29,10 @@ from trpg_service.build_workbench.review_blocks import (
 )
 from trpg_service.stage_sessions.build_bundle_registration import BuildArtifactRegistrar
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
-from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.artifact_repository import artifact_abs_path
+from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord, StageSessionRecord
 from trpg_service.storage.repositories import add_artifact
-from tests.support.packages import write_v2_rule_package as write_support_rule_package
 
 
 class BridgeResult:
@@ -220,7 +220,7 @@ def write_background_package_bundle(path: Path) -> Path:
             title="Old City",
             stage=PackageStage(produced_by="build", handoff_to="none"),
             primary_member_id="background.main",
-            created_at=datetime(2026, 7, 3, tzinfo=timezone.utc),
+            created_at=datetime(2026, 7, 3, tzinfo=UTC),
             source={"type": "test-builder"},
             capabilities={"backgroundPackage": {"mainMemberId": "background.main"}},
             dependencies=[],

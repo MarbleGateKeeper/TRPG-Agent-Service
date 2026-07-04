@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-
 REQUIRED_SCENARIO_BUILD_MILESTONES = (
     "scope_budget",
     "diverse_skeleton",

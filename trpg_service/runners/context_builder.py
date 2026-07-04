@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 from trpg_service.artifact_packages import (
     ArtifactMember,
@@ -12,28 +13,25 @@ from trpg_service.artifact_packages import (
 )
 from trpg_service.artifact_packages.paths import member_ref_matches
 from trpg_service.runners.context_budget import (
+    _AI_INDEX_MISSING_REF_DIAGNOSTIC_LIMIT,
+    _AI_INDEX_MISSING_REF_OVERFLOW_MEMBER_ID,
     AI_INDEX_MISSING_REF,
     FORBIDDEN_BY_VISIBILITY,
     ON_DEMAND,
     OVER_CONTEXT_BUDGET,
-    OVER_MEMBER_BUDGET,
     PRIVATE_MEMBER_NOT_AUTHORIZED,
     RULE_DOC_SUMMARY_ONLY,
-    TOOL_RESULT_TRUNCATED,
     UNSUPPORTED_MEDIA_TYPE,
     BudgetedRuntimeContext,
     RuntimeContextBudget,
     RuntimeContextDiagnostics,
     RuntimeContextMemberDiagnostic,
     RuntimeContextRequest,
-    _AI_INDEX_MISSING_REF_DIAGNOSTIC_LIMIT,
-    _AI_INDEX_MISSING_REF_OVERFLOW_MEMBER_ID,
     _append_unique,
     _compact_rule_context,
     _dedupe_diagnostics,
     _dict_value,
     _enforce_context_budget,
-    _fallback_run_state_view,
     _fit_member_payload,
     _fit_recent_history_entry,
     _fit_table_state,
@@ -47,7 +45,6 @@ from trpg_service.runners.context_budget import (
     _session_log_member_id,
     _string_value,
     _take_last,
-    _truncate_value_to_token_budget,
     _turn_message_view,
     estimate_tokens,
 )

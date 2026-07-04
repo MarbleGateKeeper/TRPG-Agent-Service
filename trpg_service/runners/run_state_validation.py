@@ -1,11 +1,10 @@
 from __future__ import annotations
 
+import json
 from copy import deepcopy
 from dataclasses import dataclass
-import json
 from numbers import Real
 from typing import Any
-
 
 RUN_STATE_PATCH_INVALID_SHAPE = "run_state_patch_invalid_shape"
 RUN_STATE_PATCH_FORBIDDEN_PATH = "run_state_patch_forbidden_path"
@@ -1772,7 +1771,7 @@ def _tokens_start_with_pattern(
 ) -> bool:
     return len(path_tokens) >= len(prefix_tokens) and all(
         _path_token_matches(path_token, prefix_token)
-        for path_token, prefix_token in zip(path_tokens, prefix_tokens)
+        for path_token, prefix_token in zip(path_tokens, prefix_tokens, strict=False)
     )
 
 

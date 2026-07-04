@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from copy import deepcopy
-from datetime import datetime, timezone
 import uuid
+from copy import deepcopy
+from datetime import UTC, datetime
 
 from trpg_service.build_workbench.review_blocks import (
     record_review_block_decision,
@@ -19,7 +19,6 @@ from trpg_service.stage_sessions.workspace_state import (
     draft_versions,
     runtime_context,
 )
-
 
 PATCH_OPERATIONS = {"add", "remove", "replace"}
 TERMINAL_PATCH_STATUSES = {"applied", "rejected"}
@@ -557,7 +556,7 @@ def _new_id(prefix: str) -> str:
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _version(draft: dict) -> int:

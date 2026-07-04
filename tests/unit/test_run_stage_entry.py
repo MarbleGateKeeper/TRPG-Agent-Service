@@ -1,12 +1,10 @@
-import pytest
 
+from tests.support.scripted import ScriptedStageSessionService
 from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.floor.runtime import FloorRuntime
-from tests.support.scripted import ScriptedStageSessionService
 
 
-@pytest.mark.asyncio
 async def test_enter_world_routes_tail_text_unchanged_to_stage_session():
     service = ScriptedStageSessionService(replies=["The door opens from the run table."])
     runtime = FloorRuntime(
@@ -36,7 +34,6 @@ async def test_enter_world_routes_tail_text_unchanged_to_stage_session():
     }
 
 
-@pytest.mark.asyncio
 async def test_enter_world_uses_stage_session_as_the_only_run_entry():
     service = ScriptedStageSessionService(replies=["I will find the prepared bundle myself."])
     runtime = FloorRuntime(

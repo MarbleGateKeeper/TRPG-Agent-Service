@@ -1,11 +1,10 @@
-from pathlib import Path
 import os
+from pathlib import Path
 
 import pytest
 
 from trpg_service.config import Settings
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
-
 
 # 测试进程强制封闭：不读仓库 .env、不打真实模型、不碰真实库。
 os.environ["MODEL_PROVIDER"] = "fake"

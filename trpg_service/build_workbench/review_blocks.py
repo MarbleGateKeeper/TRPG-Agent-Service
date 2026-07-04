@@ -2,13 +2,12 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-from trpg_service.stage_sessions.workspace_state import (
-    build_workbench,
-)
 from trpg_service.build_workbench.workspace_view import (
     current_review_blocks as _current_review_blocks,
 )
-
+from trpg_service.stage_sessions.workspace_state import (
+    build_workbench,
+)
 
 CONFIRMED_STATUSES = {"accepted", "edited"}
 REVIEW_BLOCK_STATUSES = {

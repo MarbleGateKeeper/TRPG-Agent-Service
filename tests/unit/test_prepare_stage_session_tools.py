@@ -3,13 +3,13 @@ import json
 from zipfile import ZipFile
 
 from trpg_service.stage_sessions.prepare_bundle_tools import StagePrepareBundleTools
-from trpg_service.stage_sessions.prepare_session_tools import StagePrepareSessionTools
 from trpg_service.stage_sessions.prepare_readiness import prepare_readiness_status
+from trpg_service.stage_sessions.prepare_session_tools import StagePrepareSessionTools
+from trpg_service.stage_sessions.tool_registry import DEFAULT_TOOL_DESCRIPTIONS
 from trpg_service.stage_sessions.tool_runner import (
     stage_tool_specs_for_model,
     tool_available_for_stage,
 )
-from trpg_service.stage_sessions.tool_registry import DEFAULT_TOOL_DESCRIPTIONS
 
 
 def blocker_reasons(result: dict) -> set[str]:

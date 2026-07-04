@@ -43,7 +43,6 @@ from trpg_service.storage.workbench_token_repository import (
     revoke_build_workbench_tokens_for_session,
 )
 
-
 __all__ = [
     "add_artifact",
     "add_build_workbench_token",

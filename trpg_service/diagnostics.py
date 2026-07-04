@@ -3,8 +3,8 @@ import json
 from typing import Any
 
 from sqlalchemy import func, select
-from sqlalchemy.exc import OperationalError
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError
 
 from trpg_service.config import Settings, resolve_web_search_openai_config
 from trpg_service.operational_reports import build_operational_reports
@@ -21,7 +21,6 @@ from trpg_service.storage.models import (
     StageSessionEventRecord,
     StageSessionRecord,
 )
-
 
 OPENAI_COMPATIBLE_PROVIDERS = {
     "openai-compatible",

@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 import hashlib
 import random
 import re
-
+from dataclasses import dataclass
 
 MAX_DICE_COUNT = 100
 MAX_DICE_SIDES = 1000

@@ -1,22 +1,20 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-
-from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 from pathlib import Path
 from uuid import uuid4
 
 from sqlalchemy.engine import Engine
 
 from trpg_service.adapters.napcat.onebot_api import upload_group_file_action
-from trpg_service.storage.artifact_repository import artifact_abs_path
-from trpg_service.storage.db import session_scope
-from trpg_service.storage.repositories import get_artifact
 from trpg_service.stage_sessions.artifact_visibility import (
     artifact_visible_to_workspace,
     runtime_group_id,
 )
-
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
+from trpg_service.storage.artifact_repository import artifact_abs_path
+from trpg_service.storage.db import session_scope
+from trpg_service.storage.repositories import get_artifact
 
 _CONFIRMATION_DECISIONS = {"accepted", "confirmed", "yes", "y", "确认", "同意", "可以"}
 

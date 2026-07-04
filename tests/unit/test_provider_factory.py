@@ -1,22 +1,13 @@
 import pytest
 
-from trpg_service.ai.providers.base import ModelRequest, ModelResponse
+from tests.support.providers import RecordingProvider
+from trpg_service.ai.providers.base import ModelRequest
 from trpg_service.ai.providers.cached import CachedModelProvider
 from trpg_service.ai.providers.factory import ProviderConfigurationError, create_model_provider
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.ai.providers.openai_compatible import OpenAICompatibleProvider
 from trpg_service.ai.providers.run_override import RunOverrideModelProvider
 from trpg_service.config import Settings
-
-
-class RecordingProvider:
-    def __init__(self, name: str):
-        self.name = name
-        self.requests = []
-
-    async def complete(self, request):
-        self.requests.append(request)
-        return ModelResponse(text=self.name)
 
 
 def make_test_settings(**values) -> Settings:
@@ -32,7 +23,6 @@ def test_default_provider_is_fake_for_local_smoke():
     assert isinstance(provider.inner, FakeModelProvider)
 
 
-@pytest.mark.asyncio
 async def test_fake_provider_separates_build_and_run_responses():
     settings = make_test_settings(
         fake_run_response="run-output",
@@ -119,7 +109,6 @@ def test_model_cache_can_be_disabled_from_settings():
     assert isinstance(provider, FakeModelProvider)
 
 
-@pytest.mark.asyncio
 async def test_run_override_provider_delegates_only_run_to_selected_provider():
     run_provider = RecordingProvider("run-output")
     provider = RunOverrideModelProvider(

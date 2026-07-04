@@ -1,6 +1,6 @@
 import asyncio
-from dataclasses import dataclass, field
 import inspect
+from dataclasses import dataclass, field
 from time import monotonic
 
 from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
@@ -11,6 +11,7 @@ from trpg_service.floor.pacing import (
     PacingDecision,
     PendingMessage,
 )
+from trpg_service.texts import BUILD_WORKBENCH_PRIVATE_DELIVERY_FAILED
 
 
 @dataclass
@@ -151,10 +152,7 @@ class ConversationWorker:
                 ):
                     await self._send_group_text(
                         selected[-1].group_id,
-                        (
-                            "我没能把创世织机链接发到你的私聊。请确认允许机器人私聊后，"
-                            "再在群里发送 /create world 或 /build world。"
-                        ),
+                        BUILD_WORKBENCH_PRIVATE_DELIVERY_FAILED,
                     )
             self.store.finish_job(
                 job.id,

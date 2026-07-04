@@ -1,20 +1,22 @@
 import json
 from pathlib import Path
 
-from fastapi.testclient import TestClient
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import select
 from starlette.websockets import WebSocketDisconnect
 
+from tests.support.providers import FailingProvider, RecordingProvider
+from tests.unit.test_run_artifacts import base_run_state, create_run_from_state, read_run_package
 from trpg_service.api.napcat import ENTRY_ACK
 from trpg_service.config import Settings
-from trpg_service.main import create_app
-from trpg_service.ai.providers.base import ModelResponse
-from trpg_service.floor.pacing import ModelPacingArbiter
-from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
 from trpg_service.floor.audience import AudienceEnvelope
-from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
+from trpg_service.floor.pacing import ModelPacingArbiter
+from trpg_service.main import create_app
+from trpg_service.smoke.napcat_flow import run_offline_napcat_flow
+from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
 from trpg_service.storage.artifact_repository import artifact_abs_path
+from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import RunRecord, StageSessionRecord
 from trpg_service.storage.repositories import (
     append_stage_session_event,
@@ -24,8 +26,6 @@ from trpg_service.storage.repositories import (
     update_stage_session_workspace,
 )
 from trpg_service.storage.run_state_store import DatabaseRunStateStore
-from trpg_service.smoke.napcat_flow import run_offline_napcat_flow
-from tests.unit.test_run_artifacts import base_run_state, create_run_from_state, read_run_package
 
 
 def make_settings(tmp_path, **overrides) -> Settings:
@@ -87,22 +87,6 @@ def run_prompt_user_content(request) -> str:
     )
 
 
-class RecordingProvider:
-    def __init__(
-        self,
-        response_text: str = "〔公开〕The room answers.\n〔私·s1〕You feel watched.",
-    ):
-        self.requests = []
-        self.response_text = response_text
-
-    async def complete(self, request):
-        self.requests.append(request)
-        return ModelResponse(text=self.response_text)
-
-
-class FailingProvider:
-    async def complete(self, request):
-        raise RuntimeError("provider unavailable")
 
 
 class RecordingStageSessionService:
@@ -1326,7 +1310,9 @@ def test_napcat_websocket_replays_only_pending_outbox_after_restart(tmp_path):
 
 def test_napcat_websocket_deduplicates_replayed_inbound_message_ids(tmp_path):
     app = make_memory_runtime_app(tmp_path)
-    app.state.floor_runtime.provider = RecordingProvider()
+    app.state.floor_runtime.provider = RecordingProvider(
+        "〔公开〕The room answers.\n〔私·s1〕You feel watched."
+    )
     client = TestClient(app)
 
     with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
@@ -1501,7 +1487,9 @@ def test_napcat_websocket_deduplicates_replayed_inbound_message_ids_after_restar
         create_app(settings=make_settings(tmp_path, trpg_db_url=db_url)),
         tmp_path,
     )
-    restarted_app.state.floor_runtime.provider = RecordingProvider()
+    restarted_app.state.floor_runtime.provider = RecordingProvider(
+        "〔公开〕The room answers.\n〔私·s1〕You feel watched."
+    )
     restarted_client = TestClient(restarted_app)
 
     with restarted_client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:

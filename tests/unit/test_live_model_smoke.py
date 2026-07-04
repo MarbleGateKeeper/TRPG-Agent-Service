@@ -2,25 +2,13 @@ import json
 import subprocess
 import sys
 
-import pytest
-
-from trpg_service.ai.providers.base import ModelResponse
+from tests.support.providers import FailingProvider, RecordingProvider
 from trpg_service.config import Settings
 from trpg_service.smoke.live_model import run_live_model_smoke
 
 
-class RecordingProvider:
-    def __init__(self):
-        self.requests = []
-
-    async def complete(self, request):
-        self.requests.append(request)
-        return ModelResponse(text="pong")
-
-
-@pytest.mark.asyncio
 async def test_live_model_smoke_reports_success_without_leaking_prompt_or_key():
-    provider = RecordingProvider()
+    provider = RecordingProvider("pong")
     settings = Settings(
         _env_file=None,
         model_provider="openai-compatible",
@@ -46,7 +34,6 @@ async def test_live_model_smoke_reports_success_without_leaking_prompt_or_key():
     assert "Reply with exactly" not in str(report)
 
 
-@pytest.mark.asyncio
 async def test_live_model_smoke_rejects_fake_provider_without_calling_model():
     provider = RecordingProvider()
     settings = Settings(
@@ -69,7 +56,6 @@ async def test_live_model_smoke_rejects_fake_provider_without_calling_model():
     assert provider.requests == []
 
 
-@pytest.mark.asyncio
 async def test_live_model_smoke_reports_primary_provider_not_run_override():
     provider = RecordingProvider()
     settings = Settings(
@@ -90,12 +76,7 @@ async def test_live_model_smoke_reports_primary_provider_not_run_override():
     assert provider.requests[0].purpose == "diagnostics-live-smoke"
 
 
-@pytest.mark.asyncio
 async def test_live_model_smoke_reports_errors_without_secret_details():
-    class FailingProvider:
-        async def complete(self, request):
-            raise RuntimeError("provider rejected sk-never-leak")
-
     settings = Settings(
         _env_file=None,
         model_provider="openai-compatible",
@@ -103,7 +84,10 @@ async def test_live_model_smoke_reports_errors_without_secret_details():
         openai_model="model-a",
     )
 
-    report = await run_live_model_smoke(settings=settings, provider=FailingProvider())
+    report = await run_live_model_smoke(
+        settings=settings,
+        provider=FailingProvider(RuntimeError("provider rejected sk-never-leak")),
+    )
 
     assert report == {
         "ok": False,

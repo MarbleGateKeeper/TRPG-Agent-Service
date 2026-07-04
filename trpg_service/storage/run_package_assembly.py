@@ -1,5 +1,5 @@
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from trpg_service.artifact_packages.addressing import run_state_member_id
@@ -7,7 +7,6 @@ from trpg_service.artifact_packages.models import (
     ARTIFACT_FORMAT_VERSION,
     ArtifactManifest,
     ArtifactMember,
-    ArtifactPackageError,
     ArtifactPackageSpec,
     MemberAudience,
     PackageStage,
@@ -29,7 +28,6 @@ from trpg_service.storage.history_folding import (
     _history_summary_with_folded_highlights,
 )
 from trpg_service.storage.models import ArtifactRecord
-
 
 _GM_OVERLAY_ROOTS = (
     "ruleTraceLog",
@@ -290,7 +288,7 @@ def _write_run_state_package(
         title=title,
         stage=PackageStage(produced_by="run", handoff_to="run"),
         primary_member_id="run.current-public",
-        created_at=datetime.now(timezone.utc),
+        created_at=datetime.now(UTC),
         source=source,
         capabilities={
             "runState": {

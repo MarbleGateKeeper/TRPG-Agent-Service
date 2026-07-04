@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Sequence
-
+from typing import Any
 
 ARTIFACT_FORMAT_VERSION = "2.0"
 SUPPORTED_FORMAT_MAJOR = 2

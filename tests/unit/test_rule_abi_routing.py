@@ -1,4 +1,15 @@
 from __future__ import annotations
+
+import importlib
+import json
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from zipfile import ZipFile
+
+import pytest
+
+import trpg_service.runners.rule_tools as rule_tools_module
 from tests.support.artifact_package_compat import (
     ArtifactManifest,
     ArtifactMember,
@@ -6,16 +17,6 @@ from tests.support.artifact_package_compat import (
     VisibilityPolicy,
     VisibilityRule,
 )
-
-import importlib
-import json
-import time
-from datetime import datetime, timezone
-from pathlib import Path
-from zipfile import ZipFile
-
-import pytest
-
 from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
     PACKAGE_KIND,
@@ -23,7 +24,6 @@ from trpg_service.artifact_packages import (
     ArtifactPackageWriter,
     PackageStage,
 )
-import trpg_service.runners.rule_tools as rule_tools_module
 from trpg_service.runners.rule_abi import RuleAbi
 from trpg_service.runners.rule_routing import (
     classify_numeric_edit,
@@ -33,7 +33,6 @@ from trpg_service.runners.rule_routing import (
     successful_rule_trace_paths,
 )
 from trpg_service.runners.rule_tools import resolve_rule_request
-
 
 CAPTURE_LIMIT = rule_tools_module.RULE_SUBPROCESS_CAPTURE_LIMIT
 TRUNCATION_MARKER = rule_tools_module.TRUNCATION_MARKER
@@ -228,7 +227,7 @@ def _rule_package_spec(
         title="Risk Die",
         stage=PackageStage(produced_by="build", handoff_to="none"),
         primary_member_id="rule.entry",
-        created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
         source={"type": "unit-test"},
         capabilities=capabilities or _target_capabilities(),
         dependencies=[],
@@ -331,7 +330,7 @@ def _prepared_session_rule_package_spec(
         title="Prepared With Rule",
         stage=PackageStage(produced_by="prepare", handoff_to="run"),
         primary_member_id="session.public",
-        created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
         source={"type": "unit-test"},
         capabilities={"preparedSession": {"sessionMemberId": "session.public"}},
         dependencies=[

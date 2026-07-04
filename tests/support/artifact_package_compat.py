@@ -1,18 +1,25 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any, Sequence
+from typing import Any
 
 from trpg_service.artifact_packages.models import (
     ARTIFACT_FORMAT_VERSION,
     ArtifactPackageError,
-    ArtifactManifest as ProductionArtifactManifest,
-    ArtifactMember as ProductionArtifactMember,
-    ArtifactPackageSpec as ProductionArtifactPackageSpec,
     MemberAudience,
     PackageDependency,
     ReadPlanEntry,
     ReadProfile,
+)
+from trpg_service.artifact_packages.models import (
+    ArtifactManifest as ProductionArtifactManifest,
+)
+from trpg_service.artifact_packages.models import (
+    ArtifactMember as ProductionArtifactMember,
+)
+from trpg_service.artifact_packages.models import (
+    ArtifactPackageSpec as ProductionArtifactPackageSpec,
 )
 from trpg_service.artifact_packages.paths import member_ref_matches
 
@@ -331,7 +338,7 @@ def _dependency_member_prefix(
         return None
     split_ids = [member_id.split(".") for member_id in owned_member_ids]
     common: list[str] = []
-    for parts in zip(*split_ids):
+    for parts in zip(*split_ids, strict=False):
         if len(set(parts)) != 1:
             break
         common.append(parts[0])

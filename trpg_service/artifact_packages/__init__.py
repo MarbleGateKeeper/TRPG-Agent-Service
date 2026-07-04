@@ -1,11 +1,19 @@
+from trpg_service.artifact_packages.contracts import (
+    PREPARED_SESSION_TO_RUN_V2,
+    SCENARIO_TO_PREPARE_V2,
+    ContractResult,
+    HandoffContract,
+    evaluate_contract,
+    package_satisfies_contract,
+)
 from trpg_service.artifact_packages.models import (
-    ARTIFACT_FORMAT_VERSION,
-    PACKAGE_KIND,
     ALLOWED_AUDIENCES,
     ALLOWED_DOMAIN_TYPES,
     ALLOWED_HANDOFF_TO,
     ALLOWED_MEMBER_ROLES,
     ALLOWED_PRODUCED_BY,
+    ARTIFACT_FORMAT_VERSION,
+    PACKAGE_KIND,
     ArtifactManifest,
     ArtifactMember,
     ArtifactPackageError,
@@ -18,14 +26,6 @@ from trpg_service.artifact_packages.models import (
     ReadProfile,
     capability_member_id,
     parse_format_version,
-)
-from trpg_service.artifact_packages.contracts import (
-    ContractResult,
-    HandoffContract,
-    PREPARED_SESSION_TO_RUN_V2,
-    SCENARIO_TO_PREPARE_V2,
-    evaluate_contract,
-    package_satisfies_contract,
 )
 from trpg_service.artifact_packages.reader import ArtifactPackageReader, MemberReadResult
 from trpg_service.artifact_packages.visibility import member_visible

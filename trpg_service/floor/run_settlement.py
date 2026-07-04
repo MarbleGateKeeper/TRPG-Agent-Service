@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
-import logging
 from pathlib import Path
 
 from trpg_service.adapters.napcat.deliveries import action_for_delivery
@@ -13,12 +13,10 @@ from trpg_service.floor.delivery_plan import (
     authorized_envelopes_for_persistence,
     create_delivery_plan,
 )
+from trpg_service.floor.safety_pause import RunControlState, SafetyState
 from trpg_service.floor.seat_authorization import seat_authorization_with_known_seats
 from trpg_service.runners.locks import RunAlreadyLockedError
 from trpg_service.runners.run_turn import RunTurnRunner
-from trpg_service.floor.safety_pause import RunControlState
-from trpg_service.floor.safety_pause import SafetyState
-
 
 logger = logging.getLogger(__name__)
 

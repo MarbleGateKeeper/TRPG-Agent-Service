@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from trpg_service.stage_sessions.prepare_state import (
     safe_string as _safe_string,
+)
+from trpg_service.stage_sessions.prepare_state import (
     safe_string_list as _safe_string_list,
 )
-
 
 SOURCE_CONTENT_MODES = {"authored-scenario", "toolkit-generator", "hybrid"}
 

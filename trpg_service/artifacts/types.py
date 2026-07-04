@@ -2,7 +2,6 @@ from enum import StrEnum
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
-
 MAX_BUNDLE_MANIFEST_BYTES = 1024 * 1024
 
 
@@ -66,10 +65,10 @@ def read_artifact_manifest(path: str | Path) -> dict | None:
                 str(exc),
             ) from exc
         return None
-    except (OSError, KeyError, TypeError, ValueError):
+    except (OSError, KeyError, TypeError, ValueError) as exc:
         if package_suffix:
             raise ArtifactPackageUnsupported(
                 "artifact_package_invalid",
                 "artifact package archive could not be read",
-            )
+            ) from exc
         return None

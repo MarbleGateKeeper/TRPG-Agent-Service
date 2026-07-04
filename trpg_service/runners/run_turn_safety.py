@@ -1,12 +1,11 @@
 from trpg_service.floor.audience import AudienceEnvelope
+from trpg_service.runners.run_turn_output import RunTurnOutput
 from trpg_service.runners.safety_matching import (
     CompiledSafetyTerm,
     compile_safety_term,
     nfkc_normalize,
     term_matches,
 )
-from trpg_service.runners.run_turn_output import RunTurnOutput
-
 
 _LINE_SAFETY_MESSAGE = (
     "\u5b89\u5168\u7ea6\u5b9a\u6321\u4f4f\u4e86\u8fd9\u6bb5\u5448\u73b0\u3002"

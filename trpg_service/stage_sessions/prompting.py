@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import re
+from datetime import UTC, datetime
 
 from trpg_service.prompt_safety import (
     contains_secret_like_prompt_string,
@@ -306,7 +306,7 @@ def _workbench_materials_prompt_summary(workbench: dict) -> list[dict]:
         for material_id in _safe_prompt_id_list(workbench.get(key))
     }
     entries = []
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     for material in materials:
         if not isinstance(material, dict):
             continue
@@ -568,7 +568,7 @@ def _is_expired_iso(value, now: datetime) -> bool:
     except ValueError:
         return False
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
     return parsed <= now
 
 

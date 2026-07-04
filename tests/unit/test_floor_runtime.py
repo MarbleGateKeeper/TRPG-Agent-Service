@@ -1,37 +1,39 @@
-from datetime import timedelta
 import json
 import threading
-import pytest
+from datetime import timedelta
 from zipfile import ZipFile
 
+import pytest
 from sqlalchemy import select
 
+from tests.support.providers import FailingProvider, RecordingProvider, SequentialProvider
+from tests.unit.test_run_artifacts import base_run_state, create_run_from_state
+from tests.unit.test_runtime_context_budget import _prepared_session_package
 from trpg_service.adapters.napcat.onebot_events import normalize_event
 from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.floor.audience import AudienceEnvelope
-from trpg_service.floor.seat_authorization import SeatAuthorization
 from trpg_service.floor.runtime import FloorRuntime, RuntimeContext
+from trpg_service.floor.seat_authorization import SeatAuthorization
 from trpg_service.runners.locks import RunLockRegistry
 from trpg_service.runners.numeric_fallback import SeedMaterial, resolve_numeric
 from trpg_service.runners.run_turn_output import RunTurnOutput
 from trpg_service.runners.tokenizer import TokenCount
-from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
+from trpg_service.stage_sessions.types import StageSessionResult
 from trpg_service.storage.artifact_repository import artifact_abs_path
+from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
+from trpg_service.storage.inbound_events import SqliteInboundEventStore
 from trpg_service.storage.inbound_queue import InboundQueueStore, inbound_queue_key
+from trpg_service.storage.models import InboundQueueRecord, SeatBindingRecord, utcnow
 from trpg_service.storage.repositories import (
     get_artifact,
     get_run,
     get_run_controls,
     list_outbox_items,
 )
-from trpg_service.storage.inbound_events import SqliteInboundEventStore
-from trpg_service.storage.models import InboundQueueRecord, SeatBindingRecord, utcnow
-from trpg_service.storage.seat_bindings import SeatBindingStore
 from trpg_service.storage.run_state_store import DatabaseRunStateStore, PersistTurnResult
-from trpg_service.stage_sessions.types import StageSessionResult
-from tests.unit.test_runtime_context_budget import _prepared_session_package
-from tests.unit.test_run_artifacts import base_run_state, create_run_from_state
+from trpg_service.storage.seat_bindings import SeatBindingStore
+from trpg_service.texts import BUILD_WORKBENCH_UNAVAILABLE, RUN_WITHHELD_PUBLIC_NOTICE
 
 
 def group_message(text: str, user_id: int = 200, message_id: int = 300):
@@ -59,24 +61,6 @@ def private_message(text: str, user_id: int = 200, message_id: int = 300):
     )
 
 
-class RecordingProvider:
-    def __init__(self):
-        self.requests = []
-
-    async def complete(self, request):
-        self.requests.append(request)
-        return type("Response", (), {"text": "〔公开〕Noted."})()
-
-
-class SequentialProvider:
-    def __init__(self, response_texts):
-        self.requests = []
-        self.response_texts = response_texts
-
-    async def complete(self, request):
-        self.requests.append(request)
-        index = min(len(self.requests) - 1, len(self.response_texts) - 1)
-        return ModelResponse(text=self.response_texts[index])
 
 
 class UsageReportingProvider:
@@ -109,9 +93,6 @@ class StableCountingTokenizer:
         self.calibration_factor = reported / estimated
 
 
-class FailingProvider:
-    async def complete(self, request):
-        raise RuntimeError("provider unavailable")
 
 
 class StaticStageSessionService:
@@ -233,7 +214,6 @@ def prompt_content(request) -> str:
     )
 
 
-@pytest.mark.asyncio
 async def test_join_binds_user_to_stable_seat_and_confirms_group():
     runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
 
@@ -247,7 +227,6 @@ async def test_join_binds_user_to_stable_seat_and_confirms_group():
     assert "s1" in second[0]["params"]["message"]
 
 
-@pytest.mark.asyncio
 async def test_failed_handle_event_is_not_deduped_on_retry(tmp_path, monkeypatch):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'dedupe.db'}")
     create_tables(engine)
@@ -278,7 +257,6 @@ async def test_failed_handle_event_is_not_deduped_on_retry(tmp_path, monkeypatch
     assert "s1" in actions[0]["params"]["message"]
 
 
-@pytest.mark.asyncio
 async def test_duplicate_returns_empty_not_fake_action(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'dedupe.db'}")
     create_tables(engine)
@@ -313,7 +291,6 @@ def _queue_record_for_event(engine, event) -> InboundQueueRecord:
         return record
 
 
-@pytest.mark.asyncio
 async def test_handled_marker_lives_on_queue_row(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'dedupe.db'}")
     create_tables(engine)
@@ -361,7 +338,6 @@ async def test_handled_marker_lives_on_queue_row(tmp_path):
     assert replay_runtime.messages["702"].text == "I check the carved door."
 
 
-@pytest.mark.asyncio
 async def test_unqueued_direct_event_still_dedupes(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'dedupe.db'}")
     create_tables(engine)
@@ -392,7 +368,6 @@ async def test_unqueued_direct_event_still_dedupes(tmp_path):
     assert replay_runtime.messages["703"].run_id == "run_direct"
 
 
-@pytest.mark.asyncio
 async def test_create_world_requires_stage_session_by_default():
     runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
 
@@ -404,19 +379,17 @@ async def test_create_world_requires_stage_session_by_default():
         )
     )
 
-    assert actions[0]["params"]["message"] == "创世织机暂时不可用，请稍后再试。"
+    assert actions[0]["params"]["message"] == BUILD_WORKBENCH_UNAVAILABLE
 
 
-@pytest.mark.asyncio
 async def test_create_world_without_brief_returns_new_usage():
     runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
 
     actions = await runtime.handle_event(group_message("/create world", user_id=200, message_id=301))
 
-    assert actions[0]["params"]["message"] == "创世织机暂时不可用，请稍后再试。"
+    assert actions[0]["params"]["message"] == BUILD_WORKBENCH_UNAVAILABLE
 
 
-@pytest.mark.asyncio
 async def test_prepare_and_enter_world_require_stage_session_by_default():
     runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
 
@@ -439,7 +412,6 @@ async def test_prepare_and_enter_world_require_stage_session_by_default():
     assert entered[0]["params"]["message"] == "阶段会话服务未配置，无法进入世界。"
 
 
-@pytest.mark.asyncio
 async def test_stage_entry_routes_never_use_group_job_scaffold_without_stage_session():
     runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
 
@@ -461,12 +433,11 @@ async def test_stage_entry_routes_never_use_group_job_scaffold_without_stage_ses
         )
     )
 
-    assert create_actions[0]["params"]["message"] == "创世织机暂时不可用，请稍后再试。"
+    assert create_actions[0]["params"]["message"] == BUILD_WORKBENCH_UNAVAILABLE
     assert prepare_actions[0]["params"]["message"] == "阶段会话服务未配置，无法启动入场准备。"
     assert enter_actions[0]["params"]["message"] == "阶段会话服务未配置，无法进入世界。"
 
 
-@pytest.mark.asyncio
 async def test_stage_private_reply_with_malformed_user_id_is_withheld():
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": ""}),
@@ -484,7 +455,6 @@ async def test_stage_private_reply_with_malformed_user_id_is_withheld():
     assert actions[0]["params"]["message"] == "公开回复"
 
 
-@pytest.mark.asyncio
 async def test_private_stage_batch_replies_go_private_not_group():
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": ""}),
@@ -501,7 +471,6 @@ async def test_private_stage_batch_replies_go_private_not_group():
     assert actions[0]["params"]["user_id"] == 200
 
 
-@pytest.mark.asyncio
 async def test_removed_trpg_stage_start_commands_are_ignored_without_active_job():
     runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
 
@@ -523,7 +492,6 @@ async def test_removed_trpg_stage_start_commands_are_ignored_without_active_job(
     assert "312" not in runtime.messages
 
 
-@pytest.mark.asyncio
 async def test_removed_build_control_commands_are_ignored_without_active_job():
     provider = RecordingProvider()
     runtime = FloorRuntime(provider=provider)
@@ -543,7 +511,6 @@ async def test_removed_build_control_commands_are_ignored_without_active_job():
     assert "run_1" not in runtime.batcher.open_batches
 
 
-@pytest.mark.asyncio
 async def test_removed_trpg_job_status_is_ignored_by_default():
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": ""}),
@@ -557,7 +524,6 @@ async def test_removed_trpg_job_status_is_ignored_by_default():
     assert "315" not in runtime.messages
 
 
-@pytest.mark.asyncio
 async def test_malformed_removed_trpg_prefix_is_ignored_without_entering_run_batch():
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": ""}),
@@ -571,7 +537,6 @@ async def test_malformed_removed_trpg_prefix_is_ignored_without_entering_run_bat
     assert "316" not in runtime.messages
 
 
-@pytest.mark.asyncio
 async def test_natural_start_words_do_not_auto_enter_latest_prepared_bundle():
     runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
 
@@ -581,7 +546,6 @@ async def test_natural_start_words_do_not_auto_enter_latest_prepared_bundle():
     assert "313" in runtime.messages
 
 
-@pytest.mark.asyncio
 async def test_unbound_group_messages_are_ignored_when_context_resolver_is_configured():
     provider = RecordingProvider()
     runtime = FloorRuntime(provider=provider, context_resolver=lambda event: None)
@@ -597,7 +561,6 @@ async def test_unbound_group_messages_are_ignored_when_context_resolver_is_confi
     assert "run_1" not in runtime.batcher.open_batches
 
 
-@pytest.mark.asyncio
 async def test_unknown_slash_command_is_ignored_without_entering_run_batch():
     runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
 
@@ -608,7 +571,6 @@ async def test_unknown_slash_command_is_ignored_without_entering_run_batch():
     assert "run_1" not in runtime.batcher.open_batches
 
 
-@pytest.mark.asyncio
 async def test_group_messages_enter_one_open_batch_for_joined_user():
     runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
     await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
@@ -621,7 +583,6 @@ async def test_group_messages_enter_one_open_batch_for_joined_user():
     assert batch.message_ids == ["301", "302"]
 
 
-@pytest.mark.asyncio
 async def test_blank_group_message_is_ignored_without_entering_batch():
     runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
     await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
@@ -633,7 +594,6 @@ async def test_blank_group_message_is_ignored_without_entering_batch():
     assert "run_1" not in runtime.batcher.open_batches
 
 
-@pytest.mark.asyncio
 async def test_replayed_group_message_id_is_not_added_to_batch_twice():
     runtime = FloorRuntime(provider=FakeModelProvider({"run": ""}))
     await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
@@ -647,7 +607,6 @@ async def test_replayed_group_message_id_is_not_added_to_batch_twice():
     assert batch.message_ids == ["301"]
 
 
-@pytest.mark.asyncio
 async def test_private_messages_from_joined_user_enter_run_batch_as_private():
     provider = RecordingProvider()
     bound_context = RuntimeContext(table_id="table_bound", run_id="run_bound")
@@ -670,7 +629,6 @@ async def test_private_messages_from_joined_user_enter_run_batch_as_private():
     assert "I palm the brass key." in prompt
 
 
-@pytest.mark.asyncio
 async def test_go_settles_batch_and_returns_public_and_private_actions():
     runtime = FloorRuntime(
         provider=FakeModelProvider(
@@ -691,7 +649,6 @@ async def test_go_settles_batch_and_returns_public_and_private_actions():
     assert [action["echo"] for action in actions] == list(runtime.outbox.items)
 
 
-@pytest.mark.asyncio
 async def test_go_persists_runtime_context_diagnostics_with_turn():
     run_state_store = RecordingRunStateStore()
     runtime = FloorRuntime(
@@ -722,7 +679,6 @@ async def test_go_persists_runtime_context_diagnostics_with_turn():
     assert "selected_member_ids" in runtime_diagnostics
 
 
-@pytest.mark.asyncio
 async def test_go_persists_prompt_token_totals():
     run_state_store = RecordingRunStateStore()
     runtime = FloorRuntime(
@@ -746,7 +702,6 @@ async def test_go_persists_prompt_token_totals():
     assert runtime_diagnostics["repair_pass_count"] == 0
 
 
-@pytest.mark.asyncio
 async def test_go_persists_numeric_fallback_trace_with_turn(monkeypatch):
     run_state_store = RecordingRunStateStore()
     trace = [
@@ -794,7 +749,6 @@ async def test_go_persists_numeric_fallback_trace_with_turn(monkeypatch):
     assert persisted[5] == trace
 
 
-@pytest.mark.asyncio
 async def test_go_threads_seat_authorization_to_delivery_plan(monkeypatch):
     auth = SeatAuthorization(
         known_seats=frozenset({"s1"}),
@@ -839,7 +793,6 @@ async def test_go_threads_seat_authorization_to_delivery_plan(monkeypatch):
     assert [action["action"] for action in actions] == ["send_private_msg"]
 
 
-@pytest.mark.asyncio
 async def test_go_audits_private_delivery_to_non_owner_seat(monkeypatch):
     auth = SeatAuthorization(
         known_seats=frozenset({"s1", "s2"}),
@@ -883,7 +836,6 @@ async def test_go_audits_private_delivery_to_non_owner_seat(monkeypatch):
     assert item.delivery.metadata["ownerSeat"] == "s1"
 
 
-@pytest.mark.asyncio
 async def test_go_does_not_extend_prepared_roster_with_runtime_only_seat(monkeypatch):
     auth = SeatAuthorization(
         known_seats=frozenset({"s1"}),
@@ -922,7 +874,6 @@ async def test_go_does_not_extend_prepared_roster_with_runtime_only_seat(monkeyp
     assert item.delivery.metadata["knownSeats"] == ["s1"]
 
 
-@pytest.mark.asyncio
 async def test_go_uses_runtime_seats_when_authorization_has_no_roster(monkeypatch):
     auth = SeatAuthorization(known_seats=frozenset(), owners_by_content={})
 
@@ -954,7 +905,6 @@ async def test_go_uses_runtime_seats_when_authorization_has_no_roster(monkeypatc
     assert actions[0]["params"]["message"] == "Legacy runtime seat fallback."
 
 
-@pytest.mark.asyncio
 async def test_go_does_not_persist_rejected_private_delivery_to_seat_log(
     monkeypatch,
     tmp_path,
@@ -1028,7 +978,6 @@ async def test_go_does_not_persist_rejected_private_delivery_to_seat_log(
     assert sentinel not in json.dumps(private_logs, ensure_ascii=False)
 
 
-@pytest.mark.asyncio
 async def test_go_does_not_deliver_or_persist_public_private_context_leak(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'public_private_leak.db'}")
     create_tables(engine)
@@ -1102,7 +1051,6 @@ async def test_go_does_not_deliver_or_persist_public_private_context_leak(tmp_pa
     assert sentinel not in history_summary
 
 
-@pytest.mark.asyncio
 async def test_go_does_not_persist_patch_private_context_leak(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'patch_private_leak.db'}")
     create_tables(engine)
@@ -1173,7 +1121,6 @@ async def test_go_does_not_persist_patch_private_context_leak(tmp_path):
     assert sentinel not in artifact_text
 
 
-@pytest.mark.asyncio
 async def test_go_reopens_batch_and_delivers_nothing_when_state_store_holds():
     run_state_store = HoldingRunStateStore()
     runtime = FloorRuntime(
@@ -1192,7 +1139,6 @@ async def test_go_reopens_batch_and_delivers_nothing_when_state_store_holds():
     assert runtime.outbox.items == {}
 
 
-@pytest.mark.asyncio
 async def test_go_reopens_batch_and_delivers_nothing_when_persistence_returns_none():
     run_state_store = FailingRunStateStore()
     runtime = FloorRuntime(
@@ -1211,7 +1157,6 @@ async def test_go_reopens_batch_and_delivers_nothing_when_persistence_returns_no
     assert runtime.outbox.items == {}
 
 
-@pytest.mark.asyncio
 async def test_trigger_only_go_turns_advance_by_trigger_id_and_replay_dedups(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'trigger_only.db'}")
     create_tables(engine)
@@ -1257,7 +1202,6 @@ async def test_trigger_only_go_turns_advance_by_trigger_id_and_replay_dedups(tmp
     assert current_after_replay == current_after_second
 
 
-@pytest.mark.asyncio
 async def test_replayed_runtime_settlement_resends_pending_delivery(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'runtime_replay.db'}")
     create_tables(engine)
@@ -1313,7 +1257,6 @@ async def test_replayed_runtime_settlement_resends_pending_delivery(tmp_path):
     assert current_after_replay == current_after_first
 
 
-@pytest.mark.asyncio
 async def test_settlement_private_delivery_uses_persisted_seat_binding_after_restart(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'persisted_seat.db'}")
     create_tables(engine)
@@ -1346,7 +1289,6 @@ async def test_settlement_private_delivery_uses_persisted_seat_binding_after_res
     assert actions[0]["params"]["message"] == "Only Lin sees this."
 
 
-@pytest.mark.asyncio
 async def test_settlement_touches_persisted_participant_binding_for_active_context(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'seat_touch.db'}")
     create_tables(engine)
@@ -1409,7 +1351,6 @@ async def test_settlement_touches_persisted_participant_binding_for_active_conte
     assert seat_store.context_for_user("200").run_id == run_id_a
 
 
-@pytest.mark.asyncio
 async def test_go_with_unsafe_run_state_patch_reopens_batch_and_delivers_nothing(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'unsafe.db'}")
     create_tables(engine)
@@ -1447,7 +1388,6 @@ async def test_go_with_unsafe_run_state_patch_reopens_batch_and_delivers_nothing
     assert runtime.outbox.items == {}
 
 
-@pytest.mark.asyncio
 async def test_process_run_events_records_selected_messages_before_settle():
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": "〔公开〕settled."}),
@@ -1466,7 +1406,6 @@ async def test_process_run_events_records_selected_messages_before_settle():
     assert actions[0]["params"]["message"] == "settled."
 
 
-@pytest.mark.asyncio
 async def test_clear_natural_language_settle_request_settles_batch():
     runtime = FloorRuntime(
         provider=FakeModelProvider(
@@ -1483,7 +1422,6 @@ async def test_clear_natural_language_settle_request_settles_batch():
     assert actions[1]["params"]["message"] == "You feel watched."
 
 
-@pytest.mark.asyncio
 async def test_tokenizer_calibration_survives_across_settles():
     tokenizer = StableCountingTokenizer()
     provider = UsageReportingProvider(usage_prompt_tokens=1500)
@@ -1508,7 +1446,6 @@ async def test_tokenizer_calibration_survives_across_settles():
     assert runtime.run_tokenizer.calibration_factor == 1.5
 
 
-@pytest.mark.asyncio
 async def test_go_passes_material_reader_to_run_turn():
     provider = SequentialProvider(
         [
@@ -1553,7 +1490,6 @@ async def test_go_passes_material_reader_to_run_turn():
     assert actions[0]["params"]["message"] == "The note changes the answer."
 
 
-@pytest.mark.asyncio
 async def test_go_provider_failure_returns_safe_group_error_and_keeps_batch_open(caplog):
     runtime = FloorRuntime(provider=FailingProvider())
     await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
@@ -1572,7 +1508,6 @@ async def test_go_provider_failure_returns_safe_group_error_and_keeps_batch_open
     assert runtime.outbox.items == {}
 
 
-@pytest.mark.asyncio
 async def test_replayed_go_message_id_does_not_settle_batch_twice():
     provider = RecordingProvider()
     runtime = FloorRuntime(provider=provider)
@@ -1588,7 +1523,6 @@ async def test_replayed_go_message_id_does_not_settle_batch_twice():
     assert len(runtime.outbox.items) == 1
 
 
-@pytest.mark.asyncio
 async def test_unbound_private_delivery_is_audited_without_group_fallback():
     runtime = FloorRuntime(provider=FakeModelProvider({"run": "〔私·s2〕Hidden text."}))
     await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
@@ -1605,7 +1539,6 @@ async def test_unbound_private_delivery_is_audited_without_group_fallback():
     assert item.response == {"status": "ok", "auditOnly": True}
 
 
-@pytest.mark.asyncio
 async def test_malformed_sensitive_audience_label_is_not_sent_to_group():
     runtime = FloorRuntime(provider=FakeModelProvider({"run": "〔私·s1 Hidden text."}))
     await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
@@ -1614,7 +1547,7 @@ async def test_malformed_sensitive_audience_label_is_not_sent_to_group():
     actions = await runtime.handle_event(group_message("/go", user_id=200, message_id=302))
 
     assert [action["action"] for action in actions] == ["send_group_msg"]
-    assert "GM 正在整理" in actions[0]["params"]["message"]
+    assert actions[0]["params"]["message"] == RUN_WITHHELD_PUBLIC_NOTICE
     assert "Hidden text" not in actions[0]["params"]["message"]
     audit_items = [
         item for item in runtime.outbox.items.values() if item.delivery.kind == "audit-only"
@@ -1625,7 +1558,6 @@ async def test_malformed_sensitive_audience_label_is_not_sent_to_group():
     assert item.status == "sent"
 
 
-@pytest.mark.asyncio
 async def test_unroutable_structured_private_delivery_is_audit_handled():
     runtime = FloorRuntime(
         provider=FakeModelProvider(
@@ -1655,7 +1587,6 @@ async def test_unroutable_structured_private_delivery_is_audit_handled():
     assert item.response == {"status": "ok", "auditOnly": True}
 
 
-@pytest.mark.asyncio
 async def test_gm_only_delivery_is_audit_handled_not_failed():
     runtime = FloorRuntime(
         provider=FakeModelProvider({"run": "〔公开〕The room answers.\n〔仅GM〕trace stays hidden."})
@@ -1673,7 +1604,6 @@ async def test_gm_only_delivery_is_audit_handled_not_failed():
     assert items[1].response == {"status": "ok", "auditOnly": True}
 
 
-@pytest.mark.asyncio
 async def test_run_controls_are_recorded_without_being_sent_to_group():
     runtime = FloorRuntime(
         provider=FakeModelProvider(
@@ -1702,7 +1632,6 @@ async def test_run_controls_are_recorded_without_being_sent_to_group():
     assert control_state.phase_finished is True
 
 
-@pytest.mark.asyncio
 async def test_safety_signal_interrupts_open_batch_without_model_call():
     provider = RecordingProvider()
     runtime = FloorRuntime(provider=provider)
@@ -1726,7 +1655,6 @@ async def test_safety_signal_interrupts_open_batch_without_model_call():
     assert safety_state.channel == "public"
 
 
-@pytest.mark.asyncio
 async def test_safety_signal_matches_fullwidth_xcard_without_model_call():
     provider = RecordingProvider()
     runtime = FloorRuntime(provider=provider)
@@ -1742,7 +1670,6 @@ async def test_safety_signal_matches_fullwidth_xcard_without_model_call():
     assert runtime.run_controls["run_1"].safety.active is True
 
 
-@pytest.mark.asyncio
 async def test_safety_signal_in_run_batch_pauses_without_settling():
     provider = RecordingProvider()
     runtime = FloorRuntime(provider=provider)
@@ -1759,7 +1686,6 @@ async def test_safety_signal_in_run_batch_pauses_without_settling():
     assert any("暂停" in action["params"]["message"] for action in actions)
 
 
-@pytest.mark.asyncio
 async def test_private_safety_signal_without_group_context_replies_privately():
     context = RuntimeContext(table_id="table_1", run_id="run_1", platform_group_id=None)
     runtime = FloorRuntime(
@@ -1776,7 +1702,6 @@ async def test_private_safety_signal_without_group_context_replies_privately():
     assert "暂停" in actions[0]["params"]["message"]
 
 
-@pytest.mark.asyncio
 async def test_safety_pause_survives_runtime_restart(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'safety_restart.db'}")
     create_tables(engine)
@@ -1836,7 +1761,6 @@ def test_spacing_stop_signal_matches_declared_fullwidth_variant():
     assert runtime._is_safety_signal("continue the story", context) is False
 
 
-@pytest.mark.asyncio
 async def test_go_is_blocked_while_safety_pause_is_active_until_resume():
     provider = RecordingProvider()
     runtime = FloorRuntime(provider=provider)
@@ -1862,7 +1786,6 @@ async def test_go_is_blocked_while_safety_pause_is_active_until_resume():
     assert settled[0]["params"]["message"] == "Noted."
 
 
-@pytest.mark.asyncio
 async def test_regular_messages_during_safety_pause_are_not_added_to_batch():
     runtime = FloorRuntime(provider=RecordingProvider())
     await runtime.handle_event(group_message("/join", user_id=200, message_id=300))
@@ -1879,7 +1802,6 @@ async def test_regular_messages_during_safety_pause_are_not_added_to_batch():
     assert "run_1" not in runtime.batcher.open_batches
 
 
-@pytest.mark.asyncio
 async def test_rewrite_during_safety_pause_records_instruction_without_entering_batch():
     provider = RecordingProvider()
     runtime = FloorRuntime(provider=provider)
@@ -1902,7 +1824,6 @@ async def test_rewrite_during_safety_pause_records_instruction_without_entering_
     assert provider.requests == []
 
 
-@pytest.mark.asyncio
 async def test_settle_after_safety_rewrite_only_uses_post_rewrite_messages():
     provider = RecordingProvider()
     runtime = FloorRuntime(provider=provider)
@@ -1924,7 +1845,6 @@ async def test_settle_after_safety_rewrite_only_uses_post_rewrite_messages():
     assert "改写" not in prompt
 
 
-@pytest.mark.asyncio
 async def test_settle_persist_runs_off_loop():
     run_state_store = ThreadRecordingRunStateStore()
     runtime = FloorRuntime(
@@ -1942,7 +1862,6 @@ async def test_settle_persist_runs_off_loop():
     assert all(thread_id != main_thread_id for thread_id in run_state_store.persist_thread_ids)
 
 
-@pytest.mark.asyncio
 async def test_rewind_during_safety_pause_is_not_supported_or_added_to_batch():
     provider = RecordingProvider()
     run_state_store = RecordingRunStateStore()
@@ -1963,7 +1882,6 @@ async def test_rewind_during_safety_pause_is_not_supported_or_added_to_batch():
     assert provider.requests == []
 
 
-@pytest.mark.asyncio
 async def test_rewind_step_count_during_safety_pause_is_not_supported():
     run_state_store = RecordingRunStateStore()
     runtime = FloorRuntime(provider=RecordingProvider(), run_state_store=run_state_store)
@@ -1977,7 +1895,6 @@ async def test_rewind_step_count_during_safety_pause_is_not_supported():
     assert runtime.run_controls["run_1"].safety.active is True
 
 
-@pytest.mark.asyncio
 async def test_review_during_safety_pause_stays_paused_and_does_not_enter_batch():
     provider = RecordingProvider()
     runtime = FloorRuntime(provider=provider)
@@ -2000,7 +1917,6 @@ async def test_review_during_safety_pause_stays_paused_and_does_not_enter_batch(
     assert provider.requests == []
 
 
-@pytest.mark.asyncio
 async def test_skip_during_safety_pause_clears_pause_without_entering_batch():
     provider = RecordingProvider()
     runtime = FloorRuntime(provider=provider)
@@ -2019,7 +1935,6 @@ async def test_skip_during_safety_pause_clears_pause_without_entering_batch():
     assert provider.requests == []
 
 
-@pytest.mark.asyncio
 async def test_settle_returns_no_actions_when_run_is_locked():
     locks = RunLockRegistry()
     runtime = FloorRuntime(

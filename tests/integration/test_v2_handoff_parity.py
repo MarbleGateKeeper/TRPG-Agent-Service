@@ -1,10 +1,9 @@
 import json
 from pathlib import Path
 
-import pytest
-
 import trpg_service.artifact_packages.reader as reader_module
-from trpg_service.ai.providers.base import ModelRequest, ModelResponse
+from tests.support.packages import write_v2_prepared_session_package
+from tests.support.providers import RecordingProvider
 from trpg_service.artifact_packages.reader import ArtifactPackageReader
 from trpg_service.runners.rule_tools import resolve_rule_request
 from trpg_service.runners.run_context import load_run_state
@@ -15,7 +14,6 @@ from trpg_service.stage_sessions.run_tools import RunStageTools
 from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
-from tests.support.packages import write_v2_prepared_session_package
 
 
 class BridgeResult:
@@ -48,16 +46,6 @@ class PassingRulePackageVerificationBridge:
         }
 
 
-class RecordingProvider:
-    def __init__(self, response_text: str | None = None):
-        self.requests: list[ModelRequest] = []
-        self.response_text = response_text or json.dumps(
-            {"deliveries": [{"audience": "public", "text": "The gate opens."}]}
-        )
-
-    async def complete(self, request: ModelRequest) -> ModelResponse:
-        self.requests.append(request)
-        return ModelResponse(text=self.response_text)
 
 
 def test_v2_build_prepare_run_start_keeps_rule_dependency_resolvable(tmp_path):
@@ -84,7 +72,6 @@ def test_v2_build_prepare_run_start_keeps_rule_dependency_resolvable(tmp_path):
     }
 
 
-@pytest.mark.asyncio
 async def test_single_run_turn_opens_prepared_package_zip_at_most_three_times(
     tmp_path,
     monkeypatch,
@@ -112,7 +99,6 @@ async def test_single_run_turn_opens_prepared_package_zip_at_most_three_times(
     assert zip_open_count <= 3
 
 
-@pytest.mark.asyncio
 async def test_v2_prepared_run_full_members_enter_first_prompt(tmp_path):
     prepared_path = write_v2_prepared_session_package(tmp_path / "prepared")
     provider = RecordingProvider()

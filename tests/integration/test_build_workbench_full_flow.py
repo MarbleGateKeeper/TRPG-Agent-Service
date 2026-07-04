@@ -5,9 +5,19 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from tests.integration.test_build_workbench_api import (
+    FakeNotificationDispatcher,
+    _package_confirmation_ledger,
+    authenticate_owner,
+    create_stage_session,
+    issue_owner_token,
+    make_source_root,
+    owner_cookie_client,
+    ready_scenario_workspace,
+    scenario_workspace,
+)
 from trpg_service.ai.providers.base import ModelRequest, ModelResponse
-from trpg_service.ai.providers.metrics import ModelProviderMetrics
-from trpg_service.ai.providers.metrics import InstrumentedModelProvider
+from trpg_service.ai.providers.metrics import InstrumentedModelProvider, ModelProviderMetrics
 from trpg_service.build_workbench.review_blocks import (
     derive_review_blocks,
     record_review_block_decision,
@@ -20,17 +30,7 @@ from trpg_service.stage_sessions.types import StageSessionResult
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord, StageSessionRecord
 from trpg_service.storage.repositories import add_artifact
-from tests.integration.test_build_workbench_api import (
-    FakeNotificationDispatcher,
-    _package_confirmation_ledger,
-    authenticate_owner,
-    create_stage_session,
-    issue_owner_token,
-    make_source_root,
-    owner_cookie_client,
-    ready_scenario_workspace,
-    scenario_workspace,
-)
+from trpg_service.texts import build_workbench_seal_notification
 
 
 def test_three_package_types_seal_and_download(tmp_path, monkeypatch):
@@ -244,7 +244,7 @@ def test_model_seal_converges_downloads_and_notifies_group(tmp_path, monkeypatch
     assert dispatcher.group_messages == [
         {
             "groupId": "group-100",
-            "text": "创世织机封包完成：Cobalt Observatory（scenario）。作者可在工作台下载。",
+            "text": build_workbench_seal_notification("Cobalt Observatory", "scenario"),
         }
     ]
     with session_scope(client.app.state.engine) as session:

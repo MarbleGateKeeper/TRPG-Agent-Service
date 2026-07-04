@@ -1,14 +1,20 @@
 from __future__ import annotations
 
-from copy import deepcopy
-from datetime import datetime, timezone
 import mimetypes
+from copy import deepcopy
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from sqlalchemy.engine import Engine
 
+from trpg_service.artifacts.registry import ArtifactRegistry
+from trpg_service.artifacts.store import ArtifactStore
+from trpg_service.artifacts.types import (
+    ArtifactPackageUnsupported,
+    read_artifact_manifest,
+)
 from trpg_service.build_workbench.lifecycle import (
     WorkbenchLifecyclePolicy,
     active_idle_expires_at,
@@ -17,12 +23,6 @@ from trpg_service.build_workbench.lifecycle import (
 from trpg_service.build_workbench.material_registry import (
     sync_workbench_materials_to_material_index,
 )
-from trpg_service.artifacts.registry import ArtifactRegistry
-from trpg_service.artifacts.store import ArtifactStore
-from trpg_service.artifacts.types import (
-    ArtifactPackageUnsupported,
-    read_artifact_manifest,
-)
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import utcnow
 from trpg_service.storage.repositories import (
@@ -30,7 +30,6 @@ from trpg_service.storage.repositories import (
     get_stage_session,
     list_unrevoked_build_workbench_tokens,
 )
-
 
 _STREAM_CHUNK_SIZE = 1024 * 1024
 _MAX_UPLOAD_BYTES = 25 * 1024 * 1024
@@ -44,8 +43,8 @@ def _aware_utc(value: datetime | None) -> datetime:
     if value is None:
         return _now()
     if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 def _iso(value: datetime) -> str:

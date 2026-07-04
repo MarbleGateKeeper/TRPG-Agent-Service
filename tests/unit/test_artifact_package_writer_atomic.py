@@ -1,5 +1,6 @@
 import errno
 import zipfile
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -15,7 +16,6 @@ from trpg_service.artifact_packages import (
     ReadPlanEntry,
     ReadProfile,
 )
-from datetime import datetime, timezone
 
 
 def _member(member_id: str, path: str) -> ArtifactMember:
@@ -45,7 +45,7 @@ def _spec(
         title="fixture",
         stage=PackageStage(produced_by="run", handoff_to="run"),
         primary_member_id="run.current-public",
-        created_at=datetime(2026, 7, 1, tzinfo=timezone.utc),
+        created_at=datetime(2026, 7, 1, tzinfo=UTC),
         source={"type": "test"},
         capabilities={},
         dependencies=[],

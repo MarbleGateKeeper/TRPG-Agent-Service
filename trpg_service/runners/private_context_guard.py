@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
 import json
 import re
+from collections.abc import Iterable
 from typing import Any
 
 from trpg_service.floor.audience import AudienceEnvelope
@@ -13,7 +13,6 @@ from trpg_service.runners.safety_matching import (
     nfkc_normalize,
     term_matches,
 )
-
 
 PRIVATE_CONTEXT_LEAK_MESSAGE = (
     "Private-context output withheld for seat privacy."

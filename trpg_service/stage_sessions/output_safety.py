@@ -2,7 +2,6 @@ import json
 
 from trpg_service.runners.tool_loop import strip_json_fence
 
-
 CONTROL_JSON_KEYS = {
     "toolRequests",
     "toolResults",

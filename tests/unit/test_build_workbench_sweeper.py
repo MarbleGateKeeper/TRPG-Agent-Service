@@ -1,5 +1,5 @@
-from datetime import datetime, timedelta, timezone
 import os
+from datetime import UTC, datetime, timedelta
 
 from trpg_service.build_workbench.sessions import BuildWorkbenchSessionService
 from trpg_service.build_workbench.sweeper import sweep_once
@@ -10,7 +10,7 @@ from trpg_service.storage.models import StageSessionRecord
 def test_sweep_once_expires_and_cleans(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'sweeper.db'}")
     create_tables(engine)
-    now = datetime(2026, 7, 4, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 7, 4, 12, 0, tzinfo=UTC)
     artifact_root = tmp_path / "artifacts"
     old_validation = artifact_root / ".validation" / "old"
     fresh_validation = artifact_root / ".stage-validation" / "fresh"

@@ -7,7 +7,6 @@ import pytest
 
 from trpg_service.build_workbench.playability import playability_blockers
 
-
 FIXTURE_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "build_playability"
 EXPECTED_FIXTURES = {
     "relaxed_sightseeing_pass.json",

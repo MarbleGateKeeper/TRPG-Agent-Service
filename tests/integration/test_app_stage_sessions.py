@@ -1,3 +1,11 @@
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from zipfile import ZipFile
+
+from fastapi.testclient import TestClient
+from sqlalchemy import inspect
+
 from tests.support.artifact_package_compat import (
     ArtifactManifest,
     ArtifactMember,
@@ -5,24 +13,17 @@ from tests.support.artifact_package_compat import (
     VisibilityPolicy,
     VisibilityRule,
 )
-import json
-from datetime import datetime, timezone
-from pathlib import Path
-from zipfile import ZipFile
-
-from fastapi.testclient import TestClient
-from sqlalchemy import inspect
-
+from tests.support.providers import SequentialProvider
+from trpg_service.ai.providers.base import ModelResponse
+from trpg_service.api.napcat import ENTRY_ACK
 from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
     ArtifactPackageReader,
     ArtifactPackageWriter,
     PackageStage,
 )
-from trpg_service.api.napcat import ENTRY_ACK
-from trpg_service.ai.providers.base import ModelResponse
-from trpg_service.floor.pacing import RUN_LEAD_IN
 from trpg_service.config import Settings
+from trpg_service.floor.pacing import RUN_LEAD_IN
 from trpg_service.main import create_app
 from trpg_service.runners.run_context import load_run_state
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
@@ -38,17 +39,6 @@ from trpg_service.storage.repositories import (
     get_or_create_stage_session,
     list_stage_session_events,
 )
-
-
-class SequentialProvider:
-    def __init__(self, responses: list[str]):
-        self.responses = responses
-        self.requests = []
-
-    async def complete(self, request):
-        self.requests.append(request)
-        index = min(len(self.requests) - 1, len(self.responses) - 1)
-        return ModelResponse(text=self.responses[index], raw={"index": index})
 
 
 class PurposeSequencedProvider:
@@ -229,7 +219,7 @@ def add_scenario_artifact(app) -> str:
         title="Dragon Gate",
         stage=PackageStage(produced_by="build", handoff_to="prepare"),
         primary_member_id="scenario.main",
-        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        created_at=datetime(2026, 6, 28, tzinfo=UTC),
         source={"type": "build-world-stage", "groupId": "100"},
         capabilities={"canPrepare": True},
         dependencies=[],
@@ -371,7 +361,7 @@ def write_prepared_bundle(path: Path) -> Path:
         title="Storm Gate Prepared Session",
         stage=PackageStage(produced_by="prepare", handoff_to="run"),
         primary_member_id="session.public",
-        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        created_at=datetime(2026, 6, 28, tzinfo=UTC),
         source={"type": "prepare-world-stage", "groupId": "100", "sessionId": "storm-gate"},
         capabilities={},
         dependencies=[],

@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import asdict, is_dataclass
-from copy import deepcopy
-from io import BytesIO
 import asyncio
 import logging
+from copy import deepcopy
+from dataclasses import asdict, is_dataclass
+from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
 
@@ -54,7 +54,7 @@ from trpg_service.engine_bridge.validate import ValidationBridge
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.repositories import get_stage_session, list_stage_session_events
-
+from trpg_service.texts import build_workbench_seal_notification
 
 router = APIRouter(prefix="/build-workbench/api", tags=["build-workbench"])
 OWNER_TOKEN_COOKIE = "build_workbench_owner_token"
@@ -504,10 +504,7 @@ async def _record_and_send_qq_notification(
 
 
 def _seal_notification_text(workspace: dict, product_type: str) -> str:
-    return (
-        f"创世织机封包完成：{_workbench_title(workspace)}（{product_type}）。"
-        "作者可在工作台下载。"
-    )
+    return build_workbench_seal_notification(_workbench_title(workspace), product_type)
 
 
 def _workbench_title(workspace: dict) -> str:

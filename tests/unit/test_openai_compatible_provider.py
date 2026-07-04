@@ -1,5 +1,5 @@
-import pytest
 import httpx
+import pytest
 
 from trpg_service.ai.providers.base import ModelRequest, ModelToolCall, ModelToolSpec
 from trpg_service.ai.providers.fake import FakeModelProvider
@@ -17,7 +17,6 @@ def _chat_response(text: str = "ok", *, request: httpx.Request | None = None) ->
     )
 
 
-@pytest.mark.asyncio
 async def test_fake_provider_returns_configured_text():
     provider = FakeModelProvider({"run": "〔公开〕hello"})
 
@@ -89,7 +88,6 @@ def test_openai_provider_builds_native_tool_payload():
     assert payload["tool_choice"] == "auto"
 
 
-@pytest.mark.asyncio
 async def test_openai_provider_extracts_native_tool_calls():
     transport = httpx.MockTransport(
         lambda request: httpx.Response(
@@ -136,7 +134,6 @@ async def test_openai_provider_extracts_native_tool_calls():
     ]
 
 
-@pytest.mark.asyncio
 async def test_openai_provider_preserves_usage_from_response():
     transport = httpx.MockTransport(
         lambda request: httpx.Response(
@@ -167,7 +164,6 @@ async def test_openai_provider_preserves_usage_from_response():
     assert response.usage == {"prompt_tokens": 42, "completion_tokens": 7}
 
 
-@pytest.mark.asyncio
 async def test_openai_provider_reuses_async_client_across_calls(monkeypatch):
     constructed_clients = []
 
@@ -204,7 +200,6 @@ async def test_openai_provider_reuses_async_client_across_calls(monkeypatch):
     assert constructed_clients[0].closed is True
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("status_code", [429, 503])
 async def test_openai_provider_retries_transient_http_errors(status_code, monkeypatch):
     requests = []
@@ -240,7 +235,6 @@ async def test_openai_provider_retries_transient_http_errors(status_code, monkey
     assert len(requests) == 2
 
 
-@pytest.mark.asyncio
 async def test_openai_provider_does_not_retry_non_transient_http_errors(monkeypatch):
     requests = []
 
@@ -273,7 +267,6 @@ async def test_openai_provider_does_not_retry_non_transient_http_errors(monkeypa
     assert len(requests) == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("arguments", "expected_code"),
     [
@@ -330,7 +323,6 @@ async def test_openai_provider_marks_invalid_native_tool_arguments_without_raw_p
     assert "bw_secret" not in repr(tool_call.arguments)
 
 
-@pytest.mark.asyncio
 async def test_openai_provider_raises_diagnostic_error_for_http_failure():
     transport = httpx.MockTransport(
         lambda request: httpx.Response(
@@ -350,7 +342,6 @@ async def test_openai_provider_raises_diagnostic_error_for_http_failure():
         await provider.complete(ModelRequest(purpose="run", messages=[]))
 
 
-@pytest.mark.asyncio
 async def test_openai_provider_raises_diagnostic_error_for_missing_content():
     transport = httpx.MockTransport(
         lambda request: httpx.Response(

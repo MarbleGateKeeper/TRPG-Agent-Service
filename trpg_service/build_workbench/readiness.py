@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from trpg_service.build_workbench.playability import playability_readiness
 from trpg_service.build_workbench.seal_policy import BuildSealPolicy
 from trpg_service.stage_sessions.workspace_state import build_workbench
+
 
 def build_workbench_readiness(workspace, product_type) -> dict:
     workspace = workspace if isinstance(workspace, dict) else {}
@@ -35,7 +36,7 @@ def build_workbench_readiness(workspace, product_type) -> dict:
 def _material_readiness(workspace: dict) -> tuple[dict, list[dict]]:
     materials = _materials(workspace)
     selected_ids = _selected_material_ids(workspace)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     expired = 0
     unverified_artifacts = 0
     blockers: list[dict] = []
@@ -132,8 +133,8 @@ def _parse_iso(value) -> datetime | None:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 def _artifact_verified(material: dict) -> bool:

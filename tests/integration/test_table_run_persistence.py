@@ -1,5 +1,5 @@
-from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.db import create_sqlite_engine, create_tables
+from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import (
     add_artifact,
     create_run,

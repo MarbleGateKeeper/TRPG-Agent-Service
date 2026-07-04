@@ -4,6 +4,10 @@ import pytest
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
+from tests.support.providers import SequentialProvider
+from trpg_service.ai.providers.base import ModelResponse
+from trpg_service.stage_sessions.service import InMemoryStageSessionService
+from trpg_service.stage_sessions.types import StageInbound
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import StageSessionRecord
 from trpg_service.storage.repositories import (
@@ -12,9 +16,6 @@ from trpg_service.storage.repositories import (
     list_stage_session_events,
     update_stage_session_workspace,
 )
-from trpg_service.ai.providers.base import ModelResponse
-from trpg_service.stage_sessions.service import InMemoryStageSessionService
-from trpg_service.stage_sessions.types import StageInbound
 
 
 def _request_group_id(request) -> str:
@@ -100,17 +101,6 @@ def test_stage_session_storage_persists_workspace_and_events(tmp_path):
         assert events[1].payload["sourceEventIds"] == [events[0].id]
 
 
-class StaticProvider:
-    def __init__(self):
-        self.requests = []
-
-    async def complete(self, request):
-        self.requests.append(request)
-        if len(self.requests) == 1:
-            return ModelResponse(
-                text='{"toolRequests":[{"id":"note_1","tool":"record_workspace_note","note":"龙族入场"}]}'
-            )
-        return ModelResponse(text="门已经开了一条缝。")
 
 
 def record_note(request: dict, workspace: dict) -> dict:
@@ -120,7 +110,12 @@ def record_note(request: dict, workspace: dict) -> dict:
 
 async def _run_service_once(engine) -> None:
     service = InMemoryStageSessionService(
-        provider=StaticProvider(),
+        provider=SequentialProvider(
+            [
+                '{"toolRequests":[{"id":"note_1","tool":"record_workspace_note","note":"龙族入场"}]}',
+                "门已经开了一条缝。",
+            ]
+        ),
         engine=engine,
         tool_handlers={"record_workspace_note": record_note},
     )

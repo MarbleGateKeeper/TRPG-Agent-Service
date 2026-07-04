@@ -1,4 +1,3 @@
-import pytest
 import asyncio
 
 from trpg_service.floor.pacing import BUILD_LEAD_IN, BUSY_REPLY, PacingDecision
@@ -126,7 +125,6 @@ class AlwaysWaitArbiter:
         return PacingDecision("wait", "no_fast_private_build", [])
 
 
-@pytest.mark.asyncio
 async def test_worker_waits_when_arbiter_waits(tmp_path):
     store = make_store(tmp_path)
     created = enqueue(store, "m1", "we are still discussing")
@@ -143,7 +141,6 @@ async def test_worker_waits_when_arbiter_waits(tmp_path):
     assert dispatcher.sent == []
 
 
-@pytest.mark.asyncio
 async def test_worker_does_not_fast_path_private_build_stage_messages(tmp_path):
     store = make_store(tmp_path)
     created = enqueue(
@@ -170,7 +167,6 @@ async def test_worker_does_not_fast_path_private_build_stage_messages(tmp_path):
     assert store.pending_for_conversation(created.conversation_key)
 
 
-@pytest.mark.asyncio
 async def test_worker_routes_build_entry_to_workbench_handler_and_consumes(tmp_path):
     store = make_store(tmp_path)
     created = enqueue(store, "m1", "/create world")
@@ -191,7 +187,6 @@ async def test_worker_routes_build_entry_to_workbench_handler_and_consumes(tmp_p
     assert store.pending_for_conversation(created.conversation_key) == []
 
 
-@pytest.mark.asyncio
 async def test_worker_selects_messages_through_stage_trigger(tmp_path):
     store = make_store(tmp_path)
     first = enqueue(store, "m1", "first note")
@@ -210,7 +205,6 @@ async def test_worker_selects_messages_through_stage_trigger(tmp_path):
     assert second.conversation_key == first.conversation_key
 
 
-@pytest.mark.asyncio
 async def test_worker_filters_run_management_from_non_run_stage_batch(tmp_path):
     store = make_store(tmp_path)
     first = enqueue(store, "m_join", "/join", route_stage="prepare-world")
@@ -226,7 +220,6 @@ async def test_worker_filters_run_management_from_non_run_stage_batch(tmp_path):
     assert second.conversation_key == first.conversation_key
 
 
-@pytest.mark.asyncio
 async def test_worker_routes_run_decision_to_run_runtime(tmp_path):
     store = make_store(tmp_path)
     first = enqueue(store, "m1", "I inspect the door")
@@ -243,7 +236,6 @@ async def test_worker_routes_run_decision_to_run_runtime(tmp_path):
     assert store.pending_for_conversation(first.conversation_key) == []
 
 
-@pytest.mark.asyncio
 async def test_worker_routes_run_management_command_to_handle_event(tmp_path):
     store = make_store(tmp_path)
     created = enqueue(store, "m_join", "/join")
@@ -264,7 +256,6 @@ async def test_worker_routes_run_management_command_to_handle_event(tmp_path):
     assert store.pending_for_conversation(created.conversation_key) == []
 
 
-@pytest.mark.asyncio
 async def test_worker_routes_enter_world_entry_to_run_stage_session(tmp_path):
     store = make_store(tmp_path)
     created = enqueue(store, "m_enter", "/enter world use art_prepared")
@@ -283,7 +274,6 @@ async def test_worker_routes_enter_world_entry_to_run_stage_session(tmp_path):
     assert runtime.run_calls == []
 
 
-@pytest.mark.asyncio
 async def test_scheduler_rechecks_pending_after_processing(tmp_path):
     store = make_store(tmp_path)
     first = enqueue(store, "m1", "/create world")
@@ -303,7 +293,6 @@ async def test_scheduler_rechecks_pending_after_processing(tmp_path):
     ]
 
 
-@pytest.mark.asyncio
 async def test_scheduler_rechecks_after_quiet_window_delay(tmp_path):
     store = make_store(tmp_path)
     created = enqueue(store, "m1", "one more character thought")
@@ -326,7 +315,6 @@ async def test_scheduler_rechecks_after_quiet_window_delay(tmp_path):
     assert store.pending_for_conversation(created.conversation_key) == []
 
 
-@pytest.mark.asyncio
 async def test_scheduler_rearbitrates_busy_entry_with_its_own_route_stage(tmp_path):
     store = make_store(tmp_path)
     first = enqueue(store, "m1", "/create world", route_stage="build-world", route_text="")
@@ -354,7 +342,6 @@ async def test_scheduler_rearbitrates_busy_entry_with_its_own_route_stage(tmp_pa
     }
 
 
-@pytest.mark.asyncio
 async def test_scheduler_rechecks_when_message_arrives_while_worker_is_waiting(tmp_path):
     store = make_store(tmp_path)
     first = enqueue(store, "m1", "I listen at the sealed wing")
@@ -383,7 +370,6 @@ async def test_scheduler_rechecks_when_message_arrives_while_worker_is_waiting(t
     assert store.pending_for_conversation(first.conversation_key) == []
 
 
-@pytest.mark.asyncio
 async def test_scheduler_sends_throttled_busy_reply_only_for_direct_at(tmp_path):
     store = make_store(tmp_path)
     created = enqueue(store, "m1", "/create world")
@@ -423,7 +409,6 @@ async def test_scheduler_sends_throttled_busy_reply_only_for_direct_at(tmp_path)
     blocker.set()
 
 
-@pytest.mark.asyncio
 async def test_busy_cancel_text_is_only_queued_not_preempted(tmp_path):
     store = make_store(tmp_path)
     created = enqueue(store, "m1", "cancel this job")

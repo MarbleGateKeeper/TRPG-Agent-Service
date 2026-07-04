@@ -1,6 +1,6 @@
+import re
 from dataclasses import dataclass
 from enum import StrEnum
-import re
 
 from trpg_service.runners.safety_matching import normalize_stop_signal
 

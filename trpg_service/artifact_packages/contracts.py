@@ -14,7 +14,6 @@ from trpg_service.artifact_packages.models import (
 )
 from trpg_service.artifact_packages.reader import ArtifactPackageReader
 
-
 PASSING_VALIDATION_STATUSES = frozenset({"valid", "passed", "ok"})
 
 

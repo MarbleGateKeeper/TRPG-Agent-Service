@@ -7,7 +7,6 @@ from trpg_service.build_workbench.workspace_view import (
     latest_product_drafts,
 )
 
-
 KNOWN_SECTIONS = {
     "scenario": (
         "meta",

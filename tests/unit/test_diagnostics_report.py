@@ -8,8 +8,8 @@ from trpg_service.diagnostics import (
     build_stage_session_diagnostics,
 )
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
-from trpg_service.storage.models import StageSessionRecord
 from trpg_service.storage.inbound_queue import InboundQueueStore
+from trpg_service.storage.models import StageSessionRecord
 from trpg_service.storage.repositories import (
     append_stage_session_event,
     get_or_create_stage_session,

@@ -2,6 +2,10 @@ import json
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from tests.support.packages import (
+    write_v2_prepared_session_package,
+    write_v2_scenario_package,
+)
 from trpg_service.artifact_packages import ArtifactPackageReader
 from trpg_service.runners.run_context import load_run_state
 from trpg_service.stage_sessions.run_tools import RunStageTools
@@ -10,14 +14,10 @@ from trpg_service.storage.db import create_sqlite_engine, create_tables, session
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import (
     add_artifact,
-    get_seat_binding_for_run_user,
     get_napcat_binding_by_group,
     get_run,
+    get_seat_binding_for_run_user,
     get_table,
-)
-from tests.support.packages import (
-    write_v2_prepared_session_package,
-    write_v2_scenario_package,
 )
 
 

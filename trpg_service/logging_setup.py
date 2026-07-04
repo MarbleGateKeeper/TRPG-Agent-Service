@@ -1,6 +1,5 @@
 import logging
 
-
 _CONFIGURED_FLAG = "_trpg_service_logging_configured"
 
 

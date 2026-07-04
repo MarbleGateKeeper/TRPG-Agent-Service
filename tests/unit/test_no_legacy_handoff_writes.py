@@ -1,7 +1,6 @@
 import ast
 from pathlib import Path
 
-
 REPO_ROOT = Path(__file__).resolve().parents[2]
 HANDOFF_WRITER_FILES = [
     REPO_ROOT / "trpg_service/stage_sessions/build_bundle_writer.py",

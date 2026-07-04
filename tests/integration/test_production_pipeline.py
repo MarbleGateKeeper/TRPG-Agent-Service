@@ -3,14 +3,15 @@ import json
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from trpg_service.ai.providers.base import ModelResponse
+from tests.support.providers import RecordingProvider
+from tests.unit.test_run_artifacts import base_run_state, create_run_from_state
 from trpg_service.config import Settings
 from trpg_service.main import create_app
+from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import RunRecord
 from trpg_service.storage.repositories import get_outbox_item
-from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
-from tests.unit.test_run_artifacts import base_run_state, create_run_from_state
+from trpg_service.texts import RUN_WITHHELD_PUBLIC_NOTICE
 
 
 def make_settings(tmp_path, **overrides) -> Settings:
@@ -58,14 +59,6 @@ def private_message(message_id: int, text: str, *, user_id: int = 200) -> dict:
     }
 
 
-class RecordingProvider:
-    def __init__(self, response_text: str = "〔公开〕A beat."):
-        self.requests = []
-        self.response_text = response_text
-
-    async def complete(self, request):
-        self.requests.append(request)
-        return ModelResponse(text=self.response_text)
 
 
 class RecordingStageSessionService:
@@ -216,7 +209,7 @@ def test_control_shaped_model_output_is_neutralized_through_pipeline(tmp_path):
         public = receive_run_public_output(websocket)
 
     assert public["action"] == "send_group_msg"
-    assert "GM 正在整理" in public["params"]["message"]
+    assert public["params"]["message"] == RUN_WITHHELD_PUBLIC_NOTICE
     assert "toolRequests" not in public["params"]["message"]
     assert len(provider.requests) == 2
 

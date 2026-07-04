@@ -4,7 +4,6 @@ import re
 
 from trpg_service.prompt_safety import contains_unsafe_prompt_string
 
-
 _MAX_PROMPT_TITLE_LENGTH = 80
 _MAX_PROMPT_ID_LENGTH = 96
 _SAFE_ARTIFACT_ID_RE = re.compile(r"^art_[A-Za-z0-9_-]{1,80}$")

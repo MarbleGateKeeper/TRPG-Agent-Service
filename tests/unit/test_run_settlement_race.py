@@ -4,13 +4,11 @@ import pytest
 from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 
+from tests.unit.test_run_artifacts import base_run_state, create_run_from_state
+from trpg_service.floor.audience import AudienceEnvelope
+from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
-from trpg_service.floor.audience import AudienceEnvelope
-from trpg_service.storage.run_artifacts import (
-    _turn_idempotency_key,
-    register_next_run_after_turn,
-)
 from trpg_service.storage.repositories import (
     add_artifact,
     advance_run_current_artifact,
@@ -19,8 +17,10 @@ from trpg_service.storage.repositories import (
     get_artifact,
     get_run,
 )
-from trpg_service.storage.artifact_repository import artifact_abs_path
-from tests.unit.test_run_artifacts import base_run_state, create_run_from_state
+from trpg_service.storage.run_artifacts import (
+    _turn_idempotency_key,
+    register_next_run_after_turn,
+)
 
 
 def test_run_durability_columns_exist_and_migration_is_idempotent(tmp_path):

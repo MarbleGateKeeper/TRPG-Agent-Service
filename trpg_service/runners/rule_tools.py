@@ -17,7 +17,6 @@ from trpg_service.artifact_packages.reader import (
 )
 from trpg_service.runners.rule_abi import RuleAbi, load_rule_abis_from_package
 
-
 RULE_SUBPROCESS_CAPTURE_LIMIT = 32768
 TRUNCATION_MARKER = "... [truncated]"
 SUPPORTED_SCHEMA_TYPES = frozenset(

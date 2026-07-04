@@ -1,20 +1,7 @@
-from dataclasses import dataclass, field
 from collections.abc import Callable
-
+from dataclasses import dataclass, field
 
 StageKind = str
-
-
-@dataclass(frozen=True)
-class StageAttachment:
-    kind: str
-    segment_index: int
-    file_id: str | None = None
-    file_name: str | None = None
-    url: str | None = None
-    path: str | None = None
-    size_bytes: int | None = None
-    raw_data: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

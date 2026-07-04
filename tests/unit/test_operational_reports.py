@@ -2,11 +2,12 @@ import json
 from datetime import UTC, datetime, timedelta
 
 import trpg_service.operational_reports as operations_module
-from trpg_service.floor.audience import AudienceEnvelope
+from tests.unit.test_run_artifacts import create_run_from_state as _create_v2_run_from_state
 from trpg_service.build_workbench import playability
 from trpg_service.build_workbench.playability import (
     canonical_content_hash,
 )
+from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.operational_reports import (
     build_active_session_report,
     build_blocked_build_report,
@@ -25,7 +26,6 @@ from trpg_service.storage.repositories import (
     get_artifact,
 )
 from trpg_service.storage.run_artifacts import register_next_run_after_turn
-from tests.unit.test_run_artifacts import create_run_from_state as _create_v2_run_from_state
 
 
 def _engine(tmp_path, name="operational-reports.db"):

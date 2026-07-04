@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
+from trpg_service.stage_sessions.artifact_delivery_tools import ArtifactDeliveryTools
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
-from trpg_service.stage_sessions.artifact_delivery_tools import ArtifactDeliveryTools
 
 
 class RecordingBroker:
@@ -94,7 +94,6 @@ def set_runtime_event(workspace: dict, message_id: str, user_id: str = "201") ->
     workspace["_runtimeContext"]["userId"] = user_id
 
 
-@pytest.mark.asyncio()
 async def test_propose_artifact_delivery_creates_internal_snapshot_but_returns_public_proposal(
     engine,
     artifact_id,
@@ -160,7 +159,6 @@ async def test_propose_artifact_delivery_creates_internal_snapshot_but_returns_p
     assert_no_local_path(result, artifact_file)
 
 
-@pytest.mark.asyncio()
 async def test_commit_before_confirmation_is_blocked_and_does_not_call_broker(
     engine,
     artifact_id,
@@ -236,7 +234,6 @@ def test_record_artifact_delivery_confirmation_declines_other_decisions(
     assert result["proposal"]["confirmationEventIds"] == ["evt_decline"]
 
 
-@pytest.mark.asyncio()
 async def test_commit_after_confirmation_rechecks_snapshot_and_uploads_without_path_leak(
     engine,
     artifact_id,
@@ -285,7 +282,6 @@ async def test_commit_after_confirmation_rechecks_snapshot_and_uploads_without_p
     assert_no_local_path(result, artifact_file)
 
 
-@pytest.mark.asyncio()
 async def test_commit_rejects_current_group_mismatch_after_confirmation(
     engine,
     artifact_id,
@@ -314,7 +310,6 @@ async def test_commit_rejects_current_group_mismatch_after_confirmation(
     assert broker.calls == []
 
 
-@pytest.mark.asyncio()
 async def test_verbose_upload_failure_redacts_embedded_local_paths_from_public_results(
     engine,
     artifact_id,
@@ -368,7 +363,6 @@ async def test_verbose_upload_failure_redacts_embedded_local_paths_from_public_r
     assert_no_local_path(status, artifact_file)
 
 
-@pytest.mark.asyncio()
 async def test_commit_marks_stale_when_artifact_snapshot_changed(
     engine,
     artifact_id,
@@ -396,7 +390,6 @@ async def test_commit_marks_stale_when_artifact_snapshot_changed(
     assert broker.calls == []
 
 
-@pytest.mark.asyncio()
 async def test_same_inbound_event_cannot_propose_confirm_and_upload(
     engine,
     artifact_id,
@@ -432,7 +425,6 @@ async def test_same_inbound_event_cannot_propose_confirm_and_upload(
     assert broker.calls == []
 
 
-@pytest.mark.asyncio()
 async def test_confirmation_requires_service_observed_runtime_event(
     engine,
     artifact_id,
@@ -468,7 +460,6 @@ async def test_confirmation_requires_service_observed_runtime_event(
     assert broker.calls == []
 
 
-@pytest.mark.asyncio()
 async def test_declined_delivery_proposal_cannot_be_reconfirmed_and_uploaded(
     engine,
     artifact_id,
@@ -571,7 +562,6 @@ def test_propose_artifact_delivery_hides_v1_package_without_visibility_source(
     assert "artifactDeliveryProposals" not in workspace
 
 
-@pytest.mark.asyncio()
 async def test_missing_proposal_returns_structured_errors(engine, workspace):
     tools = ArtifactDeliveryTools(engine=engine, broker=RecordingBroker())
 

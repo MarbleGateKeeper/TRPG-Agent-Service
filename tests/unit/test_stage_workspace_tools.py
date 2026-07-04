@@ -1,15 +1,14 @@
 import json
 
-import pytest
 from sqlalchemy import select
 
 from trpg_service.ai.providers.base import ModelResponse
+from trpg_service.stage_sessions.conversation_tools import StageConversationTools
+from trpg_service.stage_sessions.material_tools import StageMaterialTools
 from trpg_service.stage_sessions.service import (
     InMemoryStageSessionService as _InMemoryStageSessionService,
 )
 from trpg_service.stage_sessions.types import StageInbound
-from trpg_service.stage_sessions.conversation_tools import StageConversationTools
-from trpg_service.stage_sessions.material_tools import StageMaterialTools
 from trpg_service.stage_sessions.workspace_tools import StageWorkspaceTools
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import StageSessionRecord
@@ -46,7 +45,6 @@ def _prompt_section(request, heading: str) -> dict:
     raise AssertionError(f"request did not include {heading}")
 
 
-@pytest.mark.asyncio
 async def test_stage_workspace_tools_persist_summary_draft_and_material_index():
     provider = QueueProvider(
         [
@@ -124,7 +122,6 @@ async def test_stage_workspace_tools_persist_summary_draft_and_material_index():
     ]
 
 
-@pytest.mark.asyncio
 async def test_persisted_stage_workspace_is_injected_into_followup_model_prompt(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-workspace.db'}")
     create_tables(engine)
@@ -198,7 +195,6 @@ async def test_persisted_stage_workspace_is_injected_into_followup_model_prompt(
         )
 
 
-@pytest.mark.asyncio
 async def test_stage_workspace_prompt_injects_indexes_without_large_draft_bodies(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-workspace-index.db'}")
     create_tables(engine)
@@ -403,7 +399,6 @@ async def test_stage_workspace_prompt_injects_indexes_without_large_draft_bodies
     assert "art_prompt_hidden" not in prompt
 
 
-@pytest.mark.asyncio
 async def test_update_workspace_index_persists_and_replaces_model_led_indexes():
     provider = QueueProvider(
         [
@@ -513,7 +508,6 @@ async def test_update_workspace_index_persists_and_replaces_model_led_indexes():
     assert tool_results[0]["payload"]["workspaceIndex"]["decisions"][0]["id"] == "dec_tone"
 
 
-@pytest.mark.asyncio
 async def test_workspace_mutation_tool_results_are_prompt_sanitized():
     copied_content = "COPIED_CONTENT_" + ("x" * 4000)
     unsafe_summary = (
@@ -603,7 +597,6 @@ async def test_workspace_mutation_tool_results_are_prompt_sanitized():
     assert copied_content not in tool_result_prompt
 
 
-@pytest.mark.asyncio
 async def test_read_draft_version_tool_returns_full_draft_on_demand():
     provider = QueueProvider(
         [
@@ -683,7 +676,6 @@ def test_reused_draft_id_reads_latest_version():
     assert result["draft"]["content"] == {"body": "v2"}
 
 
-@pytest.mark.asyncio
 async def test_persisted_recent_events_are_injected_into_followup_model_prompt(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-events.db'}")
     create_tables(engine)
@@ -731,7 +723,6 @@ async def test_persisted_recent_events_are_injected_into_followup_model_prompt(t
     assert "Continue that thread." in first_prompt
 
 
-@pytest.mark.asyncio
 async def test_recent_event_prompt_uses_bounded_window(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-event-window.db'}")
     create_tables(engine)
@@ -778,7 +769,6 @@ async def test_recent_event_prompt_uses_bounded_window(tmp_path):
     assert "latest note" in first_prompt
 
 
-@pytest.mark.asyncio
 async def test_recent_event_prompt_uses_sanitized_event_views(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-event-sanitize.db'}")
     create_tables(engine)
@@ -851,7 +841,6 @@ async def test_recent_event_prompt_uses_sanitized_event_views(tmp_path):
     assert any(event.get("text") == "RECENT_MODEL_TEXT" for event in events)
 
 
-@pytest.mark.asyncio
 async def test_stage_session_ai_can_search_then_read_material_by_registered_id():
     search_calls = []
     fetched_urls = []
@@ -959,7 +948,6 @@ async def test_stage_session_ai_can_search_then_read_material_by_registered_id()
     assert "Full dragon-court research body." in provider.requests[2].messages[-1]["content"]
 
 
-@pytest.mark.asyncio
 async def test_stage_session_prompt_reports_summary_pressure_without_summarizing(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'summary-pressure.db'}")
     create_tables(engine)
@@ -998,7 +986,6 @@ async def test_stage_session_prompt_reports_summary_pressure_without_summarizing
     }
 
 
-@pytest.mark.asyncio
 async def test_summary_required_blocks_final_delivery_until_summary_tool_runs(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'summary-required-gate.db'}")
     create_tables(engine)
@@ -1059,7 +1046,6 @@ async def test_summary_required_blocks_final_delivery_until_summary_tool_runs(tm
     ]
 
 
-@pytest.mark.asyncio
 async def test_workspace_summary_source_ids_reduce_summary_pressure(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'summary-coverage.db'}")
     create_tables(engine)
@@ -1138,7 +1124,6 @@ async def test_workspace_summary_source_ids_reduce_summary_pressure(tmp_path):
     }
 
 
-@pytest.mark.asyncio
 async def test_tool_round_summary_update_refreshes_conversation_health(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'summary-refresh.db'}")
     create_tables(engine)
@@ -1196,7 +1181,6 @@ async def test_tool_round_summary_update_refreshes_conversation_health(tmp_path)
     }
 
 
-@pytest.mark.asyncio
 async def test_stage_ai_can_read_unsummarized_inbound_events_for_recovery(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'conversation-log.db'}")
     create_tables(engine)

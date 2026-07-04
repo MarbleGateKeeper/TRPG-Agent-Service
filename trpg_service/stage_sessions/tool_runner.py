@@ -9,7 +9,6 @@ from trpg_service.runners.tool_loop import strip_json_fence
 from trpg_service.stage_sessions import tool_registry
 from trpg_service.stage_sessions.types import StageToolHandler, StageToolRequest
 
-
 SAFE_TOOL_PARSE_ERROR_CODES = frozenset(
     {
         "invalid_json_arguments",

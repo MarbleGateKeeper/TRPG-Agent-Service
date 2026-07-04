@@ -1,6 +1,6 @@
-from dataclasses import dataclass, field
 import json as _json
 import re
+from dataclasses import dataclass, field
 
 
 @dataclass(frozen=True)

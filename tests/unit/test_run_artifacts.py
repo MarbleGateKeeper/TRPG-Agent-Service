@@ -1,3 +1,9 @@
+import json
+import re
+from datetime import UTC, datetime
+from pathlib import Path
+from zipfile import ZipFile
+
 from tests.support.artifact_package_compat import (
     ArtifactManifest,
     ArtifactMember,
@@ -5,20 +11,14 @@ from tests.support.artifact_package_compat import (
     VisibilityPolicy,
     VisibilityRule,
 )
-import json
-import re
-from datetime import datetime, timezone
-from pathlib import Path
-from zipfile import ZipFile
-
 from trpg_service.artifact_packages import (
     ArtifactPackageReader,
     ArtifactPackageWriter,
     PackageStage,
 )
+from trpg_service.artifacts.hashing import sha256_file
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.runners.numeric_fallback import SeedMaterial, resolve_numeric
-from trpg_service.runners.runtime_context import RuntimeContextBudget
 from trpg_service.runners.run_context import load_run_state
 from trpg_service.runners.run_state_patch import apply_run_state_patch
 from trpg_service.runners.run_state_validation import (
@@ -28,7 +28,7 @@ from trpg_service.runners.run_state_validation import (
     RUN_STATE_PATCH_INVALID_SHAPE,
     RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,
 )
-from trpg_service.artifacts.hashing import sha256_file
+from trpg_service.runners.runtime_context import RuntimeContextBudget
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import (
     add_artifact,
@@ -38,8 +38,8 @@ from trpg_service.storage.repositories import (
     get_run,
 )
 from trpg_service.storage.run_artifacts import (
-    _write_run_state_package,
     _safe_state_evolution,
+    _write_run_state_package,
     merge_run_state_from_package,
     register_initial_run_from_prepared_bundle,
     register_next_run_after_turn,
@@ -1534,7 +1534,7 @@ def test_load_run_state_resolves_renamed_run_state_members_from_capabilities(tmp
             title="Run Custom State",
             stage=PackageStage(produced_by="run", handoff_to="run"),
             primary_member_id="state.public.custom",
-            created_at=datetime(2026, 7, 3, tzinfo=timezone.utc),
+            created_at=datetime(2026, 7, 3, tzinfo=UTC),
             source={"type": "test"},
             capabilities={
                 "runState": {
@@ -3016,7 +3016,7 @@ def write_prepared_session_package_with_content_rules(
         title="observatory prepared session",
         stage=PackageStage(produced_by="prepare", handoff_to="run"),
         primary_member_id="session.public",
-        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        created_at=datetime(2026, 6, 28, tzinfo=UTC),
         source={"type": "test"},
         capabilities={},
         dependencies=[rule_dependency],
@@ -3172,7 +3172,7 @@ def write_prepared_session_package_with_rule_abi(
         title="observatory rule prepared session",
         stage=PackageStage(produced_by="prepare", handoff_to="run"),
         primary_member_id="session.public",
-        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        created_at=datetime(2026, 6, 28, tzinfo=UTC),
         source={"type": "test"},
         capabilities=capabilities or {},
         dependencies=[
@@ -3771,7 +3771,7 @@ def test_register_initial_run_enriches_party_with_session_seats(
         title="demo prepared session",
         stage=PackageStage(produced_by="prepare", handoff_to="run"),
         primary_member_id="session.public",
-        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        created_at=datetime(2026, 6, 28, tzinfo=UTC),
         source={"type": "test"},
         capabilities={
             "preparedSession": {

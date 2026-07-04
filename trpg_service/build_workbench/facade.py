@@ -1,12 +1,11 @@
-from dataclasses import dataclass
 from copy import deepcopy
+from dataclasses import dataclass
 
 from trpg_service.build_workbench.lifecycle import (
     WorkbenchPermissions,
     workbench_permissions,
 )
 from trpg_service.build_workbench.workspace_view import workbench_session
-
 
 TERMINAL_WORKBENCH_STATUSES = {"sealed", "archived", "expired"}
 

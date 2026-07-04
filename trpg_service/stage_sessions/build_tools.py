@@ -1,8 +1,6 @@
 from copy import deepcopy
 from dataclasses import dataclass
 
-from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
-
 from trpg_service.build_workbench.playability import (
     current_playability_snapshot,
     validate_generation_contract,
@@ -13,6 +11,7 @@ from trpg_service.build_workbench.playability import (
 from trpg_service.stage_sessions.build_scenario_readiness import (
     validate_scenario_readiness,
 )
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 from trpg_service.stage_sessions.workspace_state import build_workbench
 from trpg_service.stage_sessions.workspace_tools import StageWorkspaceTools
 

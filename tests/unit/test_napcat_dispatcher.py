@@ -1,4 +1,3 @@
-import pytest
 from starlette.websockets import WebSocketDisconnect
 
 from trpg_service.adapters.napcat.dispatcher import NapCatActionDispatcher
@@ -18,7 +17,6 @@ class FakeWebSocket:
         self.sent.append(payload)
 
 
-@pytest.mark.asyncio
 async def test_dispatcher_sends_action_to_active_connection():
     dispatcher = NapCatActionDispatcher()
     websocket = FakeWebSocket()
@@ -42,7 +40,6 @@ async def test_dispatcher_sends_action_to_active_connection():
     assert dispatcher.connected is False
 
 
-@pytest.mark.asyncio
 async def test_dispatcher_reports_disconnected_without_raising():
     dispatcher = NapCatActionDispatcher()
     dispatcher.attach(FakeWebSocket(fail_after=0))
@@ -56,7 +53,6 @@ async def test_dispatcher_reports_disconnected_without_raising():
     assert dispatcher.connected is False
 
 
-@pytest.mark.asyncio
 async def test_dispatcher_reports_missing_connection():
     dispatcher = NapCatActionDispatcher()
 
@@ -68,7 +64,6 @@ async def test_dispatcher_reports_missing_connection():
     assert result.reason == "not_connected"
 
 
-@pytest.mark.asyncio
 async def test_dispatcher_reports_runtime_send_failure_and_clears_connection():
     dispatcher = NapCatActionDispatcher()
     dispatcher.attach(FakeWebSocket(runtime_error=True))
@@ -82,7 +77,6 @@ async def test_dispatcher_reports_runtime_send_failure_and_clears_connection():
     assert dispatcher.connected is False
 
 
-@pytest.mark.asyncio
 async def test_dispatcher_text_helpers_build_onebot_actions():
     dispatcher = NapCatActionDispatcher()
     websocket = FakeWebSocket()

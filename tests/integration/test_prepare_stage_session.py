@@ -2,13 +2,12 @@ import json
 from pathlib import Path
 from zipfile import ZipFile
 
-import pytest
-
+from tests.support.packages import write_v2_scenario_package
+from tests.support.providers import SequentialProvider
 from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
-from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.ai.providers.fake import FakeModelProvider
-from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.artifact_packages import ArtifactPackageReader
+from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.stage_sessions.material_tools import StageMaterialTools
 from trpg_service.stage_sessions.prepare_player_tools import StagePreparePlayerTools
 from trpg_service.stage_sessions.prepare_tools import PrepareStageTools
@@ -18,18 +17,6 @@ from trpg_service.stage_sessions.service import (
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
-from tests.support.packages import write_v2_scenario_package
-
-
-class SequentialProvider:
-    def __init__(self, responses: list[str]):
-        self.responses = responses
-        self.requests = []
-
-    async def complete(self, request):
-        self.requests.append(request)
-        index = min(len(self.requests) - 1, len(self.responses) - 1)
-        return ModelResponse(text=self.responses[index], raw={"index": index})
 
 
 def InMemoryStageSessionService(*args, **kwargs):
@@ -127,7 +114,6 @@ def message_payload(request, heading: str) -> dict:
     raise AssertionError(f"request did not contain {heading}")
 
 
-@pytest.mark.asyncio
 async def test_prepare_ai_selects_scenario_bundle_through_tool(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'prepare-stage.db'}")
     create_tables(engine)
@@ -196,7 +182,6 @@ async def test_prepare_ai_selects_scenario_bundle_through_tool(tmp_path):
     assert scenario_id in second_prompt
 
 
-@pytest.mark.asyncio
 async def test_prepare_ai_can_list_candidate_scenarios_before_selecting(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'prepare-candidates.db'}")
     create_tables(engine)
@@ -275,7 +260,6 @@ async def test_prepare_ai_can_list_candidate_scenarios_before_selecting(tmp_path
     ] == scenario_id
 
 
-@pytest.mark.asyncio
 async def test_prepare_runtime_does_not_extract_artifact_id_before_model(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'prepare-model-led.db'}")
     create_tables(engine)
@@ -361,7 +345,6 @@ async def test_prepare_runtime_does_not_extract_artifact_id_before_model(tmp_pat
     assert source_scenario["path"].endswith(".artifact-package.zip")
 
 
-@pytest.mark.asyncio
 async def test_prepare_ai_preserves_external_character_concept_refs(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'prepare-external.db'}")
     create_tables(engine)

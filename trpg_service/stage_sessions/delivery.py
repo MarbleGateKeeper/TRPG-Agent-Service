@@ -6,7 +6,6 @@ import re
 from trpg_service.runners.tool_loop import strip_json_fence
 from trpg_service.stage_sessions.types import StageSessionResult
 
-
 _QQ_USER_ID_RE = re.compile(r"^\d{5,12}$")
 
 

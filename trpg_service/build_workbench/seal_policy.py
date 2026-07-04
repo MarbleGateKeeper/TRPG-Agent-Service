@@ -12,7 +12,6 @@ from trpg_service.build_workbench.workspace_view import (
 from trpg_service.stage_sessions.build_bundle_preseal import BuildPresealPolicy
 from trpg_service.stage_sessions.workspace_state import build_workbench
 
-
 OPEN_PATCH_STATUSES = {"drafted", "mapped", "ready", "stale", "validation-failed"}
 SUPPORTED_PRODUCT_TYPES = {"scenario", "background-package", "rule-package"}
 

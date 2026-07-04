@@ -2,7 +2,6 @@ import json
 import re
 from collections.abc import Callable
 
-
 _FENCED_BLOCK_RE = re.compile(r"```(?:json)?\s*(?P<body>.*?)```", re.DOTALL | re.IGNORECASE)
 
 

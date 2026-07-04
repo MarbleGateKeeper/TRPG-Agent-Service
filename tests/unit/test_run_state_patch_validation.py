@@ -3,16 +3,16 @@ from copy import deepcopy
 from trpg_service.runners.rule_routing import successful_rule_trace_paths
 from trpg_service.runners.run_state_patch import apply_run_state_patch
 from trpg_service.runners.run_state_validation import (
-    DefaultRangePolicy,
     MISSING_MANDATORY_RULE_CALL,
     MISSING_NUMERIC_RESOLUTION,
     RUN_STATE_PATCH_CLOCK_REGRESSION,
     RUN_STATE_PATCH_FORBIDDEN_PATH,
-    RUN_STATE_PATCH_INVALID_SHAPE,
     RUN_STATE_PATCH_INVALID_MEMORY_SHAPE,
+    RUN_STATE_PATCH_INVALID_SHAPE,
     RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,
     RUN_STATE_PATCH_PROGRESS_REGRESSION,
     RUN_STATE_PATCH_UNKNOWN_REFERENCE,
+    DefaultRangePolicy,
     RunStateInvariantContext,
     RunStatePatchValidator,
 )

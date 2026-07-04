@@ -7,7 +7,6 @@ from urllib.parse import parse_qs
 
 from fastapi import HTTPException, Request
 
-
 MAX_MULTIPART_BYTES = 25 * 1024 * 1024
 
 
@@ -30,7 +29,7 @@ async def parse_multipart_request(request: Request) -> tuple[dict[str, str], dic
             f"Content-Type: {content_type}\r\n"
             "MIME-Version: 1.0\r\n"
             "\r\n"
-        ).encode("utf-8")
+        ).encode()
         + body
     )
     if not message.is_multipart():

@@ -2,32 +2,21 @@ import json
 from pathlib import Path
 from zipfile import ZipFile
 
-import pytest
-
-from trpg_service.ai.providers.base import ModelRequest, ModelResponse
-from trpg_service.floor.audience import AudienceEnvelope
-from trpg_service.runners.runtime_context import (
-    budget_from_context_window,
-    estimate_tokens,
-)
-from trpg_service.runners.run_turn import RunTurnRunner
-from trpg_service.storage.run_artifacts import register_next_run_after_turn
+from tests.support.providers import RecordingProvider
 from tests.unit.test_run_artifacts import (
     _resolve_test_artifact_path,
     create_run_from_state,
     persisted_artifact,
     read_run_package,
 )
-
-
-class RecordingProvider:
-    def __init__(self, response_text: str = "〔公开〕The turn resolves."):
-        self.requests: list[ModelRequest] = []
-        self.response_text = response_text
-
-    async def complete(self, request: ModelRequest) -> ModelResponse:
-        self.requests.append(request)
-        return ModelResponse(text=self.response_text)
+from trpg_service.ai.providers.base import ModelRequest
+from trpg_service.floor.audience import AudienceEnvelope
+from trpg_service.runners.run_turn import RunTurnRunner
+from trpg_service.runners.runtime_context import (
+    budget_from_context_window,
+    estimate_tokens,
+)
+from trpg_service.storage.run_artifacts import register_next_run_after_turn
 
 
 def _base_run_state() -> dict:
@@ -87,7 +76,6 @@ def _runtime_context_payload(request: ModelRequest) -> dict:
     return prompt_payload["runtimeContext"]
 
 
-@pytest.mark.asyncio
 async def test_fifty_turn_prompt_uses_recent_history_and_folded_summary(
     db_session,
     artifact_root,
@@ -170,7 +158,6 @@ def test_folded_foreshadow_highlights_survive_to_late_campaign_package(
     assert "FORESHADOW_FOLDED_0" in highlights_text
 
 
-@pytest.mark.asyncio
 async def test_private_channel_input_reaches_prompt_and_stays_out_of_public_log(
     db_session,
     artifact_root,
@@ -253,7 +240,6 @@ async def test_private_channel_input_reaches_prompt_and_stays_out_of_public_log(
     assert private_input not in public_envelope_text
 
 
-@pytest.mark.asyncio
 async def test_derived_32000_context_budget_handles_fifty_turn_campaign(
     db_session,
     artifact_root,

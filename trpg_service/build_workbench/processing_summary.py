@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-
 TRACKED_TOP_LEVEL_PATHS = (
     "notes",
     "draftVersions",

@@ -6,7 +6,6 @@ from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.floor.seat_authorization import SeatAuthorization
 from trpg_service.runners.run_state_validation import RunStateInvariantContext
 
-
 _PATCH_BLOCK_PATTERN = re.compile(
     r"```trpg-run-state-patch\s*(?P<body>.*?)```",
     re.DOTALL,

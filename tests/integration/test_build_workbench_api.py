@@ -1,17 +1,10 @@
 from __future__ import annotations
-from tests.support.artifact_package_compat import (
-    ArtifactManifest,
-    ArtifactMember,
-    ArtifactPackageSpec,
-    VisibilityPolicy,
-    VisibilityRule,
-)
 
-from datetime import datetime, timezone
-from copy import deepcopy
 import hashlib
 import json
 import re
+from copy import deepcopy
+from datetime import UTC, datetime
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -20,16 +13,19 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from trpg_service.ai.providers.base import ModelResponse
+from tests.support.artifact_package_compat import (
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    VisibilityPolicy,
+    VisibilityRule,
+)
+from tests.support.packages import write_v2_scenario_package
+from tests.support.providers import StaticProvider
 from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
     ArtifactPackageWriter,
     PackageStage,
-)
-from trpg_service.build_workbench.review_blocks import (
-    derive_review_blocks,
-    record_review_block_decision,
-    record_review_block_shown,
 )
 from trpg_service.build_workbench.lifecycle import (
     workbench_permissions as lifecycle_workbench_permissions,
@@ -38,10 +34,17 @@ from trpg_service.build_workbench.playability import (
     canonical_content_hash,
     required_obligation_ids,
 )
+from trpg_service.build_workbench.review_blocks import (
+    derive_review_blocks,
+    record_review_block_decision,
+    record_review_block_shown,
+)
 from trpg_service.build_workbench.sessions import BuildWorkbenchSessionService
 from trpg_service.build_workbench.tokens import BuildWorkbenchTokenService
 from trpg_service.config import Settings
 from trpg_service.main import create_app
+from trpg_service.stage_sessions.build_patch_tools import StageBuildPatchTools
+from trpg_service.stage_sessions.types import StageSessionResult
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import (
     ArtifactRecord,
@@ -49,12 +52,9 @@ from trpg_service.storage.models import (
     StageSessionRecord,
 )
 from trpg_service.storage.repositories import add_artifact, list_stage_session_events
-from tests.support.packages import write_v2_scenario_package
-from trpg_service.stage_sessions.types import StageSessionResult
-from trpg_service.stage_sessions.build_patch_tools import StageBuildPatchTools
+from trpg_service.texts import build_workbench_seal_notification
 
-
-NOW = datetime(2026, 6, 26, 9, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 6, 26, 9, 0, tzinfo=UTC)
 
 
 class FakeNotificationDispatcher:
@@ -507,7 +507,7 @@ def terminal_owner_cookie_client(
         session.flush()
     token = issue_owner_token(
         client,
-        expires_at=datetime(2026, 8, 1, tzinfo=timezone.utc),
+        expires_at=datetime(2026, 8, 1, tzinfo=UTC),
     )
     if status == "sealed":
         authenticate_owner(client, token)
@@ -556,7 +556,7 @@ def write_v1_scenario_package(path: Path) -> Path:
             title="Observatory",
             stage=PackageStage(produced_by="build", handoff_to="prepare"),
             primary_member_id="scenario.main",
-            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+            created_at=datetime(2026, 6, 28, tzinfo=UTC),
             source={
                 "type": "build-world-stage",
                 "stageSessionId": "stg_workbench_api",
@@ -759,7 +759,7 @@ def test_auth_consume_token_rejects_lifecycle_expired_session(tmp_path):
     create_stage_session(client, workspace=workspace)
     token = issue_owner_token(
         client,
-        expires_at=datetime(2026, 8, 1, tzinfo=timezone.utc),
+        expires_at=datetime(2026, 8, 1, tzinfo=UTC),
     )
 
     response = client.post(
@@ -1002,7 +1002,7 @@ def test_expired_active_workbench_cannot_write_even_with_valid_token(tmp_path):
     create_stage_session(client, workspace=workspace)
     token = issue_owner_token(
         client,
-        expires_at=datetime(2026, 8, 1, tzinfo=timezone.utc),
+        expires_at=datetime(2026, 8, 1, tzinfo=UTC),
     )
 
     response = client.post(
@@ -1025,7 +1025,7 @@ def test_review_block_decision_refreshes_idle_expiry_and_owner_token(
     session_data["lastActivityAt"] = "2026-06-17T00:00:00+00:00"
     session_data["activeIdleExpiresAt"] = "2026-07-02T00:00:00+00:00"
     create_stage_session(client, workspace=workspace)
-    touch_time = datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc)
+    touch_time = datetime(2026, 6, 27, 12, 0, tzinfo=UTC)
     freeze_workbench_time(monkeypatch, touch_time)
     token = issue_owner_token(client)
     authenticate_owner(client, token)
@@ -1110,7 +1110,6 @@ def test_save_workspace_and_touch_rejects_stale_context(tmp_path):
     assert exc_info.value.detail == "workspace_conflict"
 
 
-@pytest.mark.asyncio
 async def test_api_write_endpoints_serialize_stale_review_decisions(tmp_path, monkeypatch):
     from trpg_service.api import build_workbench as build_workbench_api
 
@@ -1378,11 +1377,7 @@ def test_message_endpoint_records_author_request_and_logs_processing(tmp_path, c
     client = owner_cookie_client(tmp_path)
     author_request = "我想玩一个失落雪国边境团，角色要在旧神遗迹里修复法则。"
 
-    class StaticProvider:
-        async def complete(self, request):
-            return ModelResponse(text="我先记录你的创作方向。", raw={})
-
-    client.app.state.stage_session_service.provider = StaticProvider()
+    client.app.state.stage_session_service.provider = StaticProvider("我先记录你的创作方向。")
     caplog.set_level("INFO", logger="trpg_service.api.build_workbench")
     caplog.set_level("INFO", logger="trpg_service.stage_sessions.service")
 
@@ -1755,7 +1750,7 @@ def test_patch_malformed_map_persists_validation_failure_and_refreshes_lifecycle
     monkeypatch,
 ):
     client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
-    touch_time = datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc)
+    touch_time = datetime(2026, 6, 27, 12, 0, tzinfo=UTC)
     monkeypatch.setattr(
         "trpg_service.build_workbench.sessions.utcnow",
         lambda: touch_time,
@@ -1768,7 +1763,7 @@ def test_patch_malformed_map_persists_validation_failure_and_refreshes_lifecycle
         },
     )
     proposal_id = created.json()["proposal"]["id"]
-    touch_time = datetime(2026, 6, 27, 12, 5, tzinfo=timezone.utc)
+    touch_time = datetime(2026, 6, 27, 12, 5, tzinfo=UTC)
     expected_expiry = "2026-07-11T12:05:00+00:00"
 
     response = client.post(
@@ -1836,7 +1831,7 @@ def test_patch_stale_validate_persists_stale_status(tmp_path):
 
 def test_seal_endpoint_returns_readiness_blockers_when_not_ready(tmp_path, monkeypatch):
     client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
-    touch_time = datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc)
+    touch_time = datetime(2026, 6, 27, 12, 0, tzinfo=UTC)
     expected_expiry = "2026-07-11T12:00:00+00:00"
     monkeypatch.setattr(
         "trpg_service.build_workbench.sessions.utcnow",
@@ -1993,7 +1988,7 @@ def test_seal_success_keeps_seal_time_artifact_retention(tmp_path, monkeypatch):
     active_session["activeIdleExpiresAt"] = "2026-07-02T00:00:00+00:00"
     active_session["artifactRetentionExpiresAt"] = "2026-07-02T00:00:00+00:00"
     create_stage_session(client, workspace=workspace)
-    seal_time = datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc)
+    seal_time = datetime(2026, 6, 27, 12, 0, tzinfo=UTC)
     freeze_workbench_time(monkeypatch, seal_time)
     token = issue_owner_token(client)
     authenticate_owner(client, token)
@@ -2091,7 +2086,7 @@ def test_seal_sends_group_notification(tmp_path, monkeypatch):
     assert dispatcher.group_messages == [
         {
             "groupId": "group-100",
-            "text": "创世织机封包完成：Cobalt Observatory（scenario）。作者可在工作台下载。",
+            "text": build_workbench_seal_notification("Cobalt Observatory", "scenario"),
         }
     ]
     with session_scope(client.app.state.engine) as session:
@@ -2271,7 +2266,7 @@ def test_seal_endpoint_updates_sealed_artifact_metadata_to_final_retention(
     session_data["activeIdleExpiresAt"] = "2026-07-02T00:00:00+00:00"
     session_data["artifactRetentionExpiresAt"] = "2026-07-02T00:00:00+00:00"
     create_stage_session(client, workspace=workspace)
-    seal_time = datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc)
+    seal_time = datetime(2026, 6, 27, 12, 0, tzinfo=UTC)
     freeze_workbench_time(monkeypatch, seal_time)
     token = issue_owner_token(client)
     authenticate_owner(client, token)
@@ -2343,7 +2338,7 @@ def test_sealed_token_can_download_until_retention_expires(tmp_path):
     )
     token = issue_owner_token(
         client,
-        expires_at=datetime(2026, 7, 26, 9, 0, tzinfo=timezone.utc),
+        expires_at=datetime(2026, 7, 26, 9, 0, tzinfo=UTC),
     )
 
     response = client.get(
@@ -2486,7 +2481,7 @@ def test_download_endpoint_maps_archived_workbench_to_gone(tmp_path):
     create_stage_session(client, status="archived", workspace=workspace)
     token = issue_owner_token(
         client,
-        expires_at=datetime(2026, 8, 1, tzinfo=timezone.utc),
+        expires_at=datetime(2026, 8, 1, tzinfo=UTC),
     )
 
     response = client.get(

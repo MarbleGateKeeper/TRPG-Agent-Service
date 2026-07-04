@@ -1,12 +1,12 @@
-from trpg_service.runners.run_state_validation import (
-    RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,
-    RUN_STATE_PATCH_UNKNOWN_REFERENCE,
-    RunStatePatchValidator,
-)
 from tests.unit.test_run_state_patch_validation import (
     make_context,
     make_known_refs,
     make_run_state,
+)
+from trpg_service.runners.run_state_validation import (
+    RUN_STATE_PATCH_PARTY_RANGE_VIOLATION,
+    RUN_STATE_PATCH_UNKNOWN_REFERENCE,
+    RunStatePatchValidator,
 )
 
 

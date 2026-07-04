@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from copy import deepcopy
 import logging
+from copy import deepcopy
+from dataclasses import dataclass
 
 from sqlalchemy.engine import Engine
 
@@ -18,7 +18,6 @@ from trpg_service.storage.repositories import (
     list_stage_session_events,
     update_stage_session_workspace,
 )
-
 
 logger = logging.getLogger(__name__)
 

@@ -1,3 +1,7 @@
+from datetime import UTC, datetime
+
+import pytest
+
 from tests.support.artifact_package_compat import (
     ArtifactManifest,
     ArtifactMember,
@@ -5,10 +9,6 @@ from tests.support.artifact_package_compat import (
     VisibilityPolicy,
     VisibilityRule,
 )
-from datetime import datetime, timezone
-
-import pytest
-
 from trpg_service.artifact_packages.models import (
     ARTIFACT_FORMAT_VERSION,
     ArtifactPackageError,
@@ -33,7 +33,7 @@ def manifest_for(member_id: str = "scenario.main") -> ArtifactManifest:
         title="Dragon Gate",
         stage=PackageStage(produced_by="build", handoff_to="prepare"),
         primary_member_id=member_id,
-        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        created_at=datetime(2026, 6, 28, tzinfo=UTC),
         source={"stageSessionId": "stg_1", "groupId": "100", "ownerUserId": "200"},
         capabilities={"scenario": {"mainMemberId": member_id}},
         dependencies=[],
@@ -88,7 +88,7 @@ def test_manifest_accepts_same_major_newer_minor():
         title="Dragon Gate",
         stage=PackageStage(produced_by="build", handoff_to="prepare"),
         primary_member_id="scenario.main",
-        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        created_at=datetime(2026, 6, 28, tzinfo=UTC),
         source={"groupId": "100", "ownerUserId": "200"},
         capabilities={},
         dependencies=[],
@@ -108,7 +108,7 @@ def test_manifest_rejects_wrong_package_kind():
             title="Bad",
             stage=PackageStage(produced_by="build", handoff_to="prepare"),
             primary_member_id="scenario.main",
-            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+            created_at=datetime(2026, 6, 28, tzinfo=UTC),
             source={"groupId": "100", "ownerUserId": "200"},
             capabilities={},
             dependencies=[],
@@ -129,7 +129,7 @@ def test_manifest_rejects_wrong_artifact_format_major():
             title="Bad Version",
             stage=PackageStage(produced_by="build", handoff_to="prepare"),
             primary_member_id="scenario.main",
-            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+            created_at=datetime(2026, 6, 28, tzinfo=UTC),
             source={"groupId": "100", "ownerUserId": "200"},
             capabilities={},
             dependencies=[],
@@ -149,7 +149,7 @@ def test_manifest_rejects_wrong_domain_type():
             title="Bad Domain",
             stage=PackageStage(produced_by="build", handoff_to="prepare"),
             primary_member_id="scenario.main",
-            created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+            created_at=datetime(2026, 6, 28, tzinfo=UTC),
             source={"groupId": "100", "ownerUserId": "200"},
             capabilities={},
             dependencies=[],

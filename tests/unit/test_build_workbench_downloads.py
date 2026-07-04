@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -11,8 +11,7 @@ from trpg_service.storage.db import create_sqlite_engine, create_tables, session
 from trpg_service.storage.models import ArtifactRecord, StageSessionRecord
 from trpg_service.storage.repositories import add_artifact
 
-
-NOW = datetime(2026, 6, 26, 9, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 6, 26, 9, 0, tzinfo=UTC)
 
 
 def _create_engine(tmp_path: Path):

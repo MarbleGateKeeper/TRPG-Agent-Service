@@ -1,3 +1,9 @@
+import json
+from datetime import UTC, datetime
+from zipfile import ZipFile
+
+import pytest
+
 from tests.support.artifact_package_compat import (
     ArtifactManifest,
     ArtifactMember,
@@ -5,17 +11,11 @@ from tests.support.artifact_package_compat import (
     VisibilityPolicy,
     VisibilityRule,
 )
-from datetime import datetime, timezone
-import json
-from zipfile import ZipFile
-
-import pytest
-
+from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.artifact_packages import (
     ArtifactPackageWriter,
     PackageStage,
 )
-from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.runners.run_context import RunContextError
 from trpg_service.runners.run_turn import RunTurnRunner
 
@@ -79,7 +79,7 @@ def _write_v1_rule_package(tmp_path):
         title="Obsidian D6",
         stage=PackageStage(produced_by="build", handoff_to="run"),
         primary_member_id="rule.entry",
-        created_at=datetime(2026, 6, 29, tzinfo=timezone.utc),
+        created_at=datetime(2026, 6, 29, tzinfo=UTC),
         source={"type": "unit-test"},
         capabilities={
             "ruleEngine": {
@@ -141,7 +141,6 @@ def _rule_member(member_id: str, path: str, role: str) -> ArtifactMember:
     )
 
 
-@pytest.mark.asyncio
 async def test_non_v1_prepared_bundle_is_rejected_before_model_call(tmp_path):
     zip_path = _write_legacy_prepared_bundle(tmp_path)
     provider = FakeModelProvider({"run": "〔公开〕ok"})
@@ -158,7 +157,6 @@ async def test_non_v1_prepared_bundle_is_rejected_before_model_call(tmp_path):
     assert provider.requests == []
 
 
-@pytest.mark.asyncio
 async def test_v1_rule_package_prepared_path_is_rejected_before_model_call(tmp_path):
     rule_package = _write_v1_rule_package(tmp_path)
     provider = FakeModelProvider({"run": "〔公开〕ok"})

@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import datetime, timezone
 import hashlib
 import json
-from pathlib import Path
 import re
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from trpg_service.artifact_packages import (
@@ -16,8 +16,8 @@ from trpg_service.artifact_packages import (
     ArtifactPackageSpec,
     ArtifactPackageWriter,
     MemberAudience,
-    PackageStage,
     PackageDependency,
+    PackageStage,
     ReadPlanEntry,
     ReadProfile,
 )
@@ -523,7 +523,7 @@ class BundleWriter:
                 handoff_to=str(stage.get("handoffTo") or "none"),
             ),
             primary_member_id=str(manifest["primaryMemberId"]),
-            created_at=datetime.now(timezone.utc),
+            created_at=datetime.now(UTC),
             source=source,
             capabilities=capabilities,
             dependencies=dependencies,

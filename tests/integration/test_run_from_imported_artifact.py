@@ -1,3 +1,6 @@
+from datetime import UTC, datetime
+from pathlib import Path
+
 from tests.support.artifact_package_compat import (
     ArtifactManifest,
     ArtifactMember,
@@ -5,18 +8,13 @@ from tests.support.artifact_package_compat import (
     VisibilityPolicy,
     VisibilityRule,
 )
-from pathlib import Path
-from datetime import datetime, timezone
-
-import pytest
-
 from trpg_service.ai.providers.fake import FakeModelProvider
-from trpg_service.artifacts.registry import ArtifactRegistry
 from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
     ArtifactPackageWriter,
     PackageStage,
 )
+from trpg_service.artifacts.registry import ArtifactRegistry
 from trpg_service.floor.delivery_plan import create_delivery_plan
 from trpg_service.runners.run_turn import RunTurnRunner
 
@@ -77,7 +75,7 @@ def write_prepared_session_package(path: Path) -> Path:
         title="Demo Prepared Session",
         stage=PackageStage(produced_by="prepare", handoff_to="run"),
         primary_member_id="session.public",
-        created_at=datetime(2026, 6, 28, tzinfo=timezone.utc),
+        created_at=datetime(2026, 6, 28, tzinfo=UTC),
         source={"type": "prepare-world-stage", "groupId": "100", "sessionId": "demo"},
         capabilities={},
         dependencies=[],
@@ -133,7 +131,6 @@ def write_prepared_session_package(path: Path) -> Path:
     return written.path
 
 
-@pytest.mark.asyncio
 async def test_run_turn_from_imported_prepared_bundle(db_session, artifact_root, tmp_path):
     source = write_prepared_session_package(tmp_path / "demo.artifact-package.zip")
     registry = ArtifactRegistry(

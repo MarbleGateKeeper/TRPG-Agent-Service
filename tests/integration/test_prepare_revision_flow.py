@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from zipfile import ZipFile
 
+from tests.support.packages import write_v2_scenario_package
 from trpg_service.artifact_packages import ArtifactPackageReader
 from trpg_service.stage_sessions.prepare_bundle_tools import StagePrepareBundleTools
 from trpg_service.stage_sessions.prepare_player_tools import StagePreparePlayerTools
@@ -13,7 +14,6 @@ from trpg_service.stage_sessions.prepare_tools import PrepareStageTools
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
-from tests.support.packages import write_v2_scenario_package
 
 
 class BridgeResult:

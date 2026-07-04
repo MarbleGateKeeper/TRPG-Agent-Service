@@ -3,7 +3,6 @@ import json
 from trpg_service.runners.run_context import RUN_WORLD_SOURCE_DISCIPLINE
 from trpg_service.runners.runtime_context import BudgetedRuntimeContext
 
-
 _REPAIR_SYSTEM_PROMPT = (
     "Repair the previous TRPG run-turn output so it strictly follows the service "
     "contract. Preserve the same fictional facts and audience routing intent. "

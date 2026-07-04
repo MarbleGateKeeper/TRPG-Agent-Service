@@ -2,7 +2,6 @@ from copy import deepcopy
 
 from trpg_service.build_workbench.preview import build_workbench_preview
 
-
 EXPECTED_PREVIEW_KEYS = {
     "stageSessionId",
     "stage",

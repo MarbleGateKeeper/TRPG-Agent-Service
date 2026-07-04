@@ -1,30 +1,29 @@
 from dataclasses import dataclass
-
-from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
 from sqlalchemy.engine import Engine
 
+from trpg_service.artifact_packages.addressing import prepared_session_member_id
 from trpg_service.artifact_packages.contracts import (
     PREPARED_SESSION_TO_RUN_V2,
     package_satisfies_contract,
 )
-from trpg_service.artifact_packages.addressing import prepared_session_member_id
 from trpg_service.artifact_packages.models import ArtifactPackageError, AudienceContext
 from trpg_service.artifact_packages.reader import ArtifactPackageReader
+from trpg_service.stage_sessions.artifact_visibility import artifact_visible_to_workspace
+from trpg_service.stage_sessions.build_bundle_registration import stage_artifact_payload
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.repositories import (
     create_run,
     create_table,
     get_artifact,
-    upsert_seat_binding,
     upsert_napcat_binding,
+    upsert_seat_binding,
 )
 from trpg_service.storage.run_artifacts import register_initial_run_from_prepared_bundle
-from trpg_service.stage_sessions.build_bundle_registration import stage_artifact_payload
-from trpg_service.stage_sessions.artifact_visibility import artifact_visible_to_workspace
 
 MAX_SCENARIO_SLICE_IDS = 20
 _SCENARIO_SLICE_MAX_DEPTH = 4

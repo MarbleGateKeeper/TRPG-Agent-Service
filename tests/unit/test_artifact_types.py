@@ -5,8 +5,8 @@ import pytest
 
 from trpg_service.artifacts.types import (
     MAX_BUNDLE_MANIFEST_BYTES,
-    ArtifactPackageUnsupported,
     ArtifactKind,
+    ArtifactPackageUnsupported,
     detect_artifact_kind,
     read_artifact_manifest,
 )

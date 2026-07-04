@@ -1,9 +1,9 @@
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 
 from trpg_service.build_workbench.lifecycle import (
     WorkbenchLifecyclePolicy,
@@ -26,7 +26,6 @@ from trpg_service.storage.repositories import (
     revoke_build_workbench_tokens_for_session,
 )
 
-
 ACTIVE_STATUSES = {"active"}
 TERMINAL_STATUSES = {"sealed", "archived", "expired"}
 
@@ -45,8 +44,8 @@ def _aware_utc(value: datetime | None) -> datetime:
     if value is None:
         return _now()
     if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 def _iso(value: datetime) -> str:

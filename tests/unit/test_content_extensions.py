@@ -2,8 +2,8 @@ import json
 from pathlib import Path
 from zipfile import ZipFile
 
-from trpg_service.runners.content_extensions import validate_content_extensions
 from tests.support.packages import write_v2_scenario_package
+from trpg_service.runners.content_extensions import validate_content_extensions
 
 
 def write_scenario_bundle_with_rule_package(path: Path) -> Path:

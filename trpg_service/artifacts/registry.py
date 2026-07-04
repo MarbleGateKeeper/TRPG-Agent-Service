@@ -2,12 +2,12 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session
 
+from trpg_service.artifact_packages.registry import artifact_record_from_imported_package
 from trpg_service.artifacts.store import ArtifactStore
 from trpg_service.artifacts.types import (
-    read_artifact_manifest,
     ArtifactPackageUnsupported,
+    read_artifact_manifest,
 )
-from trpg_service.artifact_packages.registry import artifact_record_from_imported_package
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
 

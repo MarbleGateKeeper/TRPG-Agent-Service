@@ -8,8 +8,8 @@ from trpg_service.storage.models import (
     SeatBindingRecord,
     StageRouteBindingRecord,
 )
-from trpg_service.storage.repositories import add_artifact, create_run, create_table
 from trpg_service.storage.napcat_binding_repository import upsert_napcat_binding
+from trpg_service.storage.repositories import add_artifact, create_run, create_table
 from trpg_service.storage.seat_binding_repository import upsert_seat_binding
 from trpg_service.storage.stage_route_repository import (
     upsert_group_stage_route,

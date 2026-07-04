@@ -1,31 +1,21 @@
 import json
 
-import pytest
-
+from tests.support.providers import SequencedProvider
+from tests.unit.test_runtime_context_budget import (
+    _current_run_state as current_artifact_package_run_state,
+)
+from tests.unit.test_runtime_context_budget import (
+    _prepared_session_package,
+)
 from trpg_service.ai.providers.base import ModelRequest, ModelResponse
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.ai.providers.openai_compatible import OpenAICompatibleProvider
 from trpg_service.runners import run_turn as run_turn_module
 from trpg_service.runners import runtime_context as runtime_context_module
-from trpg_service.runners.runtime_context import RuntimeContextBudget
-from trpg_service.runners.run_turn_prompt import _system_prompt
 from trpg_service.runners.run_turn import RunTurnRunner
+from trpg_service.runners.run_turn_prompt import _system_prompt
+from trpg_service.runners.runtime_context import RuntimeContextBudget
 from trpg_service.runners.tokenizer import TokenCount
-from tests.unit.test_runtime_context_budget import (
-    _current_run_state as current_artifact_package_run_state,
-    _prepared_session_package,
-)
-
-
-class SequencedProvider:
-    def __init__(self, responses: list[str]):
-        self.responses = responses
-        self.requests: list[ModelRequest] = []
-
-    async def complete(self, request: ModelRequest) -> ModelResponse:
-        self.requests.append(request)
-        response_index = min(len(self.requests) - 1, len(self.responses) - 1)
-        return ModelResponse(text=self.responses[response_index])
 
 
 class UsageProvider:
@@ -122,7 +112,6 @@ def test_build_payload_sets_max_tokens():
     assert payload["max_tokens"] == 1500
 
 
-@pytest.mark.asyncio
 async def test_fake_records_max_output_tokens_and_usage():
     provider = FakeModelProvider(
         {"run": "ok"},
@@ -135,7 +124,6 @@ async def test_fake_records_max_output_tokens_and_usage():
     assert response.usage == {"prompt_tokens": 42, "completion_tokens": 7}
 
 
-@pytest.mark.asyncio
 async def test_primary_prompt_is_measured_and_bounded(tmp_path):
     package = _prepared_session_package(tmp_path)
     current_run_state = current_artifact_package_run_state()
@@ -171,7 +159,6 @@ async def test_primary_prompt_is_measured_and_bounded(tmp_path):
     assert primary["estimated"] <= budget_max
 
 
-@pytest.mark.asyncio
 async def test_repair_pass_is_bounded_and_capped(tmp_path):
     package = _prepared_session_package(tmp_path)
     invalid_patch_output = (
@@ -202,7 +189,6 @@ async def test_repair_pass_is_bounded_and_capped(tmp_path):
     assert all(r.max_output_tokens and r.max_output_tokens > 0 for r in provider.requests)
 
 
-@pytest.mark.asyncio
 async def test_run_turn_uses_budget_max_output_tokens_for_all_provider_requests(
     tmp_path,
     monkeypatch,
@@ -258,7 +244,6 @@ async def test_run_turn_uses_budget_max_output_tokens_for_all_provider_requests(
     assert [request.max_output_tokens for request in provider.requests] == [321, 321, 321]
 
 
-@pytest.mark.asyncio
 async def test_primary_prompt_over_small_budget_is_tightened_before_send(
     tmp_path,
     monkeypatch,
@@ -294,7 +279,6 @@ async def test_primary_prompt_over_small_budget_is_tightened_before_send(
     assert primary["estimated"] <= budget.max_prompt_tokens
 
 
-@pytest.mark.asyncio
 async def test_repair_prompt_over_small_budget_shrinks_excerpt_before_send(
     tmp_path,
     monkeypatch,
@@ -339,7 +323,6 @@ async def test_repair_prompt_over_small_budget_shrinks_excerpt_before_send(
     assert len(repair_payload["previousOutputExcerpt"]) < 4000
 
 
-@pytest.mark.asyncio
 async def test_provider_count_tokens_is_used_for_prompt_budgeting(tmp_path):
     package = _prepared_session_package(tmp_path)
     provider = ProviderCountingProvider(["〔公开〕ok"], prompt_tokens=777)
@@ -360,7 +343,6 @@ async def test_provider_count_tokens_is_used_for_prompt_budgeting(tmp_path):
     assert primary["method"] == "provider_count"
 
 
-@pytest.mark.asyncio
 async def test_usage_prompt_tokens_calibrates_runner_tokenizer_without_global_mutation(
     tmp_path,
     monkeypatch,
@@ -415,7 +397,6 @@ async def test_usage_prompt_tokens_calibrates_runner_tokenizer_without_global_mu
     assert global_tokenizer.calibration_calls == []
 
 
-@pytest.mark.asyncio
 async def test_tool_result_prompt_injection_caps_web_search_result(tmp_path):
     package = _prepared_session_package(tmp_path)
     tool_request_output = json.dumps(

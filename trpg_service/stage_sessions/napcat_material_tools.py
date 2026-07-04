@@ -1,6 +1,4 @@
 from dataclasses import dataclass
-
-from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 from uuid import uuid4
 
 from trpg_service.adapters.napcat.onebot_api import (
@@ -11,6 +9,7 @@ from trpg_service.adapters.napcat.onebot_api import (
     get_group_root_files_action,
     get_image_action,
 )
+from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 
 
 @dataclass

@@ -1,5 +1,6 @@
 import json
 
+from tests.unit.test_run_artifacts import create_run_from_state as _create_v2_run_from_state
 from trpg_service.build_workbench import playability
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.operational_reports import build_operational_reports
@@ -10,8 +11,6 @@ from trpg_service.storage.repositories import (
     get_artifact,
 )
 from trpg_service.storage.run_artifacts import register_next_run_after_turn
-from tests.unit.test_run_artifacts import create_run_from_state as _create_v2_run_from_state
-
 
 PRIVATE_SENTINEL = "PRIVATE_SENTINEL_NEVER_LEAK"
 PROMPT_SENTINEL = "PROMPT_SENTINEL_NEVER_LEAK"
