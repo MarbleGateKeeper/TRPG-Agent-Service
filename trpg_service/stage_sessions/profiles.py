@@ -51,19 +51,11 @@ STAGE_PROFILE_REFERENCE_ALLOWLIST: dict[str, tuple[str, ...]] = {
 
 
 @dataclass(frozen=True)
-class StageProfileReference:
-    path: str
-    sha256: str
-    content: str
-
-
-@dataclass(frozen=True)
 class StageProfile:
     stage: str
     path: str
     sha256: str
     content: str
-    references: tuple[StageProfileReference, ...]
 
 
 @dataclass
@@ -73,6 +65,8 @@ class StageProfileProvider:
     def __init__(self, skill_source_root: str | Path):
         self.skill_source_root = Path(skill_source_root).resolve()
         self._cache: dict[str, StageProfile] = {}
+        self._reference_index_cache: dict[str, list[dict]] = {}
+        self._reference_content_cache: dict[tuple[str, str], str] = {}
 
     def profile_for(self, stage: str) -> StageProfile | None:
         if stage in self._cache:
@@ -86,28 +80,58 @@ class StageProfileProvider:
             path=path.relative_to(self.skill_source_root).as_posix(),
             sha256=sha256(content.encode("utf-8")).hexdigest(),
             content=content,
-            references=tuple(self._references_for(stage)),
         )
         self._cache[stage] = profile
         return profile
 
-    def _references_for(self, stage: str) -> list[StageProfileReference]:
-        stage_root = self.skill_source_root / "skills" / stage
-        references_root = (stage_root / "references").resolve()
-        references: list[StageProfileReference] = []
+    def reference_index(self, stage: str) -> list[dict]:
+        cached = self._reference_index_cache.get(stage)
+        if cached is not None:
+            return [dict(entry) for entry in cached]
+        references_root = self._references_root(stage)
+        index: list[dict] = []
         for name in STAGE_PROFILE_REFERENCE_ALLOWLIST.get(stage, ()):
-            path = references_root / name
-            resolved_path = path.resolve()
-            if not resolved_path.is_relative_to(references_root):
+            path = self._reference_path(stage, name)
+            if path is None or not path.exists() or not path.is_file():
                 continue
-            if not resolved_path.exists() or not resolved_path.is_file():
-                continue
-            content = resolved_path.read_text(encoding="utf-8")
-            references.append(
-                StageProfileReference(
-                    path=resolved_path.relative_to(self.skill_source_root).as_posix(),
-                    sha256=sha256(content.encode("utf-8")).hexdigest(),
-                    content=content,
-                )
+            content = path.read_text(encoding="utf-8")
+            index.append(
+                {
+                    "name": name,
+                    "firstHeading": _first_heading(content),
+                    "sizeBytes": len(content.encode("utf-8")),
+                }
             )
-        return references
+        self._reference_index_cache[stage] = [dict(entry) for entry in index]
+        return index
+
+    def read_reference(self, stage: str, name: str) -> str | None:
+        if name not in STAGE_PROFILE_REFERENCE_ALLOWLIST.get(stage, ()):
+            return None
+        cache_key = (stage, name)
+        if cache_key in self._reference_content_cache:
+            return self._reference_content_cache[cache_key]
+        path = self._reference_path(stage, name)
+        if path is None or not path.exists() or not path.is_file():
+            return None
+        content = path.read_text(encoding="utf-8")
+        self._reference_content_cache[cache_key] = content
+        return content
+
+    def _references_root(self, stage: str) -> Path:
+        return (self.skill_source_root / "skills" / stage / "references").resolve()
+
+    def _reference_path(self, stage: str, name: str) -> Path | None:
+        references_root = self._references_root(stage)
+        resolved_path = (references_root / name).resolve()
+        if not resolved_path.is_relative_to(references_root):
+            return None
+        return resolved_path
+
+
+def _first_heading(content: str) -> str:
+    for line in content.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            return stripped.lstrip("#").strip()
+    return ""

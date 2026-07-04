@@ -20,6 +20,7 @@ SHARED_STAGE_TOOLS = frozenset(
         "list_message_attachments",
         "read_conversation_events",
         "read_draft_version",
+        "read_stage_reference",
         "read_material",
         "read_artifact_delivery_status",
         "record_workspace_note",

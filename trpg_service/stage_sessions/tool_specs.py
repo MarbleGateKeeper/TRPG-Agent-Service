@@ -31,6 +31,11 @@ def default_stage_tool_specs() -> dict[str, str]:
             "unsummarized events, when long build/prepare context needs recovery "
             "before updating summaries or drafts."
         ),
+        "read_stage_reference": (
+            "Read one exact allowlisted source Skill reference document for the "
+            "current stage by name after checking STAGE_PROFILE_REFERENCE_INDEX. "
+            "Payload: name. The response is bounded and may be truncated."
+        ),
         "inspect_artifact": (
             "Inspect artifact metadata and bundle manifest by artifactId before "
             "deciding whether it can be useful material. Stage-created artifacts "

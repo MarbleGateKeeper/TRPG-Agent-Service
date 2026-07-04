@@ -1809,12 +1809,11 @@ def obsolete_app_stage_session_service_injects_allowed_skill_reference_profiles(
         receive_stage_entry_outputs(websocket, group_id=100)
 
     system_prompt = provider.requests[0].messages[0]["content"]
-    assert (
-        "STAGE_PROFILE_REFERENCE build-world "
-        "path=skills/build-world/references/worldgen-protocol.md"
-    ) in system_prompt
-    assert "build-world app worldgen reference" in system_prompt
-    assert "build-world app canon reference" in system_prompt
+    assert "STAGE_PROFILE_REFERENCE_INDEX" in system_prompt
+    assert "- worldgen-protocol.md:" in system_prompt
+    assert "- canon-fidelity.md:" in system_prompt
+    assert "build-world app worldgen reference" not in system_prompt
+    assert "build-world app canon reference" not in system_prompt
     assert "prepare-world app session reference" not in system_prompt
     assert "run-world app session-state reference" not in system_prompt
 

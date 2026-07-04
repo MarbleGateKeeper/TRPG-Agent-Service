@@ -49,6 +49,7 @@ from trpg_service.stage_sessions.prepare_player_tools import StagePreparePlayerT
 from trpg_service.stage_sessions.prepare_revision_tools import StagePrepareRevisionTools
 from trpg_service.stage_sessions.prepare_session_tools import StagePrepareSessionTools
 from trpg_service.stage_sessions.prepare_tools import PrepareStageTools
+from trpg_service.stage_sessions.profile_tools import StageProfileTools
 from trpg_service.stage_sessions.profiles import StageProfileProvider
 from trpg_service.stage_sessions.run_tools import RunStageTools
 from trpg_service.stage_sessions.service import InMemoryStageSessionService
@@ -110,6 +111,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openai_model=web_search_openai_config.model,
         timeout_sec=web_search_openai_config.timeout_sec,
     )
+    stage_profile_provider = StageProfileProvider(settings.trpg_skill_source)
     stage_material_tools = StageMaterialTools(
         app.state.engine,
         web_searcher=web_searcher.search,
@@ -123,6 +125,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     stage_tool_handlers = StageWorkspaceTools().tool_handlers()
     stage_tool_handlers.update(StageConversationTools(app.state.engine).tool_handlers())
+    stage_tool_handlers.update(StageProfileTools(stage_profile_provider).tool_handlers())
     stage_tool_handlers.update(
         StageBuildTools(
             validation_bridge=StageJsonValidationBridge(
@@ -182,7 +185,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         engine=app.state.engine,
         tool_handlers=stage_tool_handlers,
         tool_specs=default_stage_tool_specs(),
-        stage_profiles=StageProfileProvider(settings.trpg_skill_source),
+        stage_profiles=stage_profile_provider,
     )
     app.state.build_workbench_session_service = BuildWorkbenchSessionService(
         app.state.engine

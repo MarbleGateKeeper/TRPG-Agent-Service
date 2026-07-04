@@ -56,45 +56,43 @@ def test_profile_provider_loads_source_quality_build_reference_bundle(tmp_path):
     write_reference(prepare_dir, "session-zero.md", "prepare session reference")
 
     profile = StageProfileProvider(source).profile_for("build-world")
+    index = StageProfileProvider(source).reference_index("build-world")
 
     assert profile is not None
-    paths = [ref.path for ref in profile.references]
-    assert paths == [
-        f"skills/build-world/references/{name}"
-        for name in (
-            "onboarding.md",
-            "intake-and-scale.md",
-            "revise-and-interject.md",
-            "grill-the-author.md",
-            "canon-fidelity.md",
-            "bundle-and-handoff.md",
-            "player-facing-packaging.md",
-            "creation-texture.md",
-            "bgpkg.md",
-            "rule-system.md",
-            "rule-package-build.md",
-            "worldgen-protocol.md",
-            "content-system.md",
-            "experience-engine.md",
-            "setting-fill.md",
-            "theme-filter.md",
-            "seed-potential.md",
-            "selfrunkit-beats-nodes.md",
-            "peak-end.md",
-            "surprise.md",
-            "simulation-pillar.md",
-            "sea-generation.md",
-            "contact-arc.md",
-            "diversity-engine.md",
-            "dramatic-irony.md",
-            "mega-campaign.md",
-            "side-threads.md",
-            "forward-sim.md",
-            "author-review-export.md",
-        )
+    assert [entry["name"] for entry in index] == [
+        "onboarding.md",
+        "intake-and-scale.md",
+        "revise-and-interject.md",
+        "grill-the-author.md",
+        "canon-fidelity.md",
+        "bundle-and-handoff.md",
+        "player-facing-packaging.md",
+        "creation-texture.md",
+        "bgpkg.md",
+        "rule-system.md",
+        "rule-package-build.md",
+        "worldgen-protocol.md",
+        "content-system.md",
+        "experience-engine.md",
+        "setting-fill.md",
+        "theme-filter.md",
+        "seed-potential.md",
+        "selfrunkit-beats-nodes.md",
+        "peak-end.md",
+        "surprise.md",
+        "simulation-pillar.md",
+        "sea-generation.md",
+        "contact-arc.md",
+        "diversity-engine.md",
+        "dramatic-irony.md",
+        "mega-campaign.md",
+        "side-threads.md",
+        "forward-sim.md",
+        "author-review-export.md",
     ]
-    assert "unlisted build reference" not in "\n".join(ref.content for ref in profile.references)
-    assert "prepare session reference" not in "\n".join(ref.content for ref in profile.references)
+    assert all(set(entry) == {"name", "firstHeading", "sizeBytes"} for entry in index)
+    assert "content" not in index[0]
+    assert "not-stage-core.md" not in [entry["name"] for entry in index]
 
 
 def test_profile_provider_loads_source_quality_prepare_and_run_references(tmp_path):
@@ -119,20 +117,20 @@ def test_profile_provider_loads_source_quality_prepare_and_run_references(tmp_pa
     run_profile = provider.profile_for("run-world")
 
     assert prepare_profile is not None
-    assert [ref.path for ref in prepare_profile.references] == [
-        "skills/prepare-world/references/session-zero.md",
-        "skills/prepare-world/references/arrival-texture.md",
+    assert [entry["name"] for entry in provider.reference_index("prepare-world")] == [
+        "session-zero.md",
+        "arrival-texture.md",
     ]
     assert run_profile is not None
-    assert [ref.path for ref in run_profile.references] == [
-        "skills/run-world/references/session-state.md",
-        "skills/run-world/references/world-tick-and-sim.md",
-        "skills/run-world/references/resolution.md",
-        "skills/run-world/references/turn-and-narrate.md",
-        "skills/run-world/references/multiplayer.md",
-        "skills/run-world/references/canon-injection.md",
+    assert [entry["name"] for entry in provider.reference_index("run-world")] == [
+        "session-state.md",
+        "world-tick-and-sim.md",
+        "resolution.md",
+        "turn-and-narrate.md",
+        "multiplayer.md",
+        "canon-injection.md",
     ]
-    assert "unlisted run reference" not in "\n".join(ref.content for ref in run_profile.references)
+    assert "not-core.md" not in [entry["name"] for entry in provider.reference_index("run-world")]
 
 
 def test_profile_provider_ignores_missing_allowlisted_references(tmp_path):
@@ -143,6 +141,48 @@ def test_profile_provider_ignores_missing_allowlisted_references(tmp_path):
     profile = StageProfileProvider(source).profile_for("build-world")
 
     assert profile is not None
-    assert [ref.path for ref in profile.references] == [
-        "skills/build-world/references/canon-fidelity.md",
+    assert StageProfileProvider(source).reference_index("build-world") == [
+        {
+            "name": "canon-fidelity.md",
+            "firstHeading": "",
+            "sizeBytes": len("build canon reference".encode("utf-8")),
+        }
     ]
+
+
+def test_reference_index_lists_names_without_content(tmp_path):
+    source = tmp_path / "source"
+    build_dir = write_stage_profile(source, "build-world", "build profile")
+    write_reference(
+        build_dir,
+        "onboarding.md",
+        "# Onboarding\n\nREFERENCE_BODY_SENTINEL",
+    )
+
+    index = StageProfileProvider(source).reference_index("build-world")
+
+    assert index == [
+        {
+            "name": "onboarding.md",
+            "firstHeading": "Onboarding",
+            "sizeBytes": len("# Onboarding\n\nREFERENCE_BODY_SENTINEL".encode("utf-8")),
+        }
+    ]
+    assert "REFERENCE_BODY_SENTINEL" not in str(index)
+
+
+def test_read_reference_enforces_allowlist(tmp_path):
+    source = tmp_path / "source"
+    build_dir = write_stage_profile(source, "build-world", "build profile")
+    write_reference(build_dir, "onboarding.md", "onboarding body")
+    write_reference(build_dir, "not-stage-core.md", "unlisted body")
+    (source / "skills" / "build-world" / "secret.md").write_text(
+        "secret body",
+        encoding="utf-8",
+    )
+
+    provider = StageProfileProvider(source)
+
+    assert provider.read_reference("build-world", "onboarding.md") == "onboarding body"
+    assert provider.read_reference("build-world", "../../secret.md") is None
+    assert provider.read_reference("build-world", "not-stage-core.md") is None

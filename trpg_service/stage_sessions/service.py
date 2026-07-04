@@ -651,12 +651,18 @@ class StageSessionService:
                     f"profileSha256={profile.sha256}\n"
                     f"{profile.content}"
                 )
-                for reference in profile.references:
+                index = self.stage_profiles.reference_index(inbound.stage)
+                if index:
+                    lines = "\n".join(
+                        f"- {entry['name']}: {entry['firstHeading']}" for entry in index
+                    )
                     system_content += (
-                        "\n\nSTAGE_PROFILE_REFERENCE "
-                        f"{profile.stage} path={reference.path} "
-                        f"referenceSha256={reference.sha256}\n"
-                        f"{reference.content}"
+                        "\n\nSTAGE_PROFILE_REFERENCE_INDEX\n"
+                        "The following reference documents exist for this stage. "
+                        "They are NOT loaded. When a task needs one, call the "
+                        "read_stage_reference tool with its exact name before "
+                        "proceeding.\n"
+                        + lines
                     )
         inbound_prompt = {
             "stage": inbound.stage,

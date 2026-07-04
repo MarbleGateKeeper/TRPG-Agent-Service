@@ -9,6 +9,7 @@ from trpg_service.ai.providers.base import ModelResponse, ModelToolCall
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.adapters.napcat.onebot_events import normalize_event
 from trpg_service.stage_sessions.service import InMemoryStageSessionService
+from trpg_service.stage_sessions.profile_tools import StageProfileTools
 from trpg_service.stage_sessions.types import StageInbound
 from trpg_service.stage_sessions.profiles import StageProfileProvider
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
@@ -2671,7 +2672,7 @@ async def test_stage_session_prompt_includes_matching_skill_profile(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_stage_session_prompt_includes_matching_profile_references(tmp_path):
+async def test_system_prompt_contains_reference_directory_not_content(tmp_path):
     source = tmp_path / "skill-source"
     for stage, body in {
         "build-world": "BUILD WORLD PROFILE.",
@@ -2683,11 +2684,11 @@ async def test_stage_session_prompt_includes_matching_profile_references(tmp_pat
         (skill_dir / "SKILL.md").write_text(body, encoding="utf-8")
         (skill_dir / "references").mkdir()
     (source / "skills" / "build-world" / "references" / "worldgen-protocol.md").write_text(
-        "BUILD WORLDGEN REFERENCE",
+        "# Worldgen Protocol\n\nREFERENCE_BODY_SENTINEL build worldgen reference",
         encoding="utf-8",
     )
     (source / "skills" / "build-world" / "references" / "canon-fidelity.md").write_text(
-        "BUILD CANON REFERENCE",
+        "# Canon Fidelity\n\nREFERENCE_BODY_SENTINEL build canon reference",
         encoding="utf-8",
     )
     (source / "skills" / "build-world" / "references" / "not-stage-core.md").write_text(
@@ -2721,20 +2722,74 @@ async def test_stage_session_prompt_includes_matching_profile_references(tmp_pat
     )
 
     system_prompt = provider.requests[0].messages[0]["content"]
-    assert (
-        "STAGE_PROFILE_REFERENCE build-world "
-        "path=skills/build-world/references/worldgen-protocol.md"
-    ) in system_prompt
-    assert (
-        "STAGE_PROFILE_REFERENCE build-world "
-        "path=skills/build-world/references/canon-fidelity.md"
-    ) in system_prompt
-    assert "BUILD WORLDGEN REFERENCE" in system_prompt
-    assert "BUILD CANON REFERENCE" in system_prompt
-    assert "referenceSha256" in system_prompt
+    assert "STAGE_PROFILE_REFERENCE_INDEX" in system_prompt
+    assert "- worldgen-protocol.md: Worldgen Protocol" in system_prompt
+    assert "- canon-fidelity.md: Canon Fidelity" in system_prompt
+    assert "read_stage_reference" in system_prompt
+    assert "REFERENCE_BODY_SENTINEL" not in system_prompt
     assert "UNLISTED BUILD REFERENCE" not in system_prompt
     assert "PREPARE SESSION REFERENCE" not in system_prompt
     assert "RUN SESSION STATE REFERENCE" not in system_prompt
+
+
+@pytest.mark.asyncio
+async def test_read_stage_reference_tool_returns_bounded_content(tmp_path):
+    source = tmp_path / "skill-source"
+    skill_dir = source / "skills" / "build-world"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("BUILD WORLD PROFILE.", encoding="utf-8")
+    (skill_dir / "references").mkdir()
+    reference_body = "REFERENCE_BODY_SENTINEL " + ("x" * 17000)
+    (skill_dir / "references" / "onboarding.md").write_text(
+        reference_body,
+        encoding="utf-8",
+    )
+    profile_provider = StageProfileProvider(source)
+    provider = SequentialProvider(
+        [
+            json.dumps(
+                {
+                    "toolRequests": [
+                        {
+                            "id": "ref_1",
+                            "tool": "read_stage_reference",
+                            "name": "onboarding.md",
+                        }
+                    ]
+                }
+            ),
+            "Reference loaded.",
+        ]
+    )
+    service = InMemoryStageSessionService(
+        provider=provider,
+        stage_profiles=profile_provider,
+        tool_handlers=StageProfileTools(profile_provider).tool_handlers(),
+        max_tool_rounds=1,
+    )
+
+    result = await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="Read onboarding before drafting.",
+            group_id="100",
+            user_id="200",
+            message_id="m_profile_ref_tool",
+            raw={},
+        )
+    )
+
+    assert result.public_replies == ["Reference loaded."]
+    [event] = [event for event in service.events if event["kind"] == "tool-result"]
+    assert event["tool"] == "read_stage_reference"
+    assert event["status"] == "ok"
+    assert event["payload"]["ok"] is True
+    assert event["payload"]["name"] == "onboarding.md"
+    assert event["payload"]["stage"] == "build-world"
+    assert event["payload"]["content"].startswith("REFERENCE_BODY_SENTINEL")
+    assert len(event["payload"]["content"]) == 16000
+    assert event["payload"]["truncated"] is True
 
 
 @pytest.mark.asyncio
