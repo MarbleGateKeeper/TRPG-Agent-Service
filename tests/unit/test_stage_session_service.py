@@ -558,6 +558,145 @@ async def test_stage_service_executes_native_tool_calls_from_empty_text_response
     assert provider.requests[0].tools[0].name == "record_workspace_note"
 
 
+def test_default_tool_rounds_is_five():
+    service = InMemoryStageSessionService(provider=SequentialProvider(["Ready."]))
+
+    assert service.max_tool_rounds == 5
+
+
+@pytest.mark.asyncio
+async def test_budget_exhaustion_gets_final_answer_pass():
+    class BudgetExhaustionProvider:
+        def __init__(self):
+            self.requests = []
+
+        async def complete(self, request):
+            self.requests.append(request)
+            if len(self.requests) == 6:
+                return ModelResponse(text="I can finish from the available tool results.")
+            request_id = f"tool_{len(self.requests)}"
+            return ModelResponse(
+                text=json.dumps(
+                    {
+                        "toolRequests": [
+                            {
+                                "id": request_id,
+                                "tool": "record_workspace_note",
+                                "note": f"note {len(self.requests)}",
+                            }
+                        ]
+                    }
+                )
+            )
+
+    calls = []
+
+    def record_note(payload, workspace):
+        calls.append(payload)
+        workspace.setdefault("notes", []).append(payload["note"])
+        return {"ok": True, "note": payload["note"]}
+
+    provider = BudgetExhaustionProvider()
+    service = InMemoryStageSessionService(
+        provider=provider,
+        tool_handlers={"record_workspace_note": record_note},
+        max_tool_rounds=4,
+    )
+
+    result = await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+            message_id="web_tool_budget",
+            text="keep using tools until budget ends",
+            raw={},
+        )
+    )
+
+    assert result.public_replies == ["I can finish from the available tool results."]
+    assert [call["id"] for call in calls] == [
+        "tool_1",
+        "tool_2",
+        "tool_3",
+        "tool_4",
+    ]
+    assert len(provider.requests) == 6
+    final_prompt = json.dumps(provider.requests[-1].messages, ensure_ascii=False)
+    assert "STAGE_TOOL_RESULTS" in final_prompt
+    assert "tool_budget_exhausted" in final_prompt
+    assert (
+        "Tool budget for this message is exhausted. Reply to the user "
+        "with your best final answer"
+    ) in final_prompt
+
+
+@pytest.mark.asyncio
+async def test_native_tool_calls_in_final_response_withheld():
+    provider = SequentialModelResponseProvider(
+        [
+            ModelResponse(
+                text=json.dumps(
+                    {
+                        "toolRequests": [
+                            {
+                                "id": "tool_1",
+                                "tool": "record_workspace_note",
+                                "note": "first note",
+                            }
+                        ]
+                    }
+                )
+            ),
+            ModelResponse(
+                text="This text must not be delivered while a native tool call remains.",
+                tool_calls=[
+                    ModelToolCall(
+                        id="call_final",
+                        name="record_workspace_note",
+                        arguments={"note": "should not execute"},
+                    )
+                ],
+            ),
+        ]
+    )
+    calls = []
+
+    def record_note(payload, workspace):
+        calls.append(payload)
+        workspace.setdefault("notes", []).append(payload["note"])
+        return {"ok": True}
+
+    service = InMemoryStageSessionService(
+        provider=provider,
+        tool_handlers={"record_workspace_note": record_note},
+        max_tool_rounds=1,
+    )
+
+    result = await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+            message_id="web_final_native_tool",
+            text="save note then finish",
+            raw={},
+        )
+    )
+
+    assert calls == [
+        {
+            "id": "tool_1",
+            "tool": "record_workspace_note",
+            "note": "first note",
+        }
+    ]
+    assert result.public_replies == ["我正在继续整理这段内容，请稍等。"]
+    assert any(event["kind"] == "withheld-model-output" for event in service.events)
+
+
 @pytest.mark.asyncio
 async def test_tool_payload_ok_false_becomes_error_status():
     provider = SequentialModelResponseProvider(

@@ -76,7 +76,7 @@ class StageSessionService:
     events: list[dict] = field(default_factory=list)
     workspace: dict = field(default_factory=dict)
     engine: Engine | None = None
-    max_tool_rounds: int = 3
+    max_tool_rounds: int = 5
     recent_event_limit: int = 8
     recent_events: list[dict] = field(default_factory=list)
     stage_profiles: StageProfileProvider | None = None
@@ -168,6 +168,7 @@ class StageSessionService:
             native_parse_failure=_model_response_has_native_tool_parse_failure(
                 response
             ),
+            native_tool_calls=_model_response_has_native_tool_calls(response),
         )
         self._persist_workspace(stage_session_id, state)
         tool_results: list[StageToolResult] = []
@@ -230,6 +231,9 @@ class StageSessionService:
                         native_parse_failure=_model_response_has_native_tool_parse_failure(
                             response
                         ),
+                        native_tool_calls=_model_response_has_native_tool_calls(
+                            response
+                        ),
                     )
                     self._persist_workspace(stage_session_id, state)
                     continue
@@ -265,8 +269,39 @@ class StageSessionService:
                 native_parse_failure=_model_response_has_native_tool_parse_failure(
                     response
                 ),
+                native_tool_calls=_model_response_has_native_tool_calls(response),
             )
             self._persist_workspace(stage_session_id, state)
+        else:
+            if _model_response_has_tool_request(response):
+                tool_result = _tool_budget_exhausted_result()
+                tool_results.append(tool_result)
+                self._record_tool_result(
+                    stage_session_id,
+                    inbound.stage,
+                    tool_result,
+                    state,
+                )
+                self._persist_workspace(stage_session_id, state)
+                response = await self._complete_model(
+                    stage_session_id,
+                    inbound,
+                    self._messages_for_inbound(inbound, tool_results, state),
+                )
+                if response is None:
+                    self._store_debug_snapshot(state)
+                    return _model_error_result()
+                self._record_model_response(
+                    stage_session_id,
+                    inbound.stage,
+                    response.text,
+                    state,
+                    native_parse_failure=_model_response_has_native_tool_parse_failure(
+                        response
+                    ),
+                    native_tool_calls=_model_response_has_native_tool_calls(response),
+                )
+                self._persist_workspace(stage_session_id, state)
         result = self._result_from_model_response(
             stage_session_id,
             inbound.stage,
@@ -275,6 +310,7 @@ class StageSessionService:
             native_parse_failure=_model_response_has_native_tool_parse_failure(
                 response
             ),
+            native_tool_calls=_model_response_has_native_tool_calls(response),
         )
         logger.info(
             "stage_session_inbound_completed stage=%s stageSessionId=%s messageId=%s "
@@ -450,10 +486,12 @@ class StageSessionService:
         state: StageSessionCallState,
         *,
         native_parse_failure: bool = False,
+        native_tool_calls: bool = False,
     ) -> None:
         event_text = _model_response_event_text(
             text,
             native_parse_failure=native_parse_failure,
+            native_tool_calls=native_tool_calls,
         )
         event = {
             "kind": "model-response",
@@ -784,8 +822,9 @@ class StageSessionService:
         state: StageSessionCallState,
         *,
         native_parse_failure: bool = False,
+        native_tool_calls: bool = False,
     ) -> StageSessionResult:
-        if native_parse_failure:
+        if native_parse_failure or native_tool_calls:
             return self._withheld_model_output_result(stage_session_id, stage, state)
         if stage_tool_parse_failure(text) is not None:
             return self._withheld_model_output_result(stage_session_id, stage, state)
@@ -874,13 +913,44 @@ def _model_response_has_native_tool_parse_failure(response: object) -> bool:
     return bool(tool_parse_failures_from_model_tool_calls(native_tool_calls))
 
 
+def _model_response_has_native_tool_calls(response: object) -> bool:
+    return bool(getattr(response, "tool_calls", []) or [])
+
+
+def _model_response_has_tool_request(response: object) -> bool:
+    native_tool_calls = getattr(response, "tool_calls", []) or []
+    if native_tool_calls:
+        return True
+    return bool(parse_stage_tool_requests(getattr(response, "text", "")))
+
+
+def _tool_budget_exhausted_result() -> StageToolResult:
+    return StageToolResult(
+        tool="tool_budget",
+        request_id=None,
+        status="error",
+        payload={
+            "requestId": None,
+            "status": "error",
+            "code": "tool_budget_exhausted",
+            "message": (
+                "Tool budget for this message is exhausted. Reply to the user "
+                "with your best final answer from what you already know; "
+                "remaining tool work can continue on the next message."
+            ),
+        },
+    )
+
+
 def _model_response_event_text(
     text: str,
     *,
     native_parse_failure: bool = False,
+    native_tool_calls: bool = False,
 ) -> str:
     if (
         native_parse_failure
+        or native_tool_calls
         or stage_tool_parse_failure(text) is not None
         or has_control_json_keys(text)
     ):
