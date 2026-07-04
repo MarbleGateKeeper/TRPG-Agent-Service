@@ -16,6 +16,18 @@ from trpg_service.storage.repositories import get_artifact
 from trpg_service.stage_sessions.artifact_visibility import artifact_visible_to_workspace
 
 
+SCENARIO_COUPLED_RESET_KEYS = (
+    "tableChoices",
+    "confirmationLedger",
+    "contentExtensions",
+    "contentExtensionDrafts",
+    "draftArtifacts",
+    "tableGenSetup",
+    "selectedCastingDrafts",
+    "sealedPreparedBundle",
+)
+
+
 @dataclass
 class PrepareStageTools:
     engine: Engine
@@ -63,11 +75,34 @@ class PrepareStageTools:
                 "path": self._artifact_path_value(artifact),
             }
         prepare_workspace = workspace.setdefault("prepareWorkspace", {})
+        previous = prepare_workspace.get("sourceScenario")
+        previous_artifact_id = (
+            _request_string(previous, "artifactId")
+            if isinstance(previous, dict)
+            else None
+        )
+        switching = previous_artifact_id not in (None, artifact_id)
+        reset_keys = []
+        if switching:
+            reset_keys = _reset_scenario_coupled_state(prepare_workspace)
+            _append_revision_log(
+                prepare_workspace,
+                tool="select_scenario_bundle",
+                target={
+                    "fromArtifactId": previous_artifact_id,
+                    "toArtifactId": artifact_id,
+                },
+                source_event_ids=_string_list(request.get("sourceEventIds")),
+            )
         prepare_workspace["sourceScenario"] = source_scenario
-        return {
+        result = {
             "ok": True,
             "sourceScenario": _model_visible_source_scenario(source_scenario),
+            "scenarioSwitched": switching,
         }
+        if reset_keys:
+            result["resetKeys"] = reset_keys
+        return result
 
     def read_scenario_lobby(self, request: dict, workspace: dict) -> dict:
         artifact_id = self._artifact_id_from_request_or_workspace(request, workspace)
@@ -169,6 +204,53 @@ class PrepareStageTools:
 
 def _model_visible_source_scenario(source_scenario: dict) -> dict:
     return {key: value for key, value in source_scenario.items() if key != "path"}
+
+
+def _reset_scenario_coupled_state(prepare_workspace: dict) -> list[str]:
+    reset_keys = []
+    for key in SCENARIO_COUPLED_RESET_KEYS:
+        if key in prepare_workspace:
+            prepare_workspace.pop(key, None)
+            reset_keys.append(key)
+    for draft in prepare_workspace.get("playerCharacterDrafts") or []:
+        if not isinstance(draft, dict):
+            continue
+        draft["reviewStatus"] = "draft"
+        draft.pop("confirmation", None)
+    for seat in prepare_workspace.get("seatDrafts") or []:
+        if isinstance(seat, dict):
+            seat.pop("pcId", None)
+    return reset_keys
+
+
+def _append_revision_log(
+    prepare_workspace: dict,
+    *,
+    tool: str,
+    target: dict,
+    source_event_ids: list[str],
+) -> None:
+    prepare_workspace.setdefault("revisionLog", []).append(
+        {
+            "tool": tool,
+            "target": target,
+            "sourceEventIds": source_event_ids,
+        }
+    )
+
+
+def _request_string(request: dict, key: str) -> str | None:
+    value = request.get(key)
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value or None
+
+
+def _string_list(value) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [item.strip() for item in value if isinstance(item, str) and item.strip()]
 
 
 def _artifact_satisfies_scenario_to_prepare(artifact, artifact_root: Path) -> bool:

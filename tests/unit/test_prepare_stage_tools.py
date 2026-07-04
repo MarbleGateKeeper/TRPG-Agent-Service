@@ -408,6 +408,123 @@ def test_select_scenario_bundle_rejects_v1_package_without_prepare_read_profile(
     assert "prepareWorkspace" not in workspace
 
 
+def test_switching_scenario_resets_scenario_coupled_state(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'prepare-tools.db'}")
+    create_tables(engine)
+    old_path, old_manifest = write_scenario_package(
+        tmp_path / "old-gate.artifact-package.zip",
+        {
+            "meta": {"scenarioId": "old-gate", "contentMode": "authored-scenario"},
+            "playerSetup": {"briefSpoilerFree": "Old gate."},
+        },
+        scenario_id="old-gate",
+    )
+    new_path, new_manifest = write_scenario_package(
+        tmp_path / "moon-gate.artifact-package.zip",
+        {
+            "meta": {"scenarioId": "moon-gate", "contentMode": "authored-scenario"},
+            "playerSetup": {"briefSpoilerFree": "Moon gate."},
+        },
+        scenario_id="moon-gate",
+    )
+    old_artifact_id = add_scenario_artifact(engine, str(old_path), old_manifest)
+    new_artifact_id = add_scenario_artifact(engine, str(new_path), new_manifest)
+    tools = PrepareStageTools(engine=engine)
+    workspace = {
+        "prepareWorkspace": {
+            "sourceScenario": {
+                "artifactId": old_artifact_id,
+                "scenarioId": "old-gate",
+                "path": str(old_path),
+            },
+            "tableChoices": {"selectedDifficulty": "normal"},
+            "confirmationLedger": {"table": {"summary": "ok"}},
+            "contentExtensions": [{"id": "ext1", "type": "rule", "def": {}}],
+            "contentExtensionDrafts": [
+                {
+                    "extensionId": "ext1",
+                    "reviewStatus": "confirmed",
+                    "contentExtension": {"id": "ext1", "type": "rule", "def": {}},
+                }
+            ],
+            "draftArtifacts": {"session": {"draftId": "draft_session_1"}},
+            "tableGenSetup": {"generatorId": "gen1"},
+            "selectedCastingDrafts": [{"pcId": "pc1", "castingOptionRef": "heir"}],
+            "sealedPreparedBundle": {"artifactId": "prepared_old"},
+            "playerCharacterDrafts": [
+                {
+                    "pcId": "pc1",
+                    "reviewStatus": "confirmed",
+                    "character": {"id": "pc1", "name": "Ari"},
+                    "confirmation": {"summary": "Ari confirmed"},
+                }
+            ],
+            "seatDrafts": [
+                {
+                    "seatId": "s1",
+                    "pcId": "pc1",
+                    "displayName": "Ari seat",
+                }
+            ],
+            "seatBindings": [
+                {"platform": "napcat", "userId": "201", "seatId": "s1"}
+            ],
+            "safetyDraft": {
+                "stopSignal": "pause",
+                "privateTerms": [{"seat": "s1", "noConcerns": True}],
+            },
+        }
+    }
+
+    result = tools.select_scenario_bundle({"artifactId": new_artifact_id}, workspace)
+
+    prepare_workspace = workspace["prepareWorkspace"]
+    assert result["ok"] is True
+    assert result["scenarioSwitched"] is True
+    assert set(result["resetKeys"]) == {
+        "tableChoices",
+        "confirmationLedger",
+        "contentExtensions",
+        "contentExtensionDrafts",
+        "draftArtifacts",
+        "tableGenSetup",
+        "selectedCastingDrafts",
+        "sealedPreparedBundle",
+    }
+    for key in result["resetKeys"]:
+        assert key not in prepare_workspace
+    assert prepare_workspace["playerCharacterDrafts"] == [
+        {
+            "pcId": "pc1",
+            "reviewStatus": "draft",
+            "character": {"id": "pc1", "name": "Ari"},
+        }
+    ]
+    assert prepare_workspace["seatDrafts"] == [
+        {"seatId": "s1", "displayName": "Ari seat"}
+    ]
+    assert prepare_workspace["seatBindings"] == [
+        {"platform": "napcat", "userId": "201", "seatId": "s1"}
+    ]
+    assert prepare_workspace["safetyDraft"] == {
+        "stopSignal": "pause",
+        "privateTerms": [{"seat": "s1", "noConcerns": True}],
+    }
+    assert prepare_workspace["revisionLog"][-1]["tool"] == "select_scenario_bundle"
+    assert prepare_workspace["revisionLog"][-1]["target"] == {
+        "fromArtifactId": old_artifact_id,
+        "toArtifactId": new_artifact_id,
+    }
+
+    prepare_workspace["tableChoices"] = {"selectedDifficulty": "hard"}
+    refresh = tools.select_scenario_bundle({"artifactId": new_artifact_id}, workspace)
+
+    assert refresh["ok"] is True
+    assert refresh["scenarioSwitched"] is False
+    assert "resetKeys" not in refresh
+    assert prepare_workspace["tableChoices"] == {"selectedDifficulty": "hard"}
+
+
 def test_select_legacy_memory_scenario_bundle_is_rejected(
     tmp_path,
 ):
