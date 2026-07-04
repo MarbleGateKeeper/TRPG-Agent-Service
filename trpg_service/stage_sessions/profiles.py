@@ -88,7 +88,6 @@ class StageProfileProvider:
         cached = self._reference_index_cache.get(stage)
         if cached is not None:
             return [dict(entry) for entry in cached]
-        references_root = self._references_root(stage)
         index: list[dict] = []
         for name in STAGE_PROFILE_REFERENCE_ALLOWLIST.get(stage, ()):
             path = self._reference_path(stage, name)

@@ -7,7 +7,6 @@ from tests.support.artifact_package_compat import (
     VisibilityRule,
 )
 
-import asyncio
 from datetime import datetime, timezone
 from copy import deepcopy
 import hashlib

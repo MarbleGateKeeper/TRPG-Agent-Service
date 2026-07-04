@@ -586,6 +586,32 @@ def _model_seal_needs_finalize(context: WorkbenchContext) -> bool:
     return isinstance(session_data, dict) and session_data.get("status") == "sealed"
 
 
+def _model_seal_notification_metadata(context: WorkbenchContext) -> tuple[list[str], str]:
+    workbench = context.workspace.get("buildWorkbench")
+    workbench = workbench if isinstance(workbench, dict) else {}
+    session_data = workbench.get("session")
+    session_data = session_data if isinstance(session_data, dict) else {}
+    artifact_ids: list[str] = []
+    sealed_artifact_ids = session_data.get("sealedArtifactIds")
+    if isinstance(sealed_artifact_ids, list):
+        artifact_ids.extend(
+            artifact_id.strip()
+            for artifact_id in sealed_artifact_ids
+            if isinstance(artifact_id, str) and artifact_id.strip()
+        )
+    sealed_artifacts = session_data.get("sealedArtifacts")
+    product_type = "scenario"
+    if isinstance(sealed_artifacts, dict):
+        for key, metadata in sealed_artifacts.items():
+            if product_type == "scenario" and isinstance(key, str) and key.strip():
+                product_type = key.strip()
+            if isinstance(metadata, dict):
+                artifact_id = metadata.get("artifactId")
+                if isinstance(artifact_id, str) and artifact_id.strip():
+                    artifact_ids.append(artifact_id.strip())
+    return list(dict.fromkeys(artifact_ids)), product_type
+
+
 def _authorize_owner_token(
     request: Request,
     *,
@@ -1001,6 +1027,15 @@ async def send_message(request: Request) -> dict:
         if _model_seal_needs_finalize(refreshed):
             try:
                 _session_service(request).finalize_model_sealed(context.stage_session_id)
+                refreshed = _stage_session_context(request)
+                artifact_ids, product_type = _model_seal_notification_metadata(refreshed)
+                await _record_and_send_qq_notification(
+                    request,
+                    refreshed,
+                    artifact_ids=artifact_ids,
+                    product_type=product_type,
+                )
+                _save_notification_workspace(request, refreshed)
                 refreshed = _stage_session_context(request)
             except ValueError as exc:
                 seal_finalize_error = str(exc)

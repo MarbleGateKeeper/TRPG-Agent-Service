@@ -842,6 +842,7 @@ def test_source_skill_parity_flow_uses_ai_led_stage_sessions_and_real_artifact_h
             headers={"X-Build-Workbench-Token": workbench_auth["token"]},
         )
         assert seal_response.status_code == 200
+        seal_notification = websocket.receive_json()
         scenario_artifact_id = app.state.stage_session_service.workspace[
             "buildWorkspace"
         ]["sealedScenarioBundle"]["artifactId"]
@@ -883,6 +884,9 @@ def test_source_skill_parity_flow_uses_ai_led_stage_sessions_and_real_artifact_h
     assert "bw_" not in created["params"]["message"]
     assert private_link["action"] == "send_private_msg"
     assert "/build-workbench/" in private_link["params"]["message"]
+    assert seal_notification["action"] == "send_group_msg"
+    assert "创世织机" in seal_notification["params"]["message"]
+    assert "Dragon Gate" in seal_notification["params"]["message"]
     assert prepared["action"] == "send_group_msg"
     assert entered["action"] == "send_group_msg"
     assert [request.purpose for request in provider.requests] == [
