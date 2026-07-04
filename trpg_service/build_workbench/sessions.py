@@ -322,11 +322,16 @@ class BuildWorkbenchSessionService:
                 stage_session,
                 timestamp,
             )
+            current_revision = _workspace_revision(stage_session.workspace or {})
+            incoming_revision = _workspace_revision(workspace_copy)
+            if incoming_revision != current_revision:
+                raise ValueError("workspace_conflict")
             workspace_copy = self._workspace_with_touched_session(
                 workspace_copy,
                 current_session_data=current_session_data,
                 timestamp=timestamp,
             )
+            workspace_copy["_workspaceRevision"] = current_revision + 1
             stage_session.workspace = workspace_copy
             stage_session.updated_at = timestamp
             session_data = _workbench_session(stage_session.workspace or {})
@@ -421,6 +426,7 @@ class BuildWorkbenchSessionService:
             created_at=timestamp,
             updated_at=timestamp,
             workspace={
+                "_workspaceRevision": 0,
                 "buildWorkbench": {
                     "session": {
                         "status": "active",
@@ -462,6 +468,7 @@ class BuildWorkbenchSessionService:
         session_data["status"] = "active"
         workbench["session"] = session_data
         workspace["buildWorkbench"] = workbench
+        workspace["_workspaceRevision"] = _workspace_revision(workspace) + 1
         stage_session.workspace = workspace
         stage_session.updated_at = timestamp
 
@@ -559,6 +566,7 @@ class BuildWorkbenchSessionService:
             session_data.update(extra)
         workbench["session"] = session_data
         workspace["buildWorkbench"] = workbench
+        workspace["_workspaceRevision"] = _workspace_revision(workspace) + 1
         stage_session.status = status
         stage_session.workspace = workspace
         stage_session.updated_at = timestamp
@@ -721,3 +729,14 @@ def _sealed_artifact_ids_from_session(session_data: dict) -> list[str]:
         seen.add(artifact_id)
         deduped.append(artifact_id)
     return deduped
+
+
+def _workspace_revision(workspace: dict) -> int:
+    value = workspace.get("_workspaceRevision") if isinstance(workspace, dict) else None
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return max(0, value)
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return 0

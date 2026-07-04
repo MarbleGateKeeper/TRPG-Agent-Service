@@ -93,8 +93,23 @@ def _workbench_attachments(workspace: dict) -> list[str]:
     attachments = workbench.get("messageAttachments")
     if not isinstance(attachments, list):
         attachments = []
-        workbench["messageAttachments"] = attachments
+    workbench["messageAttachments"] = attachments
     return attachments
+
+
+def _bump_workspace_revision(workspace: dict) -> None:
+    workspace["_workspaceRevision"] = _workspace_revision(workspace) + 1
+
+
+def _workspace_revision(workspace: dict) -> int:
+    value = workspace.get("_workspaceRevision") if isinstance(workspace, dict) else None
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return max(0, value)
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return 0
 
 
 def _owner_user_id(workspace: dict, stage_session) -> str | None:
@@ -227,6 +242,7 @@ class BuildWorkbenchMaterialService:
                 )
                 sync_workbench_materials_to_material_index(workspace)
                 self._touch_active_workspace(workspace, timestamp)
+                _bump_workspace_revision(workspace)
                 stage_session.workspace = workspace
                 stage_session.updated_at = timestamp
                 authoritative_owner_user_id = _owner_user_id(workspace, stage_session)
@@ -238,7 +254,6 @@ class BuildWorkbenchMaterialService:
                         expires_at=active_idle_expires_at(timestamp, self.lifecycle),
                     )
                 session.flush()
-                session.refresh(stage_session)
                 return dict(material)
 
     def import_material_as_artifact(
@@ -276,6 +291,7 @@ class BuildWorkbenchMaterialService:
             self._apply_import_result(material, artifact)
             sync_workbench_materials_to_material_index(workspace)
             self._touch_active_workspace(workspace, timestamp)
+            _bump_workspace_revision(workspace)
             stage_session.workspace = workspace
             stage_session.updated_at = timestamp
             owner_user_id = _owner_user_id(workspace, stage_session)
@@ -287,7 +303,6 @@ class BuildWorkbenchMaterialService:
                     expires_at=active_idle_expires_at(timestamp, self.lifecycle),
                 )
             session.flush()
-            session.refresh(stage_session)
             return dict(material)
 
     def attach_to_message(self, workspace, material_id) -> dict:

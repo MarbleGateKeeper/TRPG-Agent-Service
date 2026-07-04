@@ -66,10 +66,16 @@ async function apiErrorDetail(response: Response, url: string): Promise<string> 
     const body = await response.clone().json();
     const detail = body?.detail;
     if (typeof detail === "string") {
+      if (response.status === 409 && detail === "workspace_conflict") {
+        return "工作台已被更新，请刷新后重试";
+      }
       return `${response.status} ${detail}`;
     }
     if (detail && typeof detail === "object") {
       const reason = (detail as { reason?: unknown }).reason;
+      if (response.status === 409 && reason === "workspace_conflict") {
+        return "工作台已被更新，请刷新后重试";
+      }
       return typeof reason === "string" ? `${response.status} ${reason}` : fallback;
     }
   } catch {

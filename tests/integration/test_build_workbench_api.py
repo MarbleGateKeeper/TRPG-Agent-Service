@@ -7,6 +7,7 @@ from tests.support.artifact_package_compat import (
     VisibilityRule,
 )
 
+import asyncio
 from datetime import datetime, timezone
 from copy import deepcopy
 import hashlib
@@ -16,6 +17,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -1025,6 +1027,117 @@ def test_review_block_decision_rolls_back_workspace_when_lifecycle_touch_fails(
         record = session.get(StageSessionRecord, "stg_workbench_api")
         workbench = record.workspace["buildWorkbench"]
         assert "reviewBlocks" not in workbench
+
+
+def test_save_workspace_and_touch_rejects_stale_context(tmp_path):
+    from trpg_service.api import build_workbench as build_workbench_api
+
+    client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
+    token = client.cookies.get("build_workbench_owner_token")
+    request = type(
+        "RequestStub",
+        (),
+        {
+            "app": client.app,
+            "headers": {},
+            "cookies": {"build_workbench_owner_token": token},
+            "query_params": {},
+        },
+    )()
+    stale_context = build_workbench_api._stage_session_context(request)
+    fresh_workspace = deepcopy(stale_context.workspace)
+    fresh_workspace.setdefault("buildWorkbench", {})["reviewBlocks"] = [
+        {"id": "rb:scenario:premise", "status": "accepted"}
+    ]
+    client.app.state.build_workbench_session_service.save_active_workspace(
+        stale_context.stage_session_id,
+        fresh_workspace,
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        build_workbench_api._save_workspace_and_touch(
+            request,
+            stale_context.stage_session_id,
+            stale_context.workspace,
+        )
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail == "workspace_conflict"
+
+
+@pytest.mark.asyncio
+async def test_api_write_endpoints_serialize_stale_review_decisions(tmp_path, monkeypatch):
+    from trpg_service.api import build_workbench as build_workbench_api
+
+    client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
+    token = client.cookies.get("build_workbench_owner_token")
+    build_workbench_api._write_locks.clear()
+    original_context_for_write = build_workbench_api._active_context_for_write
+
+    class RequestStub:
+        app = client.app
+        cookies = {"build_workbench_owner_token": token}
+        query_params = {}
+
+        def __init__(self, payload: dict):
+            self._payload = payload
+            self.headers = {"content-type": "application/json"}
+
+        async def json(self):
+            return self._payload
+
+    captured_contexts = [
+        original_context_for_write(
+            RequestStub({"decision": "accepted", "note": "first"}),
+            fields={"decision": "accepted", "note": "first"},
+        ),
+        original_context_for_write(
+            RequestStub({"decision": "accepted", "note": "second"}),
+            fields={"decision": "accepted", "note": "second"},
+        ),
+    ]
+
+    def context_for_write_from_captured(*args, **kwargs):
+        if not captured_contexts:
+            raise AssertionError("write endpoint re-read context after capture")
+        return captured_contexts.pop(0)
+
+    monkeypatch.setattr(
+        build_workbench_api,
+        "_active_context_for_write",
+        context_for_write_from_captured,
+    )
+
+    async def route_decision(note: str):
+        request = RequestStub({"decision": "accepted", "note": note})
+        try:
+            return await build_workbench_api.review_block_decision(
+                "rb:scenario:premise",
+                request,
+            )
+        except HTTPException as exc:
+            return exc
+
+    responses = [await route_decision("first"), await route_decision("second")]
+    statuses = sorted(
+        409 if isinstance(response, HTTPException) else 200
+        for response in responses
+    )
+    assert statuses == [200, 409]
+    conflicts = [
+        response for response in responses if isinstance(response, HTTPException)
+    ]
+    assert len(conflicts) == 1
+    assert conflicts[0].detail == "workspace_conflict"
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        persisted = record.workspace["buildWorkbench"]["reviewBlocks"]
+        decisions = [
+            decision
+            for block in persisted
+            for decision in block.get("decisions", [])
+        ]
+        assert len(decisions) == 1
 
 
 def test_message_endpoint_targets_existing_stage_session(tmp_path, monkeypatch):
@@ -2477,6 +2590,8 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
     ]
     for endpoint in expected_endpoints:
         assert endpoint in api_source
+
+    assert "工作台已被更新，请刷新后重试" in api_source
 
     expected_app_calls = [
         "sendWorkbenchMessage(",

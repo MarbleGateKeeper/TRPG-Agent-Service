@@ -164,6 +164,26 @@ def test_stage_session_service_persists_workspace_and_events(tmp_path):
         ]
 
 
+def test_runner_persist_bumps_revision(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-revision.db'}")
+    create_tables(engine)
+
+    import asyncio
+
+    asyncio.run(_run_service_once(engine))
+
+    with session_scope(engine) as session:
+        stage_session = get_or_create_stage_session(
+            session,
+            stage="prepare-world",
+            scope="group",
+            group_id="100",
+            user_id=None,
+        )
+
+        assert stage_session.workspace["_workspaceRevision"] > 0
+
+
 class QueueProvider:
     def __init__(self, responses: list[str]):
         self.responses = responses

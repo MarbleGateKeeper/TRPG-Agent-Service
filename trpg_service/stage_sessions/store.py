@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from copy import deepcopy
+import logging
 
 from sqlalchemy.engine import Engine
 
@@ -17,6 +18,9 @@ from trpg_service.storage.repositories import (
     list_stage_session_events,
     update_stage_session_workspace,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -148,10 +152,22 @@ class StageSessionStore:
         with session_scope(self.engine) as session:
             stage_session = session.get(StageSessionRecord, stage_session_id)
             if stage_session is not None:
+                workspace = dict(state.workspace)
+                current_revision = _workspace_revision(stage_session.workspace or {})
+                incoming_revision = _workspace_revision(workspace)
+                if incoming_revision != current_revision:
+                    logger.warning(
+                        "stage_session_workspace_revision_conflict "
+                        "stageSessionId=%s incoming=%s current=%s",
+                        stage_session_id,
+                        incoming_revision,
+                        current_revision,
+                    )
+                workspace["_workspaceRevision"] = current_revision + 1
                 update_stage_session_workspace(
                     session,
                     stage_session,
-                    dict(state.workspace),
+                    workspace,
                 )
 
     def refresh_conversation_health(
@@ -186,3 +202,14 @@ def stage_session_storage_key(inbound: StageInbound) -> tuple[str, str | None, s
         inbound.group_id,
         None if inbound.scope == "group" else inbound.user_id,
     )
+
+
+def _workspace_revision(workspace: dict) -> int:
+    value = workspace.get("_workspaceRevision") if isinstance(workspace, dict) else None
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return max(0, value)
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return 0

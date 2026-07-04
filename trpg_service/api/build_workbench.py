@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict, is_dataclass
 from copy import deepcopy
 from io import BytesIO
+import asyncio
 import logging
 from pathlib import Path
 from uuid import uuid4
@@ -63,6 +64,7 @@ _LIFECYCLE_GONE_REASONS = {
     "workbench_archived",
     "workbench_expired",
 }
+_write_locks: dict[str, asyncio.Lock] = {}
 
 
 def _material_service(request: Request) -> BuildWorkbenchMaterialService:
@@ -99,6 +101,14 @@ def _session_service(request: Request) -> BuildWorkbenchSessionService:
     if service is not None:
         return service
     return BuildWorkbenchSessionService(request.app.state.engine)
+
+
+def _session_write_lock(stage_session_id: str) -> asyncio.Lock:
+    lock = _write_locks.get(stage_session_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _write_locks[stage_session_id] = lock
+    return lock
 
 
 def _bundle_tools(request: Request) -> StageBuildBundleTools:
@@ -281,6 +291,16 @@ def _require_active_writable_workbench(context: WorkbenchContext) -> None:
             status_code=409,
             detail=detail,
         ) from exc
+
+
+def _active_context_for_write(
+    request: Request,
+    *,
+    fields: dict | None = None,
+) -> WorkbenchContext:
+    context = _stage_session_context(request, fields=fields)
+    _require_active_writable_workbench(context)
+    return context
 
 
 def _require_readable_workbench(context: WorkbenchContext) -> None:
@@ -709,63 +729,65 @@ async def upload_material(request: Request) -> dict:
     file = files.get("file")
     if file is None:
         raise HTTPException(status_code=400, detail="missing_file")
-    context = _stage_session_context(request, fields=fields)
-    _require_active_writable_workbench(context)
-    try:
-        material = _material_service(request).store_upload(
-            stage_session_id=context.stage_session_id,
-            owner_user_id=context.owner_user_id,
-            group_id=context.group_id,
-            filename=file.filename,
-            content_type=file.content_type,
-            stream=BytesIO(file.content),
+    context = _active_context_for_write(request, fields=fields)
+    async with _session_write_lock(context.stage_session_id):
+        try:
+            material = _material_service(request).store_upload(
+                stage_session_id=context.stage_session_id,
+                owner_user_id=context.owner_user_id,
+                group_id=context.group_id,
+                filename=file.filename,
+                content_type=file.content_type,
+                stream=BytesIO(file.content),
+            )
+        except ValueError as exc:
+            detail = str(exc)
+            status_code = (
+                413
+                if detail == "upload_too_large"
+                else 400
+            )
+            raise HTTPException(status_code=status_code, detail=detail) from exc
+        payload = {"material": material}
+        artifact = safe_artifact_summary(
+            request.app.state.engine,
+            material.get("artifactId"),
         )
-    except ValueError as exc:
-        detail = str(exc)
-        status_code = (
-            413
-            if detail == "upload_too_large"
-            else 400
-        )
-        raise HTTPException(status_code=status_code, detail=detail) from exc
-    payload = {"material": material}
-    artifact = safe_artifact_summary(request.app.state.engine, material.get("artifactId"))
-    if artifact is not None:
-        payload["artifact"] = artifact
-    return payload
+        if artifact is not None:
+            payload["artifact"] = artifact
+        return payload
 
 
 @router.post("/materials/{materialId}/attach-to-message")
 async def attach_material_to_message(materialId: str, request: Request) -> dict:
     fields = await parse_request_fields(request)
-    context = _stage_session_context(request, fields=fields)
-    _require_active_writable_workbench(context)
-    stage_session_id = context.stage_session_id
-    workspace = context.workspace
-    result = _material_service(request).attach_to_message(workspace, materialId)
-    if result.get("ok") is False:
-        raise HTTPException(status_code=400, detail=result["reason"])
-    _save_workspace_and_touch(request, stage_session_id, workspace)
-    return result
+    context = _active_context_for_write(request, fields=fields)
+    async with _session_write_lock(context.stage_session_id):
+        workspace = context.workspace
+        result = _material_service(request).attach_to_message(workspace, materialId)
+        if result.get("ok") is False:
+            raise HTTPException(status_code=400, detail=result["reason"])
+        _save_workspace_and_touch(request, context.stage_session_id, workspace)
+        return result
 
 
 @router.post("/materials/{materialId}/import-artifact")
 async def import_material_artifact(materialId: str, request: Request) -> dict:
     fields = await parse_request_fields(request)
-    context = _stage_session_context(request, fields=fields)
-    _require_active_writable_workbench(context)
-    try:
-        material = _material_service(request).import_material_as_artifact(
-            stage_session_id=context.stage_session_id,
-            material_id=materialId,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    payload = {"material": material}
-    artifact = safe_artifact_summary(request.app.state.engine, material.get("artifactId"))
-    if artifact is not None:
-        payload["artifact"] = artifact
-    return payload
+    context = _active_context_for_write(request, fields=fields)
+    async with _session_write_lock(context.stage_session_id):
+        try:
+            material = _material_service(request).import_material_as_artifact(
+                stage_session_id=context.stage_session_id,
+                material_id=materialId,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        payload = {"material": material}
+        artifact = safe_artifact_summary(request.app.state.engine, material.get("artifactId"))
+        if artifact is not None:
+            payload["artifact"] = artifact
+        return payload
 
 
 @router.get("/review-blocks")
@@ -782,48 +804,48 @@ def review_blocks(request: Request) -> dict:
 @router.post("/review-blocks/{blockId}/shown")
 async def review_block_shown(blockId: str, request: Request) -> dict:
     payload = await _request_payload(request)
-    context = _stage_session_context(request, fields=payload)
-    _require_active_writable_workbench(context)
-    workspace = context.workspace
-    event_id = _text(payload.get("eventId")) or f"evt_bw_show_{uuid4().hex}"
-    result = record_review_block_shown(workspace, blockId, event_id)
-    if result.get("ok") is not True:
-        _raise_service_error(result)
-    readiness = _workbench_readiness(workspace, _text(payload.get("productType")) or "scenario")
-    _save_workspace_and_touch(request, context.stage_session_id, workspace)
-    return {
-        **result,
-        "eventId": event_id,
-        "reviewBlock": _redact_paths(_review_block_by_id(workspace, blockId)),
-        "readiness": _redact_paths(readiness),
-    }
+    context = _active_context_for_write(request, fields=payload)
+    async with _session_write_lock(context.stage_session_id):
+        workspace = context.workspace
+        event_id = _text(payload.get("eventId")) or f"evt_bw_show_{uuid4().hex}"
+        result = record_review_block_shown(workspace, blockId, event_id)
+        if result.get("ok") is not True:
+            _raise_service_error(result)
+        readiness = _workbench_readiness(workspace, _text(payload.get("productType")) or "scenario")
+        _save_workspace_and_touch(request, context.stage_session_id, workspace)
+        return {
+            **result,
+            "eventId": event_id,
+            "reviewBlock": _redact_paths(_review_block_by_id(workspace, blockId)),
+            "readiness": _redact_paths(readiness),
+        }
 
 
 @router.post("/review-blocks/{blockId}/decision")
 async def review_block_decision(blockId: str, request: Request) -> dict:
     payload = await _request_payload(request)
-    context = _stage_session_context(request, fields=payload)
-    _require_active_writable_workbench(context)
-    workspace = context.workspace
-    event_id = _text(payload.get("eventId")) or f"evt_bw_decision_{uuid4().hex}"
-    result = record_review_block_decision(
-        workspace,
-        blockId,
-        payload.get("decision"),
-        payload.get("note"),
-        event_id,
-        context.owner_user_id,
-    )
-    if result.get("ok") is not True:
-        _raise_service_error(result)
-    readiness = _workbench_readiness(workspace, _text(payload.get("productType")) or "scenario")
-    _save_workspace_and_touch(request, context.stage_session_id, workspace)
-    return {
-        **result,
-        "eventId": event_id,
-        "reviewBlock": _redact_paths(_review_block_by_id(workspace, blockId)),
-        "readiness": _redact_paths(readiness),
-    }
+    context = _active_context_for_write(request, fields=payload)
+    async with _session_write_lock(context.stage_session_id):
+        workspace = context.workspace
+        event_id = _text(payload.get("eventId")) or f"evt_bw_decision_{uuid4().hex}"
+        result = record_review_block_decision(
+            workspace,
+            blockId,
+            payload.get("decision"),
+            payload.get("note"),
+            event_id,
+            context.owner_user_id,
+        )
+        if result.get("ok") is not True:
+            _raise_service_error(result)
+        readiness = _workbench_readiness(workspace, _text(payload.get("productType")) or "scenario")
+        _save_workspace_and_touch(request, context.stage_session_id, workspace)
+        return {
+            **result,
+            "eventId": event_id,
+            "reviewBlock": _redact_paths(_review_block_by_id(workspace, blockId)),
+            "readiness": _redact_paths(readiness),
+        }
 
 
 @router.post("/messages")
@@ -867,19 +889,20 @@ async def send_message(request: Request) -> dict:
         selected_material_ids=selected_material_ids,
         correlation_id=correlation_id,
     )
-    refreshed = _stage_session_context(request)
     seal_finalize_error = None
-    if _model_seal_needs_finalize(refreshed):
-        try:
-            _session_service(request).finalize_model_sealed(context.stage_session_id)
-            refreshed = _stage_session_context(request)
-        except ValueError as exc:
-            seal_finalize_error = str(exc)
-            logger.warning(
-                "build_workbench_model_seal_finalize_failed stageSessionId=%s error=%s",
-                context.stage_session_id,
-                seal_finalize_error,
-            )
+    async with _session_write_lock(context.stage_session_id):
+        refreshed = _stage_session_context(request)
+        if _model_seal_needs_finalize(refreshed):
+            try:
+                _session_service(request).finalize_model_sealed(context.stage_session_id)
+                refreshed = _stage_session_context(request)
+            except ValueError as exc:
+                seal_finalize_error = str(exc)
+                logger.warning(
+                    "build_workbench_model_seal_finalize_failed stageSessionId=%s error=%s",
+                    context.stage_session_id,
+                    seal_finalize_error,
+                )
     after_workspace = deepcopy(refreshed.workspace)
     serialized_result = _serialize_stage_result(result)
     processing = build_processing_summary(
@@ -931,94 +954,98 @@ def patch_proposals(request: Request) -> dict:
 @router.post("/patch-proposals")
 async def create_patch(request: Request) -> dict:
     payload = await _request_payload(request)
-    context = _stage_session_context(request, fields=payload)
-    _require_active_writable_workbench(context)
-    result = create_patch_proposal(
-        context.workspace,
-        payload.get("reviewBlockId"),
-        payload.get("authorEditedMarkdown"),
-        author_id=_text(payload.get("authorId")) or context.owner_user_id,
-    )
-    if result.get("ok") is not True:
-        _raise_service_error(result)
-    _workbench_readiness(context.workspace, _text(payload.get("productType")) or "scenario")
-    _save_workspace_and_touch(request, context.stage_session_id, context.workspace)
-    return _redact_paths(result)
+    context = _active_context_for_write(request, fields=payload)
+    async with _session_write_lock(context.stage_session_id):
+        result = create_patch_proposal(
+            context.workspace,
+            payload.get("reviewBlockId"),
+            payload.get("authorEditedMarkdown"),
+            author_id=_text(payload.get("authorId")) or context.owner_user_id,
+        )
+        if result.get("ok") is not True:
+            _raise_service_error(result)
+        _workbench_readiness(context.workspace, _text(payload.get("productType")) or "scenario")
+        _save_workspace_and_touch(request, context.stage_session_id, context.workspace)
+        return _redact_paths(result)
 
 
 @router.post("/patch-proposals/{proposalId}/map")
 async def map_patch(proposalId: str, request: Request) -> dict:
     payload = await _request_payload(request)
-    context = _stage_session_context(request, fields=payload)
-    _require_active_writable_workbench(context)
-    structured_patch = payload.get("structuredPatch")
-    if structured_patch is None:
-        structured_patch = payload
-    result = map_patch_proposal(context.workspace, proposalId, structured_patch)
-    if result.get("ok") is not True:
-        _save_then_raise_service_error(
-            request,
-            context,
-            result,
-            _text(payload.get("productType")) or "scenario",
-        )
-    _workbench_readiness(context.workspace, _text(payload.get("productType")) or "scenario")
-    _save_workspace_and_touch(request, context.stage_session_id, context.workspace)
-    return _redact_paths(result)
+    context = _active_context_for_write(request, fields=payload)
+    async with _session_write_lock(context.stage_session_id):
+        structured_patch = payload.get("structuredPatch")
+        if structured_patch is None:
+            structured_patch = payload
+        result = map_patch_proposal(context.workspace, proposalId, structured_patch)
+        if result.get("ok") is not True:
+            _save_then_raise_service_error(
+                request,
+                context,
+                result,
+                _text(payload.get("productType")) or "scenario",
+            )
+        _workbench_readiness(context.workspace, _text(payload.get("productType")) or "scenario")
+        _save_workspace_and_touch(request, context.stage_session_id, context.workspace)
+        return _redact_paths(result)
 
 
 @router.post("/patch-proposals/{proposalId}/validate")
 async def validate_patch(proposalId: str, request: Request) -> dict:
     payload = await _request_payload(request)
-    context = _stage_session_context(request, fields=payload)
-    _require_active_writable_workbench(context)
-    result = validate_patch_proposal(context.workspace, proposalId)
-    if result.get("ok") is not True:
-        _save_then_raise_service_error(
-            request,
-            context,
-            result,
-            _text(payload.get("productType")) or "scenario",
-        )
-    _workbench_readiness(context.workspace, _text(payload.get("productType")) or "scenario")
-    _save_workspace_and_touch(request, context.stage_session_id, context.workspace)
-    return _redact_paths(result)
+    context = _active_context_for_write(request, fields=payload)
+    async with _session_write_lock(context.stage_session_id):
+        result = validate_patch_proposal(context.workspace, proposalId)
+        if result.get("ok") is not True:
+            _save_then_raise_service_error(
+                request,
+                context,
+                result,
+                _text(payload.get("productType")) or "scenario",
+            )
+        _workbench_readiness(context.workspace, _text(payload.get("productType")) or "scenario")
+        _save_workspace_and_touch(request, context.stage_session_id, context.workspace)
+        return _redact_paths(result)
 
 
 @router.post("/patch-proposals/{proposalId}/apply")
 async def apply_patch(proposalId: str, request: Request) -> dict:
     payload = await _request_payload(request)
-    context = _stage_session_context(request, fields=payload)
-    _require_active_writable_workbench(context)
-    result = apply_patch_proposal(context.workspace, proposalId)
-    if result.get("ok") is not True:
-        _save_then_raise_service_error(
-            request,
-            context,
-            result,
-            _text(payload.get("productType")) or "scenario",
-        )
-    _workbench_readiness(context.workspace, _text(payload.get("productType")) or "scenario")
-    _save_workspace_and_touch(request, context.stage_session_id, context.workspace)
-    return _redact_paths(result)
+    context = _active_context_for_write(request, fields=payload)
+    async with _session_write_lock(context.stage_session_id):
+        result = apply_patch_proposal(context.workspace, proposalId)
+        if result.get("ok") is not True:
+            _save_then_raise_service_error(
+                request,
+                context,
+                result,
+                _text(payload.get("productType")) or "scenario",
+            )
+        _workbench_readiness(context.workspace, _text(payload.get("productType")) or "scenario")
+        _save_workspace_and_touch(request, context.stage_session_id, context.workspace)
+        return _redact_paths(result)
 
 
 @router.post("/patch-proposals/{proposalId}/reject")
 async def reject_patch(proposalId: str, request: Request) -> dict:
     payload = await _request_payload(request)
-    context = _stage_session_context(request, fields=payload)
-    _require_active_writable_workbench(context)
-    result = reject_patch_proposal(context.workspace, proposalId, note=payload.get("note"))
-    if result.get("ok") is not True:
-        _save_then_raise_service_error(
-            request,
-            context,
-            result,
-            _text(payload.get("productType")) or "scenario",
+    context = _active_context_for_write(request, fields=payload)
+    async with _session_write_lock(context.stage_session_id):
+        result = reject_patch_proposal(
+            context.workspace,
+            proposalId,
+            note=payload.get("note"),
         )
-    _workbench_readiness(context.workspace, _text(payload.get("productType")) or "scenario")
-    _save_workspace_and_touch(request, context.stage_session_id, context.workspace)
-    return _redact_paths(result)
+        if result.get("ok") is not True:
+            _save_then_raise_service_error(
+                request,
+                context,
+                result,
+                _text(payload.get("productType")) or "scenario",
+            )
+        _workbench_readiness(context.workspace, _text(payload.get("productType")) or "scenario")
+        _save_workspace_and_touch(request, context.stage_session_id, context.workspace)
+        return _redact_paths(result)
 
 
 @router.get("/readiness")
@@ -1092,25 +1119,25 @@ async def seal(request: Request):
 @router.post("/delivery/notify-qq")
 async def notify_qq(request: Request) -> dict:
     payload = await _request_payload(request)
-    context = _stage_session_context(request, fields=payload)
-    _require_active_writable_workbench(context)
-    workspace = context.workspace
-    workbench = workspace.setdefault("buildWorkbench", {})
-    notifications = workbench.setdefault("deliveryNotifications", [])
-    if not isinstance(notifications, list):
-        notifications = []
-        workbench["deliveryNotifications"] = notifications
-    notification = {
-        "id": f"delivery_{uuid4().hex}",
-        "channel": "qq",
-        "stageSessionId": context.stage_session_id,
-        "ownerUserId": context.owner_user_id,
-        "artifactIds": _list(payload.get("artifactIds")),
-        "status": "recorded",
-    }
-    notifications.append(notification)
-    _save_workspace_and_touch(request, context.stage_session_id, workspace)
-    return {"ok": True, "notification": notification}
+    context = _active_context_for_write(request, fields=payload)
+    async with _session_write_lock(context.stage_session_id):
+        workspace = context.workspace
+        workbench = workspace.setdefault("buildWorkbench", {})
+        notifications = workbench.setdefault("deliveryNotifications", [])
+        if not isinstance(notifications, list):
+            notifications = []
+            workbench["deliveryNotifications"] = notifications
+        notification = {
+            "id": f"delivery_{uuid4().hex}",
+            "channel": "qq",
+            "stageSessionId": context.stage_session_id,
+            "ownerUserId": context.owner_user_id,
+            "artifactIds": _list(payload.get("artifactIds")),
+            "status": "recorded",
+        }
+        notifications.append(notification)
+        _save_workspace_and_touch(request, context.stage_session_id, workspace)
+        return {"ok": True, "notification": notification}
 
 
 @router.get("/artifacts/{artifactId}/download")

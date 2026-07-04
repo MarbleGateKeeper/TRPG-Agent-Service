@@ -624,6 +624,29 @@ def test_attach_pending_intent_rejects_empty_text(tmp_path):
         service.attach_pending_intent(entry.stage_session_id, "   ", now=NOW)
 
 
+def test_stale_workspace_write_conflicts(tmp_path):
+    engine = _create_engine(tmp_path)
+    service = BuildWorkbenchSessionService(engine)
+    entry = service.ensure_workbench("100", "200", COMMAND_TEXT, now=NOW)
+    stale_workspace = deepcopy(_stage_session(engine, entry.stage_session_id).workspace)
+    fresh_workspace = deepcopy(stale_workspace)
+    fresh_workspace.setdefault("buildWorkbench", {})["reviewBlocks"] = [
+        {"id": "rb:scenario:premise", "status": "accepted"}
+    ]
+    service.save_active_workspace(
+        entry.stage_session_id,
+        fresh_workspace,
+        now=NOW + timedelta(minutes=1),
+    )
+
+    with pytest.raises(ValueError, match="workspace_conflict"):
+        service.save_active_workspace(
+            entry.stage_session_id,
+            stale_workspace,
+            now=NOW + timedelta(minutes=2),
+        )
+
+
 def test_direct_active_mutators_reject_idle_expired_workbench(tmp_path):
     engine = _create_engine(tmp_path)
     service = BuildWorkbenchSessionService(engine)
