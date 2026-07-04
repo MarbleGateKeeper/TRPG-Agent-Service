@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 
+DEFAULT_SUMMARY_RECOMMENDED_THRESHOLD = 6
+DEFAULT_SUMMARY_REQUIRED_THRESHOLD = 10
+
+
 def conversation_health_prompt_view(
     events,
     workspace: dict,

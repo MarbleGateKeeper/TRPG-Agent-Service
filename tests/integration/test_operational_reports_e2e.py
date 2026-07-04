@@ -2,7 +2,7 @@ import json
 
 from trpg_service.build_workbench import playability
 from trpg_service.floor.audience import AudienceEnvelope
-from trpg_service.hardening_diagnostics import build_hardening_diagnostics
+from trpg_service.operational_reports import build_operational_reports
 from trpg_service.runners.run_state_validation import RUN_STATE_PATCH_FORBIDDEN_PATH
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import StageSessionEventRecord, StageSessionRecord
@@ -23,7 +23,7 @@ PATCH_VALUE_SENTINEL = "NeverLeakPatchValue"
 
 
 def _engine(tmp_path):
-    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'hardening-e2e.db'}")
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'operational-e2e.db'}")
     create_tables(engine)
     return engine
 
@@ -423,7 +423,7 @@ def _insert_rule_failure(session):
     )
 
 
-def test_hardening_diagnostics_redacts_end_to_end_persisted_sources(tmp_path):
+def test_operational_diagnostics_redacts_end_to_end_persisted_sources(tmp_path):
     engine = _engine(tmp_path)
     artifact_root = tmp_path / "NeverLeakLocal" / "artifacts"
     with session_scope(engine) as session:
@@ -457,7 +457,7 @@ def test_hardening_diagnostics_redacts_end_to_end_persisted_sources(tmp_path):
 
     assert patch_artifact_id is not None
 
-    report = build_hardening_diagnostics(engine)
+    report = build_operational_reports(engine)
 
     assert report["build"]["total"] == 1
     assert report["build"]["reasonCounts"] == [

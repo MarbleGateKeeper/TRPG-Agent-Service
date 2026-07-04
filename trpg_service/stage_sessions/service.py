@@ -16,6 +16,8 @@ from trpg_service.prompt_safety import (
     contains_unsafe_prompt_string,
 )
 from trpg_service.stage_sessions.conversation_health import (
+    DEFAULT_SUMMARY_RECOMMENDED_THRESHOLD,
+    DEFAULT_SUMMARY_REQUIRED_THRESHOLD,
     conversation_health_with_current_inbound,
 )
 from trpg_service.stage_sessions.delivery import parse_delivery_result
@@ -93,8 +95,8 @@ class StageSessionService:
     recent_events: list[dict] = field(default_factory=list)
     stage_profiles: StageProfileProvider | None = None
     debug_snapshots: bool = False
-    summary_recommended_threshold: int = 6
-    summary_required_threshold: int = 10
+    summary_recommended_threshold: int = DEFAULT_SUMMARY_RECOMMENDED_THRESHOLD
+    summary_required_threshold: int = DEFAULT_SUMMARY_REQUIRED_THRESHOLD
     session_locks: dict[tuple[str, str, str | None, str | None], asyncio.Lock] = field(
         default_factory=dict
     )

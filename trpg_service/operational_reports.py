@@ -1,4 +1,4 @@
-"""Safe report builders for hardening diagnostics."""
+"""Safe operational report builders for diagnostics."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import json
 import logging
 import re
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 from zipfile import BadZipFile, LargeZipFile, ZipFile
@@ -18,6 +19,10 @@ from trpg_service.artifact_packages.models import ArtifactPackageError
 from trpg_service.build_workbench.playability import build_playability_diagnostics
 from trpg_service.build_workbench.readiness import build_workbench_readiness
 from trpg_service.diagnostic_redaction import redact_diagnostic_payload
+from trpg_service.stage_sessions.conversation_health import (
+    DEFAULT_SUMMARY_RECOMMENDED_THRESHOLD,
+    DEFAULT_SUMMARY_REQUIRED_THRESHOLD,
+)
 from trpg_service.stage_sessions.prepare_readiness import prepare_readiness_status
 from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.db import session_scope
@@ -32,6 +37,8 @@ logger = logging.getLogger(__name__)
 
 
 _ACTIVE_SESSION_STATUSES = frozenset({"active", "stalled"})
+_MAX_REPORT_ITEMS = 50
+_MAX_EVENT_SCAN = 5000
 _RUN_FAILURE_STATUSES = frozenset({"error", "failed", "failure", "rejected", "timeout"})
 _SAFE_CODE_RE = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,127}$")
 _SAFE_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
@@ -47,9 +54,18 @@ _UNREADABLE_PACKAGE_ERRORS = (
 )
 
 
-def build_active_session_report(engine: Engine) -> dict:
+@dataclass(frozen=True)
+class EventSnapshotBatch:
+    events: list[dict]
+    truncated: bool = False
+
+
+def build_active_session_report(
+    engine: Engine,
+    event_batch: EventSnapshotBatch | None = None,
+) -> dict:
     try:
-        report = _active_session_report(engine)
+        report = _active_session_report(engine, event_batch=event_batch)
     except OperationalError:
         report = _empty_active_session_report()
     return redact_diagnostic_payload(report)
@@ -71,26 +87,41 @@ def build_stalled_prepare_report(engine: Engine) -> dict:
     return redact_diagnostic_payload(report)
 
 
-def build_failed_run_settlement_report(engine: Engine) -> dict:
+def build_failed_run_settlement_report(
+    engine: Engine,
+    event_batch: EventSnapshotBatch | None = None,
+) -> dict:
     try:
-        report = _failed_run_settlement_report(engine)
+        report = _failed_run_settlement_report(engine, event_batch=event_batch)
     except OperationalError:
         report = _empty_failed_run_settlement_report()
     return redact_diagnostic_payload(report)
 
 
-def build_hardening_diagnostics(engine: Engine) -> dict:
+def build_operational_reports(engine: Engine) -> dict:
+    event_batch = _event_batch_for_engine(engine)
     return redact_diagnostic_payload(
         {
-            "sessions": build_active_session_report(engine),
+            "sessions": build_active_session_report(engine, event_batch=event_batch),
             "build": build_blocked_build_report(engine),
             "prepare": build_stalled_prepare_report(engine),
-            "run": build_failed_run_settlement_report(engine),
+            "run": build_failed_run_settlement_report(engine, event_batch=event_batch),
         }
     )
 
 
-def _active_session_report(engine: Engine) -> dict:
+def _event_batch_for_engine(engine: Engine) -> EventSnapshotBatch | None:
+    try:
+        with session_scope(engine) as session:
+            return _all_event_snapshots(session)
+    except OperationalError:
+        return None
+
+
+def _active_session_report(
+    engine: Engine,
+    event_batch: EventSnapshotBatch | None = None,
+) -> dict:
     with session_scope(engine) as session:
         records = [
             _session_record_snapshot(record)
@@ -102,9 +133,10 @@ def _active_session_report(engine: Engine) -> dict:
         ]
         event_counts = _event_counts_by_session(session)
         inbound_events = _inbound_events_by_session(session)
-        all_events = _all_event_snapshots(session)
+        if event_batch is None:
+            event_batch = _all_event_snapshots(session)
 
-    sessions = [
+    session_summaries = [
         {
             "id": record["id"],
             "stage": record["stage"],
@@ -116,12 +148,20 @@ def _active_session_report(engine: Engine) -> dict:
         }
         for record in records
     ]
+    sessions = _recent_items(session_summaries)
+    operational_summary = _operational_event_summary(
+        event_batch.events,
+        session_summaries,
+    )
+    if event_batch.truncated:
+        operational_summary["eventScanTruncated"] = True
     return {
         "total": len(records),
+        "truncated": len(records) > _MAX_REPORT_ITEMS,
         "active": sum(1 for record in records if record["status"] == "active"),
         "stalled": sum(1 for record in records if record["status"] == "stalled"),
         "byStage": _count_by_key(records, "stage"),
-        "operational": _operational_event_summary(all_events, sessions),
+        "operational": operational_summary,
         "sessions": sessions,
     }
 
@@ -138,8 +178,8 @@ def _blocked_build_report(engine: Engine) -> dict:
             )
         ]
 
-    blocked_builds = []
     reason_counts: Counter[str] = Counter()
+    blocked_builds_all = []
     for record in records:
         workspace = record["workspace"]
         product_type = _build_product_type(workspace)
@@ -149,7 +189,7 @@ def _blocked_build_report(engine: Engine) -> dict:
         if readiness.get("ready") is True and not reasons:
             continue
         reason_counts.update(_reason for _reason in _reason_values(blockers))
-        blocked_builds.append(
+        blocked_builds_all.append(
             {
                 "id": record["id"],
                 "stage": record["stage"],
@@ -163,9 +203,10 @@ def _blocked_build_report(engine: Engine) -> dict:
         )
 
     return {
-        "total": len(blocked_builds),
+        "total": len(blocked_builds_all),
+        "truncated": len(blocked_builds_all) > _MAX_REPORT_ITEMS,
         "reasonCounts": _sorted_counter_items(reason_counts),
-        "blockedBuilds": blocked_builds,
+        "blockedBuilds": _recent_items(blocked_builds_all),
         "playability": build_playability_diagnostics(records),
     }
 
@@ -182,8 +223,8 @@ def _stalled_prepare_report(engine: Engine) -> dict:
             )
         ]
 
-    stalled_prepare = []
     reason_counts: Counter[str] = Counter()
+    stalled_prepare_all = []
     for record in records:
         readiness = _safe_prepare_readiness(record["workspace"])
         blockers = _dict_items(readiness.get("sealBlockers"))
@@ -191,7 +232,7 @@ def _stalled_prepare_report(engine: Engine) -> dict:
         if readiness.get("ready") is True and not reasons:
             continue
         reason_counts.update(_reason for _reason in _reason_values(blockers))
-        stalled_prepare.append(
+        stalled_prepare_all.append(
             {
                 "id": record["id"],
                 "stage": record["stage"],
@@ -204,13 +245,17 @@ def _stalled_prepare_report(engine: Engine) -> dict:
         )
 
     return {
-        "total": len(stalled_prepare),
+        "total": len(stalled_prepare_all),
+        "truncated": len(stalled_prepare_all) > _MAX_REPORT_ITEMS,
         "reasonCounts": _sorted_counter_items(reason_counts),
-        "stalledPrepare": stalled_prepare,
+        "stalledPrepare": _recent_items(stalled_prepare_all),
     }
 
 
-def _failed_run_settlement_report(engine: Engine) -> dict:
+def _failed_run_settlement_report(
+    engine: Engine,
+    event_batch: EventSnapshotBatch | None = None,
+) -> dict:
     artifact_root = _artifact_root_for_engine(engine)
     artifact_search_root = _artifact_search_root_for_engine(engine)
     with session_scope(engine) as session:
@@ -222,8 +267,9 @@ def _failed_run_settlement_report(engine: Engine) -> dict:
                 .order_by(StageSessionRecord.created_at, StageSessionRecord.id)
             )
         ]
-        events_by_session = _events_by_session(session)
-        all_events = _all_event_snapshots(session)
+        if event_batch is None:
+            event_batch = _all_event_snapshots(session)
+        events_by_session = _events_by_session(event_batch.events)
         artifact_records = [
             _artifact_record_snapshot(record, artifact_root, artifact_search_root)
             for record in session.scalars(
@@ -268,22 +314,27 @@ def _failed_run_settlement_report(engine: Engine) -> dict:
         rule_reason_counts.update(summary["ruleFailureReasons"])
         rule_status_counts.update(summary["ruleFailureStatuses"])
 
-    runtime_summary = _runtime_event_summary(all_events)
+    runtime_summary = _runtime_event_summary(event_batch.events)
     runtime_context_summary = _runtime_context_summary(
         [
-            *_runtime_context_diagnostics_from_events(all_events),
+            *_runtime_context_diagnostics_from_events(event_batch.events),
             *_runtime_context_diagnostics_from_artifacts(artifact_records),
         ]
     )
-    return {
+    limited_summaries = _recent_items(summaries)
+    report = {
         "total": len(summaries),
+        "truncated": len(summaries) > _MAX_REPORT_ITEMS,
         "patchRejectionReasonCounts": _sorted_counter_items(patch_reason_counts),
         "ruleFailureReasonCounts": _sorted_counter_items(rule_reason_counts),
         "ruleFailureStatusCounts": _sorted_counter_items(rule_status_counts),
         **runtime_summary,
         "runtimeContext": runtime_context_summary,
-        "failedRunSettlements": summaries,
+        "failedRunSettlements": limited_summaries,
     }
+    if event_batch.truncated:
+        report["eventScanTruncated"] = True
+    return report
 
 
 def _artifact_run_failure_summaries(records: list[dict]) -> list[dict]:
@@ -412,7 +463,7 @@ def _safe_build_readiness(workspace: dict, product_type: str) -> dict:
         readiness = build_workbench_readiness(workspace, product_type)
     except Exception:
         logger.warning(
-            "build readiness evaluation failed during hardening diagnostics",
+            "build readiness evaluation failed during operational reports",
             exc_info=True,
         )
         return {
@@ -427,7 +478,7 @@ def _safe_prepare_readiness(workspace: dict) -> dict:
         readiness = prepare_readiness_status(workspace)
     except Exception:
         logger.warning(
-            "prepare readiness evaluation failed during hardening diagnostics",
+            "prepare readiness evaluation failed during operational reports",
             exc_info=True,
         )
         return {
@@ -482,23 +533,21 @@ def _event_counts_by_session(session) -> dict[str, int]:
     }
 
 
-def _events_by_session(session) -> dict[str, list[dict]]:
+def _events_by_session(event_snapshots: list[dict]) -> dict[str, list[dict]]:
     events: dict[str, list[dict]] = {}
-    for event in session.scalars(
-        select(StageSessionEventRecord).order_by(
-            StageSessionEventRecord.created_at,
-            StageSessionEventRecord.id,
-        )
-    ):
-        payload = event.payload if isinstance(event.payload, dict) else {}
-        events.setdefault(event.stage_session_id, []).append(
-            {"id": event.id, "kind": event.kind, "payload": dict(payload)}
+    for event in event_snapshots:
+        events.setdefault(event["stageSessionId"], []).append(
+            {
+                "id": event["id"],
+                "kind": event["kind"],
+                "payload": dict(event["payload"]),
+            }
         )
     return events
 
 
-def _all_event_snapshots(session) -> list[dict]:
-    return [
+def _all_event_snapshots(session) -> EventSnapshotBatch:
+    events = [
         {
             "id": event.id,
             "stageSessionId": event.stage_session_id,
@@ -509,9 +558,13 @@ def _all_event_snapshots(session) -> list[dict]:
             select(StageSessionEventRecord).order_by(
                 StageSessionEventRecord.created_at,
                 StageSessionEventRecord.id,
-            )
+            ).limit(_MAX_EVENT_SCAN + 1)
         )
     ]
+    return EventSnapshotBatch(
+        events=events[:_MAX_EVENT_SCAN],
+        truncated=len(events) > _MAX_EVENT_SCAN,
+    )
 
 
 def _operational_event_summary(events: list[dict], sessions: list[dict]) -> dict:
@@ -770,8 +823,8 @@ def _summary_pressure(workspace: dict, inbound_events: list[dict]) -> dict:
         [event_id for event_id in inbound_ids if event_id not in covered_ids]
     )
     return {
-        "summaryRecommended": unsummarized >= 6,
-        "summaryRequired": unsummarized >= 10,
+        "summaryRecommended": unsummarized >= DEFAULT_SUMMARY_RECOMMENDED_THRESHOLD,
+        "summaryRequired": unsummarized >= DEFAULT_SUMMARY_REQUIRED_THRESHOLD,
     }
 
 
@@ -843,6 +896,10 @@ def _dict_items(value: Any) -> list[dict]:
     return [item for item in value if isinstance(item, dict)]
 
 
+def _recent_items(items: list[dict]) -> list[dict]:
+    return items[-_MAX_REPORT_ITEMS:]
+
+
 def _safe_code(value: Any) -> str | None:
     if not isinstance(value, str):
         return None
@@ -902,6 +959,7 @@ def _has_run_failures(patch_summary: dict, rule_summary: dict) -> bool:
 def _empty_active_session_report() -> dict:
     return {
         "total": 0,
+        "truncated": False,
         "active": 0,
         "stalled": 0,
         "byStage": {},
@@ -913,6 +971,7 @@ def _empty_active_session_report() -> dict:
 def _empty_blocked_build_report() -> dict:
     return {
         "total": 0,
+        "truncated": False,
         "reasonCounts": [],
         "blockedBuilds": [],
         "playability": build_playability_diagnostics([]),
@@ -920,12 +979,18 @@ def _empty_blocked_build_report() -> dict:
 
 
 def _empty_stalled_prepare_report() -> dict:
-    return {"total": 0, "reasonCounts": [], "stalledPrepare": []}
+    return {
+        "total": 0,
+        "truncated": False,
+        "reasonCounts": [],
+        "stalledPrepare": [],
+    }
 
 
 def _empty_failed_run_settlement_report() -> dict:
     return {
         "total": 0,
+        "truncated": False,
         "patchRejectionReasonCounts": [],
         "ruleFailureReasonCounts": [],
         "ruleFailureStatusCounts": [],

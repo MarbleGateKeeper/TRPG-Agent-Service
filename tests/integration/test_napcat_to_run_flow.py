@@ -235,14 +235,14 @@ def test_diagnostics_endpoint_reports_runtime_configuration_without_secrets(tmp_
     assert str(tmp_path) not in response.text
 
 
-def test_diagnostics_endpoint_includes_redacted_hardening_section(tmp_path):
+def test_diagnostics_endpoint_includes_redacted_operations_section(tmp_path):
     client = TestClient(create_app(settings=make_settings(tmp_path)))
 
     response = client.get("/diagnostics")
 
     assert response.status_code == 200
     payload = response.json()
-    assert set(payload["hardening"]) >= {"build", "prepare", "run", "sessions"}
+    assert set(payload["operations"]) >= {"build", "prepare", "run", "sessions"}
     assert str(tmp_path) not in response.text
 
 
@@ -445,6 +445,7 @@ def test_diagnostics_endpoint_reports_stage_sessions_without_raw_content(tmp_pat
     payload = response.json()
     assert payload["stageSessions"] == {
         "total": 1,
+        "truncated": False,
         "active": 1,
         "byStage": {"build-world": 1},
         "buildWorkbench": {

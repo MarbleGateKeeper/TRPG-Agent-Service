@@ -1,16 +1,17 @@
 import json
+from datetime import UTC, datetime, timedelta
 
-import trpg_service.hardening_diagnostics as hardening_module
+import trpg_service.operational_reports as operations_module
 from trpg_service.floor.audience import AudienceEnvelope
 from trpg_service.build_workbench import playability
 from trpg_service.build_workbench.playability import (
     canonical_content_hash,
 )
-from trpg_service.hardening_diagnostics import (
+from trpg_service.operational_reports import (
     build_active_session_report,
     build_blocked_build_report,
     build_failed_run_settlement_report,
-    build_hardening_diagnostics,
+    build_operational_reports,
     build_stalled_prepare_report,
 )
 from trpg_service.runners.run_state_validation import RUN_STATE_PATCH_FORBIDDEN_PATH
@@ -27,7 +28,7 @@ from trpg_service.storage.run_artifacts import register_next_run_after_turn
 from tests.unit.test_run_artifacts import create_run_from_state as _create_v2_run_from_state
 
 
-def _engine(tmp_path, name="hardening-diagnostics.db"):
+def _engine(tmp_path, name="operational-reports.db"):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / name}")
     create_tables(engine)
     return engine
@@ -37,12 +38,140 @@ def _json_text(value) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
+def _created_at(index: int) -> datetime:
+    return datetime(2026, 7, 4, tzinfo=UTC) + timedelta(minutes=index)
+
+
 def _persisted_artifact(session, result):
     assert result is not None
     assert result.artifact_id is not None
     artifact = get_artifact(session, result.artifact_id)
     assert artifact is not None
     return artifact
+
+
+def test_active_session_report_limits_sessions_to_recent_fifty(tmp_path):
+    engine = _engine(tmp_path)
+    with session_scope(engine) as session:
+        for index in range(55):
+            session.add(
+                StageSessionRecord(
+                    id=f"stg_active_{index:02}",
+                    stage="prepare-world",
+                    scope="group",
+                    group_id=f"group_{index:02}",
+                    user_id=None,
+                    status="active",
+                    workspace={},
+                    created_at=_created_at(index),
+                )
+            )
+
+    report = build_active_session_report(engine)
+
+    assert report["total"] == 55
+    assert report["truncated"] is True
+    assert len(report["sessions"]) == 50
+    assert [session["id"] for session in report["sessions"][:2]] == [
+        "stg_active_05",
+        "stg_active_06",
+    ]
+
+
+def test_operational_reports_limit_each_detail_list_to_recent_fifty(tmp_path):
+    engine = _engine(tmp_path)
+    with session_scope(engine) as session:
+        for index in range(55):
+            session.add(
+                StageSessionRecord(
+                    id=f"stg_build_{index:02}",
+                    stage="build-world",
+                    scope="group",
+                    group_id=f"build_group_{index:02}",
+                    user_id=f"build_user_{index:02}",
+                    status="active",
+                    workspace={},
+                    created_at=_created_at(index),
+                )
+            )
+            session.add(
+                StageSessionRecord(
+                    id=f"stg_prepare_{index:02}",
+                    stage="prepare-world",
+                    scope="group",
+                    group_id=f"prepare_group_{index:02}",
+                    user_id=None,
+                    status="stalled",
+                    workspace={},
+                    created_at=_created_at(index),
+                )
+            )
+            session.add(
+                StageSessionRecord(
+                    id=f"stg_run_{index:02}",
+                    stage="run-world",
+                    scope="group",
+                    group_id=f"run_group_{index:02}",
+                    user_id=None,
+                    status="failed",
+                    workspace={},
+                    created_at=_created_at(index),
+                )
+            )
+
+    report = build_operational_reports(engine)
+
+    assert report["build"]["total"] == 55
+    assert report["build"]["truncated"] is True
+    assert len(report["build"]["blockedBuilds"]) == 50
+    assert report["prepare"]["total"] == 55
+    assert report["prepare"]["truncated"] is True
+    assert len(report["prepare"]["stalledPrepare"]) == 50
+    assert report["run"]["total"] == 55
+    assert report["run"]["truncated"] is True
+    assert len(report["run"]["failedRunSettlements"]) == 50
+
+
+def test_operational_reports_reuses_one_bounded_event_scan(tmp_path, monkeypatch):
+    engine = _engine(tmp_path)
+    with session_scope(engine) as session:
+        session.add(
+            StageSessionRecord(
+                id="stg_event_scan",
+                stage="run-world",
+                scope="group",
+                group_id="group_events",
+                user_id=None,
+                status="active",
+                workspace={},
+            )
+        )
+        session.flush()
+        for index in range(5001):
+            session.add(
+                StageSessionEventRecord(
+                    stage_session_id="stg_event_scan",
+                    kind="model-error",
+                    payload={"errorType": "TimeoutError", "text": "NeverLeak"},
+                    created_at=_created_at(index),
+                )
+            )
+
+    original_scan = operations_module._all_event_snapshots
+    calls = 0
+
+    def wrapped_scan(session):
+        nonlocal calls
+        calls += 1
+        return original_scan(session)
+
+    monkeypatch.setattr(operations_module, "_all_event_snapshots", wrapped_scan)
+
+    report = build_operational_reports(engine)
+
+    assert calls == 1
+    assert report["sessions"]["operational"]["eventScanTruncated"] is True
+    assert report["run"]["eventScanTruncated"] is True
 
 
 def _playability_draft(
@@ -679,7 +808,7 @@ def test_blocked_build_report_includes_playability_counter_summary(tmp_path):
             )
         )
 
-    report = build_hardening_diagnostics(engine)
+    report = build_operational_reports(engine)
 
     assert report["build"]["playability"] == {
         "missingContracts": 0,
@@ -724,7 +853,7 @@ def test_blocked_build_report_marks_readiness_exception_as_safe_blocker(
         raise RuntimeError("NeverLeak readiness stack text")
 
     monkeypatch.setattr(
-        hardening_module,
+        operations_module,
         "build_workbench_readiness",
         fail_readiness,
     )
@@ -846,7 +975,7 @@ def test_stalled_prepare_report_marks_readiness_exception_as_safe_blocker(
         raise RuntimeError("NeverLeak prepare readiness stack")
 
     monkeypatch.setattr(
-        hardening_module,
+        operations_module,
         "prepare_readiness_status",
         fail_readiness,
     )
@@ -1212,10 +1341,10 @@ def test_failed_run_settlement_report_reads_run_state_package_audit_trace(tmp_pa
 
 
 def test_trace_summary_counts_direct_dict_trace_once_and_ignores_nested_raw_payload():
-    direct = hardening_module._patch_trace_summary(
+    direct = operations_module._patch_trace_summary(
         [{"patchTrace": {"status": "rejected", "reason": "one_reason"}}]
     )
-    nested_patch = hardening_module._patch_trace_summary(
+    nested_patch = operations_module._patch_trace_summary(
         [
             {
                 "rawOutput": {
@@ -1227,7 +1356,7 @@ def test_trace_summary_counts_direct_dict_trace_once_and_ignores_nested_raw_payl
             }
         ]
     )
-    nested_rule = hardening_module._rule_trace_summary(
+    nested_rule = operations_module._rule_trace_summary(
         [
             {
                 "rawOutput": {
@@ -1256,7 +1385,7 @@ def test_trace_summary_counts_direct_dict_trace_once_and_ignores_nested_raw_payl
 
 
 def test_trace_summary_drops_secret_shaped_reason_codes():
-    summary = hardening_module._rule_trace_summary(
+    summary = operations_module._rule_trace_summary(
         [
             {
                 "ruleTrace": [
@@ -1325,6 +1454,7 @@ def test_failed_run_settlement_report_ignores_unrelated_artifact_trace_metadata(
 
     assert report == {
         "total": 0,
+        "truncated": False,
         "patchRejectionReasonCounts": [],
         "ruleFailureReasonCounts": [],
         "ruleFailureStatusCounts": [],
@@ -1350,14 +1480,15 @@ def test_failed_run_settlement_report_ignores_unrelated_artifact_trace_metadata(
     }
 
 
-def test_hardening_diagnostics_handles_uninitialized_tables_safely(tmp_path):
+def test_operational_diagnostics_handles_uninitialized_tables_safely(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'uninitialized.db'}")
 
-    report = build_hardening_diagnostics(engine)
+    report = build_operational_reports(engine)
 
     assert report == {
         "sessions": {
             "total": 0,
+            "truncated": False,
             "active": 0,
             "stalled": 0,
             "byStage": {},
@@ -1376,6 +1507,7 @@ def test_hardening_diagnostics_handles_uninitialized_tables_safely(tmp_path):
         },
         "build": {
             "total": 0,
+            "truncated": False,
             "reasonCounts": [],
             "blockedBuilds": [],
             "playability": {
@@ -1391,9 +1523,15 @@ def test_hardening_diagnostics_handles_uninitialized_tables_safely(tmp_path):
                 "topObligations": [],
             },
         },
-        "prepare": {"total": 0, "reasonCounts": [], "stalledPrepare": []},
+        "prepare": {
+            "total": 0,
+            "truncated": False,
+            "reasonCounts": [],
+            "stalledPrepare": [],
+        },
         "run": {
             "total": 0,
+            "truncated": False,
             "patchRejectionReasonCounts": [],
             "ruleFailureReasonCounts": [],
             "ruleFailureStatusCounts": [],

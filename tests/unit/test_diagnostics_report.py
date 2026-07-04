@@ -197,7 +197,7 @@ def test_diagnostics_report_exposes_disabled_model_response_cache():
     assert report["checks"]["model"]["responseCacheEnabled"] is False
 
 
-def test_build_diagnostics_report_includes_redacted_hardening_section(tmp_path):
+def test_build_diagnostics_report_includes_redacted_operations_section(tmp_path):
     settings = Settings(
         trpg_db_url=f"sqlite:///{tmp_path / 'diag.db'}",
         model_provider="fake",
@@ -206,12 +206,12 @@ def test_build_diagnostics_report_includes_redacted_hardening_section(tmp_path):
 
     report = build_diagnostics_report(settings)
 
-    assert "hardening" in report
-    assert set(report["hardening"]) >= {"build", "prepare", "run", "sessions"}
-    assert str(tmp_path) not in json.dumps(report["hardening"], ensure_ascii=False)
+    assert "operations" in report
+    assert set(report["operations"]) >= {"build", "prepare", "run", "sessions"}
+    assert str(tmp_path) not in json.dumps(report["operations"], ensure_ascii=False)
 
 
-def test_build_diagnostics_report_includes_playability_hardening_summary(tmp_path):
+def test_build_diagnostics_report_includes_playability_operations_summary(tmp_path):
     db_path = tmp_path / "diag-playability.db"
     engine = create_sqlite_engine(f"sqlite:///{db_path}")
     create_tables(engine)
@@ -258,7 +258,7 @@ def test_build_diagnostics_report_includes_playability_hardening_summary(tmp_pat
 
     report = build_diagnostics_report(settings)
 
-    assert report["hardening"]["build"]["playability"] == {
+    assert report["operations"]["build"]["playability"] == {
         "missingContracts": 1,
         "missingGraphs": 1,
         "staleReports": 0,
@@ -270,7 +270,7 @@ def test_build_diagnostics_report_includes_playability_hardening_summary(tmp_pat
         "affectedUnits": 0,
         "topObligations": [],
     }
-    serialized = json.dumps(report["hardening"], ensure_ascii=False)
+    serialized = json.dumps(report["operations"], ensure_ascii=False)
     for sentinel in (
         "NeverLeak",
         "F:\\secret",
@@ -360,6 +360,7 @@ def test_diagnostics_report_includes_stage_session_counts_without_content(tmp_pa
 
     assert report["stageSessions"] == {
         "total": 1,
+        "truncated": False,
         "active": 1,
         "byStage": {"prepare-world": 1},
         "buildWorkbench": {
@@ -535,6 +536,7 @@ def test_diagnostics_report_handles_uninitialized_stage_session_tables(tmp_path)
 
     assert report["stageSessions"] == {
         "total": 0,
+        "truncated": False,
         "active": 0,
         "byStage": {},
         "buildWorkbench": {

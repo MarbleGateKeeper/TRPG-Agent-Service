@@ -7,7 +7,11 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.engine import Engine
 
 from trpg_service.config import Settings, resolve_web_search_openai_config
-from trpg_service.hardening_diagnostics import build_hardening_diagnostics
+from trpg_service.operational_reports import build_operational_reports
+from trpg_service.stage_sessions.conversation_health import (
+    DEFAULT_SUMMARY_RECOMMENDED_THRESHOLD,
+    DEFAULT_SUMMARY_REQUIRED_THRESHOLD,
+)
 from trpg_service.storage.db import create_sqlite_engine, session_scope
 from trpg_service.storage.models import (
     InboundQueueRecord,
@@ -25,6 +29,7 @@ OPENAI_COMPATIBLE_PROVIDERS = {
     "deepseek",
     "packyapi",
 }
+_MAX_DIAGNOSTIC_SESSION_ITEMS = 50
 
 
 def build_diagnostics_report(settings: Settings) -> dict[str, Any]:
@@ -41,7 +46,7 @@ def build_diagnostics_report(settings: Settings) -> dict[str, Any]:
         "stageSessions": build_stage_session_diagnostics(
             create_sqlite_engine(settings.trpg_db_url)
         ),
-        "hardening": build_hardening_diagnostics(
+        "operations": build_operational_reports(
             create_sqlite_engine(settings.trpg_db_url)
         ),
     }
@@ -150,6 +155,13 @@ def build_stage_session_diagnostics(engine: Engine) -> dict[str, Any]:
                 )
                 for stage_session in stage_sessions
             ]
+            session_rows = list(
+                zip(
+                    stage_sessions,
+                    workspace_summaries,
+                    strict=True,
+                )
+            )[-_MAX_DIAGNOSTIC_SESSION_ITEMS:]
             sessions = [
                 {
                     "id": stage_session["id"],
@@ -159,11 +171,7 @@ def build_stage_session_diagnostics(engine: Engine) -> dict[str, Any]:
                     "eventCount": int(events_by_session.get(stage_session["id"], 0)),
                     "workspace": workspace_summary,
                 }
-                for stage_session, workspace_summary in zip(
-                    stage_sessions,
-                    workspace_summaries,
-                    strict=True,
-                )
+                for stage_session, workspace_summary in session_rows
             ]
     except OperationalError:
         return _empty_stage_session_diagnostics()
@@ -175,6 +183,7 @@ def build_stage_session_diagnostics(engine: Engine) -> dict[str, Any]:
 
     return {
         "total": len(stage_sessions),
+        "truncated": len(stage_sessions) > _MAX_DIAGNOSTIC_SESSION_ITEMS,
         "active": sum(
             1 for stage_session in stage_sessions if stage_session["status"] == "active"
         ),
@@ -238,6 +247,7 @@ def build_stage_session_diagnostics(engine: Engine) -> dict[str, Any]:
 def _empty_stage_session_diagnostics() -> dict[str, Any]:
     return {
         "total": 0,
+        "truncated": False,
         "active": 0,
         "byStage": {},
         "buildWorkbench": _empty_build_workbench_status_summary(),
@@ -349,8 +359,8 @@ def _summary_pressure_summary(workspace: dict, inbound_events: list[dict]) -> di
     return {
         "totalInboundEvents": len(inbound_ids),
         "unsummarizedInboundEvents": unsummarized,
-        "summaryRecommended": unsummarized >= 6,
-        "summaryRequired": unsummarized >= 10,
+        "summaryRecommended": unsummarized >= DEFAULT_SUMMARY_RECOMMENDED_THRESHOLD,
+        "summaryRequired": unsummarized >= DEFAULT_SUMMARY_REQUIRED_THRESHOLD,
     }
 
 
