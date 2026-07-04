@@ -114,6 +114,34 @@ def test_cache_key_includes_max_output_tokens():
     assert cache_key_for_request(base) != cache_key_for_request(different_output_cap)
 
 
+def test_cache_evicts_beyond_capacity():
+    cache = InMemoryModelResponseCache(capacity=4)
+    responses = [
+        ModelResponse(text=f"response-{index}", raw={"index": index})
+        for index in range(5)
+    ]
+
+    for index, response in enumerate(responses):
+        cache.set(f"key-{index}", response)
+
+    assert cache.get("key-0") is None
+    assert cache.get("key-1").text == "response-1"
+    assert cache.get("key-4").text == "response-4"
+
+
+def test_cache_hit_marks_entry_as_recent():
+    cache = InMemoryModelResponseCache(capacity=2)
+    cache.set("key-0", ModelResponse(text="first", raw={}))
+    cache.set("key-1", ModelResponse(text="second", raw={}))
+
+    assert cache.get("key-0").text == "first"
+    cache.set("key-2", ModelResponse(text="third", raw={}))
+
+    assert cache.get("key-1") is None
+    assert cache.get("key-0").text == "first"
+    assert cache.get("key-2").text == "third"
+
+
 @pytest.mark.asyncio
 async def test_cached_provider_preserves_native_tool_calls_on_cache_hits():
     inner = ToolCallProvider()

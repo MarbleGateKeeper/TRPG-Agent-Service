@@ -89,6 +89,11 @@ class InstrumentedModelProvider:
         self.metrics.record_completed(request, response)
         return response
 
+    async def aclose(self) -> None:
+        close = getattr(self.inner, "aclose", None)
+        if callable(close):
+            await close()
+
 
 def _purpose(request: ModelRequest) -> str:
     return str(request.purpose or "unknown")

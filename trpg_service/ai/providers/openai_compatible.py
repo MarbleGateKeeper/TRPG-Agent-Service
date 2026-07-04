@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import httpx
@@ -7,6 +8,9 @@ from trpg_service.ai.providers.base import ModelRequest, ModelResponse, ModelToo
 
 class ModelProviderError(RuntimeError):
     pass
+
+
+_RETRY_DELAYS_SEC = (0.5, 2.0)
 
 
 class OpenAICompatibleProvider:
@@ -23,6 +27,7 @@ class OpenAICompatibleProvider:
         self.model = model
         self.timeout_sec = timeout_sec
         self.transport = transport
+        self._client: httpx.AsyncClient | None = None
 
     def build_payload(self, request: ModelRequest) -> dict:
         payload = {
@@ -51,18 +56,7 @@ class OpenAICompatibleProvider:
         return payload
 
     async def complete(self, request: ModelRequest) -> ModelResponse:
-        async with httpx.AsyncClient(
-            timeout=self.timeout_sec,
-            transport=self.transport,
-        ) as client:
-            try:
-                response = await client.post(
-                    f"{self.base_url}/chat/completions",
-                    headers={"Authorization": f"Bearer {self.api_key}"},
-                    json=self.build_payload(request),
-                )
-            except httpx.HTTPError as exc:
-                raise ModelProviderError(f"OpenAI-compatible request failed: {exc}") from exc
+        response = await self._post_with_retries(request)
         if response.status_code >= 400:
             raise ModelProviderError(
                 f"OpenAI-compatible provider HTTP {response.status_code}: "
@@ -81,6 +75,40 @@ class OpenAICompatibleProvider:
             )
         usage = data.get("usage") if isinstance(data.get("usage"), dict) else None
         return ModelResponse(text=text, tool_calls=tool_calls, raw=data, usage=usage)
+
+    async def _post_with_retries(self, request: ModelRequest) -> httpx.Response:
+        for attempt in range(len(_RETRY_DELAYS_SEC) + 1):
+            try:
+                response = await self._client_for_requests().post(
+                    f"{self.base_url}/chat/completions",
+                    headers={"Authorization": f"Bearer {self.api_key}"},
+                    json=self.build_payload(request),
+                )
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                if attempt < len(_RETRY_DELAYS_SEC):
+                    await asyncio.sleep(_RETRY_DELAYS_SEC[attempt])
+                    continue
+                raise ModelProviderError(f"OpenAI-compatible request failed: {exc}") from exc
+            if _retryable_status(response.status_code) and attempt < len(_RETRY_DELAYS_SEC):
+                await asyncio.sleep(_RETRY_DELAYS_SEC[attempt])
+                continue
+            return response
+        raise AssertionError("unreachable retry loop exit")
+
+    def _client_for_requests(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                timeout=self.timeout_sec,
+                transport=self.transport,
+            )
+        return self._client
+
+    async def aclose(self) -> None:
+        if self._client is None:
+            return
+        client = self._client
+        self._client = None
+        await client.aclose()
 
 
 def _extract_assistant_message(data: dict) -> dict:
@@ -147,3 +175,7 @@ def _response_error_summary(response: httpx.Response) -> str:
         if isinstance(message, str) and message:
             return message[:500]
     return str(data)[:500]
+
+
+def _retryable_status(status_code: int) -> bool:
+    return status_code == 429 or status_code >= 500

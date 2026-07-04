@@ -102,6 +102,9 @@ async def _lifespan(app: FastAPI):
                 await stop_task
             except asyncio.CancelledError:
                 pass
+        close = getattr(getattr(app.state, "model_provider", None), "aclose", None)
+        if callable(close):
+            await close()
 
 
 async def _workbench_sweeper_loop(
@@ -144,6 +147,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         create_model_provider(settings),
         model_metrics,
     )
+    app.state.model_provider = model_provider
     app.state.model_metrics = model_metrics
     web_search_openai_config = resolve_web_search_openai_config(settings)
     web_searcher = ConfigurableWebSearcher(

@@ -1,3 +1,4 @@
+from collections import OrderedDict
 from copy import deepcopy
 from dataclasses import replace
 from hashlib import sha256
@@ -13,13 +14,18 @@ from trpg_service.ai.providers.base import (
 
 
 class InMemoryModelResponseCache:
-    def __init__(self):
-        self._responses: dict[str, ModelResponse] = {}
+    def __init__(self, capacity: int = 256):
+        if capacity < 1:
+            raise ValueError("cache capacity must be positive")
+        self.capacity = capacity
+        self._responses: OrderedDict[str, ModelResponse] = OrderedDict()
         self._lock = Lock()
 
     def get(self, key: str) -> ModelResponse | None:
         with self._lock:
             response = self._responses.get(key)
+            if response is not None:
+                self._responses.move_to_end(key)
         if response is None:
             return None
         return _copy_response(response)
@@ -27,6 +33,9 @@ class InMemoryModelResponseCache:
     def set(self, key: str, response: ModelResponse) -> None:
         with self._lock:
             self._responses[key] = _copy_response(response)
+            self._responses.move_to_end(key)
+            while len(self._responses) > self.capacity:
+                self._responses.popitem(last=False)
 
 
 class CachedModelProvider:
@@ -48,6 +57,11 @@ class CachedModelProvider:
         response = await self.inner.complete(request)
         self.cache.set(key, response)
         return _with_cache_metadata(response, key=key, hit=False)
+
+    async def aclose(self) -> None:
+        close = getattr(self.inner, "aclose", None)
+        if callable(close):
+            await close()
 
 
 def cache_key_for_request(request: ModelRequest) -> str:

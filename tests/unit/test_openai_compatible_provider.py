@@ -9,6 +9,14 @@ from trpg_service.ai.providers.openai_compatible import (
 )
 
 
+def _chat_response(text: str = "ok", *, request: httpx.Request | None = None) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={"choices": [{"message": {"role": "assistant", "content": text}}]},
+        request=request,
+    )
+
+
 @pytest.mark.asyncio
 async def test_fake_provider_returns_configured_text():
     provider = FakeModelProvider({"run": "〔公开〕hello"})
@@ -157,6 +165,112 @@ async def test_openai_provider_preserves_usage_from_response():
     response = await provider.complete(ModelRequest(purpose="run", messages=[]))
 
     assert response.usage == {"prompt_tokens": 42, "completion_tokens": 7}
+
+
+@pytest.mark.asyncio
+async def test_openai_provider_reuses_async_client_across_calls(monkeypatch):
+    constructed_clients = []
+
+    class CountingAsyncClient:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.closed = False
+            constructed_clients.append(self)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback):
+            await self.aclose()
+
+        async def post(self, url, **kwargs):
+            return _chat_response(request=httpx.Request("POST", url))
+
+        async def aclose(self):
+            self.closed = True
+
+    monkeypatch.setattr(httpx, "AsyncClient", CountingAsyncClient)
+    provider = OpenAICompatibleProvider(
+        base_url="https://api.example.test/v1",
+        api_key="key",
+        model="model-a",
+    )
+
+    await provider.complete(ModelRequest(purpose="run", messages=[]))
+    await provider.complete(ModelRequest(purpose="run", messages=[]))
+    await provider.aclose()
+
+    assert len(constructed_clients) == 1
+    assert constructed_clients[0].closed is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_code", [429, 503])
+async def test_openai_provider_retries_transient_http_errors(status_code, monkeypatch):
+    requests = []
+
+    async def fast_sleep(_delay):
+        return None
+
+    monkeypatch.setattr(
+        "trpg_service.ai.providers.openai_compatible.asyncio.sleep",
+        fast_sleep,
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(
+                status_code,
+                json={"error": {"message": "try again"}},
+                request=request,
+            )
+        return _chat_response("recovered", request=request)
+
+    provider = OpenAICompatibleProvider(
+        base_url="https://api.example.test/v1",
+        api_key="key",
+        model="model-a",
+        transport=httpx.MockTransport(handler),
+    )
+
+    response = await provider.complete(ModelRequest(purpose="run", messages=[]))
+
+    assert response.text == "recovered"
+    assert len(requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_openai_provider_does_not_retry_non_transient_http_errors(monkeypatch):
+    requests = []
+
+    async def fast_sleep(_delay):
+        return None
+
+    monkeypatch.setattr(
+        "trpg_service.ai.providers.openai_compatible.asyncio.sleep",
+        fast_sleep,
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            400,
+            json={"error": {"message": "bad request"}},
+            request=request,
+        )
+
+    provider = OpenAICompatibleProvider(
+        base_url="https://api.example.test/v1",
+        api_key="key",
+        model="model-a",
+        transport=httpx.MockTransport(handler),
+    )
+
+    with pytest.raises(ModelProviderError, match="HTTP 400.*bad request"):
+        await provider.complete(ModelRequest(purpose="run", messages=[]))
+
+    assert len(requests) == 1
 
 
 @pytest.mark.asyncio
