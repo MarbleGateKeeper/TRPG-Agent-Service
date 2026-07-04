@@ -146,6 +146,7 @@ class RunTurnRunner:
         rule_resolver: Callable[[dict], dict] | None = None,
         prompt_builder: RunTurnPromptBuilder | None = None,
         tokenizer: Tokenizer | None = None,
+        budget: RuntimeContextBudget | None = None,
     ):
         self.provider = provider
         self.material_reader = material_reader
@@ -153,6 +154,7 @@ class RunTurnRunner:
         self.rule_resolver = rule_resolver
         self.prompt_builder = prompt_builder or RunTurnPromptBuilder()
         self.tokenizer = tokenizer or ProviderTokenizer(provider)
+        self.budget = budget
 
     async def run_turn(
         self,
@@ -199,7 +201,7 @@ class RunTurnRunner:
         current_run_state = (
             load_run_state(current_run_state_path) if current_run_state_path is not None else None
         )
-        budget = RuntimeContextBudget()
+        budget = self.budget or RuntimeContextBudget()
         resolved_context, prompt_messages, prompt_measurement = self._bounded_run_prompt(
             run_id=run_id,
             input_artifact_ids=input_artifact_ids,

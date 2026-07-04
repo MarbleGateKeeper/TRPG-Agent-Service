@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     run_openai_model: str = ""
     run_openai_timeout_sec: float | None = None
     model_response_cache_enabled: bool = True
+    model_context_window_tokens: int = 0
 
     web_search_provider: str = "bridge"
     web_search_endpoint_url: str = ""

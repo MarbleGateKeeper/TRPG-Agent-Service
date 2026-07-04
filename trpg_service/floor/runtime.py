@@ -24,6 +24,8 @@ from trpg_service.floor.outbox import Outbox
 from trpg_service.floor.run_commands import RunCommandController
 from trpg_service.floor.run_settlement import RunSettlementController
 from trpg_service.runners.run_state_validation import RunStateInvariantContext
+from trpg_service.runners.runtime_context import RuntimeContextBudget
+from trpg_service.runners.tokenizer import ProviderTokenizer, Tokenizer
 from trpg_service.floor.safety_pause import (
     RunControlState,
     SafetyPauseController,
@@ -203,6 +205,8 @@ class FloorRuntime:
     artifact_path_resolver: Callable[[str], Path | None] | None = None
     material_reader: Callable[[dict], dict] | None = None
     web_searcher: Callable[[dict], dict] | None = None
+    run_budget: RuntimeContextBudget | None = None
+    run_tokenizer: Tokenizer | None = None
     run_state_store: RunStateStore | None = None
     stage_session_service: StageSessionService | None = None
     build_workbench_session_service: BuildWorkbenchSessionService | None = None
@@ -253,6 +257,11 @@ class FloorRuntime:
         if self.run_state_store is None:
             return None
         return getattr(self.run_state_store, "engine", None)
+
+    def _run_turn_tokenizer(self) -> Tokenizer:
+        if self.run_tokenizer is None:
+            self.run_tokenizer = ProviderTokenizer(self.provider)
+        return self.run_tokenizer
 
     def _persist_run_controls(self, run_id: str) -> None:
         engine = self._run_controls_engine()
@@ -1181,6 +1190,8 @@ class FloorRuntime:
             run_state_store=self.run_state_store,
             material_reader=self.material_reader,
             web_searcher=self.web_searcher,
+            run_budget=self.run_budget,
+            run_tokenizer=self._run_turn_tokenizer(),
             artifact_path_resolver=self.artifact_path_resolver,
             seats=self.seats,
             run_controls=self.run_controls,

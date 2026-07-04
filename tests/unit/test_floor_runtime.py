@@ -12,6 +12,7 @@ from trpg_service.floor.runtime import FloorRuntime, RuntimeContext
 from trpg_service.runners.locks import RunLockRegistry
 from trpg_service.runners.numeric_fallback import SeedMaterial, resolve_numeric
 from trpg_service.runners.run_turn_output import RunTurnOutput
+from trpg_service.runners.tokenizer import TokenCount
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.repositories import (
@@ -72,6 +73,36 @@ class SequentialProvider:
         self.requests.append(request)
         index = min(len(self.requests) - 1, len(self.response_texts) - 1)
         return ModelResponse(text=self.response_texts[index])
+
+
+class UsageReportingProvider:
+    def __init__(self, usage_prompt_tokens: int):
+        self.requests = []
+        self.usage_prompt_tokens = usage_prompt_tokens
+
+    async def complete(self, request):
+        self.requests.append(request)
+        return ModelResponse(
+            text="〔公开〕settled.",
+            usage={"prompt_tokens": self.usage_prompt_tokens},
+        )
+
+
+class StableCountingTokenizer:
+    def __init__(self):
+        self.calibration_factor = 1.0
+        self.calibration_calls = []
+
+    def count(self, value):
+        return TokenCount(
+            tokens=1000,
+            method="stable_test_tokenizer",
+            calibration_factor=self.calibration_factor,
+        )
+
+    def calibrate(self, *, reported: int, estimated: int) -> None:
+        self.calibration_calls.append({"reported": reported, "estimated": estimated})
+        self.calibration_factor = reported / estimated
 
 
 class FailingProvider:
@@ -1340,6 +1371,31 @@ async def test_clear_natural_language_settle_request_settles_batch():
     assert [action["action"] for action in actions] == ["send_group_msg", "send_private_msg"]
     assert actions[0]["params"]["message"] == "The room answers."
     assert actions[1]["params"]["message"] == "You feel watched."
+
+
+@pytest.mark.asyncio
+async def test_tokenizer_calibration_survives_across_settles():
+    tokenizer = StableCountingTokenizer()
+    provider = UsageReportingProvider(usage_prompt_tokens=1500)
+    runtime = FloorRuntime(
+        provider=provider,
+        run_tokenizer=tokenizer,
+    )
+
+    await runtime.handle_event(group_message("I inspect the door.", user_id=200, message_id=4101))
+    first_actions = await runtime.handle_event(group_message("/go", user_id=200, message_id=4102))
+    await runtime.handle_event(group_message("I inspect the arch.", user_id=200, message_id=4103))
+    second_actions = await runtime.handle_event(group_message("/go", user_id=200, message_id=4104))
+
+    assert first_actions[0]["params"]["message"] == "settled."
+    assert second_actions[0]["params"]["message"] == "settled."
+    assert len(provider.requests) == 2
+    assert tokenizer.calibration_calls == [
+        {"reported": 1500, "estimated": 1000},
+        {"reported": 1500, "estimated": 1000},
+    ]
+    assert runtime.run_tokenizer is tokenizer
+    assert runtime.run_tokenizer.calibration_factor == 1.5
 
 
 @pytest.mark.asyncio

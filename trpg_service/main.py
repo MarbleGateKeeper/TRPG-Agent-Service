@@ -35,6 +35,7 @@ from trpg_service.floor.pacing import GmPacingArbiter, ModelPacingArbiter
 from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.floor.worker import ConversationWorker, ConversationWorkerScheduler
 from trpg_service.materials import ConfigurableWebSearcher
+from trpg_service.runners.runtime_context import budget_from_context_window
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
 from trpg_service.stage_sessions.build_ledger_tools import StageBuildLedgerTools
 from trpg_service.stage_sessions.build_tools import StageBuildTools
@@ -194,6 +195,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ),
         material_reader=lambda request: stage_material_tools.read_material(request, {}),
         web_searcher=web_searcher.search,
+        run_budget=budget_from_context_window(settings.model_context_window_tokens),
         run_state_store=DatabaseRunStateStore(app.state.engine, settings.trpg_artifact_root),
         stage_session_service=app.state.stage_session_service,
         build_workbench_session_service=app.state.build_workbench_session_service,

@@ -95,6 +95,25 @@ def test_runtime_context_budget_defaults_are_hard_limits():
     assert budget.max_output_tokens == 1500
 
 
+def test_budget_derives_from_context_window():
+    from trpg_service.runners.runtime_context import budget_from_context_window
+
+    budget = budget_from_context_window(128_000)
+
+    assert budget.max_prompt_tokens == 76_800
+    assert budget.max_context_tokens == 57_600
+    assert budget.max_member_tokens == 7_200
+    assert budget.max_output_tokens == 4_000
+    assert budget.max_recent_log_entries == 8
+    assert budget.max_tool_rounds == 3
+
+
+def test_budget_zero_window_returns_defaults():
+    from trpg_service.runners.runtime_context import budget_from_context_window
+
+    assert budget_from_context_window(0) == RuntimeContextBudget()
+
+
 def test_budget_exposes_max_output_tokens():
     budget = RuntimeContextBudget()
 

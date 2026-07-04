@@ -67,6 +67,19 @@ class RuntimeContextBudget:
         }
 
 
+def budget_from_context_window(context_window_tokens: int) -> RuntimeContextBudget:
+    if context_window_tokens <= 0:
+        return RuntimeContextBudget()
+    max_prompt_tokens = int(context_window_tokens * 0.6)
+    max_context_tokens = int(max_prompt_tokens * 0.75)
+    return RuntimeContextBudget(
+        max_prompt_tokens=max_prompt_tokens,
+        max_context_tokens=max_context_tokens,
+        max_member_tokens=max(1200, max_context_tokens // 8),
+        max_output_tokens=min(4000, max(1500, context_window_tokens // 32)),
+    )
+
+
 @dataclass(frozen=True)
 class RuntimeContextRequest:
     run_id: str
