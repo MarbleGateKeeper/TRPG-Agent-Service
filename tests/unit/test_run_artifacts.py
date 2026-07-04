@@ -44,7 +44,9 @@ from trpg_service.storage.run_artifacts import (
     register_next_run_after_turn,
 )
 
-KEEP_WINDOW = RuntimeContextBudget().max_recent_log_entries
+APPEND_KEEP_WINDOW = RuntimeContextBudget().max_recent_log_entries
+HISTORY_KEEP_WINDOW = 40
+KEEP_WINDOW = APPEND_KEEP_WINDOW
 DOCUMENTED_CEILING_BYTES = 20_000
 
 
@@ -578,7 +580,7 @@ def test_long_campaign_stays_bounded(
     )
 
     final_artifact = None
-    for turn in range(1, 41):
+    for turn in range(1, HISTORY_KEEP_WINDOW + 2):
         result = register_next_run_after_turn(
             session=db_session,
             artifact_root=artifact_root,
@@ -617,19 +619,19 @@ def test_long_campaign_stays_bounded(
 
     assert final_artifact is not None
     package = read_run_package(final_artifact.path)
-    assert len(package["public_log"]) <= KEEP_WINDOW
-    assert len(package["gm_state"]["sessionLog"]) <= KEEP_WINDOW
-    assert len(package["rule_trace"]) <= KEEP_WINDOW
-    assert len(package["gm_state"]["ruleTraceLog"]) <= KEEP_WINDOW
+    assert len(package["public_log"]) <= HISTORY_KEEP_WINDOW
+    assert len(package["gm_state"]["sessionLog"]) <= HISTORY_KEEP_WINDOW
+    assert len(package["rule_trace"]) <= HISTORY_KEEP_WINDOW
+    assert len(package["gm_state"]["ruleTraceLog"]) <= HISTORY_KEEP_WINDOW
     with ZipFile(_resolve_test_artifact_path(final_artifact.path)) as archive:
         names = archive.namelist()
         private_log = json.loads(archive.read("private/seat-s1-log.json").decode("utf-8"))
-    assert len(private_log) <= KEEP_WINDOW
+    assert len(private_log) <= HISTORY_KEEP_WINDOW
     assert any("history-summary" in name for name in names)
     assert package["history_summary"] is not None
     assert package["history_summary"]["memberId"] == "run.history-summary"
-    assert package["history_summary"]["coversTurns"] == {"from": 1, "to": 32}
-    assert package["history_summary"]["keptRawFrom"] == 33
+    assert package["history_summary"]["coversTurns"] == {"from": 1, "to": 1}
+    assert package["history_summary"]["keptRawFrom"] == 2
     assert package["history_summary"]["method"] == "extractive"
     assert package["history_summary"]["summaryTokens"] > 0
     assert len(package["public_state_text"]) < DOCUMENTED_CEILING_BYTES
@@ -647,6 +649,61 @@ def test_long_campaign_stays_bounded(
     assert all(rule["audience"] != "group" for rule in summary_rules)
     audit_profile = metadata["ai_index"]["readProfiles"]["audit"]
     assert "run.history-summary" in audit_profile["readFirst"]
+
+
+def test_log_keep_window_decoupled_from_prompt_window(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
+
+    final_artifact = None
+    for turn in range(1, 21):
+        result = register_next_run_after_turn(
+            session=db_session,
+            artifact_root=artifact_root,
+            run_id=run.id,
+            messages=[
+                {
+                    "seat": "s1",
+                    "channel": "public",
+                    "text": f"Window input turn {turn}",
+                    "messageId": f"m_window_{turn}",
+                }
+            ],
+            envelopes=[AudienceEnvelope(kind="public", text=f"Window outcome {turn}")],
+        )
+        final_artifact = persisted_artifact(db_session, result)
+
+    assert final_artifact is not None
+    package = read_run_package(final_artifact.path)
+    assert len(package["public_log"]) == 20
+    assert len(package["gm_state"]["sessionLog"]) == 20
+    assert package["history_summary"] is None
+
+    for turn in range(21, HISTORY_KEEP_WINDOW + 2):
+        result = register_next_run_after_turn(
+            session=db_session,
+            artifact_root=artifact_root,
+            run_id=run.id,
+            messages=[
+                {
+                    "seat": "s1",
+                    "channel": "public",
+                    "text": f"Window input turn {turn}",
+                    "messageId": f"m_window_{turn}",
+                }
+            ],
+            envelopes=[AudienceEnvelope(kind="public", text=f"Window outcome {turn}")],
+        )
+        final_artifact = persisted_artifact(db_session, result)
+
+    package = read_run_package(final_artifact.path)
+    assert len(package["public_log"]) == HISTORY_KEEP_WINDOW
+    assert len(package["gm_state"]["sessionLog"]) == HISTORY_KEEP_WINDOW
+    assert package["history_summary"]["coversTurns"] == {"from": 1, "to": 1}
+    assert package["history_summary"]["rawKeptFrom"]["sessionLog"] == 2
 
 
 def test_non_log_append_roots_are_compacted_with_audit_member(
@@ -750,6 +807,95 @@ def test_non_log_append_roots_are_compacted_with_audit_member(
     assert (
         "audit.run-state-compaction"
         in metadata["ai_index"]["readProfiles"]["audit"]["readFirst"]
+    )
+
+
+def test_content_extensions_never_compacted(db_session, tmp_path):
+    content_extensions = [
+        {"id": f"extension-{index}", "kind": "clue", "text": f"Extension {index}"}
+        for index in range(12)
+    ]
+    _run, artifact = create_run_from_state(
+        db_session,
+        tmp_path,
+        base_run_state(contentExtensions=content_extensions),
+    )
+
+    package = read_run_package(artifact.path)
+
+    assert package["gm_state"]["contentExtensions"] == content_extensions
+    audit = package["run_state_compaction"]
+    if audit is not None:
+        assert all(
+            record["root"] != "contentExtensions"
+            for record in audit["compactedRoots"]
+        )
+
+
+def test_folded_pending_and_foreshadow_enter_state_highlights(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
+    pending = [
+        {
+            "id": f"pending-{index}",
+            "kind": "thread",
+            "status": "open",
+            "text": f"Pending folded thread {index}",
+        }
+        for index in range(12)
+    ]
+    foreshadow = [
+        {
+            "id": f"foreshadow-{index}",
+            "status": "planted",
+            "text": f"Foreshadow folded omen {index}",
+        }
+        for index in range(12)
+    ]
+
+    result = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[
+            {
+                "seat": "s1",
+                "channel": "public",
+                "text": "Seed folded memory roots.",
+                "messageId": "m_fold_memory_roots",
+            }
+        ],
+        envelopes=[AudienceEnvelope(kind="public", text="The roots are recorded.")],
+        run_state_patch={
+            "edits": [
+                *(
+                    {"op": "add", "path": "pending", "value": entry}
+                    for entry in pending
+                ),
+                *(
+                    {"op": "add", "path": "foreshadowState", "value": entry}
+                    for entry in foreshadow
+                ),
+            ]
+        },
+    )
+    artifact = persisted_artifact(db_session, result)
+    package = read_run_package(artifact.path)
+
+    assert package["gm_state"]["pending"] == pending[-APPEND_KEEP_WINDOW:]
+    assert package["gm_state"]["foreshadowState"] == foreshadow[-APPEND_KEEP_WINDOW:]
+    highlights = package["history_summary"]["stateHighlights"]
+    assert any(
+        "Folded pending:" in highlight and "Pending folded thread 0" in highlight
+        for highlight in highlights
+    )
+    assert any(
+        "Folded foreshadowState:" in highlight
+        and "Foreshadow folded omen 0" in highlight
+        for highlight in highlights
     )
 
 
@@ -1075,7 +1221,8 @@ def test_history_summary_records_per_log_raw_boundaries_for_dense_logs(
     )
 
     final_artifact = None
-    for turn in range(1, 13):
+    total_turns = HISTORY_KEEP_WINDOW + 5
+    for turn in range(1, total_turns + 1):
         result = register_next_run_after_turn(
             session=db_session,
             artifact_root=artifact_root,
@@ -1120,34 +1267,30 @@ def test_history_summary_records_per_log_raw_boundaries_for_dense_logs(
     with ZipFile(_resolve_test_artifact_path(final_artifact.path)) as archive:
         private_log = json.loads(archive.read("private/seat-s1-log.json").decode("utf-8"))
 
-    assert len(package["public_log"]) <= KEEP_WINDOW
-    assert len(package["rule_trace"]) <= KEEP_WINDOW
-    assert len(private_log) <= KEEP_WINDOW
+    assert len(package["public_log"]) <= HISTORY_KEEP_WINDOW
+    assert len(package["rule_trace"]) <= HISTORY_KEEP_WINDOW
+    assert len(private_log) <= HISTORY_KEEP_WINDOW
     history_summary = package["history_summary"]
     assert history_summary is not None
     assert history_summary["rawKeptFrom"]["sessionLog"] == package["public_log"][0]["seq"]
     assert history_summary["rawKeptFrom"]["ruleTraceLog"] == package["rule_trace"][0]["seq"]
     assert history_summary["rawKeptFrom"]["privateLogs"]["s1"] == private_log[0]["seq"]
-    assert history_summary["rawKeptFrom"] == {
-        "sessionLog": 5,
-        "ruleTraceLog": 10,
-        "privateLogs": {"s1": 9},
-    }
-    assert history_summary["keptRawFrom"] == 5
+    assert history_summary["rawKeptFrom"]["sessionLog"] == 6
+    assert history_summary["keptRawFrom"] == 6
     assert history_summary["foldedLogs"]["sessionLog"] == {
-        "count": 4,
+        "count": total_turns - HISTORY_KEEP_WINDOW,
         "from": 1,
-        "to": 4,
+        "to": 5,
     }
     assert history_summary["foldedLogs"]["ruleTraceLog"] == {
-        "count": 28,
+        "count": total_turns * 3 - HISTORY_KEEP_WINDOW,
         "from": 1,
-        "to": 10,
+        "to": 32,
     }
     assert history_summary["foldedLogs"]["privateLogs"]["s1"] == {
-        "count": 16,
+        "count": total_turns * 2 - HISTORY_KEEP_WINDOW,
         "from": 1,
-        "to": 8,
+        "to": 25,
     }
 
 
@@ -1181,7 +1324,7 @@ def test_history_summary_redacts_local_paths_from_recap_and_highlights(
     )
 
     final_artifact = None
-    for turn in range(1, 11):
+    for turn in range(1, HISTORY_KEEP_WINDOW + 2):
         if turn == 1:
             public_text = windows_recap_path
         elif turn == 2:

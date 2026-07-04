@@ -42,7 +42,6 @@ from trpg_service.runners.numeric_fallback_trace import (
 from trpg_service.runners.content_extensions import validate_content_extensions
 from trpg_service.runners.rule_abi import RuleAbi, load_rule_abis_from_package
 from trpg_service.runners.rule_routing import numeric_fallback_routing
-from trpg_service.runners.runtime_context import RuntimeContextBudget
 from trpg_service.runners.run_state_patch import apply_run_state_patch
 from trpg_service.runners.run_state_validation import (
     DefaultRangePolicy,
@@ -79,13 +78,15 @@ class PersistTurnResult:
     replay_actions: tuple[dict, ...] = ()
 
 
-_RUN_HISTORY_KEEP_WINDOW = RuntimeContextBudget().max_recent_log_entries
-_RUN_STATE_APPEND_KEEP_WINDOW = RuntimeContextBudget().max_recent_log_entries
+_RUN_HISTORY_KEEP_WINDOW = 40
+_RUN_STATE_APPEND_KEEP_WINDOW = 8
 _RUN_STATE_COMPACTED_ROOTS = (
     "pending",
     "focusMemory",
     "foreshadowState",
-    "contentExtensions",
+)
+_RUN_STATE_FOLDED_HIGHLIGHT_ROOTS = frozenset(
+    {"pending", "focusMemory", "foreshadowState"}
 )
 _RUN_STATE_RECURSIVE_COMPACT_PREFIXES = (
     ("worldState", "overlay"),
@@ -1049,22 +1050,25 @@ def _bounded_history_recaps(
     ]
 
 
-def _history_state_highlights(run_state: dict) -> dict:
-    highlights: dict[str, object] = {}
+def _history_state_highlights(run_state: dict) -> list[str]:
+    highlights: list[str] = []
     progress = run_state.get("campaignProgress")
     if isinstance(progress, dict):
         campaign_progress = _campaign_progress_highlight(progress)
         if campaign_progress:
-            highlights["campaignProgress"] = campaign_progress
+            highlights.append(f"Campaign progress: {campaign_progress}")
         open_threads = _open_thread_highlights(progress)
         if open_threads:
-            highlights["openThreads"] = open_threads
+            highlights.extend(f"Open thread: {thread}" for thread in open_threads)
     pending = run_state.get("pending")
-    if "openThreads" not in highlights and isinstance(pending, list):
+    if not any(line.startswith("Open thread:") for line in highlights) and isinstance(
+        pending,
+        list,
+    ):
         pending_threads = _compact_highlight_list(pending)
         if pending_threads:
-            highlights["openThreads"] = pending_threads
-    return _safe_history_highlights(highlights)
+            highlights.extend(f"Open thread: {thread}" for thread in pending_threads)
+    return _bounded_history_highlight_lines(highlights)
 
 
 def _campaign_progress_highlight(progress: dict) -> str | None:
@@ -1112,10 +1116,14 @@ def _compact_highlight_list(values: list) -> list[str]:
     return result
 
 
-def _safe_history_highlights(value) -> dict:
+def _safe_history_highlights(value) -> list[str]:
+    if isinstance(value, list):
+        return _bounded_history_highlight_lines(
+            item for item in value if isinstance(item, str)
+        )
     if not isinstance(value, dict):
-        return {}
-    result: dict[str, object] = {}
+        return []
+    result: list[str] = []
     campaign_progress = value.get("campaignProgress")
     if isinstance(campaign_progress, str):
         excerpt = _history_excerpt(
@@ -1123,12 +1131,22 @@ def _safe_history_highlights(value) -> dict:
             limit=_HISTORY_HIGHLIGHT_EXCERPT_CHARS,
         )
         if excerpt:
-            result["campaignProgress"] = excerpt
+            result.append(f"Campaign progress: {excerpt}")
     open_threads = value.get("openThreads")
     if isinstance(open_threads, list):
-        compact_threads = _compact_highlight_list(open_threads)
-        if compact_threads:
-            result["openThreads"] = compact_threads
+        result.extend(f"Open thread: {thread}" for thread in _compact_highlight_list(open_threads))
+    return _bounded_history_highlight_lines(result)
+
+
+def _bounded_history_highlight_lines(values) -> list[str]:
+    result: list[str] = []
+    for value in values:
+        excerpt = _history_excerpt(value, limit=_HISTORY_HIGHLIGHT_EXCERPT_CHARS)
+        if not excerpt:
+            continue
+        result.append(excerpt)
+        if len(result) >= _HISTORY_HIGHLIGHT_LIMIT:
+            break
     return result
 
 
@@ -2055,9 +2073,10 @@ def _compact_run_state_append_roots(
     run_state: dict,
     *,
     keep_window: int = _RUN_STATE_APPEND_KEEP_WINDOW,
-) -> dict | None:
+) -> tuple[dict | None, list[str]]:
     keep_window = max(1, int(keep_window))
     compacted_roots: list[dict] = []
+    folded_highlights: list[str] = []
     for root in _RUN_STATE_COMPACTED_ROOTS:
         value = run_state.get(root)
         if not isinstance(value, list):
@@ -2068,6 +2087,7 @@ def _compact_run_state_append_roots(
             (root,),
             keep_window,
             compacted_roots,
+            folded_highlights,
         )
         value = run_state.get(root)
         if isinstance(value, list):
@@ -2097,13 +2117,16 @@ def _compact_run_state_append_roots(
                     compacted_roots,
                 )
     if not compacted_roots:
-        return None
-    return {
-        "memberId": "audit.run-state-compaction",
-        "method": "keep-last-window",
-        "keepWindow": keep_window,
-        "compactedRoots": compacted_roots,
-    }
+        return None, folded_highlights
+    return (
+        {
+            "memberId": "audit.run-state-compaction",
+            "method": "keep-last-window",
+            "keepWindow": keep_window,
+            "compactedRoots": compacted_roots,
+        },
+        folded_highlights,
+    )
 
 
 def _value_at_run_state_path(value: dict, path: tuple[str | int, ...]):
@@ -2124,6 +2147,7 @@ def _compact_run_state_descendant_lists(
     path: tuple[str | int, ...],
     keep_window: int,
     compacted_roots: list[dict],
+    folded_highlights: list[str] | None = None,
 ) -> None:
     if isinstance(value, dict):
         for key in list(value.keys()):
@@ -2136,6 +2160,7 @@ def _compact_run_state_descendant_lists(
                     child_path,
                     keep_window,
                     compacted_roots,
+                    folded_highlights,
                 )
                 child = value.get(key)
             if isinstance(child, dict | list):
@@ -2144,6 +2169,7 @@ def _compact_run_state_descendant_lists(
                     child_path,
                     keep_window,
                     compacted_roots,
+                    folded_highlights,
                 )
         return
     if isinstance(value, list):
@@ -2154,6 +2180,7 @@ def _compact_run_state_descendant_lists(
                     (*path, index),
                     keep_window,
                     compacted_roots,
+                    folded_highlights,
                 )
 
 
@@ -2163,6 +2190,7 @@ def _compact_run_state_list_at_path(
     path: tuple[str | int, ...],
     keep_window: int,
     compacted_roots: list[dict],
+    folded_highlights: list[str] | None = None,
 ) -> None:
     value = parent.get(key)
     if not isinstance(value, list):
@@ -2170,8 +2198,18 @@ def _compact_run_state_list_at_path(
     original_count = len(value)
     if original_count <= keep_window:
         return
+    dropped = value[:-keep_window]
     kept = value[-keep_window:]
     parent[key] = kept
+    if (
+        folded_highlights is not None
+        and len(path) == 1
+        and str(path[0]) in _RUN_STATE_FOLDED_HIGHLIGHT_ROOTS
+    ):
+        folded_highlights.extend(
+            _folded_append_root_highlight(str(path[0]), entry)
+            for entry in dropped
+        )
     compacted_roots.append(
         {
             "root": str(path[0]),
@@ -2185,6 +2223,94 @@ def _compact_run_state_list_at_path(
 
 def _run_state_audit_path(path: tuple[str | int, ...]) -> str:
     return ".".join(str(part) for part in path)
+
+
+def _folded_append_root_highlight(root: str, entry) -> str:
+    if isinstance(entry, dict):
+        for key in ("text", "summary", "recap", "title", "name", "id"):
+            value = entry.get(key)
+            if isinstance(value, str) and value.strip():
+                return (
+                    f"Folded {root}: "
+                    f"{_history_excerpt(value, limit=_HISTORY_HIGHLIGHT_EXCERPT_CHARS)}"
+                )
+        text = json.dumps(entry, ensure_ascii=False, sort_keys=True)
+    else:
+        text = str(entry)
+    return (
+        f"Folded {root}: "
+        f"{_history_excerpt(text, limit=_HISTORY_HIGHLIGHT_EXCERPT_CHARS)}"
+    )
+
+
+def _history_summary_with_folded_highlights(
+    history_summary: dict | None,
+    folded_highlights: list[str],
+    *,
+    public_session_log: list[dict],
+    rule_trace: list,
+    private_logs: dict[str, list[dict]],
+) -> dict | None:
+    clean_folded = _bounded_history_highlight_lines(folded_highlights)
+    if not clean_folded:
+        return history_summary
+    summary = dict(history_summary) if isinstance(history_summary, dict) else {}
+    if not summary:
+        covers_from, covers_to = _history_summary_member_range(
+            public_session_log,
+            rule_trace,
+            private_logs,
+        )
+        summary = {
+            "memberId": "run.history-summary",
+            "coversTurns": {"from": covers_from, "to": covers_to},
+            "keptRawFrom": covers_to + 1,
+            "rawKeptFrom": _raw_kept_from(
+                public_session_log,
+                [entry for entry in rule_trace if isinstance(entry, dict)],
+                private_logs,
+            ),
+            "summaryTokens": 0,
+            "recap": [],
+            "stateHighlights": [],
+            "foldedLogs": {
+                "sessionLog": None,
+                "ruleTraceLog": None,
+                "privateLogs": {},
+            },
+            "method": "extractive",
+        }
+    existing = _safe_history_highlights(summary.get("stateHighlights"))
+    keep_existing = max(0, _HISTORY_HIGHLIGHT_LIMIT - len(clean_folded))
+    summary["stateHighlights"] = [
+        *existing[:keep_existing],
+        *clean_folded[:_HISTORY_HIGHLIGHT_LIMIT],
+    ][-_HISTORY_HIGHLIGHT_LIMIT:]
+    measured = {key: value for key, value in summary.items() if key != "summaryTokens"}
+    summary["summaryTokens"] = _RUN_HISTORY_TOKENIZER.count(measured).tokens
+    return summary
+
+
+def _history_summary_member_range(
+    public_session_log: list[dict],
+    rule_trace: list,
+    private_logs: dict[str, list[dict]],
+) -> tuple[int, int]:
+    ranges = [
+        entry_range
+        for entry_range in (
+            _history_seq_range([entry for entry in public_session_log if isinstance(entry, dict)]),
+            _history_seq_range([entry for entry in rule_trace if isinstance(entry, dict)]),
+            *(
+                _history_seq_range(entries)
+                for entries in private_logs.values()
+            ),
+        )
+        if entry_range is not None
+    ]
+    if not ranges:
+        return 1, 1
+    return min(start for start, _end in ranges), max(end for _start, end in ranges)
 
 
 def _write_run_state_package(
@@ -2204,7 +2330,16 @@ def _write_run_state_package(
     numeric_fallback_trace: list | None = None,
 ):
     package_run_state = deepcopy(run_state)
-    run_state_compaction = _compact_run_state_append_roots(package_run_state)
+    run_state_compaction, folded_highlights = _compact_run_state_append_roots(
+        package_run_state
+    )
+    history_summary = _history_summary_with_folded_highlights(
+        history_summary,
+        folded_highlights,
+        public_session_log=public_session_log,
+        rule_trace=rule_trace,
+        private_logs=private_logs,
+    )
     numeric_fallback_trace = _safe_numeric_fallback_trace(numeric_fallback_trace)
     public_state, gm_overlay = split_run_state_for_package(
         package_run_state,
