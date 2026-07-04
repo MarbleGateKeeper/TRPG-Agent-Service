@@ -51,6 +51,10 @@ def write_scenario_bundle(path: Path, bundle_type: str = "scenario") -> Path:
                     "entryRefs": ["gate"],
                     "strongStartRef": "rain",
                     "leverage": ["old etiquette"],
+                    "secretObjective": {
+                        "summary": "Open the garden gate alone.",
+                        "reward": "inherit the host's true name",
+                    },
                 }
             ],
             "optionalRules": [{"id": "letters", "impactSpoilerFree": "Adds private letters."}],
@@ -95,6 +99,15 @@ def write_scenario_bundle(path: Path, bundle_type: str = "scenario") -> Path:
                             "key": "owner",
                             "value": "the old host",
                             "status": "pending-review",
+                        },
+                        {
+                            "key": "public-rumor",
+                            "value": "neighbors hear bells at midnight",
+                        },
+                        {
+                            "key": "hidden-door",
+                            "value": "the plate opens a hidden stair",
+                            "status": "hidden",
                         },
                     ],
                 }
@@ -179,6 +192,7 @@ def test_load_scenario_bundle_lobby_extracts_player_menu(tmp_path):
             "entryRefs": ["gate"],
             "strongStartRef": "rain",
             "leverage": ["old etiquette"],
+            "hasSecretObjective": True,
         }
     ]
     assert context.lobby["accessPoints"] == [
@@ -222,13 +236,33 @@ def test_load_scenario_bundle_lobby_extracts_player_menu(tmp_path):
                     "status": "confirmed",
                 },
                 {
-                    "key": "owner",
-                    "value": "the old host",
-                    "status": "pending-review",
+                    "key": "public-rumor",
+                    "value": "neighbors hear bells at midnight",
                 },
             ],
         }
     ]
+    assert "secretObjective" not in context.lobby["castingOptions"][0]
+
+
+def test_lobby_replaces_secret_objective_with_flag(tmp_path):
+    bundle = write_scenario_bundle(tmp_path / "demo.scenario-bundle.zip")
+
+    context = load_scenario_bundle_lobby(bundle)
+
+    [option] = context.lobby["castingOptions"]
+    assert option["hasSecretObjective"] is True
+    assert "secretObjective" not in option
+
+
+def test_lobby_filters_unconfirmed_world_facts(tmp_path):
+    bundle = write_scenario_bundle(tmp_path / "demo.scenario-bundle.zip")
+
+    context = load_scenario_bundle_lobby(bundle)
+
+    facts = context.lobby["worldFacts"][0]["coreFacts"]
+    assert [fact["key"] for fact in facts] == ["effect", "public-rumor"]
+    assert {fact.get("status") for fact in facts} == {"confirmed", None}
 
 
 def test_load_scenario_bundle_lobby_creates_default_entry_from_table_character_standard(

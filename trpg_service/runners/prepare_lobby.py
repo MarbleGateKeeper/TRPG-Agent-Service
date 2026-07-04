@@ -92,6 +92,43 @@ def _compact_options(options: list[dict], fields: tuple[str, ...]) -> list[dict]
     ]
 
 
+def _compact_casting_options(options: list[dict]) -> list[dict]:
+    compacted = []
+    fields = (
+        "id",
+        "name",
+        "kind",
+        "descriptionSpoilerFree",
+        "hardRequirements",
+        "recommendedRequirements",
+        "characterCreation",
+        "statStandard",
+        "entryRefs",
+        "strongStartRef",
+        "leverage",
+        "contentRefs",
+        "pregenRef",
+    )
+    for option in options:
+        if not isinstance(option, dict):
+            continue
+        item = {field: option[field] for field in fields if field in option}
+        if _has_secret_objective(option.get("secretObjective")):
+            item["hasSecretObjective"] = True
+        compacted.append(item)
+    return compacted
+
+
+def _has_secret_objective(value) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, dict):
+        return bool(value)
+    return True
+
+
 def _compact_labeled_items(items: list[dict]) -> list[dict]:
     return _compact_options(
         items,
@@ -166,6 +203,13 @@ def _compact_world_facts(local_canon: dict) -> list[dict]:
         for fact in entity.get("coreFacts") or []:
             if not isinstance(fact, dict):
                 continue
+            status = fact.get("status")
+            if (
+                isinstance(status, str)
+                and status.strip().casefold()
+                in {"pending-review", "draft", "hidden", "secret"}
+            ):
+                continue
             compact_fact = {
                 field: fact[field]
                 for field in ("key", "value", "status")
@@ -202,25 +246,7 @@ def _lobby_from_scenario_and_manifest(manifest: dict, scenario: dict) -> dict:
     meta = scenario.get("meta") or {}
     player_setup = scenario.get("playerSetup") or {}
     table_character_creation = _compact_table_character_creation(player_setup)
-    casting_options = _compact_options(
-        player_setup.get("castingOptions") or [],
-        (
-            "id",
-            "name",
-            "kind",
-            "descriptionSpoilerFree",
-            "hardRequirements",
-            "recommendedRequirements",
-            "characterCreation",
-            "statStandard",
-            "entryRefs",
-            "strongStartRef",
-            "leverage",
-            "contentRefs",
-            "pregenRef",
-            "secretObjective",
-        ),
-    )
+    casting_options = _compact_casting_options(player_setup.get("castingOptions") or [])
     if not casting_options:
         default_casting = _default_table_casting_option(
             player_setup,

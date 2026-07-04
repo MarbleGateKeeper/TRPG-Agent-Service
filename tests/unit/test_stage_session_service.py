@@ -2384,6 +2384,72 @@ async def test_stage_session_workspace_prompt_redacts_private_safety_terms():
 
 
 @pytest.mark.asyncio
+async def test_prepare_prompt_includes_extensions_and_gen_setup():
+    provider = SequentialProvider(["Prepare state visible."])
+    service = InMemoryStageSessionService(provider=provider)
+    extension = {
+        "id": "custom.background.clockmaker",
+        "type": "background",
+        "stage": "prepare",
+        "def": {"name": "Clockmaker", "features": ["Repair old gates"]},
+    }
+    service.workspace["prepareWorkspace"] = {
+        "contentExtensions": [extension],
+        "contentExtensionDrafts": [
+            {
+                "extensionId": extension["id"],
+                "contentExtension": extension,
+                "reviewStatus": "confirmed",
+                "sourceEventIds": ["sev_extension"],
+            }
+        ],
+        "tableGenSetup": {
+            "initialWorld": {"places": ["rain garden"]},
+            "facilitatorAssignment": {"mode": "rotating"},
+        },
+        "revisionLog": [
+            {
+                "tool": "save_table_gen_setup",
+                "target": {"tableGenSetup": True},
+                "sourceEventIds": ["sev_table_gen"],
+            }
+        ],
+    }
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="prepare-world",
+            scope="group",
+            text="Continue from prepare state.",
+            group_id="100",
+            user_id="200",
+            message_id="m_prepare_prompt_state",
+            raw={},
+        )
+    )
+
+    workspace_prompt = next(
+        message["content"]
+        for message in provider.requests[0].messages
+        if message["content"].startswith("STAGE_WORKSPACE\n")
+    )
+    workspace_payload = json.loads(workspace_prompt.removeprefix("STAGE_WORKSPACE\n"))
+
+    prepare_prompt = workspace_payload["prepareWorkspace"]
+    assert prepare_prompt["contentExtensions"] == [extension]
+    assert prepare_prompt["contentExtensionDrafts"][0]["extensionId"] == extension["id"]
+    assert prepare_prompt["contentExtensionDrafts"][0]["reviewStatus"] == "confirmed"
+    assert prepare_prompt["tableGenSetup"]["initialWorld"]["places"] == ["rain garden"]
+    assert prepare_prompt["revisionLog"] == [
+        {
+            "tool": "save_table_gen_setup",
+            "target": {"tableGenSetup": True},
+            "sourceEventIds": ["sev_table_gen"],
+        }
+    ]
+
+
+@pytest.mark.asyncio
 async def test_stage_session_workspace_prompt_sanitizes_material_index_entries():
     provider = SequentialProvider(["Material index checked."])
     service = InMemoryStageSessionService(provider=provider)

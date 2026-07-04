@@ -490,6 +490,10 @@ def _stage_workspace_prompt_entry(stage_workspace: dict) -> dict:
             "playerCharacterDrafts",
             "seatDrafts",
             "seatBindings",
+            "contentExtensions",
+            "contentExtensionDrafts",
+            "tableGenSetup",
+            "revisionLog",
         }:
             if key == "confirmationLedger":
                 entry[key] = compact_confirmation_ledger(value)
