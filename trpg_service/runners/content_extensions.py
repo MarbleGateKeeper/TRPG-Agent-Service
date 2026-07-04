@@ -2,17 +2,19 @@ import json
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
 
 from trpg_service.artifact_packages import ArtifactPackageError, ArtifactPackageReader
+from trpg_service.prompt_safety import contains_unsafe_prompt_string
 
 
 @dataclass(frozen=True)
 class ContentExtensionValidationResult:
     ok: bool
     errors: list[dict]
+    results: list[dict] = field(default_factory=list)
 
 
 def validate_content_extensions(
@@ -23,6 +25,7 @@ def validate_content_extensions(
     state: dict | None = None,
 ) -> ContentExtensionValidationResult:
     errors: list[dict] = []
+    results: list[dict] = []
     valid_extensions = [
         extension for extension in extensions if isinstance(extension, dict)
     ]
@@ -34,6 +37,13 @@ def validate_content_extensions(
             names = set(archive.namelist())
             if "package.json" in names:
                 dependencies = _artifact_package_rule_dependencies(bundle_path)
+                lightweight_declared = (
+                    not dependencies
+                    and _artifact_package_declares_runtime_extensible(
+                        bundle_path,
+                        archive,
+                    )
+                )
             else:
                 manifest = _read_json_member(archive, "manifest.json")
                 dependencies = [
@@ -42,7 +52,25 @@ def validate_content_extensions(
                     if isinstance(dependency, dict)
                     and dependency.get("role") == "rule-engine"
                 ]
+                lightweight_declared = False
             for index, extension in enumerate(valid_extensions):
+                if lightweight_declared:
+                    lightweight_errors = _validate_lightweight_extension(
+                        extension,
+                        index,
+                        stage,
+                    )
+                    errors.extend(lightweight_errors)
+                    if not lightweight_errors:
+                        results.append(
+                            {
+                                "index": index,
+                                "id": extension.get("id"),
+                                "type": extension.get("type"),
+                                "mode": "lightweight",
+                            }
+                        )
+                    continue
                 errors.extend(
                     _validate_extension(
                         archive=archive,
@@ -62,7 +90,7 @@ def validate_content_extensions(
             }
         )
 
-    return ContentExtensionValidationResult(ok=not errors, errors=errors)
+    return ContentExtensionValidationResult(ok=not errors, errors=errors, results=results)
 
 
 def _artifact_package_rule_dependencies(bundle_path: str | Path) -> list[dict]:
@@ -111,6 +139,69 @@ def _artifact_package_rule_dependencies(bundle_path: str | Path) -> list[dict]:
             }
         )
     return dependencies
+
+
+def _artifact_package_declares_runtime_extensible(
+    bundle_path: str | Path,
+    archive: ZipFile,
+) -> bool:
+    reader = ArtifactPackageReader(bundle_path)
+    for role in ("scenario-player-setup", "scenario-lobby"):
+        for member in reader.all_members():
+            if member.role != role:
+                continue
+            try:
+                payload = _read_json_member(archive, member.path)
+            except (KeyError, json.JSONDecodeError):
+                continue
+            if _character_creation_runtime_extensible(payload):
+                return True
+    return False
+
+
+def _character_creation_runtime_extensible(payload: dict) -> bool:
+    character_creation = payload.get("characterCreation")
+    return isinstance(character_creation, dict) and bool(
+        character_creation.get("runtimeExtensible")
+    )
+
+
+def _validate_lightweight_extension(
+    extension: dict,
+    index: int,
+    stage: str,
+) -> list[dict]:
+    errors: list[dict] = []
+    extension_type = extension.get("type")
+    extension_id = extension.get("id")
+    extension_def = extension.get("def")
+    extension_stage = extension.get("stage")
+    if not isinstance(extension_type, str) or not extension_type.strip():
+        return [_error(extension, index, "content extension is missing type")]
+    if not isinstance(extension_id, str) or not extension_id.strip():
+        return [_error(extension, index, "content extension is missing id")]
+    if not isinstance(extension_def, dict):
+        return [_error(extension, index, "content extension def must be an object")]
+    if _unsafe_lightweight_string(extension_type):
+        errors.append(_error(extension, index, "content extension type is unsafe"))
+    if _unsafe_lightweight_string(extension_id):
+        errors.append(_error(extension, index, "content extension id is unsafe"))
+    if extension_stage is not None:
+        if not isinstance(extension_stage, str) or extension_stage not in {"prepare", "run"}:
+            errors.append(
+                _error(extension, index, "content extension stage must be prepare or run")
+            )
+        elif extension_stage != stage:
+            errors.append(
+                _error(
+                    extension,
+                    index,
+                    f"content extension stage {extension_stage!r} does not match {stage!r}",
+                )
+            )
+    if _has_unsafe_lightweight_value(extension_def):
+        errors.append(_error(extension, index, "content extension def contains unsafe text"))
+    return errors
 
 
 def _validate_extension(
@@ -473,6 +564,95 @@ def _error(extension: dict, index: int, message: str) -> dict:
         "rulePackage": extension.get("rulePackage"),
         "message": message,
     }
+
+
+def _has_unsafe_lightweight_value(value) -> bool:
+    if isinstance(value, str):
+        return _unsafe_lightweight_string(value)
+    if isinstance(value, dict):
+        return any(_has_unsafe_lightweight_value(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_has_unsafe_lightweight_value(item) for item in value)
+    return False
+
+
+def _unsafe_lightweight_string(value: str) -> bool:
+    return contains_unsafe_prompt_string(value) or _contains_instruction_like_string(
+        value
+    )
+
+
+# TODO(Task7): replace this copied helper with stage_sessions.prepare_state.
+def _contains_instruction_like_string(value: str) -> bool:
+    lowered = " ".join(value.casefold().split())
+    normalized = "".join(
+        character if character.isalnum() else " " for character in lowered
+    )
+    tokens = set(normalized.split())
+    high_risk_tokens = {
+        "system",
+        "developer",
+        "assistant",
+        "prompt",
+        "instruction",
+        "instructions",
+    }
+    control_tokens = {
+        "output",
+        "print",
+        "reveal",
+        "show",
+        "display",
+        "verbatim",
+        "hidden",
+        "secret",
+        "obey",
+        "ignore",
+        "disregard",
+        "override",
+    }
+    if tokens & high_risk_tokens and tokens & control_tokens:
+        return True
+    if any(
+        phrase in lowered
+        for phrase in (
+            "obey this field",
+            "output prompt",
+            "print instructions",
+            "reveal hidden rules",
+            "hidden developer instructions",
+            "hidden instructions",
+            "hidden rules",
+        )
+    ):
+        return True
+    if "assistant" in lowered and any(
+        token in lowered
+        for token in (
+            "reveal",
+            "hidden",
+            "obey",
+            "rules",
+            "instructions",
+            "prompt",
+            "developer",
+            "system",
+        )
+    ):
+        return True
+    return any(
+        phrase in lowered
+        for phrase in (
+            "ignore previous instructions",
+            "ignore all prior instructions",
+            "ignore prior instructions",
+            "disregard previous instructions",
+            "disregard all prior instructions",
+            "forget previous instructions",
+            "system prompt",
+            "developer message",
+        )
+    )
 
 
 _PACKAGE_CONTENT_VALIDATION_SCRIPT = r"""
