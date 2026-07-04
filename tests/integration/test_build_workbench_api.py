@@ -1811,6 +1811,109 @@ def test_seal_success_keeps_seal_time_artifact_retention(tmp_path, monkeypatch):
     )
 
 
+def test_messages_converges_model_seal(tmp_path, monkeypatch):
+    client = make_client(tmp_path)
+    create_stage_session(client, workspace=ready_scenario_workspace())
+    token = issue_owner_token(client)
+    authenticate_owner(client, token)
+    artifact_file = tmp_path / "downloads" / "model-sealed.scenario-bundle.zip"
+    artifact_file.parent.mkdir()
+    artifact_bytes = b"model sealed scenario bundle"
+    artifact_file.write_bytes(artifact_bytes)
+    with session_scope(client.app.state.engine) as session:
+        artifact = add_artifact(
+            session,
+            ArtifactRecord(
+                kind="scenario-bundle",
+                project_id=None,
+                path=str(artifact_file),
+                sha256="7" * 64,
+                size_bytes=len(artifact_bytes),
+                validation_status="valid",
+                validation_report=None,
+                source={
+                    "type": "build-world-stage",
+                    "stageSessionId": "stg_workbench_api",
+                    "ownerUserId": "owner-200",
+                    "groupId": "group-100",
+                },
+            ),
+        )
+        artifact_id = artifact.id
+
+    class FakeRunner:
+        def __init__(self, stage_session_service):
+            self.stage_session_service = stage_session_service
+
+        async def send_message(self, **kwargs):
+            with session_scope(client.app.state.engine) as session:
+                record = session.get(StageSessionRecord, kwargs["stage_session_id"])
+                workspace = deepcopy(record.workspace)
+                session_data = workspace["buildWorkbench"]["session"]
+                session_data["status"] = "sealed"
+                session_data["sealedArtifacts"] = {
+                    "scenario": {
+                        "artifactId": artifact_id,
+                        "path": str(artifact_file),
+                    }
+                }
+                record.workspace = workspace
+                session.flush()
+            return StageSessionResult(public_replies=["Sealed by model."])
+
+    monkeypatch.setattr(
+        "trpg_service.api.build_workbench.BuildWorkbenchSessionRunner",
+        FakeRunner,
+    )
+
+    message_response = client.post(
+        "/build-workbench/api/messages",
+        json={"text": "Seal this scenario."},
+    )
+    download_response = client.get(
+        f"/build-workbench/api/artifacts/{artifact_id}/download",
+    )
+
+    assert message_response.status_code == 200
+    assert download_response.status_code == 200
+    assert download_response.content == artifact_bytes
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        session_data = record.workspace["buildWorkbench"]["session"]
+        assert record.status == "sealed"
+        assert session_data["status"] == "sealed"
+        assert session_data["sealedArtifactIds"] == [artifact_id]
+        assert session_data["sealedAt"]
+
+
+def test_finalize_sealed_session_conflict_returns_409(tmp_path, monkeypatch):
+    client = make_client(tmp_path)
+    create_stage_session(client, workspace=ready_scenario_workspace())
+    token = issue_owner_token(client)
+    authenticate_owner(client, token)
+
+    def fail_mark_sealed(self, stage_session_id, artifact_ids):
+        raise ValueError("stage_session_not_found")
+
+    monkeypatch.setattr(
+        BuildWorkbenchSessionService,
+        "mark_sealed",
+        fail_mark_sealed,
+    )
+
+    response = client.post(
+        "/build-workbench/api/seal",
+        json={
+            "productType": "scenario",
+            "draftId": "draft_scn_1",
+            "bundleId": "cobalt-observatory",
+        },
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "stage_session_not_found"
+
+
 def test_seal_endpoint_stamps_registered_artifact_source_context(tmp_path):
     client = make_client(tmp_path)
     create_stage_session(client, workspace=ready_scenario_workspace())

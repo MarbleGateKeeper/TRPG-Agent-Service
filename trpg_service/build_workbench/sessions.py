@@ -245,33 +245,43 @@ class BuildWorkbenchSessionService:
         now: datetime | None = None,
     ) -> None:
         timestamp = _aware_utc(now)
-        sealed_expires_at = sealed_retention_expires_at(timestamp, self.lifecycle)
         with session_scope(self.engine) as session:
             stage_session = get_stage_session(session, stage_session_id)
             if stage_session is None:
                 raise ValueError("stage_session_not_found")
             self._require_active_writable_workbench(stage_session, timestamp)
-            owner_user_id = str(
-                _workbench_session(stage_session.workspace or {}).get("ownerUserId")
-                or stage_session.user_id
-            )
-            self._retire_record(
+            self._seal_active_record(
                 session=session,
                 stage_session=stage_session,
-                status="sealed",
                 timestamp=timestamp,
-                extra={
-                    "sealedAt": _iso(timestamp),
-                    "sealedArtifactIds": list(artifact_ids),
-                    "artifactRetentionExpiresAt": _iso(sealed_expires_at),
-                },
-                revoke_tokens=False,
+                artifact_ids=list(artifact_ids),
             )
-            self._extend_session_tokens_in_session(
+
+    def finalize_model_sealed(
+        self,
+        stage_session_id: str,
+        now: datetime | None = None,
+    ) -> None:
+        timestamp = _aware_utc(now)
+        with session_scope(self.engine) as session:
+            stage_session = get_stage_session(session, stage_session_id)
+            if stage_session is None:
+                raise ValueError("stage_session_not_found")
+            if stage_session.stage != "build-world":
+                raise ValueError("not_build_world_session")
+            session_data = _workbench_session(stage_session.workspace or {})
+            row_status = _normalized_status(stage_session.status)
+            workspace_status = _normalized_status(session_data.get("status"))
+            if row_status == "sealed":
+                return
+            if row_status != "active" or workspace_status != "sealed":
+                raise ValueError("workbench_not_model_sealed")
+            artifact_ids = _sealed_artifact_ids_from_session(session_data)
+            self._seal_active_record(
                 session=session,
-                stage_session_id=stage_session.id,
-                owner_user_id=owner_user_id,
-                expires_at=sealed_expires_at,
+                stage_session=stage_session,
+                timestamp=timestamp,
+                artifact_ids=artifact_ids,
             )
 
     def touch_active(
@@ -561,6 +571,38 @@ class BuildWorkbenchSessionService:
         session.flush()
         session.refresh(stage_session)
 
+    def _seal_active_record(
+        self,
+        *,
+        session,
+        stage_session: StageSessionRecord,
+        timestamp: datetime,
+        artifact_ids: list[str],
+    ) -> None:
+        sealed_expires_at = sealed_retention_expires_at(timestamp, self.lifecycle)
+        owner_user_id = str(
+            _workbench_session(stage_session.workspace or {}).get("ownerUserId")
+            or stage_session.user_id
+        )
+        self._retire_record(
+            session=session,
+            stage_session=stage_session,
+            status="sealed",
+            timestamp=timestamp,
+            extra={
+                "sealedAt": _iso(timestamp),
+                "sealedArtifactIds": list(artifact_ids),
+                "artifactRetentionExpiresAt": _iso(sealed_expires_at),
+            },
+            revoke_tokens=False,
+        )
+        self._extend_session_tokens_in_session(
+            session=session,
+            stage_session_id=stage_session.id,
+            owner_user_id=owner_user_id,
+            expires_at=sealed_expires_at,
+        )
+
     def _retire_non_writable_active_record(
         self,
         *,
@@ -654,3 +696,28 @@ def _normalized_status(value) -> str | None:
         return None
     value = value.strip().casefold()
     return value or None
+
+
+def _sealed_artifact_ids_from_session(session_data: dict) -> list[str]:
+    artifact_ids: list[str] = []
+    sealed_artifacts = session_data.get("sealedArtifacts")
+    if isinstance(sealed_artifacts, dict):
+        for metadata in sealed_artifacts.values():
+            if not isinstance(metadata, dict):
+                continue
+            artifact_id = metadata.get("artifactId")
+            if isinstance(artifact_id, str) and artifact_id.strip():
+                artifact_ids.append(artifact_id.strip())
+    sealed_artifact_ids = session_data.get("sealedArtifactIds")
+    if isinstance(sealed_artifact_ids, list):
+        for artifact_id in sealed_artifact_ids:
+            if isinstance(artifact_id, str) and artifact_id.strip():
+                artifact_ids.append(artifact_id.strip())
+    deduped: list[str] = []
+    seen = set()
+    for artifact_id in artifact_ids:
+        if artifact_id in seen:
+            continue
+        seen.add(artifact_id)
+        deduped.append(artifact_id)
+    return deduped

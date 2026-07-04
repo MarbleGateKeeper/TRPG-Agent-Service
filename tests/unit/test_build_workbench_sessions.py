@@ -1,3 +1,4 @@
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -381,6 +382,45 @@ def test_mark_sealed_keeps_owner_token_readable_until_artifact_retention(tmp_pat
     assert record.status == "sealed"
     assert session_data["status"] == "sealed"
     assert session_data["artifactRetentionExpiresAt"] == "2026-07-25T00:01:00+00:00"
+
+
+def test_finalize_model_sealed_converges_lifecycle(tmp_path):
+    engine = _create_engine(tmp_path)
+    service = BuildWorkbenchSessionService(engine)
+    entry = service.ensure_workbench("100", "200", COMMAND_TEXT, now=NOW)
+    with session_scope(engine) as session:
+        record = session.get(StageSessionRecord, entry.stage_session_id)
+        workspace = deepcopy(record.workspace)
+        session_data = dict(workspace["buildWorkbench"]["session"])
+        session_data["status"] = "sealed"
+        session_data["sealedArtifacts"] = {
+            "scenario": {"artifactId": "art_scenario"},
+            "background-package": {"artifactId": "art_background"},
+        }
+        workspace["buildWorkbench"]["session"] = session_data
+        record.workspace = workspace
+        session.flush()
+
+    service.finalize_model_sealed(
+        entry.stage_session_id,
+        now=NOW + timedelta(minutes=3),
+    )
+    service.finalize_model_sealed(
+        entry.stage_session_id,
+        now=NOW + timedelta(minutes=4),
+    )
+
+    consumed = BuildWorkbenchTokenService(engine).consume_token(entry.owner_token.token)
+    record = _stage_session(engine, entry.stage_session_id)
+    session_data = _workbench_session(record)
+    assert record.status == "sealed"
+    assert session_data["status"] == "sealed"
+    assert session_data["sealedArtifactIds"] == ["art_scenario", "art_background"]
+    assert session_data["sealedAt"] == "2026-06-25T00:03:00+00:00"
+    assert session_data["artifactRetentionExpiresAt"] == "2026-07-25T00:03:00+00:00"
+    assert consumed.ok is True
+    [token] = _token_records(engine)
+    assert token.expires_at == datetime(2026, 7, 25, 0, 3)
 
 
 def test_mark_sealed_rejects_wrong_stage_and_terminal_sessions(tmp_path):

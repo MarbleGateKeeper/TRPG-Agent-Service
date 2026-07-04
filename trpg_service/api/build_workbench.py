@@ -395,7 +395,10 @@ def _finalize_sealed_session(
     context: WorkbenchContext,
     artifact_ids: list[str],
 ) -> None:
-    _session_service(request).mark_sealed(context.stage_session_id, artifact_ids)
+    try:
+        _session_service(request).mark_sealed(context.stage_session_id, artifact_ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     with session_scope(request.app.state.engine) as session:
         stage_session = get_stage_session(session, context.stage_session_id)
         if stage_session is None:
@@ -471,6 +474,16 @@ def _serialize_stage_result(result) -> dict:
         "privateReplies": value.get("private_replies", []),
         "auditEvents": value.get("audit_events", []),
     }
+
+
+def _model_seal_needs_finalize(context: WorkbenchContext) -> bool:
+    if context.stage_session_status != "active":
+        return False
+    workbench = context.workspace.get("buildWorkbench")
+    if not isinstance(workbench, dict):
+        return False
+    session_data = workbench.get("session")
+    return isinstance(session_data, dict) and session_data.get("status") == "sealed"
 
 
 def _authorize_owner_token(
@@ -855,6 +868,18 @@ async def send_message(request: Request) -> dict:
         correlation_id=correlation_id,
     )
     refreshed = _stage_session_context(request)
+    seal_finalize_error = None
+    if _model_seal_needs_finalize(refreshed):
+        try:
+            _session_service(request).finalize_model_sealed(context.stage_session_id)
+            refreshed = _stage_session_context(request)
+        except ValueError as exc:
+            seal_finalize_error = str(exc)
+            logger.warning(
+                "build_workbench_model_seal_finalize_failed stageSessionId=%s error=%s",
+                context.stage_session_id,
+                seal_finalize_error,
+            )
     after_workspace = deepcopy(refreshed.workspace)
     serialized_result = _serialize_stage_result(result)
     processing = build_processing_summary(
@@ -885,12 +910,15 @@ async def send_message(request: Request) -> dict:
         len(processing["changedPaths"]),
         processing.get("noopReason"),
     )
-    return {
+    response_payload = {
         "result": serialized_result,
         "processing": _redact_paths(processing),
         "pendingLaunchIntent": _redact_paths(pending),
         "preview": _redact_paths(preview_payload),
     }
+    if seal_finalize_error is not None:
+        response_payload["sealFinalizeError"] = seal_finalize_error
+    return response_payload
 
 
 @router.get("/patch-proposals")
