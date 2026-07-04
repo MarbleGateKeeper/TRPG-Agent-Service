@@ -649,6 +649,53 @@ def test_seal_prepared_bundle_validates_writes_registers_and_updates_workspace(t
     )
 
 
+def test_seal_packages_latest_session_draft_for_reused_id(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-latest.db'}")
+    create_tables(engine)
+    scenario_path, scenario_manifest = write_scenario_bundle(
+        tmp_path / "dragon-gate.artifact-package.zip"
+    )
+    scenario_artifact_id = add_scenario_artifact(engine, scenario_path, scenario_manifest)
+    tools = StagePrepareBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+    )
+    first = session_draft()
+    first["selectedDifficulty"] = "normal"
+    second = session_draft()
+    second["selectedDifficulty"] = "hard"
+    workspace = {
+        "prepareWorkspace": readiness_ready_prepare_workspace(scenario_artifact_id),
+        "draftVersions": [
+            {
+                "id": "draft_session_1",
+                "draftType": "session",
+                "version": 1,
+                "title": "Dragon Gate table",
+                "content": first,
+            },
+            {
+                "id": "draft_session_1",
+                "draftType": "session",
+                "version": 2,
+                "title": "Dragon Gate table revised",
+                "content": second,
+            },
+        ],
+    }
+
+    result = tools.seal_prepared_bundle({"draftId": "draft_session_1"}, workspace)
+
+    assert result["ok"] is True
+    [artifact] = prepared_artifacts(engine)
+    with ZipFile(Path(artifact["path"]), "r") as archive:
+        sealed_session = json.loads(
+            archive.read("content/session-public.json").decode("utf-8")
+        )
+    assert sealed_session["selectedDifficulty"] == "hard"
+
+
 def test_seal_prepared_bundle_carries_v2_rule_quality_and_indexes(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-seal-v2.db'}")
     create_tables(engine)

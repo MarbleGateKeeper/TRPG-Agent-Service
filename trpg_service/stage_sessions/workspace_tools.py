@@ -99,11 +99,9 @@ class StageWorkspaceTools:
         draft_id = _request_string(request, "draftId")
         if draft_id is None:
             return {"ok": False, "reason": "missing_draft_id"}
-        for draft in draft_versions(workspace):
-            if not isinstance(draft, dict):
-                continue
-            if draft.get("id") == draft_id:
-                return {"ok": True, "draft": draft}
+        draft = latest_draft_by_id(draft_versions(workspace), draft_id)
+        if draft is not None:
+            return {"ok": True, "draft": draft}
         return {"ok": False, "reason": "draft_not_found", "draftId": draft_id}
 
     def register_authoring_material(self, request: dict, workspace: dict) -> dict:
@@ -135,6 +133,33 @@ def _request_string(request: dict, key: str) -> str | None:
         return None
     value = value.strip()
     return value or None
+
+
+def latest_draft_by_id(
+    drafts,
+    draft_id: str,
+    *,
+    draft_type: str | None = None,
+) -> dict | None:
+    best = None
+    best_version = -1
+    for draft in drafts or []:
+        if not isinstance(draft, dict) or draft.get("id") != draft_id:
+            continue
+        if draft_type is not None and draft.get("draftType") != draft_type:
+            continue
+        version = _draft_version(draft)
+        if best is None or version > best_version:
+            best = draft
+            best_version = version
+    return best
+
+
+def _draft_version(draft: dict) -> int:
+    try:
+        return int(draft.get("version", 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 def _index_entries(value, id_prefix: str) -> list[dict]:

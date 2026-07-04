@@ -648,6 +648,34 @@ async def test_read_draft_version_tool_returns_full_draft_on_demand():
     assert "FULL_DRAFT_BODY_ON_DEMAND" in tool_result_prompt
 
 
+def test_reused_draft_id_reads_latest_version():
+    tools = StageWorkspaceTools()
+    workspace = {}
+
+    tools.save_draft_version(
+        {
+            "draftId": "draft_reused",
+            "draftType": "scenario",
+            "content": {"body": "v1"},
+        },
+        workspace,
+    )
+    tools.save_draft_version(
+        {
+            "draftId": "draft_reused",
+            "draftType": "scenario",
+            "content": {"body": "v2"},
+        },
+        workspace,
+    )
+
+    result = tools.read_draft_version({"draftId": "draft_reused"}, workspace)
+
+    assert result["ok"] is True
+    assert result["draft"]["version"] == 2
+    assert result["draft"]["content"] == {"body": "v2"}
+
+
 @pytest.mark.asyncio
 async def test_persisted_recent_events_are_injected_into_followup_model_prompt(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-events.db'}")

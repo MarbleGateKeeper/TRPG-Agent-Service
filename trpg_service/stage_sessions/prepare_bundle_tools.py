@@ -43,6 +43,7 @@ from trpg_service.stage_sessions.prepare_content_extension_state import (
 )
 from trpg_service.stage_sessions.prepare_readiness import prepare_readiness_status
 from trpg_service.stage_sessions.prepare_safety import missing_private_safety_term_error
+from trpg_service.stage_sessions.workspace_tools import latest_draft_by_id
 
 
 @dataclass
@@ -449,12 +450,11 @@ class StagePrepareBundleTools:
             draft_id = self._current_session_draft_id(workspace)
         if draft_id is None:
             return None
-        for draft in workspace.get("draftVersions") or []:
-            if not isinstance(draft, dict):
-                continue
-            if draft.get("id") == draft_id and draft.get("draftType") == "session":
-                return draft
-        return None
+        return latest_draft_by_id(
+            workspace.get("draftVersions"),
+            draft_id,
+            draft_type="session",
+        )
 
     def _current_session_draft_id(self, workspace: dict) -> str | None:
         prepare_workspace = workspace.get("prepareWorkspace")

@@ -1,6 +1,9 @@
 from dataclasses import dataclass
 
-from trpg_service.stage_sessions.workspace_tools import StageWorkspaceTools
+from trpg_service.stage_sessions.workspace_tools import (
+    StageWorkspaceTools,
+    latest_draft_by_id,
+)
 
 
 @dataclass
@@ -58,12 +61,11 @@ class StagePrepareDraftTools:
         }
 
     def _find_draft(self, workspace: dict, draft_id: str) -> dict | None:
-        for draft in workspace.get("draftVersions") or []:
-            if not isinstance(draft, dict):
-                continue
-            if draft.get("id") == draft_id and draft.get("draftType") == "session":
-                return draft
-        return None
+        return latest_draft_by_id(
+            workspace.get("draftVersions"),
+            draft_id,
+            draft_type="session",
+        )
 
     def _validate_payload(self, payload: dict, schema: str) -> dict:
         if self.validation_bridge is None:
