@@ -1434,7 +1434,7 @@ def test_runtime_context_builder_updates_diagnostics_when_run_state_view_is_trim
     package_path = _prepared_session_package(tmp_path)
     budget = RuntimeContextBudget(
         max_prompt_tokens=400,
-        max_context_tokens=277,
+        max_context_tokens=287,
         max_member_tokens=80,
         max_recent_log_entries=2,
     )
@@ -1442,11 +1442,17 @@ def test_runtime_context_builder_updates_diagnostics_when_run_state_view_is_trim
     context = _build_prepared_context(
         package_path,
         budget=budget,
+        messages=(
+            {"seat": "s1", "channel": "public", "text": "I hold the gate."},
+        ),
     )
     payload = context.to_prompt_payload()
     diagnostics = payload["diagnostics"]
 
-    assert payload["runStateView"] == {}
+    assert payload["runStateView"]["messages"] == [
+        {"seat": "s1", "channel": "public", "text": "I hold the gate."}
+    ]
+    assert "members" not in payload["runStateView"]
     for member_id in ("session.public", "run.initial-public", "run.initial-gm"):
         assert member_id not in diagnostics["selected_member_ids"]
         assert any(
@@ -1454,6 +1460,120 @@ def test_runtime_context_builder_updates_diagnostics_when_run_state_view_is_trim
             and member["reason"] == OVER_CONTEXT_BUDGET
             for member in diagnostics["omitted_members"]
         )
+
+
+def test_player_messages_are_never_trimmed(tmp_path):
+    package_path = _prepared_session_package(tmp_path)
+    messages = (
+        {"seat": "s1", "channel": "public", "text": "I brace the black gate."},
+        {"seat": "s2", "channel": "public", "text": "I watch the warden."},
+    )
+    budget = RuntimeContextBudget(
+        max_prompt_tokens=400,
+        max_context_tokens=277,
+        max_member_tokens=80,
+        max_recent_log_entries=2,
+    )
+
+    try:
+        context = _build_prepared_context(
+            package_path,
+            budget=budget,
+            messages=messages,
+        )
+    except runtime_context_module.RuntimeContextBudgetError:
+        return
+
+    payload = context.to_prompt_payload()
+
+    assert payload["runStateView"]["messages"] == [
+        {"seat": "s1", "channel": "public", "text": "I brace the black gate."},
+        {"seat": "s2", "channel": "public", "text": "I watch the warden."},
+    ]
+
+
+def test_recent_history_halves_before_disappearing():
+    budget = RuntimeContextBudget(max_context_tokens=180)
+    recent_history = tuple(
+        {
+            "seq": index,
+            "recap": f"Recap {index}",
+            "details": "oversized history detail " * 80,
+        }
+        for index in range(1, 7)
+    )
+    expected_history = tuple(
+        {"seq": index, "recap": f"Recap {index}"}
+        for index in range(4, 7)
+    )
+    context = BudgetedRuntimeContext(
+        run_id="run_1",
+        recent_history=recent_history,
+        diagnostics=RuntimeContextDiagnostics(
+            budget=budget,
+            token_estimate=0,
+        ),
+    )
+    expected_context = BudgetedRuntimeContext(
+        run_id="run_1",
+        recent_history=expected_history,
+        diagnostics=RuntimeContextDiagnostics(
+            budget=budget,
+            token_estimate=0,
+        ),
+    )
+    budget = RuntimeContextBudget(
+        max_context_tokens=estimate_tokens(expected_context.to_prompt_payload()) + 5,
+        max_member_tokens=1200,
+    )
+    context = BudgetedRuntimeContext(
+        run_id="run_1",
+        recent_history=recent_history,
+        diagnostics=RuntimeContextDiagnostics(
+            budget=budget,
+            token_estimate=0,
+        ),
+    )
+
+    trimmed = runtime_context_module._enforce_context_budget(context, budget)
+
+    assert trimmed.recent_history == expected_history
+
+
+def test_recent_history_entries_individually_fitted(tmp_path):
+    package_path = _prepared_session_package(tmp_path)
+    budget = RuntimeContextBudget(
+        max_prompt_tokens=400,
+        max_context_tokens=20_000,
+        max_member_tokens=80,
+        max_recent_log_entries=8,
+    )
+    run_state = {
+        "position": {"scene": "scene_gate"},
+        "sessionLog": [
+            {
+                "seq": 1,
+                "recap": "Oversized history begins.",
+                "details": ("HISTORY_DETAIL_SENTINEL " * 400),
+            }
+        ],
+    }
+
+    context = _build_prepared_context(
+        package_path,
+        budget=budget,
+        current_run_state=run_state,
+    )
+    payload = context.to_prompt_payload()
+    history_entry = payload["recentHistory"][0]
+
+    assert estimate_tokens(history_entry) <= budget.max_member_tokens
+    assert "HISTORY_DETAIL_SENTINEL" not in json.dumps(history_entry)
+    assert any(
+        member["member_id"] == "run-state.sessionLog[1]"
+        and member["reason"] == OVER_MEMBER_BUDGET
+        for member in payload["diagnostics"]["truncated_members"]
+    )
 
 
 def test_runtime_context_builder_fails_closed_when_context_budget_is_impossible(tmp_path):

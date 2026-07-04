@@ -376,7 +376,7 @@ class RuntimeContextBuilder:
         raw_history_summary = run_state.pop("historySummary", None)
         current_position = _dict_value(run_state.get("position"))
         current_scene_id = _string_value(current_position.get("scene"))
-        recent_history = tuple(
+        raw_recent_history = tuple(
             _take_last(
                 _sequence_value(run_state.get("sessionLog")),
                 budget.max_recent_log_entries,
@@ -391,6 +391,15 @@ class RuntimeContextBuilder:
         selected_chunk_ids: list[str] = []
         omitted_members: list[RuntimeContextMemberDiagnostic] = []
         truncated_members: list[RuntimeContextMemberDiagnostic] = []
+        recent_history = tuple(
+            _fit_recent_history_entry(
+                _session_log_member_id(entry, index),
+                entry,
+                budget.max_member_tokens,
+                truncated_members,
+            )
+            for index, entry in enumerate(raw_recent_history, start=1)
+        )
         table_state = _fit_table_state(
             _dict_value(run_state.get("tableState")),
             budget.max_member_tokens,
@@ -2262,6 +2271,47 @@ def _dedupe_diagnostics(
     return result
 
 
+def _session_log_member_id(entry: Any, fallback_index: int) -> str:
+    if isinstance(entry, dict):
+        seq = entry.get("seq")
+        if isinstance(seq, int):
+            return f"run-state.sessionLog[{seq}]"
+    return f"run-state.sessionLog[{fallback_index}]"
+
+
+def _fit_recent_history_entry(
+    member_id: str,
+    entry: Any,
+    max_member_tokens: int,
+    truncated_members: list[RuntimeContextMemberDiagnostic],
+) -> Any:
+    if not isinstance(entry, dict):
+        return _fit_member_payload(
+            member_id,
+            entry,
+            max_member_tokens,
+            truncated_members,
+        )
+    entry_tokens = estimate_tokens(entry)
+    if entry_tokens <= max_member_tokens:
+        return entry
+    truncated_members.append(
+        RuntimeContextMemberDiagnostic(
+            member_id=member_id,
+            reason=OVER_MEMBER_BUDGET,
+            estimated_tokens=entry_tokens,
+        )
+    )
+    compact = _compact_recent_history_entry(entry)
+    if estimate_tokens(compact) <= max_member_tokens:
+        return compact
+    return _truncate_value_to_token_budget(compact, max_member_tokens)
+
+
+def _compact_recent_history_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    return {key: entry[key] for key in ("seq", "recap") if key in entry}
+
+
 def _enforce_context_budget(
     context: BudgetedRuntimeContext,
     budget: RuntimeContextBudget,
@@ -2274,16 +2324,16 @@ def _enforce_context_budget(
     run_state_member_ids = _run_state_view_member_ids(context.run_state_view)
 
     trim_steps = (
-        ("recent_history", ()),
         ("tool_results", ()),
         ("inline_members", {}),
         ("source_artifacts", ()),
-        ("run_state_view", {}),
-        ("private_seat_context", None),
         ("selected_entities", _compact_selected_entities(context.selected_entities)),
-        ("history_summary", _compact_history_summary(context.history_summary)),
         ("relation_subgraph", _compact_relation_subgraph(context.relation_subgraph)),
+        ("recent_history", _halved_recent_history(context.recent_history)),
+        ("history_summary", _compact_history_summary(context.history_summary)),
         ("table_state", _compact_table_state(context.table_state)),
+        ("private_seat_context", None),
+        ("recent_history", ()),
     )
     trimmed = context
     for field_name, value in trim_steps:
@@ -2295,6 +2345,20 @@ def _enforce_context_budget(
         trimmed = _with_stable_token_estimate(trimmed)
         if trimmed.diagnostics.token_estimate <= budget.max_context_tokens:
             return trimmed
+
+    trimmed = _copy_context(
+        trimmed,
+        run_state_view=_compact_run_state_view_preserving_messages(
+            trimmed.run_state_view
+        ),
+    )
+    trimmed = _with_reconciled_selected_member_diagnostics(
+        trimmed,
+        private_member_ids=private_member_ids,
+    )
+    trimmed = _with_stable_token_estimate(trimmed)
+    if trimmed.diagnostics.token_estimate <= budget.max_context_tokens:
+        return trimmed
 
     trimmed = _copy_context(
         trimmed,
@@ -2423,6 +2487,28 @@ def _compact_history_summary(history_summary: dict | None) -> dict | None:
     }
 
 
+def _halved_recent_history(recent_history: tuple[dict, ...]) -> tuple[dict, ...]:
+    if len(recent_history) <= 2:
+        return recent_history
+    kept = recent_history[len(recent_history) // 2 :]
+    return tuple(
+        {key: entry.get(key) for key in ("seq", "recap") if key in entry}
+        if isinstance(entry, dict)
+        else entry
+        for entry in kept
+    )
+
+
+def _compact_run_state_view_preserving_messages(run_state_view: dict) -> dict:
+    if not isinstance(run_state_view, dict):
+        return {}
+    compacted: dict[str, Any] = {}
+    messages = run_state_view.get("messages")
+    if isinstance(messages, list | tuple):
+        compacted["messages"] = list(messages)
+    return compacted
+
+
 def _compact_rule_context(value: dict) -> dict:
     if not isinstance(value, dict):
         return {}
@@ -2507,6 +2593,11 @@ def _apply_final_payload_compaction(
         {
             "current_scene": _compact_identity_payload(context.current_scene),
             "rule_context": _compact_rule_context(context.rule_context),
+        },
+        {
+            "run_state_view": _compact_run_state_view_preserving_messages(
+                context.run_state_view
+            )
         },
         *final_candidates,
     )
