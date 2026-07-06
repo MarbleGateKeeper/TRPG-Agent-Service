@@ -14,6 +14,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 
 from trpg_service.api.multipart import parse_multipart_request, parse_request_fields
+from trpg_service.build_workbench.conversation import project_conversation, project_turn
 from trpg_service.build_workbench.downloads import BuildWorkbenchDownloadService
 from trpg_service.build_workbench.facade import (
     WorkbenchContext,
@@ -30,7 +31,6 @@ from trpg_service.build_workbench.materials import (
     remove_material,
     safe_artifact_summary,
 )
-from trpg_service.build_workbench.conversation import project_conversation, project_turn
 from trpg_service.build_workbench.patches import (
     apply_patch_proposal,
     create_patch_proposal,
