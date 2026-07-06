@@ -1,6 +1,8 @@
+import { useState } from "react";
 import type { ReactNode } from "react";
 import { statusLabel, workbenchCopy } from "../../copy";
 import type { WorkbenchPreview } from "../../types";
+import { switchMobilePane, type MobilePane } from "./shellLayout.ts";
 
 export interface WorkbenchShellProps {
   preview: WorkbenchPreview;
@@ -21,6 +23,7 @@ export default function WorkbenchShell({
 }: WorkbenchShellProps) {
   const pendingCount = preview.readiness.blockers.length;
   const readinessClass = preview.readiness.ready ? "is-ready" : "is-blocked";
+  const [mobilePane, setMobilePane] = useState<MobilePane>("chat");
 
   return (
     <main className="workbench-shell">
@@ -44,7 +47,7 @@ export default function WorkbenchShell({
         </div>
       </header>
       {readOnly && readOnlyGuidance && <p className="readonly-banner">{readOnlyGuidance}</p>}
-      <div className="workbench-main">
+      <div className={`workbench-main mobile-pane-${mobilePane}`}>
         <section className="workbench-chat" aria-label={workbenchCopy.conversationPlaceholder}>
           {conversationPane}
         </section>
@@ -52,6 +55,22 @@ export default function WorkbenchShell({
           {workspacePane}
         </section>
       </div>
+      <nav className="mobile-workbench-tabs" aria-label="工作台视图">
+        {[
+          ["chat", "对话"],
+          ["workspace", "剧本"],
+        ].map(([pane, label]) => (
+          <button
+            key={pane}
+            type="button"
+            className={mobilePane === pane ? "is-active" : ""}
+            aria-pressed={mobilePane === pane}
+            onClick={() => setMobilePane(switchMobilePane(pane))}
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
     </main>
   );
 }

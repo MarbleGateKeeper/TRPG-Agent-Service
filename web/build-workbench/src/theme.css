@@ -43,7 +43,9 @@
   --control-h: 32px;
   --shell-header-h: 72px;
   --shell-chat-min: 360px;
+  --shell-chat-compact-min: 320px;
   --shell-doc-min: 420px;
+  --mobile-tabs-h: 44px;
   --doc-nav-w: 220px;
   --measure-readable: 720px;
   --home-max-w: 1120px;
@@ -55,4 +57,5 @@
   --motion-fast: 120ms;
   --motion-pulse: 1.2s;
   --opacity-disabled: .45;
+  --z-mobile-tabs: 10;
 }
