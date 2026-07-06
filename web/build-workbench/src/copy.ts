@@ -5,6 +5,44 @@ export const workbenchCopy = {
   appSubtitle: "对话主导创作台",
   homeTitle: "手稿工坊",
   homeBody: "通过 QQ 机器人打开作者工作台后,在这里和 AI 共创剧本、背景设定或规则包。",
+  home: {
+    title: "手稿工坊",
+    hero:
+      "通过 QQ 机器人打开作者工作台后,在这里和 AI 共创剧本、背景设定或规则包。作者在这里对话、确认、修改和封包,群聊只保留入口与成果通知。",
+    entryTitle: "从 QQ 进入",
+    flowTitle: "创作流程",
+    custodyTitle: "托管说明",
+    botSteps: [
+      {
+        title: "私聊机器人",
+        text: "在群里发送 /create world 或 /build world。机器人会确认入口,并把作者专属链接发到你的私聊。",
+      },
+      {
+        title: "打开作者链接",
+        text: "从私聊进入手稿工坊。上传参考材料,把创作想法写给 AI,并在工作台里处理确认项。",
+      },
+      {
+        title: "回到群里使用成果",
+        text: "封包完成后下载成果。适合玩家阅读的内容再带回跑团群,创作过程留在作者工作台里。",
+      },
+    ],
+    flowSteps: [
+      {
+        title: "对话起稿",
+        text: "把世界基调、剧本开场、规则想法或参考材料交给 AI,左侧对话会记录每一步工作。",
+      },
+      {
+        title: "确认与修改",
+        text: "在右侧查看手稿,对章节发起讨论或改写。重要内容必须确认后才能进入最终封包。",
+      },
+      {
+        title: "封包下载",
+        text: "阻塞项处理完成后生成成果包。请及时下载并自行长期保管。",
+      },
+    ],
+    custody:
+      "上传材料和封包成果只在当前创作期内托管。重要文件请作者下载后自行长期保存,不要把作者链接转发给别人。",
+  },
   loadingWorkbench: "手稿工坊正在打开...",
   loadWorkbenchFailedTitle: "无法进入手稿工坊",
   conversationPlaceholder: "对话区重建中",

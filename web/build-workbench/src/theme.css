@@ -46,6 +46,7 @@
   --shell-doc-min: 420px;
   --doc-nav-w: 220px;
   --measure-readable: 720px;
+  --home-max-w: 1120px;
   --message-author-max: 78%;
   --message-assistant-max: 92%;
   --scroll-pause-distance: 120px;
