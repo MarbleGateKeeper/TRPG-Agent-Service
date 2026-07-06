@@ -1506,6 +1506,9 @@ def test_build_workbench_prompt_appends_runtime_adaptation_after_profile(tmp_pat
     assert "save_scenario_draft" in adaptation
     assert "partial drafts" in adaptation
     assert 'options:[{id,label' in adaptation
+    assert "NEVER be compressed" in adaptation
+    assert "why this decision is needed now" in adaptation
+    assert "10 lines" not in adaptation
     if "STAGE_PROFILE" in content:
         assert content.index("STAGE_PROFILE") < marker
 
@@ -3298,7 +3301,7 @@ def test_workbench_frontend_does_not_render_raw_author_visible_labels():
     for expected_label in [
         'stored: "已保存"',
         '"not_bundle": "不是封包"',
-        'uncategorized: "正文段落"',
+        'uncategorized: "其他草稿内容"',
     ]:
         assert expected_label in copy_source
 
@@ -3394,5 +3397,8 @@ def test_workbench_frontend_labels_every_known_preview_section():
         assert section_labels[key]
         assert section_labels[key] != "正文段落"
 
-    assert section_labels["uncategorized"] == "正文段落"
-    assert 'return knownLabels.length ? knownLabels.join(" - ") : "正文段落";' in copy_source
+    assert section_labels["uncategorized"] == "其他草稿内容"
+    # 未知节回退显示原始 key,而不是一律"正文段落"。
+    assert 'return knownLabels.length ? knownLabels.join(" - ") : section;' in copy_source
+    for model_written_key in ("arcCandidates", "hardConstraints", "openQuestions", "scope"):
+        assert model_written_key in section_labels, model_written_key
