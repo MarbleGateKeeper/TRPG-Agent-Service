@@ -1530,6 +1530,12 @@ async def seal(request: Request):
         raise HTTPException(status_code=400, detail=_redact_paths(result))
     artifact_ids = sealed_artifact_ids(result)
     _finalize_sealed_session(request, context, artifact_ids)
+    _append_workbench_event(
+        request.app.state.engine,
+        context.stage_session_id,
+        "workbench-system",
+        {"event": "sealed", "productType": product_type, "artifactIds": artifact_ids},
+    )
     sealed_context = _stage_session_context(request)
     await _record_and_send_qq_notification(
         request,

@@ -2181,6 +2181,16 @@ def test_seal_success_keeps_seal_time_artifact_retention(tmp_path, monkeypatch):
         session_response.json()["session"]["artifactRetentionExpiresAt"]
         == expected_retention
     )
+    conversation_response = client.get("/build-workbench/api/conversation")
+    assert conversation_response.status_code == 200
+    system_entries = [
+        entry
+        for entry in conversation_response.json()["entries"]
+        if entry["role"] == "system"
+    ]
+    assert system_entries
+    assert system_entries[0]["event"] == "sealed"
+    assert "封包完成" in system_entries[0]["text"]
 
 
 def test_seal_sends_group_notification(tmp_path, monkeypatch):
