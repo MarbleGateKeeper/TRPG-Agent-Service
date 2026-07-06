@@ -1,5 +1,6 @@
 import json
 import re
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -758,6 +759,34 @@ def consume_build_workbench_link(client: TestClient, private_link: dict) -> dict
     return {"stageSessionId": stage_session_id, "token": token}
 
 
+def send_workbench_message_and_wait(
+    client: TestClient,
+    payload: dict,
+    *,
+    headers: dict[str, str],
+    timeout_s: float = 10.0,
+) -> dict:
+    response = client.post(
+        "/build-workbench/api/messages",
+        json=payload,
+        headers=headers,
+    )
+    assert response.status_code == 202, response.text
+    turn_id = response.json()["turnId"]
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        turn_response = client.get(
+            f"/build-workbench/api/turns/{turn_id}",
+            headers=headers,
+        )
+        assert turn_response.status_code == 200, turn_response.text
+        turn = turn_response.json()
+        if turn["status"] in {"completed", "failed"}:
+            return turn
+        time.sleep(0.05)
+    raise AssertionError(f"turn {turn_id} did not reach a terminal state")
+
+
 def accept_current_review_blocks(
     client: TestClient,
     token: str,
@@ -819,29 +848,30 @@ def test_source_skill_parity_flow_uses_ai_led_stage_sessions_and_real_artifact_h
         created = websocket.receive_json()
         private_link = websocket.receive_json()
         workbench_auth = consume_build_workbench_link(client, private_link)
-        build_response = client.post(
-            "/build-workbench/api/messages",
-            json={
+        headers = {"X-Build-Workbench-Token": workbench_auth["token"]}
+        build_response = send_workbench_message_and_wait(
+            client,
+            {
                 "text": "Build a playable dragon gate scenario.",
                 "stageSessionId": workbench_auth["stageSessionId"],
             },
-            headers={"X-Build-Workbench-Token": workbench_auth["token"]},
+            headers=headers,
         )
-        assert build_response.status_code == 200
+        assert build_response["status"] == "completed"
         accept_current_review_blocks(
             client,
             workbench_auth["token"],
             app.state.stage_session_service.workspace,
         )
-        seal_response = client.post(
-            "/build-workbench/api/messages",
-            json={
+        seal_response = send_workbench_message_and_wait(
+            client,
+            {
                 "text": "Seal the reviewed Dragon Gate scenario.",
                 "stageSessionId": workbench_auth["stageSessionId"],
             },
-            headers={"X-Build-Workbench-Token": workbench_auth["token"]},
+            headers=headers,
         )
-        assert seal_response.status_code == 200
+        assert seal_response["status"] == "completed"
         seal_notification = websocket.receive_json()
         scenario_artifact_id = app.state.stage_session_service.workspace[
             "buildWorkspace"

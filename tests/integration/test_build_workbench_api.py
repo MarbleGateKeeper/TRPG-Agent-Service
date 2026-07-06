@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
@@ -488,6 +489,21 @@ def owner_cookie_client(tmp_path: Path, *, workspace: dict | None = None) -> Tes
     token = issue_owner_token(client)
     authenticate_owner(client, token)
     return client
+
+
+def send_message_and_wait(client, json_payload, *, timeout_s: float = 10.0) -> dict:
+    response = client.post("/build-workbench/api/messages", json=json_payload)
+    assert response.status_code == 202, response.text
+    turn_id = response.json()["turnId"]
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        turn_response = client.get(f"/build-workbench/api/turns/{turn_id}")
+        assert turn_response.status_code == 200, turn_response.text
+        turn = turn_response.json()
+        if turn["status"] in {"completed", "failed"}:
+            return turn
+        time.sleep(0.05)
+    raise AssertionError(f"turn {turn_id} did not reach a terminal state")
 
 
 def terminal_owner_cookie_client(
@@ -1205,21 +1221,19 @@ def test_message_endpoint_targets_existing_stage_session(tmp_path, monkeypatch):
     )
     before_count = stage_session_count(client)
 
-    response = client.post(
-        "/build-workbench/api/messages",
-        json={
+    turn = send_message_and_wait(
+        client,
+        {
             "text": "Please revise the premise.",
             "selectedReviewBlockId": "rb:scenario:premise",
             "selectedMaterialIds": ["mat_1"],
         },
     )
 
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["result"]["publicReplies"] == ["Queued."]
-    assert payload["processing"]["accepted"] is True
-    assert payload["processing"]["workspaceChanged"] is False
-    assert payload["processing"]["noopReason"] == "no_workspace_change"
+    assert turn["result"]["replies"] == ["Queued."]
+    assert turn["result"]["processing"]["accepted"] is True
+    assert turn["result"]["processing"]["workspaceChanged"] is False
+    assert turn["result"]["processing"]["noopReason"] == "no_workspace_change"
     assert stage_session_count(client) == before_count
     assert calls[0]["selected_material_ids"] == ["mat_1"]
     assert re.fullmatch(r"bwmsg_[0-9a-f]{32}", calls[0]["correlation_id"])
@@ -1234,6 +1248,7 @@ def test_message_endpoint_targets_existing_stage_session(tmp_path, monkeypatch):
             "selected_patch_proposal_id": None,
             "selected_material_ids": ["mat_1"],
             "correlation_id": correlation_id,
+            "message_id": turn["turnId"],
         }
     ]
 
@@ -1255,15 +1270,14 @@ def test_message_endpoint_passes_selected_patch_proposal_id(tmp_path, monkeypatc
         FakeRunner,
     )
 
-    response = client.post(
-        "/build-workbench/api/messages",
-        json={
+    send_message_and_wait(
+        client,
+        {
             "text": "Map the author edit.",
             "selectedPatchProposalId": "patch_abc",
         },
     )
 
-    assert response.status_code == 200
     assert calls[0]["selected_patch_proposal_id"] == "patch_abc"
 
 
@@ -1290,14 +1304,13 @@ def test_message_endpoint_logs_processing_summary_without_token(
     )
     caplog.set_level("INFO", logger="trpg_service.api.build_workbench")
 
-    response = client.post("/build-workbench/api/messages", json={"text": "hello"})
+    send_message_and_wait(client, {"text": "hello"})
 
-    assert response.status_code == 200
     assert calls
     correlation_id = calls[0]["correlation_id"]
     assert re.fullmatch(r"bwmsg_[0-9a-f]{32}", correlation_id)
     rendered = "\n".join(record.getMessage() for record in caplog.records)
-    assert "build_workbench_message_completed" in rendered
+    assert "build_workbench_turn_completed" in rendered
     assert "workspaceChanged=" in rendered
     assert f"correlationId={correlation_id}" in rendered
     assert "bw_" not in rendered
@@ -1331,10 +1344,9 @@ def test_message_endpoint_reports_workspace_changed_when_stage_creates_draft(
         FakeRunner,
     )
 
-    response = client.post("/build-workbench/api/messages", json={"text": "make a ghost city"})
+    turn = send_message_and_wait(client, {"text": "make a ghost city"})
 
-    assert response.status_code == 200
-    processing = response.json()["processing"]
+    processing = turn["result"]["processing"]
     assert processing["workspaceChanged"] is True
     assert processing["changedPaths"] == ["draftVersions"]
     assert processing["createdDraftId"] == "draft_scn_1"
@@ -1364,10 +1376,9 @@ def test_message_endpoint_reports_workspace_changed_when_stage_records_note(
         FakeRunner,
     )
 
-    response = client.post("/build-workbench/api/messages", json={"text": "save this note"})
+    turn = send_message_and_wait(client, {"text": "save this note"})
 
-    assert response.status_code == 200
-    processing = response.json()["processing"]
+    processing = turn["result"]["processing"]
     assert processing["workspaceChanged"] is True
     assert processing["changedPaths"] == ["notes"]
     assert "noopReason" not in processing
@@ -1378,12 +1389,8 @@ def test_build_workbench_author_options_prompt_mentions_author_options(tmp_path)
     provider = StaticProvider("好的,我记下了。")
     client.app.state.stage_session_service.provider = provider
 
-    response = client.post(
-        "/build-workbench/api/messages",
-        json={"text": "写一个雪国边境的开场"},
-    )
+    send_message_and_wait(client, {"text": "写一个雪国边境的开场"})
 
-    assert response.status_code == 200
     system_message = provider.requests[0].messages[0]
     assert system_message["role"] == "system"
     assert 'options:[{id,label' in system_message["content"]
@@ -1393,7 +1400,7 @@ def test_message_processing_persists_progress_events(tmp_path):
     client = owner_cookie_client(tmp_path)
     client.app.state.stage_session_service.provider = StaticProvider("收到。")
 
-    client.post("/build-workbench/api/messages", json={"text": "写个开场"})
+    send_message_and_wait(client, {"text": "写个开场"})
 
     with session_scope(client.app.state.engine) as session:
         progress = [
@@ -1407,6 +1414,70 @@ def test_message_processing_persists_progress_events(tmp_path):
     assert progress[0]["stage"] == "build-world"
 
 
+def test_send_message_runs_async_turn_with_events(tmp_path):
+    client = owner_cookie_client(tmp_path)
+    client.app.state.stage_session_service.provider = StaticProvider(
+        '{"deliveries":[{"audience":"public","text":"我先记录你的创作方向。",'
+        '"options":[{"id":"go","label":"继续细化"}]}]}'
+    )
+
+    turn = send_message_and_wait(client, {"text": "写一个雪国边境的开场"})
+
+    assert turn["status"] == "completed"
+    assert turn["result"]["replies"] == ["我先记录你的创作方向。"]
+    assert turn["result"]["authorOptions"] == [{"id": "go", "label": "继续细化"}]
+    assert any(step["kind"] == "model-call" for step in turn["steps"])
+    with session_scope(client.app.state.engine) as session:
+        kinds = [
+            event.kind
+            for event in list_stage_session_events(session, "stg_workbench_api")
+        ]
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        workspace = deepcopy(record.workspace)
+    assert "workbench-turn-accepted" in kinds
+    assert "workbench-turn-completed" in kinds
+    assert "pendingLaunchIntent" not in workspace["buildWorkbench"]["session"]
+
+
+def test_send_message_rejects_concurrent_turn(tmp_path):
+    client = owner_cookie_client(tmp_path)
+
+    class SlowProvider(StaticProvider):
+        async def complete(self, request):
+            import asyncio as _asyncio
+
+            await _asyncio.sleep(0.4)
+            return await super().complete(request)
+
+    client.app.state.stage_session_service.provider = SlowProvider("好。")
+    first = client.post("/build-workbench/api/messages", json={"text": "第一句"})
+    assert first.status_code == 202
+    second = client.post("/build-workbench/api/messages", json={"text": "第二句"})
+    assert second.status_code == 409
+    assert second.json()["detail"]["reason"] == "turn_in_progress"
+    assert second.json()["detail"]["activeTurnId"] == first.json()["turnId"]
+    turn_id = first.json()["turnId"]
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        if client.get(f"/build-workbench/api/turns/{turn_id}").json()["status"] != "running":
+            break
+        time.sleep(0.05)
+
+
+def test_failed_turn_records_author_message(tmp_path):
+    from tests.support.providers import FailingProvider
+
+    client = owner_cookie_client(tmp_path)
+    client.app.state.stage_session_service.provider = FailingProvider()
+
+    turn = send_message_and_wait(client, {"text": "写个开场"})
+
+    # provider 失败被 service 兜底为一条公开错误回复,turn 正常 completed;
+    # 只有 runner/收尾代码异常才产生 failed。
+    assert turn["status"] == "completed"
+    assert "没有完成处理" in turn["result"]["replies"][0]
+
+
 def test_message_endpoint_records_author_request_and_logs_processing(tmp_path, caplog):
     client = owner_cookie_client(tmp_path)
     author_request = "我想玩一个失落雪国边境团，角色要在旧神遗迹里修复法则。"
@@ -1415,24 +1486,18 @@ def test_message_endpoint_records_author_request_and_logs_processing(tmp_path, c
     caplog.set_level("INFO", logger="trpg_service.api.build_workbench")
     caplog.set_level("INFO", logger="trpg_service.stage_sessions.service")
 
-    response = client.post(
-        "/build-workbench/api/messages",
-        json={"text": author_request},
-    )
+    turn = send_message_and_wait(client, {"text": author_request})
 
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["pendingLaunchIntent"]["text"] == author_request
-    assert payload["preview"]["session"]["pendingLaunchIntent"]["text"] == author_request
+    assert turn["result"]["replies"] == ["我先记录你的创作方向。"]
     with session_scope(client.app.state.engine) as session:
         record = session.get(StageSessionRecord, "stg_workbench_api")
-        pending = record.workspace["buildWorkbench"]["session"]["pendingLaunchIntent"]
+        session_data = record.workspace["buildWorkbench"]["session"]
         inbound_payloads = [
             dict(event.payload)
             for event in list_stage_session_events(session, "stg_workbench_api")
             if event.kind == "inbound"
         ]
-    assert pending["text"] == author_request
+    assert "pendingLaunchIntent" not in session_data
     [inbound_payload] = inbound_payloads
     correlation_id = inbound_payload["raw"]["correlationId"]
     assert re.fullmatch(r"bwmsg_[0-9a-f]{32}", correlation_id)
@@ -1749,9 +1814,9 @@ def test_message_ai_patch_mapping_then_apply_clears_patch_blocker(tmp_path, monk
         ScriptedRunner,
     )
 
-    mapped = client.post(
-        "/build-workbench/api/messages",
-        json={
+    mapped = send_message_and_wait(
+        client,
+        {
             "text": "请把作者编辑映射成结构化补丁。",
             "selectedPatchProposalId": proposal_id,
         },
@@ -1760,8 +1825,8 @@ def test_message_ai_patch_mapping_then_apply_clears_patch_blocker(tmp_path, monk
         f"/build-workbench/api/patch-proposals/{proposal_id}/apply",
     )
 
-    assert mapped.status_code == 200
-    assert mapped.json()["result"]["publicReplies"] == ["Mapped: ready"]
+    assert mapped["status"] == "completed"
+    assert mapped["result"]["replies"] == ["Mapped: ready"]
     assert applied.status_code == 200
     with session_scope(client.app.state.engine) as session:
         record = session.get(StageSessionRecord, "stg_workbench_api")
@@ -2214,15 +2279,12 @@ def test_messages_converges_model_seal(tmp_path, monkeypatch):
         FakeRunner,
     )
 
-    message_response = client.post(
-        "/build-workbench/api/messages",
-        json={"text": "Seal this scenario."},
-    )
+    message_response = send_message_and_wait(client, {"text": "Seal this scenario."})
     download_response = client.get(
         f"/build-workbench/api/artifacts/{artifact_id}/download",
     )
 
-    assert message_response.status_code == 200
+    assert message_response["status"] == "completed"
     assert download_response.status_code == 200
     assert download_response.content == artifact_bytes
     with session_scope(client.app.state.engine) as session:

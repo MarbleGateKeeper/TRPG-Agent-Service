@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
+from concurrent.futures import Future
 from copy import deepcopy
-from dataclasses import asdict, is_dataclass
+from dataclasses import asdict, dataclass, is_dataclass
 from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
@@ -28,6 +30,7 @@ from trpg_service.build_workbench.materials import (
     remove_material,
     safe_artifact_summary,
 )
+from trpg_service.build_workbench.conversation import project_turn
 from trpg_service.build_workbench.patches import (
     apply_patch_proposal,
     create_patch_proposal,
@@ -53,8 +56,15 @@ from trpg_service.engine_bridge.rule_package import RulePackageVerificationBridg
 from trpg_service.engine_bridge.validate import ValidationBridge
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
 from trpg_service.storage.db import session_scope
-from trpg_service.storage.repositories import get_stage_session, list_stage_session_events
-from trpg_service.texts import build_workbench_seal_notification
+from trpg_service.storage.repositories import (
+    append_stage_session_event,
+    get_stage_session,
+    list_stage_session_events,
+)
+from trpg_service.texts import (
+    BUILD_WORKBENCH_TURN_FAILED_MESSAGE,
+    build_workbench_seal_notification,
+)
 
 router = APIRouter(prefix="/build-workbench/api", tags=["build-workbench"])
 OWNER_TOKEN_COOKIE = "build_workbench_owner_token"
@@ -67,6 +77,35 @@ _LIFECYCLE_GONE_REASONS = {
     "workbench_expired",
 }
 _write_locks: dict[str, asyncio.Lock] = {}
+
+
+@dataclass
+class _ActiveTurn:
+    turn_id: str
+    task: Future
+
+
+_active_turns: dict[str, _ActiveTurn] = {}
+_turn_loop: asyncio.AbstractEventLoop | None = None
+_turn_loop_thread: threading.Thread | None = None
+_turn_loop_guard = threading.Lock()
+
+
+@dataclass
+class _WorkbenchRuntime:
+    engine: object
+    settings: object
+    stage_session_service: object
+    session_service: BuildWorkbenchSessionService
+    napcat_dispatcher: object | None
+
+
+@dataclass(frozen=True)
+class _EventView:
+    id: str
+    kind: str
+    payload: dict
+    created_at: object
 
 
 def _material_service(request: Request) -> BuildWorkbenchMaterialService:
@@ -103,6 +142,43 @@ def _session_service(request: Request) -> BuildWorkbenchSessionService:
     if service is not None:
         return service
     return BuildWorkbenchSessionService(request.app.state.engine)
+
+
+def _runtime_from_request(request: Request) -> _WorkbenchRuntime:
+    return _WorkbenchRuntime(
+        engine=request.app.state.engine,
+        settings=request.app.state.settings,
+        stage_session_service=request.app.state.stage_session_service,
+        session_service=_session_service(request),
+        napcat_dispatcher=getattr(request.app.state, "napcat_dispatcher", None),
+    )
+
+
+def _turn_background_loop() -> asyncio.AbstractEventLoop:
+    global _turn_loop, _turn_loop_thread
+    with _turn_loop_guard:
+        if _turn_loop is not None and _turn_loop.is_running():
+            return _turn_loop
+        loop = asyncio.new_event_loop()
+        thread = threading.Thread(
+            target=_run_turn_background_loop,
+            args=(loop,),
+            daemon=True,
+            name="build-workbench-turn-loop",
+        )
+        thread.start()
+        _turn_loop = loop
+        _turn_loop_thread = thread
+        return loop
+
+
+def _run_turn_background_loop(loop: asyncio.AbstractEventLoop) -> None:
+    asyncio.set_event_loop(loop)
+    loop.run_forever()
+
+
+def _schedule_workbench_turn(coro) -> Future:
+    return asyncio.run_coroutine_threadsafe(coro, _turn_background_loop())
 
 
 def _session_write_lock(stage_session_id: str) -> asyncio.Lock:
@@ -282,6 +358,28 @@ def _stage_session_context_from_consumed(request: Request, consumed, token: str)
         )
 
 
+def _context_from_db(
+    engine,
+    *,
+    stage_session_id: str,
+    owner_user_id: str,
+    group_id,
+    token,
+) -> WorkbenchContext:
+    with session_scope(engine) as session:
+        stage_session = get_stage_session(session, stage_session_id)
+        if stage_session is None:
+            raise HTTPException(status_code=404, detail="stage session not found")
+        return WorkbenchContext(
+            stage_session_id=stage_session.id,
+            owner_user_id=owner_user_id,
+            group_id=group_id or stage_session.group_id,
+            workspace=deepcopy(stage_session.workspace or {}),
+            stage_session_status=stage_session.status,
+            token=token,
+        )
+
+
 def _require_active_writable_workbench(context: WorkbenchContext) -> None:
     try:
         require_active_writable(context)
@@ -324,13 +422,35 @@ def _is_retained_read_only_workbench(context: WorkbenchContext) -> bool:
     return True
 
 
-def _save_workspace(request: Request, stage_session_id: str, workspace: dict) -> None:
-    with session_scope(request.app.state.engine) as session:
+def _append_workbench_event(engine, stage_session_id: str, kind: str, payload: dict):
+    with session_scope(engine) as session:
+        event = append_stage_session_event(session, stage_session_id, kind, payload)
+        return {"id": event.id, "createdAt": event.created_at.isoformat()}
+
+
+def _event_views(events) -> list[_EventView]:
+    return [
+        _EventView(
+            id=event.id,
+            kind=event.kind,
+            payload=deepcopy(event.payload if isinstance(event.payload, dict) else {}),
+            created_at=event.created_at,
+        )
+        for event in events
+    ]
+
+
+def _save_workspace_with(engine, stage_session_id: str, workspace: dict) -> None:
+    with session_scope(engine) as session:
         stage_session = get_stage_session(session, stage_session_id)
         if stage_session is None:
             raise HTTPException(status_code=404, detail="stage session not found")
         stage_session.workspace = workspace
         session.flush()
+
+
+def _save_workspace(request: Request, stage_session_id: str, workspace: dict) -> None:
+    _save_workspace_with(request.app.state.engine, stage_session_id, workspace)
 
 
 def _touch_active_workbench(request: Request, stage_session_id: str) -> None:
@@ -340,17 +460,29 @@ def _touch_active_workbench(request: Request, stage_session_id: str) -> None:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+def _save_workspace_and_touch_with(
+    session_service: BuildWorkbenchSessionService,
+    stage_session_id: str,
+    workspace: dict,
+) -> None:
+    try:
+        session_service.save_active_workspace(stage_session_id, workspace)
+    except ValueError as exc:
+        detail = str(exc)
+        status_code = 404 if detail == "stage_session_not_found" else 409
+        raise HTTPException(status_code=status_code, detail=detail) from exc
+
+
 def _save_workspace_and_touch(
     request: Request,
     stage_session_id: str,
     workspace: dict,
 ) -> None:
-    try:
-        _session_service(request).save_active_workspace(stage_session_id, workspace)
-    except ValueError as exc:
-        detail = str(exc)
-        status_code = 404 if detail == "stage_session_not_found" else 409
-        raise HTTPException(status_code=status_code, detail=detail) from exc
+    _save_workspace_and_touch_with(
+        _session_service(request),
+        stage_session_id,
+        workspace,
+    )
 
 
 def _session_payload(context: WorkbenchContext) -> dict:
@@ -465,6 +597,21 @@ async def _record_and_send_qq_notification(
     artifact_ids: list[str],
     product_type: str,
 ) -> dict:
+    return await _record_and_send_qq_notification_with_dispatcher(
+        getattr(request.app.state, "napcat_dispatcher", None),
+        context,
+        artifact_ids=artifact_ids,
+        product_type=product_type,
+    )
+
+
+async def _record_and_send_qq_notification_with_dispatcher(
+    dispatcher,
+    context: WorkbenchContext,
+    *,
+    artifact_ids: list[str],
+    product_type: str,
+) -> dict:
     workbench = context.workspace.setdefault("buildWorkbench", {})
     if not isinstance(workbench, dict):
         workbench = {}
@@ -484,7 +631,6 @@ async def _record_and_send_qq_notification(
         "status": "pending",
     }
     text = _seal_notification_text(context.workspace, product_type)
-    dispatcher = getattr(request.app.state, "napcat_dispatcher", None)
     if context.group_id is None or dispatcher is None:
         notification["status"] = "failed"
         notification["reason"] = "missing_group_or_dispatcher"
@@ -527,10 +673,22 @@ def _save_notification_workspace(
     request: Request,
     context: WorkbenchContext,
 ) -> None:
+    _save_notification_workspace_with(
+        request.app.state.engine,
+        _session_service(request),
+        context,
+    )
+
+
+def _save_notification_workspace_with(
+    engine,
+    session_service: BuildWorkbenchSessionService,
+    context: WorkbenchContext,
+) -> None:
     if session_status(context) == "active":
-        _save_workspace_and_touch(request, context.stage_session_id, context.workspace)
+        _save_workspace_and_touch_with(session_service, context.stage_session_id, context.workspace)
     else:
-        _save_workspace(request, context.stage_session_id, context.workspace)
+        _save_workspace_with(engine, context.stage_session_id, context.workspace)
 
 
 _MISSING_RUNTIME_CONTEXT = object()
@@ -565,11 +723,13 @@ def _serialize_stage_result(result) -> dict:
             "public_replies": getattr(result, "public_replies", []),
             "private_replies": getattr(result, "private_replies", []),
             "audit_events": getattr(result, "audit_events", []),
+            "author_options": getattr(result, "author_options", []),
         }
     return {
         "publicReplies": value.get("public_replies", []),
         "privateReplies": value.get("private_replies", []),
         "auditEvents": value.get("audit_events", []),
+        "authorOptions": value.get("author_options", []),
     }
 
 
@@ -977,14 +1137,140 @@ async def review_block_decision(blockId: str, request: Request) -> dict:
         }
 
 
+async def _run_workbench_turn(
+    runtime: _WorkbenchRuntime,
+    context: WorkbenchContext,
+    *,
+    turn_id: str,
+    text: str,
+    selected_review_block_id: str | None,
+    selected_patch_proposal_id: str | None,
+    selected_material_ids: list[str],
+    correlation_id: str,
+) -> None:
+    stage_session_id = context.stage_session_id
+    try:
+        before_workspace = deepcopy(context.workspace)
+        runner = BuildWorkbenchSessionRunner(runtime.stage_session_service)
+        result = await runner.send_message(
+            stage_session_id=stage_session_id,
+            group_id=context.group_id,
+            owner_user_id=context.owner_user_id,
+            text=text,
+            selected_review_block_id=selected_review_block_id,
+            selected_patch_proposal_id=selected_patch_proposal_id,
+            selected_material_ids=selected_material_ids,
+            correlation_id=correlation_id,
+            message_id=turn_id,
+        )
+        seal_finalized = False
+        async with _session_write_lock(stage_session_id):
+            refreshed = _context_from_db(
+                runtime.engine,
+                stage_session_id=stage_session_id,
+                owner_user_id=context.owner_user_id,
+                group_id=context.group_id,
+                token=context.token,
+            )
+            if _model_seal_needs_finalize(refreshed):
+                try:
+                    runtime.session_service.finalize_model_sealed(stage_session_id)
+                    refreshed = _context_from_db(
+                        runtime.engine,
+                        stage_session_id=stage_session_id,
+                        owner_user_id=context.owner_user_id,
+                        group_id=context.group_id,
+                        token=context.token,
+                    )
+                    artifact_ids, product_type = _model_seal_notification_metadata(refreshed)
+                    await _record_and_send_qq_notification_with_dispatcher(
+                        runtime.napcat_dispatcher,
+                        refreshed,
+                        artifact_ids=artifact_ids,
+                        product_type=product_type,
+                    )
+                    _save_notification_workspace_with(
+                        runtime.engine,
+                        runtime.session_service,
+                        refreshed,
+                    )
+                    refreshed = _context_from_db(
+                        runtime.engine,
+                        stage_session_id=stage_session_id,
+                        owner_user_id=context.owner_user_id,
+                        group_id=context.group_id,
+                        token=context.token,
+                    )
+                    seal_finalized = True
+                except ValueError as exc:
+                    logger.warning(
+                        "build_workbench_model_seal_finalize_failed stageSessionId=%s error=%s",
+                        stage_session_id,
+                        str(exc),
+                    )
+        serialized_result = _serialize_stage_result(result)
+        processing = build_processing_summary(
+            before_workspace,
+            deepcopy(refreshed.workspace),
+            stage_result=serialized_result,
+        )
+        completed_payload = {
+            "turnId": turn_id,
+            "publicReplies": serialized_result["publicReplies"],
+            "authorOptions": serialized_result.get("authorOptions", []),
+            "processing": processing,
+        }
+        if seal_finalized:
+            completed_payload["sealFinalized"] = True
+        _append_workbench_event(
+            runtime.engine,
+            stage_session_id,
+            "workbench-turn-completed",
+            _redact_paths(completed_payload),
+        )
+        logger.info(
+            "build_workbench_turn_completed stageSessionId=%s turnId=%s workspaceChanged=%s",
+            stage_session_id,
+            turn_id,
+            processing["workspaceChanged"],
+        )
+    except Exception:
+        logger.exception(
+            "build_workbench_turn_failed stageSessionId=%s turnId=%s",
+            stage_session_id,
+            turn_id,
+        )
+        _append_workbench_event(
+            runtime.engine,
+            stage_session_id,
+            "workbench-turn-failed",
+            {
+                "turnId": turn_id,
+                "reason": "internal_error",
+                "authorMessage": BUILD_WORKBENCH_TURN_FAILED_MESSAGE,
+            },
+        )
+    finally:
+        active = _active_turns.get(stage_session_id)
+        if active is not None and active.turn_id == turn_id:
+            _active_turns.pop(stage_session_id, None)
+
+
 @router.post("/messages")
-async def send_message(request: Request) -> dict:
+async def send_message(request: Request):
     payload = await _request_payload(request)
     context = _stage_session_context(request, fields=payload)
     _require_active_writable_workbench(context)
     text = _text(payload.get("text")) or _text(payload.get("message"))
     if text is None:
         raise HTTPException(status_code=400, detail="message_text_empty")
+    active = _active_turns.get(context.stage_session_id)
+    if active is not None and not active.task.done():
+        raise HTTPException(
+            status_code=409,
+            detail={"reason": "turn_in_progress", "activeTurnId": active.turn_id},
+        )
+    turn_id = f"web_{uuid4().hex}"
     correlation_id = f"bwmsg_{uuid4().hex}"
     selected_review_block_id = _text(payload.get("selectedReviewBlockId"))
     selected_patch_proposal_id = _text(payload.get("selectedPatchProposalId"))
@@ -993,93 +1279,64 @@ async def send_message(request: Request) -> dict:
     ]
     logger.info(
         "build_workbench_message_received stageSessionId=%s groupId=%s ownerUserId=%s "
-        "correlationId=%s textChars=%s selectedReviewBlockId=%s selectedMaterialCount=%s",
+        "correlationId=%s turnId=%s textChars=%s selectedReviewBlockId=%s selectedMaterialCount=%s",
         context.stage_session_id,
         context.group_id,
         context.owner_user_id,
         correlation_id,
+        turn_id,
         len(text),
         selected_review_block_id,
         len(selected_material_ids),
     )
-    pending = _session_service(request).attach_pending_intent(
+    runtime = _runtime_from_request(request)
+    accepted = _append_workbench_event(
+        runtime.engine,
         context.stage_session_id,
-        text,
+        "workbench-turn-accepted",
+        {
+            "turnId": turn_id,
+            "text": text,
+            "selectedReviewBlockId": selected_review_block_id,
+            "selectedPatchProposalId": selected_patch_proposal_id,
+            "selectedMaterialIds": selected_material_ids,
+        },
     )
-    before_workspace = deepcopy(context.workspace)
-    runner = BuildWorkbenchSessionRunner(request.app.state.stage_session_service)
-    result = await runner.send_message(
-        stage_session_id=context.stage_session_id,
-        group_id=context.group_id,
-        owner_user_id=context.owner_user_id,
-        text=text,
-        selected_review_block_id=selected_review_block_id,
-        selected_patch_proposal_id=selected_patch_proposal_id,
-        selected_material_ids=selected_material_ids,
-        correlation_id=correlation_id,
+    _touch_active_workbench(request, context.stage_session_id)
+    try:
+        runtime.session_service.clear_pending_intent(context.stage_session_id)
+    except ValueError:
+        pass
+    task = _schedule_workbench_turn(
+        _run_workbench_turn(
+            runtime,
+            context,
+            turn_id=turn_id,
+            text=text,
+            selected_review_block_id=selected_review_block_id,
+            selected_patch_proposal_id=selected_patch_proposal_id,
+            selected_material_ids=selected_material_ids,
+            correlation_id=correlation_id,
+        )
     )
-    seal_finalize_error = None
-    async with _session_write_lock(context.stage_session_id):
-        refreshed = _stage_session_context(request)
-        if _model_seal_needs_finalize(refreshed):
-            try:
-                _session_service(request).finalize_model_sealed(context.stage_session_id)
-                refreshed = _stage_session_context(request)
-                artifact_ids, product_type = _model_seal_notification_metadata(refreshed)
-                await _record_and_send_qq_notification(
-                    request,
-                    refreshed,
-                    artifact_ids=artifact_ids,
-                    product_type=product_type,
-                )
-                _save_notification_workspace(request, refreshed)
-                refreshed = _stage_session_context(request)
-            except ValueError as exc:
-                seal_finalize_error = str(exc)
-                logger.warning(
-                    "build_workbench_model_seal_finalize_failed stageSessionId=%s error=%s",
-                    context.stage_session_id,
-                    seal_finalize_error,
-                )
-    after_workspace = deepcopy(refreshed.workspace)
-    serialized_result = _serialize_stage_result(result)
-    processing = build_processing_summary(
-        before_workspace,
-        after_workspace,
-        stage_result=serialized_result,
-    )
+    _active_turns[context.stage_session_id] = _ActiveTurn(turn_id=turn_id, task=task)
+    return JSONResponse({"turnId": turn_id, "acceptedAt": accepted["createdAt"]}, status_code=202)
+
+
+@router.get("/turns/{turnId}")
+def get_turn(turnId: str, request: Request) -> dict:
+    context = _stage_session_context(request)
+    _require_readable_workbench(context)
     with session_scope(request.app.state.engine) as session:
-        events = list_stage_session_events(session, refreshed.stage_session_id)
-    preview_payload = build_workbench_preview(
-        refreshed.stage_session_id,
-        refreshed.workspace,
-        events,
+        events = _event_views(list_stage_session_events(session, context.stage_session_id))
+    active = _active_turns.get(context.stage_session_id)
+    has_active_task = (
+        active is not None and active.turn_id == turnId and not active.task.done()
     )
-    _ensure_preview_readiness(preview_payload, refreshed.workspace, "scenario")
-    preview_payload["materials"] = deepcopy(preview_payload.get("sourceMaterials", []))
-    logger.info(
-        "build_workbench_message_completed stageSessionId=%s publicReplies=%s "
-        "privateReplies=%s auditEvents=%s pendingIntentChars=%s "
-        "correlationId=%s workspaceChanged=%s changedPaths=%s noopReason=%s",
-        context.stage_session_id,
-        len(serialized_result["publicReplies"]),
-        len(serialized_result["privateReplies"]),
-        len(serialized_result["auditEvents"]),
-        len(text),
-        correlation_id,
-        processing["workspaceChanged"],
-        len(processing["changedPaths"]),
-        processing.get("noopReason"),
-    )
-    response_payload = {
-        "result": serialized_result,
-        "processing": _redact_paths(processing),
-        "pendingLaunchIntent": _redact_paths(pending),
-        "preview": _redact_paths(preview_payload),
-    }
-    if seal_finalize_error is not None:
-        response_payload["sealFinalizeError"] = seal_finalize_error
-    return response_payload
+    turn = project_turn(events, turnId, has_active_task=has_active_task)
+    if turn is None:
+        raise HTTPException(status_code=404, detail="turn_not_found")
+    return _redact_paths(turn)
 
 
 @router.get("/patch-proposals")

@@ -15,6 +15,7 @@ from tests.integration.test_build_workbench_api import (
     owner_cookie_client,
     ready_scenario_workspace,
     scenario_workspace,
+    send_message_and_wait,
 )
 from trpg_service.ai.providers.base import ModelRequest, ModelResponse
 from trpg_service.ai.providers.metrics import InstrumentedModelProvider, ModelProviderMetrics
@@ -170,9 +171,9 @@ def test_author_edit_ai_mapping_apply_then_seal_has_no_patch_blocker(tmp_path, m
         ScriptedRunner,
     )
 
-    mapped = client.post(
-        "/build-workbench/api/messages",
-        json={
+    mapped = send_message_and_wait(
+        client,
+        {
             "text": "Map the author edit.",
             "selectedPatchProposalId": proposal_id,
         },
@@ -180,7 +181,7 @@ def test_author_edit_ai_mapping_apply_then_seal_has_no_patch_blocker(tmp_path, m
     applied = client.post(f"/build-workbench/api/patch-proposals/{proposal_id}/apply")
     readiness = client.get("/build-workbench/api/readiness")
 
-    assert mapped.status_code == 200
+    assert mapped["status"] == "completed"
     assert applied.status_code == 200
     assert applied.json()["draftVersion"] == 2
     assert readiness.status_code == 200
@@ -230,15 +231,12 @@ def test_model_seal_converges_downloads_and_notifies_group(tmp_path, monkeypatch
         FakeRunner,
     )
 
-    message_response = client.post(
-        "/build-workbench/api/messages",
-        json={"text": "Seal this scenario."},
-    )
+    message_response = send_message_and_wait(client, {"text": "Seal this scenario."})
     download_response = client.get(
         f"/build-workbench/api/artifacts/{artifact_id}/download",
     )
 
-    assert message_response.status_code == 200
+    assert message_response["status"] == "completed"
     assert download_response.status_code == 200
     assert download_response.content == artifact_body
     assert dispatcher.group_messages == [
@@ -286,12 +284,9 @@ def test_stage_profile_references_are_indexed_not_inlined_in_messages(tmp_path):
     token = issue_owner_token(client)
     authenticate_owner(client, token)
 
-    response = client.post(
-        "/build-workbench/api/messages",
-        json={"text": "Use the build profile."},
-    )
+    response = send_message_and_wait(client, {"text": "Use the build profile."})
 
-    assert response.status_code == 200
+    assert response["status"] == "completed"
     assert provider.requests
     system_prompt = provider.requests[0].messages[0]["content"]
     assert len(system_prompt) < 120_000

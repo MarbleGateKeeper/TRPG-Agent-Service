@@ -1164,8 +1164,10 @@ def test_app_stage_session_structured_delivery_routes_public_private_and_audit(
     }
     assert event_kinds == [
         "inbound",
+        "progress",
         "model-response",
         "tool-result",
+        "progress",
         "model-response",
         "delivery-plan",
         "audit-event",
