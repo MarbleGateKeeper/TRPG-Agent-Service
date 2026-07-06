@@ -347,6 +347,15 @@ class StageSessionService:
         messages: list[dict],
     ) -> object | None:
         try:
+            self._persist_event(
+                stage_session_id,
+                "progress",
+                {
+                    "stage": inbound.stage,
+                    "turnId": inbound.message_id,
+                    "phase": "model-call",
+                },
+            )
             logger.info(
                 "stage_session_model_request stage=%s stageSessionId=%s messageId=%s messages=%s",
                 inbound.stage,

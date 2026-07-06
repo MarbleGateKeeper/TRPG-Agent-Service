@@ -76,7 +76,11 @@ async def test_workbench_session_runner_sends_web_inbound_to_existing_session(tm
             "selectedMaterialIds": selected_material_ids,
         },
     }
-    assert [event["kind"] for event in events] == ["inbound", "model-response"]
+    assert [event["kind"] for event in events] == [
+        "inbound",
+        "progress",
+        "model-response",
+    ]
     inbound_payload = events[0]["payload"]
     assert inbound_payload["stage"] == "build-world"
     assert inbound_payload["scope"] == "web"

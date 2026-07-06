@@ -176,12 +176,14 @@ async def test_stage_session_can_target_existing_session_by_id(tmp_path):
     }
     assert [event["kind"] for event in events] == [
         "inbound",
+        "progress",
         "model-response",
         "tool-result",
+        "progress",
         "model-response",
     ]
     assert events[0]["payload"]["raw"] == {"source": "unit-test"}
-    assert events[2]["payload"]["payload"] == {
+    assert events[3]["payload"]["payload"] == {
         "ok": True,
         "note": "web workbench note",
     }
@@ -328,7 +330,11 @@ async def test_stage_session_provider_failure_returns_controlled_error_and_event
             {"kind": event.kind, "payload": dict(event.payload)}
             for event in list_stage_session_events(session, stage_session.id)
         ]
-    assert [event["kind"] for event in events] == ["inbound", "model-error"]
+    assert [event["kind"] for event in events] == [
+        "inbound",
+        "progress",
+        "model-error",
+    ]
     assert events[-1]["payload"] == {
         "stage": "prepare-world",
         "messageId": "m_provider_error",

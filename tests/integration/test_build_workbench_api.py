@@ -1389,6 +1389,24 @@ def test_build_workbench_author_options_prompt_mentions_author_options(tmp_path)
     assert 'options:[{id,label' in system_message["content"]
 
 
+def test_message_processing_persists_progress_events(tmp_path):
+    client = owner_cookie_client(tmp_path)
+    client.app.state.stage_session_service.provider = StaticProvider("收到。")
+
+    client.post("/build-workbench/api/messages", json={"text": "写个开场"})
+
+    with session_scope(client.app.state.engine) as session:
+        progress = [
+            dict(event.payload)
+            for event in list_stage_session_events(session, "stg_workbench_api")
+            if event.kind == "progress"
+        ]
+    assert progress, "expected at least one progress event"
+    assert progress[0]["phase"] == "model-call"
+    assert progress[0]["turnId"].startswith("web_")
+    assert progress[0]["stage"] == "build-world"
+
+
 def test_message_endpoint_records_author_request_and_logs_processing(tmp_path, caplog):
     client = owner_cookie_client(tmp_path)
     author_request = "我想玩一个失落雪国边境团，角色要在旧神遗迹里修复法则。"

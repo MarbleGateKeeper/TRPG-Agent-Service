@@ -153,8 +153,10 @@ def test_stage_session_service_persists_workspace_and_events(tmp_path):
         assert stage_session.workspace["notes"] == ["龙族入场"]
         assert [event.kind for event in events] == [
             "inbound",
+            "progress",
             "model-response",
             "tool-result",
+            "progress",
             "model-response",
         ]
 
@@ -368,6 +370,7 @@ def test_stage_session_service_persists_structured_delivery_audit_events(tmp_pat
 
     assert event_kinds == [
         "inbound",
+        "progress",
         "model-response",
         "delivery-plan",
         "audit-event",
