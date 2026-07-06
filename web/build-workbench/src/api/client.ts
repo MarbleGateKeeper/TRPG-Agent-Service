@@ -90,13 +90,29 @@ export function removeTokenQueryParam() {
   window.history.replaceState(window.history.state, "", `${url.pathname}${query ? `?${query}` : ""}${url.hash}`);
 }
 
+let ownerTokenConsumption: { token: string; promise: Promise<void> } | null = null;
+
 export async function consumeOwnerTokenFromUrl(): Promise<void> {
   const url = new URL(window.location.href);
   const token = url.searchParams.get("token");
   if (!token) {
     return;
   }
+  if (ownerTokenConsumption?.token === token) {
+    return ownerTokenConsumption.promise;
+  }
 
-  await postJson<{ session?: WorkbenchSession }>("/build-workbench/api/auth/consume-token", { token });
-  removeTokenQueryParam();
+  const promise = postJson<{ session?: WorkbenchSession }>("/build-workbench/api/auth/consume-token", { token }).then(
+    () => {
+      removeTokenQueryParam();
+    },
+    (error) => {
+      if (ownerTokenConsumption?.token === token) {
+        ownerTokenConsumption = null;
+      }
+      throw error;
+    },
+  );
+  ownerTokenConsumption = { token, promise };
+  return promise;
 }

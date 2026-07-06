@@ -45,4 +45,12 @@
   --shell-chat-min: 360px;
   --shell-doc-min: 420px;
   --measure-readable: 720px;
+  --message-author-max: 78%;
+  --message-assistant-max: 92%;
+  --scroll-pause-distance: 120px;
+  --composer-max-lines: 6;
+  --fade-offset: 8px;
+  --motion-fast: 120ms;
+  --motion-pulse: 1.2s;
+  --opacity-disabled: .45;
 }

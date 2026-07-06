@@ -1,0 +1,88 @@
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { workbenchCopy } from "../../copy";
+import type { ConversationEntry } from "../../types";
+import OptionChips from "./OptionChips";
+import WorkLogList from "./WorkLogList";
+
+export interface MessageCardProps {
+  entry: ConversationEntry;
+  latestAssistantId?: string;
+  optionsDisabled?: boolean;
+  onPickOption: (label: string) => void;
+  onJumpToSection: (path: string) => void;
+}
+
+export default function MessageCard({
+  entry,
+  latestAssistantId,
+  optionsDisabled = false,
+  onPickOption,
+  onJumpToSection,
+}: MessageCardProps) {
+  if (entry.role === "author") {
+    return (
+      <article className="message-card message-author">
+        <p>{entry.text}</p>
+        <MessageTime value={entry.createdAt} />
+      </article>
+    );
+  }
+
+  if (entry.role === "assistant") {
+    const changedPaths = entry.processing?.changedPaths ?? [];
+    const canPickOptions = entry.id === latestAssistantId && !optionsDisabled;
+    return (
+      <article className="message-card message-assistant">
+        <div className="markdown-body">
+          {(entry.texts.length ? entry.texts : [workbenchCopy.chat.noReply]).map((text, index) => (
+            <ReactMarkdown key={`${entry.id}-${index}`} remarkPlugins={[remarkGfm]}>
+              {text}
+            </ReactMarkdown>
+          ))}
+        </div>
+        <WorkLogList steps={entry.workLog} />
+        <OptionChips options={entry.authorOptions} disabled={!canPickOptions} onPick={onPickOption} />
+        {changedPaths.length > 0 && (
+          <div className="changed-paths">
+            <span>{workbenchCopy.chat.updatedPrefix}</span>
+            {changedPaths.map((path) => (
+              <button key={path} type="button" className="context-chip" onClick={() => onJumpToSection(path)}>
+                {path}
+              </button>
+            ))}
+          </div>
+        )}
+        <MessageTime value={entry.createdAt} />
+      </article>
+    );
+  }
+
+  if (entry.role === "system") {
+    return (
+      <article className="message-strip message-system">
+        <p>{entry.text}</p>
+        <MessageTime value={entry.createdAt} />
+      </article>
+    );
+  }
+
+  return (
+    <article className="message-strip message-error">
+      <p>{entry.text}</p>
+      <MessageTime value={entry.createdAt} />
+    </article>
+  );
+}
+
+function MessageTime({ value }: { value: string }) {
+  return <time dateTime={value}>{formatTime(value)}</time>;
+}
+
+function formatTime(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return value;
+  }
+  return date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+}

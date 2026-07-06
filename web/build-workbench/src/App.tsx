@@ -1,8 +1,11 @@
+import { useState } from "react";
+import ConversationPane from "./components/chat/ConversationPane";
+import type { ComposerContext } from "./components/chat/Composer";
 import HomePage from "./components/HomePage";
 import WorkbenchShell from "./components/shell/WorkbenchShell";
 import { apiErrorMessage, terminalStatusGuidance, workbenchCopy } from "./copy";
 import { useWorkbench } from "./state/useWorkbench";
-import type { WorkbenchStatus } from "./types";
+import type { WorkbenchStatus, WorkbenchSession } from "./types";
 
 const terminalWorkbenchStatuses = new Set<WorkbenchStatus>(["sealed", "expired", "archived"]);
 
@@ -25,6 +28,7 @@ export default function App() {
 
 function WorkbenchRoute() {
   const workbench = useWorkbench();
+  const [composerContexts, setComposerContexts] = useState<ComposerContext[]>([]);
   const loadError = workbench.operationError && !workbench.preview ? apiErrorMessage(workbench.operationError) : "";
 
   if (loadError) {
@@ -46,14 +50,43 @@ function WorkbenchRoute() {
 
   const sessionStatus = workbench.preview.session.status;
   const readOnly = terminalWorkbenchStatuses.has(sessionStatus);
+  const pendingLaunchIntent = pendingLaunchIntentText(workbench.preview.session);
 
   return (
     <WorkbenchShell
       preview={workbench.preview}
       readOnly={readOnly}
       readOnlyGuidance={terminalStatusGuidance(sessionStatus)}
-      conversationPane={<p className="pane-placeholder">{workbenchCopy.conversationPlaceholder}</p>}
+      conversationPane={
+        <ConversationPane
+          entries={workbench.conversation.entries}
+          hasMore={workbench.conversation.hasMore}
+          activeTurn={workbench.conversation.activeTurn}
+          polling={workbench.polling}
+          pendingLaunchIntent={pendingLaunchIntent}
+          readOnly={readOnly}
+          sending={workbench.sending}
+          contexts={composerContexts}
+          onContextsChange={setComposerContexts}
+          onLoadOlder={workbench.loadOlder}
+          onSendMessage={workbench.sendMessage}
+          onJumpToSection={() => {
+            // C3 wires this callback to the document pane selection state.
+          }}
+        />
+      }
       workspacePane={<p className="pane-placeholder">{workbenchCopy.workspacePlaceholder}</p>}
     />
   );
+}
+
+function pendingLaunchIntentText(session: WorkbenchSession): string {
+  const intent = session.pendingLaunchIntent;
+  if (typeof intent === "string") {
+    return intent;
+  }
+  if (intent && typeof intent.text === "string") {
+    return intent.text;
+  }
+  return "";
 }
