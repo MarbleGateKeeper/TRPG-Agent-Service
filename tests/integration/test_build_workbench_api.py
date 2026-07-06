@@ -1373,6 +1373,22 @@ def test_message_endpoint_reports_workspace_changed_when_stage_records_note(
     assert "noopReason" not in processing
 
 
+def test_build_workbench_author_options_prompt_mentions_author_options(tmp_path):
+    client = owner_cookie_client(tmp_path)
+    provider = StaticProvider("好的,我记下了。")
+    client.app.state.stage_session_service.provider = provider
+
+    response = client.post(
+        "/build-workbench/api/messages",
+        json={"text": "写一个雪国边境的开场"},
+    )
+
+    assert response.status_code == 200
+    system_message = provider.requests[0].messages[0]
+    assert system_message["role"] == "system"
+    assert 'options:[{id,label' in system_message["content"]
+
+
 def test_message_endpoint_records_author_request_and_logs_processing(tmp_path, caplog):
     client = owner_cookie_client(tmp_path)
     author_request = "我想玩一个失落雪国边境团，角色要在旧神遗迹里修复法则。"

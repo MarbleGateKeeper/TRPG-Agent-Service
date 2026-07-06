@@ -721,6 +721,15 @@ class StageSessionService:
             "summary at the next natural pause. Do not ask players to run "
             "summary commands."
         )
+        if _is_build_workbench_inbound(inbound):
+            system_content += (
+                " When you ask the author a question or suggest next steps, "
+                "you may attach clickable options to a public delivery: "
+                'deliveries:[{audience:"public",text,options:[{id,label,hint}]}]. '
+                "Use at most 4 options; each label must be a short Chinese "
+                "phrase (about 12 characters or fewer). Plain text replies "
+                "remain valid when no options are needed."
+            )
         if self.stage_profiles is not None:
             profile = self.stage_profiles.profile_for(inbound.stage)
             if profile is not None:
