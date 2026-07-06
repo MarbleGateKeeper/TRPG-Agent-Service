@@ -38,4 +38,11 @@
   --sp-4: 16px;
   --sp-5: 24px;
   --sp-6: 32px;
+
+  --line-w: 1px;
+  --control-h: 32px;
+  --shell-header-h: 72px;
+  --shell-chat-min: 360px;
+  --shell-doc-min: 420px;
+  --measure-readable: 720px;
 }

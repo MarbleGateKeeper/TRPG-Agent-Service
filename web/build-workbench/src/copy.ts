@@ -1,5 +1,25 @@
 import type { ProductType, Readiness, ReviewBlock } from "./types";
 
+export const workbenchCopy = {
+  appTitle: "手稿工坊",
+  appSubtitle: "对话主导创作台",
+  homeTitle: "手稿工坊",
+  homeBody: "通过 QQ 机器人打开作者工作台后,在这里和 AI 共创剧本、背景设定或规则包。",
+  loadingWorkbench: "手稿工坊正在打开...",
+  loadWorkbenchFailedTitle: "无法进入手稿工坊",
+  conversationPlaceholder: "对话区重建中",
+  workspacePlaceholder: "剧本区重建中",
+  readyToSeal: "可以封包",
+  pendingItems: (count: number) => `${count} 项待处理`,
+  downloadEntry: "下载成果",
+  authorMeta: (ownerUserId: string, groupId: string) => `作者 ${ownerUserId} · 群 ${groupId}`,
+  terminal: {
+    sealed: "这个工作台已经封包。你可以下载成果；如果要继续写新版本，请重新创建工作台。",
+    expired: "这个工作台已经过期。还能下载的成果请先下载；如果要继续创作，请重新创建工作台。",
+    archived: "这个工作台已经归档。你可以下载保留的成果；如果要继续创作，请重新创建工作台。",
+  },
+};
+
 const productLabels: Record<string, string> = {
   scenario: "剧本",
   "background-package": "背景资料包",
@@ -189,4 +209,17 @@ export function blockerLabel(blocker: Readiness["blockers"][number]): string {
   const status = typeof blocker.status === "string" ? statusLabel(blocker.status) : undefined;
   const suffix = [blockType, status].filter(Boolean).join("，");
   return suffix ? `${base}（${suffix}）` : base;
+}
+
+export function terminalStatusGuidance(status?: string | null): string {
+  if (status === "sealed") {
+    return workbenchCopy.terminal.sealed;
+  }
+  if (status === "expired") {
+    return workbenchCopy.terminal.expired;
+  }
+  if (status === "archived") {
+    return workbenchCopy.terminal.archived;
+  }
+  return "";
 }
