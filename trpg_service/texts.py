@@ -15,6 +15,44 @@ BUILD_WORKBENCH_PRIVATE_DELIVERY_FAILED = (
 BUILD_WORKBENCH_SEAL_NOTIFICATION_TEMPLATE = (
     "创世织机封包完成：{title}（{product_type}）。作者可在工作台下载。"
 )
+BUILD_WORKBENCH_TOOL_STEP_LABELS = {
+    "save_scenario_draft": "保存了剧本草稿",
+    "validate_scenario_draft": "校验了剧本草稿",
+    "save_background_package_draft": "保存了背景设定草稿",
+    "validate_background_package_draft": "校验了背景设定草稿",
+    "save_rule_package_draft": "保存了规则包草稿",
+    "validate_rule_package_draft": "校验了规则包草稿",
+    "save_draft_version": "保存了一版草稿",
+    "read_draft_version": "查阅了历史草稿",
+    "record_build_confirmation": "记录了确认凭据",
+    "record_build_clearance": "记录了待办处理",
+    "record_canon_fidelity_report": "完成了设定一致性检查",
+    "record_playability_contract": "记录了玩法承诺",
+    "record_play_unit_graph": "梳理了玩法结构",
+    "record_generation_contract": "记录了随机内容约定",
+    "record_build_semantic_gate_report": "完成了质量门检查",
+    "record_rule_package_verification_report": "完成了规则包核验",
+    "register_authoring_material": "登记了参考材料",
+    "register_material_ref": "登记了材料引用",
+    "read_material": "阅读了参考材料",
+    "inspect_artifact": "检查了成果包",
+    "list_artifact_candidates": "浏览了可用成果",
+    "search_web": "查了一次资料",
+    "update_workspace_summary": "整理了工作记忆",
+    "update_workspace_index": "更新了工作索引",
+    "record_workspace_note": "记了一条笔记",
+    "read_conversation_events": "回顾了此前对话",
+    "read_stage_reference": "查阅了创作参考",
+    "list_patch_proposals": "查看了修改建议",
+    "map_patch_proposal": "把修改意见转成了补丁",
+    "seal_scenario_bundle": "封包了剧本",
+    "seal_background_package": "封包了背景设定",
+    "seal_rule_package": "封包了规则包",
+}
+BUILD_WORKBENCH_UNKNOWN_TOOL_STEP_LABEL = "执行了一步整理"
+BUILD_WORKBENCH_TURN_FAILED_MESSAGE = "这次处理没有完成,请重新发送这句话。"
+BUILD_WORKBENCH_TURN_INTERRUPTED_MESSAGE = "这次处理被打断了,请重新发送这句话。"
+BUILD_WORKBENCH_SEALED_ENTRY_TEXT = "封包完成,成果已在下载区。"
 NAPCAT_UNBOUND_PRIVATE_GUIDANCE = (
     "我还没有和你建立跑团上下文。请先在群里使用 /prepare world 参与准备，"
     "或在开团后使用 /enter world 进入跑团，再来私聊我。"
@@ -36,3 +74,14 @@ def build_workbench_seal_notification(title: str, product_type: str) -> str:
         title=title,
         product_type=product_type,
     )
+
+
+def build_workbench_tool_step_label(tool: str) -> str:
+    return BUILD_WORKBENCH_TOOL_STEP_LABELS.get(
+        tool,
+        BUILD_WORKBENCH_UNKNOWN_TOOL_STEP_LABEL,
+    )
+
+
+def build_workbench_model_round_label(round_no: int) -> str:
+    return f"第 {round_no} 轮思考"
