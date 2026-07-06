@@ -1,0 +1,41 @@
+:root {
+  --paper: #F7F3EA;
+  --paper-raised: #FDFBF5;
+  --paper-inset: #EFE9DC;
+  --line: #E3DBC9;
+  --line-strong: #C9BFA8;
+  --ink: #2B2B28;
+  --ink-soft: #5C5850;
+  --ink-faint: #8A8474;
+  --vermilion: #C0392B;
+  --vermilion-wash: #F6E3DF;
+  --bamboo: #4A7A5C;
+  --bamboo-wash: #E2EDE5;
+  --amber: #B07D2B;
+  --amber-wash: #F3EAD3;
+
+  --font-ui: "PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif;
+  --font-doc: "Source Han Serif SC","Noto Serif SC","Songti SC",serif;
+  --font-mono: ui-monospace,"Cascadia Mono",monospace;
+
+  --r-s: 4px;
+  --r-m: 8px;
+  --shadow-paper: 0 1px 3px rgba(43,43,40,.08);
+
+  /* 字级(px):12 辅注 · 13 说明 · 14 UI 正文 · 16 文档正文 · 18 节标题 · 22 区标题 · 28 页标题 */
+  --fs-note: 12px;
+  --fs-caption: 13px;
+  --fs-ui: 14px;
+  --fs-doc: 16px;
+  --fs-section: 18px;
+  --fs-panel: 22px;
+  --fs-page: 28px;
+
+  /* 间距:4 8 12 16 24 32 */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 32px;
+}

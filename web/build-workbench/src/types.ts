@@ -303,3 +303,44 @@ export type WorkbenchPreviewPayload = Omit<
     materials?: Record<string, number>;
   };
 };
+
+export interface AuthorOption { id: string; label: string; hint?: string }
+
+export interface TurnStep {
+  id: string;
+  kind: "model-call" | "tool" | (string & {});
+  label: string;
+  ok?: boolean;
+  at?: string;
+}
+
+export interface TurnResult {
+  replies: string[];
+  authorOptions: AuthorOption[];
+  processing: WorkbenchProcessingSummary;
+}
+
+export type TurnStatus = "running" | "completed" | "failed" | "interrupted";
+
+export interface TurnView {
+  turnId: string;
+  status: TurnStatus;
+  steps: TurnStep[];
+  startedAt?: string;
+  finishedAt?: string;
+  result?: TurnResult;
+  error?: { authorMessage: string };
+}
+
+export type ConversationEntry =
+  | { id: string; role: "author"; text: string; turnId?: string; createdAt: string }
+  | { id: string; role: "assistant"; texts: string[]; authorOptions: AuthorOption[];
+      workLog: TurnStep[]; processing?: WorkbenchProcessingSummary; turnId?: string; createdAt: string }
+  | { id: string; role: "system"; event?: string; text: string; createdAt: string }
+  | { id: string; role: "error"; text: string; turnId?: string; createdAt: string };
+
+export interface ConversationPage {
+  entries: ConversationEntry[];
+  hasMore: boolean;
+  activeTurn: TurnView | null;
+}
