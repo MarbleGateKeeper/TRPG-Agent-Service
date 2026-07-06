@@ -22,6 +22,7 @@ class StageSessionResult:
     public_replies: list[str] = field(default_factory=list)
     private_replies: list[tuple[str, str]] = field(default_factory=list)
     audit_events: list[dict] = field(default_factory=list)
+    author_options: list[dict] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

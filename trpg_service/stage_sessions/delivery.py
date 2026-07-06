@@ -24,6 +24,7 @@ def parse_delivery_result(text: str, workspace: dict) -> StageSessionResult | No
     public_replies: list[str] = []
     private_replies: list[tuple[str, str]] = []
     audit: list[dict] = []
+    author_options: list[dict] = []
     seat_user_map = _workspace_seat_user_map(workspace)
     pc_seat_map = _workspace_pc_seat_map(workspace)
 
@@ -39,6 +40,9 @@ def parse_delivery_result(text: str, workspace: dict) -> StageSessionResult | No
                 continue
             if audience == "public":
                 public_replies.append(body)
+                author_options.extend(
+                    _delivery_author_options(delivery, len(author_options))
+                )
             elif audience == "private":
                 user_ids = _private_delivery_user_ids(
                     delivery,
@@ -74,7 +78,49 @@ def parse_delivery_result(text: str, workspace: dict) -> StageSessionResult | No
         public_replies=public_replies,
         private_replies=private_replies,
         audit_events=audit,
+        author_options=author_options,
     )
+
+
+_MAX_AUTHOR_OPTIONS = 8
+
+
+def _delivery_author_options(delivery: dict, offset: int) -> list[dict]:
+    options = delivery.get("options")
+    if not isinstance(options, list):
+        return []
+    collected: list[dict] = []
+    for option in options:
+        if offset + len(collected) >= _MAX_AUTHOR_OPTIONS:
+            break
+        entry = _author_option_entry(option, offset + len(collected) + 1)
+        if entry is not None:
+            collected.append(entry)
+    return collected
+
+
+def _author_option_entry(option, position: int) -> dict | None:
+    if isinstance(option, str):
+        label = option.strip()
+        if not label:
+            return None
+        return {"id": f"opt-{position}", "label": label}
+    if not isinstance(option, dict):
+        return None
+    label = option.get("label")
+    if not isinstance(label, str) or not label.strip():
+        return None
+    option_id = option.get("id")
+    entry = {
+        "id": option_id.strip()
+        if isinstance(option_id, str) and option_id.strip()
+        else f"opt-{position}",
+        "label": label.strip(),
+    }
+    hint = option.get("hint")
+    if isinstance(hint, str) and hint.strip():
+        entry["hint"] = hint.strip()
+    return entry
 
 
 def _normalized_delivery_audience(value) -> str:
