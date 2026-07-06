@@ -393,6 +393,15 @@ def _require_active_writable_workbench(context: WorkbenchContext) -> None:
         ) from exc
 
 
+def _require_no_active_turn(stage_session_id: str) -> None:
+    active = _active_turns.get(stage_session_id)
+    if active is not None and not active.task.done():
+        raise HTTPException(
+            status_code=409,
+            detail={"reason": "turn_in_progress", "activeTurnId": active.turn_id},
+        )
+
+
 def _active_context_for_write(
     request: Request,
     *,
@@ -400,6 +409,7 @@ def _active_context_for_write(
 ) -> WorkbenchContext:
     context = _stage_session_context(request, fields=fields)
     _require_active_writable_workbench(context)
+    _require_no_active_turn(context.stage_session_id)
     return context
 
 
@@ -910,6 +920,7 @@ async def archive_and_create_session(request: Request):
     payload = await _request_payload(request)
     context = _stage_session_context(request, fields=payload)
     _require_active_writable_workbench(context)
+    _require_no_active_turn(context.stage_session_id)
     command_text = _text(payload.get("commandText")) or _text(payload.get("text")) or ""
     try:
         entry = _session_service(request).archive_and_create(
@@ -935,6 +946,7 @@ async def attach_pending_intent(request: Request) -> dict:
     payload = await _request_payload(request)
     context = _stage_session_context(request, fields=payload)
     _require_active_writable_workbench(context)
+    _require_no_active_turn(context.stage_session_id)
     text = _text(payload.get("text")) or _text(payload.get("pendingLaunchIntent"))
     if text is None:
         raise HTTPException(status_code=400, detail="pending_intent_empty")
@@ -1264,12 +1276,7 @@ async def send_message(request: Request):
     text = _text(payload.get("text")) or _text(payload.get("message"))
     if text is None:
         raise HTTPException(status_code=400, detail="message_text_empty")
-    active = _active_turns.get(context.stage_session_id)
-    if active is not None and not active.task.done():
-        raise HTTPException(
-            status_code=409,
-            detail={"reason": "turn_in_progress", "activeTurnId": active.turn_id},
-        )
+    _require_no_active_turn(context.stage_session_id)
     turn_id = f"web_{uuid4().hex}"
     correlation_id = f"bwmsg_{uuid4().hex}"
     selected_review_block_id = _text(payload.get("selectedReviewBlockId"))
@@ -1492,6 +1499,7 @@ async def seal(request: Request):
     payload = await _request_payload(request)
     context = _stage_session_context(request, fields=payload)
     _require_active_writable_workbench(context)
+    _require_no_active_turn(context.stage_session_id)
     product_type = _text(payload.get("productType")) or "scenario"
     seal_handlers = {
         "scenario": "seal_scenario_bundle",
@@ -1569,6 +1577,7 @@ async def notify_qq(request: Request) -> dict:
     payload = await _request_payload(request)
     context = _stage_session_context(request, fields=payload)
     _require_readable_workbench(context)
+    _require_no_active_turn(context.stage_session_id)
     async with _session_write_lock(context.stage_session_id):
         notification = await _record_and_send_qq_notification(
             request,

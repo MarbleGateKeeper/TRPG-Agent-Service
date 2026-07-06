@@ -1464,6 +1464,59 @@ def test_send_message_rejects_concurrent_turn(tmp_path):
         time.sleep(0.05)
 
 
+def test_workspace_mutations_rejected_while_turn_running(tmp_path):
+    client = owner_cookie_client(tmp_path)
+
+    class SlowProvider(StaticProvider):
+        async def complete(self, request):
+            import asyncio as _asyncio
+
+            await _asyncio.sleep(0.8)
+            return await super().complete(request)
+
+    client.app.state.stage_session_service.provider = SlowProvider("好。")
+    first = client.post("/build-workbench/api/messages", json={"text": "第一句"})
+    assert first.status_code == 202
+    turn_id = first.json()["turnId"]
+
+    blocked_requests = [
+        (
+            "post",
+            "/build-workbench/api/materials/upload",
+            {"files": {"file": ("notes.txt", b"reference upload text", "text/plain")}},
+        ),
+        (
+            "post",
+            "/build-workbench/api/review-blocks/rb:any/decision",
+            {"json": {"decision": "accepted"}},
+        ),
+        (
+            "post",
+            "/build-workbench/api/patch-proposals",
+            {"json": {"reviewBlockId": "rb:any", "authorEditedMarkdown": "改一下"}},
+        ),
+        ("post", "/build-workbench/api/seal", {"json": {"productType": "scenario"}}),
+    ]
+    for method, path, kwargs in blocked_requests:
+        response = getattr(client, method)(path, **kwargs)
+        assert response.status_code == 409, (path, response.text)
+        detail = response.json()["detail"]
+        assert detail["reason"] == "turn_in_progress", (path, detail)
+        assert detail["activeTurnId"] == turn_id
+
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        if client.get(f"/build-workbench/api/turns/{turn_id}").json()["status"] != "running":
+            break
+        time.sleep(0.05)
+
+    after = client.post(
+        "/build-workbench/api/materials/upload",
+        files={"file": ("notes.txt", b"reference upload text", "text/plain")},
+    )
+    assert after.status_code == 200
+
+
 def test_failed_turn_records_author_message(tmp_path):
     from tests.support.providers import FailingProvider
 
