@@ -11,6 +11,8 @@ export interface WorkbenchShellProps {
   conversationPane: ReactNode;
   workspacePane: ReactNode;
   onOpenDownloads?: () => void;
+  onRestartWorkbench?: () => void;
+  restartBusy?: boolean;
 }
 
 export default function WorkbenchShell({
@@ -20,6 +22,8 @@ export default function WorkbenchShell({
   conversationPane,
   workspacePane,
   onOpenDownloads,
+  onRestartWorkbench,
+  restartBusy = false,
 }: WorkbenchShellProps) {
   const pendingCount = preview.readiness.blockers.length;
   const readinessClass = preview.readiness.ready ? "is-ready" : "is-blocked";
@@ -39,6 +43,16 @@ export default function WorkbenchShell({
           {preview.downloads.length > 0 && (
             <button type="button" className="secondary-button" onClick={onOpenDownloads}>
               {workbenchCopy.downloadEntry}
+            </button>
+          )}
+          {!readOnly && preview.session.status === "active" && onRestartWorkbench && (
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={restartBusy}
+              onClick={onRestartWorkbench}
+            >
+              {workbenchCopy.restartWorkbench}
             </button>
           )}
           <span className="workbench-meta">

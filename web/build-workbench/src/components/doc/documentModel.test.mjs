@@ -53,18 +53,57 @@ const unrelatedReview = {
 };
 
 test("fieldBlocksFromContent splits object content into labeled Chinese field blocks", () => {
-  assert.deepEqual(fieldBlocksFromContent(block.content), [
-    { label: "世界基调", text: "暴雪封住观测站。" },
-    { label: "线索", text: "裂开的电台\n\n雪地里的第二排脚印" },
-    { label: "安全边界", text: "正文段落：不描写真实自残细节" },
-  ]);
+  assert.deepEqual(fieldBlocksFromContent(block.content), {
+    fields: [
+      { label: "世界基调", text: "暴雪封住观测站。" },
+      { label: "线索", text: "裂开的电台\n\n雪地里的第二排脚印" },
+      { label: "安全边界", text: "lines：不描写真实自残细节" },
+    ],
+    backstage: [],
+  });
 });
 
 test("stringifySectionContent keeps old readable stringify behavior", () => {
   assert.equal(
     stringifySectionContent(block.content),
-    "世界基调：暴雪封住观测站。\n\n线索：裂开的电台\n\n雪地里的第二排脚印\n\n安全边界：正文段落：不描写真实自残细节",
+    "世界基调：暴雪封住观测站。\n\n线索：裂开的电台\n\n雪地里的第二排脚印\n\n安全边界：lines：不描写真实自残细节",
   );
+});
+
+test("sectionLabel knows common build sections written by the model", async () => {
+  const { sectionLabel } = await import("../../copy.ts");
+  assert.equal(sectionLabel("arcCandidates"), "候选骨架");
+  assert.equal(sectionLabel("hardConstraints"), "硬性约束");
+  assert.equal(sectionLabel("openQuestions"), "待定问题");
+  assert.equal(sectionLabel("scope"), "篇幅与规模");
+});
+
+test("sectionLabel falls back to the raw key instead of a generic label", async () => {
+  const { sectionLabel } = await import("../../copy.ts");
+  assert.equal(sectionLabel("worldResponsePrinciple"), "worldResponsePrinciple");
+  assert.notEqual(sectionLabel("someUnknownKey"), "正文段落");
+});
+
+test("fieldBlocksFromContent separates backstage fields from author-facing ones", () => {
+  const content = {
+    premise: "边境的雪一直下。",
+    experienceProfile: { anchor: "挽歌" },
+    qualityRubric: { antiGoal: "套路化" },
+  };
+  const { fields, backstage } = fieldBlocksFromContent(content);
+  assert.deepEqual(
+    fields.map((field) => field.label),
+    ["世界基调"],
+  );
+  assert.equal(backstage.length, 2);
+});
+
+test("stringifySectionContent translates common machine enums", () => {
+  assert.equal(stringifySectionContent("High"), "高");
+  assert.equal(stringifySectionContent("very-high"), "极高");
+  assert.equal(stringifySectionContent(true), "是");
+  assert.equal(stringifySectionContent("一段正常的中文正文保持原样"), "一段正常的中文正文保持原样");
+  assert.equal(stringifySectionContent("Highlander"), "Highlander");
 });
 
 test("reviewsForSection links review blocks by draft id and dotted draft path", () => {

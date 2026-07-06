@@ -23,13 +23,52 @@ export interface SectionNode {
 
 const terminalReviewStatuses = new Set(["accepted", "edited", "rejected", "delegated", "waived"]);
 
+// 案头字段:创作指引明确属于"给织机看的后台参数",默认折叠、不当正文摆给作者。
+const backstageFieldKeys = new Set([
+  "experienceProfile",
+  "engineRouting",
+  "qualityRubric",
+  "axes",
+  "dramaSimDial",
+  "generationTier",
+  "inputCompleteness",
+  "provenance",
+  "orderingMode",
+  "scaleHandling",
+  "simClock",
+  "contentHash",
+  "sha256",
+  "sourceEventIds",
+  "schemaVersion",
+  "artifactFormatVersion",
+]);
+
+const enumValueLabels: Record<string, string> = {
+  high: "高",
+  medium: "中",
+  low: "低",
+  "very-high": "极高",
+  "very-low": "极低",
+  hard: "硬性",
+  soft: "软性",
+  true: "是",
+  false: "否",
+  "pending-review": "待作者复核",
+  confirmed: "已确认",
+};
+
+function enumValueLabel(value: string): string {
+  const normalized = value.trim().toLowerCase().replace(/[_\s]+/g, "-");
+  return enumValueLabels[normalized] ?? value;
+}
+
 export function stringifySectionContent(value: unknown): string {
   if (Array.isArray(value)) {
     return value.map((item) => stringifySectionContent(item)).join("\n\n");
   }
 
   if (typeof value === "string") {
-    return value;
+    return enumValueLabel(value);
   }
 
   if (value && typeof value === "object") {
@@ -38,18 +77,29 @@ export function stringifySectionContent(value: unknown): string {
       .join("\n\n");
   }
 
-  return String(value ?? "");
+  return enumValueLabel(String(value ?? ""));
 }
 
-export function fieldBlocksFromContent(content: unknown): FieldBlock[] {
+export interface FieldBlockSplit {
+  fields: FieldBlock[];
+  backstage: FieldBlock[];
+}
+
+export function fieldBlocksFromContent(content: unknown): FieldBlockSplit {
   if (content && typeof content === "object" && !Array.isArray(content)) {
-    return Object.entries(content as Record<string, unknown>).map(([key, value]) => ({
-      label: sectionLabel(key),
-      text: stringifySectionContent(value),
-    }));
+    const fields: FieldBlock[] = [];
+    const backstage: FieldBlock[] = [];
+    for (const [key, value] of Object.entries(content as Record<string, unknown>)) {
+      const target = backstageFieldKeys.has(key) ? backstage : fields;
+      target.push({ label: sectionLabel(key), text: stringifySectionContent(value) });
+    }
+    return { fields, backstage };
   }
 
-  return [{ label: sectionLabel(undefined), text: stringifySectionContent(content) }];
+  return {
+    fields: [{ label: sectionLabel(undefined), text: stringifySectionContent(content) }],
+    backstage: [],
+  };
 }
 
 export function reviewsForSection(block: ContentBlock, reviewBlocks: ReviewBlock[]): ReviewBlock[] {

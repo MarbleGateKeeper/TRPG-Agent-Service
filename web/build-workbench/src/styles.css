@@ -1065,6 +1065,26 @@ button:disabled,
   margin-top: var(--sp-4);
 }
 
+.backstage-fields {
+  margin-top: var(--sp-5);
+  border-top: var(--line-w) dashed var(--line);
+  padding-top: var(--sp-3);
+}
+
+.backstage-fields summary {
+  cursor: pointer;
+  color: var(--ink-faint);
+  font-size: var(--fs-note);
+}
+
+.backstage-fields[open] summary {
+  margin-bottom: var(--sp-3);
+}
+
+.backstage-fields .section-field {
+  opacity: 0.82;
+}
+
 .section-field {
   border-top: var(--line-w) solid var(--line);
   padding-top: var(--sp-3);

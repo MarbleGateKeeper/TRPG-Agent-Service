@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { archiveAndCreateWorkbench } from "./api/sessions.ts";
 import ConversationPane from "./components/chat/ConversationPane";
 import type { ComposerContext } from "./components/chat/Composer";
 import WorkspacePane from "./components/doc/WorkspacePane";
@@ -32,6 +33,23 @@ function WorkbenchRoute() {
   const [composerContexts, setComposerContexts] = useState<ComposerContext[]>([]);
   const [jumpTarget, setJumpTarget] = useState("");
   const [materialsDirty, setMaterialsDirty] = useState(false);
+  const [restartBusy, setRestartBusy] = useState(false);
+
+  async function restartWorkbench() {
+    if (restartBusy || !window.confirm(workbenchCopy.restartConfirm)) {
+      return;
+    }
+    setRestartBusy(true);
+    try {
+      const { session } = await archiveAndCreateWorkbench();
+      window.location.href = `/build-workbench/${encodeURIComponent(session.stageSessionId)}`;
+    } catch (error) {
+      setRestartBusy(false);
+      window.alert(
+        `${workbenchCopy.restartFailed} ${apiErrorMessage(error instanceof Error ? error.message : String(error ?? ""))}`,
+      );
+    }
+  }
   const loadError = workbench.operationError && !workbench.preview ? apiErrorMessage(workbench.operationError) : "";
 
   if (loadError) {
@@ -61,6 +79,8 @@ function WorkbenchRoute() {
       preview={workbench.preview}
       readOnly={readOnly}
       readOnlyGuidance={terminalStatusGuidance(sessionStatus)}
+      onRestartWorkbench={restartWorkbench}
+      restartBusy={restartBusy}
       conversationPane={
         <ConversationPane
           entries={workbench.conversation.entries}

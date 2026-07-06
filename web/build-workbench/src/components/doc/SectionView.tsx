@@ -45,6 +45,7 @@ export default function SectionView({
   const pendingReviews = pendingReviewsForSection(block, reviewBlocks);
   const editableReview = editableReviewForSection(block, reviewBlocks);
   const disabled = busy || readOnly;
+  const { fields, backstage } = fieldBlocksFromContent(block.content);
 
   return (
     <article className="section-view">
@@ -96,7 +97,7 @@ export default function SectionView({
       )}
 
       <div className="section-fields">
-        {fieldBlocksFromContent(block.content).map((field, index) => (
+        {fields.map((field, index) => (
           <section className="section-field" key={`${field.label}-${index}`}>
             <h3>{field.label}</h3>
             {field.text.split(/\n{2,}/).map((paragraph) => (
@@ -105,6 +106,20 @@ export default function SectionView({
           </section>
         ))}
       </div>
+
+      {backstage.length > 0 && (
+        <details className="backstage-fields">
+          <summary>{workbenchCopy.doc.backstageSummary}</summary>
+          {backstage.map((field, index) => (
+            <section className="section-field" key={`backstage-${field.label}-${index}`}>
+              <h3>{field.label}</h3>
+              {field.text.split(/\n{2,}/).map((paragraph) => (
+                <p key={paragraph}>{paragraph}</p>
+              ))}
+            </section>
+          ))}
+        </details>
+      )}
     </article>
   );
 }

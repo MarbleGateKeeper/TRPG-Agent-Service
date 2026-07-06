@@ -50,6 +50,10 @@ export const workbenchCopy = {
   readyToSeal: "可以封包",
   pendingItems: (count: number) => `${count} 项待处理`,
   downloadEntry: "下载成果",
+  restartWorkbench: "归档并重开",
+  restartConfirm:
+    "确定放弃当前工作台吗?当前内容会被归档(不再能继续编辑),然后为你新开一个空白工作台。",
+  restartFailed: "重开工作台没有成功。",
   authorMeta: (ownerUserId: string, groupId: string) => `作者 ${ownerUserId} · 群 ${groupId}`,
   terminal: {
     sealed: "这个工作台已经封包。你可以下载成果；如果要继续写新版本，请重新创建工作台。",
@@ -97,6 +101,7 @@ export const workbenchCopy = {
     requiredReview: "必须确认",
     optionalReview: "提醒",
     noEditableReview: "这段还没有可用于生成修改建议的确认项。请先让织机列出确认项,或在检查与封包里处理现有确认项。",
+    backstageSummary: "案头数据(给织机看的工作参数,通常不用管)",
     editHelp: "直接改写这段文字。提交后织机会把你的文字整理成结构化补丁。",
     editSubmit: "提交修改",
     editCancel: "收起",
@@ -220,7 +225,42 @@ const sectionLabels: Record<string, string> = {
   tables: "表格",
   examples: "示例",
   meta: "基础信息",
-  uncategorized: "正文段落",
+  uncategorized: "其他草稿内容",
+  hardConstraints: "硬性约束",
+  openQuestions: "待定问题",
+  scope: "篇幅与规模",
+  arcCandidates: "候选骨架",
+  candidates: "候选方案",
+  playerCharacterPolicy: "玩家角色约定",
+  arc: "故事弧",
+  designPressures: "设计压力",
+  designPressuresPreview: "设计压力预览",
+  invariants: "世界不变量",
+  defaultTimeline: "默认时间线",
+  sea: "世界烟火",
+  nodeGraph: "地点网络",
+  sideThreads: "支线",
+  endingConditions: "结局走向",
+  toneDial: "基调刻度",
+  optionalRules: "可选规则",
+  partySize: "游玩人数",
+  castingOptions: "选角选项",
+  worldLogic: "世界运行逻辑",
+  contact: "接触方式",
+  continuation: "续作衔接",
+  intendedExperience: "预期体验",
+  pitch: "提案",
+  bestFor: "适合谁",
+  summary: "摘要",
+  description: "描述",
+  notes: "备注",
+  name: "名称",
+  label: "名称",
+  title: "标题",
+  text: "内容",
+  kind: "类别",
+  status: "状态",
+  id: "编号",
 };
 
 const reviewBlockLabels: Record<string, string> = {
@@ -323,7 +363,7 @@ export function sectionLabel(section?: string | null): string {
   const parts = section.split(/[./]/).filter(Boolean);
   const labels = parts.map((part) => sectionLabels[part] ?? reviewBlockLabels[part]);
   const knownLabels = labels.filter((label): label is string => Boolean(label));
-  return knownLabels.length ? knownLabels.join(" - ") : "正文段落";
+  return knownLabels.length ? knownLabels.join(" - ") : section;
 }
 
 export function blockerLabel(blocker: Readiness["blockers"][number]): string {
