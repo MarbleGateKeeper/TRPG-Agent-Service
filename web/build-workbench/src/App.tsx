@@ -31,6 +31,7 @@ function WorkbenchRoute() {
   const workbench = useWorkbench();
   const [composerContexts, setComposerContexts] = useState<ComposerContext[]>([]);
   const [jumpTarget, setJumpTarget] = useState("");
+  const [materialsDirty, setMaterialsDirty] = useState(false);
   const loadError = workbench.operationError && !workbench.preview ? apiErrorMessage(workbench.operationError) : "";
 
   if (loadError) {
@@ -73,6 +74,11 @@ function WorkbenchRoute() {
           onContextsChange={setComposerContexts}
           onLoadOlder={workbench.loadOlder}
           onSendMessage={workbench.sendMessage}
+          onUploadMaterial={async (file) => {
+            const material = await workbench.uploadMaterial(file);
+            setMaterialsDirty(true);
+            return material;
+          }}
           onJumpToSection={setJumpTarget}
         />
       }
@@ -82,9 +88,22 @@ function WorkbenchRoute() {
           jumpTarget={jumpTarget}
           readOnly={readOnly}
           busy={busy}
+          materialsDirty={materialsDirty}
+          onMaterialsSeen={() => setMaterialsDirty(false)}
           onContextsChange={(updater) => setComposerContexts((current) => updater(current))}
           onReviewDecision={workbench.recordReviewDecision}
           onCreatePatch={workbench.createSectionPatch}
+          onUploadMaterial={async (file) => {
+            const material = await workbench.uploadMaterial(file);
+            setMaterialsDirty(true);
+            return material;
+          }}
+          onAttachMaterial={workbench.attachMaterial}
+          onDeselectMaterial={workbench.deselectMaterial}
+          onRemoveMaterial={workbench.removeMaterial}
+          onApplyPatch={workbench.applyPatch}
+          onRejectPatch={workbench.rejectPatch}
+          onSeal={workbench.seal}
         />
       }
     />

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { workbenchCopy } from "../../copy";
 import type { PollingState } from "../../state/turnPolling";
 import type { WorkbenchSendContext } from "../../state/useWorkbench";
-import type { ConversationEntry, TurnView } from "../../types";
+import type { ConversationEntry, MaterialItem, TurnView } from "../../types";
 import Composer, { type ComposerContext } from "./Composer";
 import MessageCard from "./MessageCard";
 import TurnProgressCard from "./TurnProgressCard";
@@ -19,6 +19,7 @@ export interface ConversationPaneProps {
   onContextsChange: (contexts: ComposerContext[]) => void;
   onLoadOlder: () => Promise<void> | void;
   onSendMessage: (text: string, ctx?: WorkbenchSendContext) => Promise<void> | void;
+  onUploadMaterial: (file: File) => Promise<MaterialItem>;
   onJumpToSection: (path: string) => void;
 }
 
@@ -34,6 +35,7 @@ export default function ConversationPane({
   onContextsChange,
   onLoadOlder,
   onSendMessage,
+  onUploadMaterial,
   onJumpToSection,
 }: ConversationPaneProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -102,6 +104,7 @@ export default function ConversationPane({
         disabled={optionsDisabled}
         readOnly={readOnly}
         onSubmit={onSendMessage}
+        onUploadMaterial={onUploadMaterial}
       />
     </div>
   );

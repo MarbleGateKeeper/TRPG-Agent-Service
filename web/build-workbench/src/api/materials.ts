@@ -10,6 +10,18 @@ export async function uploadWorkbenchMaterial(file: File): Promise<{
   return postForm<{ material: MaterialItem; artifact?: unknown }>("/build-workbench/api/materials/upload", formData);
 }
 
+export async function attachWorkbenchMaterialToMessage(materialId: string): Promise<{
+  ok: boolean;
+  materialId: string;
+  attachedMaterialIds: string[];
+}> {
+  return postJson<{
+    ok: boolean;
+    materialId: string;
+    attachedMaterialIds: string[];
+  }>(`/build-workbench/api/materials/${encodeURIComponent(materialId)}/attach-to-message`, {});
+}
+
 export async function deselectWorkbenchMaterial(materialId: string): Promise<{
   ok: boolean;
   materialId: string;

@@ -1,17 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchConversation } from "../api/conversation.ts";
 import { ApiRequestError } from "../api/client.ts";
+import {
+  attachWorkbenchMaterialToMessage,
+  deselectWorkbenchMaterial,
+  removeWorkbenchMaterial,
+  uploadWorkbenchMaterial,
+} from "../api/materials.ts";
 import { loadWorkbenchPreview } from "../api/preview.ts";
 import {
+  applyPatchProposal,
   createPatchProposal,
   mapPatchProposalViaAi,
   recordReviewBlockDecision,
   recordReviewBlockShown,
+  rejectPatchProposal,
   validatePatchProposal,
 } from "../api/reviews.ts";
+import { sealWorkbench } from "../api/seal.ts";
 import { sendWorkbenchMessage, type SendMessagePayload } from "../api/turns.ts";
 import type {
   ConversationEntry,
+  MaterialItem,
   ConversationPage,
   ProductType,
   ReviewDecisionLabel,
@@ -42,6 +52,13 @@ export interface WorkbenchState {
     productType?: ProductType,
   ) => Promise<void>;
   createSectionPatch: (reviewBlockId: string, authorEditedMarkdown: string, productType?: ProductType) => Promise<void>;
+  uploadMaterial: (file: File) => Promise<MaterialItem>;
+  attachMaterial: (materialId: string) => Promise<void>;
+  deselectMaterial: (materialId: string) => Promise<void>;
+  removeMaterial: (materialId: string) => Promise<void>;
+  applyPatch: (proposalId: string, productType?: ProductType) => Promise<void>;
+  rejectPatch: (proposalId: string, productType?: ProductType) => Promise<void>;
+  seal: (productType: ProductType) => Promise<void>;
   clearOperationError: () => void;
 }
 
@@ -199,6 +216,105 @@ export function useWorkbench(): WorkbenchState {
     [loadAll],
   );
 
+  const uploadMaterial = useCallback(
+    async (file: File): Promise<MaterialItem> => {
+      setOperationError("");
+      try {
+        const result = await uploadWorkbenchMaterial(file);
+        await loadAll();
+        return result.material;
+      } catch (error) {
+        setOperationError(error instanceof Error ? error.message : String(error ?? ""));
+        throw error;
+      }
+    },
+    [loadAll],
+  );
+
+  const attachMaterial = useCallback(
+    async (materialId: string) => {
+      setOperationError("");
+      try {
+        await attachWorkbenchMaterialToMessage(materialId);
+        await loadAll();
+      } catch (error) {
+        setOperationError(error instanceof Error ? error.message : String(error ?? ""));
+        throw error;
+      }
+    },
+    [loadAll],
+  );
+
+  const deselectMaterial = useCallback(
+    async (materialId: string) => {
+      setOperationError("");
+      try {
+        await deselectWorkbenchMaterial(materialId);
+        await loadAll();
+      } catch (error) {
+        setOperationError(error instanceof Error ? error.message : String(error ?? ""));
+        throw error;
+      }
+    },
+    [loadAll],
+  );
+
+  const removeMaterial = useCallback(
+    async (materialId: string) => {
+      setOperationError("");
+      try {
+        await removeWorkbenchMaterial(materialId);
+        await loadAll();
+      } catch (error) {
+        setOperationError(error instanceof Error ? error.message : String(error ?? ""));
+        throw error;
+      }
+    },
+    [loadAll],
+  );
+
+  const applyPatch = useCallback(
+    async (proposalId: string, productType?: ProductType) => {
+      setOperationError("");
+      try {
+        await applyPatchProposal(proposalId, productType);
+        await loadAll();
+      } catch (error) {
+        setOperationError(error instanceof Error ? error.message : String(error ?? ""));
+        throw error;
+      }
+    },
+    [loadAll],
+  );
+
+  const rejectPatch = useCallback(
+    async (proposalId: string, productType?: ProductType) => {
+      setOperationError("");
+      try {
+        await rejectPatchProposal(proposalId, "作者在手稿工坊中拒绝这条修改建议。", productType);
+        await loadAll();
+      } catch (error) {
+        setOperationError(error instanceof Error ? error.message : String(error ?? ""));
+        throw error;
+      }
+    },
+    [loadAll],
+  );
+
+  const seal = useCallback(
+    async (productType: ProductType) => {
+      setOperationError("");
+      try {
+        await sealWorkbench(productType);
+        await loadAll();
+      } catch (error) {
+        setOperationError(error instanceof Error ? error.message : String(error ?? ""));
+        throw error;
+      }
+    },
+    [loadAll],
+  );
+
   useEffect(() => {
     void loadAll().catch((error) => {
       setOperationError(error instanceof Error ? error.message : String(error ?? ""));
@@ -217,6 +333,13 @@ export function useWorkbench(): WorkbenchState {
     sendMessage,
     recordReviewDecision,
     createSectionPatch,
+    uploadMaterial,
+    attachMaterial,
+    deselectMaterial,
+    removeMaterial,
+    applyPatch,
+    rejectPatch,
+    seal,
     clearOperationError: () => setOperationError(""),
   };
 }

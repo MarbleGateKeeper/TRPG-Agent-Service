@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { workbenchCopy } from "../../copy.ts";
 import type { ComposerContext } from "../chat/Composer.tsx";
-import type { ContentBlock, ProductType, ReviewBlock, ReviewDecisionLabel, WorkbenchPreview } from "../../types";
+import type { MaterialItem, ProductType, ReviewDecisionLabel, WorkbenchPreview } from "../../types";
 import { findSectionBlock, sectionGroupsFromPreview } from "./documentModel.ts";
+import MaterialsTab from "./MaterialsTab.tsx";
+import SealTab from "./SealTab.tsx";
 import SectionNav from "./SectionNav.tsx";
 import SectionView from "./SectionView.tsx";
 
@@ -22,6 +24,13 @@ export interface WorkspacePaneProps {
     productType?: ProductType,
   ) => Promise<void> | void;
   onCreatePatch: (reviewBlockId: string, authorEditedMarkdown: string, productType?: ProductType) => Promise<void> | void;
+  onUploadMaterial: (file: File) => Promise<MaterialItem>;
+  onAttachMaterial: (materialId: string) => Promise<void> | void;
+  onDeselectMaterial: (materialId: string) => Promise<void> | void;
+  onRemoveMaterial: (materialId: string) => Promise<void> | void;
+  onApplyPatch: (proposalId: string, productType?: ProductType) => Promise<void> | void;
+  onRejectPatch: (proposalId: string, productType?: ProductType) => Promise<void> | void;
+  onSeal: (productType: ProductType) => Promise<void> | void;
 }
 
 const tabs: Array<{ id: WorkspaceTab; label: string }> = [
@@ -40,6 +49,13 @@ export default function WorkspacePane({
   onContextsChange,
   onReviewDecision,
   onCreatePatch,
+  onUploadMaterial,
+  onAttachMaterial,
+  onDeselectMaterial,
+  onRemoveMaterial,
+  onApplyPatch,
+  onRejectPatch,
+  onSeal,
 }: WorkspacePaneProps) {
   const groups = useMemo(() => sectionGroupsFromPreview(preview), [preview]);
   const initialBlockId = preview.contentBlocks[0]?.id;
@@ -116,15 +132,31 @@ export default function WorkspacePane({
       )}
 
       {activeTab === "materials" && (
-        <section className="workspace-placeholder-tab">
-          <p>{workbenchCopy.doc.materialsPlaceholder}</p>
-        </section>
+        <MaterialsTab
+          materials={preview.materials}
+          busy={busy}
+          readOnly={readOnly}
+          onUpload={onUploadMaterial}
+          onAttach={async (material) => {
+            await onAttachMaterial(material.id);
+            onContextsChange((current) => addContext(current, { kind: "material", id: material.id, title: material.title }));
+          }}
+          onDeselect={onDeselectMaterial}
+          onRemove={onRemoveMaterial}
+        />
       )}
 
       {activeTab === "seal" && (
-        <section className="workspace-placeholder-tab">
-          <p>{workbenchCopy.doc.sealPlaceholder}</p>
-        </section>
+        <SealTab
+          preview={preview}
+          busy={busy}
+          readOnly={readOnly}
+          onContextsChange={onContextsChange}
+          onReviewDecision={onReviewDecision}
+          onApplyPatch={onApplyPatch}
+          onRejectPatch={onRejectPatch}
+          onSeal={onSeal}
+        />
       )}
     </div>
   );

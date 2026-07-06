@@ -1,8 +1,8 @@
 import { Paperclip, Send, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { uploadWorkbenchMaterial } from "../../api/materials.ts";
 import { workbenchCopy } from "../../copy";
 import type { WorkbenchSendContext } from "../../state/useWorkbench";
+import type { MaterialItem } from "../../types";
 
 export type ComposerContext =
   | { kind: "section"; title: string }
@@ -16,6 +16,7 @@ export interface ComposerProps {
   disabled?: boolean;
   readOnly?: boolean;
   onSubmit: (text: string, ctx: WorkbenchSendContext) => Promise<void> | void;
+  onUploadMaterial: (file: File) => Promise<MaterialItem>;
 }
 
 export default function Composer({
@@ -25,6 +26,7 @@ export default function Composer({
   disabled = false,
   readOnly = false,
   onSubmit,
+  onUploadMaterial,
 }: ComposerProps) {
   const [text, setText] = useState(initialText);
   const [uploadError, setUploadError] = useState("");
@@ -65,8 +67,8 @@ export default function Composer({
     setUploading(true);
     setUploadError("");
     try {
-      const result = await uploadWorkbenchMaterial(file);
-      onContextsChange([...contexts, { kind: "material", id: result.material.id, title: result.material.title }]);
+      const material = await onUploadMaterial(file);
+      onContextsChange([...contexts, { kind: "material", id: material.id, title: material.title }]);
     } catch {
       setUploadError(workbenchCopy.chat.uploadFailed);
     } finally {
