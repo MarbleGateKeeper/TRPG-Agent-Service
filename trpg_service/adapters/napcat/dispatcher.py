@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
@@ -15,18 +16,22 @@ class NapCatActionDispatcher:
     def __init__(self) -> None:
         self._connection_token: str | None = None
         self._websocket: Any | None = None
+        self._connection_loop: asyncio.AbstractEventLoop | None = None
 
     def attach(self, websocket: Any) -> str:
         token = f"napcat_ws_{uuid4().hex}"
         self._connection_token = token
         self._websocket = websocket
+        try:
+            self._connection_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._connection_loop = None
         return token
 
     def detach(self, token: str) -> None:
         if token != self._connection_token:
             return
-        self._connection_token = None
-        self._websocket = None
+        self._clear_connection()
 
     @property
     def connected(self) -> bool:
@@ -37,6 +42,24 @@ class NapCatActionDispatcher:
         if websocket is None:
             return DispatchResult(False, "not_connected")
 
+        connection_loop = self._connection_loop
+        if connection_loop is not None and connection_loop is not asyncio.get_running_loop():
+            # WebSocket 发送必须回到连接所属的事件循环执行,
+            # 否则跨线程 await 会破坏 ASGI send 的循环绑定。
+            try:
+                return await asyncio.wrap_future(
+                    asyncio.run_coroutine_threadsafe(
+                        self._send_on_connection(websocket, action),
+                        connection_loop,
+                    )
+                )
+            except RuntimeError as exc:
+                self._clear_connection()
+                return DispatchResult(False, f"send_failed:{type(exc).__name__}")
+
+        return await self._send_on_connection(websocket, action)
+
+    async def _send_on_connection(self, websocket: Any, action: dict) -> DispatchResult:
         try:
             await websocket.send_json(action)
         except WebSocketDisconnect:
@@ -67,3 +90,4 @@ class NapCatActionDispatcher:
     def _clear_connection(self) -> None:
         self._connection_token = None
         self._websocket = None
+        self._connection_loop = None

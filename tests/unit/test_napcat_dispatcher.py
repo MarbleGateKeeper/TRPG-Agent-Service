@@ -1,3 +1,6 @@
+import asyncio
+import threading
+
 from starlette.websockets import WebSocketDisconnect
 
 from trpg_service.adapters.napcat.dispatcher import NapCatActionDispatcher
@@ -67,6 +70,92 @@ async def test_dispatcher_reports_missing_connection():
 async def test_dispatcher_reports_runtime_send_failure_and_clears_connection():
     dispatcher = NapCatActionDispatcher()
     dispatcher.attach(FakeWebSocket(runtime_error=True))
+
+    result = await dispatcher.send_action(
+        {"action": "send_group_msg", "params": {"group_id": 1, "message": "ok"}}
+    )
+
+    assert result.ok is False
+    assert result.reason == "send_failed:RuntimeError"
+    assert dispatcher.connected is False
+
+
+class LoopRecordingWebSocket(FakeWebSocket):
+    def __init__(self):
+        super().__init__()
+        self.send_loops = []
+
+    async def send_json(self, payload):
+        self.send_loops.append(asyncio.get_running_loop())
+        await super().send_json(payload)
+
+
+async def test_dispatcher_marshals_sends_onto_connection_loop():
+    loop_holder: dict = {}
+    loop_ready = threading.Event()
+
+    def run_connection_loop():
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        loop_holder["loop"] = loop
+        loop_ready.set()
+        loop.run_forever()
+
+    thread = threading.Thread(target=run_connection_loop, daemon=True)
+    thread.start()
+    assert loop_ready.wait(timeout=5)
+    connection_loop = loop_holder["loop"]
+
+    dispatcher = NapCatActionDispatcher()
+    websocket = LoopRecordingWebSocket()
+    attached = threading.Event()
+    connection_loop.call_soon_threadsafe(
+        lambda: (dispatcher.attach(websocket), attached.set())
+    )
+    assert attached.wait(timeout=5)
+
+    try:
+        # 当前测试运行在另一个事件循环上——发送必须回到连接所在的循环执行。
+        result = await dispatcher.send_action(
+            {"action": "send_group_msg", "params": {"group_id": 1, "message": "ok"}}
+        )
+
+        assert result.ok is True
+        assert websocket.sent == [
+            {"action": "send_group_msg", "params": {"group_id": 1, "message": "ok"}}
+        ]
+        assert websocket.send_loops == [connection_loop]
+    finally:
+        connection_loop.call_soon_threadsafe(connection_loop.stop)
+        thread.join(timeout=5)
+
+
+async def test_dispatcher_reports_failure_when_connection_loop_closed():
+    loop_holder: dict = {}
+    loop_ready = threading.Event()
+
+    def run_connection_loop():
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        loop_holder["loop"] = loop
+        loop_ready.set()
+        loop.run_forever()
+        loop.close()
+
+    thread = threading.Thread(target=run_connection_loop, daemon=True)
+    thread.start()
+    assert loop_ready.wait(timeout=5)
+    connection_loop = loop_holder["loop"]
+
+    dispatcher = NapCatActionDispatcher()
+    websocket = FakeWebSocket()
+    attached = threading.Event()
+    connection_loop.call_soon_threadsafe(
+        lambda: (dispatcher.attach(websocket), attached.set())
+    )
+    assert attached.wait(timeout=5)
+    connection_loop.call_soon_threadsafe(connection_loop.stop)
+    thread.join(timeout=5)
 
     result = await dispatcher.send_action(
         {"action": "send_group_msg", "params": {"group_id": 1, "message": "ok"}}
