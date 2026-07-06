@@ -1,9 +1,23 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchConversation } from "../api/conversation.ts";
 import { ApiRequestError } from "../api/client.ts";
 import { loadWorkbenchPreview } from "../api/preview.ts";
+import {
+  createPatchProposal,
+  mapPatchProposalViaAi,
+  recordReviewBlockDecision,
+  recordReviewBlockShown,
+  validatePatchProposal,
+} from "../api/reviews.ts";
 import { sendWorkbenchMessage, type SendMessagePayload } from "../api/turns.ts";
-import type { ConversationEntry, ConversationPage, TurnView, WorkbenchPreview } from "../types";
+import type {
+  ConversationEntry,
+  ConversationPage,
+  ProductType,
+  ReviewDecisionLabel,
+  TurnView,
+  WorkbenchPreview,
+} from "../types";
 import { useTurnPolling } from "./useTurnPolling.ts";
 
 export interface WorkbenchSendContext {
@@ -19,9 +33,15 @@ export interface WorkbenchState {
   sending: boolean;
   operationError: string;
   polling: ReturnType<typeof useTurnPolling>;
-  loadAll: () => Promise<void>;
+  loadAll: () => Promise<WorkbenchPreview>;
   loadOlder: () => Promise<void>;
   sendMessage: (text: string, ctx?: WorkbenchSendContext) => Promise<void>;
+  recordReviewDecision: (
+    reviewBlockId: string,
+    decision: Extract<ReviewDecisionLabel, "accepted" | "edited" | "rejected">,
+    productType?: ProductType,
+  ) => Promise<void>;
+  createSectionPatch: (reviewBlockId: string, authorEditedMarkdown: string, productType?: ProductType) => Promise<void>;
   clearOperationError: () => void;
 }
 
@@ -33,20 +53,45 @@ export function useWorkbench(): WorkbenchState {
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [operationError, setOperationError] = useState("");
+  const validatingPatchIds = useRef(new Set<string>());
 
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async (): Promise<WorkbenchPreview> => {
     const [nextPreview, nextConversation] = await Promise.all([loadWorkbenchPreview(), fetchConversation()]);
     setPreview(nextPreview);
     setConversation(nextConversation);
     setActiveTurnId(nextConversation.activeTurn?.turnId ?? null);
+    return nextPreview;
+  }, []);
+
+  const validateMappedProposals = useCallback(async (nextPreview: WorkbenchPreview) => {
+    const mapped = nextPreview.ledgers.patchProposals.filter((proposal) => proposal.status === "mapped");
+    if (mapped.length === 0) {
+      return;
+    }
+
+    await Promise.all(
+      mapped.map(async (proposal) => {
+        if (validatingPatchIds.current.has(proposal.id)) {
+          return;
+        }
+        validatingPatchIds.current.add(proposal.id);
+        try {
+          await validatePatchProposal(proposal.id, proposal.productType);
+        } catch {
+          // The proposal remains visible in C4 SealTab for manual handling.
+        }
+      }),
+    );
   }, []);
 
   const handleTerminal = useCallback(
     async (_turn: TurnView) => {
+      const nextPreview = await loadAll();
+      await validateMappedProposals(nextPreview);
       await loadAll();
       setActiveTurnId(null);
     },
-    [loadAll],
+    [loadAll, validateMappedProposals],
   );
 
   const polling = useTurnPolling(activeTurnId, handleTerminal);
@@ -105,6 +150,55 @@ export function useWorkbench(): WorkbenchState {
     }
   }, []);
 
+  const recordReviewDecision = useCallback(
+    async (
+      reviewBlockId: string,
+      decision: Extract<ReviewDecisionLabel, "accepted" | "edited" | "rejected">,
+      productType?: ProductType,
+    ) => {
+      setOperationError("");
+      try {
+        await recordReviewBlockShown(reviewBlockId, productType);
+        await recordReviewBlockDecision({
+          reviewBlockId,
+          decision,
+          note: `作者在手稿工坊中选择:${decision}`,
+          productType,
+        });
+        await loadAll();
+      } catch (error) {
+        setOperationError(error instanceof Error ? error.message : String(error ?? ""));
+        throw error;
+      }
+    },
+    [loadAll],
+  );
+
+  const createSectionPatch = useCallback(
+    async (reviewBlockId: string, authorEditedMarkdown: string, productType?: ProductType) => {
+      const trimmed = authorEditedMarkdown.trim();
+      if (!trimmed) {
+        return;
+      }
+      setOperationError("");
+      setSending(true);
+      try {
+        await recordReviewBlockShown(reviewBlockId, productType);
+        const created = await createPatchProposal({ reviewBlockId, authorEditedMarkdown: trimmed, productType });
+        const proposalId = created.proposal.id;
+        const accepted = await mapPatchProposalViaAi(proposalId);
+        setActiveTurnId(accepted.turnId);
+        await loadAll();
+      } catch (error) {
+        setOperationError(error instanceof Error ? error.message : String(error ?? ""));
+        throw error;
+      } finally {
+        setSending(false);
+      }
+    },
+    [loadAll],
+  );
+
   useEffect(() => {
     void loadAll().catch((error) => {
       setOperationError(error instanceof Error ? error.message : String(error ?? ""));
@@ -121,6 +215,8 @@ export function useWorkbench(): WorkbenchState {
     loadAll,
     loadOlder,
     sendMessage,
+    recordReviewDecision,
+    createSectionPatch,
     clearOperationError: () => setOperationError(""),
   };
 }

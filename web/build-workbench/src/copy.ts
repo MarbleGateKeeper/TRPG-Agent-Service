@@ -41,6 +41,33 @@ export const workbenchCopy = {
     noReply: "这轮没有公开回复。",
     elapsed: (seconds: number) => `已用 ${seconds} 秒`,
   },
+  doc: {
+    tabs: {
+      document: "文档",
+      materials: "材料",
+      seal: "检查与封包",
+    },
+    dirtyDot: "有更新",
+    emptyDraft: "还没有草稿。先在左边告诉织机你想创作什么。",
+    emptySection: "请选择一段草稿。",
+    discussSection: "讨论这段",
+    editSection: "修改",
+    reviewDiscuss: "讨论",
+    acceptReview: "接受",
+    editedReview: "已修改",
+    rejectReview: "拒绝",
+    requiredReview: "必须确认",
+    optionalReview: "提醒",
+    noEditableReview: "这段还没有可用于生成修改建议的确认项。请先让织机列出确认项,或在检查与封包里处理现有确认项。",
+    editHelp: "直接改写这段文字。提交后织机会把你的文字整理成结构化补丁。",
+    editSubmit: "提交修改",
+    editCancel: "收起",
+    editEmpty: "请先写下要修改的内容。",
+    editFailed: "修改建议没有生成。请稍后重试。",
+    patchSent: "修改建议已交给织机整理。",
+    materialsPlaceholder: "材料列表会在下一步整理到这里。",
+    sealPlaceholder: "确认项、修改建议与封包入口会在下一步整理到这里。",
+  },
 };
 
 const productLabels: Record<string, string> = {

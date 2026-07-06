@@ -1,0 +1,161 @@
+import { sectionLabel } from "../../copy.ts";
+import type { ContentBlock, ReviewBlock, TreeNode, WorkbenchPreview } from "../../types";
+
+export interface FieldBlock {
+  label: string;
+  text: string;
+}
+
+export interface SectionGroup {
+  id: string;
+  title: string;
+  productType: string;
+  sections: SectionNode[];
+}
+
+export interface SectionNode {
+  id: string;
+  title: string;
+  section: string;
+  block?: ContentBlock;
+  reviewCount: number;
+}
+
+const terminalReviewStatuses = new Set(["accepted", "edited", "rejected", "delegated", "waived"]);
+
+export function stringifySectionContent(value: unknown): string {
+  if (Array.isArray(value)) {
+    return value.map((item) => stringifySectionContent(item)).join("\n\n");
+  }
+
+  if (typeof value === "string") {
+    return value;
+  }
+
+  if (value && typeof value === "object") {
+    return Object.entries(value as Record<string, unknown>)
+      .map(([key, item]) => `${sectionLabel(key)}：${stringifySectionContent(item)}`)
+      .join("\n\n");
+  }
+
+  return String(value ?? "");
+}
+
+export function fieldBlocksFromContent(content: unknown): FieldBlock[] {
+  if (content && typeof content === "object" && !Array.isArray(content)) {
+    return Object.entries(content as Record<string, unknown>).map(([key, value]) => ({
+      label: sectionLabel(key),
+      text: stringifySectionContent(value),
+    }));
+  }
+
+  return [{ label: sectionLabel(undefined), text: stringifySectionContent(content) }];
+}
+
+export function reviewsForSection(block: ContentBlock, reviewBlocks: ReviewBlock[]): ReviewBlock[] {
+  return reviewBlocks.filter(
+    (review) =>
+      review.draftId === block.draftRef.draftId && review.draftPath.map(String).join(".") === block.section,
+  );
+}
+
+export function pendingReviewsForSection(block: ContentBlock, reviewBlocks: ReviewBlock[]): ReviewBlock[] {
+  return reviewsForSection(block, reviewBlocks).filter((review) => isPendingReview(review));
+}
+
+export function editableReviewForSection(block: ContentBlock, reviewBlocks: ReviewBlock[]): ReviewBlock | undefined {
+  return reviewsForSection(block, reviewBlocks).find((review) => !terminalReviewStatuses.has(review.status));
+}
+
+export function isPendingReview(review: ReviewBlock): boolean {
+  if (terminalReviewStatuses.has(review.status)) {
+    return false;
+  }
+  if (review.decisions.some((decision) => decision.decision && terminalReviewStatuses.has(decision.decision))) {
+    return false;
+  }
+  return review.required || review.status !== "shown";
+}
+
+export function sectionGroupsFromPreview(preview: WorkbenchPreview): SectionGroup[] {
+  const blocksById = new Map(preview.contentBlocks.map((block) => [block.id, block]));
+  const blocksBySection = new Map(preview.contentBlocks.map((block) => [`${block.productType}:${block.section}`, block]));
+  const childrenByParent = new Map<string, TreeNode[]>();
+  const roots: TreeNode[] = [];
+
+  for (const node of preview.structureTree) {
+    if (node.parentId) {
+      const children = childrenByParent.get(node.parentId) ?? [];
+      children.push(node);
+      childrenByParent.set(node.parentId, children);
+    } else {
+      roots.push(node);
+    }
+  }
+
+  if (roots.length === 0 && preview.contentBlocks.length > 0) {
+    return fallbackGroups(preview.contentBlocks, preview.ledgers.reviewBlocks);
+  }
+
+  return roots.map((root) => {
+    const children = childrenByParent.get(root.id) ?? [];
+    const sourceNodes = children.length > 0 ? children : [root];
+    return {
+      id: root.id,
+      title: root.title || sectionLabel(root.section),
+      productType: root.productType,
+      sections: sourceNodes
+        .map((node): SectionNode | null => {
+          const block = node.contentBlockId
+            ? blocksById.get(node.contentBlockId)
+            : blocksBySection.get(`${node.productType}:${node.section ?? ""}`);
+          if (!block && !node.section) {
+            return null;
+          }
+          const section = block?.section ?? node.section ?? "";
+          const title = node.title || block?.title || sectionLabel(section);
+          return {
+            id: node.id,
+            title,
+            section,
+            block,
+            reviewCount: block ? pendingReviewsForSection(block, preview.ledgers.reviewBlocks).length : 0,
+          };
+        })
+        .filter(isSectionNode),
+    };
+  });
+}
+
+export function findSectionBlock(preview: WorkbenchPreview, sectionIdOrPath: string): ContentBlock | undefined {
+  return (
+    preview.contentBlocks.find((block) => block.id === sectionIdOrPath) ??
+    preview.contentBlocks.find((block) => block.section === sectionIdOrPath) ??
+    preview.contentBlocks.find((block) => sectionIdOrPath.endsWith(block.section))
+  );
+}
+
+function fallbackGroups(blocks: ContentBlock[], reviewBlocks: ReviewBlock[]): SectionGroup[] {
+  const groups = new Map<string, SectionGroup>();
+  for (const block of blocks) {
+    const group = groups.get(block.productType) ?? {
+      id: block.productType,
+      title: block.productType,
+      productType: block.productType,
+      sections: [],
+    };
+    group.sections.push({
+      id: block.id,
+      title: block.title || sectionLabel(block.section),
+      section: block.section,
+      block,
+      reviewCount: pendingReviewsForSection(block, reviewBlocks).length,
+    });
+    groups.set(block.productType, group);
+  }
+  return [...groups.values()];
+}
+
+function isSectionNode(node: SectionNode | null): node is SectionNode {
+  return node !== null;
+}

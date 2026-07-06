@@ -1,6 +1,7 @@
 import { useState } from "react";
 import ConversationPane from "./components/chat/ConversationPane";
 import type { ComposerContext } from "./components/chat/Composer";
+import WorkspacePane from "./components/doc/WorkspacePane";
 import HomePage from "./components/HomePage";
 import WorkbenchShell from "./components/shell/WorkbenchShell";
 import { apiErrorMessage, terminalStatusGuidance, workbenchCopy } from "./copy";
@@ -29,6 +30,7 @@ export default function App() {
 function WorkbenchRoute() {
   const workbench = useWorkbench();
   const [composerContexts, setComposerContexts] = useState<ComposerContext[]>([]);
+  const [jumpTarget, setJumpTarget] = useState("");
   const loadError = workbench.operationError && !workbench.preview ? apiErrorMessage(workbench.operationError) : "";
 
   if (loadError) {
@@ -51,6 +53,7 @@ function WorkbenchRoute() {
   const sessionStatus = workbench.preview.session.status;
   const readOnly = terminalWorkbenchStatuses.has(sessionStatus);
   const pendingLaunchIntent = pendingLaunchIntentText(workbench.preview.session);
+  const busy = Boolean(workbench.activeTurnId || workbench.conversation.activeTurn || workbench.polling.turn) || workbench.sending;
 
   return (
     <WorkbenchShell
@@ -70,12 +73,20 @@ function WorkbenchRoute() {
           onContextsChange={setComposerContexts}
           onLoadOlder={workbench.loadOlder}
           onSendMessage={workbench.sendMessage}
-          onJumpToSection={() => {
-            // C3 wires this callback to the document pane selection state.
-          }}
+          onJumpToSection={setJumpTarget}
         />
       }
-      workspacePane={<p className="pane-placeholder">{workbenchCopy.workspacePlaceholder}</p>}
+      workspacePane={
+        <WorkspacePane
+          preview={workbench.preview}
+          jumpTarget={jumpTarget}
+          readOnly={readOnly}
+          busy={busy}
+          onContextsChange={(updater) => setComposerContexts((current) => updater(current))}
+          onReviewDecision={workbench.recordReviewDecision}
+          onCreatePatch={workbench.createSectionPatch}
+        />
+      }
     />
   );
 }

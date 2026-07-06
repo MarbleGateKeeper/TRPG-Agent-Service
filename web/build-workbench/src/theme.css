@@ -44,6 +44,7 @@
   --shell-header-h: 72px;
   --shell-chat-min: 360px;
   --shell-doc-min: 420px;
+  --doc-nav-w: 220px;
   --measure-readable: 720px;
   --message-author-max: 78%;
   --message-assistant-max: 92%;
