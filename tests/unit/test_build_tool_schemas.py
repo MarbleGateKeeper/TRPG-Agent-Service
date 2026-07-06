@@ -1,0 +1,29 @@
+from trpg_service.stage_sessions.tool_registry import DEFAULT_INPUT_SCHEMAS
+
+
+def test_build_draft_save_tools_declare_input_schemas():
+    save = DEFAULT_INPUT_SCHEMAS["save_scenario_draft"]
+    assert save["required"] == ["scenario"]
+    assert save["properties"]["scenario"]["type"] == "object"
+    assert "title" in save["properties"]
+    assert (
+        DEFAULT_INPUT_SCHEMAS["save_background_package_draft"]["required"]
+        == ["backgroundPackage"]
+    )
+    assert DEFAULT_INPUT_SCHEMAS["save_rule_package_draft"]["required"] == ["rulePackage"]
+
+
+def test_build_validate_tools_require_draft_id():
+    for name in (
+        "validate_scenario_draft",
+        "validate_background_package_draft",
+        "validate_rule_package_draft",
+    ):
+        assert DEFAULT_INPUT_SCHEMAS[name]["required"] == ["draftId"], name
+
+
+def test_record_build_confirmation_declares_required_fields():
+    schema = DEFAULT_INPUT_SCHEMAS["record_build_confirmation"]
+    assert set(schema["required"]) == {"kind", "summary", "sourceEventIds"}
+    assert schema["properties"]["category"]["enum"] == ["milestone", "required"]
+    assert schema["properties"]["sourceEventIds"]["type"] == "array"

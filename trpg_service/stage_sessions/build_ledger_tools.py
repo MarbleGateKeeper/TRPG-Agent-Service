@@ -20,17 +20,17 @@ class StageBuildLedgerTools(ToolDefinitionProviderMixin):
     def record_build_confirmation(self, request: dict, workspace: dict) -> dict:
         kind = _request_string(request, "kind")
         if kind is None:
-            return {"ok": False, "reason": "missing_confirmation_kind"}
+            return _confirmation_usage_error("missing_confirmation_kind")
         category = _request_string(request, "category") or "required"
         if category not in {"milestone", "required"}:
-            return {"ok": False, "reason": "invalid_confirmation_category"}
+            return _confirmation_usage_error("invalid_confirmation_category")
         status = _request_string(request, "status") or "confirmed"
         summary = _request_string(request, "summary")
         if summary is None:
-            return {"ok": False, "reason": "missing_confirmation_summary"}
+            return _confirmation_usage_error("missing_confirmation_summary")
         source_event_ids = _string_list(request.get("sourceEventIds"))
         if not source_event_ids:
-            return {"ok": False, "reason": "missing_source_event_ids"}
+            return _confirmation_usage_error("missing_source_event_ids")
         entry = {
             "kind": kind,
             "status": status,
@@ -334,6 +334,18 @@ def _upsert_canon_report(reports: list, entry: dict) -> None:
         reports[index] = entry
         return
     reports.append(entry)
+
+
+_CONFIRMATION_USAGE_HINT = (
+    "record_build_confirmation requires: kind (string), summary (string), "
+    "sourceEventIds (non-empty list of event id strings). Optional: category "
+    "('milestone' or 'required', default 'required'), status (default "
+    "'confirmed'), productType, draftId, draftVersion."
+)
+
+
+def _confirmation_usage_error(reason: str) -> dict:
+    return {"ok": False, "reason": reason, "hint": _CONFIRMATION_USAGE_HINT}
 
 
 def _request_string(request: dict, key: str) -> str | None:

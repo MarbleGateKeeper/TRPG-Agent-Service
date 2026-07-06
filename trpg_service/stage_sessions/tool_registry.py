@@ -469,6 +469,58 @@ def default_stage_allowlists() -> dict[str, frozenset[str]]:
 
 
 DEFAULT_INPUT_SCHEMAS = {
+    "save_scenario_draft": object_schema(
+        {
+            "scenario": {"type": "object"},
+            "title": {"type": "string"},
+            "draftId": {"type": "string"},
+            "sourceEventIds": {"type": "array", "items": {"type": "string"}},
+        },
+        required=["scenario"],
+    ),
+    "save_background_package_draft": object_schema(
+        {
+            "backgroundPackage": {"type": "object"},
+            "title": {"type": "string"},
+            "draftId": {"type": "string"},
+            "sourceEventIds": {"type": "array", "items": {"type": "string"}},
+        },
+        required=["backgroundPackage"],
+    ),
+    "save_rule_package_draft": object_schema(
+        {
+            "rulePackage": {"type": "object"},
+            "title": {"type": "string"},
+            "draftId": {"type": "string"},
+            "sourceEventIds": {"type": "array", "items": {"type": "string"}},
+        },
+        required=["rulePackage"],
+    ),
+    "validate_scenario_draft": object_schema(
+        {"draftId": {"type": "string"}},
+        required=["draftId"],
+    ),
+    "validate_background_package_draft": object_schema(
+        {"draftId": {"type": "string"}},
+        required=["draftId"],
+    ),
+    "validate_rule_package_draft": object_schema(
+        {"draftId": {"type": "string"}},
+        required=["draftId"],
+    ),
+    "record_build_confirmation": object_schema(
+        {
+            "kind": {"type": "string"},
+            "summary": {"type": "string"},
+            "sourceEventIds": {"type": "array", "items": {"type": "string"}},
+            "category": {"type": "string", "enum": ["milestone", "required"]},
+            "status": {"type": "string"},
+            "productType": {"type": "string"},
+            "draftId": {"type": "string"},
+            "draftVersion": {"type": "integer"},
+        },
+        required=["kind", "summary", "sourceEventIds"],
+    ),
     "save_player_character_draft": object_schema(
         {
             "pcId": {"type": "string"},

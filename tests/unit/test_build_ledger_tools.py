@@ -173,7 +173,9 @@ def test_record_build_confirmation_rejects_missing_evidence():
         workspace,
     )
 
-    assert result == {"ok": False, "reason": "missing_source_event_ids"}
+    assert result["ok"] is False
+    assert result["reason"] == "missing_source_event_ids"
+    assert "sourceEventIds" in result["hint"]
     assert workspace == {}
 
 
@@ -446,3 +448,21 @@ def test_record_rule_package_verification_report_rejects_invalid_status():
         "reason": "invalid_rule_package_verification_status",
     }
     assert workspace == {}
+
+
+def test_record_build_confirmation_errors_include_usage_hint():
+    tools = StageBuildLedgerTools()
+
+    missing_kind = tools.record_build_confirmation({}, {})
+    assert missing_kind["ok"] is False
+    assert missing_kind["reason"] == "missing_confirmation_kind"
+    assert "kind" in missing_kind["hint"]
+    assert "sourceEventIds" in missing_kind["hint"]
+
+    missing_sources = tools.record_build_confirmation(
+        {"kind": "scope_budget", "summary": "Scope accepted."},
+        {},
+    )
+    assert missing_sources["ok"] is False
+    assert missing_sources["reason"] == "missing_source_event_ids"
+    assert "sourceEventIds" in missing_sources["hint"]
