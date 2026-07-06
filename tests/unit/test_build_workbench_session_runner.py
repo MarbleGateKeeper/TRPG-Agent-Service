@@ -69,6 +69,7 @@ async def test_workbench_session_runner_sends_web_inbound_to_existing_session(tm
         "groupId": group_id,
         "userId": owner_user_id,
         "messageId": events[0]["payload"]["messageId"],
+        "stageSessionId": stage_session_id,
         "attachments": [],
         "raw": {
             "source": "build-workbench",

@@ -172,6 +172,7 @@ async def test_stage_session_can_target_existing_session_by_id(tmp_path):
         "groupId": "group_web_scope_would_create",
         "userId": "owner_web_scope_would_create",
         "messageId": "m_explicit_stage_session",
+        "stageSessionId": "stg_explicit_build",
         "attachments": [],
     }
     assert [event["kind"] for event in events] == [
@@ -2974,6 +2975,7 @@ async def test_stage_session_injects_runtime_context_for_tools():
             "groupId": "100",
             "userId": "200",
             "messageId": "m4",
+            "stageSessionId": None,
             "attachments": [],
         }
     ]

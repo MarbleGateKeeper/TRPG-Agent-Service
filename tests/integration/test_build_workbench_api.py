@@ -1464,6 +1464,52 @@ def test_send_message_rejects_concurrent_turn(tmp_path):
         time.sleep(0.05)
 
 
+def test_model_can_read_conversation_events_from_web_turn(tmp_path):
+    from tests.support.providers import SequentialProvider
+
+    client = owner_cookie_client(tmp_path)
+    client.app.state.stage_session_service.provider = SequentialProvider(
+        [
+            '{"toolRequests":[{"id":"req-1","tool":"read_conversation_events"}]}',
+            "我看过之前的对话了。",
+        ]
+    )
+
+    turn = send_message_and_wait(client, {"text": "先看看我们聊到哪了"})
+
+    assert turn["status"] == "completed"
+    with session_scope(client.app.state.engine) as session:
+        tool_payloads = [
+            dict(event.payload)
+            for event in list_stage_session_events(session, "stg_workbench_api")
+            if event.kind == "tool-result"
+        ]
+    read_results = [
+        payload
+        for payload in tool_payloads
+        if payload.get("tool") == "read_conversation_events"
+    ]
+    assert read_results, "expected a read_conversation_events tool result"
+    assert read_results[0]["status"] == "ok", read_results[0]
+
+
+def test_build_workbench_prompt_appends_runtime_adaptation_after_profile(tmp_path):
+    client = owner_cookie_client(tmp_path)
+    provider = StaticProvider("好的。")
+    client.app.state.stage_session_service.provider = provider
+
+    send_message_and_wait(client, {"text": "写一个雪国边境的开场"})
+
+    content = provider.requests[0].messages[0]["content"]
+    marker = content.index("BUILD_WORKBENCH_RUNTIME")
+    adaptation = content[marker:]
+    assert "save_scenario_draft" in adaptation
+    assert "partial drafts" in adaptation
+    assert 'options:[{id,label' in adaptation
+    if "STAGE_PROFILE" in content:
+        assert content.index("STAGE_PROFILE") < marker
+
+
 def test_workspace_mutations_rejected_while_turn_running(tmp_path):
     client = owner_cookie_client(tmp_path)
 

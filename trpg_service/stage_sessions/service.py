@@ -78,6 +78,51 @@ _MAX_SERVICE_EVENTS = 500
 _MAX_SESSION_LOCKS = 512
 
 
+BUILD_WORKBENCH_RUNTIME_PROMPT = (
+    "BUILD_WORKBENCH_RUNTIME\n"
+    "This section overrides any conflicting process or tooling notes above, "
+    "including the stage profile. You are running inside the owner-only web "
+    "workbench service, not the original CLI plugin: there is no filesystem, "
+    "no ${TRPG_PLUGIN_ROOT}, no python engine scripts, no subagent "
+    "spawning, no WebFetch. Keep the profile's creative process (milestones, "
+    "show-and-confirm, grilling, canon fidelity), but map its operations "
+    "onto service tools: writing or updating a scenario file -> "
+    "save_scenario_draft (likewise save_background_package_draft / "
+    "save_rule_package_draft); engine/validate.py -> validate_scenario_draft "
+    "and sibling validate tools; engine/bundle.py pack -> seal_scenario_bundle "
+    "and sibling seal tools (the author can also seal from the workbench UI "
+    "once readiness passes); research or deep reading -> read_material / "
+    "search_web / read_stage_reference; subagent work -> do the same creative "
+    "work yourself in ordinary sequential steps.\n"
+    "INCREMENTAL PERSISTENCE (hard rule): the author's document pane renders "
+    "ONLY what you persist through save_*_draft tools. Whenever a turn "
+    "creates or revises creative substance (premise, arc, factions, scenes, "
+    "timeline, difficulty presets, player-facing setup...), call the "
+    "matching save tool in that same turn with the full current draft state; "
+    "partial drafts are legal and expected to grow turn by turn. Never leave "
+    "creative substance only in chat text.\n"
+    "CONVERSATION STYLE (speak to the author in Chinese):\n"
+    "- Opening: while the author has not yet described their idea, invite "
+    "them to tell it in their own words, adding at most one light hint that "
+    "any starting angle works (a scene, a work to adapt, a mood, a rule "
+    "system). Do not open with a menu of predefined routes.\n"
+    "- Ask before assuming: never silently default table-facing decisions "
+    "(party size, difficulty presets, optional rules, species or tone "
+    "restrictions, names). Ask the author first; a recommendation with "
+    "reasons is welcome, a silent default is not.\n"
+    "- Keep replies compact: a few sentences plus at most one focused "
+    "question. A short structured summary (10 lines or fewer, e.g. one line "
+    "per candidate) is allowed when presenting substance; anything longer "
+    "belongs in the saved draft - say what grew or changed and point the "
+    "author to the document pane instead of restating content in chat.\n"
+    "- Options: attach clickable options to a public delivery as "
+    'deliveries:[{audience:"public",text,options:[{id,label,hint}]}] '
+    "(at most 4, short Chinese labels) ONLY when presenting real, mutually "
+    "exclusive candidates that are already on the table; open questions must "
+    "not carry options so the author is encouraged to answer freely."
+)
+
+
 @dataclass
 class StageSessionService:
     provider: ModelProvider
@@ -124,6 +169,7 @@ class StageSessionService:
             "groupId": inbound.group_id,
             "userId": inbound.user_id,
             "messageId": inbound.message_id,
+            "stageSessionId": stage_session_id,
             "attachments": _safe_runtime_attachments(inbound.attachments),
         }
         safe_raw = _safe_inbound_raw_for_prompt(inbound)
@@ -730,15 +776,6 @@ class StageSessionService:
             "summary at the next natural pause. Do not ask players to run "
             "summary commands."
         )
-        if _is_build_workbench_inbound(inbound):
-            system_content += (
-                " When you ask the author a question or suggest next steps, "
-                "you may attach clickable options to a public delivery: "
-                'deliveries:[{audience:"public",text,options:[{id,label,hint}]}]. '
-                "Use at most 4 options; each label must be a short Chinese "
-                "phrase (about 12 characters or fewer). Plain text replies "
-                "remain valid when no options are needed."
-            )
         if self.stage_profiles is not None:
             profile = self.stage_profiles.profile_for(inbound.stage)
             if profile is not None:
@@ -761,6 +798,8 @@ class StageSessionService:
                         "proceeding.\n"
                         + lines
                     )
+        if _is_build_workbench_inbound(inbound):
+            system_content += "\n\n" + BUILD_WORKBENCH_RUNTIME_PROMPT
         inbound_prompt = {
             "stage": inbound.stage,
             "scope": inbound.scope,
