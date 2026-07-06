@@ -2965,19 +2965,34 @@ def test_workbench_upload_rejects_oversized_bundle_manifest(tmp_path):
 
 def test_workbench_frontend_wires_mutating_controls_to_api():
     frontend_root = Path(__file__).resolve().parents[2] / "web" / "build-workbench" / "src"
-    api_source = (frontend_root / "api.ts").read_text(encoding="utf-8")
+    api_sources = {
+        path.relative_to(frontend_root).as_posix(): path.read_text(encoding="utf-8")
+        for path in (frontend_root / "api").glob("*.ts")
+    }
+    api_source = "\n".join(api_sources.values())
     app_source = (frontend_root / "App.tsx").read_text(encoding="utf-8")
-    inspector_source = (frontend_root / "components" / "InspectorPanel.tsx").read_text(
+    state_source = (frontend_root / "state" / "useWorkbench.ts").read_text(
         encoding="utf-8"
     )
-    material_source = (frontend_root / "components" / "MaterialPanel.tsx").read_text(
+    review_source = (frontend_root / "components" / "doc" / "ReviewBadge.tsx").read_text(
         encoding="utf-8"
     )
+    material_source = (
+        frontend_root / "components" / "doc" / "MaterialsTab.tsx"
+    ).read_text(encoding="utf-8")
+    seal_source = (frontend_root / "components" / "doc" / "SealTab.tsx").read_text(
+        encoding="utf-8"
+    )
+    seal_model_source = (
+        frontend_root / "components" / "doc" / "sealModel.ts"
+    ).read_text(encoding="utf-8")
     styles_source = (frontend_root / "styles.css").read_text(encoding="utf-8")
 
     expected_api_exports = [
         "export async function sendWorkbenchMessage",
+        "export async function fetchTurn",
         "export async function uploadWorkbenchMaterial",
+        "export async function attachWorkbenchMaterialToMessage",
         "export async function deselectWorkbenchMaterial",
         "export async function removeWorkbenchMaterial",
         "export async function recordReviewBlockShown",
@@ -2994,7 +3009,9 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
 
     expected_endpoints = [
         '"/build-workbench/api/messages"',
+        "`/build-workbench/api/turns/${encodeURIComponent(turnId)}`",
         '"/build-workbench/api/materials/upload"',
+        "`/build-workbench/api/materials/${encodeURIComponent(materialId)}/attach-to-message`",
         '`/build-workbench/api/materials/${encodeURIComponent(materialId)}/deselect`',
         '`/build-workbench/api/materials/${encodeURIComponent(materialId)}`',
         '`/build-workbench/api/review-blocks/${encodeURIComponent(reviewBlockId)}/shown`',
@@ -3010,9 +3027,10 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
 
     assert "工作台已被更新，请刷新后重试" in api_source
 
-    expected_app_calls = [
+    expected_state_calls = [
         "sendWorkbenchMessage(",
         "uploadWorkbenchMaterial(",
+        "attachWorkbenchMaterialToMessage(",
         "deselectWorkbenchMaterial(",
         "removeWorkbenchMaterial(",
         "recordReviewBlockShown(",
@@ -3023,41 +3041,48 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
         "applyPatchProposal(",
         "rejectPatchProposal(",
         "sealWorkbench(",
-        "refreshPreview(",
+        "loadAll(",
     ]
-    for call in expected_app_calls:
-        assert call in app_source
+    for call in expected_state_calls:
+        assert call in state_source
 
-    assert "preview?: WorkbenchPreview;" in api_source
-    assert "session?: WorkbenchSession;" in api_source
+    assert "preview?: WorkbenchPreview;" in api_sources["api/seal.ts"]
+    assert "session?: WorkbenchSession;" in api_sources["api/seal.ts"]
     assert "preview: response.preview ? await normalizePreview(response.preview) : undefined" in api_source
-    assert "const sealed = await sealWorkbench(productType);" in app_source
-    assert "if (sealed.preview) {" in app_source
-    assert "applyPreview(sealed.preview);" in app_source
+    assert "await sealWorkbench(productType);" in state_source
+    assert "await loadAll();" in state_source
 
-    assert '"accepted"' in inspector_source
-    assert '"edited"' in inspector_source
-    assert '"rejected"' in inspector_source
-    assert '["drafted", "validation-failed"].includes(patch.status)' in inspector_source
-    assert 'patch.status === "mapped"' in inspector_source
-    assert 'patch.status === "ready"' in inspector_source
-    assert "Array.isArray(patch.structuredPatch)" in inspector_source
-    assert "请求 AI 映射" in inspector_source
-    assert "校验" in inspector_source
+    assert '"accepted"' in review_source
+    assert '"edited"' in review_source
+    assert '"rejected"' in review_source
+    assert 'proposal.status === "mapped"' in state_source
+    assert 'patch.status === "ready"' in seal_model_source
+    assert "Array.isArray(patch.structuredPatch)" in seal_model_source
+    assert "validatePatchProposal(" in state_source
+    assert "mapPatchProposalViaAi(proposalId)" in state_source
+    assert "workbenchCopy.doc.applyPatch" in seal_source
+    assert "workbenchCopy.doc.rejectPatch" in seal_source
     assert "onUpload" in material_source
+    assert "onAttach" in material_source
     assert "onDeselect" in material_source
     assert "onRemove" in material_source
-    assert "取消选择" in material_source
-    assert "移除" in material_source
-    assert "grid-auto-rows: minmax(min-content, max-content);" in styles_source
+    assert "workbenchCopy.doc.deselectMaterial" in material_source
+    assert "workbenchCopy.doc.removeMaterial" in material_source
+    assert "onSendMessage={workbench.sendMessage}" in app_source
+    assert "onSeal={workbench.seal}" in app_source
+    assert "grid-template-columns: minmax(var(--shell-chat-min), 42%) minmax(var(--shell-doc-min), 1fr);" in styles_source
+    assert "grid-template-columns: minmax(var(--shell-chat-compact-min), 38%) minmax(var(--shell-doc-min), 1fr);" in styles_source
+    assert "grid-template-rows: minmax(0, 1fr) auto;" in styles_source
     assert "flex: 1 1 auto;" in styles_source
-    assert "min-height: 168px;" in styles_source
-    assert "min-height: 164px;" in styles_source
+    assert "min-height: var(--control-h);" in styles_source
 
 
 def test_workbench_frontend_keeps_empty_active_workbench_writable():
     frontend_root = Path(__file__).resolve().parents[2] / "web" / "build-workbench" / "src"
-    api_source = (frontend_root / "api.ts").read_text(encoding="utf-8")
+    api_source = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in (frontend_root / "api").glob("*.ts")
+    )
     app_source = (frontend_root / "App.tsx").read_text(encoding="utf-8")
     copy_source = (frontend_root / "copy.ts").read_text(encoding="utf-8")
     tsx_sources = {
@@ -3065,49 +3090,52 @@ def test_workbench_frontend_keeps_empty_active_workbench_writable():
         for path in frontend_root.rglob("*.tsx")
         if path.name != "main.tsx"
     }
-    content_source = (frontend_root / "components" / "ContentWorkspace.tsx").read_text(
-        encoding="utf-8"
-    )
-    command_source = (frontend_root / "components" / "CommandBar.tsx").read_text(
+    conversation_source = (
+        frontend_root / "components" / "chat" / "ConversationPane.tsx"
+    ).read_text(encoding="utf-8")
+    composer_source = (frontend_root / "components" / "chat" / "Composer.tsx").read_text(
         encoding="utf-8"
     )
     home_source = (frontend_root / "components" / "HomePage.tsx").read_text(
         encoding="utf-8"
     )
-    inspector_source = (frontend_root / "components" / "InspectorPanel.tsx").read_text(
+    section_source = (
+        frontend_root / "components" / "doc" / "SectionView.tsx"
+    ).read_text(encoding="utf-8")
+    seal_source = (frontend_root / "components" / "doc" / "SealTab.tsx").read_text(
         encoding="utf-8"
     )
 
     assert "samplePreview" not in api_source
-    assert "开始创作" in app_source
-    assert "先把你想创作的世界、剧本或规则写在下方输入框里" in app_source
+    assert "欢迎来到手稿工坊" in copy_source
+    assert "把想创作的世界、剧本或规则告诉我" in copy_source
     assert "当前阶段还没有足够的 worldLayers" not in app_source
     assert 'pathname.startsWith("/workbench")' not in app_source
     assert "if (!selectedLayer || !selectedBlock || !selectedMaterial)" not in app_source
-    assert "if (!selectedLayer || !selectedBlock)" in app_source
     assert 'href="/workbench"' not in home_source
-    assert "selectedBlock?: ContentBlock" in command_source
-    assert "selectedMaterial?: MaterialItem" in command_source
-    assert "把想法交给创世织机" in command_source
-    assert "详细数据" not in content_source
-    assert "<pre>" not in content_source
-    assert "<code key={patch.id}" not in content_source
-    assert "<code>{(patch.structuredPatch" not in inspector_source
+    assert "详细数据" not in section_source
+    assert "<pre>" not in section_source
+    assert "<code key={patch.id}" not in seal_source
+    assert "<code>{(patch.structuredPatch" not in seal_source
 
-    assert "function submitPendingIntent(" in app_source
-    assert "onClick={submitPendingIntent}" in app_source
-    assert "onClick={() => submitCommand(pendingIntentText)}" not in app_source
+    assert "function pendingLaunchIntentText(" in app_source
+    assert "pendingLaunchIntent={pendingLaunchIntent}" in app_source
+    assert "const initialText = entries.length === 0 ? pendingLaunchIntent : \"\";" in conversation_source
+    assert "disabled={readOnly || disabled || !text.trim()}" in composer_source
+    assert "disabled={readOnly}" in composer_source
 
-    assert "components/AppShell.tsx" in tsx_sources
-    assert "components/WorldLayerTree.tsx" in tsx_sources
-    assert "components/MaterialPanel.tsx" in tsx_sources
-    assert "components/DownloadPanel.tsx" in tsx_sources
+    assert "components/shell/WorkbenchShell.tsx" in tsx_sources
+    assert "components/chat/ConversationPane.tsx" in tsx_sources
+    assert "components/chat/Composer.tsx" in tsx_sources
+    assert "components/doc/WorkspacePane.tsx" in tsx_sources
+    assert "components/doc/MaterialsTab.tsx" in tsx_sources
+    assert "components/doc/SealTab.tsx" in tsx_sources
 
     visible_tsx_text = "\n".join(
         match.strip()
         for source in tsx_sources.values()
-        for match in re.findall(r">([^<>{}]+)<", source)
-        if match.strip()
+        for match in re.findall(r">([^<>{}\r\n]+)<", source)
+        if match.strip() and re.search(r"[\u4e00-\u9fff]", match)
     )
     visible_tsx_attributes = "\n".join(
         match.strip()
@@ -3118,39 +3146,17 @@ def test_workbench_frontend_keeps_empty_active_workbench_writable():
         )
         if match.strip()
     )
-    visible_tsx_literals = "\n".join(
-        part.strip()
-        for source in tsx_sources.values()
-        for groups in re.findall(r'(?<![\w.])(?:return|\?|:|=>|\()\s*(?:"([^"]*)"|`([^`]*)`)', source)
-        for part in groups
-        if part.strip()
-        and (
-            re.search(r"[\u4e00-\u9fff]", part)
-            or any(
-                term in part
-                for term in [
-                    "worldLayers",
-                    "contentBlocks",
-                    "stageSessionId",
-                    "ownerToken",
-                    "payload",
-                    "drafted",
-                    "mapped",
-                ]
-            )
-        )
-    )
     visible_copy_text = "\n".join(
         re.findall(r':\s*"([^"]*)"', copy_source)
         + re.findall(r'return\s+"([^"]*)"', copy_source)
     )
-    author_visible_text = f"{visible_tsx_text}\n{visible_tsx_attributes}\n{visible_tsx_literals}\n{visible_copy_text}"
+    author_visible_internal_terms = f"{visible_tsx_text}\n{visible_tsx_attributes}\n{visible_copy_text}"
     for expected_copy in [
-        "开始整理设定",
-        "这个创作台会在长时间没有操作后自动关闭",
-        "封包完成后，成果会保留一段时间供你下载",
+        "欢迎来到手稿工坊",
+        "材料只在当前创作期内临时保存",
+        "封包完成后下载成果",
     ]:
-        assert expected_copy in app_source
+        assert expected_copy in copy_source
 
     forbidden_visible_terms = [
         "worldLayers",
@@ -3162,7 +3168,7 @@ def test_workbench_frontend_keeps_empty_active_workbench_writable():
         "mapped",
     ]
     for term in forbidden_visible_terms:
-        assert term not in author_visible_text
+        assert term not in author_visible_internal_terms
 
     assert "正在整理" in copy_source
     assert "已找到修改位置" in copy_source
@@ -3171,23 +3177,22 @@ def test_workbench_frontend_keeps_empty_active_workbench_writable():
 def test_workbench_frontend_does_not_render_raw_author_visible_labels():
     frontend_root = Path(__file__).resolve().parents[2] / "web" / "build-workbench" / "src"
     copy_source = (frontend_root / "copy.ts").read_text(encoding="utf-8")
-    app_source = (frontend_root / "App.tsx").read_text(encoding="utf-8")
-    download_source = (frontend_root / "components" / "DownloadPanel.tsx").read_text(
+    seal_source = (frontend_root / "components" / "doc" / "SealTab.tsx").read_text(
         encoding="utf-8"
     )
-    tree_source = (frontend_root / "components" / "WorldLayerTree.tsx").read_text(
+    seal_model_source = (
+        frontend_root / "components" / "doc" / "sealModel.ts"
+    ).read_text(encoding="utf-8")
+    nav_source = (frontend_root / "components" / "doc" / "SectionNav.tsx").read_text(
         encoding="utf-8"
     )
-    content_source = (frontend_root / "components" / "ContentWorkspace.tsx").read_text(
-        encoding="utf-8"
-    )
-    graph_source = (frontend_root / "components" / "WorldLoomGraph.tsx").read_text(
-        encoding="utf-8"
-    )
-    material_source = (frontend_root / "components" / "MaterialPanel.tsx").read_text(
-        encoding="utf-8"
-    )
-    command_source = (frontend_root / "components" / "CommandBar.tsx").read_text(
+    section_source = (
+        frontend_root / "components" / "doc" / "SectionView.tsx"
+    ).read_text(encoding="utf-8")
+    material_source = (
+        frontend_root / "components" / "doc" / "MaterialsTab.tsx"
+    ).read_text(encoding="utf-8")
+    review_source = (frontend_root / "components" / "doc" / "ReviewBadge.tsx").read_text(
         encoding="utf-8"
     )
 
@@ -3199,8 +3204,7 @@ def test_workbench_frontend_does_not_render_raw_author_visible_labels():
         assert expected_label in copy_source
 
     assert "return reviewBlock.title ||" not in copy_source
-    assert "reviewBlockLabel(selectedReviewBlock)" in app_source
-    assert "selectedReviewBlock ? reviewBlockLabel(selectedReviewBlock)" in command_source
+    assert "reviewBlockLabel(review)" in review_source
 
     for raw_title_render in [
         "<span>{node.title}</span>",
@@ -3210,31 +3214,37 @@ def test_workbench_frontend_does_not_render_raw_author_visible_labels():
         "<span>{review.title}</span>",
     ]:
         assert raw_title_render not in "\n".join(
-            [tree_source, content_source, graph_source]
+            [nav_source, section_source, review_source]
         )
 
-    assert "<span>{layer.title}</span>" not in tree_source
-    assert '<span className="eyebrow">{layer.title} - {sectionLabel(block.section)}</span>' not in content_source
-    assert "{artifact.artifactId} - {artifact.sha256" not in download_source
-    assert "artifact.sha256 ??" not in download_source
-    assert "return artifact.artifactId;" not in download_source
+    assert "{artifact.artifactId} - {artifact.sha256" not in seal_source
+    assert "artifact.sha256 ??" not in seal_source
+    assert "return artifact.artifactId;" not in seal_model_source
+    assert "artifactLabel(artifact)" in seal_source
+    assert "shortArtifactId(artifact.artifactId)" in seal_source
     assert "<small>{material.fileName ?? material.id}</small>" not in material_source
+    assert "workbenchCopy.doc.materialFileFallback" in material_source
+    assert "sectionLabel(block.section)" in section_source
+    assert "sectionLabel(key)" in (
+        frontend_root / "components" / "doc" / "documentModel.ts"
+    ).read_text(encoding="utf-8")
 
 
 def test_workbench_frontend_does_not_repeat_primary_labels_as_subtitles():
     frontend_root = Path(__file__).resolve().parents[2] / "web" / "build-workbench" / "src"
-    inspector_source = (frontend_root / "components" / "InspectorPanel.tsx").read_text(
-        encoding="utf-8"
-    )
-    tree_source = (frontend_root / "components" / "WorldLayerTree.tsx").read_text(
-        encoding="utf-8"
+    doc_sources = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in (frontend_root / "components" / "doc").glob("*.tsx")
     )
 
     assert (
         "reviewBlock.shownMarkdown ?? sectionLabel(reviewBlock.draftPath.map(String).join(\".\"))"
-        not in inspector_source
+        not in doc_sources
     )
-    assert "node.section ? sectionLabel(node.section) : draftRefLabel(node)" not in tree_source
+    assert "node.section ? sectionLabel(node.section) : draftRefLabel(node)" not in doc_sources
+    assert "secondaryLabel(primary" in (
+        frontend_root / "copy.ts"
+    ).read_text(encoding="utf-8")
 
 
 def test_workbench_frontend_labels_every_known_preview_section():

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { sendWorkbenchMessage } from "./api.ts";
+import { normalizePreview } from "./api/preview.ts";
 
-test("sendWorkbenchMessage preserves playability readiness while normalizing preview payloads", async () => {
+test("normalizePreview preserves playability readiness while filling preview defaults", async () => {
   const playability = {
     playPromise: {
       publicPitch: "调查一座会改写记忆的旧剧院。",
@@ -26,61 +26,11 @@ test("sendWorkbenchMessage preserves playability readiness while normalizing pre
       runVisible: "玩家只看到当前幕的线索。",
     },
   };
-  const preview = {
-    stageSessionId: "stage_1",
-    stage: "build",
-    session: {
-      stageSessionId: "stage_1",
-      ownerUserId: "owner_1",
-      groupId: "group_1",
-      status: "active",
-    },
-    activeProductTypes: ["scenario"],
-    worldLayers: [],
-    structureTree: [],
-    contentBlocks: [],
-    sourceMaterials: [],
-    materials: [],
-    ledgers: {
-      reviewBlocks: [],
-      patchProposals: [],
-    },
-    readiness: {
-      ready: false,
-      productType: "scenario",
-      blockers: [],
-      counts: {
-        playabilityBlockingIssues: 0,
-        playabilityImportantWarnings: 0,
-      },
-      materials: {},
-      playability,
-    },
-  };
   const originalFetch = globalThis.fetch;
   const calls = [];
 
   globalThis.fetch = async (input) => {
-    const url = String(input);
-    calls.push(url);
-    if (url === "/build-workbench/api/messages") {
-      return new Response(
-        JSON.stringify({
-          result: {},
-          processing: {
-            accepted: true,
-            workspaceChanged: true,
-            changedPaths: [],
-          },
-          preview,
-        }),
-        {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        },
-      );
-    }
-
+    calls.push(String(input));
     return new Response(JSON.stringify({}), {
       status: 404,
       headers: { "Content-Type": "application/json" },
@@ -88,10 +38,43 @@ test("sendWorkbenchMessage preserves playability readiness while normalizing pre
   };
 
   try {
-    const result = await sendWorkbenchMessage({ text: "继续整理玩法质量" });
+    const result = await normalizePreview({
+      stageSessionId: "stage_1",
+      stage: "build",
+      session: {
+        stageSessionId: "stage_1",
+        ownerUserId: "owner_1",
+        groupId: "group_1",
+        status: "active",
+      },
+      activeProductTypes: ["scenario"],
+      worldLayers: [],
+      structureTree: [],
+      contentBlocks: [],
+      readiness: {
+        ready: false,
+        productType: "scenario",
+        blockers: [],
+        counts: {
+          playabilityBlockingIssues: 0,
+          playabilityImportantWarnings: 0,
+        },
+        materials: {},
+        playability,
+      },
+    });
 
-    assert.equal(calls[0], "/build-workbench/api/messages");
-    assert.deepEqual(result.preview?.readiness.playability, playability);
+    assert.deepEqual(result.readiness.playability, playability);
+    assert.deepEqual(result.sourceMaterials, []);
+    assert.deepEqual(result.materials, []);
+    assert.deepEqual(result.downloads, []);
+    assert.deepEqual(result.versions, []);
+    assert.deepEqual(result.ledgers.reviewBlocks, []);
+    assert.deepEqual(result.ledgers.patchProposals, []);
+    assert.deepEqual(calls, [
+      "/build-workbench/api/review-blocks",
+      "/build-workbench/api/patch-proposals",
+    ]);
   } finally {
     globalThis.fetch = originalFetch;
   }
