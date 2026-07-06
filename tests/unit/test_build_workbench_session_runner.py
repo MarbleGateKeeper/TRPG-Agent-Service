@@ -93,3 +93,48 @@ async def test_workbench_session_runner_sends_web_inbound_to_existing_session(tm
         "selectedReviewBlockId": selected_review_block_id,
         "selectedMaterialIds": selected_material_ids,
     }
+
+
+async def test_workbench_session_runner_accepts_external_message_id(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'workbench-runner-id.db'}")
+    create_tables(engine)
+    stage_session_id = "stg_workbench_runner_id"
+    with session_scope(engine) as session:
+        session.add(
+            StageSessionRecord(
+                id=stage_session_id,
+                stage="build-world",
+                scope="group",
+                group_id="group_100",
+                user_id="owner_200",
+                status="active",
+                workspace={
+                    "buildWorkbench": {
+                        "session": {
+                            "groupId": "group_100",
+                            "ownerUserId": "owner_200",
+                        }
+                    }
+                },
+            )
+        )
+
+    provider = StaticProvider("Workbench response.")
+    stage_session_service = InMemoryStageSessionService(provider=provider, engine=engine)
+    runner = BuildWorkbenchSessionRunner(stage_session_service)
+
+    await runner.send_message(
+        stage_session_id=stage_session_id,
+        group_id="group_100",
+        owner_user_id="owner_200",
+        text="Continue the city draft.",
+        message_id="web_fixed123",
+    )
+
+    with session_scope(engine) as session:
+        events = [
+            {"kind": event.kind, "payload": dict(event.payload)}
+            for event in list_stage_session_events(session, stage_session_id)
+        ]
+
+    assert events[0]["payload"]["messageId"] == "web_fixed123"

@@ -22,6 +22,7 @@ class BuildWorkbenchSessionRunner:
         selected_patch_proposal_id: str | None = None,
         selected_material_ids: list[str] | None = None,
         correlation_id: str | None = None,
+        message_id: str | None = None,
     ) -> StageSessionResult:
         raw = {
             "source": "build-workbench",
@@ -44,7 +45,7 @@ class BuildWorkbenchSessionRunner:
                 scope="web",
                 group_id=group_id,
                 user_id=owner_user_id,
-                message_id=f"web_{uuid4().hex}",
+                message_id=message_id or f"web_{uuid4().hex}",
                 text=inbound_text,
                 raw=raw,
                 stage_session_id=stage_session_id,
