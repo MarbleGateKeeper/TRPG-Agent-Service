@@ -30,7 +30,7 @@ from trpg_service.build_workbench.materials import (
     remove_material,
     safe_artifact_summary,
 )
-from trpg_service.build_workbench.conversation import project_turn
+from trpg_service.build_workbench.conversation import project_conversation, project_turn
 from trpg_service.build_workbench.patches import (
     apply_patch_proposal,
     create_patch_proposal,
@@ -1328,7 +1328,9 @@ def get_turn(turnId: str, request: Request) -> dict:
     context = _stage_session_context(request)
     _require_readable_workbench(context)
     with session_scope(request.app.state.engine) as session:
-        events = _event_views(list_stage_session_events(session, context.stage_session_id))
+        events = _event_views(
+            list_stage_session_events(session, context.stage_session_id)
+        )
     active = _active_turns.get(context.stage_session_id)
     has_active_task = (
         active is not None and active.turn_id == turnId and not active.task.done()
@@ -1337,6 +1339,37 @@ def get_turn(turnId: str, request: Request) -> dict:
     if turn is None:
         raise HTTPException(status_code=404, detail="turn_not_found")
     return _redact_paths(turn)
+
+
+@router.get("/conversation")
+def conversation(
+    request: Request,
+    before: str | None = Query(None),
+    limit: int = Query(50, ge=1, le=200),
+) -> dict:
+    context = _stage_session_context(request)
+    _require_readable_workbench(context)
+    with session_scope(request.app.state.engine) as session:
+        events = _event_views(list_stage_session_events(session, context.stage_session_id))
+    entries = project_conversation(events)
+    end = len(entries)
+    if before is not None:
+        end = next(
+            (index for index, entry in enumerate(entries) if entry["id"] == before),
+            end,
+        )
+    start = max(0, end - limit)
+    active = _active_turns.get(context.stage_session_id)
+    active_turn = None
+    if active is not None and not active.task.done():
+        active_turn = project_turn(events, active.turn_id, has_active_task=True)
+    return _redact_paths(
+        {
+            "entries": entries[start:end],
+            "hasMore": start > 0,
+            "activeTurn": active_turn,
+        }
+    )
 
 
 @router.get("/patch-proposals")

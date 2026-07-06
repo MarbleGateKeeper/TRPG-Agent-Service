@@ -1478,6 +1478,33 @@ def test_failed_turn_records_author_message(tmp_path):
     assert "没有完成处理" in turn["result"]["replies"][0]
 
 
+def test_conversation_endpoint_returns_history_and_active_turn(tmp_path):
+    client = owner_cookie_client(tmp_path)
+    client.app.state.stage_session_service.provider = StaticProvider("第一轮回复。")
+    send_message_and_wait(client, {"text": "第一句想法"})
+    client.app.state.stage_session_service.provider = StaticProvider("第二轮回复。")
+    send_message_and_wait(client, {"text": "第二句想法"})
+
+    body = client.get("/build-workbench/api/conversation").json()
+
+    roles = [entry["role"] for entry in body["entries"]]
+    assert roles == ["author", "assistant", "author", "assistant"]
+    assert body["entries"][2]["text"] == "第二句想法"
+    assert body["entries"][3]["texts"] == ["第二轮回复。"]
+    assert body["activeTurn"] is None
+    assert body["hasMore"] is False
+
+    paged = client.get(
+        "/build-workbench/api/conversation",
+        params={"before": body["entries"][2]["id"], "limit": 2},
+    ).json()
+    assert [entry["id"] for entry in paged["entries"]] == [
+        body["entries"][0]["id"],
+        body["entries"][1]["id"],
+    ]
+    assert paged["hasMore"] is False
+
+
 def test_message_endpoint_records_author_request_and_logs_processing(tmp_path, caplog):
     client = owner_cookie_client(tmp_path)
     author_request = "我想玩一个失落雪国边境团，角色要在旧神遗迹里修复法则。"
