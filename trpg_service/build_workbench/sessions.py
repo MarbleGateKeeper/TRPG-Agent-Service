@@ -237,6 +237,28 @@ class BuildWorkbenchSessionService:
             session.flush()
         return pending
 
+    def clear_pending_intent(
+        self,
+        stage_session_id: str,
+        now: datetime | None = None,
+    ) -> None:
+        timestamp = _aware_utc(now)
+        with session_scope(self.engine) as session:
+            stage_session = get_stage_session(session, stage_session_id)
+            if stage_session is None:
+                raise ValueError("stage_session_not_found")
+            workspace = dict(stage_session.workspace or {})
+            workbench = dict(workspace.get("buildWorkbench") or {})
+            session_data = dict(workbench.get("session") or {})
+            if "pendingLaunchIntent" not in session_data:
+                return
+            session_data.pop("pendingLaunchIntent", None)
+            workbench["session"] = session_data
+            workspace["buildWorkbench"] = workbench
+            stage_session.workspace = workspace
+            stage_session.updated_at = timestamp
+            session.flush()
+
     def mark_sealed(
         self,
         stage_session_id: str,
