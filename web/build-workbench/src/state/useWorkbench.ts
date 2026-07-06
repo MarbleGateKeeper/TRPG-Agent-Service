@@ -1,0 +1,202 @@
+import { useCallback, useEffect, useState } from "react";
+import { fetchConversation } from "../api/conversation.ts";
+import { ApiRequestError } from "../api/client.ts";
+import { loadWorkbenchPreview } from "../api/preview.ts";
+import { sendWorkbenchMessage, type SendMessagePayload } from "../api/turns.ts";
+import type { ConversationEntry, ConversationPage, TurnView, WorkbenchPreview } from "../types";
+import { useTurnPolling } from "./useTurnPolling.ts";
+
+export interface WorkbenchSendContext {
+  selectedReviewBlockId?: string;
+  selectedPatchProposalId?: string;
+  selectedMaterialIds?: string[];
+}
+
+export interface WorkbenchState {
+  preview: WorkbenchPreview | null;
+  conversation: ConversationPage;
+  activeTurnId: string | null;
+  sending: boolean;
+  operationError: string;
+  polling: ReturnType<typeof useTurnPolling>;
+  loadAll: () => Promise<void>;
+  loadOlder: () => Promise<void>;
+  sendMessage: (text: string, ctx?: WorkbenchSendContext) => Promise<void>;
+  clearOperationError: () => void;
+}
+
+const emptyConversation: ConversationPage = { entries: [], hasMore: false, activeTurn: null };
+
+export function useWorkbench(): WorkbenchState {
+  const [preview, setPreview] = useState<WorkbenchPreview | null>(null);
+  const [conversation, setConversation] = useState<ConversationPage>(emptyConversation);
+  const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [operationError, setOperationError] = useState("");
+
+  const loadAll = useCallback(async () => {
+    const [nextPreview, nextConversation] = await Promise.all([loadWorkbenchPreview(), fetchConversation()]);
+    setPreview(nextPreview);
+    setConversation(nextConversation);
+    setActiveTurnId(nextConversation.activeTurn?.turnId ?? null);
+  }, []);
+
+  const handleTerminal = useCallback(
+    async (_turn: TurnView) => {
+      await loadAll();
+      setActiveTurnId(null);
+    },
+    [loadAll],
+  );
+
+  const polling = useTurnPolling(activeTurnId, handleTerminal);
+
+  const loadOlder = useCallback(async () => {
+    const before = conversation.entries[0]?.id;
+    if (!before || !conversation.hasMore) {
+      return;
+    }
+    const older = await fetchConversation({ before });
+    setConversation((current) => ({
+      entries: dedupeEntries([...older.entries, ...current.entries]),
+      hasMore: older.hasMore,
+      activeTurn: current.activeTurn,
+    }));
+  }, [conversation.entries, conversation.hasMore]);
+
+  const sendMessage = useCallback(async (text: string, ctx: WorkbenchSendContext = {}) => {
+    const trimmed = text.trim();
+    if (!trimmed) {
+      return;
+    }
+
+    setSending(true);
+    setOperationError("");
+    const localEntry: ConversationEntry = {
+      id: `local_${Date.now()}`,
+      role: "author",
+      text: trimmed,
+      createdAt: new Date().toISOString(),
+    };
+    setConversation((current) => ({
+      ...current,
+      entries: [...current.entries, localEntry],
+    }));
+
+    try {
+      const payload: SendMessagePayload = {
+        text: trimmed,
+        selectedReviewBlockId: ctx.selectedReviewBlockId,
+        selectedPatchProposalId: ctx.selectedPatchProposalId,
+        selectedMaterialIds: ctx.selectedMaterialIds,
+      };
+      const accepted = await sendWorkbenchMessage(payload);
+      setActiveTurnId(accepted.turnId);
+      setConversation((current) => ({
+        ...current,
+        entries: current.entries.map((entry) =>
+          entry.id === localEntry.id ? { ...localEntry, turnId: accepted.turnId } : entry,
+        ),
+      }));
+    } catch (error) {
+      await recoverAfterSendFailure(error, localEntry.id, setConversation, setActiveTurnId, setOperationError);
+    } finally {
+      setSending(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAll().catch((error) => {
+      setOperationError(error instanceof Error ? error.message : String(error ?? ""));
+    });
+  }, [loadAll]);
+
+  return {
+    preview,
+    conversation,
+    activeTurnId,
+    sending,
+    operationError,
+    polling,
+    loadAll,
+    loadOlder,
+    sendMessage,
+    clearOperationError: () => setOperationError(""),
+  };
+}
+
+function dedupeEntries(entries: ConversationEntry[]): ConversationEntry[] {
+  const seen = new Set<string>();
+  const deduped: ConversationEntry[] = [];
+  for (const entry of entries) {
+    if (seen.has(entry.id)) {
+      continue;
+    }
+    seen.add(entry.id);
+    deduped.push(entry);
+  }
+  return deduped;
+}
+
+async function recoverAfterSendFailure(
+  error: unknown,
+  localEntryId: string,
+  setConversation: React.Dispatch<React.SetStateAction<ConversationPage>>,
+  setActiveTurnId: React.Dispatch<React.SetStateAction<string | null>>,
+  setOperationError: React.Dispatch<React.SetStateAction<string>>,
+) {
+  const activeTurnId = await activeTurnIdFromError(error);
+  if (activeTurnId) {
+    setActiveTurnId(activeTurnId);
+    setConversation((current) => ({
+      ...current,
+      entries: current.entries.map((entry) =>
+        entry.id === localEntryId && entry.role === "author" ? { ...entry, turnId: activeTurnId } : entry,
+      ),
+    }));
+    return;
+  }
+
+  try {
+    const current = await fetchConversation();
+    if (current.activeTurn) {
+      setConversation(current);
+      setActiveTurnId(current.activeTurn.turnId);
+      return;
+    }
+  } catch {
+    // Keep the local error entry below when conversation recovery is unavailable.
+  }
+
+  const text = error instanceof Error ? error.message : String(error ?? "");
+  setOperationError(text);
+  setConversation((current) => ({
+    ...current,
+    entries: current.entries.map((entry) =>
+      entry.id === localEntryId
+        ? {
+            id: `${localEntryId}_error`,
+            role: "error",
+            text: text || "发送没有完成,请稍后重试。",
+            createdAt: new Date().toISOString(),
+          }
+        : entry,
+    ),
+  }));
+}
+
+async function activeTurnIdFromError(error: unknown): Promise<string | null> {
+  if (!(error instanceof ApiRequestError) || error.response.status !== 409) {
+    return null;
+  }
+  try {
+    const body = await error.response.clone().json();
+    const detail = body?.detail;
+    if (detail?.reason === "turn_in_progress" && typeof detail.activeTurnId === "string") {
+      return detail.activeTurnId;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}

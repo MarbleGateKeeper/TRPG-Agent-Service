@@ -1,5 +1,15 @@
 import type { WorkbenchSession } from "../types";
 
+export class ApiRequestError extends Error {
+  response: Response;
+
+  constructor(message: string, response: Response) {
+    super(message);
+    this.name = "ApiRequestError";
+    this.response = response;
+  }
+}
+
 function jsonHeaders(headers?: HeadersInit): Headers {
   const merged = new Headers(headers);
   if (!merged.has("Accept")) {
@@ -16,7 +26,7 @@ export async function fetchJson<T>(url: string, init: RequestInit = {}): Promise
   });
 
   if (!response.ok) {
-    throw new Error(await apiErrorDetail(response, url));
+    throw new ApiRequestError(await apiErrorDetail(response, url), response);
   }
 
   return (await response.json()) as T;
@@ -39,7 +49,7 @@ export async function postForm<T>(url: string, formData: FormData): Promise<T> {
   });
 
   if (!response.ok) {
-    throw new Error(await apiErrorDetail(response, url));
+    throw new ApiRequestError(await apiErrorDetail(response, url), response);
   }
 
   return (await response.json()) as T;
