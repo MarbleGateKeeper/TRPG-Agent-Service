@@ -1599,6 +1599,106 @@ def test_read_material_rejects_stage_artifact_package_missing_group_in_runtime_w
     assert "dragon-gate" not in str(result)
 
 
+def test_read_material_allows_author_uploaded_bundle_for_same_workbench_group(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'read-uploaded-bundle.db'}")
+    create_tables(engine)
+    package_path = write_v1_scenario_package(tmp_path / "packages")
+    same_group_artifact_id = add_contract_artifact(
+        engine,
+        artifact_id="art_uploaded_same_group",
+        kind="artifact-package",
+        path=str(package_path),
+        manifest=None,
+        source={
+            "type": "build-workbench-upload",
+            "stageSessionId": "stg_upload",
+            "groupId": "100",
+            "ownerUserId": "200",
+        },
+    )
+    other_group_artifact_id = add_contract_artifact(
+        engine,
+        artifact_id="art_uploaded_other_group",
+        kind="artifact-package",
+        path=str(package_path),
+        manifest=None,
+        source={
+            "type": "build-workbench-upload",
+            "stageSessionId": "stg_other",
+            "groupId": "999",
+            "ownerUserId": "900",
+        },
+    )
+    tools = StageMaterialTools(engine=engine)
+    workspace = {
+        "_runtimeContext": {
+            "scope": "group",
+            "groupId": "100",
+            "userId": "200",
+            "stageSessionId": "stg_upload",
+        }
+    }
+
+    inspected = tools.inspect_artifact({"artifactId": same_group_artifact_id}, workspace)
+    read_result = tools.read_material(
+        {
+            "id": "read_uploaded",
+            "materialRef": {
+                "kind": "artifact",
+                "artifactId": same_group_artifact_id,
+                "memberId": "scenario.main",
+            },
+        },
+        workspace,
+    )
+    other_inspected = tools.inspect_artifact(
+        {"artifactId": other_group_artifact_id},
+        workspace,
+    )
+
+    assert inspected["ok"] is True
+    assert read_result["status"] == "readable"
+    assert read_result["member"]["id"] == "scenario.main"
+    assert other_inspected == {
+        "ok": False,
+        "reason": "artifact_not_found",
+        "artifactId": other_group_artifact_id,
+    }
+
+
+def test_read_material_allows_author_uploaded_bundle_by_stage_session_when_group_missing(
+    tmp_path,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'read-uploaded-stage.db'}")
+    create_tables(engine)
+    package_path = write_v1_scenario_package(tmp_path / "packages")
+    artifact_id = add_contract_artifact(
+        engine,
+        artifact_id="art_uploaded_same_stage",
+        kind="artifact-package",
+        path=str(package_path),
+        manifest=None,
+        source={
+            "type": "build-workbench-upload",
+            "stageSessionId": "stg_upload",
+            "ownerUserId": "200",
+        },
+    )
+    tools = StageMaterialTools(engine=engine)
+    workspace = {
+        "_runtimeContext": {
+            "scope": "group",
+            "groupId": "100",
+            "userId": "200",
+            "stageSessionId": "stg_upload",
+        }
+    }
+
+    inspected = tools.inspect_artifact({"artifactId": artifact_id}, workspace)
+
+    assert inspected["ok"] is True
+
+
 def test_build_material_candidates_include_prior_artifacts_without_creative_decisions(
     tmp_path,
 ):
