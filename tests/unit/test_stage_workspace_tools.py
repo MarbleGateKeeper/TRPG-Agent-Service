@@ -989,7 +989,7 @@ async def test_stage_session_ai_can_search_then_read_material_by_registered_id()
         }
 
     class FakeFetcher:
-        def fetch(self, url: str) -> dict:
+        def fetch(self, url: str, *, offset=0, limit=None) -> dict:
             fetched_urls.append(url)
             return {
                 "url": url,

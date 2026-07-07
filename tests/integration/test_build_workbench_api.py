@@ -1247,6 +1247,7 @@ def test_message_endpoint_targets_existing_stage_session(tmp_path, monkeypatch):
             "selected_review_block_id": "rb:scenario:premise",
             "selected_patch_proposal_id": None,
             "selected_material_ids": ["mat_1"],
+            "pasted_material_id": None,
             "correlation_id": correlation_id,
             "message_id": turn["turnId"],
         }

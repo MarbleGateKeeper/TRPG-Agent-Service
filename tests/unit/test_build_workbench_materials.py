@@ -273,9 +273,13 @@ def test_later_material_import_refreshes_build_workbench_material_index(tmp_path
             "kind": "build-workbench-upload",
             "title": package.name,
             "summary": f"作者上传的参考材料：{package.name}",
-            "artifactId": refreshed["artifactId"],
             "source": "build-workbench",
             "status": "verified",
+            "fileName": package.name,
+            "mimeType": "application/zip",
+            "sha256": material["sha256"],
+            "sizeBytes": material["sizeBytes"],
+            "artifactId": refreshed["artifactId"],
         }
     ]
 

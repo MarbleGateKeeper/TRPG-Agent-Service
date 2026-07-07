@@ -2030,13 +2030,18 @@ async def test_build_workbench_prompt_bounds_selected_metadata():
         for message in messages
         if message["content"].startswith("STAGE_INBOUND\n")
     )
+    selected_materials_prompt = next(
+        message["content"]
+        for message in messages
+        if message["content"].startswith("BUILD_WORKBENCH_SELECTED_MATERIALS\n")
+    )
     prompt = "\n".join(message["content"] for message in messages)
     assert '"selectedReviewBlockId":"rb:scenario:premise"' in inbound_prompt
     assert '"selectedMaterialIds":["mat_1","mat_2","mat_3","mat_4"]' in inbound_prompt
     assert inbound_prompt.count('"mat_1"') == 1
     assert "../secret" not in prompt
     assert "x" * 80 not in prompt
-    assert "five.txt" not in prompt
+    assert "five.txt" not in selected_materials_prompt
 
 
 async def test_build_workbench_prompt_drops_secret_like_selected_ids():
