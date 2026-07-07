@@ -1,5 +1,7 @@
 import type {
   PatchProposal,
+  ProductType,
+  Readiness,
   ReviewBlock,
   WorkbenchPreview,
   WorkbenchPreviewPayload,
@@ -47,15 +49,27 @@ export async function normalizePreview(preview: WorkbenchPreviewPayload): Promis
         ? inlinePatchProposals
         : arrayOrEmpty<PatchProposal>(patchResponse?.patchProposals),
     },
-    readiness: {
-      ready: preview.readiness?.ready ?? false,
-      productType: preview.readiness?.productType ?? preview.activeProductTypes?.[0] ?? "scenario",
-      blockers: preview.readiness?.blockers ?? [],
-      counts: preview.readiness?.counts ?? {},
-      materials: preview.readiness?.materials ?? {},
-      playability: preview.readiness?.playability,
-    },
+    readiness: normalizeReadiness(preview.readiness, preview.activeProductTypes?.[0] ?? "scenario"),
   };
+}
+
+export function normalizeReadiness(readiness: Partial<Readiness> | null | undefined, fallbackProductType: ProductType): Readiness {
+  return {
+    ready: readiness?.ready ?? false,
+    productType: readiness?.productType ?? fallbackProductType,
+    blockers: readiness?.blockers ?? [],
+    counts: readiness?.counts ?? {},
+    materials: readiness?.materials ?? {},
+    playability: readiness?.playability,
+    resolvedDependencies: Array.isArray(readiness?.resolvedDependencies) ? readiness.resolvedDependencies : [],
+  };
+}
+
+export async function fetchWorkbenchReadiness(productType: ProductType): Promise<Readiness> {
+  const response = await fetchJson<{ readiness?: Partial<Readiness> }>(
+    `/build-workbench/api/readiness?productType=${encodeURIComponent(productType)}`,
+  );
+  return normalizeReadiness(response.readiness, productType);
 }
 
 async function fetchWorkbenchPreview(): Promise<WorkbenchPreview> {

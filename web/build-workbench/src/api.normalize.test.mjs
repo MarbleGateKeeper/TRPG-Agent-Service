@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { normalizePreview } from "./api/preview.ts";
+import { fetchWorkbenchReadiness, normalizePreview } from "./api/preview.ts";
 
 test("normalizePreview preserves playability readiness while filling preview defaults", async () => {
   const playability = {
@@ -61,10 +61,26 @@ test("normalizePreview preserves playability readiness while filling preview def
         },
         materials: {},
         playability,
+        resolvedDependencies: [
+          {
+            package: "pkg.snow-frontier",
+            version: "1.2.0",
+            artifactId: "art_bg_snow",
+            productType: "background-package",
+          },
+        ],
       },
     });
 
     assert.deepEqual(result.readiness.playability, playability);
+    assert.deepEqual(result.readiness.resolvedDependencies, [
+      {
+        package: "pkg.snow-frontier",
+        version: "1.2.0",
+        artifactId: "art_bg_snow",
+        productType: "background-package",
+      },
+    ]);
     assert.deepEqual(result.sourceMaterials, []);
     assert.deepEqual(result.materials, []);
     assert.deepEqual(result.downloads, []);
@@ -74,6 +90,54 @@ test("normalizePreview preserves playability readiness while filling preview def
     assert.deepEqual(calls, [
       "/build-workbench/api/review-blocks",
       "/build-workbench/api/patch-proposals",
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("fetchWorkbenchReadiness requests the selected product and normalizes dependency pins", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+
+  globalThis.fetch = async (input) => {
+    calls.push(String(input));
+    return new Response(
+      JSON.stringify({
+        readiness: {
+          ready: true,
+          productType: "rule-package",
+          blockers: [],
+          counts: { confirmedReviewBlocks: 1, requiredReviewBlocks: 1 },
+          materials: {},
+          resolvedDependencies: [
+            {
+              package: "pkg.lantern-rules",
+              version: "0.4.0",
+              artifactId: "art_rule_lantern",
+              productType: "rule-package",
+            },
+          ],
+        },
+      }),
+      {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      },
+    );
+  };
+
+  try {
+    const readiness = await fetchWorkbenchReadiness("rule-package");
+
+    assert.deepEqual(calls, ["/build-workbench/api/readiness?productType=rule-package"]);
+    assert.deepEqual(readiness.resolvedDependencies, [
+      {
+        package: "pkg.lantern-rules",
+        version: "0.4.0",
+        artifactId: "art_rule_lantern",
+        productType: "rule-package",
+      },
     ]);
   } finally {
     globalThis.fetch = originalFetch;

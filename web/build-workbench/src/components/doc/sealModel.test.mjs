@@ -5,7 +5,9 @@ import {
   artifactLabel,
   canApplyPatch,
   canRejectPatch,
+  dependencyLines,
   readinessSummary,
+  sealProductChoices,
   unboundReviewBlocks,
 } from "./sealModel.ts";
 
@@ -90,4 +92,23 @@ test("artifact helpers produce readable labels and stable download hrefs", () =>
 
   assert.equal(artifactLabel(artifact), "剧本封包");
   assert.equal(artifactDownloadHref(artifact), "/build-workbench/api/artifacts/art_1234567890/download");
+});
+
+test("sealProductChoices returns Chinese product choices only when multiple products are active", () => {
+  assert.deepEqual(sealProductChoices(["scenario"]), []);
+  assert.deepEqual(sealProductChoices(["scenario", "background-package", "rule-package"]), [
+    { value: "scenario", label: "剧本" },
+    { value: "background-package", label: "背景资料包" },
+    { value: "rule-package", label: "规则包" },
+  ]);
+});
+
+test("dependencyLines formats resolved package pins for the seal card", () => {
+  assert.deepEqual(
+    dependencyLines([
+      { package: "雪国边境设定集", version: "1.2" },
+      { package: "pkg.lantern-rules", version: "0.4.0" },
+    ]),
+    ["雪国边境设定集 v1.2", "pkg.lantern-rules v0.4.0"],
+  );
 });

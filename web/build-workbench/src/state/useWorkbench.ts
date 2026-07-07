@@ -7,7 +7,7 @@ import {
   removeWorkbenchMaterial,
   uploadWorkbenchMaterial,
 } from "../api/materials.ts";
-import { loadWorkbenchPreview } from "../api/preview.ts";
+import { fetchWorkbenchReadiness, loadWorkbenchPreview } from "../api/preview.ts";
 import {
   applyPatchProposal,
   createPatchProposal,
@@ -24,6 +24,7 @@ import type {
   MaterialItem,
   ConversationPage,
   ProductType,
+  Readiness,
   ReviewDecisionLabel,
   TurnView,
   WorkbenchPreview,
@@ -58,6 +59,7 @@ export interface WorkbenchState {
   removeMaterial: (materialId: string) => Promise<void>;
   applyPatch: (proposalId: string, productType?: ProductType) => Promise<void>;
   rejectPatch: (proposalId: string, productType?: ProductType) => Promise<void>;
+  readinessFor: (productType: ProductType) => Promise<Readiness>;
   seal: (productType: ProductType) => Promise<void>;
   clearOperationError: () => void;
 }
@@ -71,13 +73,26 @@ export function useWorkbench(): WorkbenchState {
   const [sending, setSending] = useState(false);
   const [operationError, setOperationError] = useState("");
   const validatingPatchIds = useRef(new Set<string>());
+  const readinessCache = useRef(new Map<ProductType, Readiness>());
 
   const loadAll = useCallback(async (): Promise<WorkbenchPreview> => {
     const [nextPreview, nextConversation] = await Promise.all([loadWorkbenchPreview(), fetchConversation()]);
+    readinessCache.current.clear();
+    readinessCache.current.set(nextPreview.readiness.productType, nextPreview.readiness);
     setPreview(nextPreview);
     setConversation(nextConversation);
     setActiveTurnId(nextConversation.activeTurn?.turnId ?? null);
     return nextPreview;
+  }, []);
+
+  const readinessFor = useCallback(async (productType: ProductType): Promise<Readiness> => {
+    const cached = readinessCache.current.get(productType);
+    if (cached) {
+      return cached;
+    }
+    const nextReadiness = await fetchWorkbenchReadiness(productType);
+    readinessCache.current.set(productType, nextReadiness);
+    return nextReadiness;
   }, []);
 
   const validateMappedProposals = useCallback(async (nextPreview: WorkbenchPreview) => {
@@ -339,6 +354,7 @@ export function useWorkbench(): WorkbenchState {
     removeMaterial,
     applyPatch,
     rejectPatch,
+    readinessFor,
     seal,
     clearOperationError: () => setOperationError(""),
   };

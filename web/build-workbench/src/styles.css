@@ -1356,6 +1356,46 @@ button:disabled,
   padding: var(--sp-4);
 }
 
+.seal-product-panel {
+  display: grid;
+  gap: var(--sp-2);
+}
+
+.product-segmented {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.product-segmented button {
+  border: var(--line-w) solid var(--line);
+  border-radius: var(--r-s);
+  background: var(--paper);
+  color: var(--ink-soft);
+  min-height: 2.25rem;
+  padding: 0 var(--sp-3);
+  font: inherit;
+  cursor: pointer;
+}
+
+.product-segmented button.is-active {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.product-segmented button:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+.seal-product-description {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: var(--fs-caption);
+  line-height: 1.5;
+}
+
 .seal-readiness.is-ready {
   border-color: var(--bamboo);
   background: var(--bamboo-wash);
@@ -1406,6 +1446,22 @@ button:disabled,
 .blocker-item.is-warning {
   border-left-color: var(--amber);
   background: var(--amber-wash);
+}
+
+.dependency-list {
+  display: grid;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dependency-list li {
+  border: var(--line-w) solid var(--line);
+  border-radius: var(--r-s);
+  background: var(--paper-inset);
+  color: var(--ink);
+  padding: var(--sp-2) var(--sp-3);
 }
 
 .blocker-item strong {

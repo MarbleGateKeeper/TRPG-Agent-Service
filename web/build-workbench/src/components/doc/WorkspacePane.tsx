@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { workbenchCopy } from "../../copy.ts";
 import type { ComposerContext } from "../chat/Composer.tsx";
-import type { ContentBlock, MaterialItem, ProductType, ReviewDecisionLabel, WorkbenchPreview } from "../../types";
+import type { ContentBlock, MaterialItem, ProductType, Readiness, ReviewDecisionLabel, WorkbenchPreview } from "../../types";
 import { findSectionBlock, isPendingReview, sectionGroupsFromPreview } from "./documentModel.ts";
 import JourneyStrip from "./JourneyStrip.tsx";
 import MaterialsTab from "./MaterialsTab.tsx";
@@ -33,6 +33,7 @@ export interface WorkspacePaneProps {
   onRemoveMaterial: (materialId: string) => Promise<void> | void;
   onApplyPatch: (proposalId: string, productType?: ProductType) => Promise<void> | void;
   onRejectPatch: (proposalId: string, productType?: ProductType) => Promise<void> | void;
+  readinessFor: (productType: ProductType) => Promise<Readiness>;
   onSeal: (productType: ProductType) => Promise<void> | void;
 }
 
@@ -60,6 +61,7 @@ export default function WorkspacePane({
   onRemoveMaterial,
   onApplyPatch,
   onRejectPatch,
+  readinessFor,
   onSeal,
 }: WorkspacePaneProps) {
   const groups = useMemo(() => sectionGroupsFromPreview(preview), [preview]);
@@ -171,6 +173,7 @@ export default function WorkspacePane({
           onReviewDecision={onReviewDecision}
           onApplyPatch={onApplyPatch}
           onRejectPatch={onRejectPatch}
+          readinessFor={readinessFor}
           onSeal={onSeal}
         />
       )}

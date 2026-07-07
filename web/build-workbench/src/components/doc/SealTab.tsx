@@ -1,23 +1,26 @@
 import { AlertTriangle, Check, Download, PackageCheck, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   blockerLabel,
   patchStatusLabel,
+  productTypeDescription,
   productTypeLabel,
   sectionLabel,
   statusLabel,
   workbenchCopy,
 } from "../../copy.ts";
 import type { ComposerContext } from "../chat/Composer.tsx";
-import type { PatchProposal, ProductType, ReviewBlock, ReviewDecisionLabel, WorkbenchPreview } from "../../types";
+import type { PatchProposal, ProductType, Readiness, ReviewBlock, ReviewDecisionLabel, WorkbenchPreview } from "../../types";
 import ReviewBadge from "./ReviewBadge.tsx";
 import {
   artifactDownloadHref,
   artifactLabel,
   canApplyPatch,
   canRejectPatch,
+  dependencyLines,
   formatArtifactSize,
   readinessSummary,
+  sealProductChoices,
   unboundReviewBlocks,
 } from "./sealModel.ts";
 
@@ -33,6 +36,7 @@ export interface SealTabProps {
   ) => Promise<void> | void;
   onApplyPatch: (proposalId: string, productType?: ProductType) => Promise<void> | void;
   onRejectPatch: (proposalId: string, productType?: ProductType) => Promise<void> | void;
+  readinessFor: (productType: ProductType) => Promise<Readiness>;
   onSeal: (productType: ProductType) => Promise<void> | void;
 }
 
@@ -44,13 +48,33 @@ export default function SealTab({
   onReviewDecision,
   onApplyPatch,
   onRejectPatch,
+  readinessFor,
   onSeal,
 }: SealTabProps) {
   const [message, setMessage] = useState("");
-  const summary = readinessSummary(preview.readiness);
-  const disabled = readOnly || busy;
+  const [selectedProductType, setSelectedProductType] = useState<ProductType>(() => initialProductType(preview));
+  const [selectedReadiness, setSelectedReadiness] = useState<Readiness>(preview.readiness);
+  const [loadingReadiness, setLoadingReadiness] = useState(false);
+  const readinessRequestId = useRef(0);
+  const activeProductTypes = preview.activeProductTypes?.length ? preview.activeProductTypes : [selectedProductType];
+  const productChoices = sealProductChoices(activeProductTypes);
+  const readiness = selectedReadiness.productType === selectedProductType
+    ? selectedReadiness
+    : readinessPlaceholder(selectedProductType);
+  const summary = readinessSummary(readiness);
+  const disabled = readOnly || busy || loadingReadiness;
   const looseReviewBlocks = unboundReviewBlocks(preview.ledgers.reviewBlocks, preview.contentBlocks);
-  const productType = preview.readiness.productType ?? preview.activeProductTypes[0] ?? "scenario";
+  const productDescription = productTypeDescription(selectedProductType);
+  const resolvedDependencyLines = dependencyLines(readiness.resolvedDependencies);
+
+  useEffect(() => {
+    readinessRequestId.current += 1;
+    const nextProductType = initialProductType(preview);
+    setSelectedProductType(nextProductType);
+    setSelectedReadiness(preview.readiness);
+    setLoadingReadiness(false);
+    setMessage("");
+  }, [preview]);
 
   async function runAction(action: () => Promise<void> | void, success: string) {
     setMessage("");
@@ -62,23 +86,83 @@ export default function SealTab({
     }
   }
 
+  async function selectProductType(nextProductType: ProductType) {
+    if (nextProductType === selectedProductType && selectedReadiness.productType === nextProductType) {
+      return;
+    }
+    const requestId = readinessRequestId.current + 1;
+    readinessRequestId.current = requestId;
+    setSelectedProductType(nextProductType);
+    setMessage("");
+
+    if (nextProductType === preview.readiness.productType) {
+      setSelectedReadiness(preview.readiness);
+      setLoadingReadiness(false);
+      return;
+    }
+
+    setLoadingReadiness(true);
+    try {
+      const nextReadiness = await readinessFor(nextProductType);
+      if (readinessRequestId.current === requestId) {
+        setSelectedReadiness(nextReadiness);
+      }
+    } catch {
+      if (readinessRequestId.current === requestId) {
+        setMessage(workbenchCopy.doc.operationFailed);
+      }
+    } finally {
+      if (readinessRequestId.current === requestId) {
+        setLoadingReadiness(false);
+      }
+    }
+  }
+
   return (
     <section className="seal-tab" aria-label={workbenchCopy.doc.sealTitle}>
-      <section className={`seal-readiness ${preview.readiness.ready ? "is-ready" : "is-blocked"}`}>
+      {(productChoices.length > 0 || productDescription) && (
+        <section className="seal-product-panel" aria-label={workbenchCopy.doc.sealProductSelector}>
+          {productChoices.length > 0 && (
+            <div className="product-segmented" role="group" aria-label={workbenchCopy.doc.sealProductSelector}>
+              {productChoices.map((choice) => (
+                <button
+                  key={choice.value}
+                  type="button"
+                  className={choice.value === selectedProductType ? "is-active" : ""}
+                  aria-pressed={choice.value === selectedProductType}
+                  disabled={busy || loadingReadiness}
+                  onClick={() => void selectProductType(choice.value)}
+                >
+                  {choice.label}
+                </button>
+              ))}
+            </div>
+          )}
+          {productDescription && <p className="seal-product-description">{productDescription}</p>}
+        </section>
+      )}
+
+      <section className={`seal-readiness ${readiness.ready ? "is-ready" : "is-blocked"}`}>
         <div>
-          <span>{productTypeLabel(productType)}</span>
+          <span>{productTypeLabel(selectedProductType)}</span>
           <strong>
             {workbenchCopy.doc.readinessSummary(summary.confirmed, summary.required, summary.blockers, summary.warnings)}
           </strong>
         </div>
-        <em>{preview.readiness.ready ? workbenchCopy.readyToSeal : workbenchCopy.pendingItems(summary.blockers)}</em>
+        <em>
+          {loadingReadiness
+            ? workbenchCopy.doc.readinessLoading
+            : readiness.ready
+              ? workbenchCopy.readyToSeal
+              : workbenchCopy.pendingItems(summary.blockers)}
+        </em>
       </section>
 
       <section className="seal-section">
         <h3>{workbenchCopy.doc.blockersTitle}</h3>
         <div className="blocker-list">
-          {preview.readiness.blockers.length === 0 && <p className="empty-note">{workbenchCopy.doc.noBlockers}</p>}
-          {preview.readiness.blockers.map((blocker, index) => (
+          {readiness.blockers.length === 0 && <p className="empty-note">{workbenchCopy.doc.noBlockers}</p>}
+          {readiness.blockers.map((blocker, index) => (
             <article
               className={`blocker-item ${blocker.severity === "warning" ? "is-warning" : "is-blocker"}`}
               key={`${blocker.reason}-${blocker.reviewBlockId ?? blocker.patchProposalId ?? blocker.materialId ?? index}`}
@@ -92,6 +176,17 @@ export default function SealTab({
           ))}
         </div>
       </section>
+
+      {resolvedDependencyLines.length > 0 && (
+        <section className="seal-section">
+          <h3>{workbenchCopy.doc.resolvedDependenciesTitle}</h3>
+          <ul className="dependency-list">
+            {resolvedDependencyLines.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <section className="seal-section">
         <h3>{workbenchCopy.doc.unboundReviewsTitle}</h3>
@@ -134,11 +229,11 @@ export default function SealTab({
         <button
           type="button"
           className="primary-button"
-          disabled={disabled || !preview.readiness.ready}
-          onClick={() => runAction(() => onSeal(productType), workbenchCopy.doc.sealRequested)}
+          disabled={disabled || !readiness.ready}
+          onClick={() => runAction(() => onSeal(selectedProductType), workbenchCopy.doc.sealRequested)}
         >
           <PackageCheck aria-hidden="true" size={16} />
-          <span>{workbenchCopy.doc.sealAction(productTypeLabel(productType))}</span>
+          <span>{workbenchCopy.doc.sealAction(productTypeLabel(selectedProductType))}</span>
         </button>
       </section>
 
@@ -201,6 +296,21 @@ function addContext(contexts: ComposerContext[], next: ComposerContext): Compose
     return contexts;
   }
   return [...contexts, next];
+}
+
+function initialProductType(preview: WorkbenchPreview): ProductType {
+  return preview.readiness.productType ?? preview.activeProductTypes?.[0] ?? "scenario";
+}
+
+function readinessPlaceholder(productType: ProductType): Readiness {
+  return {
+    ready: false,
+    productType,
+    blockers: [],
+    counts: {},
+    materials: {},
+    resolvedDependencies: [],
+  };
 }
 
 function shortArtifactId(artifactId: string): string {

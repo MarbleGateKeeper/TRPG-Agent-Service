@@ -241,6 +241,16 @@ export interface PlayabilityReadiness {
   };
 }
 
+export interface ResolvedDependency {
+  package?: string;
+  version?: string;
+  artifactId?: string;
+  productType?: ProductType;
+  title?: string;
+  name?: string;
+  [key: string]: unknown;
+}
+
 export interface Readiness {
   ready: boolean;
   productType: ProductType;
@@ -248,6 +258,7 @@ export interface Readiness {
   counts: Record<string, number>;
   materials: Record<string, number>;
   playability?: PlayabilityReadiness;
+  resolvedDependencies: ResolvedDependency[];
 }
 
 export interface WorkbenchVersion {

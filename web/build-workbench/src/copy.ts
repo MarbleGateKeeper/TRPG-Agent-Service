@@ -134,6 +134,9 @@ export const workbenchCopy = {
     removeMaterial: "移除",
     materialCustody: "材料只在当前创作期内临时保存。重要文件请在本地长期保管。",
     sealTitle: "检查与封包",
+    sealProductSelector: "选择封包类型",
+    readinessLoading: "正在检查这类作品",
+    resolvedDependenciesTitle: "将随包携带",
     readinessSummary: (confirmed: number, required: number, blockers: number, warnings: number) =>
       `已确认 ${confirmed}/${required} 项 · 阻塞 ${blockers} · 提醒 ${warnings}`,
     blockersTitle: "阻塞项",
@@ -161,6 +164,12 @@ const productLabels: Record<string, string> = {
   scenario: "剧本",
   "background-package": "背景资料包",
   "rule-package": "规则包",
+};
+
+const productDescriptions: Record<string, string> = {
+  scenario: "剧本是可开团的完整故事,包含主持准备、玩家入口与对局推进内容。",
+  "background-package": "背景资料包是可复用的世界设定库,供多个剧本共同引用。",
+  "rule-package": "规则包是可复用的规则引擎与职业、法术、物品等内容扩展。",
 };
 
 const statusLabels: Record<string, string> = {
@@ -309,6 +318,13 @@ export function productTypeLabel(productType?: ProductType | string | null): str
     return "作品";
   }
   return productLabels[productType] ?? "作品";
+}
+
+export function productTypeDescription(productType?: ProductType | string | null): string {
+  if (!productType) {
+    return "";
+  }
+  return productDescriptions[productType] ?? "";
 }
 
 export function statusLabel(status?: string | null): string {
