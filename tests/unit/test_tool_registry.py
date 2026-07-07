@@ -19,6 +19,7 @@ EXPECTED_SHARED_STAGE_TOOLS = frozenset(
         "commit_artifact_private_upload",
         "inspect_artifact",
         "fetch_group_file",
+        "import_group_file_as_artifact",
         "import_message_attachment",
         "list_artifact_candidates",
         "list_group_files",

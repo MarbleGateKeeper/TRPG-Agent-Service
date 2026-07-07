@@ -116,6 +116,12 @@ def _default_tool_descriptions() -> dict[str, str]:
             "material reference for later read_material. Only works in the current "
             "group context and does not expose local filesystem paths."
         ),
+        "import_group_file_as_artifact": (
+            "Download a QQ group file by fileId and busid, verify it is a "
+            "service-created artifact-package zip, and register it as a "
+            "group-scoped artifact. Use this for sealed package zips; other "
+            "files should use material tools."
+        ),
         "propose_artifact_delivery": (
             "Create an upload proposal for a service-registered artifact in the "
             "current QQ group after sealing a final build, prepare, or run artifact. "
@@ -390,6 +396,7 @@ SHARED_STAGE_TOOLS = frozenset(
         "commit_artifact_private_upload",
         "inspect_artifact",
         "fetch_group_file",
+        "import_group_file_as_artifact",
         "import_message_attachment",
         "list_artifact_candidates",
         "list_group_files",
@@ -629,6 +636,14 @@ DEFAULT_INPUT_SCHEMAS = {
     "read_stage_reference": object_schema(
         {"name": {"type": "string"}},
         required=["name"],
+    ),
+    "import_group_file_as_artifact": object_schema(
+        {
+            "fileId": {"type": "string"},
+            "busid": {"type": ["integer", "string"]},
+            "fileName": {"type": "string"},
+        },
+        required=["fileId", "busid"],
     ),
     "save_draft_version": object_schema(
         {

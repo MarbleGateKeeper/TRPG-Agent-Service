@@ -164,7 +164,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         web_searcher=web_searcher.search,
         artifact_root=settings.trpg_artifact_root,
     )
-    napcat_material_tools = NapCatMaterialTools(app.state.napcat_broker)
+    napcat_material_tools = NapCatMaterialTools(
+        app.state.napcat_broker,
+        engine=app.state.engine,
+        artifact_root=settings.trpg_artifact_root,
+    )
     artifact_delivery_tools = ArtifactDeliveryTools(
         engine=app.state.engine,
         broker=app.state.napcat_broker,
