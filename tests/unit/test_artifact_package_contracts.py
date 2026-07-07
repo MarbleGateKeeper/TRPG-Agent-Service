@@ -19,6 +19,7 @@ from trpg_service.artifact_packages import (
     PackageDependency,
     PackageStage,
 )
+from trpg_service.artifact_packages import contracts as artifact_contracts
 from trpg_service.artifact_packages.contracts import (
     PREPARED_SESSION_TO_RUN_V2,
     SCENARIO_TO_PREPARE_V2,
@@ -168,6 +169,18 @@ def prepared_members():
     ]
 
 
+def campaign_members():
+    return [
+        member("campaign.main", "campaign", "content/campaign.json"),
+        member("provenance.run", "provenance", "content/provenance-run.json"),
+        member(
+            "validation.campaign",
+            "validation-report",
+            "audit/validation-campaign.json",
+        ),
+    ]
+
+
 def test_scenario_to_prepare_contract_accepts_valid_package(tmp_path):
     reader = write_package(
         tmp_path,
@@ -183,6 +196,55 @@ def test_scenario_to_prepare_contract_accepts_valid_package(tmp_path):
         SCENARIO_TO_PREPARE_V2,
         AudienceContext(group_id="100", roles=frozenset({"group"})),
     )
+
+
+def test_campaign_to_build_contract_accepts_valid_package(tmp_path):
+    assert hasattr(artifact_contracts, "CAMPAIGN_TO_BUILD_V2")
+    reader = write_package(
+        tmp_path,
+        domain_type="campaign",
+        produced_by="run",
+        handoff_to="build",
+        primary_member_id="campaign.main",
+        members=campaign_members(),
+        ai_index={"readProfiles": {"build": {"readFirst": ["campaign.main"]}}},
+    )
+
+    assert package_satisfies_contract(
+        reader,
+        artifact_contracts.CAMPAIGN_TO_BUILD_V2,
+        AudienceContext(group_id="100", roles=frozenset({"group"})),
+    )
+
+
+def test_campaign_to_build_contract_rejects_missing_campaign_member(tmp_path):
+    assert hasattr(artifact_contracts, "CAMPAIGN_TO_BUILD_V2")
+    members = [
+        member("provenance.run", "provenance", "content/provenance-run.json"),
+        member(
+            "validation.campaign",
+            "validation-report",
+            "audit/validation-campaign.json",
+        ),
+    ]
+    reader = write_package(
+        tmp_path,
+        domain_type="campaign",
+        produced_by="run",
+        handoff_to="build",
+        primary_member_id="provenance.run",
+        members=members,
+        ai_index={"readProfiles": {"build": {"readFirst": ["provenance.run"]}}},
+    )
+
+    result = evaluate_contract(
+        reader,
+        artifact_contracts.CAMPAIGN_TO_BUILD_V2,
+        AudienceContext(group_id="100", roles=frozenset({"group"})),
+    )
+
+    assert result.ok is False
+    assert "primary_member_role_mismatch" in result.reason
 
 
 def test_scenario_to_prepare_contract_rejects_wrong_handoff(tmp_path):

@@ -14,6 +14,7 @@ from trpg_service.artifact_packages import (
     AudienceContext,
 )
 from trpg_service.artifact_packages.contracts import (
+    CAMPAIGN_TO_BUILD_V2,
     PREPARED_SESSION_TO_RUN_V2,
     SCENARIO_TO_PREPARE_V2,
     package_satisfies_contract,
@@ -1028,6 +1029,10 @@ def _contract_name(value) -> str:
         return "any"
     normalized = value.strip().casefold().replace("_", "-")
     aliases = {
+        "camp": "camp-to-build",
+        "campaign": "camp-to-build",
+        "campaign-to-build": "camp-to-build",
+        "camp-to-build": "camp-to-build",
         "scenario": "scenario-to-prepare",
         "scenario-to-prepare": "scenario-to-prepare",
         "prepared": "prepared-to-run",
@@ -1059,6 +1064,13 @@ def _artifact_matches_contract(
         return artifact.kind == "artifact-package" and _artifact_package_matches_contract(
             artifact,
             PREPARED_SESSION_TO_RUN_V2,
+            workspace,
+            artifact_root,
+        )
+    if contract == "camp-to-build":
+        return artifact.kind == "artifact-package" and _artifact_package_matches_contract(
+            artifact,
+            CAMPAIGN_TO_BUILD_V2,
             workspace,
             artifact_root,
         )

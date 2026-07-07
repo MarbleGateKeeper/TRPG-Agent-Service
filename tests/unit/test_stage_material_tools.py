@@ -14,6 +14,7 @@ from tests.support.artifact_package_compat import (
 from tests.support.packages import write_v2_scenario_package
 from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
+    ArtifactPackageReader,
     ArtifactPackageWriter,
     PackageStage,
 )
@@ -152,6 +153,85 @@ def _is_v2_manifest(manifest: dict | None) -> bool:
         isinstance(manifest, dict)
         and manifest.get("artifactFormatVersion") == ARTIFACT_FORMAT_VERSION
     )
+
+
+def write_v2_campaign_package(root: Path) -> Path:
+    spec = ArtifactPackageSpec(
+        manifest=ArtifactManifest(
+            artifact_format_version=ARTIFACT_FORMAT_VERSION,
+            package_kind="artifact-package",
+            domain_type="campaign",
+            schema_version="1.0",
+            id="camp.snow-frontier",
+            title="Snow Frontier Campaign",
+            stage=PackageStage(produced_by="run", handoff_to="build"),
+            primary_member_id="campaign.main",
+            created_at=datetime(2026, 7, 3, tzinfo=UTC),
+            source={"type": "test-builder"},
+            capabilities={},
+            dependencies=[],
+        ),
+        members=[
+            ArtifactMember(
+                id="campaign.main",
+                path="content/campaign.json",
+                role="campaign",
+                media_type="application/json",
+                schema="campaign",
+                sha256="",
+                size_bytes=0,
+                summary="Campaign state.",
+                visibility="group",
+            ),
+            ArtifactMember(
+                id="provenance.run",
+                path="content/provenance-run.json",
+                role="provenance",
+                media_type="application/json",
+                schema=None,
+                sha256="",
+                size_bytes=0,
+                summary="Run provenance.",
+                visibility="group",
+            ),
+            ArtifactMember(
+                id="validation.campaign",
+                path="audit/validation-campaign.json",
+                role="validation-report",
+                media_type="application/json",
+                schema=None,
+                sha256="",
+                size_bytes=0,
+                summary="Campaign validation.",
+                visibility="group",
+            ),
+        ],
+        ai_index={"readProfiles": {"build": {"readFirst": ["campaign.main"]}}},
+        visibility=VisibilityPolicy(
+            default="deny",
+            rules=[
+                VisibilityRule(member="campaign.main", audience="group"),
+                VisibilityRule(member="provenance.run", audience="group"),
+                VisibilityRule(member="validation.campaign", audience="group"),
+            ],
+        ),
+        provenance={"producingStage": "run"},
+        member_contents={
+            "campaign.main": {
+                "meta": {"campaignId": "camp_snow", "schemaVersion": "1.0"},
+                "worldState": {"basePins": [], "overlay": {}},
+                "party": [],
+                "scenarioLog": [],
+                "standingConfig": {"safety": {"stopSignal": "pause"}},
+            },
+            "provenance.run": {"producingStage": "run"},
+            "validation.campaign": {"status": "valid", "checks": []},
+        },
+    )
+    return ArtifactPackageWriter(root).write(
+        spec,
+        file_name="camp.snow-frontier.artifact-package.zip",
+    ).path
 
 
 def write_scenario_bundle(path: Path) -> tuple[Path, dict]:
@@ -2093,6 +2173,46 @@ def test_list_artifact_candidates_returns_safe_recent_contract_matches(tmp_path)
         "candidates": [],
     }
     assert str(tmp_path) not in str(result)
+
+
+def test_list_artifact_candidates_camp_alias_filters_campaign_packages(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'camp-candidates.db'}")
+    create_tables(engine)
+    campaign_path = write_v2_campaign_package(tmp_path / "campaign")
+    campaign_manifest = ArtifactPackageReader(campaign_path).manifest().to_json_dict()
+    scenario_path = write_v2_scenario_package(tmp_path / "scenario")
+    scenario_manifest = ArtifactPackageReader(scenario_path).manifest().to_json_dict()
+    add_contract_artifact(
+        engine,
+        artifact_id="art_campaign",
+        kind="artifact-package",
+        path=str(campaign_path),
+        manifest=campaign_manifest,
+        source={"type": "imported-local", "groupId": "100", "ownerUserId": "200"},
+        created_at=datetime(2026, 6, 28, 12, 1, tzinfo=UTC),
+    )
+    add_contract_artifact(
+        engine,
+        artifact_id="art_newer_scenario",
+        kind="artifact-package",
+        path=str(scenario_path),
+        manifest=scenario_manifest,
+        source={"type": "build-world-stage", "groupId": "100", "ownerUserId": "200"},
+        created_at=datetime(2026, 6, 28, 12, 2, tzinfo=UTC),
+    )
+    tools = StageMaterialTools(engine=engine)
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}
+
+    result = tools.list_artifact_candidates(
+        {"contract": "camp", "limit": 10},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["contract"] == "camp-to-build"
+    assert [candidate["artifactId"] for candidate in result["candidates"]] == [
+        "art_campaign"
+    ]
 
 
 def test_list_artifact_candidates_suppresses_legacy_fields_for_v1_package(tmp_path):

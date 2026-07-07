@@ -97,6 +97,30 @@ def test_manifest_accepts_same_major_newer_minor():
     assert manifest.artifact_format_version == "2.9"
 
 
+def test_manifest_accepts_campaign_domain_build_handoff_and_roles():
+    manifest = ArtifactManifest(
+        artifact_format_version=ARTIFACT_FORMAT_VERSION,
+        package_kind="artifact-package",
+        domain_type="campaign",
+        schema_version="1.0",
+        id="camp.dragon-gate",
+        title="Dragon Gate Campaign",
+        stage=PackageStage(produced_by="run", handoff_to="build"),
+        primary_member_id="campaign.main",
+        created_at=datetime(2026, 6, 28, tzinfo=UTC),
+        source={"groupId": "100", "ownerUserId": "200"},
+        capabilities={},
+        dependencies=[],
+    )
+    main = member_for("campaign.main", role="campaign")
+    chronicle = member_for("campaign.chronicle", role="campaign-chronicle")
+
+    assert manifest.domain_type == "campaign"
+    assert manifest.stage.handoff_to == "build"
+    assert main.role == "campaign"
+    assert chronicle.role == "campaign-chronicle"
+
+
 def test_manifest_rejects_wrong_package_kind():
     with pytest.raises(ArtifactPackageError) as error:
         ArtifactManifest(

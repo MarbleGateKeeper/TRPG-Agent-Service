@@ -15,6 +15,7 @@ ALLOWED_DOMAIN_TYPES = frozenset(
         "scenario",
         "prepared-session",
         "run-state",
+        "campaign",
         "background-package",
         "rule-package",
         "review",
@@ -22,7 +23,7 @@ ALLOWED_DOMAIN_TYPES = frozenset(
     }
 )
 ALLOWED_PRODUCED_BY = frozenset({"build", "prepare", "run", "import", "system"})
-ALLOWED_HANDOFF_TO = frozenset({"prepare", "run", "archive", "none"})
+ALLOWED_HANDOFF_TO = frozenset({"build", "prepare", "run", "archive", "none"})
 ALLOWED_MEMBER_ROLES = frozenset(
     {
         "scenario",
@@ -35,6 +36,8 @@ ALLOWED_MEMBER_ROLES = frozenset(
         "run-history-summary",
         "run-entity-relations",
         "run-seat-private-log",
+        "campaign",
+        "campaign-chronicle",
         "rule-package-manifest",
         "rule-entry",
         "rule-doc",

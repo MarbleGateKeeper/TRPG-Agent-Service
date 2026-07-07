@@ -82,6 +82,19 @@ PREPARED_SESSION_TO_RUN_V2 = HandoffContract(
     ),
 )
 
+CAMPAIGN_TO_BUILD_V2 = HandoffContract(
+    name="camp-to-build-v2",
+    domain_type="campaign",
+    produced_by="run",
+    handoff_to="build",
+    primary_role="campaign",
+    required_roles=(
+        "campaign",
+        "provenance",
+        "validation-report",
+    ),
+)
+
 
 def evaluate_contract(
     reader: ArtifactPackageReader,

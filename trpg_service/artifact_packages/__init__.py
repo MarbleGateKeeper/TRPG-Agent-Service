@@ -1,4 +1,5 @@
 from trpg_service.artifact_packages.contracts import (
+    CAMPAIGN_TO_BUILD_V2,
     PREPARED_SESSION_TO_RUN_V2,
     SCENARIO_TO_PREPARE_V2,
     ContractResult,
@@ -46,6 +47,7 @@ __all__ = [
     "ArtifactPackageSpec",
     "ArtifactPackageWriter",
     "AudienceContext",
+    "CAMPAIGN_TO_BUILD_V2",
     "ContractResult",
     "HandoffContract",
     "MemberAudience",
