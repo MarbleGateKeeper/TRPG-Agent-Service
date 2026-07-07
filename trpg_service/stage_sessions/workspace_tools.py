@@ -102,6 +102,16 @@ class StageWorkspaceTools(ToolDefinitionProviderMixin):
             return {"ok": False, "reason": "missing_draft_id"}
         draft = latest_draft_by_id(draft_versions(workspace), draft_id)
         if draft is not None:
+            if "content" not in draft:
+                return {
+                    "ok": False,
+                    "reason": "draft_content_pruned",
+                    "draftId": draft_id,
+                    "hint": (
+                        "Only the latest 3 versions per draft type keep full "
+                        "content; read the latest version instead."
+                    ),
+                }
             return {"ok": True, "draft": draft}
         return {"ok": False, "reason": "draft_not_found", "draftId": draft_id}
 

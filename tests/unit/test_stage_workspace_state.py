@@ -42,6 +42,35 @@ def test_latest_draft_uses_highest_version_for_product_type():
     assert latest_draft(workspace, "background-package") is None
 
 
+def test_append_draft_prunes_content_beyond_retention():
+    workspace = {}
+    for version in range(1, 6):
+        append_draft(
+            workspace,
+            {"id": "draft_1", "draftType": "scenario", "version": version, "content": {"v": version}},
+        )
+    drafts = workspace["draftVersions"]
+    assert [d["version"] for d in drafts] == [1, 2, 3, 4, 5]
+    assert ["content" in d for d in drafts] == [False, False, True, True, True]
+
+
+def test_append_draft_prunes_per_draft_type():
+    workspace = {}
+    for version in range(1, 5):
+        append_draft(
+            workspace,
+            {"id": "draft_scn", "draftType": "scenario", "version": version, "content": {"v": version}},
+        )
+    append_draft(
+        workspace,
+        {"id": "draft_rule", "draftType": "rule-package", "version": 1, "content": {"r": 1}},
+    )
+    scenario = [d for d in workspace["draftVersions"] if d["draftType"] == "scenario"]
+    rule = [d for d in workspace["draftVersions"] if d["draftType"] == "rule-package"]
+    assert ["content" in d for d in scenario] == [False, True, True, True]
+    assert "content" in rule[0]
+
+
 def test_runtime_context_round_trip():
     workspace = {}
     set_runtime_context(workspace, {"stage": "prepare-world", "groupId": "100", "userId": "200"})

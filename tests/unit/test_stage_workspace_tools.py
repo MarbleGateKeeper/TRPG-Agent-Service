@@ -676,6 +676,19 @@ def test_reused_draft_id_reads_latest_version():
     assert result["draft"]["content"] == {"body": "v2"}
 
 
+def test_read_draft_version_reports_pruned_content():
+    tools = StageWorkspaceTools()
+    workspace = {
+        "draftVersions": [
+            {"id": "draft_1", "draftType": "scenario", "version": 1}
+        ]
+    }
+    result = tools.read_draft_version({"draftId": "draft_1"}, workspace)
+    assert result["ok"] is False
+    assert result["reason"] == "draft_content_pruned"
+    assert "latest" in result["hint"]
+
+
 async def test_persisted_recent_events_are_injected_into_followup_model_prompt(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-events.db'}")
     create_tables(engine)

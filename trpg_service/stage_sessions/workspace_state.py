@@ -1,5 +1,7 @@
 from copy import deepcopy
 
+DRAFT_CONTENT_RETENTION = 3
+
 
 def build_workspace(workspace: dict) -> dict:
     return _dict_container(workspace, "buildWorkspace")
@@ -40,8 +42,21 @@ def set_runtime_context(workspace: dict, value: dict) -> None:
 
 def append_draft(workspace: dict, draft: dict) -> dict:
     stored = deepcopy(draft)
-    draft_versions(workspace).append(stored)
+    versions = draft_versions(workspace)
+    versions.append(stored)
+    _prune_stale_draft_content(versions, stored.get("draftType"))
     return stored
+
+
+def _prune_stale_draft_content(versions: list, draft_type) -> None:
+    if not isinstance(draft_type, str):
+        return
+    same_type = sorted(
+        (d for d in versions if isinstance(d, dict) and d.get("draftType") == draft_type),
+        key=lambda d: d.get("version") if isinstance(d.get("version"), int) else -1,
+    )
+    for stale in same_type[:-DRAFT_CONTENT_RETENTION]:
+        stale.pop("content", None)
 
 
 def latest_draft(workspace: dict, product_type: str) -> dict | None:
