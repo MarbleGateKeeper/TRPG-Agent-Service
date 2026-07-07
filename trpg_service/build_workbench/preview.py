@@ -134,13 +134,7 @@ def _append_draft_projection(
         content = {"content": content}
     known_sections = KNOWN_SECTIONS[product_type]
     section_keys = [key for key in known_sections if key in content]
-    unknown_content = {
-        key: deepcopy(value)
-        for key, value in content.items()
-        if key not in known_sections
-    }
-    if unknown_content:
-        section_keys.append("uncategorized")
+    section_keys.extend(key for key in content if key not in known_sections)
 
     root_id = f"node:{product_type}"
     structure_tree.append(
@@ -157,13 +151,14 @@ def _append_draft_projection(
     )
 
     for section_key in section_keys:
-        section_content = (
-            unknown_content
-            if section_key == "uncategorized"
-            else deepcopy(content[section_key])
-        )
+        section_content = deepcopy(content[section_key])
         section_content = _redact_internal_paths(section_content)
         block_id = _block_id(draft, section_key)
+        title = (
+            _section_title(section_key)
+            if section_key in known_sections
+            else section_key
+        )
         structure_tree.append(
             {
                 "id": f"node:{product_type}:{section_key}",
@@ -171,7 +166,7 @@ def _append_draft_projection(
                 "productType": product_type,
                 "section": section_key,
                 "parentId": root_id,
-                "title": _section_title(section_key),
+                "title": title,
                 "contentBlockId": block_id,
                 "draftRef": draft_ref,
             }
@@ -180,7 +175,7 @@ def _append_draft_projection(
             "id": block_id,
             "productType": product_type,
             "section": section_key,
-            "title": _section_title(section_key),
+            "title": title,
             "content": section_content,
             "draftRef": draft_ref,
             "sourceEventIds": _string_list(draft.get("sourceEventIds")),

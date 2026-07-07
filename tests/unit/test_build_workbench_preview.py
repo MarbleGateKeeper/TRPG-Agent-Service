@@ -489,37 +489,50 @@ def test_preview_uses_session_sealed_artifact_metadata_for_downloads():
     assert _forbidden_keys(preview["downloads"]) == []
 
 
-def test_preview_exposes_uncategorized_content_fallback():
+def test_preview_projects_unknown_sections_independently():
     workspace = {
         "draftVersions": [
             {
-                "id": "draft_scn_9",
+                "id": "draft_scn",
                 "draftType": "scenario",
-                "version": 9,
-                "title": "Strange Draft",
+                "version": 1,
                 "content": {
-                    "meta": {"title": "Strange Draft"},
-                    "designerAside": "Do not drop this.",
-                    "looseNotes": ["also keep this"],
+                    "arcCandidates": [{"label": "观景者之路", "pitch": "自由穿行战场。"}],
+                    "meta": {"title": "纽约之战"},
+                    "hardConstraints": ["不写真实自残"],
                 },
             }
         ]
     }
 
-    preview = build_workbench_preview("stg_sample", workspace, [])
+    payload = build_workbench_preview("stg_1", workspace, [])
 
-    assert "node:scenario:uncategorized" in {
-        node["id"] for node in preview["structureTree"]
+    sections = [block["section"] for block in payload["contentBlocks"]]
+    # 白名单节(meta)按白名单顺序在前,未知节按草稿内出现顺序在后
+    assert sections == ["meta", "arcCandidates", "hardConstraints"]
+    assert "uncategorized" not in sections
+    arc_block = next(b for b in payload["contentBlocks"] if b["section"] == "arcCandidates")
+    assert arc_block["title"] == "arcCandidates"
+    assert arc_block["content"] == [{"label": "观景者之路", "pitch": "自由穿行战场。"}]
+    tree_sections = [n.get("section") for n in payload["structureTree"] if n.get("kind") == "section"]
+    assert tree_sections == ["meta", "arcCandidates", "hardConstraints"]
+
+
+def test_preview_unknown_section_titles_use_raw_keys():
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_scn",
+                "draftType": "scenario",
+                "version": 1,
+                "content": {"openQuestions": ["人数?"]},
+            }
+        ]
     }
-    uncategorized_block = next(
-        block
-        for block in preview["contentBlocks"]
-        if block["id"] == "block:draft_scn_9:v9:uncategorized"
-    )
-    assert uncategorized_block["content"] == {
-        "designerAside": "Do not drop this.",
-        "looseNotes": ["also keep this"],
-    }
+    payload = build_workbench_preview("stg_1", workspace, [])
+    [block] = payload["contentBlocks"]
+    assert block["section"] == "openQuestions"
+    assert block["title"] == "openQuestions"
 
 
 def test_preview_redacts_internal_paths_from_content_blocks():
@@ -567,19 +580,22 @@ def test_preview_redacts_internal_paths_from_content_blocks():
     meta_block = next(
         block for block in preview["contentBlocks"] if block["section"] == "meta"
     )
-    uncategorized_block = next(
+    designer_aside_block = next(
         block
         for block in preview["contentBlocks"]
-        if block["section"] == "uncategorized"
+        if block["section"] == "designerAside"
+    )
+    loose_notes_block = next(
+        block
+        for block in preview["contentBlocks"]
+        if block["section"] == "looseNotes"
     )
     assert meta_block["content"]["bundleManifest"]["primary"] == {
         "role": "scenario",
         "file": "safe.scn.json",
     }
-    assert uncategorized_block["content"] == {
-        "designerAside": {"file": "safe-notes.md"},
-        "looseNotes": [{"note": "keep the note"}],
-    }
+    assert designer_aside_block["content"] == {"file": "safe-notes.md"}
+    assert loose_notes_block["content"] == [{"note": "keep the note"}]
 
 
 def test_preview_does_not_emit_summary_markdown_preview():
