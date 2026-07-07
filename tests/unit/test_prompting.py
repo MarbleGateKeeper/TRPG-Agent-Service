@@ -137,6 +137,37 @@ def test_workbench_prompt_material_summary_lists_first_eight_with_omitted_hint()
     assert summary["hint"] == "use read_material by id from materialIndex"
 
 
+def test_prompt_view_lists_recent_artifact_delivery_proposals_without_paths():
+    workspace = {
+        "artifactDeliveryProposals": {
+            f"del_{index}": {
+                "id": f"del_{index}",
+                "status": "confirmed" if index % 2 else "proposed",
+                "artifactId": f"art_{index}",
+                "path": f"C:/secret/{index}.zip",
+                "manifestSummary": {
+                    "title": f"Archive {index}",
+                    "id": f"pkg.{index}",
+                },
+            }
+            for index in range(7)
+        }
+    }
+
+    view = workspace_prompt_view(workspace)
+
+    assert view["artifactDeliveryProposals"] == [
+        {"proposalId": "del_6", "status": "proposed", "artifactTitle": "Archive 6"},
+        {"proposalId": "del_5", "status": "confirmed", "artifactTitle": "Archive 5"},
+        {"proposalId": "del_4", "status": "proposed", "artifactTitle": "Archive 4"},
+        {"proposalId": "del_3", "status": "confirmed", "artifactTitle": "Archive 3"},
+        {"proposalId": "del_2", "status": "proposed", "artifactTitle": "Archive 2"},
+    ]
+    rendered = str(view)
+    assert "C:/secret" not in rendered
+    assert "del_1" not in rendered
+
+
 def test_recent_event_view_can_include_bounded_model_reply_text():
     view = recent_event_prompt_view(
         "model-response",

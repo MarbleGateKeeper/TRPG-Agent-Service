@@ -54,3 +54,18 @@ def upload_group_file_action(
             "folder": folder,
         },
     )
+
+
+def upload_private_file_action(
+    user_id: str | int,
+    file_path: str,
+    name: str,
+) -> dict:
+    return napcat_api_action(
+        "upload_private_file",
+        {
+            "user_id": int(user_id),
+            "file": file_path,
+            "name": name,
+        },
+    )

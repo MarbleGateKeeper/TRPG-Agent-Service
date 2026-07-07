@@ -16,6 +16,7 @@ from trpg_service.stage_sessions.tool_registry import (
 EXPECTED_SHARED_STAGE_TOOLS = frozenset(
     {
         "commit_artifact_group_upload",
+        "commit_artifact_private_upload",
         "inspect_artifact",
         "fetch_group_file",
         "import_message_attachment",

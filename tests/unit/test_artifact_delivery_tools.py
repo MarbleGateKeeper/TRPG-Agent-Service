@@ -1,11 +1,28 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
+from tests.support.packages import (
+    write_v2_prepared_session_package,
+)
+from trpg_service.artifact_packages import (
+    ARTIFACT_FORMAT_VERSION,
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    ArtifactPackageWriter,
+    MemberAudience,
+    PackageStage,
+    ReadPlanEntry,
+    ReadProfile,
+)
+from trpg_service.artifacts.registry import ArtifactRegistry
 from trpg_service.stage_sessions.artifact_delivery_tools import ArtifactDeliveryTools
+from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
 
@@ -92,6 +109,92 @@ def assert_no_local_path(value, local_path: Path):
 def set_runtime_event(workspace: dict, message_id: str, user_id: str = "201") -> None:
     workspace["_runtimeContext"]["messageId"] = message_id
     workspace["_runtimeContext"]["userId"] = user_id
+
+
+def register_package_artifact(
+    engine,
+    artifact_root: Path,
+    source_path: Path,
+    *,
+    group_id: str = "100",
+) -> str:
+    registry = ArtifactRegistry(artifact_root, validation_bridge=None)
+    with session_scope(engine) as session:
+        artifact = registry.import_file(session, source_path, "prepare-world-stage")
+        artifact.group_id = group_id
+        artifact.source = {
+            **dict(artifact.source or {}),
+            "type": "prepare-world-stage",
+            "groupId": group_id,
+        }
+        session.flush()
+        session.refresh(artifact)
+        return artifact.id
+
+
+def write_all_public_package(path: Path) -> Path:
+    spec = ArtifactPackageSpec(
+        manifest=ArtifactManifest(
+            artifact_format_version=ARTIFACT_FORMAT_VERSION,
+            package_kind="artifact-package",
+            domain_type="scenario",
+            schema_version="1.0",
+            id="scenario.all-public-delivery",
+            title="All Public Delivery Scenario",
+            stage=PackageStage(produced_by="build", handoff_to="prepare"),
+            primary_member_id="scenario.main",
+            created_at=datetime(2026, 7, 3, tzinfo=UTC),
+            source={"type": "test-builder", "scenarioId": "scenario.all-public"},
+            capabilities={
+                "scenario": {
+                    "mainMemberId": "scenario.main",
+                    "lobbyMemberId": "scenario.lobby",
+                }
+            },
+            dependencies=[],
+        ),
+        members=[
+            ArtifactMember(
+                id="scenario.main",
+                path="content/scenario.json",
+                role="scenario",
+                media_type="application/json",
+                schema="scenario",
+                sha256="",
+                size_bytes=0,
+                summary="Full scenario document.",
+                audiences=(MemberAudience("group"),),
+            ),
+            ArtifactMember(
+                id="scenario.lobby",
+                path="content/lobby.json",
+                role="scenario-lobby",
+                media_type="application/json",
+                schema="scenario-lobby",
+                sha256="",
+                size_bytes=0,
+                summary="Spoiler-safe lobby.",
+                audiences=(MemberAudience("group"),),
+            ),
+        ],
+        read_profiles={
+            "prepare": ReadProfile(
+                read=(
+                    ReadPlanEntry(ref="scenario.main", inline="none"),
+                    ReadPlanEntry(ref="scenario.lobby", inline="full"),
+                )
+            )
+        },
+        provenance={"producingStage": "build"},
+        member_contents={
+            "scenario.main": {"meta": {"scenarioId": "scenario.all-public"}},
+            "scenario.lobby": {"scenarioId": "scenario.all-public"},
+        },
+    )
+    return ArtifactPackageWriter(path).write(
+        spec,
+        file_name="all-public-delivery.artifact-package.zip",
+    ).path
 
 
 async def test_propose_artifact_delivery_creates_internal_snapshot_but_returns_public_proposal(
@@ -280,6 +383,266 @@ async def test_commit_after_confirmation_rechecks_snapshot_and_uploads_without_p
     ]
     assert workspace["artifactDeliveryProposals"][proposal["id"]]["status"] == "uploaded"
     assert_no_local_path(result, artifact_file)
+
+
+async def test_group_commit_delivers_public_variant_for_private_bearing_package(
+    engine,
+    tmp_path,
+    workspace,
+):
+    artifact_root = tmp_path / "artifacts"
+    package = write_v2_prepared_session_package(
+        tmp_path / "incoming",
+        private_seats={"s1": {"secret": "hidden"}},
+    )
+    artifact_id = register_package_artifact(engine, artifact_root, package)
+    broker = RecordingBroker({"ok": True, "data": {"file_id": "public-file"}})
+    tools = ArtifactDeliveryTools(
+        engine=engine,
+        broker=broker,
+        artifact_root=artifact_root,
+    )
+    proposal = tools.propose_artifact_delivery({"artifactId": artifact_id}, workspace)[
+        "proposal"
+    ]
+    set_runtime_event(workspace, "evt_confirm", "201")
+    tools.record_artifact_delivery_confirmation(
+        {"proposalId": proposal["id"], "decision": "yes"},
+        workspace,
+    )
+
+    result = await tools.commit_artifact_group_upload({"proposalId": proposal["id"]}, workspace)
+
+    action = broker.calls[0][0]
+    uploaded_path = Path(action["params"]["file"])
+    assert result["ok"] is True
+    assert result["proposal"]["status"] == "uploaded"
+    assert result["proposal"]["deliveredVariant"] == "public"
+    assert result["proposal"]["artifactId"] == artifact_id
+    assert uploaded_path.name.endswith(".public.artifact-package.zip")
+    assert uploaded_path.exists()
+    assert action["params"]["name"].endswith(".public.artifact-package.zip")
+    assert "hidden" not in uploaded_path.read_bytes().decode("latin1", errors="ignore")
+    assert_no_local_path(result, uploaded_path)
+
+    with session_scope(engine) as session:
+        original = session.get(ArtifactRecord, artifact_id)
+        variants = [
+            record
+            for record in session.query(ArtifactRecord).all()
+            if record.source.get("variantOf") == artifact_id
+        ]
+        assert original is not None
+        assert len(variants) == 1
+        assert artifact_abs_path(variants[0], artifact_root) == uploaded_path
+
+
+async def test_group_commit_delivers_original_for_all_public_package(
+    engine,
+    tmp_path,
+    workspace,
+):
+    artifact_root = tmp_path / "artifacts"
+    package = write_all_public_package(tmp_path / "incoming")
+    artifact_id = register_package_artifact(engine, artifact_root, package)
+    broker = RecordingBroker({"ok": True, "data": {"file_id": "original-file"}})
+    tools = ArtifactDeliveryTools(
+        engine=engine,
+        broker=broker,
+        artifact_root=artifact_root,
+    )
+    proposal = tools.propose_artifact_delivery({"artifactId": artifact_id}, workspace)[
+        "proposal"
+    ]
+    set_runtime_event(workspace, "evt_confirm", "201")
+    tools.record_artifact_delivery_confirmation(
+        {"proposalId": proposal["id"], "decision": "yes"},
+        workspace,
+    )
+
+    result = await tools.commit_artifact_group_upload({"proposalId": proposal["id"]}, workspace)
+
+    action = broker.calls[0][0]
+    with session_scope(engine) as session:
+        original = session.get(ArtifactRecord, artifact_id)
+        assert original is not None
+        original_path = artifact_abs_path(original, artifact_root)
+        variant_count = sum(
+            1
+            for record in session.query(ArtifactRecord).all()
+            if record.source.get("variantOf") == artifact_id
+        )
+    assert result["ok"] is True
+    assert "deliveredVariant" not in result["proposal"]
+    assert Path(action["params"]["file"]) == original_path
+    assert action["params"]["name"] == original_path.name
+    assert variant_count == 0
+
+
+async def test_private_upload_uses_full_package_for_confirming_or_proposing_user(
+    engine,
+    artifact_id,
+    artifact_file,
+    workspace,
+):
+    broker = RecordingBroker({"ok": True, "data": {"file_id": "private-file"}})
+    tools = ArtifactDeliveryTools(engine=engine, broker=broker)
+    proposal = tools.propose_artifact_delivery({"artifactId": artifact_id}, workspace)[
+        "proposal"
+    ]
+    set_runtime_event(workspace, "evt_confirm", "201")
+    tools.record_artifact_delivery_confirmation(
+        {"proposalId": proposal["id"], "decision": "yes"},
+        workspace,
+    )
+
+    result = await tools.commit_artifact_private_upload(
+        {"proposalId": proposal["id"], "userId": "201"},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["proposal"]["status"] == "uploaded_private"
+    assert broker.calls == [
+        (
+            {
+                "action": "upload_private_file",
+                "params": {
+                    "user_id": 201,
+                    "file": str(artifact_file),
+                    "name": "obsidian.artifact-package.zip",
+                },
+            },
+            60,
+        )
+    ]
+    assert result["proposal"]["uploadResult"] == {
+        "ok": True,
+        "action": "upload_private_file",
+        "data": {"file_id": "private-file"},
+    }
+    assert_no_local_path(result, artifact_file)
+
+
+async def test_private_upload_can_follow_group_upload_on_same_confirmed_proposal(
+    engine,
+    artifact_id,
+    artifact_file,
+    workspace,
+):
+    broker = RecordingBroker({"ok": True, "data": {"file_id": "group-file"}})
+    tools = ArtifactDeliveryTools(engine=engine, broker=broker)
+    proposal = tools.propose_artifact_delivery({"artifactId": artifact_id}, workspace)[
+        "proposal"
+    ]
+    set_runtime_event(workspace, "evt_confirm", "201")
+    tools.record_artifact_delivery_confirmation(
+        {"proposalId": proposal["id"], "decision": "yes"},
+        workspace,
+    )
+    group_result = await tools.commit_artifact_group_upload(
+        {"proposalId": proposal["id"]},
+        workspace,
+    )
+    broker.response = {"ok": True, "data": {"file_id": "private-file"}}
+
+    private_result = await tools.commit_artifact_private_upload(
+        {"proposalId": proposal["id"], "userId": "201"},
+        workspace,
+    )
+
+    assert group_result["proposal"]["status"] == "uploaded"
+    assert private_result["ok"] is True
+    assert private_result["proposal"]["status"] == "uploaded_private"
+    assert [call[0]["action"] for call in broker.calls] == [
+        "upload_group_file",
+        "upload_private_file",
+    ]
+    assert broker.calls[1][0]["params"]["file"] == str(artifact_file)
+
+
+async def test_private_upload_rejects_user_who_did_not_propose_or_confirm(
+    engine,
+    artifact_id,
+    workspace,
+):
+    broker = RecordingBroker()
+    tools = ArtifactDeliveryTools(engine=engine, broker=broker)
+    proposal = tools.propose_artifact_delivery({"artifactId": artifact_id}, workspace)[
+        "proposal"
+    ]
+    set_runtime_event(workspace, "evt_confirm", "201")
+    tools.record_artifact_delivery_confirmation(
+        {"proposalId": proposal["id"], "decision": "yes"},
+        workspace,
+    )
+
+    result = await tools.commit_artifact_private_upload(
+        {"proposalId": proposal["id"], "userId": "999"},
+        workspace,
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "private_upload_user_not_authorized",
+        "proposalId": proposal["id"],
+    }
+    assert broker.calls == []
+
+
+async def test_private_upload_reports_unsupported_action_without_blocking(
+    engine,
+    artifact_id,
+    workspace,
+):
+    broker = RecordingBroker({"ok": False, "reason": "unsupported_action"})
+    tools = ArtifactDeliveryTools(engine=engine, broker=broker)
+    proposal = tools.propose_artifact_delivery({"artifactId": artifact_id}, workspace)[
+        "proposal"
+    ]
+    set_runtime_event(workspace, "evt_confirm", "201")
+    tools.record_artifact_delivery_confirmation(
+        {"proposalId": proposal["id"], "decision": "yes"},
+        workspace,
+    )
+
+    result = await tools.commit_artifact_private_upload(
+        {"proposalId": proposal["id"], "userId": "201"},
+        workspace,
+    )
+
+    assert result["ok"] is False
+    assert result["reason"] == "private_upload_unsupported"
+    assert result["hint"]
+    assert result["proposal"]["status"] == "upload_failed"
+    assert broker.calls[0][0]["action"] == "upload_private_file"
+
+
+async def test_upload_failed_allows_direct_recommit_without_reconfirmation(
+    engine,
+    artifact_id,
+    workspace,
+):
+    broker = RecordingBroker({"ok": False, "reason": "napcat_error"})
+    tools = ArtifactDeliveryTools(engine=engine, broker=broker)
+    proposal = tools.propose_artifact_delivery({"artifactId": artifact_id}, workspace)[
+        "proposal"
+    ]
+    set_runtime_event(workspace, "evt_confirm", "201")
+    tools.record_artifact_delivery_confirmation(
+        {"proposalId": proposal["id"], "decision": "yes"},
+        workspace,
+    )
+    first = await tools.commit_artifact_group_upload({"proposalId": proposal["id"]}, workspace)
+    broker.response = {"ok": True, "data": {"file_id": "retry-ok"}}
+
+    second = await tools.commit_artifact_group_upload({"proposalId": proposal["id"]}, workspace)
+
+    assert first["proposal"]["status"] == "upload_failed"
+    assert second["ok"] is True
+    assert second["proposal"]["status"] == "uploaded"
+    assert len(broker.calls) == 2
+    assert workspace["artifactDeliveryProposals"][proposal["id"]]["attempts"] == 2
 
 
 async def test_commit_rejects_current_group_mismatch_after_confirmation(
@@ -618,5 +981,6 @@ def test_tool_handlers_exposes_artifact_delivery_tools(engine):
         "propose_artifact_delivery",
         "record_artifact_delivery_confirmation",
         "commit_artifact_group_upload",
+        "commit_artifact_private_upload",
         "read_artifact_delivery_status",
     }

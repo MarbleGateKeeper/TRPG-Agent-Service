@@ -132,6 +132,12 @@ def _default_tool_descriptions() -> dict[str, str]:
             "through NapCat upload_group_file. Requires a confirmed proposal and "
             "rejects changed artifact snapshots."
         ),
+        "commit_artifact_private_upload": (
+            "Upload the original full package from a confirmed delivery proposal "
+            "to the confirming or proposing QQ user through NapCat "
+            "upload_private_file. Use when a requester needs a restorable backup "
+            "that may contain GM or seat-private members."
+        ),
         "read_artifact_delivery_status": (
             "Read a delivery proposal status without exposing local artifact paths."
         ),
@@ -381,6 +387,7 @@ DEFAULT_TOOL_DESCRIPTIONS = _default_tool_descriptions()
 SHARED_STAGE_TOOLS = frozenset(
     {
         "commit_artifact_group_upload",
+        "commit_artifact_private_upload",
         "inspect_artifact",
         "fetch_group_file",
         "import_message_attachment",
@@ -668,6 +675,13 @@ DEFAULT_INPUT_SCHEMAS = {
             "entries": {"type": "array", "items": {"type": "object"}},
         },
         required=["campArtifactId", "entries"],
+    ),
+    "commit_artifact_private_upload": object_schema(
+        {
+            "proposalId": {"type": "string"},
+            "userId": {"type": "string"},
+        },
+        required=["proposalId", "userId"],
     ),
     "resolve_numeric": object_schema(
         {
