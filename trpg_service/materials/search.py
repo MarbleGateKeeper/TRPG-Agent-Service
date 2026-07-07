@@ -95,30 +95,38 @@ class ConfigurableWebSearcher:
                 "error": "openai-responses web search requires " + ", ".join(missing),
             }
         headers = {"Authorization": f"Bearer {self.openai_api_key}"}
+        # 不指定 tool_choice:强制对象形状会被部分 openai-compatible 网关
+        # (实测 packyapi)以 500 拒绝;缺省 auto 配合明确的搜索指令即可。
         payload = {
             "model": self.openai_model,
             "tools": [{"type": "web_search"}],
-            "tool_choice": {"type": "web_search"},
             "input": (
                 f"Search the web for: {query}\n"
                 "Return concise source-backed results as JSON with a sources array. "
                 "Each source must include url, title, and snippet when available."
             ),
         }
-        try:
-            response = self._post_json(
-                f"{self.openai_base_url}/responses",
-                headers,
-                payload,
-                self.timeout_sec,
-            )
-        except httpx.HTTPError as exc:
+        response = None
+        last_error: Exception | None = None
+        # 实测 packyapi 的 /responses 网关存在间歇性 400,重试一次即恢复。
+        for _attempt in range(2):
+            try:
+                response = self._post_json(
+                    f"{self.openai_base_url}/responses",
+                    headers,
+                    payload,
+                    self.timeout_sec,
+                )
+                break
+            except httpx.HTTPError as exc:
+                last_error = exc
+        if response is None:
             return {
                 "requestId": request_id,
                 "tool": "search_web",
                 "status": "unreadable",
                 "query": query,
-                "error": str(exc),
+                "error": str(last_error),
             }
         return {
             "requestId": request_id,
@@ -190,7 +198,7 @@ def _normalize_openai_structured_sources(payload: dict) -> list[dict]:
         results = _normalize_results(parsed.get("sources") or parsed.get("results"))
         if results:
             return results
-    return results
+    return []
 
 
 def _iter_openai_text_annotations(payload: dict):
@@ -226,5 +234,38 @@ def _parse_json_object(text: str) -> dict | None:
     try:
         parsed = json.loads(stripped)
     except json.JSONDecodeError:
-        return None
+        parsed = _extract_embedded_json_object(stripped)
     return parsed if isinstance(parsed, dict) else None
+
+
+def _extract_embedded_json_object(text: str) -> dict | None:
+    # 模型常在 JSON 前后附说明文字;取第一个括号配平的 JSON 对象。
+    start = text.find("{")
+    while start != -1:
+        depth = 0
+        in_string = False
+        escaped = False
+        for index in range(start, len(text)):
+            char = text[index]
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    in_string = False
+                continue
+            if char == '"':
+                in_string = True
+            elif char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    try:
+                        parsed = json.loads(text[start : index + 1])
+                    except json.JSONDecodeError:
+                        break
+                    return parsed if isinstance(parsed, dict) else None
+        start = text.find("{", start + 1)
+    return None
