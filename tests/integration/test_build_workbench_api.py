@@ -1537,6 +1537,12 @@ def test_build_workbench_prompt_appends_runtime_adaptation_after_profile(tmp_pat
     assert 'options:[{id,label' in adaptation
     assert "NEVER be compressed" in adaptation
     assert "why this decision is needed now" in adaptation
+    assert "save_draft_section" in adaptation
+    assert "read_draft_section" in adaptation
+    assert "scope-budget, skeleton, timeline, beats-details, player-packaging" in adaptation
+    assert "authorText" in adaptation
+    assert "继续生成下一段" in adaptation
+    assert "Candidates" in adaptation
     assert "10 lines" not in adaptation
     if "STAGE_PROFILE" in content:
         assert content.index("STAGE_PROFILE") < marker

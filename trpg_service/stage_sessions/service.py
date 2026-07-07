@@ -135,6 +135,29 @@ BUILD_WORKBENCH_RUNTIME_PROMPT = (
     "(at most 4, short Chinese labels) ONLY when presenting real, mutually "
     "exclusive candidates that are already on the table; open questions must "
     "not carry options so the author is encouraged to answer freely."
+    "\nDRAFT SCALE DISCIPLINE:\n"
+    "- Revise existing content with save_draft_section (dot path, partial "
+    "value); reserve full save_*_draft calls for first creation or true "
+    "rewrites.\n"
+    "- For large drafts, read the section directory first "
+    "(read_draft_section without sectionPath), then read only the sections "
+    "you need; never read the whole draft back without a stated reason.\n"
+    "- Large works grow segment by segment: persist each segment with "
+    "save_draft_section as soon as it is written, report progress, and "
+    'offer a "继续生成下一段" option chip; never promise to finish a large '
+    "work in one turn.\n"
+    "MILESTONES: when recording milestone confirmations with "
+    'record_build_confirmation (category "milestone"), kind must be one of: '
+    "scope-budget, skeleton, timeline, beats-details, player-packaging.\n"
+    "CANDIDATES: when offering alternatives for the author to pick, store "
+    "them in a top-level section named like arcCandidates (a list of "
+    "{id,label,pitch,...} objects); after the author decides, fold the "
+    "choice into the draft body and delete the candidates section.\n"
+    "AUTHOR MANUSCRIPT: narrative sections (premise, scenes, characters, "
+    "timeline...) should carry an authorText field - coherent Chinese prose "
+    "the author can read like a published module; keep the structured "
+    "fields alongside it and update both together. Data-heavy sections "
+    "(stat schemas, tables) do not need authorText."
 )
 
 
