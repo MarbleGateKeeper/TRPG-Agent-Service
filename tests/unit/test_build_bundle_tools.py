@@ -612,9 +612,13 @@ def workbench_scenario_workspace() -> dict:
     }
 
 
-def accept_all_workbench_review_blocks(workspace: dict) -> None:
+def accept_all_workbench_review_blocks(
+    workspace: dict,
+    *,
+    product_type: str = "scenario",
+) -> None:
     for block in derive_review_blocks(workspace):
-        if block.get("productType") != "scenario" or block.get("required") is not True:
+        if block.get("productType") != product_type or block.get("required") is not True:
             continue
         assert record_review_block_shown(
             workspace,
@@ -2532,11 +2536,57 @@ def test_seal_background_package_allows_workbench_side_product(tmp_path):
             }
         ],
     }
+    accept_all_workbench_review_blocks(workspace, product_type="background-package")
 
     result = tools.seal_background_package({"draftId": "draft_bg_1"}, workspace)
 
     assert result["ok"] is True
     assert artifacts_of_kind(engine, "background-package")
+
+
+def test_seal_background_package_rejects_unconfirmed_workbench_review(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+    )
+    workspace = {
+        "buildWorkbench": {"session": {"status": "active"}, "reviewBlocks": []},
+        "buildWorkspace": {
+            "draftArtifacts": {
+                "background-package": {
+                    "draftId": "draft_bg_1",
+                    "version": 1,
+                    "title": "Old City",
+                }
+            },
+            "confirmationLedger": background_confirmation_ledger(),
+        },
+        "draftVersions": [
+            {
+                "id": "draft_bg_1",
+                "draftType": "background-package",
+                "version": 1,
+                "title": "Old City",
+                "content": background_package_draft(),
+                "validation": validation_ok("background-package"),
+            }
+        ],
+    }
+
+    result = tools.seal_background_package({"draftId": "draft_bg_1"}, workspace)
+
+    assert result["ok"] is False
+    assert result["reason"] == "workbench_not_ready"
+    assert {
+        "reason": "missing_required_review_block",
+        "reviewBlockId": "rb:background-package:package-content",
+        "productType": "background-package",
+        "blockType": "package-content",
+    } in result["readiness"]["blockers"]
+    assert artifacts_of_kind(engine, "background-package") == []
 
 
 def test_seal_rule_package_bundle_writes_draft_engine_members_verifies_and_registers(
@@ -2746,11 +2796,58 @@ def test_seal_rule_package_allows_workbench_side_product(tmp_path):
             }
         ],
     }
+    accept_all_workbench_review_blocks(workspace, product_type="rule-package")
 
     result = tools.seal_rule_package({"draftId": "draft_rule_1"}, workspace)
 
     assert result["ok"] is True
     assert artifacts_of_kind(engine, "rule-package")
+
+
+def test_seal_rule_package_rejects_unconfirmed_workbench_review(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
+    create_tables(engine)
+    tools = StageBuildBundleTools(
+        engine=engine,
+        artifact_root=tmp_path / "artifacts",
+        validation_bridge=RecordingValidationBridge(ok=True),
+        rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
+    )
+    workspace = {
+        "buildWorkbench": {"session": {"status": "active"}, "reviewBlocks": []},
+        "buildWorkspace": {
+            "draftArtifacts": {
+                "rule-package": {
+                    "draftId": "draft_rule_1",
+                    "version": 1,
+                    "title": "Risk Die",
+                }
+            },
+            "confirmationLedger": rule_confirmation_ledger(),
+        },
+        "draftVersions": [
+            {
+                "id": "draft_rule_1",
+                "draftType": "rule-package",
+                "version": 1,
+                "title": "Risk Die",
+                "content": rule_package_draft_with_bodies(),
+                "validation": validation_ok("rule-package"),
+            }
+        ],
+    }
+
+    result = tools.seal_rule_package({"draftId": "draft_rule_1"}, workspace)
+
+    assert result["ok"] is False
+    assert result["reason"] == "workbench_not_ready"
+    assert {
+        "reason": "missing_required_review_block",
+        "reviewBlockId": "rb:rule-package:package-content",
+        "productType": "rule-package",
+        "blockType": "package-content",
+    } in result["readiness"]["blockers"]
+    assert artifacts_of_kind(engine, "rule-package") == []
 
 
 def test_seal_rule_package_request_bodies_do_not_override_validated_draft(tmp_path):
