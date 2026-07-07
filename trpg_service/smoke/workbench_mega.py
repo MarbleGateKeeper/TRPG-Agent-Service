@@ -10,7 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from fastapi.testclient import TestClient
 
@@ -35,29 +35,46 @@ def _client() -> TestClient:
 
 
 def _seed_session(client: TestClient) -> str:
-    now = datetime.now(UTC).isoformat()
+    timestamp = datetime.now(UTC)
+    now = timestamp.isoformat()
+    workspace = {
+        "buildWorkbench": {
+            "session": {
+                "status": "active",
+                "groupId": GROUP,
+                "ownerUserId": OWNER,
+                "lastActivityAt": now,
+                "activeIdleExpiresAt": (timestamp + timedelta(days=14)).isoformat(),
+                "artifactRetentionExpiresAt": (timestamp + timedelta(days=30)).isoformat(),
+                "materialRetentionExpiresAt": (timestamp + timedelta(days=30)).isoformat(),
+            },
+            "materials": [],
+        }
+    }
     with session_scope(client.app.state.engine) as session:
-        session.add(
-            StageSessionRecord(
-                id=STAGE_SESSION_ID,
-                stage="build-world",
-                scope="web",
-                group_id=GROUP,
-                user_id=OWNER,
-                status="active",
-                workspace={
-                    "buildWorkbench": {
-                        "session": {
-                            "status": "active",
-                            "groupId": GROUP,
-                            "ownerUserId": OWNER,
-                            "lastActivityAt": now,
-                        },
-                        "materials": [],
-                    }
-                },
+        record = session.get(StageSessionRecord, STAGE_SESSION_ID)
+        if record is None:
+            session.add(
+                StageSessionRecord(
+                    id=STAGE_SESSION_ID,
+                    stage="build-world",
+                    scope="web",
+                    group_id=GROUP,
+                    user_id=OWNER,
+                    status="active",
+                    workspace=workspace,
+                    created_at=timestamp,
+                    updated_at=timestamp,
+                )
             )
-        )
+        else:
+            record.stage = "build-world"
+            record.scope = "web"
+            record.group_id = GROUP
+            record.user_id = OWNER
+            record.status = "active"
+            record.workspace = workspace
+            record.updated_at = timestamp
     token = BuildWorkbenchTokenService(client.app.state.engine).create_owner_token(
         stage_session_id=STAGE_SESSION_ID,
         group_id=GROUP,
