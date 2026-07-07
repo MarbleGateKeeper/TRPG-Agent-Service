@@ -26,14 +26,14 @@ from trpg_service.build_workbench.facade import (
     session_payload,
     session_status,
 )
+from trpg_service.build_workbench.material_registry import (
+    sync_workbench_materials_to_material_index,
+)
 from trpg_service.build_workbench.materials import (
     BuildWorkbenchMaterialService,
     deselect_material,
     remove_material,
     safe_artifact_summary,
-)
-from trpg_service.build_workbench.material_registry import (
-    sync_workbench_materials_to_material_index,
 )
 from trpg_service.build_workbench.patches import (
     apply_patch_proposal,
