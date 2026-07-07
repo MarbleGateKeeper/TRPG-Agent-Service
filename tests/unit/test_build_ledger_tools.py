@@ -36,6 +36,51 @@ def test_record_build_confirmation_stores_milestone_confirmation():
     }
 
 
+def test_milestone_confirmation_warns_on_skipped_predecessor():
+    tools = StageBuildLedgerTools()
+    workspace = {}
+
+    result = tools.record_build_confirmation(
+        {
+            "kind": "skeleton",
+            "category": "milestone",
+            "summary": "骨架拍定",
+            "sourceEventIds": ["sev_1"],
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert "scope-budget" in result["warning"]
+
+
+def test_milestone_confirmation_no_warning_in_order():
+    tools = StageBuildLedgerTools()
+    workspace = {}
+    tools.record_build_confirmation(
+        {
+            "kind": "scope-budget",
+            "category": "milestone",
+            "summary": "s",
+            "sourceEventIds": ["sev_1"],
+        },
+        workspace,
+    )
+
+    result = tools.record_build_confirmation(
+        {
+            "kind": "skeleton",
+            "category": "milestone",
+            "summary": "s",
+            "sourceEventIds": ["sev_2"],
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert "warning" not in result
+
+
 def test_record_build_confirmation_stores_required_confirmation_by_kind():
     tools = StageBuildLedgerTools()
     workspace = {

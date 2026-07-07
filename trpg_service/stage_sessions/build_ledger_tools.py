@@ -4,6 +4,14 @@ from dataclasses import dataclass
 from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 from trpg_service.stage_sessions.workspace_state import build_workspace
 
+MILESTONE_ORDER = (
+    "scope-budget",
+    "skeleton",
+    "timeline",
+    "beats-details",
+    "player-packaging",
+)
+
 
 @dataclass
 class StageBuildLedgerTools(ToolDefinitionProviderMixin):
@@ -48,11 +56,16 @@ class StageBuildLedgerTools(ToolDefinitionProviderMixin):
             workspace,
             product_type=_request_string(request, "productType"),
         )
+        warning = None
         if category == "milestone":
             ledger["milestones"][kind] = entry
+            warning = _milestone_order_warning(kind, ledger["milestones"])
         else:
             _upsert_by_key(ledger["requiredConfirmations"], "kind", entry)
-        return {"ok": True, "confirmation": entry, "confirmationLedger": ledger}
+        result = {"ok": True, "confirmation": entry, "confirmationLedger": ledger}
+        if warning is not None:
+            result["warning"] = warning
+        return result
 
     def record_build_clearance(self, request: dict, workspace: dict) -> dict:
         item_id = _request_string(request, "itemId") or _request_string(request, "id")
@@ -236,6 +249,19 @@ def _new_confirmation_ledger(product_type: str) -> dict:
         "requiredConfirmations": [],
         "clearanceItems": [],
     }
+
+
+def _milestone_order_warning(kind: str, milestones: dict) -> str | None:
+    if kind not in MILESTONE_ORDER:
+        return None
+    kind_index = MILESTONE_ORDER.index(kind)
+    for predecessor in MILESTONE_ORDER[:kind_index]:
+        if predecessor not in milestones:
+            return (
+                f"earlier milestone {predecessor} not yet confirmed - "
+                "verify the author actually decided it"
+            )
+    return None
 
 
 def _canon_fidelity_reports(workspace: dict, *, product_type: str) -> list:
