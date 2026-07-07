@@ -17,3 +17,11 @@ test("home copy preserves bot entry, creation flow, and custody sections", () =>
   );
   assert.match(workbenchCopy.home.custody, /托管/);
 });
+
+test("home copy includes a player-facing play guide", () => {
+  assert.equal(workbenchCopy.home.playerGuideTitle, "玩家怎么玩");
+  const guideText = JSON.stringify(workbenchCopy.home.playerGuideSteps);
+  for (const keyword of ["/prepare world", "/enter world", "/join", "结算这一轮", "X-card", "@"]) {
+    assert.match(guideText, new RegExp(keyword.replace("/", "\\/")));
+  }
+});

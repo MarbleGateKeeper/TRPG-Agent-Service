@@ -43,6 +43,7 @@ export default function ConversationPane({
   const visibleTurn = polling.turn ?? activeTurn;
   const optionsDisabled = readOnly || Boolean(visibleTurn) || sending;
   const latestAssistantId = useMemo(() => latestAssistantWithOptions(entries), [entries]);
+  const latestAssistantEntryId = useMemo(() => latestAssistant(entries), [entries]);
   const initialText = entries.length === 0 ? pendingLaunchIntent : "";
 
   useEffect(() => {
@@ -80,8 +81,10 @@ export default function ConversationPane({
             key={entry.id}
             entry={entry}
             latestAssistantId={latestAssistantId}
+            latestAssistantEntryId={latestAssistantEntryId}
             optionsDisabled={optionsDisabled}
             onPickOption={(label) => void onSendMessage(label)}
+            onContinueWithheld={(message) => void onSendMessage(message)}
             onJumpToSection={onJumpToSection}
           />
         ))}
@@ -114,6 +117,16 @@ function latestAssistantWithOptions(entries: ConversationEntry[]): string | unde
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     const entry = entries[index];
     if (entry.role === "assistant" && entry.authorOptions.length > 0) {
+      return entry.id;
+    }
+  }
+  return undefined;
+}
+
+function latestAssistant(entries: ConversationEntry[]): string | undefined {
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index];
+    if (entry.role === "assistant") {
       return entry.id;
     }
   }

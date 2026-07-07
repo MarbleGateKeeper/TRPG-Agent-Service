@@ -65,6 +65,24 @@ export default function HomePage() {
         </div>
       </section>
 
+      <section className="home-section" aria-labelledby="home-player-guide">
+        <h2 id="home-player-guide">{home.playerGuideTitle}</h2>
+        <div className="home-flow-list">
+          {home.playerGuideSteps.map((step, index) => {
+            const Icon = flowIcons[index % flowIcons.length] ?? FileText;
+            return (
+              <article className="home-flow-item" key={step.title}>
+                <Icon aria-hidden="true" size={20} />
+                <div>
+                  <h3>{step.title}</h3>
+                  <p>{step.text}</p>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </section>
+
       <section className="home-custody" aria-labelledby="home-custody">
         <Archive aria-hidden="true" size={22} />
         <div>

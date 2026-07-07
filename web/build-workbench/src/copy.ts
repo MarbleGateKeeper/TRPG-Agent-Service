@@ -12,6 +12,7 @@ export const workbenchCopy = {
       "通过 QQ 机器人打开作者工作台后,在这里和 AI 共创剧本、背景设定或规则包。作者在这里对话、确认、修改和封包,群聊只保留入口与成果通知。",
     entryTitle: "从 QQ 进入",
     flowTitle: "创作流程",
+    playerGuideTitle: "玩家怎么玩",
     custodyTitle: "托管说明",
     botSteps: [
       {
@@ -39,6 +40,28 @@ export const workbenchCopy = {
       {
         title: "封包下载",
         text: "阻塞项处理完成后生成成果包。请及时下载并自行长期保管。",
+      },
+    ],
+    playerGuideSteps: [
+      {
+        title: "开团",
+        text: "作者在群里发 /create world 你们想玩什么,随后进私聊链接里的手稿工坊创作、确认、封包。",
+      },
+      {
+        title: "准备",
+        text: "群里发 /prepare world,不带编号也会自动用最新剧本。之后选角、建卡、难度和安全线都用自然语言说;私聊 bot 可以补私密安全底线。",
+      },
+      {
+        title: "开跑",
+        text: "用 /enter world 开团,自动接最新准备包;玩家 /join 入座,平时直接说行动,需要推进时喊 结算这一轮。私聊 bot 只处理你的角色知道的事。",
+      },
+      {
+        title: "办事",
+        text: "要存档、收官、换团或问状态,在群里 @bot 说清楚。群里存档是公开版,完整档由 bot 私发。",
+      },
+      {
+        title: "安全",
+        text: "任何人都可以随时喊 X-card 停下,先照顾玩家安全,再决定怎么继续。",
       },
     ],
     custody:
@@ -75,6 +98,9 @@ export const workbenchCopy = {
     send: "发送",
     upload: "上传材料",
     uploadFailed: "材料上传没有完成,请稍后重试。",
+    withheldPlaceholder: "这一轮我没能把结果整理成能给你看的话。请再发一句,我会接着做。",
+    withheldContinueLabel: "让织机继续",
+    withheldContinueMessage: "请继续刚才没完成的整理。",
     contextSection: (title: string) => `章节:${title}`,
     contextMaterial: (title: string) => `材料:${title}`,
     contextReview: (title: string) => `确认项:${title}`,

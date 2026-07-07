@@ -2,22 +2,27 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { workbenchCopy } from "../../copy";
 import type { ConversationEntry } from "../../types";
+import { withheldContinueChip } from "./messageModel";
 import OptionChips from "./OptionChips";
 import WorkLogList from "./WorkLogList";
 
 export interface MessageCardProps {
   entry: ConversationEntry;
   latestAssistantId?: string;
+  latestAssistantEntryId?: string;
   optionsDisabled?: boolean;
   onPickOption: (label: string) => void;
+  onContinueWithheld?: (message: string) => void;
   onJumpToSection: (path: string) => void;
 }
 
 export default function MessageCard({
   entry,
   latestAssistantId,
+  latestAssistantEntryId,
   optionsDisabled = false,
   onPickOption,
+  onContinueWithheld,
   onJumpToSection,
 }: MessageCardProps) {
   if (entry.role === "author") {
@@ -32,6 +37,8 @@ export default function MessageCard({
   if (entry.role === "assistant") {
     const changedPaths = entry.processing?.changedPaths ?? [];
     const canPickOptions = entry.id === latestAssistantId && !optionsDisabled;
+    const continueChip =
+      entry.id === latestAssistantEntryId && !optionsDisabled ? withheldContinueChip(entry) : null;
     return (
       <article className="message-card message-assistant">
         <div className="markdown-body">
@@ -43,6 +50,19 @@ export default function MessageCard({
         </div>
         <WorkLogList steps={entry.workLog} />
         <OptionChips options={entry.authorOptions} disabled={!canPickOptions} onPick={onPickOption} />
+        {continueChip && (
+          <div className="option-chips">
+            <button
+              type="button"
+              className="option-chip"
+              disabled={!onContinueWithheld}
+              title={workbenchCopy.chat.optionTitle(continueChip.message)}
+              onClick={() => onContinueWithheld?.(continueChip.message)}
+            >
+              {continueChip.label}
+            </button>
+          </div>
+        )}
         {changedPaths.length > 0 && (
           <div className="changed-paths">
             <span>{workbenchCopy.chat.updatedPrefix}</span>
