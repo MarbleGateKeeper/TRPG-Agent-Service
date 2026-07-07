@@ -1,7 +1,12 @@
 import { MessageSquare, Pencil } from "lucide-react";
-import { productTypeLabel, sectionLabel, statusLabel, workbenchCopy } from "../../copy.ts";
+import { productTypeLabel, statusLabel, workbenchCopy } from "../../copy.ts";
 import type { ContentBlock, ProductType, ReviewBlock, ReviewDecisionLabel } from "../../types";
-import { editableReviewForSection, fieldBlocksFromContent, pendingReviewsForSection } from "./documentModel.ts";
+import {
+  editableReviewForSection,
+  fieldBlocksFromContent,
+  pendingReviewsForSection,
+  sectionDisplayTitle,
+} from "./documentModel.ts";
 import ReviewBadge from "./ReviewBadge.tsx";
 import SectionEditBox from "./SectionEditBox.tsx";
 import { useState } from "react";
@@ -46,13 +51,14 @@ export default function SectionView({
   const editableReview = editableReviewForSection(block, reviewBlocks);
   const disabled = busy || readOnly;
   const { fields, backstage } = fieldBlocksFromContent(block.content);
+  const title = sectionDisplayTitle(block.section, block.title);
 
   return (
     <article className="section-view">
       <header className="section-view-header">
         <div>
-          <span>{productTypeLabel(block.productType)} · {sectionLabel(block.section)}</span>
-          <h2>{block.title || sectionLabel(block.section)}</h2>
+          <span>{productTypeLabel(block.productType)} · {title}</span>
+          <h2>{title}</h2>
         </div>
         <em className={`status-chip status-${status}`}>{statusLabel(status)}</em>
       </header>

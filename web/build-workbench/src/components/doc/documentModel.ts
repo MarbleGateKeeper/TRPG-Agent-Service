@@ -6,6 +6,14 @@ export interface FieldBlock {
   text: string;
 }
 
+export function sectionDisplayTitle(section: string, fallbackTitle?: string | null): string {
+  const label = sectionLabel(section);
+  if (label !== section) {
+    return label;
+  }
+  return fallbackTitle || label;
+}
+
 export interface SectionGroup {
   id: string;
   title: string;
@@ -163,7 +171,7 @@ export function sectionGroupsFromPreview(preview: WorkbenchPreview): SectionGrou
             return null;
           }
           const section = block?.section ?? node.section ?? "";
-          const title = node.title || block?.title || sectionLabel(section);
+          const title = sectionDisplayTitle(section, node.title || block?.title);
           return {
             id: node.id,
             title,
@@ -196,7 +204,7 @@ function fallbackGroups(blocks: ContentBlock[], reviewBlocks: ReviewBlock[]): Se
     };
     group.sections.push({
       id: block.id,
-      title: block.title || sectionLabel(block.section),
+      title: sectionDisplayTitle(block.section, block.title),
       section: block.section,
       block,
       reviewCount: pendingReviewsForSection(block, reviewBlocks).length,

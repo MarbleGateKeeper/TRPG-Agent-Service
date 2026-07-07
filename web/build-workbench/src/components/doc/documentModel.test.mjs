@@ -84,6 +84,16 @@ test("sectionLabel falls back to the raw key instead of a generic label", async 
   assert.notEqual(sectionLabel("someUnknownKey"), "正文段落");
 });
 
+test("sectionDisplayTitle prefers Chinese translation over backend titles", async () => {
+  const { sectionDisplayTitle } = await import("./documentModel.ts");
+  assert.equal(sectionDisplayTitle("arcCandidates", "arcCandidates"), "候选骨架");
+  assert.equal(
+    sectionDisplayTitle("worldResponsePrinciple", "worldResponsePrinciple"),
+    "worldResponsePrinciple",
+  );
+  assert.equal(sectionDisplayTitle("scenes", "Scenes"), "场景");
+});
+
 test("fieldBlocksFromContent separates backstage fields from author-facing ones", () => {
   const content = {
     premise: "边境的雪一直下。",
