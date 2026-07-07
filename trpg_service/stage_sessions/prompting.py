@@ -296,10 +296,10 @@ def _workbench_patch_proposals_prompt_summary(value) -> list[dict]:
     return proposals
 
 
-def _workbench_materials_prompt_summary(workbench: dict) -> list[dict]:
+def _workbench_materials_prompt_summary(workbench: dict) -> dict:
     materials = workbench.get("materials")
     if not isinstance(materials, list):
-        return []
+        return {}
     selected_ids = {
         material_id
         for key in ("selectedMaterialIds", "messageAttachments")
@@ -307,9 +307,11 @@ def _workbench_materials_prompt_summary(workbench: dict) -> list[dict]:
     }
     entries = []
     now = datetime.now(UTC)
+    total = 0
     for material in materials:
         if not isinstance(material, dict):
             continue
+        total += 1
         material_id = _safe_prompt_id(material.get("id"))
         entry = {}
         if material_id is not None:
@@ -320,11 +322,19 @@ def _workbench_materials_prompt_summary(workbench: dict) -> list[dict]:
         if material_id is not None:
             entry["selected"] = material_id in selected_ids
         entry["expired"] = _is_expired_iso(material.get("retentionExpiresAt"), now)
-        if entry:
+        if entry and len(entries) < 8:
             entries.append(entry)
-        if len(entries) >= 4:
-            break
-    return entries
+    if not entries:
+        return {}
+    summary: dict = {
+        "items": entries,
+        "total": total,
+    }
+    omitted = max(0, total - len(entries))
+    if omitted:
+        summary["omitted"] = omitted
+        summary["hint"] = "use read_material by id from materialIndex"
+    return summary
 
 
 def _material_prompt_entry(material: dict) -> dict:

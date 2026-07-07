@@ -85,19 +85,22 @@ def test_prompt_view_includes_workbench_summary():
                 "reviewBlockId": "rb:scenario:premise",
             }
         ],
-        "materials": [
-            {
-                "id": "mat_1",
-                "title": "World Notes",
-                "selected": True,
-                "expired": True,
-            },
-            {
-                "id": "mat_2",
-                "selected": False,
-                "expired": False,
-            },
-        ],
+        "materials": {
+            "items": [
+                {
+                    "id": "mat_1",
+                    "title": "World Notes",
+                    "selected": True,
+                    "expired": True,
+                },
+                {
+                    "id": "mat_2",
+                    "selected": False,
+                    "expired": False,
+                },
+            ],
+            "total": 2,
+        },
     }
     rendered = str(view)
     assert "ownerToken" not in rendered
@@ -106,6 +109,32 @@ def test_prompt_view_includes_workbench_summary():
     assert "hidden edit" not in rendered
     assert "content" not in rendered
     assert "C:/secret/path.txt" not in rendered
+
+
+def test_workbench_prompt_material_summary_lists_first_eight_with_omitted_hint():
+    workspace = {
+        "buildWorkbench": {
+            "materials": [
+                {
+                    "id": f"mat_{index}",
+                    "title": f"Material {index}",
+                    "retentionExpiresAt": "2026-08-01T00:00:00+00:00",
+                }
+                for index in range(10)
+            ],
+        }
+    }
+
+    view = workspace_prompt_view(workspace)
+
+    summary = view["buildWorkbench"]["materials"]
+    assert [item["id"] for item in summary["items"]] == [
+        f"mat_{index}" for index in range(8)
+    ]
+    assert "mat_8" not in str(summary["items"])
+    assert summary["total"] == 10
+    assert summary["omitted"] == 2
+    assert summary["hint"] == "use read_material by id from materialIndex"
 
 
 def test_recent_event_view_can_include_bounded_model_reply_text():
