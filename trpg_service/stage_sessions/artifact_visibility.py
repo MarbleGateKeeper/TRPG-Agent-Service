@@ -49,6 +49,7 @@ def artifact_visible_to_group(source: dict | None, group_id: str | None) -> bool
     if source_type not in {
         "build-world-stage",
         "prepare-world-stage",
+        "run-world-stage",
         "build-workbench-upload",
     }:
         return True
@@ -137,6 +138,7 @@ def _v1_artifact_package_visible_to_group(
     if source_type in {
         "build-world-stage",
         "prepare-world-stage",
+        "run-world-stage",
         "build-workbench-upload",
     }:
         artifact_group_id = _artifact_group_id(artifact, source)
