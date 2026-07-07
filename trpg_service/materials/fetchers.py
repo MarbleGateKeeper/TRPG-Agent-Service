@@ -2,6 +2,11 @@ from html.parser import HTMLParser
 
 import httpx
 
+from trpg_service.materials.paging import paged_text
+
+_MAX_URL_MATERIAL_BYTES = 2 * 1024 * 1024
+_SUPPORTED_TEXT_CONTENT_TYPES = {"text/html", "text/plain"}
+
 
 class _HtmlTextExtractor(HTMLParser):
     def __init__(self):
@@ -45,11 +50,17 @@ class _HtmlTextExtractor(HTMLParser):
 
 
 class UrlMaterialFetcher:
-    def __init__(self, timeout_sec: float = 8.0, max_length: int = 2400):
+    def __init__(
+        self,
+        timeout_sec: float = 8.0,
+        max_length: int | None = None,
+        max_bytes: int = _MAX_URL_MATERIAL_BYTES,
+    ):
         self.timeout_sec = timeout_sec
         self.max_length = max_length
+        self.max_bytes = max_bytes
 
-    def fetch(self, url: str) -> dict:
+    def fetch(self, url: str, *, offset=None, limit=None) -> dict:
         try:
             with httpx.Client(timeout=self.timeout_sec, follow_redirects=True) as client:
                 response = client.get(url)
@@ -57,25 +68,54 @@ class UrlMaterialFetcher:
         except httpx.HTTPError as exc:
             return {"url": url, "status": "unreadable", "error": str(exc)}
         content_type = response.headers.get("content-type", "")
-        text = response.text
+        if not _supported_text_content_type(content_type):
+            return {
+                "url": url,
+                "status": "unsupported",
+                "ok": False,
+                "reason": "unsupported_media_type",
+                "contentType": content_type,
+                "hint": "Only text/html and text/plain URL materials can be read.",
+            }
+        raw = response.content
+        download_truncated = len(raw) > self.max_bytes
+        raw = raw[: self.max_bytes]
+        encoding = getattr(response, "encoding", None) or _charset_from_content_type(
+            content_type,
+        )
+        text = raw.decode(encoding or "utf-8", errors="replace")
         title = None
-        if "html" in content_type.lower() or "<html" in text[:500].lower():
+        if _content_type_base(content_type) == "text/html":
             parser = _HtmlTextExtractor()
             parser.feed(text)
             title = parser.title
             text = parser.text
-        clipped = self._clip(text)
-        return {
+        text = text.strip()
+        payload = {
             "url": url,
             "status": "readable",
+            "ok": True,
             "title": title,
             "contentType": content_type,
-            "text": clipped,
-            "truncated": len(text.strip()) > len(clipped.removesuffix("...")),
+            **paged_text(text, offset=offset, limit=limit),
         }
+        if download_truncated:
+            payload["downloadTruncated"] = True
+            payload["truncated"] = True
+        return payload
 
-    def _clip(self, text: str) -> str:
-        stripped = text.strip()
-        if len(stripped) <= self.max_length:
-            return stripped
-        return f"{stripped[: self.max_length - 3]}..."
+
+def _content_type_base(content_type: str) -> str:
+    return content_type.split(";", 1)[0].strip().lower()
+
+
+def _supported_text_content_type(content_type: str) -> bool:
+    return _content_type_base(content_type) in _SUPPORTED_TEXT_CONTENT_TYPES
+
+
+def _charset_from_content_type(content_type: str) -> str | None:
+    for part in content_type.split(";")[1:]:
+        key, separator, value = part.strip().partition("=")
+        if separator and key.strip().lower() == "charset" and value.strip():
+            return value.strip()
+    return None

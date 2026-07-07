@@ -850,15 +850,17 @@ def test_search_web_registers_search_results_as_material_refs():
 def test_read_material_resolves_workspace_material_id_to_url_ref():
     class FakeFetcher:
         def __init__(self):
-            self.urls = []
+            self.calls = []
 
-        def fetch(self, url: str) -> dict:
-            self.urls.append(url)
+        def fetch(self, url: str, *, offset=0, limit=None) -> dict:
+            self.calls.append({"url": url, "offset": offset, "limit": limit})
             return {
                 "url": url,
                 "status": "readable",
                 "title": "Dragon Courts",
                 "text": "Full article text.",
+                "offset": offset,
+                "totalChars": len("Full article text."),
                 "truncated": False,
             }
 
@@ -875,15 +877,22 @@ def test_read_material_resolves_workspace_material_id_to_url_ref():
         ]
     }
 
-    result = tools.read_material({"id": "read_1", "materialId": "mat_court"}, workspace)
+    result = tools.read_material(
+        {"id": "read_1", "materialId": "mat_court", "offset": 6, "limit": 12},
+        workspace,
+    )
 
-    assert fetcher.urls == ["https://example.test/dragon-courts"]
+    assert fetcher.calls == [
+        {"url": "https://example.test/dragon-courts", "offset": 6, "limit": 12}
+    ]
     assert result == {
         "requestId": "read_1",
         "url": "https://example.test/dragon-courts",
         "status": "readable",
         "title": "Dragon Courts",
         "text": "Full article text.",
+        "offset": 6,
+        "totalChars": 18,
         "truncated": False,
     }
     assert workspace["materialIndex"][0] == {

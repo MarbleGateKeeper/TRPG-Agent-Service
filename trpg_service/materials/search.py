@@ -49,7 +49,10 @@ class ConfigurableWebSearcher:
                 "tool": "search_web",
                 "status": "disabled",
                 "query": query,
-                "error": "web search is not configured",
+                "error": (
+                    "web search is not configured; ask the author to paste the "
+                    "content directly or provide a URL."
+                ),
             }
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         try:

@@ -17,7 +17,10 @@ def test_web_searcher_returns_disabled_without_endpoint():
         "tool": "search_web",
         "status": "disabled",
         "query": "coastal lighthouse folklore",
-        "error": "web search is not configured",
+        "error": (
+            "web search is not configured; ask the author to paste the content "
+            "directly or provide a URL."
+        ),
     }
 
 

@@ -19,6 +19,7 @@ from trpg_service.artifact_packages.contracts import (
     package_satisfies_contract,
 )
 from trpg_service.materials import UrlMaterialFetcher
+from trpg_service.materials.paging import paged_text as _paged_text
 from trpg_service.runners.runtime_context import (
     TOOL_RESULT_TRUNCATED,
     _truncate_value_to_token_budget,
@@ -47,8 +48,6 @@ _TEXT_MATERIAL_SUFFIXES = {
     ".log",
 }
 
-_TEXT_PAGE_DEFAULT = 6000
-_TEXT_PAGE_MAX = 12000
 _TEXT_MEDIA_PREFIXES = ("text/",)
 
 _TEXT_ARTIFACT_KINDS = {
@@ -168,7 +167,10 @@ class StageMaterialTools(ToolDefinitionProviderMixin):
                 "tool": "search_web",
                 "status": "disabled",
                 "query": request.get("query") if isinstance(request, dict) else None,
-                "error": "web search is not configured",
+                "error": (
+                    "web search is not configured; ask the author to paste the "
+                    "content directly or provide a URL."
+                ),
             }
         result = self.web_searcher(request)
         material_refs = self._material_refs_from_search_result(request, result)
@@ -194,7 +196,11 @@ class StageMaterialTools(ToolDefinitionProviderMixin):
             }
         if material_ref.get("kind") == "url" and isinstance(material_ref.get("url"), str):
             fetcher = self.url_material_fetcher or UrlMaterialFetcher()
-            material = fetcher.fetch(material_ref["url"])
+            material = fetcher.fetch(
+                material_ref["url"],
+                offset=material_ref.get("offset"),
+                limit=material_ref.get("limit"),
+            )
             result = {"requestId": request.get("id"), **material}
             _record_material_read(material_entry, result)
             return result
@@ -636,22 +642,6 @@ def _positive_int(value, default: int, maximum: int | None = None) -> int:
     if maximum is not None:
         return min(parsed, maximum)
     return parsed
-
-
-def _paged_text(text: str, offset, limit) -> dict:
-    page_offset = _non_negative_int(offset, default=0)
-    page_limit = _positive_int(
-        limit,
-        default=_TEXT_PAGE_DEFAULT,
-        maximum=_TEXT_PAGE_MAX,
-    )
-    chunk = text[page_offset : page_offset + page_limit]
-    return {
-        "text": chunk,
-        "offset": page_offset,
-        "totalChars": len(text),
-        "truncated": page_offset + len(chunk) < len(text),
-    }
 
 
 def _decode_text_bytes(data: bytes) -> str:
