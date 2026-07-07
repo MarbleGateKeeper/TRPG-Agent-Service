@@ -905,6 +905,76 @@ button:disabled,
   cursor: pointer;
 }
 
+.decision-zone {
+  grid-column: 1 / -1;
+  border: var(--line-w) solid var(--vermilion);
+  border-radius: var(--r-m);
+  background: var(--vermilion-wash);
+  color: var(--ink);
+}
+
+.decision-zone details {
+  padding: var(--sp-3);
+}
+
+.decision-zone summary {
+  display: flex;
+  cursor: pointer;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.decision-zone summary em {
+  color: var(--vermilion);
+  font-size: var(--fs-caption);
+  font-style: normal;
+  white-space: nowrap;
+}
+
+.decision-zone-list {
+  display: grid;
+  gap: var(--sp-3);
+  margin-top: var(--sp-3);
+}
+
+.decision-item {
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.decision-item > header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-3);
+}
+
+.decision-item > header strong {
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  line-height: 1.4;
+}
+
+.decision-item > header span,
+.decision-open-questions p {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: var(--fs-caption);
+  line-height: 1.6;
+}
+
+.decision-open-questions {
+  border: var(--line-w) solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--paper-raised);
+  padding: var(--sp-3);
+}
+
 .section-nav {
   min-height: 0;
   overflow-y: auto;

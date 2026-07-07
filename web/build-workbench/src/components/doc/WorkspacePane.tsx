@@ -2,7 +2,13 @@ import { useEffect, useMemo, useState } from "react";
 import { workbenchCopy } from "../../copy.ts";
 import type { ComposerContext } from "../chat/Composer.tsx";
 import type { ContentBlock, MaterialItem, ProductType, Readiness, ReviewDecisionLabel, WorkbenchPreview } from "../../types";
-import { findSectionBlock, isPendingReview, sectionGroupsFromPreview } from "./documentModel.ts";
+import {
+  findSectionBlock,
+  isPendingReview,
+  sectionDisplayTitleFromBlock,
+  sectionGroupsFromPreview,
+} from "./documentModel.ts";
+import DecisionZone from "./DecisionZone.tsx";
 import JourneyStrip from "./JourneyStrip.tsx";
 import MaterialsTab from "./MaterialsTab.tsx";
 import SealTab from "./SealTab.tsx";
@@ -69,7 +75,11 @@ export default function WorkspacePane({
   onSeal,
 }: WorkspacePaneProps) {
   const groups = useMemo(() => sectionGroupsFromPreview(preview), [preview]);
-  const initialBlockId = preview.contentBlocks[0]?.id;
+  const visibleBlocks = useMemo(
+    () => groups.flatMap((group) => group.sections.map((section) => section.block).filter((block): block is ContentBlock => Boolean(block))),
+    [groups],
+  );
+  const initialBlockId = visibleBlocks[0]?.id;
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("document");
   const [selectedBlockId, setSelectedBlockId] = useState(initialBlockId);
   const pendingReviewCount = useMemo(
@@ -82,10 +92,11 @@ export default function WorkspacePane({
   );
 
   useEffect(() => {
-    if (!selectedBlockId && initialBlockId) {
+    const selectedStillVisible = visibleBlocks.some((block) => block.id === selectedBlockId);
+    if ((!selectedBlockId || !selectedStillVisible) && initialBlockId) {
       setSelectedBlockId(initialBlockId);
     }
-  }, [initialBlockId, selectedBlockId]);
+  }, [initialBlockId, selectedBlockId, visibleBlocks]);
 
   useEffect(() => {
     if (!jumpTarget) {
@@ -98,13 +109,17 @@ export default function WorkspacePane({
     }
   }, [jumpTarget, preview]);
 
-  const selectedBlock = preview.contentBlocks.find((block) => block.id === selectedBlockId) ?? preview.contentBlocks[0];
+  const selectedBlock = visibleBlocks.find((block) => block.id === selectedBlockId) ?? visibleBlocks[0];
 
   function selectTab(tab: WorkspaceTab) {
     setActiveTab(tab);
     if (tab === "materials") {
       onMaterialsSeen?.();
     }
+  }
+
+  function addSectionContext(block: ContentBlock) {
+    onContextsChange((current) => addContext(current, { kind: "section", title: sectionDisplayTitleFromBlock(block) }));
   }
 
   return (
@@ -133,15 +148,25 @@ export default function WorkspacePane({
             pendingReviewCount={requiredPendingReviewCount}
             onOpenSeal={() => selectTab("seal")}
           />
+          <DecisionZone
+            preview={preview}
+            busy={busy}
+            readOnly={readOnly}
+            onPickCandidate={onPickCandidate}
+            onDiscussSection={addSectionContext}
+            onDiscussReview={(review) =>
+              onContextsChange((current) => addContext(current, { kind: "review", id: review.id, title: review.title }))
+            }
+            onAnswerOpenQuestions={addSectionContext}
+            onDecision={onReviewDecision}
+          />
           <SectionNav groups={groups} selectedBlockId={selectedBlock?.id} onSelect={setSelectedBlockId} />
           <SectionView
             block={selectedBlock}
             reviewBlocks={preview.ledgers.reviewBlocks}
             busy={busy}
             readOnly={readOnly}
-            onDiscussSection={(block) =>
-              onContextsChange((current) => addContext(current, { kind: "section", title: block.title || block.section }))
-            }
+            onDiscussSection={addSectionContext}
             onDiscussReview={(review) =>
               onContextsChange((current) => addContext(current, { kind: "review", id: review.id, title: review.title }))
             }

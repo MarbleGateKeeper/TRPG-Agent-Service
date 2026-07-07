@@ -84,6 +84,10 @@ export function sectionDisplayTitleFromBlock(
   return contentTitle(block.content) ?? sectionDisplayTitle(block.section, block.title);
 }
 
+export function isCandidateSection(section: string): boolean {
+  return /candidates$/i.test(section);
+}
+
 export interface SectionGroup {
   id: string;
   title: string;
@@ -159,7 +163,7 @@ export function stringifySectionContent(value: unknown): string {
 }
 
 export function candidateEntriesFromBlock(block: ContentBlock): CandidateEntry[] | null {
-  if (!/candidates$/i.test(block.section)) {
+  if (!isCandidateSection(block.section)) {
     return null;
   }
   const content = block.content;
@@ -282,10 +286,13 @@ export function sectionGroupsFromPreview(preview: WorkbenchPreview): SectionGrou
           const block = node.contentBlockId
             ? blocksById.get(node.contentBlockId)
             : blocksBySection.get(`${node.productType}:${node.section ?? ""}`);
+          const section = block?.section ?? node.section ?? "";
+          if (section && isCandidateSection(section)) {
+            return null;
+          }
           if (!block && !node.section) {
             return null;
           }
-          const section = block?.section ?? node.section ?? "";
           const title = block
             ? sectionDisplayTitleFromBlock(block)
             : sectionDisplayTitle(section, node.title);
@@ -313,6 +320,9 @@ export function findSectionBlock(preview: WorkbenchPreview, sectionIdOrPath: str
 function fallbackGroups(blocks: ContentBlock[], reviewBlocks: ReviewBlock[]): SectionGroup[] {
   const groups = new Map<string, SectionGroup>();
   for (const block of blocks) {
+    if (isCandidateSection(block.section)) {
+      continue;
+    }
     const group = groups.get(block.productType) ?? {
       id: block.productType,
       title: block.productType,
