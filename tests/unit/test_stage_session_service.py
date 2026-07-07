@@ -2405,6 +2405,62 @@ async def test_run_world_prompt_includes_campaign_wrapup_discipline():
     assert "confirmNote quoting that confirmation" in system_prompt
 
 
+async def test_run_world_prompt_includes_table_channel_archives_and_replacement_disciplines():
+    provider = SequentialProvider(["I can continue naturally."])
+    service = InMemoryStageSessionService(provider=provider)
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="run-world",
+            scope="group",
+            text="@bot 把存档发群里。",
+            group_id="100",
+            user_id="200",
+            message_id="m_run_table_channel_prompt",
+            raw={},
+        )
+    )
+
+    system_prompt = provider.requests[0].messages[0]["content"]
+    assert "TABLE CHANNEL" in system_prompt
+    assert "@-mentioning the bot for table business" in system_prompt
+    assert "plain messages without @ flow to turn settlement" in system_prompt
+    assert "live save (存档)" in system_prompt
+    assert "campaign archive (战役档)" in system_prompt
+    assert "public variant" in system_prompt
+    assert "GM and seat-private content is excluded" in system_prompt
+    assert "full package by private upload" in system_prompt
+    assert "proactively offer to upload it to the group files" in system_prompt
+    assert "RUN REPLACEMENT" in system_prompt
+    assert "replaceActive" in system_prompt
+    assert "explicit confirmation" in system_prompt
+
+
+async def test_prepare_world_prompt_includes_handoff_and_group_file_import_disciplines():
+    provider = SequentialProvider(["I can continue naturally."])
+    service = InMemoryStageSessionService(provider=provider)
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="prepare-world",
+            scope="group",
+            text="封包完成后怎么开团？",
+            group_id="100",
+            user_id="200",
+            message_id="m_prepare_handoff_prompt",
+            raw={},
+        )
+    )
+
+    system_prompt = provider.requests[0].messages[0]["content"]
+    assert "HANDOFF" in system_prompt
+    assert "/enter world starts the game" in system_prompt
+    assert "no artifact id needed" in system_prompt
+    assert "import_group_file_as_artifact" in system_prompt
+    assert "sealed package zip in the group files" in system_prompt
+    assert "other files go through the material tools" in system_prompt
+
+
 async def test_stage_session_rejects_tool_unavailable_to_current_stage_without_mutation():
     provider = SequentialProvider(
         [
