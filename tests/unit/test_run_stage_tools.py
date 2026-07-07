@@ -15,10 +15,13 @@ from trpg_service.storage.db import create_sqlite_engine, create_tables, session
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import (
     add_artifact,
+    create_run,
+    create_table,
     get_napcat_binding_by_group,
     get_run,
     get_seat_binding_for_run_user,
     get_table,
+    upsert_napcat_binding,
 )
 
 
@@ -642,6 +645,12 @@ def add_prepared_package_artifact(
         ).id
 
 
+def get_artifact_by_id(session, artifact_id: str) -> ArtifactRecord:
+    artifact = session.get(ArtifactRecord, artifact_id)
+    assert artifact is not None
+    return artifact
+
+
 def minimal_campaign_wrapup(campaign_id: str = "camp_dragon-gate") -> dict:
     return {
         "meta": {
@@ -1012,6 +1021,186 @@ def test_start_run_from_prepared_bundle_registers_initial_run_and_binding(tmp_pa
     assert stored["currentArtifactKind"] == "artifact-package"
     run_state = load_run_state(stored["currentArtifactAbsPath"])
     assert run_state["party"][0]["seatId"] == "s1"
+
+
+def test_start_run_from_prepared_bundle_rejects_active_group_run_without_replace(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-active-guard.db'}")
+    create_tables(engine)
+    active_path, active_manifest = write_prepared_session_package(
+        tmp_path / "active-table.artifact-package.zip"
+    )
+    next_path, next_manifest = write_prepared_session_package(
+        tmp_path / "next-table.artifact-package.zip"
+    )
+    active_prepared_id = add_prepared_package_artifact(
+        engine,
+        active_path,
+        active_manifest,
+        artifact_id="art_active_prepared",
+    )
+    next_prepared_id = add_prepared_package_artifact(
+        engine,
+        next_path,
+        next_manifest,
+        artifact_id="art_next_prepared",
+    )
+    with session_scope(engine) as session:
+        table = create_table(
+            session,
+            name="Existing table",
+            prepared_bundle_artifact_id=active_prepared_id,
+        )
+        current_artifact = get_artifact_by_id(session, active_prepared_id)
+        run = create_run(
+            session,
+            table_id=table.id,
+            current_run_artifact_id=current_artifact.id,
+        )
+        upsert_napcat_binding(session, group_id="100", table_id=table.id, run_id=run.id)
+        active_run_id = run.id
+        active_table_id = table.id
+    workspace = {
+        "_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"},
+        "runWorkspace": {
+            "sourcePreparedBundle": {
+                "artifactId": next_prepared_id,
+                "path": str(next_path),
+            }
+        },
+    }
+
+    result = RunStageTools(
+        engine,
+        artifact_root=tmp_path / "artifacts",
+    ).start_run_from_prepared_bundle({}, workspace)
+
+    assert result == {
+        "ok": False,
+        "reason": "run_already_active",
+        "activeRunId": active_run_id,
+        "activeTableId": active_table_id,
+        "hint": "Pass replaceActive only after the table explicitly confirms switching runs.",
+    }
+    assert "activeRun" not in workspace["runWorkspace"]
+    with session_scope(engine) as session:
+        binding = get_napcat_binding_by_group(session, "100")
+        assert binding.run_id == active_run_id
+
+
+def test_start_run_from_prepared_bundle_replace_active_overwrites_binding(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-active-replace.db'}")
+    create_tables(engine)
+    active_path, active_manifest = write_prepared_session_package(
+        tmp_path / "active-table.artifact-package.zip"
+    )
+    next_path, next_manifest = write_prepared_session_package(
+        tmp_path / "next-table.artifact-package.zip"
+    )
+    active_prepared_id = add_prepared_package_artifact(
+        engine,
+        active_path,
+        active_manifest,
+        artifact_id="art_active_prepared",
+    )
+    next_prepared_id = add_prepared_package_artifact(
+        engine,
+        next_path,
+        next_manifest,
+        artifact_id="art_next_prepared",
+    )
+    with session_scope(engine) as session:
+        table = create_table(
+            session,
+            name="Existing table",
+            prepared_bundle_artifact_id=active_prepared_id,
+        )
+        run = create_run(
+            session,
+            table_id=table.id,
+            current_run_artifact_id=active_prepared_id,
+        )
+        upsert_napcat_binding(session, group_id="100", table_id=table.id, run_id=run.id)
+        old_run_id = run.id
+    workspace = {
+        "_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"},
+        "runWorkspace": {
+            "sourcePreparedBundle": {
+                "artifactId": next_prepared_id,
+                "path": str(next_path),
+            }
+        },
+    }
+
+    result = RunStageTools(
+        engine,
+        artifact_root=tmp_path / "artifacts",
+    ).start_run_from_prepared_bundle({"replaceActive": True}, workspace)
+
+    assert result["ok"] is True
+    assert result["runId"] != old_run_id
+    assert result["preparedBundleArtifactId"] == next_prepared_id
+    with session_scope(engine) as session:
+        binding = get_napcat_binding_by_group(session, "100")
+        assert binding.run_id == result["runId"]
+
+
+def test_start_run_from_prepared_bundle_allows_concluded_bound_run(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-concluded-guard.db'}")
+    create_tables(engine)
+    concluded_path, concluded_manifest = write_prepared_session_package(
+        tmp_path / "concluded-table.artifact-package.zip"
+    )
+    next_path, next_manifest = write_prepared_session_package(
+        tmp_path / "next-table.artifact-package.zip"
+    )
+    concluded_prepared_id = add_prepared_package_artifact(
+        engine,
+        concluded_path,
+        concluded_manifest,
+        artifact_id="art_concluded_prepared",
+    )
+    next_prepared_id = add_prepared_package_artifact(
+        engine,
+        next_path,
+        next_manifest,
+        artifact_id="art_next_prepared",
+    )
+    with session_scope(engine) as session:
+        table = create_table(
+            session,
+            name="Concluded table",
+            prepared_bundle_artifact_id=concluded_prepared_id,
+        )
+        run = create_run(
+            session,
+            table_id=table.id,
+            current_run_artifact_id=concluded_prepared_id,
+        )
+        run.status = "concluded"
+        table.status = "concluded"
+        upsert_napcat_binding(session, group_id="100", table_id=table.id, run_id=run.id)
+        old_run_id = run.id
+    workspace = {
+        "_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"},
+        "runWorkspace": {
+            "sourcePreparedBundle": {
+                "artifactId": next_prepared_id,
+                "path": str(next_path),
+            }
+        },
+    }
+
+    result = RunStageTools(
+        engine,
+        artifact_root=tmp_path / "artifacts",
+    ).start_run_from_prepared_bundle({}, workspace)
+
+    assert result["ok"] is True
+    assert result["runId"] != old_run_id
+    assert result["preparedBundleArtifactId"] == next_prepared_id
+    with session_scope(engine) as session:
+        binding = get_napcat_binding_by_group(session, "100")
+        assert binding.run_id == result["runId"]
 
 
 def test_start_run_from_prepared_package_resolves_renamed_members_from_capabilities(

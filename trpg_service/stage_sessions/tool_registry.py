@@ -383,7 +383,9 @@ def _default_tool_descriptions() -> dict[str, str]:
         ),
         "start_run_from_prepared_bundle": (
             "Create durable table/run records and the NapCat group binding from "
-            "the selected prepared bundle when the run AI decides to enter play."
+            "the selected prepared bundle when the run AI decides to enter play. "
+            "If the group already has an active run, require explicit table "
+            "confirmation before passing replaceActive."
         ),
         "seal_campaign_wrapup": (
             "Seal a confirmed campaign wrap-up from run-world after desktop "
@@ -649,6 +651,13 @@ DEFAULT_INPUT_SCHEMAS = {
             "confirmNote": {"type": "string"},
         },
         required=["camp", "confirmNote"],
+    ),
+    "start_run_from_prepared_bundle": object_schema(
+        {
+            "artifactId": {"type": "string"},
+            "replaceActive": {"type": "boolean"},
+        },
+        required=[],
     ),
     "read_stage_reference": object_schema(
         {"name": {"type": "string"}},

@@ -24,6 +24,7 @@ from trpg_service.storage.repositories import (
     create_run,
     create_table,
     get_artifact,
+    get_napcat_binding_by_group,
     get_run,
     get_table,
     upsert_napcat_binding,
@@ -245,6 +246,13 @@ class RunStageTools(ToolDefinitionProviderMixin):
                         "artifactId": artifact_id,
                         "error": str(exc),
                     }
+            active_guard = _active_group_run_guard(
+                session,
+                group_id,
+                replace_active=request.get("replaceActive") is True,
+            )
+            if active_guard is not None:
+                return active_guard
             table = create_table(
                 session,
                 name=f"QQ Group {group_id}",
@@ -628,6 +636,29 @@ def _active_run_workspace(workspace: dict) -> dict | None:
     if not all(isinstance(active_run.get(key), str) and active_run[key] for key in required):
         return None
     return active_run
+
+
+def _active_group_run_guard(
+    session,
+    group_id: str,
+    *,
+    replace_active: bool,
+) -> dict | None:
+    binding = get_napcat_binding_by_group(session, group_id)
+    if binding is None:
+        return None
+    run = get_run(session, binding.run_id)
+    if run is None or run.status == "concluded":
+        return None
+    if replace_active:
+        return None
+    return {
+        "ok": False,
+        "reason": "run_already_active",
+        "activeRunId": run.id,
+        "activeTableId": binding.table_id,
+        "hint": "Pass replaceActive only after the table explicitly confirms switching runs.",
+    }
 
 
 def _latest_campaign_artifact_for_group(
