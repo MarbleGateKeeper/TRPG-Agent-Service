@@ -50,13 +50,20 @@ def artifact_visible_to_group(source: dict | None, group_id: str | None) -> bool
         "build-world-stage",
         "prepare-world-stage",
         "run-world-stage",
+        "prepared-session-run-state",
+        "run-turn-live-save",
         "build-workbench-upload",
         "qq-group-import",
     }:
         return True
     artifact_group_id = _artifact_group_id(artifact, artifact_source)
     if not isinstance(artifact_group_id, str) or not artifact_group_id.strip():
-        return source_type not in {"build-workbench-upload", "qq-group-import"}
+        return source_type not in {
+            "build-workbench-upload",
+            "qq-group-import",
+            "prepared-session-run-state",
+            "run-turn-live-save",
+        }
     return artifact_group_id.strip() == group_id
 
 
@@ -140,6 +147,8 @@ def _v1_artifact_package_visible_to_group(
         "build-world-stage",
         "prepare-world-stage",
         "run-world-stage",
+        "prepared-session-run-state",
+        "run-turn-live-save",
         "build-workbench-upload",
         "qq-group-import",
     }:

@@ -36,6 +36,7 @@ from trpg_service.storage.repositories import (
     create_table,
     get_artifact,
     get_run,
+    upsert_napcat_binding,
 )
 from trpg_service.storage.run_artifacts import (
     _safe_state_evolution,
@@ -568,6 +569,32 @@ def test_register_next_run_accepts_initial_package_without_history_summary(
     next_artifact = persisted_artifact(db_session, next_artifact)
     assert run.current_run_artifact_id == next_artifact.id
     assert run.current_run_artifact_id != artifact.id
+
+
+def test_register_next_run_source_includes_group_id_from_run_binding(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
+    upsert_napcat_binding(db_session, "100", run.table_id, run.id)
+
+    result = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[],
+        envelopes=[AudienceEnvelope(kind="public", text="The gate opens.")],
+        run_state_patch={},
+    )
+
+    next_artifact = persisted_artifact(db_session, result)
+    assert next_artifact.source["type"] == "run-turn-live-save"
+    assert next_artifact.source["groupId"] == "100"
+    package_manifest = ArtifactPackageReader(
+        _resolve_test_artifact_path(next_artifact.path)
+    ).manifest().to_json_dict()
+    assert package_manifest["source"]["groupId"] == "100"
 
 
 def numeric_trace(
@@ -3923,3 +3950,50 @@ def test_register_initial_run_enriches_party_with_session_seats(
     ]
     assert "party" not in gm_overlay
     assert gm_state["party"] == public_state["party"]
+
+
+def test_register_initial_run_source_inherits_group_id_from_prepared_artifact(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    prepared_package, manifest = write_prepared_session_package_with_content_rules(
+        tmp_path / "observatory.artifact-package.zip"
+    )
+    prepared_artifact = add_artifact(
+        db_session,
+        ArtifactRecord(
+            kind="artifact-package",
+            project_id=None,
+            path=str(prepared_package),
+            sha256="a" * 64,
+            size_bytes=prepared_package.stat().st_size,
+            validation_status="valid",
+            validation_report=None,
+            package_format_version=manifest["artifactFormatVersion"],
+            package_kind=manifest["packageKind"],
+            domain_type=manifest["domainType"],
+            stage_produced_by=manifest["stage"]["producedBy"],
+            stage_handoff_to=manifest["stage"]["handoffTo"],
+            primary_member_id=manifest["primaryMemberId"],
+            manifest={
+                **manifest,
+                "source": {"type": "prepare-world-stage", "groupId": "100"},
+            },
+            source={"type": "prepare-world-stage", "groupId": "100"},
+        ),
+    )
+
+    artifact = register_initial_run_from_prepared_bundle(
+        session=db_session,
+        artifact_root=artifact_root,
+        prepared_bundle_path=prepared_package,
+        prepared_bundle_artifact_id=prepared_artifact.id,
+    )
+
+    assert artifact.source["type"] == "prepared-session-run-state"
+    assert artifact.source["groupId"] == "100"
+    package_manifest = ArtifactPackageReader(
+        _resolve_test_artifact_path(artifact.path)
+    ).manifest().to_json_dict()
+    assert package_manifest["source"]["groupId"] == "100"

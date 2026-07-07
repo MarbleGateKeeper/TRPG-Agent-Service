@@ -42,7 +42,7 @@ from trpg_service.storage.history_folding import (
     _RUN_HISTORY_TOKENIZER,
     _roll_history_summary,
 )
-from trpg_service.storage.models import ArtifactRecord, new_id
+from trpg_service.storage.models import ArtifactRecord, NapCatBindingRecord, new_id
 from trpg_service.storage.outbox_repository import (
     create_outbox_item,
     list_unacknowledged_turn_items,
@@ -161,6 +161,14 @@ def register_initial_run_from_prepared_bundle(
     if isinstance(session_doc, dict):
         _enrich_party_with_session_seats(run_state, session_doc)
 
+    source = {
+        "type": "prepared-session-run-state",
+        "sourceArtifactId": prepared_bundle_artifact_id,
+    }
+    group_id = _group_id_for_prepared_artifact(session, prepared_bundle_artifact_id)
+    if group_id is not None:
+        source["groupId"] = group_id
+
     target_dir = Path(artifact_root) / "runs" / prepared_bundle_artifact_id
     written = _write_run_state_package(
         target_dir=target_dir,
@@ -172,20 +180,14 @@ def register_initial_run_from_prepared_bundle(
         patch_trace=[],
         rule_trace=list(run_state.get("ruleTraceLog") or []),
         runtime_context_diagnostics={},
-        source={
-            "type": "prepared-session-run-state",
-            "sourceArtifactId": prepared_bundle_artifact_id,
-        },
+        source=source,
     )
 
     return _register_run_state_package_artifact(
         session=session,
         path=written.path,
         artifact_root=artifact_root,
-        source={
-            "type": "prepared-session-run-state",
-            "sourceArtifactId": prepared_bundle_artifact_id,
-        },
+        source=source,
     )
 
 
@@ -414,6 +416,9 @@ def register_next_run_after_turn(
         "runId": run_id,
         "turn": turn_seq,
     }
+    group_id = _group_id_for_run(session, run)
+    if group_id is not None:
+        source["groupId"] = group_id
     package_token = new_id("pkg")
     written = _write_run_state_package(
         target_dir=target_dir,
@@ -492,6 +497,59 @@ def register_next_run_after_turn(
         held=False,
         outbox_actions=tuple(outbox_actions),
     )
+
+
+def _group_id_for_prepared_artifact(
+    session: Session,
+    prepared_bundle_artifact_id: str,
+) -> str | None:
+    prepared_artifact = get_artifact(session, prepared_bundle_artifact_id)
+    if prepared_artifact is None:
+        return None
+    return _group_id_from_artifact(prepared_artifact)
+
+
+def _group_id_for_run(session: Session, run) -> str | None:
+    table = get_table(session, run.table_id)
+    if table is not None and table.prepared_bundle_artifact_id:
+        group_id = _group_id_for_prepared_artifact(
+            session,
+            table.prepared_bundle_artifact_id,
+        )
+        if group_id is not None:
+            return group_id
+    bindings = session.scalars(
+        select(NapCatBindingRecord)
+        .where(NapCatBindingRecord.run_id == run.id)
+        .order_by(NapCatBindingRecord.updated_at.desc())
+    )
+    for binding in bindings:
+        group_id = _clean_group_id(binding.group_id)
+        if group_id is not None:
+            return group_id
+    return None
+
+
+def _group_id_from_artifact(artifact: ArtifactRecord) -> str | None:
+    group_id = _clean_group_id(getattr(artifact, "group_id", None))
+    if group_id is not None:
+        return group_id
+    source = artifact.source if isinstance(artifact.source, dict) else {}
+    group_id = _clean_group_id(source.get("groupId"))
+    if group_id is not None:
+        return group_id
+    manifest = artifact.manifest if isinstance(artifact.manifest, dict) else {}
+    manifest_source = manifest.get("source")
+    if isinstance(manifest_source, dict):
+        return _clean_group_id(manifest_source.get("groupId"))
+    return None
+
+
+def _clean_group_id(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value or None
 
 
 def _prune_run_state_artifacts(
