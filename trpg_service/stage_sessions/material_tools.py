@@ -47,6 +47,10 @@ _TEXT_MATERIAL_SUFFIXES = {
     ".log",
 }
 
+_TEXT_PAGE_DEFAULT = 6000
+_TEXT_PAGE_MAX = 12000
+_TEXT_MEDIA_PREFIXES = ("text/",)
+
 _TEXT_ARTIFACT_KINDS = {
     "other",
 }
@@ -179,6 +183,9 @@ class StageMaterialTools(ToolDefinitionProviderMixin):
             material_entry = self._workspace_material_entry(request, workspace)
             if material_entry is not None:
                 material_ref = dict(material_entry)
+                for field in ("offset", "limit", "memberId", "member"):
+                    if field in request:
+                        material_ref[field] = request[field]
         if not isinstance(material_ref, dict):
             return {
                 "requestId": request.get("id") if isinstance(request, dict) else None,
@@ -189,6 +196,10 @@ class StageMaterialTools(ToolDefinitionProviderMixin):
             fetcher = self.url_material_fetcher or UrlMaterialFetcher()
             material = fetcher.fetch(material_ref["url"])
             result = {"requestId": request.get("id"), **material}
+            _record_material_read(material_entry, result)
+            return result
+        if _is_stored_text_material_ref(material_ref):
+            result = self._read_stored_text_material(request.get("id"), material_ref)
             _record_material_read(material_entry, result)
             return result
         if material_ref.get("kind") == "artifact" and isinstance(
@@ -240,12 +251,99 @@ class StageMaterialTools(ToolDefinitionProviderMixin):
         material_id = request.get("materialId") if isinstance(request, dict) else None
         if not isinstance(material_id, str) or not material_id.strip():
             return None
+        material_id = material_id.strip()
+        index_entry = None
         for material in workspace.get("materialIndex") or []:
             if not isinstance(material, dict):
                 continue
-            if material.get("id") == material_id.strip():
-                return material
-        return None
+            if material.get("id") == material_id:
+                index_entry = material
+                break
+        workbench_entry = _workbench_material_entry(workspace, material_id)
+        if index_entry is None:
+            return workbench_entry
+        if workbench_entry is None:
+            return index_entry
+        merged = dict(workbench_entry)
+        for key, value in index_entry.items():
+            if key == "source" and isinstance(merged.get("source"), dict):
+                continue
+            merged[key] = value
+        return merged
+
+    def _read_stored_text_material(
+        self,
+        request_id: str | None,
+        material_ref: dict,
+    ) -> dict:
+        material_id = material_ref.get("id") or material_ref.get("materialId")
+        path = self._stored_material_path(material_ref)
+        if path is None or not path.exists():
+            return {
+                "requestId": request_id,
+                "ok": False,
+                "status": "missing",
+                "reason": "material_file_not_found",
+                "materialId": material_id,
+            }
+        if not _text_like_stored_material(material_ref):
+            return {
+                "requestId": request_id,
+                "ok": False,
+                "status": "unsupported",
+                "reason": "unsupported_media_type",
+                "materialId": material_id,
+                "hint": (
+                    "Only text-like materials can be read; ask the author to "
+                    "paste the content or upload md/txt."
+                ),
+            }
+        try:
+            text = _decode_text_bytes(path.read_bytes())
+        except OSError as exc:
+            return {
+                "requestId": request_id,
+                "ok": False,
+                "status": "unreadable",
+                "reason": "material_file_unreadable",
+                "materialId": material_id,
+                "error": str(exc),
+            }
+        return {
+            "requestId": request_id,
+            "ok": True,
+            "status": "readable",
+            "materialId": material_id,
+            "kind": material_ref.get("kind"),
+            "fileName": path.name,
+            "mediaType": _stored_material_media_type(material_ref),
+            **_paged_text(
+                text,
+                material_ref.get("offset"),
+                material_ref.get("limit"),
+            ),
+        }
+
+    def _stored_material_path(self, material_ref: dict) -> Path | None:
+        digest = material_ref.get("sha256")
+        file_name = material_ref.get("fileName") or material_ref.get("filename")
+        if not isinstance(digest, str) or len(digest) != 64:
+            return None
+        if not all(char in "0123456789abcdefABCDEF" for char in digest):
+            return None
+        if not isinstance(file_name, str) or not file_name.strip():
+            return None
+        safe_name = Path(file_name).name
+        if not safe_name:
+            return None
+        return (
+            self._artifact_root()
+            / "materials"
+            / digest[:2]
+            / digest[2:4]
+            / digest
+            / safe_name
+        )
 
     def _read_artifact_material(
         self,
@@ -538,6 +636,77 @@ def _positive_int(value, default: int, maximum: int | None = None) -> int:
     if maximum is not None:
         return min(parsed, maximum)
     return parsed
+
+
+def _paged_text(text: str, offset, limit) -> dict:
+    page_offset = _non_negative_int(offset, default=0)
+    page_limit = _positive_int(
+        limit,
+        default=_TEXT_PAGE_DEFAULT,
+        maximum=_TEXT_PAGE_MAX,
+    )
+    chunk = text[page_offset : page_offset + page_limit]
+    return {
+        "text": chunk,
+        "offset": page_offset,
+        "totalChars": len(text),
+        "truncated": page_offset + len(chunk) < len(text),
+    }
+
+
+def _decode_text_bytes(data: bytes) -> str:
+    for encoding in ("utf-8", "gbk"):
+        try:
+            return data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
+def _is_stored_text_material_ref(material_ref: dict) -> bool:
+    kind = material_ref.get("kind")
+    if kind in {"build-workbench-upload", "pasted-text"}:
+        return True
+    source = material_ref.get("source")
+    if isinstance(source, dict) and source.get("type") == "build-workbench-upload":
+        return True
+    return False
+
+
+def _text_like_stored_material(material_ref: dict) -> bool:
+    kind = material_ref.get("kind")
+    if kind == "pasted-text":
+        return True
+    media_type = _stored_material_media_type(material_ref)
+    if media_type is not None:
+        normalized = media_type.lower()
+        if normalized.startswith(_TEXT_MEDIA_PREFIXES):
+            return True
+    file_name = material_ref.get("fileName") or material_ref.get("filename")
+    if isinstance(file_name, str):
+        return Path(file_name).suffix.lower() in _TEXT_MATERIAL_SUFFIXES
+    return False
+
+
+def _stored_material_media_type(material_ref: dict) -> str | None:
+    for key in ("mimeType", "mediaType", "contentType"):
+        value = material_ref.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _workbench_material_entry(workspace: dict, material_id: str) -> dict | None:
+    workbench = workspace.get("buildWorkbench")
+    if not isinstance(workbench, dict):
+        return None
+    materials = workbench.get("materials")
+    if not isinstance(materials, list):
+        return None
+    for material in materials:
+        if isinstance(material, dict) and material.get("id") == material_id:
+            return material
+    return None
 
 
 def _bounded_json_tool_result(value, limit: int) -> tuple[object, bool]:

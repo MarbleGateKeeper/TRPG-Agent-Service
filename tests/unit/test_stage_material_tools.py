@@ -1,3 +1,4 @@
+import hashlib
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,6 +25,44 @@ from trpg_service.stage_sessions.material_tools import (
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import add_artifact
+
+
+def _tools_with_stored_material(
+    tmp_path: Path,
+    source_path: Path,
+    *,
+    material_id: str = "mat_up_1",
+    kind: str = "build-workbench-upload",
+    media_type: str = "text/markdown",
+) -> tuple[StageMaterialTools, dict]:
+    artifact_root = tmp_path / "artifacts"
+    data = source_path.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    stored_path = (
+        artifact_root
+        / "materials"
+        / digest[:2]
+        / digest[2:4]
+        / digest
+        / source_path.name
+    )
+    stored_path.parent.mkdir(parents=True, exist_ok=True)
+    stored_path.write_bytes(data)
+    workspace = {
+        "materialIndex": [
+            {
+                "id": material_id,
+                "kind": kind,
+                "title": source_path.name,
+                "fileName": source_path.name,
+                "mimeType": media_type,
+                "sha256": digest,
+                "status": "stored",
+                "source": {"type": "build-workbench-upload"},
+            }
+        ]
+    }
+    return StageMaterialTools(engine=None, artifact_root=artifact_root), workspace
 
 
 def add_text_artifact(engine, path: Path, source: dict | None = None) -> str:
@@ -447,6 +486,92 @@ def write_v1_prepared_package_with_private_seat(root: Path) -> Path:
         spec,
         file_name="dragon-gate-prepared.artifact-package.zip",
     ).path
+
+
+def test_read_material_reads_uploaded_text_file_with_paging(tmp_path):
+    body = "第一段设定。\n\n" + ("很长的设定内容。" * 2000)
+    source_path = tmp_path / "notes.md"
+    source_path.write_bytes(body.encode("utf-8"))
+    tools, workspace = _tools_with_stored_material(
+        tmp_path,
+        source_path,
+        media_type="text/markdown",
+    )
+
+    first = tools.read_material({"materialId": "mat_up_1"}, workspace)
+
+    assert first["ok"] is True
+    assert first["materialId"] == "mat_up_1"
+    assert first["text"].startswith("第一段设定。")
+    assert first["offset"] == 0
+    assert first["totalChars"] == len(body)
+    assert first["truncated"] is True
+
+    rest = tools.read_material(
+        {
+            "materialId": "mat_up_1",
+            "offset": first["offset"] + len(first["text"]),
+            "limit": 12000,
+        },
+        workspace,
+    )
+    assert rest["ok"] is True
+    assert rest["text"] == body[len(first["text"]) :]
+    assert rest["totalChars"] == len(body)
+    assert rest["truncated"] is False
+
+
+def test_read_material_reads_pasted_text_file_with_paging(tmp_path):
+    body = "开场引言。" + ("设" * 7000)
+    source_path = tmp_path / "pasted.txt"
+    source_path.write_text(body, encoding="utf-8")
+    tools, workspace = _tools_with_stored_material(
+        tmp_path,
+        source_path,
+        material_id="mat_paste_1",
+        kind="pasted-text",
+        media_type="text/plain",
+    )
+
+    result = tools.read_material({"materialId": "mat_paste_1"}, workspace)
+
+    assert result["ok"] is True
+    assert result["text"].startswith("开场引言。")
+    assert result["totalChars"] == len(body)
+    assert result["truncated"] is True
+
+
+def test_read_material_uploaded_binary_reports_unsupported(tmp_path):
+    source_path = tmp_path / "map.png"
+    source_path.write_bytes(b"\x89PNG\r\n" + b"\x00" * 64)
+    tools, workspace = _tools_with_stored_material(
+        tmp_path,
+        source_path,
+        media_type="image/png",
+    )
+
+    result = tools.read_material({"materialId": "mat_up_1"}, workspace)
+
+    assert result["ok"] is False
+    assert result["reason"] == "unsupported_media_type"
+    assert "文本" in result.get("hint", "") or "text" in result.get("hint", "")
+
+
+def test_read_material_gbk_fallback(tmp_path):
+    source_path = tmp_path / "old.txt"
+    source_path.write_bytes("旧编码设定".encode("gbk"))
+    tools, workspace = _tools_with_stored_material(
+        tmp_path,
+        source_path,
+        media_type="text/plain",
+    )
+
+    result = tools.read_material({"materialId": "mat_up_1"}, workspace)
+
+    assert result["ok"] is True
+    assert result["text"] == "旧编码设定"
+    assert result["totalChars"] == len("旧编码设定")
+    assert result["truncated"] is False
 
 
 def test_inspect_artifact_returns_metadata_without_reading_body(tmp_path):
