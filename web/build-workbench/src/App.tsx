@@ -135,6 +135,7 @@ function WorkbenchRoute() {
           onRemoveMaterial={workbench.removeMaterial}
           onApplyPatch={workbench.applyPatch}
           onRejectPatch={workbench.rejectPatch}
+          onRemapPatch={workbench.remapPatch}
           readinessFor={workbench.readinessFor}
           onSeal={workbench.seal}
         />

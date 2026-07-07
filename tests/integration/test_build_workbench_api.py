@@ -3370,6 +3370,7 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
     ]
     for call in expected_state_calls:
         assert call in state_source
+    assert "remapPatch" in state_source
 
     assert "preview?: WorkbenchPreview;" in api_sources["api/seal.ts"]
     assert "session?: WorkbenchSession;" in api_sources["api/seal.ts"]
@@ -3387,6 +3388,7 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
     assert "mapPatchProposalViaAi(proposalId)" in state_source
     assert "workbenchCopy.doc.applyPatch" in seal_source
     assert "workbenchCopy.doc.rejectPatch" in seal_source
+    assert "workbenchCopy.doc.remapPatch" in seal_source
     assert "onUpload" in material_source
     assert "onRegisterUrl" in material_source
     assert "onAttach" in material_source

@@ -61,6 +61,7 @@ export interface WorkbenchState {
   removeMaterial: (materialId: string) => Promise<void>;
   applyPatch: (proposalId: string, productType?: ProductType) => Promise<void>;
   rejectPatch: (proposalId: string, productType?: ProductType) => Promise<void>;
+  remapPatch: (proposalId: string) => Promise<void>;
   readinessFor: (productType: ProductType) => Promise<Readiness>;
   seal: (productType: ProductType) => Promise<void>;
   clearOperationError: () => void;
@@ -333,6 +334,24 @@ export function useWorkbench(): WorkbenchState {
     [loadAll],
   );
 
+  const remapPatch = useCallback(
+    async (proposalId: string) => {
+      setOperationError("");
+      setSending(true);
+      try {
+        const accepted = await mapPatchProposalViaAi(proposalId);
+        setActiveTurnId(accepted.turnId);
+        await loadAll();
+      } catch (error) {
+        setOperationError(error instanceof Error ? error.message : String(error ?? ""));
+        throw error;
+      } finally {
+        setSending(false);
+      }
+    },
+    [loadAll],
+  );
+
   const seal = useCallback(
     async (productType: ProductType) => {
       setOperationError("");
@@ -372,6 +391,7 @@ export function useWorkbench(): WorkbenchState {
     removeMaterial,
     applyPatch,
     rejectPatch,
+    remapPatch,
     readinessFor,
     seal,
     clearOperationError: () => setOperationError(""),

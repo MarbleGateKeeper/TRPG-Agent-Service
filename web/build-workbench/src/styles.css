@@ -1529,6 +1529,30 @@ button:disabled,
   background: var(--vermilion-wash);
 }
 
+.patch-comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-3);
+  margin-top: var(--sp-3);
+}
+
+.patch-comparison section {
+  display: grid;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.patch-comparison h4 {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--fs-caption);
+  line-height: 1.4;
+}
+
+.patch-comparison p {
+  white-space: pre-wrap;
+}
+
 .operation-message {
   border: var(--line-w) solid var(--bamboo);
   border-radius: var(--r-s);
@@ -1583,6 +1607,11 @@ button:disabled,
   .workbench-actions {
     width: 100%;
     justify-content: flex-start;
+  }
+
+  .patch-comparison,
+  .material-url-form {
+    grid-template-columns: 1fr;
   }
 
   .workbench-main {

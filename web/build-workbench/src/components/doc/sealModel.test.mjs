@@ -6,6 +6,7 @@ import {
   canApplyPatch,
   canRejectPatch,
   dependencyLines,
+  patchComparison,
   readinessSummary,
   sealProductChoices,
   unboundReviewBlocks,
@@ -110,5 +111,25 @@ test("dependencyLines formats resolved package pins for the seal card", () => {
       { package: "pkg.lantern-rules", version: "0.4.0" },
     ]),
     ["雪国边境设定集 v1.2", "pkg.lantern-rules v0.4.0"],
+  );
+});
+
+test("patchComparison returns original and edited markdown when present", () => {
+  assert.deepEqual(
+    patchComparison({
+      originalMarkdown: "旧版段落",
+      authorEditedMarkdown: "新版段落",
+    }),
+    {
+      original: "旧版段落",
+      edited: "新版段落",
+    },
+  );
+  assert.deepEqual(
+    patchComparison({
+      originalMarkdown: "   ",
+      authorEditedMarkdown: null,
+    }),
+    {},
   );
 });

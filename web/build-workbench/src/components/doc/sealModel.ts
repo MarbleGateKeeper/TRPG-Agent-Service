@@ -22,6 +22,11 @@ export interface SealProductChoice {
   label: string;
 }
 
+export interface PatchComparison {
+  original?: string;
+  edited?: string;
+}
+
 export function readinessSummary(readiness: Readiness): ReadinessSummary {
   const warnings = readiness.blockers.filter((blocker) => blocker.severity === "warning").length;
   return {
@@ -63,6 +68,13 @@ export function dependencyLines(resolvedDependencies: ResolvedDependency[] = [])
     .filter(Boolean);
 }
 
+export function patchComparison(patch: Pick<PatchProposal, "originalMarkdown" | "authorEditedMarkdown">): PatchComparison {
+  return {
+    ...nonEmptyPatchText("original", patch.originalMarkdown),
+    ...nonEmptyPatchText("edited", patch.authorEditedMarkdown),
+  };
+}
+
 export function unboundReviewBlocks(reviewBlocks: ReviewBlock[], contentBlocks: ContentBlock[]): ReviewBlock[] {
   return reviewBlocks.filter(
     (review) => !contentBlocks.some((block) => reviewsForSection(block, [review]).length > 0),
@@ -101,4 +113,12 @@ function dependencyText(value: unknown): string {
     return String(value);
   }
   return "";
+}
+
+function nonEmptyPatchText(key: keyof PatchComparison, value: string | null | undefined): PatchComparison {
+  if (typeof value !== "string") {
+    return {};
+  }
+  const text = value.trim();
+  return text ? { [key]: text } : {};
 }

@@ -34,6 +34,7 @@ export interface WorkspacePaneProps {
   onRemoveMaterial: (materialId: string) => Promise<void> | void;
   onApplyPatch: (proposalId: string, productType?: ProductType) => Promise<void> | void;
   onRejectPatch: (proposalId: string, productType?: ProductType) => Promise<void> | void;
+  onRemapPatch: (proposalId: string) => Promise<void> | void;
   readinessFor: (productType: ProductType) => Promise<Readiness>;
   onSeal: (productType: ProductType) => Promise<void> | void;
 }
@@ -63,6 +64,7 @@ export default function WorkspacePane({
   onRemoveMaterial,
   onApplyPatch,
   onRejectPatch,
+  onRemapPatch,
   readinessFor,
   onSeal,
 }: WorkspacePaneProps) {
@@ -176,6 +178,7 @@ export default function WorkspacePane({
           onReviewDecision={onReviewDecision}
           onApplyPatch={onApplyPatch}
           onRejectPatch={onRejectPatch}
+          onRemapPatch={onRemapPatch}
           readinessFor={readinessFor}
           onSeal={onSeal}
         />

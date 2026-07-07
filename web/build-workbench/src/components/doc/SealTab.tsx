@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, Download, PackageCheck, X } from "lucide-react";
+import { AlertTriangle, Check, Download, PackageCheck, RefreshCw, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
   blockerLabel,
@@ -19,6 +19,7 @@ import {
   canRejectPatch,
   dependencyLines,
   formatArtifactSize,
+  patchComparison,
   readinessSummary,
   sealProductChoices,
   unboundReviewBlocks,
@@ -36,6 +37,7 @@ export interface SealTabProps {
   ) => Promise<void> | void;
   onApplyPatch: (proposalId: string, productType?: ProductType) => Promise<void> | void;
   onRejectPatch: (proposalId: string, productType?: ProductType) => Promise<void> | void;
+  onRemapPatch: (proposalId: string) => Promise<void> | void;
   readinessFor: (productType: ProductType) => Promise<Readiness>;
   onSeal: (productType: ProductType) => Promise<void> | void;
 }
@@ -48,6 +50,7 @@ export default function SealTab({
   onReviewDecision,
   onApplyPatch,
   onRejectPatch,
+  onRemapPatch,
   readinessFor,
   onSeal,
 }: SealTabProps) {
@@ -218,6 +221,7 @@ export default function SealTab({
               disabled={disabled}
               onApply={() => runAction(() => onApplyPatch(patch.id, patch.productType), workbenchCopy.doc.patchApplied)}
               onReject={() => runAction(() => onRejectPatch(patch.id, patch.productType), workbenchCopy.doc.patchRejected)}
+              onRemap={() => runAction(() => onRemapPatch(patch.id), workbenchCopy.doc.patchRemapSent)}
             />
           ))}
         </div>
@@ -263,21 +267,47 @@ function PatchRow({
   disabled,
   onApply,
   onReject,
+  onRemap,
 }: {
   patch: PatchProposal;
   disabled: boolean;
   onApply: () => void;
   onReject: () => void;
+  onRemap: () => void;
 }) {
   const changeCount = patch.structuredPatch?.length ?? 0;
+  const comparison = patchComparison(patch);
+  const canRemap = patch.status === "validation-failed" || patch.status === "stale";
   return (
     <article className={`patch-row status-${patch.status}`}>
       <div>
         <strong>{workbenchCopy.doc.patchItemTitle(sectionLabel(patch.baseDraftPath.map(String).join(".")))}</strong>
         <p>{patch.authorEditedMarkdown || patchStatusLabel[patch.status] || statusLabel(patch.status)}</p>
         <span>{changeCount ? workbenchCopy.doc.patchChangeCount(changeCount) : patchStatusLabel[patch.status] ?? statusLabel(patch.status)}</span>
+        {(comparison.original || comparison.edited) && (
+          <div className="patch-comparison">
+            {comparison.original && (
+              <section>
+                <h4>{workbenchCopy.doc.patchOriginal}</h4>
+                <p>{comparison.original}</p>
+              </section>
+            )}
+            {comparison.edited && (
+              <section>
+                <h4>{workbenchCopy.doc.patchEdited}</h4>
+                <p>{comparison.edited}</p>
+              </section>
+            )}
+          </div>
+        )}
       </div>
       <div className="patch-actions">
+        {canRemap && (
+          <button type="button" className="secondary-button" disabled={disabled} onClick={onRemap}>
+            <RefreshCw aria-hidden="true" size={16} />
+            <span>{workbenchCopy.doc.remapPatch}</span>
+          </button>
+        )}
         <button type="button" className="secondary-button" disabled={disabled || !canApplyPatch(patch)} onClick={onApply}>
           <Check aria-hidden="true" size={16} />
           <span>{workbenchCopy.doc.applyPatch}</span>
