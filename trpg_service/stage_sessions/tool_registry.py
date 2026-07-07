@@ -363,6 +363,12 @@ def _default_tool_descriptions() -> dict[str, str]:
             "Create durable table/run records and the NapCat group binding from "
             "the selected prepared bundle when the run AI decides to enter play."
         ),
+        "seal_campaign_wrapup": (
+            "Seal a confirmed campaign wrap-up from run-world after desktop "
+            "confirmation. The AI must distill durable campaign consequences, "
+            "party growth, scenario recap, and standing configuration before "
+            "calling this tool; payload is the full camp JSON plus confirmNote."
+        ),
     }
 
 DEFAULT_TOOL_DESCRIPTIONS = _default_tool_descriptions()
@@ -446,6 +452,7 @@ STAGE_SPECIFIC_TOOLS = {
         {
             "read_prepared_bundle_context",
             "read_relevant_scenario_slice",
+            "seal_campaign_wrapup",
             "select_prepared_bundle",
             "start_run_from_prepared_bundle",
         }
@@ -597,6 +604,13 @@ DEFAULT_INPUT_SCHEMAS = {
             "structuredPatch": {"type": "array", "items": {"type": "object"}},
         },
         required=["proposalId", "structuredPatch"],
+    ),
+    "seal_campaign_wrapup": object_schema(
+        {
+            "camp": {"type": "object"},
+            "confirmNote": {"type": "string"},
+        },
+        required=["camp", "confirmNote"],
     ),
     "read_stage_reference": object_schema(
         {"name": {"type": "string"}},

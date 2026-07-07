@@ -93,6 +93,7 @@ EXPECTED_STAGE_SPECIFIC_TOOLS = {
         {
             "read_prepared_bundle_context",
             "read_relevant_scenario_slice",
+            "seal_campaign_wrapup",
             "select_prepared_bundle",
             "start_run_from_prepared_bundle",
         }
@@ -110,6 +111,7 @@ EXPECTED_SCHEMA_TOOLS = {
     "save_draft_version",
     "save_draft_section",
     "import_bundle_as_draft",
+    "seal_campaign_wrapup",
     "record_playability_contract",
     "resolve_numeric",
 }

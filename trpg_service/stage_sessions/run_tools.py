@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
 
 from trpg_service.artifact_packages.addressing import prepared_session_member_id
@@ -15,11 +16,15 @@ from trpg_service.stage_sessions.artifact_visibility import artifact_visible_to_
 from trpg_service.stage_sessions.build_bundle_registration import stage_artifact_payload
 from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 from trpg_service.storage.artifact_repository import artifact_abs_path
+from trpg_service.storage.camp_package_assembly import write_camp_package
 from trpg_service.storage.db import session_scope
+from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import (
     create_run,
     create_table,
     get_artifact,
+    get_run,
+    get_table,
     upsert_napcat_binding,
     upsert_seat_binding,
 )
@@ -42,6 +47,7 @@ class RunStageTools(ToolDefinitionProviderMixin):
             "select_prepared_bundle": self.select_prepared_bundle,
             "read_prepared_bundle_context": self.read_prepared_bundle_context,
             "read_relevant_scenario_slice": self.read_relevant_scenario_slice,
+            "seal_campaign_wrapup": self.seal_campaign_wrapup,
             "start_run_from_prepared_bundle": self.start_run_from_prepared_bundle,
         }
 
@@ -272,6 +278,88 @@ class RunStageTools(ToolDefinitionProviderMixin):
         run_workspace["activeRun"] = active_run
         return {"ok": True, **active_run}
 
+    def seal_campaign_wrapup(self, request: dict, workspace: dict) -> dict:
+        group_id = self._group_id(workspace)
+        if group_id is None:
+            return {"ok": False, "reason": "missing_group_context"}
+        if self.artifact_root is None:
+            return {"ok": False, "reason": "missing_artifact_root"}
+        confirm_note = request.get("confirmNote")
+        if not isinstance(confirm_note, str) or not confirm_note.strip():
+            return {"ok": False, "reason": "missing_confirm_note"}
+        camp = request.get("camp")
+        validation_report = _validate_campaign_wrapup(camp)
+        if validation_report["status"] != "valid":
+            return {
+                "ok": False,
+                "reason": "camp_validation_failed",
+                "errors": validation_report["errors"],
+                "validationReport": validation_report,
+            }
+        active_run = _active_run_workspace(workspace)
+        if active_run is None:
+            return {"ok": False, "reason": "missing_active_run"}
+        run_id = active_run["runId"]
+        table_id = active_run["tableId"]
+        prepared_bundle_artifact_id = active_run["preparedBundleArtifactId"]
+
+        with session_scope(self.engine) as session:
+            run = get_run(session, run_id)
+            table = get_table(session, table_id)
+            if run is None or table is None:
+                return {"ok": False, "reason": "missing_active_run"}
+            previous_camp = _latest_campaign_artifact_for_group(session, group_id)
+            campaign_id = _campaign_id(camp)
+            if previous_camp is not None:
+                previous_campaign_id = _campaign_id_from_artifact(previous_camp)
+                if (
+                    previous_campaign_id is not None
+                    and previous_campaign_id != campaign_id
+                ):
+                    return {
+                        "ok": False,
+                        "reason": "campaign_id_mismatch",
+                        "expectedCampaignId": previous_campaign_id,
+                        "actualCampaignId": campaign_id,
+                    }
+            prepared_artifact = get_artifact(session, prepared_bundle_artifact_id)
+            runtime = {
+                "groupId": group_id,
+                "runId": run.id,
+                "tableId": table.id,
+                "preparedBundleArtifactId": prepared_bundle_artifact_id,
+                "preparedManifest": (
+                    prepared_artifact.manifest if prepared_artifact is not None else None
+                ),
+                "runArchiveRef": run.current_run_artifact_id,
+                "confirmNote": confirm_note.strip(),
+            }
+            artifact = write_camp_package(
+                session=session,
+                artifact_root=self.artifact_root,
+                camp=camp,
+                runtime=runtime,
+                previous_camp_artifact_id=(
+                    previous_camp.id if previous_camp is not None else None
+                ),
+                validation_report=validation_report,
+            )
+            run.status = "concluded"
+            table.status = "concluded"
+            session.flush()
+            artifact_id = artifact.id
+            camp_version_chain = _camp_version_chain(session, artifact_id)
+            artifact_payload = stage_artifact_payload(artifact)
+
+        active_run["campaignWrapupArtifactId"] = artifact_id
+        active_run["campaignWrapupArtifact"] = artifact_payload
+        active_run["status"] = "concluded"
+        return {
+            "ok": True,
+            "artifactId": artifact_id,
+            "campVersionChain": camp_version_chain,
+        }
+
     def _session_id_from_artifact(self, artifact) -> str | None:
         if artifact.kind == "artifact-package" and isinstance(artifact.manifest, dict):
             source = artifact.manifest.get("source")
@@ -374,6 +462,152 @@ class RunStageTools(ToolDefinitionProviderMixin):
             for user_id, seat_key in bindings.items()
             if str(user_id).strip() and str(seat_key).strip()
         }
+
+
+def _validate_campaign_wrapup(camp) -> dict:
+    errors = []
+    if not isinstance(camp, dict):
+        errors.append({"path": "$", "message": "camp must be an object"})
+    else:
+        required = {
+            "meta": dict,
+            "worldState": dict,
+            "party": list,
+            "scenarioLog": list,
+            "standingConfig": dict,
+        }
+        for key, expected_type in required.items():
+            value = camp.get(key)
+            if not isinstance(value, expected_type):
+                errors.append(
+                    {
+                        "path": key,
+                        "message": f"{key} must be {expected_type.__name__}",
+                    }
+                )
+        meta = camp.get("meta")
+        if isinstance(meta, dict):
+            if not isinstance(meta.get("campaignId"), str) or not meta[
+                "campaignId"
+            ].strip():
+                errors.append(
+                    {
+                        "path": "meta.campaignId",
+                        "message": "meta.campaignId must be a non-empty string",
+                    }
+                )
+            if not isinstance(meta.get("schemaVersion"), str):
+                errors.append(
+                    {
+                        "path": "meta.schemaVersion",
+                        "message": "meta.schemaVersion must be a string",
+                    }
+                )
+        world_state = camp.get("worldState")
+        if isinstance(world_state, dict):
+            if not isinstance(world_state.get("basePins"), list):
+                errors.append(
+                    {
+                        "path": "worldState.basePins",
+                        "message": "worldState.basePins must be a list",
+                    }
+                )
+            if not isinstance(world_state.get("overlay"), dict):
+                errors.append(
+                    {
+                        "path": "worldState.overlay",
+                        "message": "worldState.overlay must be an object",
+                    }
+                )
+    if errors:
+        return {
+            "status": "invalid",
+            "schema": "campaign",
+            "checks": [
+                {
+                    "name": "campaign_schema",
+                    "status": "failed",
+                    "errors": errors,
+                }
+            ],
+            "errors": errors,
+        }
+    return {
+        "status": "valid",
+        "schema": "campaign",
+        "checks": [{"name": "campaign_schema", "status": "passed"}],
+        "errors": [],
+    }
+
+
+def _active_run_workspace(workspace: dict) -> dict | None:
+    run_workspace = workspace.get("runWorkspace")
+    if not isinstance(run_workspace, dict):
+        return None
+    active_run = run_workspace.get("activeRun")
+    if not isinstance(active_run, dict):
+        return None
+    required = ("tableId", "runId", "preparedBundleArtifactId")
+    if not all(isinstance(active_run.get(key), str) and active_run[key] for key in required):
+        return None
+    return active_run
+
+
+def _latest_campaign_artifact_for_group(
+    session,
+    group_id: str,
+) -> ArtifactRecord | None:
+    records = [
+        record
+        for record in session.scalars(
+            select(ArtifactRecord).where(
+                ArtifactRecord.kind == "artifact-package",
+                ArtifactRecord.domain_type == "campaign",
+            )
+        )
+        if isinstance(record.source, dict) and record.source.get("groupId") == group_id
+    ]
+    if not records:
+        return None
+    records.sort(key=lambda record: record.created_at, reverse=True)
+    return records[0]
+
+
+def _campaign_id_from_artifact(record: ArtifactRecord) -> str | None:
+    source = record.source if isinstance(record.source, dict) else {}
+    if isinstance(source.get("campaignId"), str):
+        return source["campaignId"]
+    manifest = record.manifest if isinstance(record.manifest, dict) else {}
+    manifest_source = manifest.get("source")
+    if isinstance(manifest_source, dict) and isinstance(
+        manifest_source.get("campaignId"),
+        str,
+    ):
+        return manifest_source["campaignId"]
+    return None
+
+
+def _campaign_id(camp: dict) -> str:
+    meta = camp.get("meta") if isinstance(camp, dict) else None
+    if isinstance(meta, dict) and isinstance(meta.get("campaignId"), str):
+        return meta["campaignId"].strip()
+    return ""
+
+
+def _camp_version_chain(session, artifact_id: str) -> list[str]:
+    chain = []
+    current_id = artifact_id
+    seen = set()
+    while current_id and current_id not in seen:
+        seen.add(current_id)
+        record = session.get(ArtifactRecord, current_id)
+        if record is None or record.domain_type != "campaign":
+            break
+        chain.append(record.id)
+        source = record.source if isinstance(record.source, dict) else {}
+        previous_id = source.get("sourceArtifactId")
+        current_id = previous_id if isinstance(previous_id, str) else ""
+    return list(reversed(chain))
 
 
 def _model_visible_source_prepared_bundle(source_prepared_bundle: dict) -> dict:

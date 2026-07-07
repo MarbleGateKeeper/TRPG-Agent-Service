@@ -974,6 +974,73 @@ def test_run_state_packages_pruned_to_recent_window(
     assert current_artifact.id in {artifact.id for artifact in artifact_rows}
 
 
+def test_campaign_wrapup_run_archive_ref_exempts_run_state_from_pruning(
+    db_session,
+    artifact_root,
+    tmp_path,
+):
+    run, _artifact = create_run_from_state(db_session, tmp_path, base_run_state())
+    protected_result = register_next_run_after_turn(
+        session=db_session,
+        artifact_root=artifact_root,
+        run_id=run.id,
+        messages=[
+            {
+                "seat": "s1",
+                "channel": "public",
+                "text": "Finale",
+                "messageId": "m_finale",
+            }
+        ],
+        envelopes=[AudienceEnvelope(kind="public", text="The first finale settles.")],
+    )
+    protected_artifact = persisted_artifact(db_session, protected_result)
+    campaign_record = ArtifactRecord(
+        kind="artifact-package",
+        project_id=None,
+        path="memory://campaign-wrap",
+        sha256="4" * 64,
+        size_bytes=0,
+        validation_status="valid",
+        validation_report=None,
+        package_format_version="2.0",
+        package_kind="artifact-package",
+        domain_type="campaign",
+        stage_produced_by="run",
+        stage_handoff_to="build",
+        primary_member_id="campaign.main",
+        manifest={"domainType": "campaign"},
+        source={
+            "type": "run-world-stage",
+            "groupId": "100",
+            "runId": run.id,
+            "runArchiveRef": protected_artifact.id,
+        },
+    )
+    add_artifact(db_session, campaign_record)
+
+    for turn in range(2, 14):
+        result = register_next_run_after_turn(
+            session=db_session,
+            artifact_root=artifact_root,
+            run_id=run.id,
+            messages=[
+                {
+                    "seat": "s1",
+                    "channel": "public",
+                    "text": f"Turn {turn}",
+                    "messageId": f"m_after_finale_{turn}",
+                }
+            ],
+            envelopes=[AudienceEnvelope(kind="public", text=f"Outcome {turn}")],
+        )
+        assert result is not None
+
+    protected_after_prune = get_artifact(db_session, protected_artifact.id)
+    assert protected_after_prune is not None
+    assert _resolve_test_artifact_path(protected_after_prune.path).exists()
+
+
 def test_nested_allowed_append_lists_are_compacted_with_audit_member(
     db_session,
     artifact_root,

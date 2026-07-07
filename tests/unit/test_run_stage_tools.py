@@ -639,6 +639,142 @@ def add_prepared_package_artifact(
         ).id
 
 
+def minimal_campaign_wrapup(campaign_id: str = "camp_dragon-gate") -> dict:
+    return {
+        "meta": {
+            "campaignId": campaign_id,
+            "schemaVersion": "0.1",
+            "backgroundStack": [],
+        },
+        "worldState": {"basePins": [], "overlay": {}},
+        "party": [{"id": "pc_1", "name": "灰羽", "stats": {}}],
+        "scenarioLog": [
+            {
+                "scenarioId": "dragon-gate",
+                "status": "played",
+                "recap": "首局收官。",
+            }
+        ],
+        "standingConfig": {"safety": {"stopSignal": "暂停"}},
+    }
+
+
+def started_run_workspace(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-wrap.db'}")
+    create_tables(engine)
+    prepared_path, manifest = write_prepared_session_package(
+        tmp_path / "dragon-gate.artifact-package.zip"
+    )
+    prepared_id = add_prepared_package_artifact(engine, prepared_path, manifest)
+    workspace = {
+        "_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"},
+        "runWorkspace": {
+            "sourcePreparedBundle": {
+                "artifactId": prepared_id,
+                "path": str(prepared_path),
+            }
+        },
+    }
+    artifact_root = tmp_path / "artifacts"
+    tools = RunStageTools(engine, artifact_root=artifact_root)
+    start_result = tools.start_run_from_prepared_bundle({}, workspace)
+    assert start_result["ok"] is True
+    return engine, tools, workspace, artifact_root
+
+
+def test_seal_campaign_wrapup_writes_and_registers_camp_package(tmp_path):
+    engine, tools, workspace, artifact_root = started_run_workspace(tmp_path)
+
+    result = tools.seal_campaign_wrapup(
+        {"camp": minimal_campaign_wrapup(), "confirmNote": "桌面确认收官。"},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["campVersionChain"] == [result["artifactId"]]
+    with session_scope(engine) as session:
+        active_run = workspace["runWorkspace"]["activeRun"]
+        record = session.get(ArtifactRecord, result["artifactId"])
+        run = get_run(session, active_run["runId"])
+        table = get_table(session, active_run["tableId"])
+        current_run_artifact_id = run.current_run_artifact_id
+        record_snapshot = {
+            "kind": record.kind,
+            "domainType": record.domain_type,
+            "stageProducedBy": record.stage_produced_by,
+            "stageHandoffTo": record.stage_handoff_to,
+            "source": record.source,
+            "path": record.path,
+            "runStatus": run.status,
+            "tableStatus": table.status,
+            "currentRunArtifactId": current_run_artifact_id,
+        }
+    assert record_snapshot["kind"] == "artifact-package"
+    assert record_snapshot["domainType"] == "campaign"
+    assert record_snapshot["stageProducedBy"] == "run"
+    assert record_snapshot["stageHandoffTo"] == "build"
+    assert record_snapshot["source"]["type"] == "run-world-stage"
+    assert record_snapshot["source"]["groupId"] == "100"
+    assert record_snapshot["source"]["runArchiveRef"] == record_snapshot[
+        "currentRunArtifactId"
+    ]
+    assert record_snapshot["runStatus"] == "concluded"
+    assert record_snapshot["tableStatus"] == "concluded"
+
+    reader = ArtifactPackageReader(artifact_root / record_snapshot["path"])
+    manifest = reader.manifest().to_json_dict()
+    members = {member.id: member for member in reader.all_members()}
+    assert manifest["domainType"] == "campaign"
+    assert manifest["stage"] == {"producedBy": "run", "handoffTo": "build"}
+    assert manifest["primaryMemberId"] == "campaign.main"
+    assert manifest["source"]["runArchiveRef"] == record_snapshot["currentRunArtifactId"]
+    assert {member.role for member in members.values()} >= {
+        "campaign",
+        "provenance",
+        "validation-report",
+    }
+
+
+def test_seal_campaign_wrapup_requires_confirm_and_valid_schema(tmp_path):
+    _engine, tools, workspace, _artifact_root = started_run_workspace(tmp_path)
+
+    missing_confirm = tools.seal_campaign_wrapup(
+        {"camp": minimal_campaign_wrapup()},
+        workspace,
+    )
+    bad_campaign = dict(minimal_campaign_wrapup())
+    bad_campaign.pop("party")
+    invalid = tools.seal_campaign_wrapup(
+        {"camp": bad_campaign, "confirmNote": "ok"},
+        workspace,
+    )
+
+    assert missing_confirm == {"ok": False, "reason": "missing_confirm_note"}
+    assert invalid["ok"] is False
+    assert invalid["reason"] == "camp_validation_failed"
+    assert invalid["errors"]
+
+
+def test_seal_campaign_wrapup_chains_previous_camp(tmp_path):
+    engine, tools, workspace, _artifact_root = started_run_workspace(tmp_path)
+
+    first = tools.seal_campaign_wrapup(
+        {"camp": minimal_campaign_wrapup(), "confirmNote": "ok"},
+        workspace,
+    )
+    second = tools.seal_campaign_wrapup(
+        {"camp": minimal_campaign_wrapup(), "confirmNote": "ok"},
+        workspace,
+    )
+
+    assert first["ok"] is True
+    assert second["ok"] is True
+    assert second["campVersionChain"] == [first["artifactId"], second["artifactId"]]
+    with session_scope(engine) as session:
+        record = session.get(ArtifactRecord, second["artifactId"])
+        assert record.source["sourceArtifactId"] == first["artifactId"]
+
+
 def test_select_prepared_bundle_hides_v1_package_without_visibility_source(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-tools.db'}")
     create_tables(engine)

@@ -513,14 +513,32 @@ def _prune_run_state_artifacts(
         if Path(record.path).parent.name == run_id
     ]
     candidates.sort(key=_run_state_package_sort_key, reverse=True)
+    protected_artifact_ids = _campaign_run_archive_refs(session)
     for record in candidates[keep:]:
         if record.id == current_artifact_id:
+            continue
+        if record.id in protected_artifact_ids:
             continue
         try:
             artifact_abs_path(record, artifact_root).unlink(missing_ok=True)
         except OSError:
             logger.warning("run-state prune could not unlink %s", record.path)
         session.delete(record)
+
+
+def _campaign_run_archive_refs(session: Session) -> set[str]:
+    protected = set()
+    for record in session.scalars(
+        select(ArtifactRecord).where(
+            ArtifactRecord.kind == "artifact-package",
+            ArtifactRecord.domain_type == "campaign",
+        )
+    ):
+        source = record.source if isinstance(record.source, dict) else {}
+        run_archive_ref = source.get("runArchiveRef")
+        if isinstance(run_archive_ref, str) and run_archive_ref:
+            protected.add(run_archive_ref)
+    return protected
 
 
 def _run_state_package_sort_key(record: ArtifactRecord) -> tuple[int, datetime]:
