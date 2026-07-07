@@ -99,7 +99,7 @@ def _write_camp_package(
             "provenance.run",
             "content/provenance-run.json",
             "provenance",
-            "Run and prepared-bundle provenance for this campaign wrap-up.",
+            "Run and prepared-session provenance for this campaign wrap-up.",
             audiences=_audit_group_audiences(),
         ),
         _package_member(
