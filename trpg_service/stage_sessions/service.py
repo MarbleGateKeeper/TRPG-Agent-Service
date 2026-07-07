@@ -58,6 +58,7 @@ from trpg_service.stage_sessions.types import (
     StageToolRequest,
     StageToolResult,
 )
+from trpg_service.texts import BUILD_WORKBENCH_WITHHELD_PLACEHOLDER
 
 logger = logging.getLogger(__name__)
 
@@ -477,11 +478,12 @@ class StageSessionService:
                     native_tool_calls=_model_response_has_native_tool_calls(response),
                 )
                 await self._persist_workspace(stage_session_id, state)
-        result = self._result_from_model_response(
+        result = await self._result_from_model_response(
             stage_session_id,
-            inbound.stage,
+            inbound,
             response.text,
             state,
+            tool_results,
             native_parse_failure=_model_response_has_native_tool_parse_failure(
                 response
             ),
@@ -1046,30 +1048,114 @@ class StageSessionService:
             + "\n\n"
         )
 
-    def _result_from_model_response(
+    async def _result_from_model_response(
         self,
         stage_session_id: str | None,
-        stage: str,
+        inbound: StageInbound,
         text: str,
         state: StageSessionCallState,
+        tool_results: list[StageToolResult],
         *,
         native_parse_failure: bool = False,
         native_tool_calls: bool = False,
+        allow_final_text_retry: bool = True,
     ) -> StageSessionResult:
+        stage = inbound.stage
         if native_parse_failure or native_tool_calls:
+            if allow_final_text_retry:
+                retry_result = await self._final_text_retry(
+                    stage_session_id,
+                    inbound,
+                    state,
+                    tool_results,
+                )
+                if retry_result is not None:
+                    return retry_result
             return self._withheld_model_output_result(stage_session_id, stage, state)
         if stage_tool_parse_failure(text) is not None:
+            if allow_final_text_retry:
+                retry_result = await self._final_text_retry(
+                    stage_session_id,
+                    inbound,
+                    state,
+                    tool_results,
+                )
+                if retry_result is not None:
+                    return retry_result
             return self._withheld_model_output_result(stage_session_id, stage, state)
         if has_control_json_keys(text):
+            if allow_final_text_retry:
+                retry_result = await self._final_text_retry(
+                    stage_session_id,
+                    inbound,
+                    state,
+                    tool_results,
+                )
+                if retry_result is not None:
+                    return retry_result
             return self._withheld_model_output_result(stage_session_id, stage, state)
         structured_result = parse_delivery_result(text, state.workspace)
         if structured_result is None:
             safe_text = safe_player_text(text)
             if safe_text is None:
+                if allow_final_text_retry:
+                    retry_result = await self._final_text_retry(
+                        stage_session_id,
+                        inbound,
+                        state,
+                        tool_results,
+                    )
+                    if retry_result is not None:
+                        return retry_result
                 return self._withheld_model_output_result(stage_session_id, stage, state)
             return StageSessionResult(public_replies=[safe_text])
         self._record_delivery_plan(stage_session_id, stage, structured_result, state)
         return structured_result
+
+    async def _final_text_retry(
+        self,
+        stage_session_id: str | None,
+        inbound: StageInbound,
+        state: StageSessionCallState,
+        tool_results: list[StageToolResult],
+    ) -> StageSessionResult | None:
+        retry_tool_result = _final_text_retry_result()
+        retry_tool_results = [*tool_results, retry_tool_result]
+        self._record_tool_result(
+            stage_session_id,
+            inbound.stage,
+            retry_tool_result,
+            state,
+        )
+        await self._persist_workspace(stage_session_id, state)
+        response = await self._complete_model(
+            stage_session_id,
+            inbound,
+            self._messages_for_inbound(inbound, retry_tool_results, state),
+        )
+        if response is None:
+            return None
+        native_parse_failure = _model_response_has_native_tool_parse_failure(response)
+        native_tool_calls = _model_response_has_native_tool_calls(response)
+        self._record_model_response(
+            stage_session_id,
+            inbound.stage,
+            response.text,
+            state,
+            native_parse_failure=native_parse_failure,
+            native_tool_calls=native_tool_calls,
+        )
+        await self._persist_workspace(stage_session_id, state)
+        return await self._result_from_model_response(
+            stage_session_id,
+            inbound,
+            response.text,
+            state,
+            retry_tool_results,
+            native_parse_failure=native_parse_failure,
+            native_tool_calls=native_tool_calls,
+            allow_final_text_retry=False,
+        )
 
     def _withheld_model_output_result(
         self,
@@ -1093,9 +1179,7 @@ class StageSessionService:
         state.recent_events = state.recent_events[-self.recent_event_limit :]
         self._persist_event(stage_session_id, "withheld-model-output", payload)
         return StageSessionResult(
-            public_replies=[
-                "我正在继续整理这段内容，请稍等。"
-            ]
+            public_replies=[BUILD_WORKBENCH_WITHHELD_PLACEHOLDER]
         )
 
     def _record_delivery_plan(
@@ -1171,6 +1255,23 @@ def _tool_budget_exhausted_result() -> StageToolResult:
                 "Tool budget for this message is exhausted. Reply to the user "
                 "with your best final answer from what you already know; "
                 "remaining tool work can continue on the next message."
+            ),
+        },
+    )
+
+
+def _final_text_retry_result() -> StageToolResult:
+    return StageToolResult(
+        tool="final_text_retry",
+        request_id="plain_text_final",
+        status="error",
+        payload={
+            "requestId": "plain_text_final",
+            "status": "error",
+            "code": "final_text_retry_required",
+            "message": (
+                "plain Chinese text only; summarize what you did and what you need "
+                "from the author"
             ),
         },
     )

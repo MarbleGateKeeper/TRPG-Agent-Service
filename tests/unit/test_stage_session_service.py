@@ -21,6 +21,7 @@ from trpg_service.storage.repositories import (
     get_or_create_stage_session,
     list_stage_session_events,
 )
+from trpg_service.texts import BUILD_WORKBENCH_WITHHELD_PLACEHOLDER
 
 
 class SequentialModelResponseProvider:
@@ -677,7 +678,65 @@ async def test_native_tool_calls_in_final_response_withheld():
             "note": "first note",
         }
     ]
-    assert result.public_replies == ["我正在继续整理这段内容，请稍等。"]
+    assert result.public_replies == [BUILD_WORKBENCH_WITHHELD_PLACEHOLDER]
+    assert any(event["kind"] == "withheld-model-output" for event in service.events)
+
+
+async def test_withheld_final_gets_one_plain_text_retry():
+    provider = SequentialProvider(
+        [
+            '{"toolRequests":[]}',
+            "整理好了。",
+        ]
+    )
+    service = InMemoryStageSessionService(provider=provider)
+
+    result = await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+            message_id="web_withheld_retry",
+            text="继续整理",
+            raw={"source": "build-workbench"},
+        )
+    )
+
+    assert result.public_replies == ["整理好了。"]
+    assert len(provider.requests) == 2
+    retry_prompt = json.dumps(provider.requests[1].messages, ensure_ascii=False)
+    assert (
+        "plain Chinese text only; summarize what you did and what you need from the author"
+        in retry_prompt
+    )
+    assert not any(event["kind"] == "withheld-model-output" for event in service.events)
+
+
+async def test_double_withheld_uses_honest_placeholder():
+    provider = SequentialProvider(
+        [
+            '{"toolRequests":[]}',
+            '{"toolRequests":[]}',
+        ]
+    )
+    service = InMemoryStageSessionService(provider=provider)
+
+    result = await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+            message_id="web_double_withheld",
+            text="继续整理",
+            raw={"source": "build-workbench"},
+        )
+    )
+
+    assert result.public_replies == [BUILD_WORKBENCH_WITHHELD_PLACEHOLDER]
+    assert "请再发一句" in result.public_replies[0]
+    assert len(provider.requests) == 2
     assert any(event["kind"] == "withheld-model-output" for event in service.events)
 
 

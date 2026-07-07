@@ -54,6 +54,9 @@ BUILD_WORKBENCH_UNKNOWN_TOOL_STEP_LABEL = "执行了一步整理"
 BUILD_WORKBENCH_TURN_FAILED_MESSAGE = "这次处理没有完成,请重新发送这句话。"
 BUILD_WORKBENCH_TURN_INTERRUPTED_MESSAGE = "这次处理被打断了,请重新发送这句话。"
 BUILD_WORKBENCH_SEALED_ENTRY_TEXT = "封包完成,成果已在下载区。"
+BUILD_WORKBENCH_WITHHELD_PLACEHOLDER = (
+    "这一轮我没能把结果整理成能给你看的话。请再发一句,我会接着做。"
+)
 NAPCAT_UNBOUND_PRIVATE_GUIDANCE = (
     "我还没有和你建立跑团上下文。请先在群里使用 /prepare world 参与准备，"
     "或在开团后使用 /enter world 进入跑团，再来私聊我。"
