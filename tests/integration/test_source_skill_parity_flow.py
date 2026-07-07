@@ -19,6 +19,7 @@ from trpg_service.stage_sessions.build_ledger_tools import StageBuildLedgerTools
 from trpg_service.stage_sessions.build_tools import StageBuildTools
 from trpg_service.stage_sessions.prepare_bundle_tools import StagePrepareBundleTools
 from trpg_service.stage_sessions.prepare_draft_tools import StagePrepareDraftTools
+from trpg_service.texts import prepare_seal_notification
 
 
 class PurposeSequencedProvider:
@@ -887,9 +888,11 @@ def test_source_skill_parity_flow_uses_ai_led_stage_sessions_and_real_artifact_h
             )
         )
         prepared = receive_stage_entry_output(websocket)
-        prepared_artifact_id = app.state.stage_session_service.workspace[
+        sealed_prepared_bundle = app.state.stage_session_service.workspace[
             "prepareWorkspace"
-        ]["sealedPreparedBundle"]["artifactId"]
+        ]["sealedPreparedBundle"]
+        prepared_artifact_id = sealed_prepared_bundle["artifactId"]
+        prepare_notification = websocket.receive_json()
 
         provider.responses_by_purpose["run-world"] = run_world_responses(
             prepared_artifact_id
@@ -918,6 +921,10 @@ def test_source_skill_parity_flow_uses_ai_led_stage_sessions_and_real_artifact_h
     assert "创世织机" in seal_notification["params"]["message"]
     assert "Dragon Gate" in seal_notification["params"]["message"]
     assert prepared["action"] == "send_group_msg"
+    assert prepare_notification["action"] == "send_group_msg"
+    assert prepare_notification["params"]["message"] == prepare_seal_notification(
+        sealed_prepared_bundle["manifest"]["title"]
+    )
     assert entered["action"] == "send_group_msg"
     assert [request.purpose for request in provider.requests] == [
         "build-world",
