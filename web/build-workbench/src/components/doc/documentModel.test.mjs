@@ -94,6 +94,29 @@ test("sectionDisplayTitle prefers Chinese translation over backend titles", asyn
   assert.equal(sectionDisplayTitle("scenes", "Scenes"), "场景");
 });
 
+test("candidateEntriesFromBlock recognizes candidate list sections", async () => {
+  const { candidateEntriesFromBlock } = await import("./documentModel.ts");
+  const candidateBlock = {
+    ...block,
+    section: "arcCandidates",
+    content: [
+      { id: "a", label: "观景者之路", pitch: "自由穿行战场。", bestFor: "游览感" },
+      { label: "洛基的裂冠", pitch: "更强化互动。" },
+    ],
+  };
+  const entries = candidateEntriesFromBlock(candidateBlock);
+  assert.equal(entries.length, 2);
+  assert.equal(entries[0].label, "观景者之路");
+  assert.equal(entries[0].pitch, "自由穿行战场。");
+  assert.deepEqual(entries[0].fields, [{ label: "适合谁", text: "游览感" }]);
+  assert.equal(candidateEntriesFromBlock(block), null);
+  assert.equal(candidateEntriesFromBlock({ ...block, section: "arcCandidates", content: [] }), null);
+  assert.equal(
+    candidateEntriesFromBlock({ ...block, section: "arcCandidates", content: [{ pitch: "无标签" }] }),
+    null,
+  );
+});
+
 test("fieldBlocksFromContent separates backstage fields from author-facing ones", () => {
   const content = {
     premise: "边境的雪一直下。",

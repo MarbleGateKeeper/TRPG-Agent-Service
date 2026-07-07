@@ -6,6 +6,13 @@ export interface FieldBlock {
   text: string;
 }
 
+export interface CandidateEntry {
+  id?: string;
+  label: string;
+  pitch?: string;
+  fields: FieldBlock[];
+}
+
 export function sectionDisplayTitle(section: string, fallbackTitle?: string | null): string {
   const label = sectionLabel(section);
   if (label !== section) {
@@ -86,6 +93,36 @@ export function stringifySectionContent(value: unknown): string {
   }
 
   return enumValueLabel(String(value ?? ""));
+}
+
+export function candidateEntriesFromBlock(block: ContentBlock): CandidateEntry[] | null {
+  if (!/candidates$/i.test(block.section)) {
+    return null;
+  }
+  const content = block.content;
+  if (!Array.isArray(content) || content.length === 0) {
+    return null;
+  }
+  const entries: CandidateEntry[] = [];
+  for (const item of content) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      return null;
+    }
+    const record = item as Record<string, unknown>;
+    const label = typeof record.label === "string" && record.label.trim() ? record.label.trim() : null;
+    if (!label) {
+      return null;
+    }
+    entries.push({
+      id: typeof record.id === "string" ? record.id : undefined,
+      label,
+      pitch: typeof record.pitch === "string" && record.pitch.trim() ? record.pitch : undefined,
+      fields: Object.entries(record)
+        .filter(([key]) => !["id", "label", "pitch"].includes(key))
+        .map(([key, value]) => ({ label: sectionLabel(key), text: stringifySectionContent(value) })),
+    });
+  }
+  return entries;
 }
 
 export interface FieldBlockSplit {

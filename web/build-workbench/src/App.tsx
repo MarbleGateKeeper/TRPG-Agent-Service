@@ -112,6 +112,7 @@ function WorkbenchRoute() {
           onMaterialsSeen={() => setMaterialsDirty(false)}
           onContextsChange={(updater) => setComposerContexts((current) => updater(current))}
           onReviewDecision={workbench.recordReviewDecision}
+          onPickCandidate={(label) => workbench.sendMessage(workbenchCopy.doc.pickCandidateMessage(label))}
           onCreatePatch={workbench.createSectionPatch}
           onUploadMaterial={async (file) => {
             const material = await workbench.uploadMaterial(file);

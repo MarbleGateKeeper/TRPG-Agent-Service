@@ -24,6 +24,7 @@ export interface WorkspacePaneProps {
     decision: Extract<ReviewDecisionLabel, "accepted" | "edited" | "rejected">,
     productType?: ProductType,
   ) => Promise<void> | void;
+  onPickCandidate: (label: string) => void;
   onCreatePatch: (reviewBlockId: string, authorEditedMarkdown: string, productType?: ProductType) => Promise<void> | void;
   onUploadMaterial: (file: File) => Promise<MaterialItem>;
   onAttachMaterial: (materialId: string) => Promise<void> | void;
@@ -49,6 +50,7 @@ export default function WorkspacePane({
   onMaterialsSeen,
   onContextsChange,
   onReviewDecision,
+  onPickCandidate,
   onCreatePatch,
   onUploadMaterial,
   onAttachMaterial,
@@ -135,6 +137,7 @@ export default function WorkspacePane({
             onDiscussReview={(review) =>
               onContextsChange((current) => addContext(current, { kind: "review", id: review.id, title: review.title }))
             }
+            onPickCandidate={onPickCandidate}
             onDecision={onReviewDecision}
             onCreatePatch={onCreatePatch}
           />
