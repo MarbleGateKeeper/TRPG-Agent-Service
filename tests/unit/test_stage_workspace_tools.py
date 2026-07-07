@@ -764,6 +764,45 @@ def test_save_draft_section_errors_carry_usage_hint():
     )["reason"] == "draft_not_found"
 
 
+def test_read_draft_section_returns_directory_without_path():
+    tools = StageWorkspaceTools()
+    workspace = _seeded_workspace()
+    result = tools.read_draft_section({"draftId": "draft_1"}, workspace)
+    assert result["ok"] is True
+    directory = {entry["key"]: entry for entry in result["directory"]}
+    assert directory["premise"]["type"] == "str"
+    assert directory["scenes"]["type"] == "list"
+    assert directory["scenes"]["length"] == 2
+    assert all("chars" in entry for entry in result["directory"])
+    assert "content" not in result
+
+
+def test_read_draft_section_returns_subtree_for_path():
+    tools = StageWorkspaceTools()
+    workspace = _seeded_workspace()
+    result = tools.read_draft_section(
+        {"draftId": "draft_1", "sectionPath": "scenes.1"}, workspace
+    )
+    assert result["ok"] is True
+    assert result["value"] == {"title": "大厦"}
+
+
+def test_read_draft_section_errors():
+    tools = StageWorkspaceTools()
+    workspace = _seeded_workspace()
+    assert tools.read_draft_section({}, workspace)["reason"] == "missing_draft_id"
+    bad = tools.read_draft_section(
+        {"draftId": "draft_1", "sectionPath": "no.such"}, workspace
+    )
+    assert bad["reason"] == "invalid_section_path"
+    assert "directory" in bad["hint"] or "sectionPath" in bad["hint"]
+    pruned_ws = {"draftVersions": [{"id": "draft_1", "draftType": "scenario", "version": 1}]}
+    assert (
+        tools.read_draft_section({"draftId": "draft_1"}, pruned_ws)["reason"]
+        == "draft_content_pruned"
+    )
+
+
 async def test_persisted_recent_events_are_injected_into_followup_model_prompt(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-events.db'}")
     create_tables(engine)

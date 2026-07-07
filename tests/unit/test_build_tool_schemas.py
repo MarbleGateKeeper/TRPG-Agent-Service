@@ -32,3 +32,5 @@ def test_record_build_confirmation_declares_required_fields():
 def test_draft_section_tools_declare_input_schemas():
     save = DEFAULT_INPUT_SCHEMAS["save_draft_section"]
     assert save["required"] == ["draftId", "sectionPath"]
+    read = DEFAULT_INPUT_SCHEMAS["read_draft_section"]
+    assert read["required"] == ["draftId"]

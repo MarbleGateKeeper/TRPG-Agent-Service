@@ -40,6 +40,11 @@ def _default_tool_descriptions() -> dict[str, str]:
             "Prefer this over full save_*_draft calls when revising "
             "existing content."
         ),
+        "read_draft_section": (
+            "Read one section subtree of the latest draft by dot path, or "
+            "the section directory (keys, types, sizes) when sectionPath is "
+            "omitted. Prefer this over read_draft_version for large drafts."
+        ),
         "register_authoring_material": (
             "Add an author-provided text, URL, artifact, or note to the material "
             "index without deciding its creative meaning for the user."
@@ -394,6 +399,7 @@ STAGE_SPECIFIC_TOOLS = {
             "record_rule_package_verification_report",
             "list_patch_proposals",
             "map_patch_proposal",
+            "read_draft_section",
             "save_draft_section",
             "save_background_package_draft",
             "save_rule_package_draft",
@@ -609,6 +615,10 @@ DEFAULT_INPUT_SCHEMAS = {
             "sourceEventIds": {"type": "array", "items": {"type": "string"}},
         },
         required=["draftId", "sectionPath"],
+    ),
+    "read_draft_section": object_schema(
+        {"draftId": {"type": "string"}, "sectionPath": {"type": "string"}},
+        required=["draftId"],
     ),
     "record_playability_contract": object_schema(
         {

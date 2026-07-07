@@ -1,3 +1,4 @@
+import json
 from copy import deepcopy
 from dataclasses import dataclass
 from uuid import uuid4
@@ -27,6 +28,7 @@ class StageWorkspaceTools(ToolDefinitionProviderMixin):
             "save_draft_version": self.save_draft_version,
             "save_draft_section": self.save_draft_section,
             "read_draft_version": self.read_draft_version,
+            "read_draft_section": self.read_draft_section,
             "register_authoring_material": self.register_authoring_material,
             "record_workspace_note": self.record_workspace_note,
         }
@@ -155,6 +157,35 @@ class StageWorkspaceTools(ToolDefinitionProviderMixin):
             return {"ok": True, "draft": draft}
         return {"ok": False, "reason": "draft_not_found", "draftId": draft_id}
 
+    def read_draft_section(self, request: dict, workspace: dict) -> dict:
+        draft_id = _request_string(request, "draftId")
+        if draft_id is None:
+            return _read_section_usage_error("missing_draft_id")
+        draft = latest_draft_by_id(draft_versions(workspace), draft_id)
+        if draft is None:
+            return {"ok": False, "reason": "draft_not_found", "draftId": draft_id}
+        if "content" not in draft:
+            return _read_section_usage_error("draft_content_pruned")
+        content = draft.get("content")
+        section_path = _request_string(request, "sectionPath")
+        if section_path is None:
+            return {
+                "ok": True,
+                "draftId": draft["id"],
+                "version": draft.get("version"),
+                "directory": _content_directory(content),
+            }
+        value, error = _section_value(content, section_path)
+        if error is not None:
+            return _read_section_usage_error(error)
+        return {
+            "ok": True,
+            "draftId": draft["id"],
+            "version": draft.get("version"),
+            "sectionPath": section_path,
+            "value": deepcopy(value),
+        }
+
     def register_authoring_material(self, request: dict, workspace: dict) -> dict:
         material = request.get("material")
         if not isinstance(material, dict):
@@ -250,6 +281,53 @@ def _list_index(segment: str, length: int, *, allow_append: bool) -> int | None:
     index = int(segment)
     limit = length + 1 if allow_append else length
     return index if index < limit else None
+
+
+_READ_SECTION_USAGE_HINT = (
+    "read_draft_section requires draftId; omit sectionPath to get the "
+    "section directory (keys, types, sizes), or pass a dot path like "
+    "'scenes.1' to read one subtree. Only the latest version is readable."
+)
+
+
+def _read_section_usage_error(reason: str) -> dict:
+    return {"ok": False, "reason": reason, "hint": _READ_SECTION_USAGE_HINT}
+
+
+def _content_directory(content) -> list[dict]:
+    if not isinstance(content, dict):
+        return [
+            {
+                "key": "(content)",
+                "type": type(content).__name__,
+                "chars": len(json.dumps(content, ensure_ascii=False)),
+            }
+        ]
+    directory: list[dict] = []
+    for key, value in content.items():
+        entry = {
+            "key": key,
+            "type": type(value).__name__,
+            "chars": len(json.dumps(value, ensure_ascii=False)),
+        }
+        if isinstance(value, dict):
+            entry["childKeys"] = list(value.keys())[:20]
+        elif isinstance(value, list):
+            entry["length"] = len(value)
+        directory.append(entry)
+    return directory
+
+
+def _section_value(content, section_path: str):
+    node = content
+    for segment in [seg for seg in section_path.split(".") if seg]:
+        if isinstance(node, dict) and segment in node:
+            node = node[segment]
+        elif isinstance(node, list) and segment.isdigit() and int(segment) < len(node):
+            node = node[int(segment)]
+        else:
+            return None, "invalid_section_path"
+    return node, None
 
 
 def latest_draft_by_id(
