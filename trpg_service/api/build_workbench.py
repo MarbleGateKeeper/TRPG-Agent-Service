@@ -253,6 +253,20 @@ def _text(value) -> str | None:
     return value or None
 
 
+def _selected_option(value) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    if not all(isinstance(key, str) for key in value):
+        return None
+    selected = {}
+    for key in ("sourceTurnId", "optionId", "label"):
+        item = _text(value.get(key))
+        if item is None:
+            return None
+        selected[key] = item
+    return selected
+
+
 def _validated_material_url(value) -> str:
     url = _text(value)
     if url is None or any(character.isspace() for character in url):
@@ -1295,6 +1309,7 @@ async def _run_workbench_turn(
     selected_review_block_id: str | None,
     selected_patch_proposal_id: str | None,
     selected_material_ids: list[str],
+    selected_option: dict | None,
     pasted_material_id: str | None,
     correlation_id: str,
 ) -> None:
@@ -1310,6 +1325,7 @@ async def _run_workbench_turn(
             selected_review_block_id=selected_review_block_id,
             selected_patch_proposal_id=selected_patch_proposal_id,
             selected_material_ids=selected_material_ids,
+            selected_option=selected_option,
             pasted_material_id=pasted_material_id,
             correlation_id=correlation_id,
             message_id=turn_id,
@@ -1423,6 +1439,7 @@ async def send_message(request: Request):
     selected_material_ids = [
         item for item in _list(payload.get("selectedMaterialIds")) if isinstance(item, str)
     ]
+    selected_option = _selected_option(payload.get("selectedOption"))
     logger.info(
         "build_workbench_message_received stageSessionId=%s groupId=%s ownerUserId=%s "
         "correlationId=%s turnId=%s textChars=%s selectedReviewBlockId=%s selectedMaterialCount=%s",
@@ -1436,17 +1453,20 @@ async def send_message(request: Request):
         len(selected_material_ids),
     )
     runtime = _runtime_from_request(request)
+    accepted_payload = {
+        "turnId": turn_id,
+        "text": text,
+        "selectedReviewBlockId": selected_review_block_id,
+        "selectedPatchProposalId": selected_patch_proposal_id,
+        "selectedMaterialIds": selected_material_ids,
+    }
+    if selected_option is not None:
+        accepted_payload["selectedOption"] = selected_option
     accepted = _append_workbench_event(
         runtime.engine,
         context.stage_session_id,
         "workbench-turn-accepted",
-        {
-            "turnId": turn_id,
-            "text": text,
-            "selectedReviewBlockId": selected_review_block_id,
-            "selectedPatchProposalId": selected_patch_proposal_id,
-            "selectedMaterialIds": selected_material_ids,
-        },
+        accepted_payload,
     )
     pasted_material_id = None
     if len(text) > _LONG_PASTE_MATERIAL_THRESHOLD:
@@ -1480,6 +1500,7 @@ async def send_message(request: Request):
             selected_review_block_id=selected_review_block_id,
             selected_patch_proposal_id=selected_patch_proposal_id,
             selected_material_ids=selected_material_ids,
+            selected_option=selected_option,
             pasted_material_id=pasted_material_id,
             correlation_id=correlation_id,
         )

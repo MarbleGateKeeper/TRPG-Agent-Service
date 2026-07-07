@@ -1306,6 +1306,7 @@ def test_message_endpoint_targets_existing_stage_session(tmp_path, monkeypatch):
             "selected_review_block_id": "rb:scenario:premise",
             "selected_patch_proposal_id": None,
             "selected_material_ids": ["mat_1"],
+            "selected_option": None,
             "pasted_material_id": None,
             "correlation_id": correlation_id,
             "message_id": turn["turnId"],
@@ -1339,6 +1340,38 @@ def test_message_endpoint_passes_selected_patch_proposal_id(tmp_path, monkeypatc
     )
 
     assert calls[0]["selected_patch_proposal_id"] == "patch_abc"
+
+
+def test_selected_option_flows_into_inbound_raw(tmp_path):
+    client = owner_cookie_client(tmp_path)
+    provider = StaticProvider("收到。")
+    client.app.state.stage_session_service.provider = provider
+
+    selected = {
+        "sourceTurnId": "web_prev",
+        "optionId": "mid-三幕中篇",
+        "label": "三幕中篇:前夜、战时、战后余波",
+    }
+    send_message_and_wait(
+        client,
+        {"text": "我选:三幕中篇", "selectedOption": selected},
+    )
+
+    with session_scope(client.app.state.engine) as session:
+        events = [
+            (event.kind, deepcopy(event.payload))
+            for event in list_stage_session_events(session, "stg_workbench_api")
+        ]
+    accepted = next(payload for kind, payload in events if kind == "workbench-turn-accepted")
+    assert accepted["selectedOption"] == selected
+    inbound = next(payload for kind, payload in events if kind == "inbound")
+    assert inbound["raw"]["selectedOption"] == selected
+    stage_inbound_prompt = next(
+        message["content"]
+        for message in provider.requests[0].messages
+        if "STAGE_INBOUND" in message.get("content", "")
+    )
+    assert "mid-三幕中篇" in stage_inbound_prompt
 
 
 def test_message_endpoint_logs_processing_summary_without_token(

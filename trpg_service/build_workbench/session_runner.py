@@ -21,6 +21,7 @@ class BuildWorkbenchSessionRunner:
         selected_review_block_id: str | None = None,
         selected_patch_proposal_id: str | None = None,
         selected_material_ids: list[str] | None = None,
+        selected_option: dict | None = None,
         pasted_material_id: str | None = None,
         correlation_id: str | None = None,
         message_id: str | None = None,
@@ -32,6 +33,8 @@ class BuildWorkbenchSessionRunner:
         }
         if selected_patch_proposal_id is not None:
             raw["selectedPatchProposalId"] = selected_patch_proposal_id
+        if selected_option is not None:
+            raw["selectedOption"] = selected_option
         if pasted_material_id is not None:
             raw["pastedMaterialId"] = pasted_material_id
         if correlation_id is not None:

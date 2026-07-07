@@ -113,7 +113,9 @@ function WorkbenchRoute() {
           onMaterialsSeen={() => setMaterialsDirty(false)}
           onContextsChange={(updater) => setComposerContexts((current) => updater(current))}
           onReviewDecision={workbench.recordReviewDecision}
-          onPickCandidate={(label) => workbench.sendMessage(workbenchCopy.doc.pickCandidateMessage(label))}
+          onPickCandidate={(label, selectedOption) =>
+            workbench.sendMessage(workbenchCopy.doc.pickCandidateMessage(label), { selectedOption })
+          }
           onCreatePatch={workbench.createSectionPatch}
           onEditSectionConversational={(block, text) =>
             workbench.sendMessage(

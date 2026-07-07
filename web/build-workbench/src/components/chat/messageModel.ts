@@ -1,5 +1,5 @@
 import { workbenchCopy } from "../../copy.ts";
-import type { ConversationEntry } from "../../types.ts";
+import type { AuthorOption, ConversationEntry, SelectedOption } from "../../types.ts";
 
 export interface WithheldContinueChip {
   label: string;
@@ -19,5 +19,16 @@ export function withheldContinueChip(entry: ConversationEntry): WithheldContinue
   return {
     label: workbenchCopy.chat.withheldContinueLabel,
     message: workbenchCopy.chat.withheldContinueMessage,
+  };
+}
+
+export function selectedOptionFromAuthorOption(
+  option: Pick<AuthorOption, "id" | "label">,
+  sourceTurnId: string,
+): SelectedOption {
+  return {
+    sourceTurnId,
+    optionId: option.id,
+    label: option.label,
   };
 }

@@ -2,7 +2,7 @@ import { MessageSquare, Pencil } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { productTypeLabel, statusLabel, workbenchCopy } from "../../copy.ts";
-import type { ContentBlock, ProductType, ReviewBlock, ReviewDecisionLabel } from "../../types";
+import type { ContentBlock, ProductType, ReviewBlock, ReviewDecisionLabel, SelectedOption } from "../../types";
 import {
   candidateEntriesFromBlock,
   editableReviewForSection,
@@ -10,6 +10,7 @@ import {
   pendingReviewsForSection,
   sectionDisplayTitleFromBlock,
 } from "./documentModel.ts";
+import { selectedOptionFromCandidate } from "./decisionModel.ts";
 import ReviewBadge from "./ReviewBadge.tsx";
 import SectionEditBox from "./SectionEditBox.tsx";
 import { useState } from "react";
@@ -20,7 +21,7 @@ export interface SectionViewProps {
   busy?: boolean;
   readOnly?: boolean;
   onDiscussSection: (block: ContentBlock) => void;
-  onPickCandidate: (label: string) => void;
+  onPickCandidate: (label: string, selectedOption: SelectedOption) => void;
   onDiscussReview: (review: ReviewBlock) => void;
   onDecision: (
     reviewBlockId: string,
@@ -134,7 +135,7 @@ export default function SectionView({
               ))}
               <div className="candidate-actions">
                 <button type="button" className="secondary-button" disabled={disabled}
-                  onClick={() => onPickCandidate(candidate.label)}>
+                  onClick={() => onPickCandidate(candidate.label, selectedOptionFromCandidate(block, candidate))}>
                   {workbenchCopy.doc.pickCandidate}
                 </button>
                 <button type="button" className="secondary-button" disabled={disabled} onClick={() => onDiscussSection(block)}>

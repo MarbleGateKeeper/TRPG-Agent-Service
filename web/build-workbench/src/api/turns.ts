@@ -1,11 +1,12 @@
 import { fetchJson, postJson } from "./client.ts";
-import type { ConversationPage, TurnView } from "../types";
+import type { ConversationPage, SelectedOption, TurnView } from "../types";
 
 export interface SendMessagePayload {
   text: string;
   selectedReviewBlockId?: string;
   selectedPatchProposalId?: string;
   selectedMaterialIds?: string[];
+  selectedOption?: SelectedOption;
 }
 
 export async function sendWorkbenchMessage(payload: SendMessagePayload): Promise<{ turnId: string; acceptedAt: string }> {

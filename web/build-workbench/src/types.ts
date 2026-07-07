@@ -317,6 +317,12 @@ export type WorkbenchPreviewPayload = Omit<
   };
 };
 
+export interface SelectedOption {
+  sourceTurnId: string;
+  optionId: string;
+  label: string;
+}
+
 export interface AuthorOption { id: string; label: string; hint?: string }
 
 export interface TurnStep {

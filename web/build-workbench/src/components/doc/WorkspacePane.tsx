@@ -1,7 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
 import { workbenchCopy } from "../../copy.ts";
 import type { ComposerContext } from "../chat/Composer.tsx";
-import type { ContentBlock, MaterialItem, ProductType, Readiness, ReviewDecisionLabel, WorkbenchPreview } from "../../types";
+import type {
+  ContentBlock,
+  MaterialItem,
+  ProductType,
+  Readiness,
+  ReviewDecisionLabel,
+  SelectedOption,
+  WorkbenchPreview,
+} from "../../types";
 import {
   findSectionBlock,
   isPendingReview,
@@ -30,7 +38,7 @@ export interface WorkspacePaneProps {
     decision: Extract<ReviewDecisionLabel, "accepted" | "edited" | "rejected">,
     productType?: ProductType,
   ) => Promise<void> | void;
-  onPickCandidate: (label: string) => void;
+  onPickCandidate: (label: string, selectedOption: SelectedOption) => void;
   onCreatePatch: (reviewBlockId: string, authorEditedMarkdown: string, productType?: ProductType) => Promise<void> | void;
   onEditSectionConversational: (block: ContentBlock, text: string) => Promise<void> | void;
   onUploadMaterial: (file: File) => Promise<MaterialItem>;

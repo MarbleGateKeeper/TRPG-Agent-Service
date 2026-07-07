@@ -3,11 +3,12 @@ import type { AuthorOption } from "../../types";
 
 export interface OptionChipsProps {
   options: AuthorOption[];
+  sourceTurnId: string;
   disabled?: boolean;
-  onPick: (label: string) => void;
+  onPick: (option: AuthorOption, sourceTurnId: string) => void;
 }
 
-export default function OptionChips({ options, disabled = false, onPick }: OptionChipsProps) {
+export default function OptionChips({ options, sourceTurnId, disabled = false, onPick }: OptionChipsProps) {
   if (options.length === 0) {
     return null;
   }
@@ -21,7 +22,7 @@ export default function OptionChips({ options, disabled = false, onPick }: Optio
           className="option-chip"
           disabled={disabled}
           title={workbenchCopy.chat.optionTitle(option.hint)}
-          onClick={() => onPick(option.label)}
+          onClick={() => onPick(option, sourceTurnId)}
         >
           {option.label}
         </button>

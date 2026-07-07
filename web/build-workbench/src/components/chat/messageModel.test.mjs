@@ -39,3 +39,19 @@ test("withheldContinueChip appears only for unchanged withheld turns", async () 
   );
   assert.equal(withheldContinueChip({ ...assistantEntry, texts: ["正常回复"] }), null);
 });
+
+test("option chip selections carry the source turn id, option id, and label", async () => {
+  const { selectedOptionFromAuthorOption } = await import("./messageModel.ts");
+
+  assert.deepEqual(
+    selectedOptionFromAuthorOption(
+      { id: "mid-三幕中篇", label: "三幕中篇:前夜、战时、战后余波", hint: "更完整" },
+      "web_prev",
+    ),
+    {
+      sourceTurnId: "web_prev",
+      optionId: "mid-三幕中篇",
+      label: "三幕中篇:前夜、战时、战后余波",
+    },
+  );
+});

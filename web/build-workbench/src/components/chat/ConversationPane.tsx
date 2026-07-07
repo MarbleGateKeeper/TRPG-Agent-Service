@@ -83,7 +83,7 @@ export default function ConversationPane({
             latestAssistantId={latestAssistantId}
             latestAssistantEntryId={latestAssistantEntryId}
             optionsDisabled={optionsDisabled}
-            onPickOption={(label) => void onSendMessage(label)}
+            onPickOption={(label, selectedOption) => void onSendMessage(label, { selectedOption })}
             onContinueWithheld={(message) => void onSendMessage(message)}
             onJumpToSection={onJumpToSection}
           />

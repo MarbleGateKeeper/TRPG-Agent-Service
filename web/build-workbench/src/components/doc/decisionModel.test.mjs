@@ -147,3 +147,21 @@ test("candidatePickState disables a picked candidate until its section disappear
     { disabled: false, label: "选这个", picked: false },
   );
 });
+
+test("candidate card selections carry the candidate section source, option id, and label", async () => {
+  const { selectedOptionFromCandidate } = await import("./decisionModel.ts");
+  const currentPreview = preview();
+  const candidateBlock = currentPreview.contentBlocks.find((item) => item.id === "block_candidates");
+  const candidate = {
+    id: "calm",
+    label: "观景者之路",
+    pitch: "更重游览。",
+    fields: [],
+  };
+
+  assert.deepEqual(selectedOptionFromCandidate(candidateBlock, candidate), {
+    sourceTurnId: "block_candidates",
+    optionId: "calm",
+    label: "观景者之路",
+  });
+});

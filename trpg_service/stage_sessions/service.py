@@ -66,6 +66,7 @@ _MAX_SAFE_ATTACHMENT_TEXT = 160
 _MAX_SELECTED_MATERIAL_IDS = 4
 _MAX_SELECTED_ID_LENGTH = 96
 _MAX_REVIEW_BLOCK_ID_LENGTH = 120
+_MAX_SELECTED_OPTION_TEXT = 240
 _SAFE_MATERIAL_ID_RE = re.compile(r"^mat_[A-Za-z0-9_-]{1,80}$")
 _SAFE_PATCH_PROPOSAL_ID_RE = re.compile(r"^patch_[A-Za-z0-9_-]{1,80}$")
 _SAFE_REVIEW_BLOCK_ID_RE = re.compile(
@@ -1335,6 +1336,9 @@ def _safe_inbound_raw_for_prompt(inbound: StageInbound) -> dict:
         safe_selected = _safe_selected_material_ids(selected_material_ids)
         if safe_selected:
             safe_raw["selectedMaterialIds"] = safe_selected
+    selected_option = _safe_selected_option(raw.get("selectedOption"))
+    if selected_option is not None:
+        safe_raw["selectedOption"] = selected_option
     pasted_material_id = _safe_material_id(raw.get("pastedMaterialId"))
     if pasted_material_id is not None:
         safe_raw["pastedMaterialId"] = pasted_material_id
@@ -1465,6 +1469,29 @@ def _safe_selected_material_ids(values: list) -> list[str]:
         if len(selected) >= _MAX_SELECTED_MATERIAL_IDS:
             break
     return selected
+
+
+def _safe_selected_option(value) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    selected = {}
+    for key in ("sourceTurnId", "optionId", "label"):
+        item = _safe_selected_option_text(value.get(key))
+        if item is None:
+            return None
+        selected[key] = item
+    return selected
+
+
+def _safe_selected_option_text(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not value or len(value) > _MAX_SELECTED_OPTION_TEXT:
+        return None
+    if contains_unsafe_prompt_string(value):
+        return None
+    return value
 
 
 def _safe_material_id(value) -> str | None:

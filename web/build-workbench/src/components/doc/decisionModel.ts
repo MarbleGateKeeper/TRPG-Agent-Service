@@ -1,5 +1,5 @@
 import { workbenchCopy } from "../../copy.ts";
-import type { ContentBlock, ReviewBlock, WorkbenchPreview } from "../../types";
+import type { ContentBlock, ReviewBlock, SelectedOption, WorkbenchPreview } from "../../types";
 import {
   candidateEntriesFromBlock,
   isPendingReview,
@@ -94,4 +94,15 @@ export function candidatePickState(
   return isPicked
     ? { disabled: true, label: workbenchCopy.doc.candidatePickedPending, picked: true }
     : { disabled: false, label: workbenchCopy.doc.pickCandidate, picked: false };
+}
+
+export function selectedOptionFromCandidate(
+  block: Pick<ContentBlock, "id">,
+  candidate: Pick<CandidateEntry, "id" | "label">,
+): SelectedOption {
+  return {
+    sourceTurnId: block.id,
+    optionId: candidate.id ?? candidate.label,
+    label: candidate.label,
+  };
 }

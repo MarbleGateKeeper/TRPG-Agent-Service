@@ -1,10 +1,11 @@
 import { HelpCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { workbenchCopy } from "../../copy.ts";
-import type { ContentBlock, ProductType, ReviewBlock, ReviewDecisionLabel, WorkbenchPreview } from "../../types";
+import type { ContentBlock, ProductType, ReviewBlock, ReviewDecisionLabel, SelectedOption, WorkbenchPreview } from "../../types";
 import {
   candidatePickState,
   decisionItemsFromPreview,
+  selectedOptionFromCandidate,
   type CandidateDecisionItem,
   type OpenQuestionsDecisionItem,
   type PickedCandidate,
@@ -17,7 +18,7 @@ export interface DecisionZoneProps {
   preview: WorkbenchPreview;
   busy?: boolean;
   readOnly?: boolean;
-  onPickCandidate: (label: string) => void;
+  onPickCandidate: (label: string, selectedOption: SelectedOption) => void;
   onDiscussSection: (block: ContentBlock) => void;
   onDiscussReview: (review: ReviewBlock) => void;
   onAnswerOpenQuestions: (block: ContentBlock) => void;
@@ -69,9 +70,9 @@ export default function DecisionZone({
                   busy={busy}
                   readOnly={readOnly}
                   pickedCandidate={pickedCandidate}
-                  onPick={(label) => {
+                  onPick={(label, selectedOption) => {
                     setPickedCandidate({ sectionId: item.block.id, label });
-                    onPickCandidate(label);
+                    onPickCandidate(label, selectedOption);
                   }}
                   onDiscussSection={onDiscussSection}
                 />
@@ -119,7 +120,7 @@ function CandidateDecision({
   busy: boolean;
   readOnly: boolean;
   pickedCandidate: PickedCandidate | null;
-  onPick: (label: string) => void;
+  onPick: (label: string, selectedOption: SelectedOption) => void;
   onDiscussSection: (block: ContentBlock) => void;
 }) {
   const disabled = busy || readOnly;
@@ -149,7 +150,7 @@ function CandidateDecision({
                   type="button"
                   className="secondary-button"
                   disabled={disabled || buttonState.disabled}
-                  onClick={() => onPick(candidate.label)}
+                  onClick={() => onPick(candidate.label, selectedOptionFromCandidate(item.block, candidate))}
                 >
                   {buttonState.label}
                 </button>

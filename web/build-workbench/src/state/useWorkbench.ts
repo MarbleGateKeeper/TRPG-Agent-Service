@@ -27,6 +27,7 @@ import type {
   ProductType,
   Readiness,
   ReviewDecisionLabel,
+  SelectedOption,
   TurnView,
   WorkbenchPreview,
 } from "../types";
@@ -36,6 +37,7 @@ export interface WorkbenchSendContext {
   selectedReviewBlockId?: string;
   selectedPatchProposalId?: string;
   selectedMaterialIds?: string[];
+  selectedOption?: SelectedOption;
 }
 
 export interface WorkbenchState {
@@ -169,6 +171,7 @@ export function useWorkbench(): WorkbenchState {
         selectedReviewBlockId: ctx.selectedReviewBlockId,
         selectedPatchProposalId: ctx.selectedPatchProposalId,
         selectedMaterialIds: ctx.selectedMaterialIds,
+        selectedOption: ctx.selectedOption,
       };
       const accepted = await sendWorkbenchMessage(payload);
       setActiveTurnId(accepted.turnId);
