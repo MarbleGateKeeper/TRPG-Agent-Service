@@ -45,16 +45,25 @@ def make_source_root(root: Path) -> Path:
     return root
 
 
-def make_client(tmp_path: Path) -> TestClient:
+def make_client(
+    tmp_path: Path,
+    *,
+    admin_api_token: str = "secret-admin",
+    default_auth: bool = True,
+) -> TestClient:
     source_root = make_source_root(tmp_path / "skill-source")
     app = create_app(
         settings=Settings(
             trpg_skill_source=source_root,
             trpg_artifact_root=tmp_path / "artifacts",
             trpg_db_url=f"sqlite:///{tmp_path / 'api.db'}",
+            admin_api_token=admin_api_token,
         )
     )
-    return TestClient(app)
+    client = TestClient(app)
+    if default_auth and admin_api_token:
+        client.headers.update({"Authorization": f"Bearer {admin_api_token}"})
+    return client
 
 
 def write_scenario_bundle(path: Path) -> Path:
@@ -245,6 +254,52 @@ def assert_artifact_package_import_error(response, code: str) -> None:
     assert response.status_code == 400
     detail = response.json()["detail"]
     assert detail["code"] == code
+
+
+def test_artifact_write_endpoints_require_configured_admin_token(tmp_path):
+    client = make_client(tmp_path, admin_api_token="", default_auth=False)
+    source = tmp_path / "incoming" / "demo.artifact-package.zip"
+    source.parent.mkdir()
+    source.write_bytes(b"not a package")
+    with session_scope(client.app.state.engine) as session:
+        artifact = add_artifact(
+            session,
+            ArtifactRecord(
+                kind="artifact-package",
+                project_id=None,
+                path="memory://readable",
+                sha256="7" * 64,
+                size_bytes=123,
+                validation_status="valid",
+                validation_report=None,
+                package_format_version="2.0",
+                package_kind="artifact-package",
+                domain_type="scenario",
+                stage_produced_by="build",
+                stage_handoff_to="prepare",
+                primary_member_id="scenario.main",
+                manifest={
+                    "id": "scenario.readable",
+                    "source": {"type": "build-world-stage"},
+                },
+                source={"type": "build-world-stage"},
+            ),
+        )
+        artifact_id = artifact.id
+
+    import_response = client.post("/artifacts/import", json={"sourcePath": str(source)})
+    upload_response = client.post(
+        "/artifacts/upload",
+        files={"file": ("demo.artifact-package.zip", b"not a package", "application/zip")},
+    )
+    read_response = client.get(f"/artifacts/{artifact_id}")
+
+    assert import_response.status_code == 403
+    assert import_response.json()["detail"] == "admin_token_not_configured"
+    assert upload_response.status_code == 403
+    assert upload_response.json()["detail"] == "admin_token_not_configured"
+    assert read_response.status_code == 200
+    assert read_response.json()["id"] == artifact_id
 
 
 def test_import_local_prepared_bundle_api_registers_artifact(tmp_path):

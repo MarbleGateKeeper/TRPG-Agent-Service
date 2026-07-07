@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from trpg_service.api.auth import require_admin_token
+from trpg_service.api.auth import require_admin_token, require_configured_admin_token
 from trpg_service.api.multipart import parse_multipart_request
 from trpg_service.artifacts.registry import ArtifactRegistry
 from trpg_service.artifacts.types import ArtifactPackageUnsupported
@@ -110,7 +110,7 @@ def _clean_field(fields: dict[str, str], key: str) -> str | None:
     return value or None
 
 
-@router.post("/import")
+@router.post("/import", dependencies=[Depends(require_configured_admin_token)])
 def import_artifact(payload: ImportArtifactRequest, request: Request) -> dict:
     settings = request.app.state.settings
     source_path = payload.source_path
@@ -139,7 +139,7 @@ def import_artifact(payload: ImportArtifactRequest, request: Request) -> dict:
         return _safe_artifact_payload(artifact)
 
 
-@router.post("/upload")
+@router.post("/upload", dependencies=[Depends(require_configured_admin_token)])
 async def upload_artifact(request: Request) -> dict:
     fields, files = await parse_multipart_request(request)
     file = files.get("file")

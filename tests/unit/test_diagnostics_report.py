@@ -87,6 +87,15 @@ def test_diagnostics_report_marks_local_napcat_without_token_as_warning(tmp_path
         "NAPCAT_ACCESS_TOKEN is required; when unset, NapCat websocket "
         "connections are rejected."
     )
+    assert report["checks"]["adminApi"] == {
+        "status": "warning",
+        "adminTokenConfigured": False,
+        "message": (
+            "ADMIN_API_TOKEN is unset; artifact write endpoints are disabled "
+            "until an administrator token is configured."
+        ),
+        "nextAction": "Set ADMIN_API_TOKEN before using artifact import or upload endpoints.",
+    }
     assert report["checks"]["webSearch"]["status"] == "warning"
     assert report["checks"]["webSearch"]["message"] == (
         "WEB_SEARCH_PROVIDER=bridge but WEB_SEARCH_ENDPOINT_URL is unset; "
@@ -118,6 +127,24 @@ def test_diagnostics_report_marks_local_napcat_without_token_as_warning(tmp_path
     )
     assert "path" not in report["checks"]["skillSource"]
     assert report["checks"]["skillSource"]["configured"] is True
+
+
+def test_diagnostics_report_marks_configured_admin_token_as_ok(tmp_path):
+    settings = Settings(
+        trpg_db_url=f"sqlite:///{tmp_path / 'diag-admin.db'}",
+        model_provider="fake",
+        web_search_provider="bridge",
+        admin_api_token="secret-admin",
+    )
+
+    report = build_diagnostics_report(settings)
+
+    assert report["checks"]["adminApi"] == {
+        "status": "ok",
+        "adminTokenConfigured": True,
+        "message": "ADMIN_API_TOKEN is configured for artifact write endpoints.",
+    }
+    assert "secret-admin" not in str(report)
 
 
 def test_diagnostics_report_accepts_openai_responses_search_with_openai_credentials():

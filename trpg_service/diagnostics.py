@@ -36,6 +36,7 @@ def build_diagnostics_report(settings: Settings) -> dict[str, Any]:
         "model": _model_check(settings),
         "webSearch": _web_search_check(settings),
         "napcat": _napcat_check(settings),
+        "adminApi": _admin_api_check(settings),
         "storage": storage_diagnostics(settings),
         "skillSource": _skill_source_check(settings),
     }
@@ -530,6 +531,24 @@ def _napcat_check(settings: Settings) -> dict[str, Any]:
             "NAPCAT_ACCESS_TOKEN is required; when unset, NapCat websocket "
             "connections are rejected."
         ),
+    }
+
+
+def _admin_api_check(settings: Settings) -> dict[str, Any]:
+    if settings.admin_api_token:
+        return {
+            "status": "ok",
+            "adminTokenConfigured": True,
+            "message": "ADMIN_API_TOKEN is configured for artifact write endpoints.",
+        }
+    return {
+        "status": "warning",
+        "adminTokenConfigured": False,
+        "message": (
+            "ADMIN_API_TOKEN is unset; artifact write endpoints are disabled "
+            "until an administrator token is configured."
+        ),
+        "nextAction": "Set ADMIN_API_TOKEN before using artifact import or upload endpoints.",
     }
 
 
