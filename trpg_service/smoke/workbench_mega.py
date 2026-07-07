@@ -122,6 +122,22 @@ def _print_turn(index: int, turn: dict) -> None:
     )
 
 
+_CONTINUE_HINTS = ("继续", "成立", "推荐", "采用")
+
+
+def _next_message(turn: dict) -> str:
+    # 像作者一样应答:模型停在里程碑闸门摆出选项时,先接受一个选项,
+    # 否则才催"继续生成下一段"。
+    options = (turn.get("result") or {}).get("authorOptions") or []
+    labels = [o.get("label") for o in options if isinstance(o.get("label"), str)]
+    for label in labels:
+        if any(hint in label for hint in _CONTINUE_HINTS):
+            return label
+    if labels:
+        return labels[0]
+    return "继续生成下一段"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--yes", action="store_true", help="confirm real token spend")
@@ -135,8 +151,11 @@ def main() -> None:
 
     turn = _run_turn(client, MEGA_INTENT)
     _print_turn(0, turn)
+    print(f"  workspace: {_workspace_stats(client)}")
     for index in range(1, args.segments + 1):
-        turn = _run_turn(client, "继续生成下一段")
+        message = _next_message(turn)
+        print(f"  -> sending: {message}")
+        turn = _run_turn(client, message)
         _print_turn(index, turn)
         print(f"  workspace: {_workspace_stats(client)}")
 
