@@ -78,6 +78,9 @@ _MAX_SERVICE_EVENTS = 500
 _MAX_SESSION_LOCKS = 512
 
 
+BUILD_WORKBENCH_MAX_TOOL_ROUNDS = 10
+
+
 BUILD_WORKBENCH_RUNTIME_PROMPT = (
     "BUILD_WORKBENCH_RUNTIME\n"
     "This section overrides any conflicting process or tooling notes above, "
@@ -246,7 +249,7 @@ class StageSessionService:
         await self._persist_workspace(stage_session_id, state)
         tool_results: list[StageToolResult] = []
         memory_guard_sent = False
-        for _tool_round in range(self.max_tool_rounds):
+        for _tool_round in range(self._max_tool_rounds_for(inbound)):
             native_tool_calls = getattr(response, "tool_calls", []) or []
             native_parse_failures = tool_parse_failures_from_model_tool_calls(
                 native_tool_calls
@@ -397,6 +400,11 @@ class StageSessionService:
         )
         self._store_debug_snapshot(state)
         return result
+
+    def _max_tool_rounds_for(self, inbound: StageInbound) -> int:
+        if _is_build_workbench_inbound(inbound):
+            return max(self.max_tool_rounds, BUILD_WORKBENCH_MAX_TOOL_ROUNDS)
+        return self.max_tool_rounds
 
     async def _complete_model(
         self,

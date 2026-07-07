@@ -1493,6 +1493,35 @@ def test_model_can_read_conversation_events_from_web_turn(tmp_path):
     assert read_results[0]["status"] == "ok", read_results[0]
 
 
+def test_workbench_turn_allows_extended_tool_budget(tmp_path):
+    from tests.support.providers import SequentialProvider
+
+    client = owner_cookie_client(tmp_path)
+    responses = [
+        (
+            '{"toolRequests":[{"id":"req-%d","tool":"record_workspace_note",'
+            '"note":"第%d步整理"}]}'
+        )
+        % (index, index)
+        for index in range(1, 9)
+    ] + ["整理完成。"]
+    client.app.state.stage_session_service.provider = SequentialProvider(responses)
+
+    turn = send_message_and_wait(client, {"text": "分段整理设定"})
+
+    assert turn["status"] == "completed"
+    assert turn["result"]["replies"] == ["整理完成。"]
+    with session_scope(client.app.state.engine) as session:
+        tool_events = [
+            dict(event.payload)
+            for event in list_stage_session_events(session, "stg_workbench_api")
+            if event.kind == "tool-result"
+        ]
+    notes = [p for p in tool_events if p.get("tool") == "record_workspace_note"]
+    assert len(notes) == 8
+    assert not any(p.get("tool") == "tool_budget" for p in tool_events)
+
+
 def test_build_workbench_prompt_appends_runtime_adaptation_after_profile(tmp_path):
     client = owner_cookie_client(tmp_path)
     provider = StaticProvider("好的。")
