@@ -34,3 +34,10 @@ def test_draft_section_tools_declare_input_schemas():
     assert save["required"] == ["draftId", "sectionPath"]
     read = DEFAULT_INPUT_SCHEMAS["read_draft_section"]
     assert read["required"] == ["draftId"]
+
+
+def test_import_bundle_as_draft_declares_input_schema():
+    schema = DEFAULT_INPUT_SCHEMAS["import_bundle_as_draft"]
+    assert schema["required"] == ["artifactId"]
+    assert schema["properties"]["artifactId"]["type"] == "string"
+    assert schema["properties"]["productType"]["type"] == "string"

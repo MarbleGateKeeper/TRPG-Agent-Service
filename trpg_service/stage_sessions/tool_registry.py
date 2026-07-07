@@ -53,6 +53,11 @@ def _default_tool_descriptions() -> dict[str, str]:
             "Store a short internal note for facts, concerns, pending issues, or "
             "conversation commitments that should survive prompt compaction."
         ),
+        "import_bundle_as_draft": (
+            "Import a visible sealed scenario, background-package, or rule-package "
+            "artifact bundle back into an editable build-world draft for revision. "
+            "Payload: artifactId, optional productType matching the package domainType."
+        ),
         "read_conversation_events": (
             "Read current stage-session inbound user messages by page, especially "
             "unsummarized events, when long build/prepare context needs recovery "
@@ -397,6 +402,7 @@ STAGE_SPECIFIC_TOOLS = {
             "record_play_unit_graph",
             "record_playability_contract",
             "record_rule_package_verification_report",
+            "import_bundle_as_draft",
             "list_patch_proposals",
             "map_patch_proposal",
             "read_draft_section",
@@ -619,6 +625,13 @@ DEFAULT_INPUT_SCHEMAS = {
     "read_draft_section": object_schema(
         {"draftId": {"type": "string"}, "sectionPath": {"type": "string"}},
         required=["draftId"],
+    ),
+    "import_bundle_as_draft": object_schema(
+        {
+            "artifactId": {"type": "string"},
+            "productType": {"type": "string"},
+        },
+        required=["artifactId"],
     ),
     "record_playability_contract": object_schema(
         {

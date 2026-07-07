@@ -1,8 +1,27 @@
+import hashlib
 import json
+from datetime import UTC, datetime
+from pathlib import Path
 
 from sqlalchemy import select
 
+from tests.support.packages import (
+    write_v2_prepared_session_package,
+    write_v2_rule_package,
+    write_v2_scenario_package,
+)
 from trpg_service.ai.providers.base import ModelResponse
+from trpg_service.artifact_packages import (
+    ARTIFACT_FORMAT_VERSION,
+    ArtifactManifest,
+    ArtifactMember,
+    ArtifactPackageSpec,
+    ArtifactPackageWriter,
+    MemberAudience,
+    PackageStage,
+    ReadPlanEntry,
+    ReadProfile,
+)
 from trpg_service.stage_sessions.conversation_tools import StageConversationTools
 from trpg_service.stage_sessions.material_tools import StageMaterialTools
 from trpg_service.stage_sessions.service import (
@@ -10,8 +29,9 @@ from trpg_service.stage_sessions.service import (
 )
 from trpg_service.stage_sessions.types import StageInbound
 from trpg_service.stage_sessions.workspace_tools import StageWorkspaceTools
+from trpg_service.storage.artifact_repository import add_artifact
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
-from trpg_service.storage.models import StageSessionRecord
+from trpg_service.storage.models import ArtifactRecord, StageSessionRecord
 from trpg_service.storage.repositories import (
     append_stage_session_event,
     get_or_create_stage_session,
@@ -43,6 +63,172 @@ def _prompt_section(request, heading: str) -> dict:
         if content.startswith(f"{heading}\n"):
             return json.loads(content.split("\n", 1)[1])
     raise AssertionError(f"request did not include {heading}")
+
+
+def _workspace_for_artifact_import() -> dict:
+    return {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}
+
+
+def _register_package_artifact(engine, artifact_id: str, package_path: Path) -> str:
+    payload = package_path.read_bytes()
+    with session_scope(engine) as session:
+        add_artifact(
+            session,
+            ArtifactRecord(
+                id=artifact_id,
+                kind="artifact-package",
+                project_id=None,
+                path=str(package_path),
+                sha256=hashlib.sha256(payload).hexdigest(),
+                size_bytes=len(payload),
+                validation_status="valid",
+                validation_report=None,
+                source={
+                    "type": "build-world-stage",
+                    "groupId": "100",
+                    "ownerUserId": "200",
+                },
+            ),
+        )
+    return artifact_id
+
+
+def _write_v2_background_package(root: Path) -> tuple[Path, dict]:
+    content = {
+        "meta": {"id": "bg.snow-frontier", "title": "Snow Frontier"},
+        "canon": {"places": ["North Gate"], "factions": ["Glass Cartographers"]},
+    }
+    spec = ArtifactPackageSpec(
+        manifest=ArtifactManifest(
+            artifact_format_version=ARTIFACT_FORMAT_VERSION,
+            package_kind="artifact-package",
+            domain_type="background-package",
+            schema_version="1.0",
+            id="bg.snow-frontier",
+            title="Snow Frontier",
+            stage=PackageStage(produced_by="build", handoff_to="none"),
+            primary_member_id="background.main",
+            created_at=datetime(2026, 7, 3, tzinfo=UTC),
+            source={"type": "test-builder"},
+            capabilities={"backgroundPackage": {"mainMemberId": "background.main"}},
+            dependencies=[],
+        ),
+        members=[
+            ArtifactMember(
+                id="background.main",
+                path="content/background-package.json",
+                role="background-package",
+                media_type="application/json",
+                schema="background-package",
+                sha256="",
+                size_bytes=0,
+                summary="Background package.",
+                audiences=(MemberAudience("group"),),
+            )
+        ],
+        read_profiles={
+            "prepare": ReadProfile(
+                read=(ReadPlanEntry(ref="background.main", inline="summary"),)
+            )
+        },
+        provenance={"producingStage": "build"},
+        member_contents={"background.main": content},
+    )
+    package = ArtifactPackageWriter(root).write(
+        spec,
+        file_name="bg.snow-frontier.artifact-package.zip",
+    )
+    return package.path, content
+
+
+def test_import_bundle_as_draft_scenario_roundtrip(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'import-scenario.db'}")
+    create_tables(engine)
+    package_path = write_v2_scenario_package(tmp_path / "packages")
+    artifact_id = _register_package_artifact(engine, "art_import_scenario", package_path)
+    tools = StageWorkspaceTools(engine=engine, artifact_root=tmp_path / "artifacts")
+    workspace = _workspace_for_artifact_import()
+
+    result = tools.import_bundle_as_draft({"artifactId": artifact_id}, workspace)
+
+    assert result["ok"] is True
+    latest = workspace["draftVersions"][-1]
+    assert result["draftId"] == latest["id"]
+    assert result["version"] == 1
+    assert latest["draftType"] == "scenario"
+    assert latest["title"] == "Test Scenario"
+    assert latest["content"]["meta"]["scenarioId"] == "scenario.test"
+    assert {entry["key"] for entry in result["sections"]} >= {
+        "meta",
+        "scenes",
+        "playerSetup",
+    }
+
+
+def test_import_bundle_as_draft_background_package_roundtrip(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'import-background.db'}")
+    create_tables(engine)
+    package_path, content = _write_v2_background_package(tmp_path / "packages")
+    artifact_id = _register_package_artifact(engine, "art_import_background", package_path)
+    tools = StageWorkspaceTools(engine=engine, artifact_root=tmp_path / "artifacts")
+    workspace = _workspace_for_artifact_import()
+
+    result = tools.import_bundle_as_draft({"artifactId": artifact_id}, workspace)
+
+    assert result["ok"] is True
+    latest = workspace["draftVersions"][-1]
+    assert latest["draftType"] == "background-package"
+    assert latest["title"] == "Snow Frontier"
+    assert latest["content"] == content
+    assert {entry["key"] for entry in result["sections"]} >= {"meta", "canon"}
+
+
+def test_import_bundle_as_draft_rule_package_roundtrip(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'import-rule.db'}")
+    create_tables(engine)
+    package_path = write_v2_rule_package(
+        tmp_path / "packages",
+        package_id="risk-die",
+        controlled_paths=("content/moves.json",),
+    )
+    artifact_id = _register_package_artifact(engine, "art_import_rule", package_path)
+    tools = StageWorkspaceTools(engine=engine, artifact_root=tmp_path / "artifacts")
+    workspace = _workspace_for_artifact_import()
+
+    result = tools.import_bundle_as_draft({"artifactId": artifact_id}, workspace)
+
+    assert result["ok"] is True
+    latest = workspace["draftVersions"][-1]
+    package = latest["content"]
+    assert latest["draftType"] == "rule-package"
+    assert latest["title"] == "risk-die"
+    assert package["manifest"]["id"] == "risk-die"
+    assert "content/engine.py" in package["files"]
+    assert "content/rules.md" in package["files"]
+    assert "content/moves.json" in package["fileContents"]
+    assert package["fileContents"]["content/engine.py"].startswith("def resolve")
+    assert package["fileContents"]["content/moves.json"] == (
+        "controlled content for content/moves.json"
+    )
+
+
+def test_import_bundle_as_draft_errors(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'import-errors.db'}")
+    create_tables(engine)
+    tools = StageWorkspaceTools(engine=engine, artifact_root=tmp_path / "artifacts")
+    workspace = _workspace_for_artifact_import()
+
+    missing = tools.import_bundle_as_draft({"artifactId": "art_missing"}, workspace)
+
+    assert missing["reason"] == "artifact_not_found"
+    assert "hint" in missing
+
+    package_path = write_v2_prepared_session_package(tmp_path / "packages")
+    artifact_id = _register_package_artifact(engine, "art_import_prepared", package_path)
+    unsupported = tools.import_bundle_as_draft({"artifactId": artifact_id}, workspace)
+
+    assert unsupported["reason"] == "unsupported_domain_type"
+    assert "hint" in unsupported
 
 
 async def test_stage_workspace_tools_persist_summary_draft_and_material_index():

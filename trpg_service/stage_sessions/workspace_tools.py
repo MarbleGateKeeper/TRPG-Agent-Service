@@ -1,8 +1,22 @@
+import hashlib
 import json
 from copy import deepcopy
 from dataclasses import dataclass
+from pathlib import Path
 from uuid import uuid4
+from zipfile import BadZipFile
 
+from sqlalchemy.engine import Engine
+
+from trpg_service.artifact_packages import (
+    ArtifactPackageError,
+    ArtifactPackageReader,
+    AudienceContext,
+)
+from trpg_service.stage_sessions.artifact_visibility import (
+    artifact_visible_to_workspace,
+    runtime_group_id,
+)
 from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 from trpg_service.stage_sessions.workspace_state import (
     append_draft,
@@ -10,6 +24,10 @@ from trpg_service.stage_sessions.workspace_state import (
     material_index,
     workspace_index,
 )
+from trpg_service.storage.artifact_repository import artifact_abs_path
+from trpg_service.storage.db import session_scope
+from trpg_service.storage.models import ArtifactRecord
+from trpg_service.storage.repositories import get_artifact
 
 INDEX_KINDS = {
     "decisions": "decision",
@@ -21,10 +39,14 @@ INDEX_KINDS = {
 
 @dataclass
 class StageWorkspaceTools(ToolDefinitionProviderMixin):
+    engine: Engine | None = None
+    artifact_root: Path | None = None
+
     def _tool_handlers(self) -> dict:
         return {
             "update_workspace_summary": self.update_workspace_summary,
             "update_workspace_index": self.update_workspace_index,
+            "import_bundle_as_draft": self.import_bundle_as_draft,
             "save_draft_version": self.save_draft_version,
             "save_draft_section": self.save_draft_section,
             "read_draft_version": self.read_draft_version,
@@ -208,9 +230,306 @@ class StageWorkspaceTools(ToolDefinitionProviderMixin):
         workspace.setdefault("notes", []).append(entry)
         return {"ok": True, "note": entry}
 
+    def import_bundle_as_draft(self, request: dict, workspace: dict) -> dict:
+        artifact_id = _request_string(request, "artifactId")
+        if artifact_id is None:
+            return _import_bundle_error("missing_artifact_id")
+        if self.engine is None:
+            return _import_bundle_error("missing_engine")
+        artifact = self._get_artifact(artifact_id)
+        if artifact is None or not artifact_visible_to_workspace(artifact, workspace):
+            return _import_bundle_error("artifact_not_found", artifactId=artifact_id)
+        if artifact.kind != "artifact-package" or artifact.path.startswith("memory://"):
+            return _import_bundle_error(
+                "unsupported_domain_type",
+                artifactId=artifact_id,
+            )
+        try:
+            reader = ArtifactPackageReader(self._artifact_path(artifact))
+            manifest = reader.manifest()
+            domain_type = _request_string(request, "productType") or manifest.domain_type
+            if domain_type not in _IMPORTABLE_BUNDLE_DOMAIN_TYPES:
+                return _import_bundle_error(
+                    "unsupported_domain_type",
+                    artifactId=artifact_id,
+                    domainType=manifest.domain_type,
+                    requestedProductType=domain_type,
+                )
+            if domain_type != manifest.domain_type:
+                return _import_bundle_error(
+                    "unsupported_domain_type",
+                    artifactId=artifact_id,
+                    domainType=manifest.domain_type,
+                    requestedProductType=domain_type,
+                )
+            audience = _audience_context_for_artifact(artifact, workspace)
+            content = self._importable_bundle_content(
+                reader,
+                audience,
+                domain_type,
+                manifest.primary_member_id,
+            )
+        except (ArtifactPackageError, BadZipFile, OSError, ValueError, TypeError) as exc:
+            return _import_bundle_error(
+                "bundle_member_invalid",
+                artifactId=artifact_id,
+                error=str(exc),
+            )
+
+        result = self.save_draft_version(
+            {
+                "draftType": domain_type,
+                "title": _bundle_import_title(content, manifest.title),
+                "content": content,
+                "sourceEventIds": request.get("sourceEventIds"),
+            },
+            workspace,
+        )
+        if not result.get("ok"):
+            return result
+        draft = result["draft"]
+        return {
+            "ok": True,
+            "artifactId": artifact_id,
+            "draftId": draft["id"],
+            "draftType": draft["draftType"],
+            "version": draft["version"],
+            "sections": _content_directory(draft.get("content")),
+        }
+
+    def _importable_bundle_content(
+        self,
+        reader: ArtifactPackageReader,
+        audience: AudienceContext,
+        domain_type: str,
+        primary_member_id: str,
+    ) -> dict:
+        if domain_type in {"scenario", "background-package"}:
+            return _read_json_object_member(reader, primary_member_id, audience)
+        if domain_type == "rule-package":
+            return _read_rule_package_draft(reader, audience)
+        raise ValueError(f"unsupported domain type: {domain_type}")
+
+    def _get_artifact(self, artifact_id: str) -> ArtifactRecord | None:
+        with session_scope(self.engine) as session:
+            artifact = get_artifact(session, artifact_id)
+            if artifact is None:
+                return None
+            session.expunge(artifact)
+            return artifact
+
+    def _artifact_root(self) -> Path:
+        if self.artifact_root is not None:
+            return Path(self.artifact_root)
+        if self.engine is not None and self.engine.url.database is not None:
+            return Path(self.engine.url.database).parent / "artifacts"
+        return Path("artifacts")
+
+    def _artifact_path(self, artifact: ArtifactRecord) -> Path:
+        return artifact_abs_path(artifact, self._artifact_root())
+
 
 def _request_string(request: dict, key: str) -> str | None:
     value = request.get(key)
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value or None
+
+
+_IMPORTABLE_BUNDLE_DOMAIN_TYPES = frozenset(
+    {"scenario", "background-package", "rule-package"}
+)
+
+_IMPORT_BUNDLE_USAGE_HINT = (
+    "import_bundle_as_draft requires artifactId for a visible v2 scenario, "
+    "background-package, or rule-package artifact-package. Optional productType "
+    "must match the package manifest domainType."
+)
+
+
+def _import_bundle_error(reason: str, **extra) -> dict:
+    return {
+        "ok": False,
+        "reason": reason,
+        "hint": _IMPORT_BUNDLE_USAGE_HINT,
+        **_without_none(extra),
+    }
+
+
+def _read_json_object_member(
+    reader: ArtifactPackageReader,
+    member_id: str,
+    audience: AudienceContext,
+) -> dict:
+    result = reader.read_member(member_id, audience)
+    payload = result.json
+    if not isinstance(payload, dict):
+        raise ValueError(f"member {member_id!r} is not a JSON object")
+    return deepcopy(payload)
+
+
+def _read_rule_package_draft(
+    reader: ArtifactPackageReader,
+    audience: AudienceContext,
+) -> dict:
+    members = reader.members(audience)
+    manifest_member = _rule_package_manifest_member(reader)
+    if manifest_member is None:
+        raise ValueError("rule package manifest member not found")
+    manifest_payload = _read_json_object_member(reader, manifest_member.id, audience)
+    package = deepcopy(manifest_payload)
+    package["manifest"] = deepcopy(manifest_payload)
+    files: dict[str, object] = {}
+    file_contents: dict[str, object] = {}
+    for member in members:
+        if not _importable_rule_member(member.role):
+            continue
+        if member.id == manifest_member.id:
+            continue
+        value = _read_rule_member_value(reader, member, audience)
+        files[member.path] = deepcopy(value)
+        file_contents[member.path] = deepcopy(value)
+        _record_rule_package_pointer(package, member.role, member.path)
+    package["files"] = files
+    package["fileContents"] = file_contents
+    return package
+
+
+def _rule_package_manifest_member(reader: ArtifactPackageReader):
+    manifest = reader.manifest()
+    runtime = (manifest.capabilities.get("ruleEngine") or {}).get("runtime")
+    if isinstance(runtime, dict):
+        member_id = _text_or_none(runtime.get("manifestMemberId"))
+        if member_id is not None:
+            for member in reader.all_members():
+                if member.id == member_id:
+                    return member
+    for member in reader.all_members():
+        if member.role == "rule-package-manifest":
+            return member
+    return None
+
+
+def _read_rule_member_value(
+    reader: ArtifactPackageReader,
+    member,
+    audience: AudienceContext,
+):
+    try:
+        result = reader.read_member(member.id, audience)
+        if result.text is not None:
+            return result.text
+        if result.json is not None:
+            return deepcopy(result.json)
+        return result.bytes.decode("utf-8")
+    except ArtifactPackageError as exc:
+        if exc.reason != "artifact_members_invalid":
+            raise
+        return _read_member_verified_text(reader, member, exc)
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"member {member.id!r} is not text-readable") from exc
+
+
+def _read_member_verified_text(
+    reader: ArtifactPackageReader,
+    member,
+    original_error: ArtifactPackageError,
+) -> str:
+    try:
+        payload = reader._read_member_payload(member.path)  # noqa: SLF001
+    except ArtifactPackageError as exc:
+        raise original_error from exc
+    if member.sha256 and hashlib.sha256(payload).hexdigest() != member.sha256:
+        raise original_error
+    if len(payload) != member.size_bytes:
+        raise original_error
+    try:
+        return payload.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"member {member.id!r} is not text-readable") from exc
+
+
+def _importable_rule_member(role: str) -> bool:
+    return role in {
+        "rule-doc",
+        "rule-entry",
+        "rule-package-manifest",
+        "rule-schema",
+    }
+
+
+def _record_rule_package_pointer(package: dict, role: str, path: str) -> None:
+    if role == "rule-entry":
+        package.setdefault("entry", path)
+    elif role == "rule-doc":
+        if path.endswith(".md"):
+            package.setdefault("rulesDoc", path)
+        else:
+            content = package.get("content")
+            if not isinstance(content, list):
+                content = []
+                package["content"] = content
+            if path not in content:
+                content.append(path)
+    elif role == "rule-schema":
+        if path.endswith("resolve-request.schema.json"):
+            package.setdefault("resolveRequestSchema", path)
+        elif path.endswith("resolve-result.schema.json"):
+            package.setdefault("resolveResultSchema", path)
+
+
+def _bundle_import_title(content: dict, fallback: str) -> str:
+    for container in (
+        content.get("meta"),
+        content.get("manifest"),
+        content,
+    ):
+        if not isinstance(container, dict):
+            continue
+        title = _text_or_none(container.get("title"))
+        if title is not None:
+            return title
+        identifier = _text_or_none(container.get("id"))
+        if identifier is not None:
+            return identifier
+    return fallback
+
+
+def _audience_context_for_artifact(
+    artifact: ArtifactRecord,
+    workspace: dict,
+) -> AudienceContext:
+    runtime_context = workspace.get("_runtimeContext")
+    if not isinstance(runtime_context, dict):
+        runtime_context = {}
+    group_id = runtime_group_id(workspace)
+    user_id = _text_or_none(runtime_context.get("userId"))
+    owner_user_id = (
+        _text_or_none(getattr(artifact, "owner_user_id", None))
+        or _source_text(artifact.source, "ownerUserId")
+        or _source_text(artifact.source, "userId")
+    )
+    roles = set()
+    if group_id is not None:
+        roles.add("group")
+    if user_id is not None and owner_user_id is not None and user_id == owner_user_id:
+        roles.add("owner")
+    return AudienceContext(
+        group_id=group_id,
+        owner_user_id=owner_user_id,
+        user_id=user_id,
+        roles=frozenset(roles),
+    )
+
+
+def _source_text(source: dict | None, key: str) -> str | None:
+    if not isinstance(source, dict):
+        return None
+    return _text_or_none(source.get(key))
+
+
+def _text_or_none(value) -> str | None:
     if not isinstance(value, str):
         return None
     value = value.strip()

@@ -171,7 +171,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         artifact_root=settings.trpg_artifact_root,
     )
     stage_tool_providers = [
-        StageWorkspaceTools(),
+        StageWorkspaceTools(
+            engine=app.state.engine,
+            artifact_root=settings.trpg_artifact_root,
+        ),
         StageConversationTools(app.state.engine),
         StageProfileTools(stage_profile_provider),
         StageBuildTools(
