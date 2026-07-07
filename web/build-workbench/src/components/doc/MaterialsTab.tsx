@@ -8,6 +8,7 @@ export interface MaterialsTabProps {
   readOnly?: boolean;
   busy?: boolean;
   onUpload: (file: File) => Promise<MaterialItem>;
+  onRegisterUrl: (url: string) => Promise<MaterialItem>;
   onAttach: (material: MaterialItem) => Promise<void> | void;
   onDeselect: (materialId: string) => Promise<void> | void;
   onRemove: (materialId: string) => Promise<void> | void;
@@ -18,34 +19,81 @@ export default function MaterialsTab({
   readOnly = false,
   busy = false,
   onUpload,
+  onRegisterUrl,
   onAttach,
   onDeselect,
   onRemove,
 }: MaterialsTabProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [message, setMessage] = useState(workbenchCopy.doc.materialsNoFile);
+  const [urlInput, setUrlInput] = useState("");
   const disabled = readOnly || busy;
 
   async function handleFiles(files: FileList | null) {
-    const file = files?.[0];
-    if (!file || disabled) {
+    const selectedFiles = Array.from(files ?? []);
+    if (selectedFiles.length === 0 || disabled) {
       return;
     }
-    setMessage(workbenchCopy.doc.materialUploadProgress(file.name));
-    try {
-      await onUpload(file);
-      setMessage(workbenchCopy.doc.materialUploadDone(file.name));
-    } catch {
-      setMessage(workbenchCopy.doc.materialUploadFailed(file.name));
-    } finally {
-      if (inputRef.current) {
-        inputRef.current.value = "";
+    for (const file of selectedFiles) {
+      setMessage(workbenchCopy.doc.materialUploadProgress(file.name));
+      try {
+        await onUpload(file);
+        setMessage(workbenchCopy.doc.materialUploadDone(file.name));
+      } catch (error) {
+        setMessage(materialUploadFailureMessage(file.name, error));
       }
+    }
+    if (inputRef.current) {
+      inputRef.current.value = "";
+    }
+  }
+
+  async function handleRegisterUrl() {
+    if (disabled) {
+      return;
+    }
+    const url = urlInput.trim();
+    if (!url) {
+      setMessage(workbenchCopy.doc.materialUrlInvalid);
+      return;
+    }
+    try {
+      await onRegisterUrl(url);
+      setUrlInput("");
+      setMessage(workbenchCopy.doc.materialUrlAdded);
+    } catch (error) {
+      const text = error instanceof Error ? error.message : String(error ?? "");
+      setMessage(text.includes("invalid_material_url") || text.includes("invalid_url")
+        ? workbenchCopy.doc.materialUrlInvalid
+        : workbenchCopy.doc.materialUrlFailed);
     }
   }
 
   return (
     <section className="materials-tab" aria-label={workbenchCopy.doc.materialsTitle}>
+      <form
+        className="material-url-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void handleRegisterUrl();
+        }}
+      >
+        <label>
+          <span>{workbenchCopy.doc.materialUrlLabel}</span>
+          <input
+            type="text"
+            value={urlInput}
+            disabled={disabled}
+            placeholder={workbenchCopy.doc.materialUrlPlaceholder}
+            onChange={(event) => setUrlInput(event.target.value)}
+          />
+        </label>
+        <button type="submit" className="secondary-button" disabled={disabled || !urlInput.trim()}>
+          <Link aria-hidden="true" size={16} />
+          <span>{workbenchCopy.doc.materialUrlSubmit}</span>
+        </button>
+      </form>
+
       <button
         type="button"
         className="material-dropzone"
@@ -63,10 +111,12 @@ export default function MaterialsTab({
         <Upload aria-hidden="true" size={20} />
         <strong>{disabled ? workbenchCopy.doc.materialUploadDisabled : workbenchCopy.doc.materialUploadAction}</strong>
         <span>{message}</span>
+        <small>{workbenchCopy.doc.materialUploadHint}</small>
       </button>
       <input
         ref={inputRef}
         type="file"
+        multiple
         className="file-input"
         disabled={disabled}
         onChange={(event) => void handleFiles(event.target.files)}
@@ -92,6 +142,17 @@ export default function MaterialsTab({
       </aside>
     </section>
   );
+}
+
+function materialUploadFailureMessage(fileName: string, error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error ?? "");
+  if (text.includes("413") || text.includes("upload_too_large")) {
+    return workbenchCopy.doc.materialUploadTooLarge(fileName);
+  }
+  if (text.includes("unsupported_media_type")) {
+    return workbenchCopy.doc.materialUploadUnsupported(fileName);
+  }
+  return workbenchCopy.doc.materialUploadFailed(fileName);
 }
 
 function MaterialRow({

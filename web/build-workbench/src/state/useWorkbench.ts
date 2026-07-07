@@ -4,6 +4,7 @@ import { ApiRequestError } from "../api/client.ts";
 import {
   attachWorkbenchMaterialToMessage,
   deselectWorkbenchMaterial,
+  registerWorkbenchUrlMaterial,
   removeWorkbenchMaterial,
   uploadWorkbenchMaterial,
 } from "../api/materials.ts";
@@ -54,6 +55,7 @@ export interface WorkbenchState {
   ) => Promise<void>;
   createSectionPatch: (reviewBlockId: string, authorEditedMarkdown: string, productType?: ProductType) => Promise<void>;
   uploadMaterial: (file: File) => Promise<MaterialItem>;
+  registerUrlMaterial: (url: string) => Promise<MaterialItem>;
   attachMaterial: (materialId: string) => Promise<void>;
   deselectMaterial: (materialId: string) => Promise<void>;
   removeMaterial: (materialId: string) => Promise<void>;
@@ -246,6 +248,21 @@ export function useWorkbench(): WorkbenchState {
     [loadAll],
   );
 
+  const registerUrlMaterial = useCallback(
+    async (url: string): Promise<MaterialItem> => {
+      setOperationError("");
+      try {
+        const result = await registerWorkbenchUrlMaterial(url);
+        await loadAll();
+        return result.material;
+      } catch (error) {
+        setOperationError(error instanceof Error ? error.message : String(error ?? ""));
+        throw error;
+      }
+    },
+    [loadAll],
+  );
+
   const attachMaterial = useCallback(
     async (materialId: string) => {
       setOperationError("");
@@ -349,6 +366,7 @@ export function useWorkbench(): WorkbenchState {
     recordReviewDecision,
     createSectionPatch,
     uploadMaterial,
+    registerUrlMaterial,
     attachMaterial,
     deselectMaterial,
     removeMaterial,

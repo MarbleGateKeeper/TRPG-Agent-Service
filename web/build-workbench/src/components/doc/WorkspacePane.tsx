@@ -28,6 +28,7 @@ export interface WorkspacePaneProps {
   onCreatePatch: (reviewBlockId: string, authorEditedMarkdown: string, productType?: ProductType) => Promise<void> | void;
   onEditSectionConversational: (block: ContentBlock, text: string) => Promise<void> | void;
   onUploadMaterial: (file: File) => Promise<MaterialItem>;
+  onRegisterUrlMaterial: (url: string) => Promise<MaterialItem>;
   onAttachMaterial: (materialId: string) => Promise<void> | void;
   onDeselectMaterial: (materialId: string) => Promise<void> | void;
   onRemoveMaterial: (materialId: string) => Promise<void> | void;
@@ -56,6 +57,7 @@ export default function WorkspacePane({
   onCreatePatch,
   onEditSectionConversational,
   onUploadMaterial,
+  onRegisterUrlMaterial,
   onAttachMaterial,
   onDeselectMaterial,
   onRemoveMaterial,
@@ -155,6 +157,7 @@ export default function WorkspacePane({
           busy={busy}
           readOnly={readOnly}
           onUpload={onUploadMaterial}
+          onRegisterUrl={onRegisterUrlMaterial}
           onAttach={async (material) => {
             await onAttachMaterial(material.id);
             onContextsChange((current) => addContext(current, { kind: "material", id: material.id, title: material.title }));

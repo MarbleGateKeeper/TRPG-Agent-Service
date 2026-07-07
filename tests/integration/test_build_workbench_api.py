@@ -965,6 +965,43 @@ def test_material_upload_endpoint_records_material(tmp_path):
         )
 
 
+def test_register_url_material_endpoint_records_material(tmp_path):
+    client = owner_cookie_client(tmp_path)
+
+    response = client.post(
+        "/build-workbench/api/materials/register-url",
+        json={"url": "https://example.test/snow-frontier", "title": "雪国边境设定集"},
+    )
+
+    assert response.status_code == 200, response.text
+    material = response.json()["material"]
+    assert material["kind"] == "url"
+    assert material["url"] == "https://example.test/snow-frontier"
+    assert material["title"] == "雪国边境设定集"
+    listed = client.get("/build-workbench/api/materials")
+    assert listed.status_code == 200
+    assert listed.json()["materials"][0]["id"] == material["id"]
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        workspace = record.workspace
+        assert workspace["buildWorkbench"]["materials"][0]["id"] == material["id"]
+        index_entry = next(item for item in workspace["materialIndex"] if item["id"] == material["id"])
+        assert index_entry["kind"] == "url"
+        assert index_entry["url"] == "https://example.test/snow-frontier"
+
+
+def test_register_url_material_rejects_invalid_url(tmp_path):
+    client = owner_cookie_client(tmp_path)
+
+    response = client.post(
+        "/build-workbench/api/materials/register-url",
+        json={"url": "not a url"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "invalid_url"
+
+
 def test_review_block_shown_and_decision_endpoints(tmp_path):
     client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
     blocks_response = client.get("/build-workbench/api/review-blocks")
@@ -3277,6 +3314,7 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
         "export async function sendWorkbenchMessage",
         "export async function fetchTurn",
         "export async function uploadWorkbenchMaterial",
+        "export async function registerWorkbenchUrlMaterial",
         "export async function attachWorkbenchMaterialToMessage",
         "export async function deselectWorkbenchMaterial",
         "export async function removeWorkbenchMaterial",
@@ -3296,6 +3334,7 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
         '"/build-workbench/api/messages"',
         "`/build-workbench/api/turns/${encodeURIComponent(turnId)}`",
         '"/build-workbench/api/materials/upload"',
+        '"/build-workbench/api/materials/register-url"',
         "`/build-workbench/api/materials/${encodeURIComponent(materialId)}/attach-to-message`",
         '`/build-workbench/api/materials/${encodeURIComponent(materialId)}/deselect`',
         '`/build-workbench/api/materials/${encodeURIComponent(materialId)}`',
@@ -3315,6 +3354,7 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
     expected_state_calls = [
         "sendWorkbenchMessage(",
         "uploadWorkbenchMaterial(",
+        "registerWorkbenchUrlMaterial(",
         "attachWorkbenchMaterialToMessage(",
         "deselectWorkbenchMaterial(",
         "removeWorkbenchMaterial(",
@@ -3348,6 +3388,7 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
     assert "workbenchCopy.doc.applyPatch" in seal_source
     assert "workbenchCopy.doc.rejectPatch" in seal_source
     assert "onUpload" in material_source
+    assert "onRegisterUrl" in material_source
     assert "onAttach" in material_source
     assert "onDeselect" in material_source
     assert "onRemove" in material_source

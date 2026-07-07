@@ -6,10 +6,12 @@ export type DraftStatus = "draft" | "review" | "blocked" | "ready" | "sealed" | 
 
 export interface MaterialItem {
   id: string;
+  kind?: string;
   stageSessionId?: string;
   ownerUserId?: string;
   groupId?: string;
   title: string;
+  url?: string;
   fileName?: string;
   mediaType?: string;
   sizeBytes?: number;

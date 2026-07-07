@@ -3,11 +3,9 @@ import { useEffect, useRef, useState } from "react";
 import { workbenchCopy } from "../../copy";
 import type { WorkbenchSendContext } from "../../state/useWorkbench";
 import type { MaterialItem } from "../../types";
+import { composePayload, type ComposerContext } from "./composerModel";
 
-export type ComposerContext =
-  | { kind: "section"; title: string }
-  | { kind: "material"; id: string; title: string }
-  | { kind: "review"; id: string; title: string };
+export type { ComposerContext } from "./composerModel";
 
 export interface ComposerProps {
   initialText?: string;
@@ -60,15 +58,20 @@ export default function Composer({
     onContextsChange([]);
   }
 
-  async function handleUpload(file: File | undefined) {
-    if (!file || readOnly) {
+  async function handleUpload(files: FileList | null) {
+    const selectedFiles = Array.from(files ?? []);
+    if (selectedFiles.length === 0 || readOnly) {
       return;
     }
     setUploading(true);
     setUploadError("");
+    const nextContexts = [...contexts];
     try {
-      const material = await onUploadMaterial(file);
-      onContextsChange([...contexts, { kind: "material", id: material.id, title: material.title }]);
+      for (const file of selectedFiles) {
+        const material = await onUploadMaterial(file);
+        nextContexts.push({ kind: "material", id: material.id, title: material.title });
+      }
+      onContextsChange(nextContexts);
     } catch {
       setUploadError(workbenchCopy.chat.uploadFailed);
     } finally {
@@ -136,32 +139,14 @@ export default function Composer({
       <input
         ref={fileInputRef}
         type="file"
+        multiple
         className="file-input"
-        onChange={(event) => void handleUpload(event.target.files?.[0])}
+        onChange={(event) => void handleUpload(event.target.files)}
       />
+      {text.length > 2048 && <p className="composer-notice">{workbenchCopy.chat.longPasteNotice}</p>}
       {uploadError && <p className="composer-error">{uploadError}</p>}
     </form>
   );
-}
-
-function composePayload(text: string, contexts: ComposerContext[]): { messageText: string; context: WorkbenchSendContext } {
-  const sectionLines = contexts
-    .filter((context): context is Extract<ComposerContext, { kind: "section" }> => context.kind === "section")
-    .map((context) => workbenchCopy.chat.sectionPrefix(context.title));
-  const materialIds = contexts
-    .filter((context): context is Extract<ComposerContext, { kind: "material" }> => context.kind === "material")
-    .map((context) => context.id);
-  const review = contexts.find(
-    (context): context is Extract<ComposerContext, { kind: "review" }> => context.kind === "review",
-  );
-
-  return {
-    messageText: [...sectionLines, text].join(sectionLines.length ? "\n" : ""),
-    context: {
-      selectedMaterialIds: materialIds.length ? materialIds : undefined,
-      selectedReviewBlockId: review?.id,
-    },
-  };
 }
 
 function contextLabel(context: ComposerContext): string {

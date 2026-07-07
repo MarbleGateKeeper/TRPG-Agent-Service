@@ -8,6 +8,7 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass, is_dataclass
 from io import BytesIO
 from pathlib import Path
+from urllib.parse import urlparse
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -30,6 +31,9 @@ from trpg_service.build_workbench.materials import (
     deselect_material,
     remove_material,
     safe_artifact_summary,
+)
+from trpg_service.build_workbench.material_registry import (
+    sync_workbench_materials_to_material_index,
 )
 from trpg_service.build_workbench.patches import (
     apply_patch_proposal,
@@ -55,6 +59,7 @@ from trpg_service.build_workbench.workspace_view import (
 from trpg_service.engine_bridge.rule_package import RulePackageVerificationBridge
 from trpg_service.engine_bridge.validate import ValidationBridge
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
+from trpg_service.stage_sessions.material_tools import StageMaterialTools
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.repositories import (
     append_stage_session_event,
@@ -241,6 +246,35 @@ def _text(value) -> str | None:
         return None
     value = value.strip()
     return value or None
+
+
+def _validated_material_url(value) -> str:
+    url = _text(value)
+    if url is None or any(character.isspace() for character in url):
+        raise HTTPException(status_code=400, detail="invalid_url")
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise HTTPException(status_code=400, detail="invalid_url")
+    return url
+
+
+def _workbench_materials_for_write(workspace: dict) -> list[dict]:
+    workbench = workspace.get("buildWorkbench")
+    if not isinstance(workbench, dict):
+        workbench = {}
+        workspace["buildWorkbench"] = workbench
+    materials = workbench.get("materials")
+    if not isinstance(materials, list):
+        materials = []
+        workbench["materials"] = materials
+    return materials
+
+
+def _workbench_session_field(workspace: dict, key: str) -> str | None:
+    workbench = workspace.get("buildWorkbench")
+    session = workbench.get("session") if isinstance(workbench, dict) else None
+    value = session.get(key) if isinstance(session, dict) else None
+    return _text(value)
 
 
 def _list(value) -> list:
@@ -1073,6 +1107,44 @@ async def upload_material(request: Request) -> dict:
         if artifact is not None:
             payload["artifact"] = artifact
         return payload
+
+
+@router.post("/materials/register-url")
+async def register_url_material(request: Request) -> dict:
+    payload = await _request_payload(request)
+    context = _active_context_for_write(request, fields=payload)
+    url = _validated_material_url(payload.get("url"))
+    title = _text(payload.get("title")) or url
+    async with _session_write_lock(context.stage_session_id):
+        workspace = context.workspace
+        material = {
+            "id": f"mat_{uuid4().hex}",
+            "kind": "url",
+            "title": title,
+            "url": url,
+            "status": "stored",
+            "retentionExpiresAt": _workbench_session_field(
+                workspace,
+                "materialRetentionExpiresAt",
+            ),
+            "source": {
+                "type": "build-workbench-url",
+                "stageSessionId": context.stage_session_id,
+                "ownerUserId": context.owner_user_id,
+                "groupId": context.group_id,
+            },
+        }
+        result = StageMaterialTools(engine=request.app.state.engine).register_material_ref(
+            {"material": material},
+            workspace,
+        )
+        if result.get("ok") is False:
+            raise HTTPException(status_code=400, detail=result.get("reason") or "invalid_material")
+        material = result["material"]
+        _workbench_materials_for_write(workspace).append(material)
+        sync_workbench_materials_to_material_index(workspace)
+        _save_workspace_and_touch(request, context.stage_session_id, workspace)
+        return {"material": _redact_paths(material)}
 
 
 @router.post("/materials/{materialId}/attach-to-message")
