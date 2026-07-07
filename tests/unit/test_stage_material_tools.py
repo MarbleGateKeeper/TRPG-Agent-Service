@@ -2171,6 +2171,7 @@ def test_list_artifact_candidates_returns_safe_recent_contract_matches(tmp_path)
         "limit": 5,
         "returned": 0,
         "candidates": [],
+        "skipped": 0,
     }
     assert str(tmp_path) not in str(result)
 
@@ -2215,6 +2216,77 @@ def test_list_artifact_candidates_camp_alias_filters_campaign_packages(tmp_path)
     ]
 
 
+def test_list_artifact_candidates_prechecks_contract_from_db_manifest_without_opening_zip(
+    tmp_path,
+    monkeypatch,
+):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'manifest-precheck.db'}")
+    create_tables(engine)
+    scenario_path = write_v2_scenario_package(tmp_path / "scenario")
+    scenario_manifest = ArtifactPackageReader(scenario_path).manifest().to_json_dict()
+    missing_capability_manifest = dict(scenario_manifest)
+    missing_capability_manifest["capabilities"] = {
+        "scenario": {
+            "mainMemberId": "scenario.main",
+            "lobbyMemberId": "scenario.lobby",
+        }
+    }
+    add_contract_artifact(
+        engine,
+        artifact_id="art_missing_manifest",
+        kind="artifact-package",
+        path=str(scenario_path),
+        manifest=None,
+        source={"type": "build-world-stage", "groupId": "100", "ownerUserId": "200"},
+        created_at=datetime(2026, 6, 28, 12, 0, tzinfo=UTC),
+    )
+    add_contract_artifact(
+        engine,
+        artifact_id="art_incomplete_manifest",
+        kind="artifact-package",
+        path=str(scenario_path),
+        manifest=missing_capability_manifest,
+        source={"type": "build-world-stage", "groupId": "100", "ownerUserId": "200"},
+        created_at=datetime(2026, 6, 28, 12, 1, tzinfo=UTC),
+    )
+    add_contract_artifact(
+        engine,
+        artifact_id="art_complete_manifest",
+        kind="artifact-package",
+        path=str(scenario_path),
+        manifest=scenario_manifest,
+        source={"type": "build-world-stage", "groupId": "100", "ownerUserId": "200"},
+        created_at=datetime(2026, 6, 28, 12, 2, tzinfo=UTC),
+    )
+    open_count = 0
+    original_init = ArtifactPackageReader.__init__
+
+    def counting_init(self, *args, **kwargs):
+        nonlocal open_count
+        open_count += 1
+        original_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(ArtifactPackageReader, "__init__", counting_init)
+    tools = StageMaterialTools(engine=engine)
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}
+
+    result = tools.list_artifact_candidates(
+        {"contract": "scenario-to-prepare", "limit": 10},
+        workspace,
+    )
+
+    assert open_count == 0
+    assert result["ok"] is True
+    assert result["skipped"] == 2
+    assert [candidate["artifactId"] for candidate in result["candidates"]] == [
+        "art_complete_manifest"
+    ]
+    candidate = result["candidates"][0]
+    assert candidate["domainType"] == "scenario"
+    assert candidate["stageProducedBy"] == "build"
+    assert candidate["stageHandoffTo"] == "prepare"
+
+
 def test_list_artifact_candidates_suppresses_legacy_fields_for_v1_package(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'v1-candidates.db'}")
     create_tables(engine)
@@ -2240,22 +2312,13 @@ def test_list_artifact_candidates_suppresses_legacy_fields_for_v1_package(tmp_pa
     candidate = result["candidates"][0]
     assert candidate["artifactId"] == "art_v1_scenario_valid_bundle_status"
     assert candidate["kind"] == "artifact-package"
-    assert candidate["packageFormatVersion"] == ARTIFACT_FORMAT_VERSION
-    assert candidate["packageKind"] == "artifact-package"
-    assert candidate["domainType"] == "scenario"
-    assert candidate["stageProducedBy"] == "build"
-    assert candidate["stageHandoffTo"] == "prepare"
-    assert candidate["primaryMemberId"] == "scenario.main"
-    assert candidate["manifest"] == {
-        "artifactFormatVersion": ARTIFACT_FORMAT_VERSION,
-        "packageKind": "artifact-package",
-        "domainType": "scenario",
-        "schemaVersion": "1.0",
-        "id": "scenario.dragon-gate",
-        "title": "Dragon Gate",
-        "primaryMemberId": "scenario.main",
-        "stage": {"producedBy": "build", "handoffTo": "prepare"},
-    }
+    assert "packageFormatVersion" not in candidate
+    assert "packageKind" not in candidate
+    assert "domainType" not in candidate
+    assert "stageProducedBy" not in candidate
+    assert "stageHandoffTo" not in candidate
+    assert "primaryMemberId" not in candidate
+    assert candidate["manifest"] is None
     assert "bundleStatus" not in candidate
     assert "bundleManifest" not in candidate
     assert str(tmp_path) not in json.dumps(result, ensure_ascii=False)

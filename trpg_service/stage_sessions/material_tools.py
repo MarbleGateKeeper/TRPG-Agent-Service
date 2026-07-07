@@ -1,6 +1,7 @@
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
@@ -12,12 +13,13 @@ from trpg_service.artifact_packages import (
     ArtifactPackageError,
     ArtifactPackageReader,
     AudienceContext,
+    capability_member_id,
 )
 from trpg_service.artifact_packages.contracts import (
     CAMPAIGN_TO_BUILD_V2,
     PREPARED_SESSION_TO_RUN_V2,
     SCENARIO_TO_PREPARE_V2,
-    package_satisfies_contract,
+    HandoffContract,
 )
 from trpg_service.materials import UrlMaterialFetcher
 from trpg_service.materials.paging import TEXT_PAGE_DEFAULT
@@ -59,6 +61,12 @@ _TEXT_ARTIFACT_KINDS = {
 _BUNDLE_TEXT_MEMBER_LIMIT = 12000
 
 
+class _CandidatePrecheck(Enum):
+    MATCH = "match"
+    MISMATCH = "mismatch"
+    SKIPPED = "skipped"
+
+
 @dataclass
 class StageMaterialTools(ToolDefinitionProviderMixin):
     engine: Engine | None
@@ -86,13 +94,16 @@ class StageMaterialTools(ToolDefinitionProviderMixin):
             if artifact_kind := _artifact_kind_filter(contract, request.get("kind")):
                 query = query.where(ArtifactRecord.kind == artifact_kind)
             candidates = []
+            skipped = 0
             for artifact in session.scalars(query):
-                if not _artifact_matches_contract(
+                precheck = _artifact_matches_contract_precheck(
                     artifact,
                     contract,
-                    workspace,
-                    self._artifact_root(),
-                ):
+                )
+                if precheck is _CandidatePrecheck.SKIPPED:
+                    skipped += 1
+                    continue
+                if precheck is _CandidatePrecheck.MISMATCH:
                     continue
                 if not _candidate_visible_to_context(
                     artifact,
@@ -110,6 +121,7 @@ class StageMaterialTools(ToolDefinitionProviderMixin):
             "limit": limit,
             "returned": len(candidates),
             "candidates": candidates,
+            "skipped": skipped,
         }
 
     def inspect_artifact(self, request: dict, workspace: dict) -> dict:
@@ -1047,52 +1059,57 @@ def _artifact_kind_filter(contract: str, requested_kind) -> str | None:
     return None
 
 
-def _artifact_matches_contract(
+def _artifact_matches_contract_precheck(
     artifact,
     contract: str,
-    workspace: dict,
-    artifact_root: Path,
-) -> bool:
+):
     if contract == "scenario-to-prepare":
-        return artifact.kind == "artifact-package" and _artifact_package_matches_contract(
-            artifact,
-            SCENARIO_TO_PREPARE_V2,
-            workspace,
-            artifact_root,
-        )
+        return _artifact_package_matches_contract_precheck(artifact, SCENARIO_TO_PREPARE_V2)
     if contract == "prepared-to-run":
-        return artifact.kind == "artifact-package" and _artifact_package_matches_contract(
+        return _artifact_package_matches_contract_precheck(
             artifact,
             PREPARED_SESSION_TO_RUN_V2,
-            workspace,
-            artifact_root,
         )
     if contract == "camp-to-build":
-        return artifact.kind == "artifact-package" and _artifact_package_matches_contract(
-            artifact,
-            CAMPAIGN_TO_BUILD_V2,
-            workspace,
-            artifact_root,
-        )
-    return True
+        return _artifact_package_matches_contract_precheck(artifact, CAMPAIGN_TO_BUILD_V2)
+    return _CandidatePrecheck.MATCH
 
 
-def _artifact_package_matches_contract(
+def _artifact_package_matches_contract_precheck(
     artifact,
-    contract,
-    workspace: dict,
-    artifact_root: Path,
-) -> bool:
-    if artifact.path.startswith("memory://"):
-        return False
-    try:
-        return package_satisfies_contract(
-            ArtifactPackageReader(artifact_abs_path(artifact, artifact_root)),
-            contract,
-            _audience_context_for_artifact(artifact, {}, workspace),
-        )
-    except (ArtifactPackageError, BadZipFile, OSError, ValueError):
-        return False
+    contract: HandoffContract,
+):
+    if artifact.kind != "artifact-package":
+        return _CandidatePrecheck.MISMATCH
+    manifest = _artifact_package_manifest_json(artifact)
+    if not isinstance(manifest, dict):
+        return _CandidatePrecheck.SKIPPED
+    stage = manifest.get("stage")
+    if not isinstance(stage, dict):
+        return _CandidatePrecheck.SKIPPED
+    required_fields = (
+        manifest.get("artifactFormatVersion"),
+        manifest.get("domainType"),
+        stage.get("producedBy"),
+        stage.get("handoffTo"),
+        manifest.get("primaryMemberId"),
+    )
+    if not all(isinstance(value, str) and value for value in required_fields):
+        return _CandidatePrecheck.SKIPPED
+    if (
+        manifest.get("artifactFormatVersion") != "2.0"
+        or manifest.get("domainType") != contract.domain_type
+        or stage.get("producedBy") != contract.produced_by
+        or stage.get("handoffTo") != contract.handoff_to
+    ):
+        return _CandidatePrecheck.MISMATCH
+    capabilities = manifest.get("capabilities")
+    for domain, key in contract.required_capabilities:
+        try:
+            capability_member_id(capabilities, domain, key)
+        except ArtifactPackageError:
+            return _CandidatePrecheck.SKIPPED
+    return _CandidatePrecheck.MATCH
 
 
 def _record_material_read(material_entry: dict | None, result: dict) -> None:
@@ -1224,22 +1241,17 @@ def _candidate_manifest_summary(
 ) -> dict | None:
     if artifact.kind != "artifact-package":
         return None
-    manifest = _artifact_package_manifest_json(artifact, artifact_root)
+    manifest = _artifact_package_manifest_json(artifact)
     return _artifact_package_manifest_summary(manifest)
 
 
-def _artifact_package_manifest_json(artifact, artifact_root: Path) -> dict | None:
+def _artifact_package_manifest_json(artifact) -> dict | None:
     if (
         isinstance(artifact.manifest, dict)
         and artifact.manifest.get("artifactFormatVersion") is not None
     ):
         return artifact.manifest
-    if artifact.path.startswith("memory://"):
-        return None
-    try:
-        return ArtifactPackageReader(artifact_abs_path(artifact, artifact_root)).manifest().to_json_dict()
-    except (ArtifactPackageError, BadZipFile, OSError, ValueError):
-        return None
+    return None
 
 
 def _artifact_package_manifest_summary(manifest: dict | None) -> dict | None:
@@ -1388,7 +1400,7 @@ def _record_or_manifest_value(
     value = _text_or_none(getattr(artifact, record_attr, None))
     if value is not None:
         return value
-    manifest = _artifact_package_manifest_json(artifact, artifact_root)
+    manifest = _artifact_package_manifest_json(artifact)
     if not isinstance(manifest, dict):
         return None
     return _text_or_none(manifest.get(manifest_key))
@@ -1404,7 +1416,7 @@ def _record_stage_or_manifest_value(
     value = _text_or_none(getattr(artifact, record_attr, None))
     if value is not None:
         return value
-    manifest = _artifact_package_manifest_json(artifact, artifact_root)
+    manifest = _artifact_package_manifest_json(artifact)
     stage = manifest.get("stage") if isinstance(manifest, dict) else None
     if not isinstance(stage, dict):
         return None
