@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import UTC
+
 from trpg_service.texts import (
     BUILD_WORKBENCH_SEALED_ENTRY_TEXT,
     build_workbench_model_round_label,
@@ -164,4 +166,12 @@ def _system_text(payload: dict) -> str:
 
 
 def _iso(value) -> str:
-    return value.isoformat() if value is not None else ""
+    return _aware_utc_iso(value)
+
+
+def _aware_utc_iso(value) -> str:
+    if value is None:
+        return ""
+    if getattr(value, "tzinfo", None) is None:
+        value = value.replace(tzinfo=UTC)
+    return value.isoformat()

@@ -78,6 +78,21 @@ def test_project_conversation_produces_author_and_assistant_entries():
     assert assistant["workLog"][1]["ok"] is True
 
 
+def test_project_conversation_treats_naive_timestamps_as_utc():
+    events = [
+        SimpleNamespace(
+            id="sev_naive",
+            kind="workbench-turn-accepted",
+            payload={"turnId": "web_tz", "text": "看一下时间"},
+            created_at=datetime(2026, 7, 7, 14, 55, 19),
+        )
+    ]
+
+    [entry] = project_conversation(events)
+
+    assert entry["createdAt"] == "2026-07-07T14:55:19+00:00"
+
+
 def test_project_conversation_failed_turn_and_system_entry():
     events = [
         _event("sev_1", "workbench-turn-accepted", {"turnId": "web_t2", "text": "hi"}, 0),

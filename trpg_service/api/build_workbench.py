@@ -15,7 +15,11 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 
 from trpg_service.api.multipart import parse_multipart_request, parse_request_fields
-from trpg_service.build_workbench.conversation import project_conversation, project_turn
+from trpg_service.build_workbench.conversation import (
+    _aware_utc_iso,
+    project_conversation,
+    project_turn,
+)
 from trpg_service.build_workbench.downloads import BuildWorkbenchDownloadService
 from trpg_service.build_workbench.facade import (
     WorkbenchContext,
@@ -470,7 +474,7 @@ def _is_retained_read_only_workbench(context: WorkbenchContext) -> bool:
 def _append_workbench_event(engine, stage_session_id: str, kind: str, payload: dict):
     with session_scope(engine) as session:
         event = append_stage_session_event(session, stage_session_id, kind, payload)
-        return {"id": event.id, "createdAt": event.created_at.isoformat()}
+        return {"id": event.id, "createdAt": _aware_utc_iso(event.created_at)}
 
 
 def _event_views(events) -> list[_EventView]:

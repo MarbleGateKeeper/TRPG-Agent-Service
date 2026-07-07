@@ -1481,6 +1481,29 @@ def test_message_processing_persists_progress_events(tmp_path):
     assert progress[0]["stage"] == "build-world"
 
 
+def test_message_and_turn_timestamps_include_explicit_utc_offset(tmp_path):
+    client = owner_cookie_client(tmp_path)
+    client.app.state.stage_session_service.provider = StaticProvider("收到。")
+
+    response = client.post("/build-workbench/api/messages", json={"text": "看一下时间"})
+
+    assert response.status_code == 202, response.text
+    accepted = response.json()
+    assert accepted["acceptedAt"].endswith("+00:00")
+    turn_id = accepted["turnId"]
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        turn_response = client.get(f"/build-workbench/api/turns/{turn_id}")
+        assert turn_response.status_code == 200, turn_response.text
+        turn = turn_response.json()
+        assert turn["startedAt"].endswith("+00:00")
+        if turn["status"] in {"completed", "failed"}:
+            assert turn["finishedAt"].endswith("+00:00")
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"turn {turn_id} did not reach a terminal state")
+
+
 def test_send_message_runs_async_turn_with_events(tmp_path):
     client = owner_cookie_client(tmp_path)
     client.app.state.stage_session_service.provider = StaticProvider(
