@@ -1,27 +1,70 @@
+WORLDGEN_PROTOCOL_KEYS = (
+    "genProcedure",
+    "promptDecks",
+    "exemplars",
+    "safetyMechanics",
+    "facilitationKit",
+)
+
+
 def validate_scenario_readiness(scenario: dict) -> dict:
     errors: list[str] = []
     warnings: list[str] = []
-
-    player_setup = scenario.get("playerSetup")
-    has_player_setup = isinstance(player_setup, dict)
-    if not has_player_setup:
-        errors.append("playerSetup is required for prepare-world handoff")
-    else:
-        _validate_player_setup(player_setup, scenario, errors)
-
-    difficulty_presets = scenario.get("difficultyPresets")
-    if not isinstance(difficulty_presets, list) or not difficulty_presets:
-        errors.append(
-            "difficultyPresets must include at least one player-facing difficulty option"
-        )
-
     meta = scenario.get("meta") if isinstance(scenario.get("meta"), dict) else {}
+    content_mode = _content_mode(meta)
+
+    if content_mode != "toolkit-generator":
+        player_setup = scenario.get("playerSetup")
+        has_player_setup = isinstance(player_setup, dict)
+        if not has_player_setup:
+            errors.append("playerSetup is required for prepare-world handoff")
+        else:
+            _validate_player_setup(player_setup, scenario, errors)
+
+        difficulty_presets = scenario.get("difficultyPresets")
+        if not isinstance(difficulty_presets, list) or not difficulty_presets:
+            errors.append(
+                "difficultyPresets must include at least one player-facing difficulty option"
+            )
+
+    if content_mode in {"toolkit-generator", "hybrid"}:
+        _validate_worldgen_protocol(meta.get("worldGenProtocol"), errors)
+
     if not meta.get("rulePackages") and not isinstance(scenario.get("statSchema"), dict):
         warnings.append(
             "freeform scenario has no statSchema; prepare/run will lack an explicit stat model"
         )
 
     return {"ok": not errors, "errors": errors, "warnings": warnings}
+
+
+def _content_mode(meta: dict) -> str:
+    value = meta.get("contentMode")
+    if not isinstance(value, str) or not value.strip():
+        return "authored-scenario"
+    return value.strip()
+
+
+def _validate_worldgen_protocol(value, errors: list[str]) -> None:
+    protocol = value if isinstance(value, dict) else {}
+    missing = [
+        key
+        for key in WORLDGEN_PROTOCOL_KEYS
+        if not _non_empty_protocol_value(protocol.get(key))
+    ]
+    if missing:
+        errors.append(
+            "missing_worldgen_protocol: worldGenProtocol must include "
+            + ", ".join(missing)
+        )
+
+
+def _non_empty_protocol_value(value) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, dict, tuple, set)):
+        return bool(value)
+    return value is not None
 
 
 def _validate_player_setup(player_setup: dict, scenario: dict, errors: list[str]) -> None:

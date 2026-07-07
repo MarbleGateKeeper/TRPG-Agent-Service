@@ -73,6 +73,23 @@ def playable_scenario() -> dict:
     }
 
 
+def toolkit_generator_scenario() -> dict:
+    return {
+        "meta": {
+            "scenarioId": "market-generator",
+            "contentMode": "toolkit-generator",
+            "worldGenProtocol": {
+                "genProcedure": [{"step": 1, "question": "What place opens play?"}],
+                "promptDecks": [{"id": "weather", "cards": ["first snow"]}],
+                "exemplars": ["A lantern market generated from two prompts."],
+                "safetyMechanics": ["Pause and revise any generated element."],
+                "facilitationKit": {"yesAndProtocol": "Accept then ground details."},
+            },
+        },
+        "statSchema": {"dimensions": [{"id": "risk", "name": "Risk"}]},
+    }
+
+
 def _validated_scenario_draft(
     content: dict | None = None,
     *,
@@ -427,6 +444,85 @@ def test_validate_scenario_draft_rejects_missing_player_facing_menu():
         "difficultyPresets must include at least one player-facing difficulty option",
     ]
     assert workspace["draftVersions"][0]["validation"] == result["validation"]
+
+
+def test_validate_scenario_draft_accepts_toolkit_generator_without_authored_furniture():
+    validator = RecordingValidationBridge(ok=True)
+    tools = StageBuildTools(validation_bridge=validator)
+    scenario = toolkit_generator_scenario()
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_scn_toolkit",
+                "draftType": "scenario",
+                "version": 1,
+                "content": scenario,
+            }
+        ]
+    }
+
+    result = tools.validate_scenario_draft({"draftId": "draft_scn_toolkit"}, workspace)
+
+    assert result["ok"] is True
+    assert result["validation"]["readiness"] == {
+        "ok": True,
+        "errors": [],
+        "warnings": [],
+    }
+
+
+def test_validate_scenario_draft_blocks_toolkit_generator_missing_protocol():
+    validator = RecordingValidationBridge(ok=True)
+    tools = StageBuildTools(validation_bridge=validator)
+    scenario = toolkit_generator_scenario()
+    scenario["meta"].pop("worldGenProtocol")
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_scn_toolkit",
+                "draftType": "scenario",
+                "version": 1,
+                "content": scenario,
+            }
+        ]
+    }
+
+    result = tools.validate_scenario_draft({"draftId": "draft_scn_toolkit"}, workspace)
+
+    assert result["ok"] is False
+    assert result["validation"]["readiness"]["errors"] == [
+        (
+            "missing_worldgen_protocol: worldGenProtocol must include "
+            "genProcedure, promptDecks, exemplars, safetyMechanics, facilitationKit"
+        )
+    ]
+
+
+def test_validate_scenario_draft_requires_protocol_for_hybrid_mode():
+    validator = RecordingValidationBridge(ok=True)
+    tools = StageBuildTools(validation_bridge=validator)
+    scenario = playable_scenario()
+    scenario["meta"]["contentMode"] = "hybrid"
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_scn_hybrid",
+                "draftType": "scenario",
+                "version": 1,
+                "content": scenario,
+            }
+        ]
+    }
+
+    result = tools.validate_scenario_draft({"draftId": "draft_scn_hybrid"}, workspace)
+
+    assert result["ok"] is False
+    assert result["validation"]["readiness"]["errors"] == [
+        (
+            "missing_worldgen_protocol: worldGenProtocol must include "
+            "genProcedure, promptDecks, exemplars, safetyMechanics, facilitationKit"
+        )
+    ]
 
 
 def test_validate_scenario_draft_rejects_self_build_without_hard_requirements():

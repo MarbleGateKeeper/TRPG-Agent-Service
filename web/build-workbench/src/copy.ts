@@ -296,6 +296,7 @@ const blockerLabels: Record<string, string> = {
   unverified_selected_artifact: "有材料还没有通过检查。",
   missing_playability_contract: "还没有确认玩法承诺",
   missing_play_unit_graph: "还没有整理剧本段落",
+  missing_worldgen_protocol: "生成引擎五件套还不完整",
   missing_generation_contract: "还没有记录随机生成边界",
   missing_semantic_gate_report: "还没有完成玩法质量检查",
   invalid_semantic_gate_report: "玩法质量检查记录不完整",

@@ -466,7 +466,12 @@ def validate_play_unit_graph(
     _validate_play_unit_graph_required_fields(graph, errors)
     _validate_product_type(graph, product_type, errors)
     _validate_draft_binding(graph, draft, errors)
-    _validate_play_unit_graph_units(graph, product_type, errors)
+    _validate_play_unit_graph_units(
+        graph,
+        product_type,
+        _draft_content_mode(draft),
+        errors,
+    )
     _validate_safe_strings(graph, errors)
 
     if errors:
@@ -476,6 +481,17 @@ def validate_play_unit_graph(
             "errors": [_redact_unsafe_error_payload(error) for error in errors],
         }
     return {"ok": True, "playUnitGraph": copy.deepcopy(graph)}
+
+
+def _draft_content_mode(draft: Mapping[str, Any]) -> str:
+    content = draft.get("content")
+    meta = content.get("meta") if isinstance(content, Mapping) else None
+    if not isinstance(meta, Mapping):
+        return "authored-scenario"
+    value = meta.get("contentMode")
+    if not isinstance(value, str) or not value.strip():
+        return "authored-scenario"
+    return value.strip()
 
 
 def validate_generation_contract(
@@ -1872,13 +1888,18 @@ def _validate_author_confirmation(
 def _validate_play_unit_graph_units(
     graph: Mapping[str, Any],
     product_type: str,
+    content_mode: str,
     errors: list[dict[str, Any]],
 ) -> None:
     units = graph.get("units")
     if not isinstance(units, list):
         errors.append({"reason": "units_not_list"})
         return
-    if product_type == "scenario" and not units:
+    if (
+        product_type == "scenario"
+        and content_mode != "toolkit-generator"
+        and not units
+    ):
         errors.append({"reason": "scenario_graph_missing_units"})
 
     unit_ids = _collect_unit_ids(units, errors)

@@ -531,6 +531,19 @@ def test_playability_blockers_require_contract_graph_and_report_for_scenario():
     assert "missing_semantic_gate_report" in reasons
 
 
+def test_play_unit_graph_allows_empty_units_for_toolkit_generator():
+    draft = _draft({"meta": {"contentMode": "toolkit-generator"}})
+    graph = _graph(draft, [])
+
+    result = playability.validate_play_unit_graph(
+        graph,
+        draft=draft,
+        product_type="scenario",
+    )
+
+    assert result["ok"] is True
+
+
 def test_playability_blockers_require_generation_contract_for_runtime_unit_policy():
     draft = _draft()
     contract = _contract(draft)
