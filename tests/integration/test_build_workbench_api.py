@@ -1694,6 +1694,16 @@ def test_build_workbench_prompt_appends_runtime_adaptation_after_profile(tmp_pat
     assert "list_artifact_candidates" in adaptation
     assert "continuation" in adaptation
     assert "record_camp_promotion" in adaptation
+    for expected in [
+        "at most ONE pending decision",
+        "options channel",
+        "NEVER map",
+        "explicit permission",
+        "authored-sandbox",
+        "inventing load-bearing plot",
+        "selectedOption",
+    ]:
+        assert expected in adaptation
     assert "meta.backgroundPackages" in adaptation
     assert "worldGenProtocol" in adaptation
     assert "10 lines" not in adaptation
