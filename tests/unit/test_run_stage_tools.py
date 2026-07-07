@@ -1,4 +1,5 @@
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -606,6 +607,8 @@ def add_prepared_package_artifact(
     path: Path,
     manifest: dict,
     source: dict | None = None,
+    *,
+    artifact_id: str = "art_prepared_package",
 ) -> str:
     effective_source = (
         source
@@ -616,7 +619,7 @@ def add_prepared_package_artifact(
         return add_artifact(
             session,
             ArtifactRecord(
-                id="art_prepared_package",
+                id=artifact_id,
                 kind="artifact-package",
                 project_id=None,
                 path=str(path),
@@ -883,6 +886,82 @@ def test_select_prepared_bundle_hides_stage_artifact_from_other_group(tmp_path):
         "reason": "artifact_not_found",
         "artifactId": prepared_id,
     }
+    assert "runWorkspace" not in workspace
+
+
+def test_select_prepared_bundle_defaults_to_latest_visible_candidate(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-tools.db'}")
+    create_tables(engine)
+    old_path, old_manifest = write_prepared_session_package(
+        tmp_path / "old-table.artifact-package.zip"
+    )
+    old_manifest["source"]["sessionId"] = "session_old_table"
+    new_path, new_manifest = write_prepared_session_package(
+        tmp_path / "new-table.artifact-package.zip"
+    )
+    new_manifest["source"]["sessionId"] = "session_new_table"
+    old_artifact_id = add_prepared_package_artifact(
+        engine,
+        old_path,
+        old_manifest,
+        source={"type": "prepare-world-stage", "groupId": "100"},
+        artifact_id="art_prepared_old",
+    )
+    new_artifact_id = add_prepared_package_artifact(
+        engine,
+        new_path,
+        new_manifest,
+        source={"type": "prepare-world-stage", "groupId": "100"},
+        artifact_id="art_prepared_new",
+    )
+    with session_scope(engine) as session:
+        session.get(ArtifactRecord, old_artifact_id).created_at = datetime(
+            2026,
+            6,
+            28,
+            12,
+            0,
+            tzinfo=UTC,
+        )
+        session.get(ArtifactRecord, new_artifact_id).created_at = datetime(
+            2026,
+            6,
+            28,
+            12,
+            1,
+            tzinfo=UTC,
+        )
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}
+
+    result = RunStageTools(engine).select_prepared_bundle({}, workspace)
+
+    assert result["ok"] is True
+    assert result["sourcePreparedBundle"] == {
+        "artifactId": new_artifact_id,
+        "sessionId": "session_new_table",
+    }
+    assert workspace["runWorkspace"]["sourcePreparedBundle"]["path"] == str(new_path)
+
+
+def test_select_prepared_bundle_without_candidate_returns_no_candidate_bundle(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'run-tools.db'}")
+    create_tables(engine)
+    prepared_path, manifest = write_prepared_session_package(
+        tmp_path / "other-group.artifact-package.zip"
+    )
+    add_prepared_package_artifact(
+        engine,
+        prepared_path,
+        manifest,
+        source={"type": "prepare-world-stage", "groupId": "999", "userId": "900"},
+    )
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}
+
+    result = RunStageTools(engine).select_prepared_bundle({}, workspace)
+
+    assert result["ok"] is False
+    assert result["reason"] == "no_candidate_bundle"
+    assert "hint" in result
     assert "runWorkspace" not in workspace
 
 

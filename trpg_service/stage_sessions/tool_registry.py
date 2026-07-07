@@ -274,6 +274,8 @@ def _default_tool_descriptions() -> dict[str, str]:
         "select_scenario_bundle": (
             "Select and contract-check a scenario bundle when prepare-world has "
             "enough conversational context to choose a source scenario. "
+            "If artifactId is omitted, select the latest visible matching "
+            "candidate for the current group. "
             "Stage-created artifacts from other groups are hidden."
         ),
         "read_scenario_lobby": (
@@ -366,6 +368,8 @@ def _default_tool_descriptions() -> dict[str, str]:
         "select_prepared_bundle": (
             "Select and contract-check a prepared bundle when run-world has "
             "enough conversational context to choose a table source. "
+            "If artifactId is omitted, select the latest visible matching "
+            "candidate for the current group. "
             "Stage-created artifacts from other groups are hidden."
         ),
         "read_prepared_bundle_context": (
@@ -597,6 +601,19 @@ DEFAULT_INPUT_SCHEMAS = {
             "seatId": {"type": "string"},
             "userId": {"type": "string"},
             "noConcerns": {"type": "boolean"},
+        },
+        required=[],
+    ),
+    "select_scenario_bundle": object_schema(
+        {
+            "artifactId": {"type": "string"},
+            "sourceEventIds": {"type": "array", "items": {"type": "string"}},
+        },
+        required=[],
+    ),
+    "select_prepared_bundle": object_schema(
+        {
+            "artifactId": {"type": "string"},
         },
         required=[],
     ),

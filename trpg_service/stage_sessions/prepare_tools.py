@@ -11,6 +11,7 @@ from trpg_service.artifact_packages.contracts import (
 )
 from trpg_service.runners.prepare_lobby import PrepareLobbyError, load_scenario_bundle_lobby
 from trpg_service.stage_sessions.artifact_visibility import artifact_visible_to_workspace
+from trpg_service.stage_sessions.material_tools import StageMaterialTools
 from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.db import session_scope
@@ -42,11 +43,19 @@ class PrepareStageTools(ToolDefinitionProviderMixin):
     def select_scenario_bundle(self, request: dict, workspace: dict) -> dict:
         artifact_id = request.get("artifactId")
         if not isinstance(artifact_id, str) or not artifact_id.strip():
-            return {
-                "ok": False,
-                "reason": "missing_artifact_id",
-            }
-        artifact_id = artifact_id.strip()
+            artifact_id = self._default_candidate_artifact_id(workspace)
+            if artifact_id is None:
+                return {
+                    "ok": False,
+                    "reason": "no_candidate_bundle",
+                    "hint": (
+                        "No visible scenario bundle candidate is available for "
+                        "this group. Ask the author to seal or import a "
+                        "scenario-to-prepare artifact package."
+                    ),
+                }
+        else:
+            artifact_id = artifact_id.strip()
         with session_scope(self.engine) as session:
             artifact = get_artifact(session, artifact_id)
             if artifact is None:
@@ -200,6 +209,22 @@ class PrepareStageTools(ToolDefinitionProviderMixin):
         if artifact.path.startswith("memory://"):
             return artifact.path
         return str(artifact_abs_path(artifact, self._artifact_root()))
+
+    def _default_candidate_artifact_id(self, workspace: dict) -> str | None:
+        result = StageMaterialTools(
+            self.engine,
+            artifact_root=self._artifact_root(),
+        ).list_artifact_candidates(
+            {"contract": "scenario-to-prepare", "limit": 1},
+            workspace,
+        )
+        if result.get("ok") is not True:
+            return None
+        candidates = result.get("candidates")
+        if not isinstance(candidates, list) or not candidates:
+            return None
+        artifact_id = candidates[0].get("artifactId") if isinstance(candidates[0], dict) else None
+        return artifact_id.strip() if isinstance(artifact_id, str) and artifact_id.strip() else None
 
 
 def _model_visible_source_scenario(source_scenario: dict) -> dict:

@@ -382,6 +382,90 @@ def test_select_scenario_bundle_hides_v1_package_without_visibility_source(tmp_p
     assert "prepareWorkspace" not in workspace
 
 
+def test_select_scenario_bundle_defaults_to_latest_visible_candidate(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'prepare-tools.db'}")
+    create_tables(engine)
+    old_path, old_manifest = write_scenario_package(
+        tmp_path / "old-gate.artifact-package.zip",
+        {
+            "meta": {"scenarioId": "old-gate", "contentMode": "authored-scenario"},
+            "playerSetup": {"briefSpoilerFree": "Old gate."},
+        },
+        scenario_id="old-gate",
+    )
+    new_path, new_manifest = write_scenario_package(
+        tmp_path / "moon-gate.artifact-package.zip",
+        {
+            "meta": {"scenarioId": "moon-gate", "contentMode": "authored-scenario"},
+            "playerSetup": {"briefSpoilerFree": "Moon gate."},
+        },
+        scenario_id="moon-gate",
+    )
+    old_artifact_id = add_scenario_artifact(
+        engine,
+        str(old_path),
+        old_manifest,
+        source={"type": "build-world-stage", "groupId": "100", "userId": "200"},
+    )
+    new_artifact_id = add_scenario_artifact(
+        engine,
+        str(new_path),
+        new_manifest,
+        source={"type": "build-world-stage", "groupId": "100", "userId": "200"},
+    )
+    with session_scope(engine) as session:
+        session.get(ArtifactRecord, old_artifact_id).created_at = datetime(
+            2026,
+            6,
+            28,
+            12,
+            0,
+            tzinfo=UTC,
+        )
+        session.get(ArtifactRecord, new_artifact_id).created_at = datetime(
+            2026,
+            6,
+            28,
+            12,
+            1,
+            tzinfo=UTC,
+        )
+    tools = PrepareStageTools(engine=engine)
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}
+
+    result = tools.select_scenario_bundle({}, workspace)
+
+    assert result["ok"] is True
+    assert result["sourceScenario"] == {
+        "artifactId": new_artifact_id,
+        "scenarioId": "moon-gate",
+    }
+    assert workspace["prepareWorkspace"]["sourceScenario"]["path"] == str(new_path)
+
+
+def test_select_scenario_bundle_without_candidate_returns_no_candidate_bundle(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'prepare-tools.db'}")
+    create_tables(engine)
+    bundle_path, manifest = write_scenario_bundle(
+        tmp_path / "other-group.artifact-package.zip"
+    )
+    add_scenario_artifact(
+        engine,
+        str(bundle_path),
+        manifest,
+        source={"type": "build-world-stage", "groupId": "999", "userId": "900"},
+    )
+    tools = PrepareStageTools(engine=engine)
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}
+
+    result = tools.select_scenario_bundle({}, workspace)
+
+    assert result["ok"] is False
+    assert result["reason"] == "no_candidate_bundle"
+    assert "hint" in result
+    assert "prepareWorkspace" not in workspace
+
+
 def test_select_scenario_bundle_rejects_v1_package_without_prepare_read_profile(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'prepare-tools.db'}")
     create_tables(engine)

@@ -14,6 +14,7 @@ from trpg_service.artifact_packages.models import ArtifactPackageError, Audience
 from trpg_service.artifact_packages.reader import ArtifactPackageReader
 from trpg_service.stage_sessions.artifact_visibility import artifact_visible_to_workspace
 from trpg_service.stage_sessions.build_bundle_registration import stage_artifact_payload
+from trpg_service.stage_sessions.material_tools import StageMaterialTools
 from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 from trpg_service.storage.artifact_repository import artifact_abs_path
 from trpg_service.storage.camp_package_assembly import write_camp_package
@@ -55,11 +56,19 @@ class RunStageTools(ToolDefinitionProviderMixin):
     def select_prepared_bundle(self, request: dict, workspace: dict) -> dict:
         artifact_id = request.get("artifactId")
         if not isinstance(artifact_id, str) or not artifact_id.strip():
-            return {
-                "ok": False,
-                "reason": "missing_artifact_id",
-            }
-        artifact_id = artifact_id.strip()
+            artifact_id = self._default_candidate_artifact_id(workspace)
+            if artifact_id is None:
+                return {
+                    "ok": False,
+                    "reason": "no_candidate_bundle",
+                    "hint": (
+                        "No visible prepared bundle candidate is available for "
+                        "this group. Ask the table to seal or import a "
+                        "prepared-to-run artifact package."
+                    ),
+                }
+        else:
+            artifact_id = artifact_id.strip()
         with session_scope(self.engine) as session:
             artifact = get_artifact(session, artifact_id)
             if artifact is None:
@@ -497,6 +506,26 @@ class RunStageTools(ToolDefinitionProviderMixin):
         if not isinstance(source, dict):
             return None
         artifact_id = source.get("artifactId")
+        return artifact_id.strip() if isinstance(artifact_id, str) and artifact_id.strip() else None
+
+    def _default_candidate_artifact_id(self, workspace: dict) -> str | None:
+        candidate_workspace = dict(workspace)
+        runtime_context = dict(candidate_workspace.get("_runtimeContext") or {})
+        runtime_context["caller"] = "service"
+        candidate_workspace["_runtimeContext"] = runtime_context
+        result = StageMaterialTools(
+            self.engine,
+            artifact_root=self._artifact_root(),
+        ).list_artifact_candidates(
+            {"contract": "prepared-to-run", "limit": 1},
+            candidate_workspace,
+        )
+        if result.get("ok") is not True:
+            return None
+        candidates = result.get("candidates")
+        if not isinstance(candidates, list) or not candidates:
+            return None
+        artifact_id = candidates[0].get("artifactId") if isinstance(candidates[0], dict) else None
         return artifact_id.strip() if isinstance(artifact_id, str) and artifact_id.strip() else None
 
     def _prepare_seat_bindings(self, source: dict | None) -> dict[str, str]:

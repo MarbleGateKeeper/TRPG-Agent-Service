@@ -118,6 +118,8 @@ EXPECTED_SCHEMA_TOOLS = {
     "record_playability_contract",
     "record_camp_promotion",
     "resolve_numeric",
+    "select_scenario_bundle",
+    "select_prepared_bundle",
 }
 
 
@@ -262,3 +264,10 @@ def test_high_frequency_tools_have_real_input_schemas():
         assert schema["type"] == "object"
         assert "properties" in schema
         assert "required" in schema
+
+
+def test_select_bundle_schemas_do_not_require_artifact_id():
+    assert DEFAULT_INPUT_SCHEMAS["select_scenario_bundle"]["required"] == []
+    assert DEFAULT_INPUT_SCHEMAS["select_prepared_bundle"]["required"] == []
+    assert "artifactId" in DEFAULT_INPUT_SCHEMAS["select_scenario_bundle"]["properties"]
+    assert "artifactId" in DEFAULT_INPUT_SCHEMAS["select_prepared_bundle"]["properties"]
