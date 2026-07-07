@@ -27,3 +27,8 @@ def test_record_build_confirmation_declares_required_fields():
     assert set(schema["required"]) == {"kind", "summary", "sourceEventIds"}
     assert schema["properties"]["category"]["enum"] == ["milestone", "required"]
     assert schema["properties"]["sourceEventIds"]["type"] == "array"
+
+
+def test_draft_section_tools_declare_input_schemas():
+    save = DEFAULT_INPUT_SCHEMAS["save_draft_section"]
+    assert save["required"] == ["draftId", "sectionPath"]

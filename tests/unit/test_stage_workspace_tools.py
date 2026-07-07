@@ -689,6 +689,81 @@ def test_read_draft_version_reports_pruned_content():
     assert "latest" in result["hint"]
 
 
+def _seeded_workspace() -> dict:
+    workspace = {}
+    StageWorkspaceTools().save_draft_version(
+        {
+            "draftId": "draft_1",
+            "draftType": "scenario",
+            "title": "纽约之战",
+            "content": {
+                "premise": "旧的开场",
+                "scenes": [{"title": "码头"}, {"title": "大厦"}],
+            },
+        },
+        workspace,
+    )
+    return workspace
+
+
+def test_save_draft_section_replaces_top_level_section():
+    tools = StageWorkspaceTools()
+    workspace = _seeded_workspace()
+    result = tools.save_draft_section(
+        {"draftId": "draft_1", "sectionPath": "premise", "value": "新的开场"},
+        workspace,
+    )
+    assert result["ok"] is True
+    assert result["version"] == 2
+    assert result["sectionPath"] == "premise"
+    latest = workspace["draftVersions"][-1]
+    assert latest["content"]["premise"] == "新的开场"
+    assert latest["content"]["scenes"] == [{"title": "码头"}, {"title": "大厦"}]
+    assert latest["title"] == "纽约之战"
+
+
+def test_save_draft_section_edits_nested_list_path_and_appends():
+    tools = StageWorkspaceTools()
+    workspace = _seeded_workspace()
+    assert tools.save_draft_section(
+        {"draftId": "draft_1", "sectionPath": "scenes.1.title", "value": "斯塔克大厦"},
+        workspace,
+    )["ok"] is True
+    assert tools.save_draft_section(
+        {"draftId": "draft_1", "sectionPath": "scenes.2", "value": {"title": "中央车站"}},
+        workspace,
+    )["ok"] is True
+    latest = workspace["draftVersions"][-1]
+    assert [s["title"] for s in latest["content"]["scenes"]] == ["码头", "斯塔克大厦", "中央车站"]
+
+
+def test_save_draft_section_null_value_deletes_path():
+    tools = StageWorkspaceTools()
+    workspace = _seeded_workspace()
+    result = tools.save_draft_section(
+        {"draftId": "draft_1", "sectionPath": "scenes.0", "value": None},
+        workspace,
+    )
+    assert result["ok"] is True
+    assert [s["title"] for s in workspace["draftVersions"][-1]["content"]["scenes"]] == ["大厦"]
+
+
+def test_save_draft_section_errors_carry_usage_hint():
+    tools = StageWorkspaceTools()
+    workspace = _seeded_workspace()
+    missing = tools.save_draft_section({"sectionPath": "premise", "value": "x"}, workspace)
+    assert missing["reason"] == "missing_draft_id"
+    assert "sectionPath" in missing["hint"]
+    bad_path = tools.save_draft_section(
+        {"draftId": "draft_1", "sectionPath": "scenes.9.title", "value": "x"},
+        workspace,
+    )
+    assert bad_path["reason"] == "invalid_section_path"
+    assert tools.save_draft_section(
+        {"draftId": "missing", "sectionPath": "premise", "value": "x"}, workspace
+    )["reason"] == "draft_not_found"
+
+
 async def test_persisted_recent_events_are_injected_into_followup_model_prompt(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-events.db'}")
     create_tables(engine)

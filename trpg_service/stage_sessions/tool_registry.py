@@ -34,6 +34,12 @@ def _default_tool_descriptions() -> dict[str, str]:
             "Read a previously saved draft by draftId when revision or sealing "
             "needs the full draft body."
         ),
+        "save_draft_section": (
+            "Replace, create, or delete one section of the latest draft "
+            "version by dot path and store the result as a new version. "
+            "Prefer this over full save_*_draft calls when revising "
+            "existing content."
+        ),
         "register_authoring_material": (
             "Add an author-provided text, URL, artifact, or note to the material "
             "index without deciding its creative meaning for the user."
@@ -388,6 +394,7 @@ STAGE_SPECIFIC_TOOLS = {
             "record_rule_package_verification_report",
             "list_patch_proposals",
             "map_patch_proposal",
+            "save_draft_section",
             "save_background_package_draft",
             "save_rule_package_draft",
             "save_scenario_draft",
@@ -592,6 +599,16 @@ DEFAULT_INPUT_SCHEMAS = {
             "sourceEventIds": {"type": "array", "items": {"type": "string"}},
         },
         required=["draftType", "content"],
+    ),
+    "save_draft_section": object_schema(
+        {
+            "draftId": {"type": "string"},
+            "sectionPath": {"type": "string"},
+            "value": {},
+            "title": {"type": "string"},
+            "sourceEventIds": {"type": "array", "items": {"type": "string"}},
+        },
+        required=["draftId", "sectionPath"],
     ),
     "record_playability_contract": object_schema(
         {

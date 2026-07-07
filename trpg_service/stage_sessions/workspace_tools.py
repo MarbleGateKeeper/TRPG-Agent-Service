@@ -1,3 +1,4 @@
+from copy import deepcopy
 from dataclasses import dataclass
 from uuid import uuid4
 
@@ -24,6 +25,7 @@ class StageWorkspaceTools(ToolDefinitionProviderMixin):
             "update_workspace_summary": self.update_workspace_summary,
             "update_workspace_index": self.update_workspace_index,
             "save_draft_version": self.save_draft_version,
+            "save_draft_section": self.save_draft_section,
             "read_draft_version": self.read_draft_version,
             "register_authoring_material": self.register_authoring_material,
             "record_workspace_note": self.record_workspace_note,
@@ -96,6 +98,44 @@ class StageWorkspaceTools(ToolDefinitionProviderMixin):
         stored = append_draft(workspace, entry)
         return {"ok": True, "draft": stored}
 
+    def save_draft_section(self, request: dict, workspace: dict) -> dict:
+        draft_id = _request_string(request, "draftId")
+        if draft_id is None:
+            return _section_usage_error("missing_draft_id")
+        section_path = _request_string(request, "sectionPath")
+        if section_path is None:
+            return _section_usage_error("missing_section_path")
+        draft = latest_draft_by_id(draft_versions(workspace), draft_id)
+        if draft is None:
+            return {"ok": False, "reason": "draft_not_found", "draftId": draft_id}
+        if "content" not in draft:
+            return _section_usage_error("draft_content_pruned")
+        content = deepcopy(draft.get("content"))
+        if not isinstance(content, dict):
+            return _section_usage_error("draft_content_not_object")
+        value = request.get("value")
+        error = _apply_section_value(content, section_path, value, delete=value is None)
+        if error is not None:
+            return _section_usage_error(error)
+        result = self.save_draft_version(
+            {
+                "draftId": draft["id"],
+                "draftType": draft.get("draftType"),
+                "title": _request_string(request, "title") or draft.get("title"),
+                "content": content,
+                "sourceEventIds": request.get("sourceEventIds"),
+            },
+            workspace,
+        )
+        if not result.get("ok"):
+            return result
+        return {
+            "ok": True,
+            "draftId": draft["id"],
+            "version": result["draft"]["version"],
+            "sectionPath": section_path,
+        }
+
     def read_draft_version(self, request: dict, workspace: dict) -> dict:
         draft_id = _request_string(request, "draftId")
         if draft_id is None:
@@ -144,6 +184,72 @@ def _request_string(request: dict, key: str) -> str | None:
         return None
     value = value.strip()
     return value or None
+
+
+_SECTION_USAGE_HINT = (
+    "save_draft_section requires: draftId (string), sectionPath (dot path "
+    "like 'scenes.2.title'; a new top-level key creates a section; a list "
+    "index equal to the list length appends), value (any JSON; null deletes "
+    "the path). Optional: title, sourceEventIds. Only the latest version is "
+    "editable."
+)
+
+
+def _section_usage_error(reason: str) -> dict:
+    return {"ok": False, "reason": reason, "hint": _SECTION_USAGE_HINT}
+
+
+def _apply_section_value(content: dict, section_path: str, value, *, delete: bool) -> str | None:
+    segments = [seg for seg in section_path.split(".") if seg]
+    if not segments:
+        return "invalid_section_path"
+    container = content
+    for segment in segments[:-1]:
+        container = _child_container(container, segment)
+        if container is None:
+            return "invalid_section_path"
+    leaf = segments[-1]
+    if isinstance(container, dict):
+        if delete:
+            if leaf not in container:
+                return "invalid_section_path"
+            container.pop(leaf)
+        else:
+            container[leaf] = deepcopy(value)
+        return None
+    if isinstance(container, list):
+        index = _list_index(leaf, len(container), allow_append=not delete)
+        if index is None:
+            return "invalid_section_path"
+        if delete:
+            container.pop(index)
+        elif index == len(container):
+            container.append(deepcopy(value))
+        else:
+            container[index] = deepcopy(value)
+        return None
+    return "invalid_section_path"
+
+
+def _child_container(container, segment: str):
+    if isinstance(container, dict):
+        child = container.get(segment)
+        return child if isinstance(child, (dict, list)) else None
+    if isinstance(container, list):
+        index = _list_index(segment, len(container), allow_append=False)
+        if index is None:
+            return None
+        child = container[index]
+        return child if isinstance(child, (dict, list)) else None
+    return None
+
+
+def _list_index(segment: str, length: int, *, allow_append: bool) -> int | None:
+    if not segment.isdigit():
+        return None
+    index = int(segment)
+    limit = length + 1 if allow_append else length
+    return index if index < limit else None
 
 
 def latest_draft_by_id(

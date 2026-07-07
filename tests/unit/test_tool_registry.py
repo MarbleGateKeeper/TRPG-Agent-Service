@@ -51,6 +51,7 @@ EXPECTED_STAGE_SPECIFIC_TOOLS = {
             "record_rule_package_verification_report",
             "list_patch_proposals",
             "map_patch_proposal",
+            "save_draft_section",
             "save_background_package_draft",
             "save_rule_package_draft",
             "save_scenario_draft",
@@ -104,6 +105,7 @@ EXPECTED_SCHEMA_TOOLS = {
     "map_patch_proposal",
     "read_stage_reference",
     "save_draft_version",
+    "save_draft_section",
     "record_playability_contract",
     "resolve_numeric",
 }
