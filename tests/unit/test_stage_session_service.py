@@ -2372,6 +2372,39 @@ async def test_stage_session_prompt_only_lists_tools_available_to_current_stage(
     assert "read_relevant_scenario_slice" not in system_prompt
 
 
+async def test_run_world_prompt_includes_campaign_wrapup_discipline():
+    provider = SequentialProvider(["I can continue naturally."])
+    service = InMemoryStageSessionService(
+        provider=provider,
+        tool_handlers={
+            "seal_campaign_wrapup": lambda request, workspace: {"ok": True},
+            "update_workspace_summary": lambda request, workspace: {"ok": True},
+        },
+        tool_specs={
+            "seal_campaign_wrapup": "Seal a confirmed campaign wrap-up.",
+            "update_workspace_summary": "Shared long-context memory tool.",
+        },
+    )
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="run-world",
+            scope="group",
+            text="本局要收官了。",
+            group_id="100",
+            user_id="200",
+            message_id="m_run_wrap_prompt",
+            raw={},
+        )
+    )
+
+    system_prompt = provider.requests[0].messages[0]["content"]
+    assert "CAMPAIGN WRAP-UP" in system_prompt
+    assert "Distill (do not copy wholesale)" in system_prompt
+    assert "seal_campaign_wrapup" in system_prompt
+    assert "confirmNote quoting that confirmation" in system_prompt
+
+
 async def test_stage_session_rejects_tool_unavailable_to_current_stage_without_mutation():
     provider = SequentialProvider(
         [

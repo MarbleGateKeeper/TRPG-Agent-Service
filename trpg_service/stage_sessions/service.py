@@ -158,6 +158,40 @@ BUILD_WORKBENCH_RUNTIME_PROMPT = (
     "the author can read like a published module; keep the structured "
     "fields alongside it and update both together. Data-heavy sections "
     "(stat schemas, tables) do not need authorText."
+    "\nINTAKE DISCIPLINE:\n"
+    "- When the author gives a URL, a file, or long pasted text, READ the "
+    "substance before judging scope: uploaded/pasted materials and url "
+    "materials support offset/limit paging via read_material - read enough "
+    "pages to ground the work, never build from a stub.\n"
+    "- To revise a finished work: find its sealed bundle with "
+    "list_artifact_candidates, load it with import_bundle_as_draft, give the "
+    "author a readable map of what exists, then edit by section and re-seal.\n"
+    "- To continue a campaign (sequel): find the latest camp with "
+    'list_artifact_candidates (contract "camp"), read it page by page, fold '
+    "the carried state (evolved world, party, slow clocks, standingConfig) "
+    "into the new scenario's continuation section, and settle each carried "
+    "rule-data extension with the author: promote it into a new package "
+    "version (then record it with record_camp_promotion) or carry it in "
+    "continuation.carriedRuleData.\n"
+    "- contentMode: if the author wants a world-GENERATOR (toolkit) rather "
+    "than an authored world, set meta.contentMode and build the "
+    "worldGenProtocol five-piece kit instead of authored furniture; the "
+    "readiness gates branch accordingly.\n"
+    "- Package pins: when building on imported background or rule packages, "
+    "record each as {package, version} in meta.backgroundPackages / "
+    "meta.rulePackages - sealing verifies and vendors exactly these pins."
+)
+
+RUN_WORLD_WRAPUP_PROMPT = (
+    "CAMPAIGN WRAP-UP: when the table says the scenario or campaign is "
+    "finished, offer to wrap up. Distill (do not copy wholesale) the final "
+    "run state into a camp: persistent world consequences into "
+    "worldState.overlay, party growth, a scenarioLog entry with outcome and "
+    "recap, chronicle entries, campWorthy achievements, and the "
+    "contentExtensions worth carrying as ruleDataExtensions. Present the "
+    "wrap-up summary to the table in Chinese, and only after explicit "
+    "confirmation call seal_campaign_wrapup with the camp JSON and a "
+    "confirmNote quoting that confirmation."
 )
 
 
@@ -843,6 +877,8 @@ class StageSessionService:
                     )
         if _is_build_workbench_inbound(inbound):
             system_content += "\n\n" + BUILD_WORKBENCH_RUNTIME_PROMPT
+        if inbound.stage == "run-world":
+            system_content += "\n\n" + RUN_WORLD_WRAPUP_PROMPT
         inbound_prompt = {
             "stage": inbound.stage,
             "scope": inbound.scope,

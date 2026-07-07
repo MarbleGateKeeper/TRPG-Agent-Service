@@ -1572,6 +1572,12 @@ def test_build_workbench_prompt_appends_runtime_adaptation_after_profile(tmp_pat
     assert "authorText" in adaptation
     assert "继续生成下一段" in adaptation
     assert "Candidates" in adaptation
+    assert "import_bundle_as_draft" in adaptation
+    assert "list_artifact_candidates" in adaptation
+    assert "continuation" in adaptation
+    assert "record_camp_promotion" in adaptation
+    assert "meta.backgroundPackages" in adaptation
+    assert "worldGenProtocol" in adaptation
     assert "10 lines" not in adaptation
     if "STAGE_PROFILE" in content:
         assert content.index("STAGE_PROFILE") < marker
