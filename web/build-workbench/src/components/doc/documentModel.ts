@@ -126,19 +126,27 @@ export function candidateEntriesFromBlock(block: ContentBlock): CandidateEntry[]
 }
 
 export interface FieldBlockSplit {
+  authorText?: string;
   fields: FieldBlock[];
   backstage: FieldBlock[];
 }
 
 export function fieldBlocksFromContent(content: unknown): FieldBlockSplit {
   if (content && typeof content === "object" && !Array.isArray(content)) {
+    const record = content as Record<string, unknown>;
+    const rawAuthorText = record.authorText;
+    const authorText =
+      typeof rawAuthorText === "string" && rawAuthorText.trim() ? rawAuthorText.trim() : undefined;
     const fields: FieldBlock[] = [];
     const backstage: FieldBlock[] = [];
-    for (const [key, value] of Object.entries(content as Record<string, unknown>)) {
+    for (const [key, value] of Object.entries(record)) {
+      if (key === "authorText") {
+        continue;
+      }
       const target = backstageFieldKeys.has(key) ? backstage : fields;
       target.push({ label: sectionLabel(key), text: stringifySectionContent(value) });
     }
-    return { fields, backstage };
+    return authorText ? { authorText, fields, backstage } : { fields, backstage };
   }
 
   return {

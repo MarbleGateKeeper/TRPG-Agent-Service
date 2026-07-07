@@ -117,6 +117,22 @@ test("candidateEntriesFromBlock recognizes candidate list sections", async () =>
   );
 });
 
+test("fieldBlocksFromContent extracts authorText as manuscript prose", async () => {
+  const { fieldBlocksFromContent } = await import("./documentModel.ts");
+  const { authorText, fields } = fieldBlocksFromContent({
+    authorText: "暴雪封住了观测站,而站里的灯还亮着。",
+    premise: "机器摘要",
+  });
+  assert.equal(authorText, "暴雪封住了观测站,而站里的灯还亮着。");
+  assert.deepEqual(fields.map((f) => f.label), ["世界基调"]);
+});
+
+test("fieldBlocksFromContent omits blank authorText", async () => {
+  const { fieldBlocksFromContent } = await import("./documentModel.ts");
+  const { authorText } = fieldBlocksFromContent({ authorText: "  ", premise: "x" });
+  assert.equal(authorText, undefined);
+});
+
 test("fieldBlocksFromContent separates backstage fields from author-facing ones", () => {
   const content = {
     premise: "边境的雪一直下。",

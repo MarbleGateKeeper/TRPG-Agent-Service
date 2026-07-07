@@ -1,4 +1,6 @@
 import { MessageSquare, Pencil } from "lucide-react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { productTypeLabel, statusLabel, workbenchCopy } from "../../copy.ts";
 import type { ContentBlock, ProductType, ReviewBlock, ReviewDecisionLabel } from "../../types";
 import {
@@ -53,7 +55,7 @@ export default function SectionView({
   const pendingReviews = pendingReviewsForSection(block, reviewBlocks);
   const editableReview = editableReviewForSection(block, reviewBlocks);
   const disabled = busy || readOnly;
-  const { fields, backstage } = fieldBlocksFromContent(block.content);
+  const { authorText, fields, backstage } = fieldBlocksFromContent(block.content);
   const candidates = candidateEntriesFromBlock(block);
   const title = sectionDisplayTitle(block.section, block.title);
 
@@ -104,6 +106,12 @@ export default function SectionView({
             onCreatePatch(reviewBlockId, authorEditedMarkdown, editableReview?.productType ?? block.productType)
           }
         />
+      )}
+
+      {authorText && (
+        <div className="section-manuscript">
+          <ReactMarkdown remarkPlugins={[remarkGfm]}>{authorText}</ReactMarkdown>
+        </div>
       )}
 
       {candidates ? (

@@ -1175,6 +1175,18 @@ button:disabled,
   margin-top: var(--sp-3);
 }
 
+.section-manuscript {
+  margin-top: var(--sp-4);
+  font-family: var(--font-doc);
+  font-size: var(--fs-doc);
+  line-height: 1.8;
+  color: var(--ink);
+}
+
+.section-manuscript p {
+  margin: 0 0 var(--sp-3);
+}
+
 .candidate-zone {
   display: grid;
   gap: var(--sp-3);
