@@ -243,7 +243,7 @@ def _rule_workspace() -> dict:
                         },
                     },
                 },
-                "validation": {"ok": True, "schema": "rule-package", "errors": []},
+                "validation": {"ok": True, "schema": "rule-engine", "errors": []},
             }
         ],
     }

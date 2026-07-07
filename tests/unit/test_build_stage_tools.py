@@ -649,6 +649,49 @@ def test_validate_library_package_draft_uses_schema_name_and_records_result():
     }
 
 
+def test_validate_rule_package_draft_uses_rule_engine_schema():
+    validator = RecordingValidationBridge(ok=True)
+    tools = StageBuildTools(validation_bridge=validator)
+    package = {
+        "meta": {"id": "risk-die"},
+        "entry": "engine.py",
+        "rulesDoc": "rules.md",
+    }
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_rule_1",
+                "draftType": "rule-package",
+                "version": 1,
+                "content": package,
+            }
+        ]
+    }
+
+    result = tools.validate_rule_package_draft(
+        {"draftId": "draft_rule_1"},
+        workspace,
+    )
+
+    assert result == {
+        "ok": True,
+        "draftId": "draft_rule_1",
+        "version": 1,
+        "validation": {"ok": True, "schema": "rule-engine", "errors": []},
+    }
+    assert validator.calls == [
+        {
+            "payload": package,
+            "schema": "rule-engine",
+        }
+    ]
+    assert workspace["draftVersions"][0]["validation"] == {
+        "ok": True,
+        "schema": "rule-engine",
+        "errors": [],
+    }
+
+
 def test_validate_rule_package_draft_rejects_missing_draft():
     tools = StageBuildTools()
     workspace = {"draftVersions": []}

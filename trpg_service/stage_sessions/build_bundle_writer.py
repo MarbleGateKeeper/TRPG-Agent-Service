@@ -305,7 +305,7 @@ class BundleWriter:
                 "application/json",
                 "Rule package manifest.",
                 audiences=_group_audiences(),
-                schema="rule-package",
+                schema="rule-engine",
             ),
             _member(
                 "rule.entry",

@@ -183,7 +183,7 @@ def _rule_package_spec(
             "rule-package-manifest",
             "application/json",
             "Rule package manifest.",
-            schema="rule-package",
+            schema="rule-engine",
         ),
         _member(
             "rule.entry",
@@ -296,7 +296,7 @@ def _prepared_session_rule_package_spec(
             "rule-package-manifest",
             "application/json",
             "Carried rule package manifest.",
-            schema="rule-package",
+            schema="rule-engine",
         ),
         _member(
             "dependency.rule.1.entry",

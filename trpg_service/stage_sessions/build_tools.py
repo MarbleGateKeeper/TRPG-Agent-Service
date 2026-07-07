@@ -128,7 +128,7 @@ class StageBuildTools(ToolDefinitionProviderMixin):
             request=request,
             workspace=workspace,
             draft_type="rule-package",
-            schema="rule-package",
+            schema="rule-engine",
         )
 
     def record_playability_contract(self, request: dict, workspace: dict) -> dict:

@@ -337,7 +337,7 @@ def write_v2_rule_package(
                 "rule-package-manifest",
                 "Rule package manifest.",
                 audiences=_group(),
-                schema="rule-package",
+                schema="rule-engine",
             ),
             _member(
                 "rule.entry",
