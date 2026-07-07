@@ -1499,10 +1499,9 @@ def test_workbench_turn_allows_extended_tool_budget(tmp_path):
     client = owner_cookie_client(tmp_path)
     responses = [
         (
-            '{"toolRequests":[{"id":"req-%d","tool":"record_workspace_note",'
-            '"note":"第%d步整理"}]}'
+            f'{{"toolRequests":[{{"id":"req-{index}","tool":"record_workspace_note",'
+            f'"note":"第{index}步整理"}}]}}'
         )
-        % (index, index)
         for index in range(1, 9)
     ] + ["整理完成。"]
     client.app.state.stage_session_service.provider = SequentialProvider(responses)
