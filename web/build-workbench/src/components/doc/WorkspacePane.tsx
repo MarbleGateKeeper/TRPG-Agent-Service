@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { workbenchCopy } from "../../copy.ts";
 import type { ComposerContext } from "../chat/Composer.tsx";
 import type { MaterialItem, ProductType, ReviewDecisionLabel, WorkbenchPreview } from "../../types";
-import { findSectionBlock, sectionGroupsFromPreview } from "./documentModel.ts";
+import { findSectionBlock, isPendingReview, sectionGroupsFromPreview } from "./documentModel.ts";
+import JourneyStrip from "./JourneyStrip.tsx";
 import MaterialsTab from "./MaterialsTab.tsx";
 import SealTab from "./SealTab.tsx";
 import SectionNav from "./SectionNav.tsx";
@@ -65,6 +66,10 @@ export default function WorkspacePane({
     () => groups.reduce((count, group) => count + group.sections.reduce((inner, section) => inner + section.reviewCount, 0), 0),
     [groups],
   );
+  const requiredPendingReviewCount = useMemo(
+    () => preview.ledgers.reviewBlocks.filter((review) => review.required && isPendingReview(review)).length,
+    [preview.ledgers.reviewBlocks],
+  );
 
   useEffect(() => {
     if (!selectedBlockId && initialBlockId) {
@@ -113,6 +118,11 @@ export default function WorkspacePane({
 
       {activeTab === "document" && (
         <div className="document-tab">
+          <JourneyStrip
+            ledgers={preview.ledgers}
+            pendingReviewCount={requiredPendingReviewCount}
+            onOpenSeal={() => selectTab("seal")}
+          />
           <SectionNav groups={groups} selectedBlockId={selectedBlock?.id} onSelect={setSelectedBlockId} />
           <SectionView
             block={selectedBlock}
