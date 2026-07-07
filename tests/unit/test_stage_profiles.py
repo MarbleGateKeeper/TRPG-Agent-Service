@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from trpg_service.stage_sessions.profile_tools import StageProfileTools
 from trpg_service.stage_sessions.profiles import StageProfileProvider
 
 
@@ -186,3 +187,31 @@ def test_read_reference_enforces_allowlist(tmp_path):
     assert provider.read_reference("build-world", "onboarding.md") == "onboarding body"
     assert provider.read_reference("build-world", "../../secret.md") is None
     assert provider.read_reference("build-world", "not-stage-core.md") is None
+
+
+def test_read_stage_reference_pages_long_references(tmp_path):
+    source = tmp_path / "source"
+    build_dir = write_stage_profile(source, "build-world", "build profile")
+    body = "A" * 20000
+    write_reference(build_dir, "onboarding.md", body)
+    tools = StageProfileTools(StageProfileProvider(source))
+    workspace = {"_runtimeContext": {"stage": "build-world"}}
+
+    first = tools.read_stage_reference({"name": "onboarding.md"}, workspace)
+    rest = tools.read_stage_reference(
+        {"name": "onboarding.md", "offset": 16000},
+        workspace,
+    )
+
+    assert first["ok"] is True
+    assert first["content"] == body[:16000]
+    assert first["offset"] == 0
+    assert first["totalChars"] == len(body)
+    assert first["truncated"] is True
+    assert "offset" in first["hint"]
+    assert "16000" in first["hint"]
+    assert rest["ok"] is True
+    assert rest["content"] == body[16000:]
+    assert rest["offset"] == 16000
+    assert rest["totalChars"] == len(body)
+    assert rest["truncated"] is False
