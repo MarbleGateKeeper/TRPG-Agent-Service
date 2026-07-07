@@ -2359,6 +2359,119 @@ def test_seal_success_keeps_seal_time_artifact_retention(tmp_path, monkeypatch):
     assert "封包完成" in system_entries[0]["text"]
 
 
+def test_seal_resolves_package_pins_into_dependency_artifact_ids(tmp_path, monkeypatch):
+    workspace = ready_scenario_workspace()
+    workspace["draftVersions"][0]["content"].setdefault("meta", {})[
+        "backgroundPackages"
+    ] = [{"package": "pkg.snow-frontier", "version": "1.2.0"}]
+    client = owner_cookie_client(tmp_path, workspace=workspace)
+    artifact_path = tmp_path / "artifacts" / "snow-frontier.artifact-package.zip"
+    artifact_path.parent.mkdir(parents=True, exist_ok=True)
+    artifact_path.write_bytes(b"dependency package placeholder")
+    payload = artifact_path.read_bytes()
+    with session_scope(client.app.state.engine) as session:
+        add_artifact(
+            session,
+            ArtifactRecord(
+                id="art_bg_snow",
+                kind="artifact-package",
+                project_id=None,
+                path=str(artifact_path),
+                sha256=hashlib.sha256(payload).hexdigest(),
+                size_bytes=len(payload),
+                validation_status="valid",
+                validation_report={"status": "valid"},
+                package_format_version="1.0",
+                package_kind="artifact-package",
+                domain_type="background-package",
+                stage_produced_by="build",
+                stage_handoff_to="none",
+                primary_member_id="background.main",
+                manifest={
+                    "artifactFormatVersion": "1.0",
+                    "packageKind": "artifact-package",
+                    "domainType": "background-package",
+                    "id": "pkg.snow-frontier",
+                    "title": "Snow Frontier",
+                    "version": "1.2.0",
+                    "stage": {"producedBy": "build", "handoffTo": "none"},
+                    "primaryMemberId": "background.main",
+                },
+                group_id="group-100",
+                owner_user_id="owner-200",
+                stage_session_id="stg_workbench_api",
+                source={
+                    "type": "build-world-stage",
+                    "groupId": "group-100",
+                    "stageSessionId": "stg_workbench_api",
+                },
+            ),
+        )
+
+    captured_requests = []
+
+    class FakeBundleTools:
+        def seal_scenario_bundle(self, request, workspace):
+            captured_requests.append(deepcopy(request))
+            workspace.setdefault("buildWorkbench", {}).setdefault("session", {})[
+                "sealedArtifacts"
+            ] = {"scenario": {"artifactId": "art_scenario"}}
+            return {
+                "ok": True,
+                "scenarioBundle": {
+                    "artifactId": "art_scenario",
+                    "draftId": "draft_scn_1",
+                },
+            }
+
+    monkeypatch.setattr(
+        "trpg_service.api.build_workbench._bundle_tools",
+        lambda request: FakeBundleTools(),
+    )
+
+    response = client.post("/build-workbench/api/seal", json={"productType": "scenario"})
+
+    assert response.status_code == 200, response.text
+    assert captured_requests[0]["dependencyArtifactIds"] == ["art_bg_snow"]
+    assert response.json()["preview"]["readiness"]["resolvedDependencies"] == [
+        {
+            "package": "pkg.snow-frontier",
+            "version": "1.2.0",
+            "artifactId": "art_bg_snow",
+            "productType": "background-package",
+        }
+    ]
+
+
+def test_seal_blocks_on_unresolved_package_pin(tmp_path, monkeypatch):
+    workspace = ready_scenario_workspace()
+    workspace["draftVersions"][0]["content"].setdefault("meta", {})[
+        "backgroundPackages"
+    ] = [{"package": "pkg.missing", "version": "1.0.0"}]
+    client = owner_cookie_client(tmp_path, workspace=workspace)
+
+    def fail_bundle_tools(request):
+        raise AssertionError("bundle tools should not run while pins are unresolved")
+
+    monkeypatch.setattr(
+        "trpg_service.api.build_workbench._bundle_tools",
+        fail_bundle_tools,
+    )
+
+    response = client.post("/build-workbench/api/seal", json={"productType": "scenario"})
+
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail["reason"] == "workbench_not_ready"
+    assert {
+        "reason": "unresolved_package_pin",
+        "productType": "scenario",
+        "package": "pkg.missing",
+        "version": "1.0.0",
+        "packageType": "background-package",
+    } in detail["readiness"]["blockers"]
+
+
 def test_seal_sends_group_notification(tmp_path, monkeypatch):
     client = owner_cookie_client(tmp_path, workspace=ready_scenario_workspace())
     dispatcher = FakeNotificationDispatcher()

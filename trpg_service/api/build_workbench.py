@@ -516,8 +516,19 @@ def _entry_session_payload(request: Request, entry) -> dict:
     return _session_payload(context)
 
 
-def _workbench_readiness(workspace: dict, product_type: str = "scenario") -> dict:
-    readiness = build_workbench_readiness(workspace, product_type)
+def _workbench_readiness(
+    workspace: dict,
+    product_type: str = "scenario",
+    *,
+    engine=None,
+    artifact_root=None,
+) -> dict:
+    readiness = build_workbench_readiness(
+        workspace,
+        product_type,
+        engine=engine,
+        artifact_root=artifact_root,
+    )
     workbench = workspace.setdefault("buildWorkbench", {})
     if isinstance(workbench, dict):
         workbench["readiness"] = readiness
@@ -528,8 +539,38 @@ def _ensure_preview_readiness(
     payload: dict,
     workspace: dict,
     product_type: str = "scenario",
+    *,
+    engine=None,
+    artifact_root=None,
 ) -> None:
-    payload["readiness"] = _workbench_readiness(workspace, product_type)
+    payload["readiness"] = _workbench_readiness(
+        workspace,
+        product_type,
+        engine=engine,
+        artifact_root=artifact_root,
+    )
+
+
+def _payload_with_resolved_dependencies(
+    payload: dict,
+    product_type: str,
+    readiness_payload: dict,
+) -> dict:
+    if product_type != "scenario":
+        return payload
+    resolved = readiness_payload.get("resolvedDependencies")
+    if not isinstance(resolved, list):
+        return payload
+    dependency_ids = [
+        dependency.get("artifactId")
+        for dependency in resolved
+        if isinstance(dependency, dict) and _text(dependency.get("artifactId")) is not None
+    ]
+    if not dependency_ids:
+        return payload
+    enriched = deepcopy(payload)
+    enriched["dependencyArtifactIds"] = list(dict.fromkeys(dependency_ids))
+    return enriched
 
 
 def _review_block_by_id(workspace: dict, block_id: str) -> dict | None:
@@ -1512,7 +1553,17 @@ def readiness(
 ) -> dict:
     context = _stage_session_context(request)
     _require_readable_workbench(context)
-    readiness_payload = _workbench_readiness(context.workspace, productType)
+    settings = request.app.state.settings
+    previous_runtime_context = _stamp_runtime_context_for_registration(context)
+    try:
+        readiness_payload = _workbench_readiness(
+            context.workspace,
+            productType,
+            engine=request.app.state.engine,
+            artifact_root=settings.trpg_artifact_root,
+        )
+    finally:
+        _restore_runtime_context(context, previous_runtime_context)
     return {"readiness": _redact_paths(readiness_payload)}
 
 
@@ -1537,23 +1588,39 @@ async def seal(request: Request):
                 "productType": product_type,
             },
         )
-    readiness_payload = _workbench_readiness(context.workspace, product_type)
-    if readiness_payload.get("ready") is not True:
-        _save_workspace_and_touch(request, context.stage_session_id, context.workspace)
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "ok": False,
-                "reason": "workbench_not_ready",
-                "readiness": _redact_paths(readiness_payload),
-            },
-        )
-    tools = _bundle_tools(request)
     previous_runtime_context = _stamp_runtime_context_for_registration(context)
     try:
-        result = getattr(tools, seal_handlers[product_type])(payload, context.workspace)
+        settings = request.app.state.settings
+        readiness_payload = _workbench_readiness(
+            context.workspace,
+            product_type,
+            engine=request.app.state.engine,
+            artifact_root=settings.trpg_artifact_root,
+        )
+        if readiness_payload.get("ready") is not True:
+            _restore_runtime_context(context, previous_runtime_context)
+            _save_workspace_and_touch(request, context.stage_session_id, context.workspace)
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "ok": False,
+                    "reason": "workbench_not_ready",
+                    "readiness": _redact_paths(readiness_payload),
+                },
+            )
+        tools = _bundle_tools(request)
+        seal_payload = _payload_with_resolved_dependencies(
+            payload,
+            product_type,
+            readiness_payload,
+        )
+        result = getattr(tools, seal_handlers[product_type])(
+            seal_payload,
+            context.workspace,
+        )
     finally:
-        _restore_runtime_context(context, previous_runtime_context)
+        if context.workspace.get("_runtimeContext", _MISSING_RUNTIME_CONTEXT) is not previous_runtime_context:
+            _restore_runtime_context(context, previous_runtime_context)
     if result.get("ok") is not True:
         if result.get("reason") == "workbench_not_ready":
             raise HTTPException(status_code=409, detail=_redact_paths(result))
@@ -1582,7 +1649,18 @@ async def seal(request: Request):
         sealed_context.workspace,
         events,
     )
-    _ensure_preview_readiness(preview_payload, sealed_context.workspace, product_type)
+    settings = request.app.state.settings
+    previous_runtime_context = _stamp_runtime_context_for_registration(sealed_context)
+    try:
+        _ensure_preview_readiness(
+            preview_payload,
+            sealed_context.workspace,
+            product_type,
+            engine=request.app.state.engine,
+            artifact_root=settings.trpg_artifact_root,
+        )
+    finally:
+        _restore_runtime_context(sealed_context, previous_runtime_context)
     preview_payload["materials"] = deepcopy(preview_payload.get("sourceMaterials", []))
     return _redact_paths(
         {

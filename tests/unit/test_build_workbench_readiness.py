@@ -1092,3 +1092,124 @@ def test_readiness_is_ready_when_scenario_reviews_ledgers_canon_and_materials_ar
     }
     assert readiness["materials"] == {"expired": 0, "unverifiedArtifacts": 0}
     assert readiness["playability"]["qualityIssues"]["blocking"] == []
+
+
+def test_readiness_resolves_visible_package_pins_from_workbench_artifacts():
+    workspace = {
+        "draftVersions": [
+            _scenario_draft(
+                {
+                    "premise": "The vault is awake.",
+                    "meta": {
+                        "backgroundPackages": [
+                            {"package": "pkg.snow-frontier", "version": "1.2.0"}
+                        ],
+                        "rulePackages": [
+                            {"package": "pkg.lantern-rules", "version": "0.4.0"}
+                        ],
+                    },
+                },
+                draft_id="draft_scn_ready",
+                version=3,
+            )
+        ],
+        "buildWorkbench": {
+            "artifacts": [
+                {
+                    "artifactId": "art_bg_snow",
+                    "kind": "artifact-package",
+                    "packageKind": "artifact-package",
+                    "domainType": "background-package",
+                    "manifest": {
+                        "id": "pkg.snow-frontier",
+                        "domainType": "background-package",
+                        "title": "Snow Frontier",
+                    },
+                    "package": "pkg.snow-frontier",
+                    "version": "1.2.0",
+                },
+                {
+                    "artifactId": "art_rule_lantern",
+                    "kind": "artifact-package",
+                    "packageKind": "artifact-package",
+                    "domainType": "rule-package",
+                    "manifest": {
+                        "id": "pkg.lantern-rules",
+                        "domainType": "rule-package",
+                        "title": "Lantern Rules",
+                    },
+                    "package": "pkg.lantern-rules",
+                    "version": "0.4.0",
+                },
+                {
+                    "artifactId": "art_bg_unpinned",
+                    "kind": "artifact-package",
+                    "packageKind": "artifact-package",
+                    "domainType": "background-package",
+                    "manifest": {
+                        "id": "pkg.unpinned",
+                        "domainType": "background-package",
+                        "title": "Unpinned",
+                    },
+                    "package": "pkg.unpinned",
+                    "version": "9.9.9",
+                },
+            ],
+        },
+        "buildWorkspace": _passing_scenario_build_workspace("draft_scn_ready", 3),
+    }
+    _accept_current_review_blocks(workspace)
+    _attach_passing_playability(workspace)
+
+    readiness = build_workbench_readiness(workspace, "scenario")
+
+    assert readiness["ready"] is True
+    assert readiness["resolvedDependencies"] == [
+        {
+            "package": "pkg.snow-frontier",
+            "version": "1.2.0",
+            "artifactId": "art_bg_snow",
+            "productType": "background-package",
+        },
+        {
+            "package": "pkg.lantern-rules",
+            "version": "0.4.0",
+            "artifactId": "art_rule_lantern",
+            "productType": "rule-package",
+        },
+    ]
+
+
+def test_readiness_blocks_unresolved_package_pins():
+    workspace = {
+        "draftVersions": [
+            _scenario_draft(
+                {
+                    "premise": "The vault is awake.",
+                    "meta": {
+                        "backgroundPackages": [
+                            {"package": "pkg.missing", "version": "1.0.0"}
+                        ]
+                    },
+                },
+                draft_id="draft_scn_ready",
+                version=3,
+            )
+        ],
+        "buildWorkbench": {"artifacts": []},
+        "buildWorkspace": _passing_scenario_build_workspace("draft_scn_ready", 3),
+    }
+    _accept_current_review_blocks(workspace)
+    _attach_passing_playability(workspace)
+
+    readiness = build_workbench_readiness(workspace, "scenario")
+
+    assert readiness["ready"] is False
+    assert readiness["resolvedDependencies"] == []
+    assert {
+        "reason": "unresolved_package_pin",
+        "productType": "scenario",
+        "package": "pkg.missing",
+        "version": "1.0.0",
+        "packageType": "background-package",
+    } in readiness["blockers"]
