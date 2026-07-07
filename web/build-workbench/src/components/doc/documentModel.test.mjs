@@ -195,3 +195,20 @@ test("editableReviewForSection chooses the first linked non-terminal review", ()
   assert.equal(editableReviewForSection(block, [acceptedReview, linkedPendingReview])?.id, "rev_pending");
   assert.equal(editableReviewForSection(block, [acceptedReview])?.id, undefined);
 });
+
+test("reviewActionModel explains stale reviews and exposes one-step reconfirmation", async () => {
+  const { reviewActionModel } = await import("./documentModel.ts");
+  const action = reviewActionModel({
+    ...linkedPendingReview,
+    status: "accepted",
+    shownDraftVersion: 1,
+    draftVersion: 2,
+    shownContentHash: "hash_old",
+    contentHash: "hash_new",
+  });
+
+  assert.equal(action.stale, true);
+  assert.equal(action.notice, "内容在你确认后被织机更新过,请重新过目");
+  assert.equal(action.acceptLabel, "查看并重新确认");
+  assert.equal(action.acceptDecision, "accepted");
+});

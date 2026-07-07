@@ -15,7 +15,8 @@ export default function JourneyStrip({ ledgers, pendingReviewCount, onOpenSeal }
         {view.steps.map((step) => (
           <li key={step.key} className={`journey-step is-${step.state}`} title={step.label}>
             <span className="journey-dot" aria-hidden="true" />
-            <span>{step.label}</span>
+            <span className="journey-label-full">{step.label}</span>
+            <span className="journey-label-short">{step.shortLabel}</span>
           </li>
         ))}
       </ol>

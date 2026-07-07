@@ -160,21 +160,31 @@ export default function WorkspacePane({
             onAnswerOpenQuestions={addSectionContext}
             onDecision={onReviewDecision}
           />
-          <SectionNav groups={groups} selectedBlockId={selectedBlock?.id} onSelect={setSelectedBlockId} />
-          <SectionView
-            block={selectedBlock}
-            reviewBlocks={preview.ledgers.reviewBlocks}
-            busy={busy}
-            readOnly={readOnly}
-            onDiscussSection={addSectionContext}
-            onDiscussReview={(review) =>
-              onContextsChange((current) => addContext(current, { kind: "review", id: review.id, title: review.title }))
-            }
-            onPickCandidate={onPickCandidate}
-            onDecision={onReviewDecision}
-            onCreatePatch={onCreatePatch}
-            onEditSectionConversational={onEditSectionConversational}
-          />
+          <div className="document-body">
+            {visibleBlocks.length === 0 ? (
+              <section className="document-empty-card">
+                <p>{workbenchCopy.doc.emptyDraftCard}</p>
+              </section>
+            ) : (
+              <>
+                <SectionNav groups={groups} selectedBlockId={selectedBlock?.id} onSelect={setSelectedBlockId} />
+                <SectionView
+                  block={selectedBlock}
+                  reviewBlocks={preview.ledgers.reviewBlocks}
+                  busy={busy}
+                  readOnly={readOnly}
+                  onDiscussSection={addSectionContext}
+                  onDiscussReview={(review) =>
+                    onContextsChange((current) => addContext(current, { kind: "review", id: review.id, title: review.title }))
+                  }
+                  onPickCandidate={onPickCandidate}
+                  onDecision={onReviewDecision}
+                  onCreatePatch={onCreatePatch}
+                  onEditSectionConversational={onEditSectionConversational}
+                />
+              </>
+            )}
+          </div>
         </div>
       )}
 

@@ -1,4 +1,4 @@
-import { sectionLabel } from "../../copy.ts";
+import { sectionLabel, workbenchCopy } from "../../copy.ts";
 import type { ContentBlock, ReviewBlock, TreeNode, WorkbenchPreview } from "../../types";
 
 export interface FieldBlock {
@@ -244,6 +244,23 @@ export function editableReviewForSection(block: ContentBlock, reviewBlocks: Revi
   return reviewsForSection(block, reviewBlocks).find((review) => !terminalReviewStatuses.has(review.status));
 }
 
+export interface ReviewActionModel {
+  stale: boolean;
+  notice?: string;
+  acceptLabel: string;
+  acceptDecision: "accepted";
+}
+
+export function reviewActionModel(review: ReviewBlock): ReviewActionModel {
+  const stale = staleReview(review);
+  return {
+    stale,
+    ...(stale ? { notice: workbenchCopy.doc.staleReviewNotice } : {}),
+    acceptLabel: stale ? workbenchCopy.doc.reconfirmReview : workbenchCopy.doc.acceptReview,
+    acceptDecision: "accepted",
+  };
+}
+
 export function isPendingReview(review: ReviewBlock): boolean {
   if (terminalReviewStatuses.has(review.status)) {
     return false;
@@ -252,6 +269,14 @@ export function isPendingReview(review: ReviewBlock): boolean {
     return false;
   }
   return review.required || review.status !== "shown";
+}
+
+function staleReview(review: ReviewBlock): boolean {
+  return (
+    (review.shownDraftId !== undefined && review.shownDraftId !== review.draftId) ||
+    (review.shownDraftVersion !== undefined && review.shownDraftVersion !== review.draftVersion) ||
+    (review.shownContentHash !== undefined && review.shownContentHash !== review.contentHash)
+  );
 }
 
 export function sectionGroupsFromPreview(preview: WorkbenchPreview): SectionGroup[] {

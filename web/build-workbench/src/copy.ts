@@ -1,3 +1,4 @@
+import { JOURNEY_MILESTONES } from "./components/doc/journeyModel.ts";
 import type { ProductType, Readiness, ReviewBlock } from "./types";
 
 export const workbenchCopy = {
@@ -96,6 +97,7 @@ export const workbenchCopy = {
     journeyExtra: (count: number) => `另有 ${count} 项已确认`,
     journeyPending: (count: number) => `待拍板 ${count}`,
     emptyDraft: "还没有草稿。先在左边告诉织机你想创作什么。",
+    emptyDraftCard: "这里会随创作生长出剧本文档。先在左边和织机聊聊你的想法。",
     emptySection: "请选择一段草稿。",
     discussSection: "讨论这段",
     editSection: "修改",
@@ -110,6 +112,8 @@ export const workbenchCopy = {
     decisionOpenQuestionsHint: "这些问题还等你补一句方向。",
     answerOpenQuestions: "回答",
     acceptReview: "接受",
+    staleReviewNotice: "内容在你确认后被织机更新过,请重新过目",
+    reconfirmReview: "查看并重新确认",
     editedReview: "已修改",
     rejectReview: "拒绝",
     requiredReview: "必须确认",
@@ -365,7 +369,11 @@ const reviewBlockLabels: Record<string, string> = {
   rules: "规则说明",
 };
 
-const blockerLabels: Record<string, string> = {
+type Blocker = Readiness["blockers"][number];
+type BlockerLabelValue = string | ((blocker: Blocker) => string);
+
+const blockerLabels: Record<string, BlockerLabelValue> = {
+  unsupported_primary_product_type: "当前作品类型暂不能封包。",
   missing_product_draft: "还没有生成这类作品的草稿。",
   missing_required_review_block: "有必看的确认项还没有列出来，请让创世织机继续整理。",
   stale_review_block: "有确认项来自旧版本草稿，需要重新查看。",
@@ -373,15 +381,34 @@ const blockerLabels: Record<string, string> = {
   unconfirmed_required_review_block: "有确认项还没有接受、修改或拒绝。",
   draft_not_validated: "草稿还没有通过检查。",
   draft_validation_failed: "草稿检查未通过，需要先修改。",
+  pending_review_in_draft: "草稿里还有待复核标记。",
   open_patch_proposal: "还有修改建议没有应用或拒绝。",
   material_expired: "有材料已过期，需要重新上传或登记。",
   unverified_selected_artifact: "有材料还没有通过检查。",
+  unresolved_package_pin: "引用的设定包或规则包版本还没有找到。",
+  missing_build_confirmation_ledger: "还没有建立创作确认清单。",
+  invalid_build_confirmation_ledger_product: "创作确认清单不属于当前作品类型。",
+  missing_build_milestone_confirmation: (blocker) =>
+    `里程碑「${blockerMilestoneLabel(blocker)}」还没有与作者确认`,
+  missing_build_required_confirmation: (blocker) =>
+    `确认项「${blockerConfirmationLabel(blocker)}」还没有与作者确认`,
+  open_build_clearance_item: "还有创作清单事项未关闭。",
+  stale_build_confirmation: (blocker) => staleBuildConfirmationLabel(blocker),
+  open_workspace_index_pending_fact: "案头索引里还有待定事实。",
+  open_workspace_index_review_item: "案头索引里还有待复核事项。",
+  missing_canon_fidelity_report: "还没有完成设定一致性核对。",
+  canon_fidelity_report_not_passed: "设定一致性核对还没有通过。",
+  canon_fidelity_open_blocking_issue: "设定一致性还有未解决的阻塞问题。",
   missing_playability_contract: "还没有确认玩法承诺",
+  invalid_playability_contract: "玩法承诺记录不完整。",
   missing_play_unit_graph: "还没有整理剧本段落",
+  invalid_play_unit_graph: "剧本段落结构记录不完整。",
   missing_worldgen_protocol: "生成引擎五件套还不完整",
   missing_generation_contract: "还没有记录随机生成边界",
+  invalid_generation_contract: "随机生成边界记录不完整。",
   missing_semantic_gate_report: "还没有完成玩法质量检查",
   invalid_semantic_gate_report: "玩法质量检查记录不完整",
+  stale_semantic_gate_report: "玩法质量检查来自旧版草稿，需要重新检查。",
   playability_blocking_issue: "有玩法质量问题必须处理",
   playability_ai_read_plan_omission: "准备或运行阶段读不到必要信息",
 };
@@ -469,11 +496,86 @@ export function blockerLabel(blocker: Readiness["blockers"][number]): string {
   if (typeof blocker.message === "string" && blocker.message.trim()) {
     return blocker.message;
   }
-  const base = blockerLabels[String(blocker.reason)] ?? "有一项内容还需要处理。";
+  const reason = String(blocker.reason);
+  const labelValue = blockerLabels[reason];
+  const base =
+    typeof labelValue === "function"
+      ? labelValue(blocker)
+      : labelValue ?? `还有一项内容需要处理(${reason})`;
   const blockType = typeof blocker.blockType === "string" ? reviewBlockLabels[blocker.blockType] : undefined;
   const status = typeof blocker.status === "string" ? statusLabel(blocker.status) : undefined;
   const suffix = [blockType, status].filter(Boolean).join("，");
   return suffix ? `${base}（${suffix}）` : base;
+}
+
+function blockerMilestoneLabel(blocker: Blocker): string {
+  return milestoneLabel(
+    textValue(blocker.kind) ??
+      textValue(blocker.milestone) ??
+      textValue(blocker.confirmation) ??
+      "未命名里程碑",
+  );
+}
+
+function blockerConfirmationLabel(blocker: Blocker): string {
+  return confirmationLabel(textValue(blocker.kind) ?? textValue(blocker.confirmation) ?? "未命名确认项");
+}
+
+function staleBuildConfirmationLabel(blocker: Blocker): string {
+  if (textValue(blocker.milestone) || isJourneyMilestoneKind(textValue(blocker.kind))) {
+    return `里程碑「${blockerMilestoneLabel(blocker)}」在草稿更新后需要重新确认`;
+  }
+  return `确认项「${blockerConfirmationLabel(blocker)}」在草稿更新后需要重新确认`;
+}
+
+function milestoneLabel(value: string): string {
+  const normalized = normalizeMilestoneKind(value);
+  return JOURNEY_MILESTONES.find((milestone) => milestone.key === normalized)?.label ?? confirmationLabel(normalized);
+}
+
+function isJourneyMilestoneKind(value?: string): boolean {
+  if (!value) {
+    return false;
+  }
+  const normalized = normalizeMilestoneKind(value);
+  return JOURNEY_MILESTONES.some((milestone) => milestone.key === normalized);
+}
+
+function normalizeMilestoneKind(value: string): string {
+  const normalized = value.replace(/_/g, "-");
+  const aliases: Record<string, string> = {
+    "scope-budget": "scope-budget",
+    "diverse-skeleton": "skeleton",
+    "default-timeline": "timeline",
+    "beats-details-sea": "beats-details",
+    "player-packaging": "player-packaging",
+  };
+  return aliases[normalized] ?? normalized;
+}
+
+function confirmationLabel(value: string): string {
+  const labels: Record<string, string> = {
+    "difficulty-presets": "难度预设",
+    "rules-full-mechanics": "完整规则机制",
+    "background-package-scope": "背景包范围",
+    "background-package-canon-contents": "背景包正典内容",
+    "background-package-hard-constraints": "背景包硬性约束",
+    "background-package-canon-fidelity": "背景包设定一致性",
+    "rule-package-input-scope": "规则包输入范围",
+    "rule-package-mechanics-full": "规则包完整机制",
+    "rule-package-content-catalog-runtime-extensible": "规则包内容目录",
+    "rule-package-worked-examples-coverage": "规则包示例覆盖",
+    "rule-package-overrides-conflicts": "规则包覆盖与冲突",
+  };
+  return labels[value] ?? milestoneLabelFallback(value);
+}
+
+function milestoneLabelFallback(value: string): string {
+  return sectionLabel(value).replace(/\s+/g, " ");
+}
+
+function textValue(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
 export function terminalStatusGuidance(status?: string | null): string {

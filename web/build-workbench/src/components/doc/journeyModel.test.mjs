@@ -30,3 +30,11 @@ test("journeyFromLedgers handles missing ledgers", () => {
   assert.equal(view.steps[0].state, "current");
   assert.equal(view.extraMilestones, 0);
 });
+
+test("journeyFromLedgers provides compact short labels for narrow layouts", () => {
+  const view = journeyFromLedgers(undefined);
+  assert.deepEqual(
+    view.steps.map((step) => step.shortLabel),
+    ["规模", "骨架", "时间线", "节拍", "封装"],
+  );
+});
