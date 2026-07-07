@@ -17,6 +17,7 @@ from trpg_service.artifact_packages import (
     ArtifactPackageWriter,
     PackageStage,
 )
+from trpg_service.materials.paging import TEXT_PAGE_DEFAULT
 from trpg_service.runners.runtime_context import TOOL_RESULT_TRUNCATED
 from trpg_service.stage_sessions.material_tools import (
     _BUNDLE_TEXT_MEMBER_LIMIT,
@@ -1074,6 +1075,77 @@ def test_read_material_reads_artifact_package_member_by_member_id(tmp_path):
     assert result["member"]["json"]["meta"]["scenarioId"] == "dragon-gate"
 
 
+def test_read_material_pages_v2_json_artifact_package_member(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'read-v2-json-pages.db'}")
+    create_tables(engine)
+    scenario = {
+        "meta": {"scenarioId": "scenario.large", "title": "Large Scenario"},
+        "scenes": [
+            {
+                "id": "scene.large",
+                "name": "Large Scene",
+                "body": "JSON_PAGE_SENTINEL_HEAD " + ("x" * 30000),
+            }
+        ],
+        "playerSetup": {"prompt": "Create a traveler."},
+    }
+    package_path = write_v2_scenario_package(
+        tmp_path / "packages",
+        scenario=scenario,
+    )
+    with ZipFile(package_path) as archive:
+        raw_json = archive.read("content/scenario.json").decode("utf-8")
+    artifact_id = add_contract_artifact(
+        engine,
+        artifact_id="art_v2_large_json",
+        kind="artifact-package",
+        path=str(package_path),
+        manifest=None,
+        source={"type": "build-world-stage", "groupId": "100", "ownerUserId": "200"},
+    )
+    tools = StageMaterialTools(engine=engine)
+    workspace = {"_runtimeContext": {"scope": "group", "groupId": "100", "userId": "200"}}
+
+    first = tools.read_material(
+        {
+            "id": "read_large_json_first",
+            "materialRef": {
+                "kind": "artifact",
+                "artifactId": artifact_id,
+                "memberId": "scenario.main",
+            },
+        },
+        workspace,
+    )
+    tail_offset = len(raw_json) - 4000
+    tail = tools.read_material(
+        {
+            "id": "read_large_json_tail",
+            "materialRef": {
+                "kind": "artifact",
+                "artifactId": artifact_id,
+                "memberId": "scenario.main",
+                "offset": tail_offset,
+                "limit": 12000,
+            },
+        },
+        workspace,
+    )
+
+    assert first["status"] == "readable"
+    assert first["member"]["id"] == "scenario.main"
+    assert first["member"]["text"] == raw_json[:6000]
+    assert first["member"]["offset"] == 0
+    assert first["member"]["totalChars"] == len(raw_json)
+    assert first["member"]["truncated"] is True
+    assert "json" not in first["member"]
+    assert tail["status"] == "readable"
+    assert tail["member"]["text"] == raw_json[tail_offset:]
+    assert tail["member"]["offset"] == tail_offset
+    assert tail["member"]["totalChars"] == len(raw_json)
+    assert tail["member"]["truncated"] is False
+
+
 def test_read_material_caps_artifact_package_json_member_with_reason(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'read-v1-large-json.db'}")
     create_tables(engine)
@@ -1102,12 +1174,16 @@ def test_read_material_caps_artifact_package_json_member_with_reason(tmp_path):
     )
 
     member = result["member"]
-    serialized_json = json.dumps(member["json"], ensure_ascii=False)
+    serialized_member = json.dumps(member, ensure_ascii=False)
     assert result["status"] == "readable"
     assert member["truncated"] is True
     assert member["truncationReason"] == TOOL_RESULT_TRUNCATED
-    assert len(serialized_json) <= _BUNDLE_TEXT_MEMBER_LIMIT
-    assert "JSON_FULL_SENTINEL_TAIL" not in serialized_json
+    assert member["text"].startswith("{")
+    assert len(member["text"]) <= TEXT_PAGE_DEFAULT
+    assert member["offset"] == 0
+    assert member["totalChars"] > len(member["text"])
+    assert len(serialized_member) <= _BUNDLE_TEXT_MEMBER_LIMIT
+    assert "JSON_FULL_SENTINEL_TAIL" not in serialized_member
 
 
 def test_read_material_caps_artifact_package_json_member_with_large_summary(tmp_path):
@@ -1145,7 +1221,8 @@ def test_read_material_caps_artifact_package_json_member_with_large_summary(tmp_
     assert result["status"] == "readable"
     assert member["truncated"] is True
     assert member["truncationReason"] == TOOL_RESULT_TRUNCATED
-    assert isinstance(member["json"], dict)
+    assert member["text"].startswith("{")
+    assert len(member["text"]) <= TEXT_PAGE_DEFAULT
     assert len(serialized_member) <= _BUNDLE_TEXT_MEMBER_LIMIT
     assert "SUMMARY_SENTINEL_TAIL" not in serialized_member
     assert "JSON_FULL_SENTINEL_TAIL" not in serialized_member
@@ -1196,7 +1273,7 @@ def test_read_material_caps_artifact_package_json_result_with_large_member_metad
     assert member["id"].startswith("scenario.large.")
     assert member["truncated"] is True
     assert member["truncationReason"] == TOOL_RESULT_TRUNCATED
-    assert isinstance(member["json"], dict)
+    assert member["text"].startswith("{")
     assert len(serialized_result) <= _BUNDLE_TEXT_MEMBER_LIMIT
     assert "MEMBER_ID_SENTINEL_TAIL" not in serialized_result
     assert "JSON_FULL_SENTINEL_TAIL" not in serialized_result
@@ -1249,7 +1326,7 @@ def test_read_material_caps_artifact_package_json_result_with_large_request_wrap
     assert result["kind"] == "artifact-package"
     assert member["truncated"] is True
     assert member["truncationReason"] == TOOL_RESULT_TRUNCATED
-    assert isinstance(member["json"], dict)
+    assert member["text"].startswith("{")
     assert len(serialized_result) <= _BUNDLE_TEXT_MEMBER_LIMIT
     assert "REQUEST_ID_SENTINEL_TAIL" not in serialized_result
     assert "ARTIFACT_ID_SENTINEL_TAIL" not in serialized_result

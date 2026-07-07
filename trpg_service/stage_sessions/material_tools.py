@@ -19,6 +19,7 @@ from trpg_service.artifact_packages.contracts import (
     package_satisfies_contract,
 )
 from trpg_service.materials import UrlMaterialFetcher
+from trpg_service.materials.paging import TEXT_PAGE_DEFAULT
 from trpg_service.materials.paging import paged_text as _paged_text
 from trpg_service.runners.runtime_context import (
     TOOL_RESULT_TRUNCATED,
@@ -498,11 +499,16 @@ class StageMaterialTools(ToolDefinitionProviderMixin):
             else None
         )
         try:
+            declared_member = _artifact_package_member_by_id(reader, member_id)
+            json_member = (
+                declared_member is not None
+                and _media_type_is_json(declared_member.media_type)
+            )
             result = reader.read_member(
                 member_id,
                 audience,
-                offset=offset,
-                limit=limit,
+                offset=0 if json_member else offset,
+                limit=None if json_member else limit,
             )
         except ArtifactPackageError as exc:
             if exc.reason in {"artifact_member_not_visible", "artifact_member_not_found"}:
@@ -523,6 +529,30 @@ class StageMaterialTools(ToolDefinitionProviderMixin):
             }
         member_payload = _artifact_package_member_summary(result.member)
         if result.json is not None:
+            raw_json_text = result.bytes.decode("utf-8")
+            if (
+                "offset" in material_ref
+                or "limit" in material_ref
+                or len(raw_json_text) > TEXT_PAGE_DEFAULT
+            ):
+                member_payload.update(
+                    _paged_text(
+                        raw_json_text,
+                        material_ref.get("offset"),
+                        material_ref.get("limit"),
+                    )
+                )
+                _annotate_truncation_reason(member_payload)
+                return _bounded_artifact_package_text_result_payload(
+                    {
+                        "requestId": request_id,
+                        "status": "readable",
+                        "artifactId": artifact.id,
+                        "kind": artifact.kind,
+                        "member": member_payload,
+                    },
+                    _BUNDLE_TEXT_MEMBER_LIMIT,
+                )
             member_payload = _bounded_artifact_package_json_member_payload(
                 member_payload,
                 result.json,
@@ -853,6 +883,78 @@ def _minimal_artifact_package_json_result_payload(payload: dict) -> dict:
             "truncationReason": TOOL_RESULT_TRUNCATED,
         },
     }
+
+
+def _bounded_artifact_package_text_result_payload(payload: dict, limit: int) -> dict:
+    if _json_tool_result_size(payload) <= limit:
+        return payload
+
+    result = dict(payload)
+    member = dict(result.get("member") or {})
+    result["member"] = member
+    member["truncated"] = True
+    member["truncationReason"] = TOOL_RESULT_TRUNCATED
+
+    _cap_string_field(result, "requestId", max(1, limit // 8))
+    _cap_string_field(result, "artifactId", max(1, limit // 8))
+    _cap_string_field(result, "kind", max(1, limit // 16))
+    _cap_string_field(member, "id", max(1, limit // 4))
+    _cap_string_field(member, "role", max(1, limit // 16))
+    _cap_string_field(member, "mediaType", max(1, limit // 16))
+    _cap_string_field(member, "summary", max(1, limit // 4))
+    _cap_string_field(member, "visibility", max(1, limit // 16))
+    if _json_tool_result_size(result) <= limit:
+        return result
+
+    _truncate_result_string_field_to_fit(result, "requestId", limit)
+    _truncate_result_string_field_to_fit(result, "artifactId", limit)
+    _truncate_result_string_field_to_fit(result, "kind", limit)
+    _truncate_member_string_field_to_fit(result, "summary", limit)
+    _truncate_member_string_field_to_fit(result, "id", limit)
+    _truncate_member_string_field_to_fit(result, "role", limit)
+    _truncate_member_string_field_to_fit(result, "mediaType", limit)
+    _truncate_member_string_field_to_fit(result, "visibility", limit)
+    _truncate_member_string_field_to_fit(result, "text", limit)
+    if _json_tool_result_size(result) <= limit:
+        return result
+
+    for field in ("summary", "sizeBytes", "visibility"):
+        member.pop(field, None)
+        if _json_tool_result_size(result) <= limit:
+            return result
+
+    fallback = {
+        "requestId": result.get("requestId"),
+        "status": result.get("status", "readable"),
+        "artifactId": result.get("artifactId", ""),
+        "kind": result.get("kind", "artifact-package"),
+        "member": {
+            "id": member.get("id", ""),
+            "role": member.get("role", ""),
+            "mediaType": member.get("mediaType", ""),
+            "text": member.get("text", ""),
+            "offset": member.get("offset", 0),
+            "totalChars": member.get("totalChars", 0),
+            "truncated": True,
+            "truncationReason": TOOL_RESULT_TRUNCATED,
+        },
+    }
+    if _json_tool_result_size(fallback) <= limit:
+        return fallback
+
+    fallback["member"]["text"] = _truncate_string_for_tool_result(
+        str(fallback["member"].get("text") or ""),
+        max(1, limit // 2),
+    )
+    if _json_tool_result_size(fallback) <= limit:
+        return fallback
+    fallback["requestId"] = None
+    fallback["artifactId"] = ""
+    fallback["kind"] = "artifact-package"
+    fallback["member"]["id"] = ""
+    fallback["member"]["role"] = ""
+    fallback["member"]["mediaType"] = ""
+    return fallback
 
 
 def _cap_string_field(payload: dict, field: str, limit: int) -> None:
@@ -1191,6 +1293,17 @@ def _artifact_package_member_summary(member, read_plan_entry=None) -> dict:
             read_plan["maxTokens"] = read_plan_entry.max_tokens
         summary["readPlan"] = read_plan
     return summary
+
+
+def _artifact_package_member_by_id(reader, member_id: str):
+    for member in reader.all_members():
+        if member.id == member_id:
+            return member
+    return None
+
+
+def _media_type_is_json(media_type: str) -> bool:
+    return media_type == "application/json" or media_type.endswith("+json")
 
 
 def _audience_context_for_artifact(

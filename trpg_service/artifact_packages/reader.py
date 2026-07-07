@@ -225,15 +225,6 @@ class ArtifactPackageReader:
                 reason="artifact_members_invalid",
                 detail=f"member {member.id!r} sha256 is required",
             )
-        if (
-            member.media_type == "application/json"
-            or member.media_type.endswith("+json")
-        ) and (offset != 0 or limit is not None):
-            raise ArtifactPackageError(
-                reason="artifact_member_slice_unsupported",
-                detail=f"JSON member {member.id!r} does not support offset/limit",
-            )
-
         try:
             payload = self._read_member_payload(member.path)
         except (FileNotFoundError, KeyError) as error:
@@ -253,10 +244,18 @@ class ArtifactPackageReader:
                 detail=f"member {member.id!r} sizeBytes mismatch",
             )
 
-        sliced = payload[offset:] if limit is None else payload[offset : offset + limit]
         try:
             if member.media_type == "application/json" or member.media_type.endswith("+json"):
-                return MemberReadResult(member=member, bytes=sliced, json=json.loads(sliced))
+                if offset != 0 or limit is not None:
+                    text = payload.decode("utf-8")
+                    sliced_text = text[offset:] if limit is None else text[offset : offset + limit]
+                    return MemberReadResult(
+                        member=member,
+                        bytes=sliced_text.encode("utf-8"),
+                        text=sliced_text,
+                    )
+                return MemberReadResult(member=member, bytes=payload, json=json.loads(payload))
+            sliced = payload[offset:] if limit is None else payload[offset : offset + limit]
             if member.media_type.startswith("text/"):
                 return MemberReadResult(member=member, bytes=sliced, text=sliced.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
