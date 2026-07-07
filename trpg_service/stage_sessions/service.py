@@ -849,9 +849,16 @@ class StageSessionService:
             "groupId": inbound.group_id,
             "userId": inbound.user_id,
             "messageId": inbound.message_id,
-            "text": safe_inbound_text_for_prompt(inbound.text),
         }
         safe_raw = _safe_inbound_raw_for_prompt(inbound)
+        inbound_text = safe_inbound_text_for_prompt(inbound.text)
+        pasted_material_id = safe_raw.get("pastedMaterialId")
+        if isinstance(pasted_material_id, str):
+            inbound_text += (
+                f"\n[full text stored as material {pasted_material_id}; "
+                "read it with read_material offset/limit]"
+            )
+        inbound_prompt["text"] = inbound_text
         if safe_raw:
             inbound_prompt["raw"] = safe_raw
         messages = [
@@ -1134,6 +1141,9 @@ def _safe_inbound_raw_for_prompt(inbound: StageInbound) -> dict:
         safe_selected = _safe_selected_material_ids(selected_material_ids)
         if safe_selected:
             safe_raw["selectedMaterialIds"] = safe_selected
+    pasted_material_id = _safe_material_id(raw.get("pastedMaterialId"))
+    if pasted_material_id is not None:
+        safe_raw["pastedMaterialId"] = pasted_material_id
     return safe_raw
 
 
@@ -1261,6 +1271,19 @@ def _safe_selected_material_ids(values: list) -> list[str]:
         if len(selected) >= _MAX_SELECTED_MATERIAL_IDS:
             break
     return selected
+
+
+def _safe_material_id(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if len(value) > _MAX_SELECTED_ID_LENGTH:
+        return None
+    if not _SAFE_MATERIAL_ID_RE.fullmatch(value):
+        return None
+    if contains_unsafe_prompt_string(value):
+        return None
+    return value
 
 
 def _unsafe_prompt_string(value: str) -> bool:

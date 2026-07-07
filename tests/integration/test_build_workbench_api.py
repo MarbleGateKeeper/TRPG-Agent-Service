@@ -1396,6 +1396,35 @@ def test_build_workbench_author_options_prompt_mentions_author_options(tmp_path)
     assert 'options:[{id,label' in system_message["content"]
 
 
+def test_long_paste_is_materialized_and_annotated(tmp_path):
+    client = owner_cookie_client(tmp_path)
+    provider = StaticProvider("收到,我会读材料。")
+    client.app.state.stage_session_service.provider = provider
+    long_text = "开场引言。" + ("设" * 5000)
+
+    send_message_and_wait(client, {"text": long_text})
+
+    materials = client.get("/build-workbench/api/materials").json()["materials"]
+    pasted = [material for material in materials if material.get("kind") == "pasted-text"]
+    assert pasted, materials
+    pasted_id = pasted[0]["id"]
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        material_index = record.workspace.get("materialIndex") or []
+    indexed = [entry for entry in material_index if entry.get("id") == pasted_id]
+    assert indexed, material_index
+    assert indexed[0]["kind"] == "pasted-text"
+    assert indexed[0]["sha256"] == pasted[0]["sha256"]
+    inbound_prompt = next(
+        message["content"]
+        for message in provider.requests[0].messages
+        if "STAGE_INBOUND" in message.get("content", "")
+    )
+    assert pasted_id in inbound_prompt
+    assert "read_material" in inbound_prompt
+    assert "full text stored as material" in inbound_prompt
+
+
 def test_message_processing_persists_progress_events(tmp_path):
     client = owner_cookie_client(tmp_path)
     client.app.state.stage_session_service.provider = StaticProvider("收到。")

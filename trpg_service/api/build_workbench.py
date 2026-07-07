@@ -69,6 +69,7 @@ from trpg_service.texts import (
 router = APIRouter(prefix="/build-workbench/api", tags=["build-workbench"])
 OWNER_TOKEN_COOKIE = "build_workbench_owner_token"
 logger = logging.getLogger(__name__)
+_LONG_PASTE_MATERIAL_THRESHOLD = 2048
 _LIFECYCLE_GONE_REASONS = {
     "active_idle_expired",
     "artifact_expired",
@@ -1158,6 +1159,7 @@ async def _run_workbench_turn(
     selected_review_block_id: str | None,
     selected_patch_proposal_id: str | None,
     selected_material_ids: list[str],
+    pasted_material_id: str | None,
     correlation_id: str,
 ) -> None:
     stage_session_id = context.stage_session_id
@@ -1172,6 +1174,7 @@ async def _run_workbench_turn(
             selected_review_block_id=selected_review_block_id,
             selected_patch_proposal_id=selected_patch_proposal_id,
             selected_material_ids=selected_material_ids,
+            pasted_material_id=pasted_material_id,
             correlation_id=correlation_id,
             message_id=turn_id,
         )
@@ -1309,6 +1312,24 @@ async def send_message(request: Request):
             "selectedMaterialIds": selected_material_ids,
         },
     )
+    pasted_material_id = None
+    if len(text) > _LONG_PASTE_MATERIAL_THRESHOLD:
+        try:
+            material = _material_service(request).store_pasted_text(
+                context.stage_session_id,
+                context.owner_user_id,
+                context.group_id,
+                text,
+            )
+            pasted_material_id = _text(material.get("id"))
+        except Exception as exc:
+            logger.warning(
+                "build_workbench_long_paste_materialization_failed stageSessionId=%s "
+                "turnId=%s error=%s",
+                context.stage_session_id,
+                turn_id,
+                str(exc),
+            )
     _touch_active_workbench(request, context.stage_session_id)
     try:
         runtime.session_service.clear_pending_intent(context.stage_session_id)
@@ -1323,6 +1344,7 @@ async def send_message(request: Request):
             selected_review_block_id=selected_review_block_id,
             selected_patch_proposal_id=selected_patch_proposal_id,
             selected_material_ids=selected_material_ids,
+            pasted_material_id=pasted_material_id,
             correlation_id=correlation_id,
         )
     )

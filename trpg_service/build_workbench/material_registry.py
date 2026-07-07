@@ -6,7 +6,9 @@ from trpg_service.prompt_safety import contains_unsafe_prompt_string
 
 _MAX_PROMPT_TITLE_LENGTH = 80
 _MAX_PROMPT_ID_LENGTH = 96
+_MAX_SAFE_FILE_NAME_LENGTH = 160
 _SAFE_ARTIFACT_ID_RE = re.compile(r"^art_[A-Za-z0-9_-]{1,80}$")
+_SAFE_SHA256_RE = re.compile(r"^[A-Fa-f0-9]{64}$")
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
 _SAFE_MATERIAL_STATUSES = {"stored", "verified", "verification_failed"}
 
@@ -82,12 +84,24 @@ def _material_index_entry(material: dict) -> dict:
     title = _material_title(material)
     entry = {
         "id": material["id"],
-        "kind": "build-workbench-upload",
+        "kind": _material_index_kind(material),
         "title": title,
         "summary": f"作者上传的参考材料：{title}",
         "source": "build-workbench",
         "status": _safe_material_status(material.get("status")),
     }
+    file_name = _safe_file_name(material.get("fileName"))
+    if file_name is not None:
+        entry["fileName"] = file_name
+    mime_type = _safe_prompt_title(material.get("mimeType"))
+    if mime_type is not None:
+        entry["mimeType"] = mime_type
+    sha256 = _safe_sha256(material.get("sha256"))
+    if sha256 is not None:
+        entry["sha256"] = sha256
+    size_bytes = material.get("sizeBytes")
+    if isinstance(size_bytes, int) and size_bytes >= 0:
+        entry["sizeBytes"] = size_bytes
     artifact_id = _safe_artifact_id(material.get("artifactId"))
     if artifact_id is not None:
         entry["artifactId"] = artifact_id
@@ -97,18 +111,41 @@ def _material_index_entry(material: dict) -> dict:
 def _is_build_workbench_index_entry(entry: dict) -> bool:
     return (
         entry.get("source") == "build-workbench"
-        or entry.get("kind") == "build-workbench-upload"
+        or entry.get("kind") in {"build-workbench-upload", "pasted-text"}
     )
 
 
 def _update_material_index_entry(existing: dict, current: dict) -> None:
-    for key in ("kind", "title", "summary", "source", "status"):
+    for key in (
+        "kind",
+        "title",
+        "summary",
+        "source",
+        "status",
+    ):
         existing[key] = current.get(key)
+    for key in (
+        "fileName",
+        "mimeType",
+        "sha256",
+        "sizeBytes",
+    ):
+        value = current.get(key)
+        if value is None:
+            existing.pop(key, None)
+        else:
+            existing[key] = value
     artifact_id = current.get("artifactId")
     if isinstance(artifact_id, str) and artifact_id.strip():
         existing["artifactId"] = artifact_id.strip()
     else:
         existing.pop("artifactId", None)
+
+
+def _material_index_kind(material: dict) -> str:
+    if material.get("kind") == "pasted-text":
+        return "pasted-text"
+    return "build-workbench-upload"
 
 
 def _material_title(material: dict) -> str:
@@ -131,6 +168,26 @@ def _safe_prompt_title(value) -> str | None:
     if len(value) > _MAX_PROMPT_TITLE_LENGTH:
         value = value[:_MAX_PROMPT_TITLE_LENGTH].rstrip()
     return value or None
+
+
+def _safe_file_name(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = _CONTROL_CHARS_RE.sub(" ", value).strip()
+    if not value or len(value) > _MAX_SAFE_FILE_NAME_LENGTH:
+        return None
+    if "/" in value or "\\" in value:
+        return None
+    if contains_unsafe_prompt_string(value):
+        return None
+    return value
+
+
+def _safe_sha256(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value if _SAFE_SHA256_RE.fullmatch(value) else None
 
 
 def _safe_material_status(value) -> str | None:

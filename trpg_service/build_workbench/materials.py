@@ -309,6 +309,83 @@ class BuildWorkbenchMaterialService:
                 session.flush()
                 return dict(material)
 
+    def store_pasted_text(
+        self,
+        stage_session_id,
+        owner_user_id,
+        group_id,
+        text: str,
+        now=None,
+    ) -> dict:
+        timestamp = _aware_utc(now)
+        data = text.encode("utf-8")
+        if len(data) > _MAX_UPLOAD_BYTES:
+            raise ValueError("upload_too_large")
+        file_name = f"pasted-{timestamp.strftime('%Y%m%dT%H%M%S%fZ')}.txt"
+        with TemporaryDirectory(prefix="workbench-paste-", dir=self.artifact_root) as temp_dir:
+            temp_path = Path(temp_dir) / file_name
+            temp_path.write_bytes(data)
+            stored = self.material_store.import_file(temp_path)
+            material = {
+                "id": f"mat_{uuid4().hex}",
+                "kind": "pasted-text",
+                "title": _pasted_text_title(text),
+                "fileName": file_name,
+                "mimeType": "text/plain",
+                "sha256": stored.sha256,
+                "sizeBytes": stored.size_bytes,
+                "status": "stored",
+                "parseStatus": "text",
+                "artifactId": None,
+                "retentionExpiresAt": None,
+                "source": {
+                    "type": "build-workbench-paste",
+                    "stageSessionId": stage_session_id,
+                    "ownerUserId": owner_user_id,
+                    "groupId": group_id,
+                },
+            }
+
+            with session_scope(self.engine) as session:
+                stage_session = get_stage_session(session, stage_session_id)
+                if stage_session is None:
+                    raise ValueError("stage_session_not_found")
+                if stage_session.stage != "build-world":
+                    raise ValueError("not_build_world_session")
+                workspace = deepcopy(stage_session.workspace or {})
+                self._require_active_writable(
+                    stage_session,
+                    workspace,
+                    timestamp=timestamp,
+                )
+                self._require_owner_and_group(
+                    workspace,
+                    stage_session,
+                    owner_user_id=owner_user_id,
+                    group_id=group_id,
+                )
+                material["source"]["groupId"] = _group_id(workspace, stage_session)
+                material["retentionExpiresAt"] = _retention_expires_at(
+                    workspace,
+                    "materialRetentionExpiresAt",
+                )
+                _workbench_materials(workspace).append(material)
+                sync_workbench_materials_to_material_index(workspace)
+                self._touch_active_workspace(workspace, timestamp)
+                _bump_workspace_revision(workspace)
+                stage_session.workspace = workspace
+                stage_session.updated_at = timestamp
+                authoritative_owner_user_id = _owner_user_id(workspace, stage_session)
+                if authoritative_owner_user_id is not None:
+                    self._extend_session_tokens_in_session(
+                        session=session,
+                        stage_session_id=stage_session.id,
+                        owner_user_id=authoritative_owner_user_id,
+                        expires_at=active_idle_expires_at(timestamp, self.lifecycle),
+                    )
+                session.flush()
+                return dict(material)
+
     def import_material_as_artifact(
         self,
         stage_session_id,
@@ -621,3 +698,12 @@ def _safe_manifest(value):
     if isinstance(value, list):
         return [_safe_manifest(item) for item in value]
     return value
+
+
+def _pasted_text_title(text: str) -> str:
+    first_line = next((line.strip() for line in text.splitlines() if line.strip()), "")
+    if not first_line:
+        return "pasted text"
+    if len(first_line) > 30:
+        return first_line[:30].rstrip()
+    return first_line
