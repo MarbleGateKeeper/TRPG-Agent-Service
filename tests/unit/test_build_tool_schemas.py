@@ -41,3 +41,11 @@ def test_import_bundle_as_draft_declares_input_schema():
     assert schema["required"] == ["artifactId"]
     assert schema["properties"]["artifactId"]["type"] == "string"
     assert schema["properties"]["productType"]["type"] == "string"
+
+
+def test_record_camp_promotion_declares_input_schema():
+    schema = DEFAULT_INPUT_SCHEMAS["record_camp_promotion"]
+    assert schema["required"] == ["campArtifactId", "entries"]
+    assert schema["properties"]["campArtifactId"]["type"] == "string"
+    assert schema["properties"]["entries"]["type"] == "array"
+    assert schema["properties"]["entries"]["items"]["type"] == "object"

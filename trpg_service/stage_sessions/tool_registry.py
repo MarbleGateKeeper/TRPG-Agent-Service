@@ -211,6 +211,12 @@ def _default_tool_descriptions() -> dict[str, str]:
             "it is not a QQ command and does not parse natural-language "
             "service commands."
         ),
+        "record_camp_promotion": (
+            "Append build-side promotionLog entries to a visible campaign camp "
+            "artifact by writing a new immutable campaign package version. Use "
+            "after promoted run-world extensions have been folded into a "
+            "background or rule package version."
+        ),
         "list_patch_proposals": (
             "List author edit patch proposals in the build workbench with compact "
             "status, reviewBlockId, authorEditedMarkdown, and baseDraftPath fields."
@@ -408,6 +414,7 @@ STAGE_SPECIFIC_TOOLS = {
             "record_play_unit_graph",
             "record_playability_contract",
             "record_rule_package_verification_report",
+            "record_camp_promotion",
             "import_bundle_as_draft",
             "list_patch_proposals",
             "map_patch_proposal",
@@ -654,6 +661,13 @@ DEFAULT_INPUT_SCHEMAS = {
             "contract": {"type": "object"},
         },
         required=["draftId", "contract"],
+    ),
+    "record_camp_promotion": object_schema(
+        {
+            "campArtifactId": {"type": "string"},
+            "entries": {"type": "array", "items": {"type": "object"}},
+        },
+        required=["campArtifactId", "entries"],
     ),
     "resolve_numeric": object_schema(
         {

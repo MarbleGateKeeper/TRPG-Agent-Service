@@ -15,8 +15,10 @@ from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
     ArtifactManifest,
     ArtifactMember,
+    ArtifactPackageReader,
     ArtifactPackageSpec,
     ArtifactPackageWriter,
+    AudienceContext,
     MemberAudience,
     PackageStage,
     ReadPlanEntry,
@@ -141,6 +143,135 @@ def _write_v2_background_package(root: Path) -> tuple[Path, dict]:
     return package.path, content
 
 
+def _write_v2_campaign_package(root: Path) -> tuple[Path, dict]:
+    content = {
+        "meta": {"campaignId": "camp_snow", "schemaVersion": "0.1"},
+        "worldState": {"basePins": ["bg.snow"], "overlay": {"clock": "winter"}},
+        "party": [{"id": "pc_1", "name": "灰羽", "stats": {}}],
+        "scenarioLog": [
+            {"scenarioId": "scn_1", "status": "played", "recap": "首局收官。"}
+        ],
+        "standingConfig": {"safety": {"stopSignal": "暂停"}},
+        "promotionLog": [
+            {
+                "promoted": "ext_old",
+                "intoPackage": "pkg.old",
+                "versionBump": "0.1",
+                "packageKind": "background-package",
+                "when": "2026-07-01T00:00:00+00:00",
+                "by": "100",
+            }
+        ],
+    }
+    spec = ArtifactPackageSpec(
+        manifest=ArtifactManifest(
+            artifact_format_version=ARTIFACT_FORMAT_VERSION,
+            package_kind="artifact-package",
+            domain_type="campaign",
+            schema_version="0.1",
+            id="camp.snow-frontier",
+            title="Snow Frontier Campaign",
+            stage=PackageStage(produced_by="run", handoff_to="build"),
+            primary_member_id="campaign.main",
+            created_at=datetime(2026, 7, 3, tzinfo=UTC),
+            source={"type": "run-world-stage", "groupId": "100"},
+            capabilities={"campaign": {"campaignMemberId": "campaign.main"}},
+            dependencies=[],
+        ),
+        members=[
+            ArtifactMember(
+                id="campaign.main",
+                path="content/campaign.json",
+                role="campaign",
+                media_type="application/json",
+                schema="campaign",
+                sha256="",
+                size_bytes=0,
+                summary="Campaign state.",
+                audiences=(MemberAudience("group"),),
+            ),
+            ArtifactMember(
+                id="provenance.run",
+                path="content/provenance-run.json",
+                role="provenance",
+                media_type="application/json",
+                schema=None,
+                sha256="",
+                size_bytes=0,
+                summary="Run provenance.",
+                audiences=(MemberAudience("group"),),
+            ),
+            ArtifactMember(
+                id="validation.campaign",
+                path="audit/validation-campaign.json",
+                role="validation-report",
+                media_type="application/json",
+                schema=None,
+                sha256="",
+                size_bytes=0,
+                summary="Campaign validation.",
+                audiences=(MemberAudience("group"),),
+            ),
+        ],
+        read_profiles={
+            "build": ReadProfile(
+                read=(ReadPlanEntry(ref="campaign.main", inline="full"),)
+            )
+        },
+        provenance={"producingStage": "run"},
+        member_contents={
+            "campaign.main": content,
+            "provenance.run": {"producingStage": "run"},
+            "validation.campaign": {"status": "valid", "checks": []},
+        },
+    )
+    package = ArtifactPackageWriter(root).write(
+        spec,
+        file_name="camp.snow-frontier.artifact-package.zip",
+    )
+    return package.path, content
+
+
+def _register_campaign_artifact(
+    engine,
+    artifact_id: str,
+    package_path: Path,
+    *,
+    group_id: str = "100",
+) -> str:
+    payload = package_path.read_bytes()
+    manifest = ArtifactPackageReader(package_path).manifest().to_json_dict()
+    with session_scope(engine) as session:
+        add_artifact(
+            session,
+            ArtifactRecord(
+                id=artifact_id,
+                kind="artifact-package",
+                project_id=None,
+                path=str(package_path),
+                sha256=hashlib.sha256(payload).hexdigest(),
+                size_bytes=len(payload),
+                validation_status="valid",
+                validation_report={"status": "valid", "checks": []},
+                package_format_version=manifest["artifactFormatVersion"],
+                package_kind=manifest["packageKind"],
+                domain_type=manifest["domainType"],
+                stage_produced_by=manifest["stage"]["producedBy"],
+                stage_handoff_to=manifest["stage"]["handoffTo"],
+                primary_member_id=manifest["primaryMemberId"],
+                manifest=manifest,
+                group_id=group_id,
+                owner_user_id="200",
+                source={
+                    "type": "run-world-stage",
+                    "groupId": group_id,
+                    "campaignId": "camp_snow",
+                },
+            ),
+        )
+    return artifact_id
+
+
 def test_import_bundle_as_draft_scenario_roundtrip(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'import-scenario.db'}")
     create_tables(engine)
@@ -229,6 +360,125 @@ def test_import_bundle_as_draft_errors(tmp_path):
 
     assert unsupported["reason"] == "unsupported_domain_type"
     assert "hint" in unsupported
+
+
+def test_record_camp_promotion_appends_log_and_writes_new_campaign_package(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'promote-camp.db'}")
+    create_tables(engine)
+    package_path, original_camp = _write_v2_campaign_package(tmp_path / "packages")
+    artifact_id = _register_campaign_artifact(engine, "art_camp_promote", package_path)
+    tools = StageWorkspaceTools(engine=engine, artifact_root=tmp_path / "artifacts")
+    workspace = _workspace_for_artifact_import()
+
+    result = tools.record_camp_promotion(
+        {
+            "campArtifactId": artifact_id,
+            "entries": [
+                {
+                    "promoted": "ext_blade",
+                    "intoPackage": "pkg.rules",
+                    "versionBump": "0.2",
+                    "packageKind": "rule-engine",
+                }
+            ],
+        },
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["sourceArtifactId"] == artifact_id
+    assert result["promotionLogCount"] == 2
+    with session_scope(engine) as session:
+        record = session.get(ArtifactRecord, result["artifactId"])
+        promoted_path = Path(record.path)
+        if not promoted_path.is_absolute():
+            promoted_path = tmp_path / "artifacts" / promoted_path
+        record_snapshot = {
+            "domainType": record.domain_type,
+            "stageProducedBy": record.stage_produced_by,
+            "stageHandoffTo": record.stage_handoff_to,
+            "source": record.source,
+            "path": record.path,
+        }
+    assert record_snapshot["domainType"] == "campaign"
+    assert record_snapshot["stageProducedBy"] == "build"
+    assert record_snapshot["stageHandoffTo"] == "build"
+    assert record_snapshot["source"]["type"] == "build-world-stage"
+    assert record_snapshot["source"]["groupId"] == "100"
+    assert record_snapshot["source"]["sourceArtifactId"] == artifact_id
+
+    reader = ArtifactPackageReader(promoted_path)
+    camp = reader.read_member(
+        "campaign.main",
+        AudienceContext(group_id="100", user_id="200", roles=frozenset({"group"})),
+    ).json
+    assert camp["meta"] == original_camp["meta"]
+    assert camp["worldState"] == original_camp["worldState"]
+    assert camp["promotionLog"][0] == original_camp["promotionLog"][0]
+    promoted = camp["promotionLog"][1]
+    assert {
+        key: promoted[key]
+        for key in ("promoted", "intoPackage", "versionBump", "packageKind", "by")
+    } == {
+        "promoted": "ext_blade",
+        "intoPackage": "pkg.rules",
+        "versionBump": "0.2",
+        "packageKind": "rule-engine",
+        "by": "200",
+    }
+    assert promoted["when"].endswith("+00:00")
+
+
+def test_record_camp_promotion_rejects_invalid_entry_and_invisible_camp(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'promote-camp-errors.db'}")
+    create_tables(engine)
+    package_path, _original_camp = _write_v2_campaign_package(tmp_path / "packages")
+    artifact_id = _register_campaign_artifact(engine, "art_camp_promote", package_path)
+    other_artifact_id = _register_campaign_artifact(
+        engine,
+        "art_camp_other",
+        package_path,
+        group_id="999",
+    )
+    tools = StageWorkspaceTools(engine=engine, artifact_root=tmp_path / "artifacts")
+    workspace = _workspace_for_artifact_import()
+
+    invalid = tools.record_camp_promotion(
+        {
+            "campArtifactId": artifact_id,
+            "entries": [
+                {
+                    "promoted": "ext_blade",
+                    "versionBump": "0.2",
+                    "packageKind": "rule-engine",
+                }
+            ],
+        },
+        workspace,
+    )
+    invisible = tools.record_camp_promotion(
+        {
+            "campArtifactId": other_artifact_id,
+            "entries": [
+                {
+                    "promoted": "ext_blade",
+                    "intoPackage": "pkg.rules",
+                    "versionBump": "0.2",
+                    "packageKind": "rule-engine",
+                }
+            ],
+        },
+        workspace,
+    )
+
+    assert invalid["ok"] is False
+    assert invalid["reason"] == "invalid_promotion_entry"
+    assert "hint" in invalid
+    assert invisible == {
+        "ok": False,
+        "reason": "artifact_not_found",
+        "artifactId": other_artifact_id,
+    }
 
 
 async def test_stage_workspace_tools_persist_summary_draft_and_material_index():

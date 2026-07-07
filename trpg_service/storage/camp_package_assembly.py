@@ -33,18 +33,25 @@ def write_camp_package(
     runtime: dict,
     previous_camp_artifact_id: str | None,
     validation_report: dict,
+    produced_by: str = "run",
+    source_type: str = "run-world-stage",
 ) -> ArtifactRecord:
     campaign_id = _campaign_id(camp)
     package_token = new_id("camp")
     source = {
-        "type": "run-world-stage",
+        "type": source_type,
         "groupId": runtime["groupId"],
-        "runId": runtime["runId"],
-        "tableId": runtime["tableId"],
-        "preparedBundleArtifactId": runtime["preparedBundleArtifactId"],
-        "runArchiveRef": runtime["runArchiveRef"],
         "campaignId": campaign_id,
     }
+    for key in (
+        "runId",
+        "tableId",
+        "preparedBundleArtifactId",
+        "runArchiveRef",
+    ):
+        value = runtime.get(key)
+        if isinstance(value, str) and value:
+            source[key] = value
     if previous_camp_artifact_id is not None:
         source["sourceArtifactId"] = previous_camp_artifact_id
 
@@ -57,6 +64,7 @@ def write_camp_package(
         runtime=runtime,
         source=source,
         validation_report=validation_report,
+        produced_by=produced_by,
     )
     return _register_camp_package_artifact(
         session=session,
@@ -76,6 +84,7 @@ def _write_camp_package(
     runtime: dict,
     source: dict,
     validation_report: dict,
+    produced_by: str,
 ):
     schema_version = str(camp.get("meta", {}).get("schemaVersion") or "0.1")
     members = [
@@ -127,7 +136,7 @@ def _write_camp_package(
         schema_version=schema_version,
         id=package_id,
         title=title,
-        stage=PackageStage(produced_by="run", handoff_to="build"),
+        stage=PackageStage(produced_by=produced_by, handoff_to="build"),
         primary_member_id="campaign.main",
         created_at=datetime.now(UTC),
         source=source,
@@ -212,16 +221,23 @@ def _provenance(runtime: dict, camp: dict) -> dict:
         for entry in camp.get("scenarioLog") or []
         if isinstance(entry, dict) and isinstance(entry.get("scenarioId"), str)
     ]
-    return {
+    provenance = {
         "groupId": runtime["groupId"],
-        "runId": runtime["runId"],
-        "tableId": runtime["tableId"],
-        "preparedBundleArtifactId": runtime["preparedBundleArtifactId"],
-        "runArchiveRef": runtime["runArchiveRef"],
         "campaignId": meta.get("campaignId"),
         "scenarioIds": scenario_ids,
         "confirmNote": runtime.get("confirmNote"),
     }
+    for key in (
+        "runId",
+        "tableId",
+        "preparedBundleArtifactId",
+        "runArchiveRef",
+        "promotionSourceArtifactId",
+    ):
+        value = runtime.get(key)
+        if isinstance(value, str) and value:
+            provenance[key] = value
+    return provenance
 
 
 def _campaign_id(camp: dict) -> str:

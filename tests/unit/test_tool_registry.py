@@ -49,6 +49,7 @@ EXPECTED_STAGE_SPECIFIC_TOOLS = {
             "record_play_unit_graph",
             "record_playability_contract",
             "record_rule_package_verification_report",
+            "record_camp_promotion",
             "import_bundle_as_draft",
             "list_patch_proposals",
             "map_patch_proposal",
@@ -113,6 +114,7 @@ EXPECTED_SCHEMA_TOOLS = {
     "import_bundle_as_draft",
     "seal_campaign_wrapup",
     "record_playability_contract",
+    "record_camp_promotion",
     "resolve_numeric",
 }
 

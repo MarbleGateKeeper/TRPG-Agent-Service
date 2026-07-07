@@ -2,6 +2,7 @@ import hashlib
 import json
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 from zipfile import BadZipFile
@@ -25,6 +26,7 @@ from trpg_service.stage_sessions.workspace_state import (
     workspace_index,
 )
 from trpg_service.storage.artifact_repository import artifact_abs_path
+from trpg_service.storage.camp_package_assembly import write_camp_package
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord
 from trpg_service.storage.repositories import get_artifact
@@ -52,6 +54,7 @@ class StageWorkspaceTools(ToolDefinitionProviderMixin):
             "read_draft_version": self.read_draft_version,
             "read_draft_section": self.read_draft_section,
             "register_authoring_material": self.register_authoring_material,
+            "record_camp_promotion": self.record_camp_promotion,
             "record_workspace_note": self.record_workspace_note,
         }
 
@@ -297,6 +300,82 @@ class StageWorkspaceTools(ToolDefinitionProviderMixin):
             "sections": _content_directory(draft.get("content")),
         }
 
+    def record_camp_promotion(self, request: dict, workspace: dict) -> dict:
+        camp_artifact_id = _request_string(request, "campArtifactId")
+        if camp_artifact_id is None:
+            return _camp_promotion_error("missing_artifact_id")
+        if self.engine is None:
+            return _camp_promotion_error("missing_engine")
+        artifact = self._get_artifact(camp_artifact_id)
+        if artifact is None or not artifact_visible_to_workspace(artifact, workspace):
+            return {
+                "ok": False,
+                "reason": "artifact_not_found",
+                "artifactId": camp_artifact_id,
+            }
+        group_id = runtime_group_id(workspace) or _source_text(artifact.source, "groupId")
+        if group_id is None:
+            return _camp_promotion_error("missing_group_context")
+        actor_id = _promotion_actor_id(artifact, workspace)
+        entries, entry_error = _promotion_entries(request.get("entries"), actor_id)
+        if entry_error is not None:
+            return _camp_promotion_error(entry_error)
+        try:
+            reader = ArtifactPackageReader(self._artifact_path(artifact))
+            manifest = reader.manifest()
+            if manifest.domain_type != "campaign":
+                return _camp_promotion_error(
+                    "unsupported_domain_type",
+                    artifactId=camp_artifact_id,
+                    domainType=manifest.domain_type,
+                )
+            camp = _read_json_object_member(
+                reader,
+                manifest.primary_member_id,
+                _audience_context_for_artifact(artifact, workspace),
+            )
+        except (ArtifactPackageError, BadZipFile, OSError, ValueError, TypeError) as exc:
+            return _camp_promotion_error(
+                "bundle_member_invalid",
+                artifactId=camp_artifact_id,
+                error=str(exc),
+            )
+        promoted_camp = deepcopy(camp)
+        promotion_log = promoted_camp.get("promotionLog")
+        if not isinstance(promotion_log, list):
+            promotion_log = []
+        else:
+            promotion_log = list(promotion_log)
+        promotion_log.extend(entries)
+        promoted_camp["promotionLog"] = promotion_log
+        validation_report = (
+            deepcopy(artifact.validation_report)
+            if isinstance(artifact.validation_report, dict)
+            else {"status": "valid", "checks": []}
+        )
+        runtime = {
+            "groupId": group_id,
+            "promotionSourceArtifactId": camp_artifact_id,
+        }
+        with session_scope(self.engine) as session:
+            promoted_artifact = write_camp_package(
+                session=session,
+                artifact_root=self._artifact_root(),
+                camp=promoted_camp,
+                runtime=runtime,
+                previous_camp_artifact_id=camp_artifact_id,
+                validation_report=validation_report,
+                produced_by="build",
+                source_type="build-world-stage",
+            )
+            promoted_artifact_id = promoted_artifact.id
+        return {
+            "ok": True,
+            "artifactId": promoted_artifact_id,
+            "sourceArtifactId": camp_artifact_id,
+            "promotionLogCount": len(promotion_log),
+        }
+
     def _importable_bundle_content(
         self,
         reader: ArtifactPackageReader,
@@ -341,10 +420,22 @@ _IMPORTABLE_BUNDLE_DOMAIN_TYPES = frozenset(
     {"scenario", "background-package", "rule-package"}
 )
 
+_PROMOTION_ENTRY_REQUIRED_KEYS = (
+    "promoted",
+    "intoPackage",
+    "versionBump",
+    "packageKind",
+)
+
 _IMPORT_BUNDLE_USAGE_HINT = (
     "import_bundle_as_draft requires artifactId for a visible v2 scenario, "
     "background-package, or rule-package artifact-package. Optional productType "
     "must match the package manifest domainType."
+)
+
+_CAMP_PROMOTION_USAGE_HINT = (
+    "record_camp_promotion requires campArtifactId and entries. Each entry must "
+    "include promoted, intoPackage, versionBump, and packageKind strings."
 )
 
 
@@ -355,6 +446,50 @@ def _import_bundle_error(reason: str, **extra) -> dict:
         "hint": _IMPORT_BUNDLE_USAGE_HINT,
         **_without_none(extra),
     }
+
+
+def _camp_promotion_error(reason: str, **extra) -> dict:
+    return {
+        "ok": False,
+        "reason": reason,
+        "hint": _CAMP_PROMOTION_USAGE_HINT,
+        **_without_none(extra),
+    }
+
+
+def _promotion_entries(value, actor_id: str | None) -> tuple[list[dict], str | None]:
+    if not isinstance(value, list) or not value:
+        return [], "invalid_promotion_entry"
+    entries = []
+    now = datetime.now(UTC).isoformat()
+    for item in value:
+        if not isinstance(item, dict):
+            return [], "invalid_promotion_entry"
+        entry = deepcopy(item)
+        for key in _PROMOTION_ENTRY_REQUIRED_KEYS:
+            if not isinstance(entry.get(key), str) or not entry[key].strip():
+                return [], "invalid_promotion_entry"
+            entry[key] = entry[key].strip()
+        entry["when"] = now
+        if actor_id is not None:
+            entry["by"] = actor_id
+        entries.append(entry)
+    return entries, None
+
+
+def _promotion_actor_id(artifact: ArtifactRecord, workspace: dict) -> str | None:
+    runtime_context = workspace.get("_runtimeContext")
+    if isinstance(runtime_context, dict):
+        user_id = _text_or_none(runtime_context.get("userId"))
+        if user_id is not None:
+            return user_id
+    owner_user_id = _text_or_none(getattr(artifact, "owner_user_id", None))
+    if owner_user_id is not None:
+        return owner_user_id
+    return _source_text(artifact.source, "ownerUserId") or _source_text(
+        artifact.source,
+        "userId",
+    )
 
 
 def _read_json_object_member(
