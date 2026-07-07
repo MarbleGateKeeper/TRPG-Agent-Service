@@ -1648,6 +1648,9 @@ def test_build_workbench_prompt_appends_runtime_adaptation_after_profile(tmp_pat
     assert 'options:[{id,label' in adaptation
     assert "NEVER be compressed" in adaptation
     assert "why this decision is needed now" in adaptation
+    assert 'known schema sections) MUST carry a short Chinese "title" field' in adaptation
+    assert "needs re-confirmation" in adaptation
+    assert "delete the candidates section with save_draft_section in the SAME turn" in adaptation
     assert "save_draft_section" in adaptation
     assert "read_draft_section" in adaptation
     assert "scope-budget, skeleton, timeline, beats-details, player-packaging" in adaptation
