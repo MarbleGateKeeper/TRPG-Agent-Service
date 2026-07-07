@@ -41,6 +41,7 @@ _SCENARIO_SLICE_MAX_STRING_LENGTH = 120
 class RunStageTools(ToolDefinitionProviderMixin):
     engine: Engine
     artifact_root: Path | None = None
+    validation_bridge: object | None = None
 
     def _tool_handlers(self) -> dict:
         return {
@@ -296,6 +297,9 @@ class RunStageTools(ToolDefinitionProviderMixin):
                 "errors": validation_report["errors"],
                 "validationReport": validation_report,
             }
+        source_error = self._validate_camp_against_source(camp, validation_report)
+        if source_error is not None:
+            return source_error
         active_run = _active_run_workspace(workspace)
         if active_run is None:
             return {"ok": False, "reason": "missing_active_run"}
@@ -358,6 +362,50 @@ class RunStageTools(ToolDefinitionProviderMixin):
             "ok": True,
             "artifactId": artifact_id,
             "campVersionChain": camp_version_chain,
+        }
+
+    def _validate_camp_against_source(
+        self,
+        camp: dict,
+        validation_report: dict,
+    ) -> dict | None:
+        # 本地结构校验只兜快速失败;真实契约(campaign.schema.json,含
+        # additionalProperties)必须过技能源校验器,防 fake 掩盖类缺陷复发。
+        if self.validation_bridge is None:
+            return None
+        source_result = self.validation_bridge.validate_json_payload(
+            camp, schema="campaign"
+        )
+        passed = bool(source_result.get("ok"))
+        checks = validation_report.setdefault("checks", [])
+        checks.append(
+            {
+                "name": "campaign_schema_source",
+                "status": "passed" if passed else "failed",
+                "returncode": source_result.get("returncode"),
+            }
+        )
+        if passed:
+            return None
+        validation_report["status"] = "invalid"
+        errors = [
+            {
+                "path": "$",
+                "message": (
+                    "campaign schema validation failed against the skill source"
+                ),
+                "stdout": str(source_result.get("stdout") or "")[-2000:],
+                "stderr": str(source_result.get("stderr") or "")[-2000:],
+            }
+        ]
+        validation_report["errors"] = list(
+            validation_report.get("errors") or []
+        ) + errors
+        return {
+            "ok": False,
+            "reason": "camp_validation_failed",
+            "errors": errors,
+            "validationReport": validation_report,
         }
 
     def _session_id_from_artifact(self, artifact) -> str | None:

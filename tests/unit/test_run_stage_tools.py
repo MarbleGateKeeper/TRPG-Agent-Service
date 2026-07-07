@@ -682,6 +682,57 @@ def started_run_workspace(tmp_path):
     return engine, tools, workspace, artifact_root
 
 
+class RecordingCampValidationBridge:
+    def __init__(self, ok: bool = True, stdout: str = "", stderr: str = ""):
+        self.ok = ok
+        self.stdout = stdout
+        self.stderr = stderr
+        self.calls: list[str] = []
+
+    def validate_json_payload(self, payload: dict, schema: str) -> dict:
+        self.calls.append(schema)
+        return {
+            "ok": self.ok,
+            "schema": schema,
+            "returncode": 0 if self.ok else 1,
+            "stdout": self.stdout,
+            "stderr": self.stderr,
+            "command": ["fake-validate"],
+        }
+
+
+def test_seal_campaign_wrapup_rejects_source_schema_violations(tmp_path):
+    engine, tools, workspace, artifact_root = started_run_workspace(tmp_path)
+    bridge = RecordingCampValidationBridge(ok=False, stdout="additionalProperties violation")
+    tools.validation_bridge = bridge
+
+    camp = minimal_campaign_wrapup()
+    camp["extraTopLevel"] = {}  # 本地结构校验抓不住,真实 schema 才抓得住的一类错误
+
+    result = tools.seal_campaign_wrapup({"camp": camp, "confirmNote": "ok"}, workspace)
+
+    assert result["ok"] is False
+    assert result["reason"] == "camp_validation_failed"
+    assert bridge.calls == ["campaign"]
+    assert any(
+        "schema" in str(error.get("message", "")) for error in result["errors"]
+    ), result["errors"]
+
+
+def test_seal_campaign_wrapup_records_source_schema_check_on_pass(tmp_path):
+    engine, tools, workspace, artifact_root = started_run_workspace(tmp_path)
+    bridge = RecordingCampValidationBridge(ok=True)
+    tools.validation_bridge = bridge
+
+    result = tools.seal_campaign_wrapup(
+        {"camp": minimal_campaign_wrapup(), "confirmNote": "桌面确认收官。"},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert bridge.calls == ["campaign"]
+
+
 def test_seal_campaign_wrapup_writes_and_registers_camp_package(tmp_path):
     engine, tools, workspace, artifact_root = started_run_workspace(tmp_path)
 

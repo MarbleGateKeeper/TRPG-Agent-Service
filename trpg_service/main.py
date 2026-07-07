@@ -217,6 +217,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         RunStageTools(
             app.state.engine,
             artifact_root=settings.trpg_artifact_root,
+            validation_bridge=StageJsonValidationBridge(
+                ValidationBridge(settings.trpg_skill_source),
+                settings.trpg_artifact_root / ".stage-validation",
+            ),
         ),
     ]
     stage_tool_registry = ToolRegistry.collect(stage_tool_providers)

@@ -59,3 +59,26 @@ def test_scenario_schema_resolves_against_real_source(tmp_path: Path):
     result = bridge.validate_json_payload({"meta": {}}, schema="scenario")
 
     _assert_schema_resolved(result)
+
+
+def _minimal_camp() -> dict:
+    return {
+        "meta": {"campaignId": "camp_1", "schemaVersion": "0.1", "backgroundStack": []},
+        "worldState": {"basePins": [], "overlay": {}},
+        "party": [{"id": "pc_1", "name": "灰羽", "stats": {}}],
+        "scenarioLog": [{"scenarioId": "scn_1", "status": "played"}],
+        "standingConfig": {"safety": {"stopSignal": "暂停"}},
+    }
+
+
+def test_campaign_schema_accepts_minimal_camp_and_rejects_extras(tmp_path: Path):
+    bridge = _bridge(tmp_path)
+
+    ok_result = bridge.validate_json_payload(_minimal_camp(), schema="campaign")
+    _assert_schema_resolved(ok_result)
+    assert ok_result["ok"] is True, ok_result
+
+    extra = dict(_minimal_camp())
+    extra["extraTopLevel"] = {}
+    bad_result = bridge.validate_json_payload(extra, schema="campaign")
+    assert bad_result["ok"] is False, bad_result
