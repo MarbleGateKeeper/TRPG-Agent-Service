@@ -2,6 +2,7 @@ import { useState } from "react";
 import { archiveAndCreateWorkbench } from "./api/sessions.ts";
 import ConversationPane from "./components/chat/ConversationPane";
 import type { ComposerContext } from "./components/chat/Composer";
+import { sectionDisplayTitle } from "./components/doc/documentModel";
 import WorkspacePane from "./components/doc/WorkspacePane";
 import HomePage from "./components/HomePage";
 import WorkbenchShell from "./components/shell/WorkbenchShell";
@@ -114,6 +115,11 @@ function WorkbenchRoute() {
           onReviewDecision={workbench.recordReviewDecision}
           onPickCandidate={(label) => workbench.sendMessage(workbenchCopy.doc.pickCandidateMessage(label))}
           onCreatePatch={workbench.createSectionPatch}
+          onEditSectionConversational={(block, text) =>
+            workbench.sendMessage(
+              workbenchCopy.doc.editSectionMessage(sectionDisplayTitle(block.section, block.title), text),
+            )
+          }
           onUploadMaterial={async (file) => {
             const material = await workbench.uploadMaterial(file);
             setMaterialsDirty(true);

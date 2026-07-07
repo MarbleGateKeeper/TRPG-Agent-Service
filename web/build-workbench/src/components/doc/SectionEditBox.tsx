@@ -10,6 +10,7 @@ export interface SectionEditBoxProps {
   readOnly?: boolean;
   onCancel: () => void;
   onSubmit: (reviewBlockId: string, authorEditedMarkdown: string) => Promise<void> | void;
+  onSubmitConversational: (text: string) => Promise<void> | void;
 }
 
 export default function SectionEditBox({
@@ -19,10 +20,11 @@ export default function SectionEditBox({
   readOnly = false,
   onCancel,
   onSubmit,
+  onSubmitConversational,
 }: SectionEditBoxProps) {
   const [text, setText] = useState(() => stringifySectionContent(block.content));
   const [message, setMessage] = useState("");
-  const disabled = busy || readOnly || !editableReview;
+  const disabled = busy || readOnly;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -31,15 +33,14 @@ export default function SectionEditBox({
       setMessage(workbenchCopy.doc.editEmpty);
       return;
     }
-    if (!editableReview) {
-      setMessage(workbenchCopy.doc.noEditableReview);
-      return;
-    }
-
     setMessage("");
     try {
-      await onSubmit(editableReview.id, trimmed);
-      setMessage(workbenchCopy.doc.patchSent);
+      if (editableReview) {
+        await onSubmit(editableReview.id, trimmed);
+        setMessage(workbenchCopy.doc.patchSent);
+      } else {
+        await onSubmitConversational(trimmed);
+      }
       onCancel();
     } catch {
       setMessage(workbenchCopy.doc.editFailed);
@@ -48,7 +49,7 @@ export default function SectionEditBox({
 
   return (
     <form className="section-edit-box" onSubmit={(event) => void submit(event)}>
-      <p>{editableReview ? workbenchCopy.doc.editHelp : workbenchCopy.doc.noEditableReview}</p>
+      <p>{editableReview ? workbenchCopy.doc.editHelp : workbenchCopy.doc.editHelpConversational}</p>
       <textarea value={text} disabled={readOnly || busy} onChange={(event) => setText(event.target.value)} />
       <div>
         <button type="button" className="secondary-button" onClick={onCancel}>

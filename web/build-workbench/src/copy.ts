@@ -109,6 +109,9 @@ export const workbenchCopy = {
     noEditableReview: "这段还没有可用于生成修改建议的确认项。请先让织机列出确认项,或在检查与封包里处理现有确认项。",
     backstageSummary: "案头数据(给织机看的工作参数,通常不用管)",
     editHelp: "直接改写这段文字。提交后织机会把你的文字整理成结构化补丁。",
+    editHelpConversational:
+      "直接改写这段文字。提交后会作为一条消息交给织机,由它把改动落进草稿(工作日志可见)。",
+    editSectionMessage: (title: string, text: string) => `请把《${title}》这一节改为:\n${text}`,
     editSubmit: "提交修改",
     editCancel: "收起",
     editEmpty: "请先写下要修改的内容。",

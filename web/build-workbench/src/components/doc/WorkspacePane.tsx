@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { workbenchCopy } from "../../copy.ts";
 import type { ComposerContext } from "../chat/Composer.tsx";
-import type { MaterialItem, ProductType, ReviewDecisionLabel, WorkbenchPreview } from "../../types";
+import type { ContentBlock, MaterialItem, ProductType, ReviewDecisionLabel, WorkbenchPreview } from "../../types";
 import { findSectionBlock, isPendingReview, sectionGroupsFromPreview } from "./documentModel.ts";
 import JourneyStrip from "./JourneyStrip.tsx";
 import MaterialsTab from "./MaterialsTab.tsx";
@@ -26,6 +26,7 @@ export interface WorkspacePaneProps {
   ) => Promise<void> | void;
   onPickCandidate: (label: string) => void;
   onCreatePatch: (reviewBlockId: string, authorEditedMarkdown: string, productType?: ProductType) => Promise<void> | void;
+  onEditSectionConversational: (block: ContentBlock, text: string) => Promise<void> | void;
   onUploadMaterial: (file: File) => Promise<MaterialItem>;
   onAttachMaterial: (materialId: string) => Promise<void> | void;
   onDeselectMaterial: (materialId: string) => Promise<void> | void;
@@ -52,6 +53,7 @@ export default function WorkspacePane({
   onReviewDecision,
   onPickCandidate,
   onCreatePatch,
+  onEditSectionConversational,
   onUploadMaterial,
   onAttachMaterial,
   onDeselectMaterial,
@@ -140,6 +142,7 @@ export default function WorkspacePane({
             onPickCandidate={onPickCandidate}
             onDecision={onReviewDecision}
             onCreatePatch={onCreatePatch}
+            onEditSectionConversational={onEditSectionConversational}
           />
         </div>
       )}

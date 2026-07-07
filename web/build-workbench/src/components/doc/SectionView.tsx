@@ -28,6 +28,7 @@ export interface SectionViewProps {
     productType?: ProductType,
   ) => Promise<void> | void;
   onCreatePatch: (reviewBlockId: string, authorEditedMarkdown: string, productType?: ProductType) => Promise<void> | void;
+  onEditSectionConversational: (block: ContentBlock, text: string) => Promise<void> | void;
 }
 
 export default function SectionView({
@@ -40,6 +41,7 @@ export default function SectionView({
   onDiscussReview,
   onDecision,
   onCreatePatch,
+  onEditSectionConversational,
 }: SectionViewProps) {
   const [editing, setEditing] = useState(false);
 
@@ -105,6 +107,7 @@ export default function SectionView({
           onSubmit={(reviewBlockId, authorEditedMarkdown) =>
             onCreatePatch(reviewBlockId, authorEditedMarkdown, editableReview?.productType ?? block.productType)
           }
+          onSubmitConversational={(text) => onEditSectionConversational(block, text)}
         />
       )}
 
