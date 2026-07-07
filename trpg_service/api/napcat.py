@@ -284,7 +284,10 @@ async def napcat_websocket(websocket: WebSocket) -> None:
             await scheduler.maybe_send_busy_reply(
                 result.conversation_key,
                 group_id=normalized.group_id,
-                at_bot=_contains_at_bot(normalized.raw),
+                at_bot=(
+                    _contains_at_bot(normalized.raw)
+                    and not (stage == "run-world" and normalized.mentions_self)
+                ),
             )
             scheduler.schedule(result.conversation_key, stage=stage)
     finally:

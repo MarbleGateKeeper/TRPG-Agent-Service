@@ -12,6 +12,7 @@ class NormalizedNapCatEvent:
     text: str
     raw: dict
     attachments: list[dict] = field(default_factory=list)
+    mentions_self: bool = False
 
 
 def normalize_event(event: dict) -> NormalizedNapCatEvent:
@@ -40,6 +41,7 @@ def normalize_event(event: dict) -> NormalizedNapCatEvent:
             text=_message_text(event),
             raw=event,
             attachments=_message_attachments(event),
+            mentions_self=message_mentions_self(event),
         )
     return NormalizedNapCatEvent(
         kind=str(post_type or "unknown"),
@@ -50,6 +52,26 @@ def normalize_event(event: dict) -> NormalizedNapCatEvent:
         text="",
         raw=event,
     )
+
+
+def message_mentions_self(event: dict) -> bool:
+    self_id = event.get("self_id")
+    if self_id is None:
+        return False
+    message = event.get("message")
+    if not isinstance(message, list):
+        return False
+    self_id_text = str(self_id)
+    for segment in message:
+        if not isinstance(segment, dict) or segment.get("type") != "at":
+            continue
+        data = segment.get("data")
+        if not isinstance(data, dict):
+            continue
+        qq = data.get("qq")
+        if qq is not None and str(qq) == self_id_text:
+            return True
+    return False
 
 
 def _message_text(event: dict) -> str:

@@ -3,7 +3,10 @@ import inspect
 from dataclasses import dataclass, field
 from time import monotonic
 
-from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
+from trpg_service.adapters.napcat.onebot_events import (
+    NormalizedNapCatEvent,
+    message_mentions_self,
+)
 from trpg_service.floor.commands import is_run_management_command
 from trpg_service.floor.pacing import (
     BUSY_REPLY,
@@ -55,6 +58,35 @@ class ConversationWorker:
                     raise
                 return True
         if current_stage == "run-world":
+            at_bot_stage_records = [
+                record for record in records if message_mentions_self(record.raw or {})
+            ]
+            if at_bot_stage_records:
+                record = at_bot_stage_records[0]
+                job = self.store.start_job(
+                    conversation_key,
+                    [record.id],
+                    kind="process_stage",
+                )
+                try:
+                    actions = await self.runtime.process_stage_events(
+                        current_stage,
+                        [_event_from_record(record)],
+                    )
+                    for action in actions:
+                        await self.dispatcher.send_action(action)
+                    self.store.finish_job(
+                        job.id,
+                        consumed_event_ids=[record.id],
+                        result={
+                            "decision": "process_stage",
+                            "reason": "direct_at_run_stage",
+                        },
+                    )
+                except Exception as exc:
+                    self.store.fail_job(job.id, f"{type(exc).__name__}: {exc}")
+                    raise
+                return True
             safety_probe = getattr(self.runtime, "is_safety_signal_event", None)
             if safety_probe is not None:
                 for record in records:
@@ -312,6 +344,8 @@ def _event_from_record(record) -> NormalizedNapCatEvent:
 
 
 def _contains_at_bot(raw: dict) -> bool:
+    if message_mentions_self(raw):
+        return True
     message = raw.get("message")
     if not isinstance(message, list):
         return False

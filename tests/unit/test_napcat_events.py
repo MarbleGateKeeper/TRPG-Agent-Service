@@ -77,6 +77,44 @@ def test_normalize_message_event_reads_onebot_segments_when_raw_message_missing(
     assert normalized.text == "I inspect [at:300] and share this clue [image:clue.png]"
 
 
+def test_normalize_message_marks_at_segment_targeting_self():
+    event = {
+        "post_type": "message",
+        "message_type": "group",
+        "self_id": 300,
+        "group_id": 100,
+        "user_id": 200,
+        "message_id": 302,
+        "message": [
+            {"type": "at", "data": {"qq": "300"}},
+            {"type": "text", "data": {"text": " 把存档发群里"}},
+        ],
+    }
+
+    normalized = normalize_event(event)
+
+    assert normalized.mentions_self is True
+
+
+def test_normalize_message_does_not_mark_other_at_segments_as_self():
+    event = {
+        "post_type": "message",
+        "message_type": "group",
+        "self_id": 300,
+        "group_id": 100,
+        "user_id": 200,
+        "message_id": 302,
+        "message": [
+            {"type": "at", "data": {"qq": "999"}},
+            {"type": "text", "data": {"text": " what do you think?"}},
+        ],
+    }
+
+    normalized = normalize_event(event)
+
+    assert normalized.mentions_self is False
+
+
 def test_normalize_attachment_segment_prefers_url_for_material_indexing():
     event = {
         "post_type": "message",

@@ -274,6 +274,66 @@ async def test_worker_routes_enter_world_entry_to_run_stage_session(tmp_path):
     assert runtime.run_calls == []
 
 
+async def test_worker_routes_at_bot_run_message_to_stage_without_settlement_batch(tmp_path):
+    store = make_store(tmp_path)
+    plain = enqueue(store, "m_plain", "I inspect the mirror", route_stage="run-world")
+    at_bot = enqueue(
+        store,
+        "m_at",
+        "[at:300] 把存档发群里",
+        route_stage="run-world",
+        raw={
+            "self_id": 300,
+            "message": [
+                {"type": "at", "data": {"qq": "300"}},
+                {"type": "text", "data": {"text": " 把存档发群里"}},
+            ],
+        },
+    )
+    runtime = FakeRuntime()
+    dispatcher = FakeDispatcher()
+
+    worker = ConversationWorker(store=store, runtime=runtime, dispatcher=dispatcher)
+    await worker.run_once(plain.conversation_key, stage="run-world")
+
+    assert runtime.stage_calls[0][0] == "run-world"
+    assert [event.message_id for event in runtime.stage_calls[0][1]] == ["m_at"]
+    assert runtime.run_calls == []
+    assert [
+        record.message_id
+        for record in store.pending_for_conversation(plain.conversation_key)
+    ] == ["m_plain"]
+    assert at_bot.conversation_key == plain.conversation_key
+
+
+async def test_worker_keeps_non_self_at_run_message_in_settlement_batch(tmp_path):
+    store = make_store(tmp_path)
+    first = enqueue(
+        store,
+        "m_at_other",
+        "[at:999] should we go?",
+        route_stage="run-world",
+        raw={
+            "self_id": 300,
+            "message": [
+                {"type": "at", "data": {"qq": "999"}},
+                {"type": "text", "data": {"text": " should we go?"}},
+            ],
+        },
+    )
+    enqueue(store, "m_go", "/go", route_stage="run-world")
+    runtime = FakeRuntime()
+    dispatcher = FakeDispatcher()
+
+    worker = ConversationWorker(store=store, runtime=runtime, dispatcher=dispatcher)
+    await worker.run_once(first.conversation_key, stage="run-world")
+
+    assert runtime.stage_calls == []
+    assert [[event.message_id for event in call] for call in runtime.run_calls] == [
+        ["m_at_other", "m_go"]
+    ]
+
+
 async def test_scheduler_rechecks_pending_after_processing(tmp_path):
     store = make_store(tmp_path)
     first = enqueue(store, "m1", "/create world")
