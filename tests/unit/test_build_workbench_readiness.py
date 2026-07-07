@@ -848,6 +848,45 @@ def test_readiness_blocks_missing_build_confirmations_and_canon_fidelity():
     } in readiness["blockers"]
 
 
+def test_readiness_missing_build_confirmation_blockers_include_kind():
+    draft = _scenario_draft(
+        {"premise": "The vault is awake."},
+        draft_id="draft_scn_kind",
+        version=3,
+    )
+    workspace = {
+        "draftVersions": [draft],
+        "buildWorkbench": {"materials": []},
+        "buildWorkspace": _passing_scenario_build_workspace("draft_scn_kind", 3),
+    }
+    ledger = workspace["buildWorkspace"]["confirmationLedgers"]["scenario"]
+    ledger["milestones"].pop("scope_budget")
+    ledger["requiredConfirmations"] = [
+        item
+        for item in ledger["requiredConfirmations"]
+        if item.get("kind") != "difficulty-presets"
+    ]
+    _accept_current_review_blocks(workspace)
+    _attach_passing_playability(workspace)
+
+    readiness = build_workbench_readiness(workspace, "scenario")
+
+    assert {
+        "reason": "missing_build_milestone_confirmation",
+        "productType": "scenario",
+        "draftId": "draft_scn_kind",
+        "milestone": "scope_budget",
+        "kind": "scope-budget",
+    } in readiness["blockers"]
+    assert {
+        "reason": "missing_build_required_confirmation",
+        "productType": "scenario",
+        "draftId": "draft_scn_kind",
+        "confirmation": "difficulty-presets",
+        "kind": "difficulty-presets",
+    } in readiness["blockers"]
+
+
 def test_readiness_blocks_missing_and_failed_draft_validation():
     missing_validation_workspace = {
         "draftVersions": [

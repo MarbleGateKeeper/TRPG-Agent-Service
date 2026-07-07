@@ -60,6 +60,7 @@ from trpg_service.build_workbench.tokens import BuildWorkbenchTokenService
 from trpg_service.build_workbench.workspace_view import (
     patch_proposals as workspace_patch_proposals,
 )
+from trpg_service.config import resolve_web_search_openai_config
 from trpg_service.engine_bridge.rule_package import RulePackageVerificationBridge
 from trpg_service.engine_bridge.validate import ValidationBridge
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
@@ -554,6 +555,21 @@ def _entry_session_payload(request: Request, entry) -> dict:
     return _session_payload(context)
 
 
+def _session_capabilities(settings) -> dict:
+    return {"webSearch": _web_search_available(settings)}
+
+
+def _web_search_available(settings) -> bool:
+    provider = str(getattr(settings, "web_search_provider", "") or "").strip().casefold()
+    if provider == "openai-responses":
+        search_config = resolve_web_search_openai_config(settings)
+        return bool(search_config.api_key and search_config.model)
+    if provider == "bridge":
+        endpoint = str(getattr(settings, "web_search_endpoint_url", "") or "").strip()
+        return bool(endpoint)
+    return False
+
+
 def _workbench_readiness(
     workspace: dict,
     product_type: str = "scenario",
@@ -958,7 +974,10 @@ async def logout_owner_token(request: Request) -> dict:
 def get_session(request: Request) -> dict:
     context = _stage_session_context(request)
     _require_readable_workbench(context)
-    return {"session": _session_payload(context)}
+    return {
+        "session": _session_payload(context),
+        "capabilities": _session_capabilities(request.app.state.settings),
+    }
 
 
 @router.post("/sessions/resend-link")

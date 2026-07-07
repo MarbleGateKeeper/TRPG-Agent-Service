@@ -834,6 +834,28 @@ def test_session_endpoint_requires_cookie(tmp_path):
     assert "token" not in json.dumps(payload).casefold()
 
 
+def test_session_endpoint_reports_disabled_web_search_capability(tmp_path):
+    client = owner_cookie_client(tmp_path)
+
+    response = client.get("/build-workbench/api/session")
+
+    assert response.status_code == 200
+    assert response.json()["capabilities"] == {"webSearch": False}
+
+
+def test_session_endpoint_reports_enabled_web_search_capability(tmp_path):
+    client = owner_cookie_client(tmp_path)
+    settings = client.app.state.settings
+    settings.web_search_provider = "openai-responses"
+    settings.openai_api_key = "sk-test"
+    settings.openai_model = "gpt-test"
+
+    response = client.get("/build-workbench/api/session")
+
+    assert response.status_code == 200
+    assert response.json()["capabilities"] == {"webSearch": True}
+
+
 def test_preview_endpoint_returns_world_layers(tmp_path):
     client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
 

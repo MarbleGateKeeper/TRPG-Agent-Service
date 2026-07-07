@@ -10,6 +10,14 @@ REQUIRED_SCENARIO_BUILD_MILESTONES = (
     "player_packaging",
 )
 
+SCENARIO_MILESTONE_KINDS = {
+    "scope_budget": "scope-budget",
+    "diverse_skeleton": "skeleton",
+    "default_timeline": "timeline",
+    "beats_details_sea": "beats-details",
+    "player_packaging": "player-packaging",
+}
+
 REQUIRED_SCENARIO_CONFIRMATIONS = (
     "difficulty-presets",
     "rules-full-mechanics",
@@ -719,8 +727,10 @@ class BuildPresealPolicy:
         }
         if milestone is not None:
             blocker["milestone"] = milestone
+            blocker["kind"] = _milestone_kind(milestone)
         if confirmation_kind is not None:
             blocker["confirmation"] = confirmation_kind
+            blocker["kind"] = confirmation_kind
         if isinstance(confirmation, dict):
             blocker["status"] = confirmation.get("status")
         return blocker
@@ -748,8 +758,10 @@ class BuildPresealPolicy:
         }
         if milestone is not None:
             blocker["milestone"] = milestone
+            blocker["kind"] = _milestone_kind(milestone)
         if confirmation_kind is not None:
             blocker["confirmation"] = confirmation_kind
+            blocker["kind"] = confirmation_kind
         if confirmation_draft_id is not None and confirmation_draft_id != draft_id:
             blocker["confirmationDraftId"] = confirmation_draft_id
             blocker["status"] = confirmation.get("status")
@@ -805,6 +817,10 @@ def _text(value) -> str | None:
         return None
     value = value.strip()
     return value or None
+
+
+def _milestone_kind(milestone: str) -> str:
+    return SCENARIO_MILESTONE_KINDS.get(milestone, milestone.replace("_", "-"))
 
 
 def _string_list(value) -> list[str]:
