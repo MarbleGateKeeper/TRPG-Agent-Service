@@ -64,10 +64,10 @@ def test_napcat_runtime_diagnostics_counts_status_without_raw_text(tmp_path):
     assert "NeverLeak" not in str(result)
 
 
-def test_diagnostics_report_marks_local_napcat_without_token_as_warning():
+def test_diagnostics_report_marks_local_napcat_without_token_as_warning(tmp_path):
     settings = Settings(
         trpg_skill_source=Path(r"D:\Workspace\TRPG Discussion"),
-        trpg_artifact_root=Path(r"C:\Projects\TRPG-Service\data\artifacts"),
+        trpg_artifact_root=tmp_path / "artifacts",
         trpg_db_url="sqlite:///data/trpg-service.db",
         model_provider="openai-compatible",
         openai_api_key="sk-test",
