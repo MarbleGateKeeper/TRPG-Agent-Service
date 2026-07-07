@@ -15,6 +15,7 @@ BUILD_WORKBENCH_PRIVATE_DELIVERY_FAILED = (
 BUILD_WORKBENCH_SEAL_NOTIFICATION_TEMPLATE = (
     "创世织机封包完成：{title}（{product_type}）。作者可在工作台下载。"
 )
+PREPARE_SEAL_NOTIFICATION_TEMPLATE = "《{title}》已准备完成。发送 /enter world 即可开团。"
 BUILD_WORKBENCH_TOOL_STEP_LABELS = {
     "save_scenario_draft": "保存了剧本草稿",
     "validate_scenario_draft": "校验了剧本草稿",
@@ -74,6 +75,11 @@ def build_workbench_seal_notification(title: str, product_type: str) -> str:
         title=title,
         product_type=product_type,
     )
+
+
+def prepare_seal_notification(title: str) -> str:
+    safe_title = title.strip() if isinstance(title, str) and title.strip() else "未命名准备包"
+    return PREPARE_SEAL_NOTIFICATION_TEMPLATE.format(title=safe_title)
 
 
 def build_workbench_tool_step_label(tool: str) -> str:

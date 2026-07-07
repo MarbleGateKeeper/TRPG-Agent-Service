@@ -27,6 +27,31 @@ class DeliveryStageSessionService:
         return self.result
 
 
+class SealingStageSessionService:
+    def __init__(self):
+        self.workspace = {
+            "prepareWorkspace": {
+                "sealedPreparedBundle": {
+                    "artifactId": "art_prepared_dragon_gate",
+                    "title": "Dragon Gate table",
+                }
+            }
+        }
+        self.inbounds: list[StageInbound] = []
+        self.saved_workspaces: list[dict] = []
+
+    async def handle_inbound(self, inbound: StageInbound) -> StageSessionResult:
+        self.inbounds.append(inbound)
+        return StageSessionResult(public_replies=["准备封包已经完成。"])
+
+    def stage_workspace(self, inbound: StageInbound) -> dict:
+        return self.workspace
+
+    def save_stage_workspace(self, inbound: StageInbound, workspace: dict) -> None:
+        self.saved_workspaces.append(workspace)
+        self.workspace = workspace
+
+
 class QueueStageProvider:
     def __init__(self, responses: list[str]):
         self.responses = responses
@@ -40,6 +65,14 @@ class QueueStageProvider:
 def record_workspace_note(request: dict, workspace: dict) -> dict:
     workspace.setdefault("notes", []).append(request["note"])
     return {"ok": True}
+
+
+def seal_prepared_bundle_for_runtime_test(request: dict, workspace: dict) -> dict:
+    workspace.setdefault("prepareWorkspace", {})["sealedPreparedBundle"] = {
+        "artifactId": request["artifactId"],
+        "title": request["title"],
+    }
+    return {"ok": True, "artifactId": request["artifactId"]}
 
 
 def test_runtime_public_stage_route_helpers_read_memory_and_store(tmp_path):
@@ -208,6 +241,141 @@ async def test_stage_session_result_routes_public_private_and_ignores_audit_for_
             },
         },
     ]
+
+
+async def test_prepare_seal_adds_once_per_bundle_group_notification():
+    service = SealingStageSessionService()
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=service,
+    )
+
+    first = await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/prepare world 封包",
+            group_id="100",
+            user_id="200",
+            message_id="m_prepare_seal_1",
+            raw={},
+        )
+    )
+    second = await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="继续看封包状态",
+            group_id="100",
+            user_id="200",
+            message_id="m_prepare_seal_2",
+            raw={},
+        )
+    )
+
+    assert [
+        {"action": action["action"], "params": action["params"]}
+        for action in first
+    ] == [
+        {
+            "action": "send_group_msg",
+            "params": {
+                "group_id": 100,
+                "message": "准备封包已经完成。",
+            },
+        },
+        {
+            "action": "send_group_msg",
+            "params": {
+                "group_id": 100,
+                "message": "《Dragon Gate table》已准备完成。发送 /enter world 即可开团。",
+            },
+        },
+    ]
+    assert [
+        {"action": action["action"], "params": action["params"]}
+        for action in second
+    ] == [
+        {
+            "action": "send_group_msg",
+            "params": {
+                "group_id": 100,
+                "message": "准备封包已经完成。",
+            },
+        }
+    ]
+    sealed = service.workspace["prepareWorkspace"]["sealedPreparedBundle"]
+    assert sealed["announcementSent"] is True
+    assert service.saved_workspaces
+
+
+async def test_prepare_seal_notification_marker_persists_in_stage_session_store(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'prepare-seal-notice.db'}")
+    create_tables(engine)
+    provider = QueueStageProvider(
+        [
+            (
+                '{"toolRequests":[{"id":"seal_1","tool":"seal_prepared_bundle",'
+                '"artifactId":"art_prepared_moon_gate","title":"Moon Gate Table"}]}'
+            ),
+            "准备封包已经完成。",
+            "我已经通知过群里了。",
+        ]
+    )
+    stage_service = InMemoryStageSessionService(
+        provider=provider,
+        engine=engine,
+        tool_handlers={"seal_prepared_bundle": seal_prepared_bundle_for_runtime_test},
+        tool_stage_allowlists={"prepare-world": frozenset({"seal_prepared_bundle"})},
+    )
+    runtime = FloorRuntime(
+        provider=FakeModelProvider({"run": ""}),
+        stage_session_service=stage_service,
+        stage_route_store=StageRouteBindingStore(engine),
+    )
+
+    first = await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="/prepare world 封包",
+            group_id="100",
+            user_id="200",
+            message_id="m_prepare_seal_persist_1",
+            raw={},
+        )
+    )
+    second = await runtime.handle_event(
+        NormalizedNapCatEvent(
+            kind="message",
+            scope="group",
+            text="看看封包状态",
+            group_id="100",
+            user_id="200",
+            message_id="m_prepare_seal_persist_2",
+            raw={},
+        )
+    )
+
+    assert [action["params"]["message"] for action in first] == [
+        "准备封包已经完成。",
+        "《Moon Gate Table》已准备完成。发送 /enter world 即可开团。",
+    ]
+    assert [action["params"]["message"] for action in second] == [
+        "我已经通知过群里了。",
+    ]
+    with session_scope(engine) as session:
+        stage_session = get_or_create_stage_session(
+            session,
+            stage="prepare-world",
+            scope="group",
+            group_id="100",
+            user_id=None,
+        )
+        sealed = stage_session.workspace["prepareWorkspace"]["sealedPreparedBundle"]
+
+    assert sealed["announcementSent"] is True
+    assert sealed["artifactId"] == "art_prepared_moon_gate"
 
 
 async def test_prepare_world_does_not_call_internal_prepare_scaffold_when_stage_session_exists():

@@ -222,6 +222,21 @@ class StageSessionService:
         async with self._session_lock(inbound):
             return await self._handle_inbound_locked(inbound)
 
+    def stage_workspace(self, inbound: StageInbound) -> dict | None:
+        _stage_session_id, state = self._load_persisted_session(inbound)
+        return deepcopy(state.workspace)
+
+    def save_stage_workspace(self, inbound: StageInbound, workspace: dict) -> None:
+        if not isinstance(workspace, dict):
+            return
+        stage_session_id, state = self._load_persisted_session(inbound)
+        if stage_session_id is None:
+            self.workspace = deepcopy(workspace)
+            return
+        state.workspace = deepcopy(workspace)
+        self._stage_store().persist_workspace(stage_session_id, state)
+        self._store_debug_snapshot(state)
+
     async def _handle_inbound_locked(self, inbound: StageInbound) -> StageSessionResult:
         stage_session_id, state = self._load_persisted_session(inbound)
         logger.info(
