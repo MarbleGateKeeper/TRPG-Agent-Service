@@ -13,12 +13,75 @@ export interface CandidateEntry {
   fields: FieldBlock[];
 }
 
+const cjkPattern = /[\u4e00-\u9fff]/;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function contentTitle(value: unknown): string | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const title = value.title;
+  if (typeof title === "string" && usableTitle(title)) {
+    return title.trim();
+  }
+  return undefined;
+}
+
+function valueLabel(value: unknown): string | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  for (const key of ["title", "label"]) {
+    const label = value[key];
+    if (typeof label === "string" && usableTitle(label)) {
+      return label.trim();
+    }
+  }
+  return undefined;
+}
+
+function usableTitle(value: string): boolean {
+  const trimmed = value.trim();
+  return Boolean(trimmed && (cjkPattern.test(trimmed) || trimmed.length <= 24));
+}
+
+export function humanizeKey(key: string): string {
+  return key
+    .replace(/[-_]+/g, " ")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .trim();
+}
+
+function displayLabel(key: string | undefined | null, value?: unknown): string {
+  const labelFromValue = valueLabel(value);
+  if (labelFromValue) {
+    return labelFromValue;
+  }
+  const label = sectionLabel(key);
+  if (!key || label !== key) {
+    return label;
+  }
+  return humanizeKey(key) || key;
+}
+
 export function sectionDisplayTitle(section: string, fallbackTitle?: string | null): string {
   const label = sectionLabel(section);
   if (label !== section) {
     return label;
   }
-  return fallbackTitle || label;
+  if (typeof fallbackTitle === "string" && usableTitle(fallbackTitle) && fallbackTitle.trim() !== section) {
+    return fallbackTitle.trim();
+  }
+  return humanizeKey(section) || section;
+}
+
+export function sectionDisplayTitleFromBlock(
+  block: Pick<ContentBlock, "section" | "title" | "content">,
+): string {
+  return contentTitle(block.content) ?? sectionDisplayTitle(block.section, block.title);
 }
 
 export interface SectionGroup {
@@ -88,7 +151,7 @@ export function stringifySectionContent(value: unknown): string {
 
   if (value && typeof value === "object") {
     return Object.entries(value as Record<string, unknown>)
-      .map(([key, item]) => `${sectionLabel(key)}：${stringifySectionContent(item)}`)
+      .map(([key, item]) => `${displayLabel(key, item)}：${stringifySectionContent(item)}`)
       .join("\n\n");
   }
 
@@ -119,7 +182,7 @@ export function candidateEntriesFromBlock(block: ContentBlock): CandidateEntry[]
       pitch: typeof record.pitch === "string" && record.pitch.trim() ? record.pitch : undefined,
       fields: Object.entries(record)
         .filter(([key]) => !["id", "label", "pitch"].includes(key))
-        .map(([key, value]) => ({ label: sectionLabel(key), text: stringifySectionContent(value) })),
+        .map(([key, value]) => ({ label: displayLabel(key, value), text: stringifySectionContent(value) })),
     });
   }
   return entries;
@@ -129,6 +192,7 @@ export interface FieldBlockSplit {
   authorText?: string;
   fields: FieldBlock[];
   backstage: FieldBlock[];
+  structuralCollapsed: boolean;
 }
 
 export function fieldBlocksFromContent(content: unknown): FieldBlockSplit {
@@ -140,18 +204,24 @@ export function fieldBlocksFromContent(content: unknown): FieldBlockSplit {
     const fields: FieldBlock[] = [];
     const backstage: FieldBlock[] = [];
     for (const [key, value] of Object.entries(record)) {
-      if (key === "authorText") {
+      if (key === "authorText" || key === "title") {
         continue;
       }
       const target = backstageFieldKeys.has(key) ? backstage : fields;
-      target.push({ label: sectionLabel(key), text: stringifySectionContent(value) });
+      target.push({ label: displayLabel(key, value), text: stringifySectionContent(value) });
     }
-    return authorText ? { authorText, fields, backstage } : { fields, backstage };
+    return {
+      ...(authorText ? { authorText } : {}),
+      fields,
+      backstage,
+      structuralCollapsed: Boolean(authorText),
+    };
   }
 
   return {
     fields: [{ label: sectionLabel(undefined), text: stringifySectionContent(content) }],
     backstage: [],
+    structuralCollapsed: false,
   };
 }
 
@@ -216,7 +286,9 @@ export function sectionGroupsFromPreview(preview: WorkbenchPreview): SectionGrou
             return null;
           }
           const section = block?.section ?? node.section ?? "";
-          const title = sectionDisplayTitle(section, node.title || block?.title);
+          const title = block
+            ? sectionDisplayTitleFromBlock(block)
+            : sectionDisplayTitle(section, node.title);
           return {
             id: node.id,
             title,
@@ -249,7 +321,7 @@ function fallbackGroups(blocks: ContentBlock[], reviewBlocks: ReviewBlock[]): Se
     };
     group.sections.push({
       id: block.id,
-      title: sectionDisplayTitle(block.section, block.title),
+      title: sectionDisplayTitleFromBlock(block),
       section: block.section,
       block,
       reviewCount: pendingReviewsForSection(block, reviewBlocks).length,

@@ -8,7 +8,7 @@ import {
   editableReviewForSection,
   fieldBlocksFromContent,
   pendingReviewsForSection,
-  sectionDisplayTitle,
+  sectionDisplayTitleFromBlock,
 } from "./documentModel.ts";
 import ReviewBadge from "./ReviewBadge.tsx";
 import SectionEditBox from "./SectionEditBox.tsx";
@@ -57,9 +57,9 @@ export default function SectionView({
   const pendingReviews = pendingReviewsForSection(block, reviewBlocks);
   const editableReview = editableReviewForSection(block, reviewBlocks);
   const disabled = busy || readOnly;
-  const { authorText, fields, backstage } = fieldBlocksFromContent(block.content);
+  const { authorText, fields, backstage, structuralCollapsed } = fieldBlocksFromContent(block.content);
   const candidates = candidateEntriesFromBlock(block);
-  const title = sectionDisplayTitle(block.section, block.title);
+  const title = sectionDisplayTitleFromBlock(block);
 
   return (
     <article className="section-view">
@@ -146,16 +146,30 @@ export default function SectionView({
         </div>
       ) : (
         <>
-          <div className="section-fields">
-            {fields.map((field, index) => (
-              <section className="section-field" key={`${field.label}-${index}`}>
-                <h3>{field.label}</h3>
-                {field.text.split(/\n{2,}/).map((paragraph) => (
-                  <p key={paragraph}>{paragraph}</p>
-                ))}
-              </section>
-            ))}
-          </div>
+          {structuralCollapsed && fields.length > 0 ? (
+            <details className="backstage-fields structural-fields">
+              <summary>{workbenchCopy.doc.structuralSummary}</summary>
+              {fields.map((field, index) => (
+                <section className="section-field" key={`structural-${field.label}-${index}`}>
+                  <h3>{field.label}</h3>
+                  {field.text.split(/\n{2,}/).map((paragraph) => (
+                    <p key={paragraph}>{paragraph}</p>
+                  ))}
+                </section>
+              ))}
+            </details>
+          ) : (
+            <div className="section-fields">
+              {fields.map((field, index) => (
+                <section className="section-field" key={`${field.label}-${index}`}>
+                  <h3>{field.label}</h3>
+                  {field.text.split(/\n{2,}/).map((paragraph) => (
+                    <p key={paragraph}>{paragraph}</p>
+                  ))}
+                </section>
+              ))}
+            </div>
+          )}
 
           {backstage.length > 0 && (
             <details className="backstage-fields">

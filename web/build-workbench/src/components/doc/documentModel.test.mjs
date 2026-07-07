@@ -60,6 +60,7 @@ test("fieldBlocksFromContent splits object content into labeled Chinese field bl
       { label: "安全边界", text: "lines：不描写真实自残细节" },
     ],
     backstage: [],
+    structuralCollapsed: false,
   });
 });
 
@@ -89,9 +90,32 @@ test("sectionDisplayTitle prefers Chinese translation over backend titles", asyn
   assert.equal(sectionDisplayTitle("arcCandidates", "arcCandidates"), "候选骨架");
   assert.equal(
     sectionDisplayTitle("worldResponsePrinciple", "worldResponsePrinciple"),
-    "worldResponsePrinciple",
+    "world Response Principle",
   );
   assert.equal(sectionDisplayTitle("scenes", "Scenes"), "场景");
+});
+
+test("sectionDisplayTitle prefers in-content Chinese title", async () => {
+  const { sectionDisplayTitleFromBlock } = await import("./documentModel.ts");
+  assert.equal(
+    sectionDisplayTitleFromBlock({
+      section: "designNotesForAuthor",
+      title: "designNotesForAuthor",
+      content: { title: "设计笔记", authorText: "x" },
+    }),
+    "设计笔记",
+  );
+});
+
+test("sectionDisplayTitle falls back to camelCase splitting", async () => {
+  const { humanizeKey } = await import("./documentModel.ts");
+  assert.equal(humanizeKey("playerAgencyPromise"), "player Agency Promise");
+});
+
+test("fields collapse into structural details when authorText present", async () => {
+  const { fieldBlocksFromContent } = await import("./documentModel.ts");
+  const split = fieldBlocksFromContent({ authorText: "散文", milestoneStatus: "进行中" });
+  assert.equal(split.structuralCollapsed, true);
 });
 
 test("candidateEntriesFromBlock recognizes candidate list sections", async () => {

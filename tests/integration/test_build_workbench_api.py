@@ -3600,7 +3600,7 @@ def test_workbench_frontend_does_not_render_raw_author_visible_labels():
     assert "shortArtifactId(artifact.artifactId)" in seal_source
     assert "<small>{material.fileName ?? material.id}</small>" not in material_source
     assert "workbenchCopy.doc.materialFileFallback" in material_source
-    assert "sectionDisplayTitle(block.section, block.title)" in section_source
+    assert "sectionDisplayTitleFromBlock(block)" in section_source
     assert "sectionLabel(key)" in (
         frontend_root / "components" / "doc" / "documentModel.ts"
     ).read_text(encoding="utf-8")
