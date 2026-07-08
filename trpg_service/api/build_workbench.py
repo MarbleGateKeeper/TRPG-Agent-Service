@@ -492,6 +492,26 @@ def _append_workbench_event(engine, stage_session_id: str, kind: str, payload: d
         return {"id": event.id, "createdAt": _aware_utc_iso(event.created_at)}
 
 
+def _turn_budget_exhausted(engine, stage_session_id: str, turn_id: str) -> bool:
+    with session_scope(engine) as session:
+        collecting = False
+        for event in list_stage_session_events(session, stage_session_id):
+            payload = event.payload if isinstance(event.payload, dict) else {}
+            if event.kind == "workbench-turn-accepted" and payload.get("turnId") == turn_id:
+                collecting = True
+                continue
+            if not collecting:
+                continue
+            if event.kind == "tool-result" and payload.get("tool") == "tool_budget":
+                return True
+            if event.kind in {"workbench-turn-completed", "workbench-turn-failed"}:
+                if payload.get("turnId") == turn_id:
+                    return False
+            if event.kind == "workbench-turn-accepted":
+                return False
+    return False
+
+
 def _event_views(events) -> list[_EventView]:
     return [
         _EventView(
@@ -1385,6 +1405,11 @@ async def _run_workbench_turn(
             "turnId": turn_id,
             "publicReplies": serialized_result["publicReplies"],
             "authorOptions": serialized_result.get("authorOptions", []),
+            "budgetExhausted": _turn_budget_exhausted(
+                runtime.engine,
+                stage_session_id,
+                turn_id,
+            ),
             "processing": processing,
         }
         if seal_finalized:

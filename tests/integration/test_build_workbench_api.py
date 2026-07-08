@@ -1666,6 +1666,39 @@ def test_workbench_turn_allows_extended_tool_budget(tmp_path):
     assert not any(p.get("tool") == "tool_budget" for p in tool_events)
 
 
+def test_workbench_turn_completed_payload_surfaces_budget_exhaustion(tmp_path):
+    from tests.support.providers import SequentialProvider
+
+    client = owner_cookie_client(tmp_path)
+    responses = [
+        (
+            f'{{"toolRequests":[{{"id":"req-{index}","tool":"record_workspace_note",'
+            f'"note":"第{index}步整理"}}]}}'
+        )
+        for index in range(1, 12)
+    ] + ["整理完成。"]
+    client.app.state.stage_session_service.provider = SequentialProvider(responses)
+
+    turn = send_message_and_wait(client, {"text": "一直整理到预算耗尽"})
+
+    assert turn["status"] == "completed"
+    assert turn["result"]["budgetExhausted"] is True
+    with session_scope(client.app.state.engine) as session:
+        events = list_stage_session_events(session, "stg_workbench_api")
+        completed_payloads = [
+            dict(event.payload)
+            for event in events
+            if event.kind == "workbench-turn-completed"
+        ]
+        tool_payloads = [
+            dict(event.payload)
+            for event in events
+            if event.kind == "tool-result"
+        ]
+    assert any(payload.get("tool") == "tool_budget" for payload in tool_payloads)
+    assert completed_payloads[-1]["budgetExhausted"] is True
+
+
 def test_build_workbench_prompt_appends_runtime_adaptation_after_profile(tmp_path):
     client = owner_cookie_client(tmp_path)
     provider = StaticProvider("好的。")

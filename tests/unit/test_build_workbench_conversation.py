@@ -73,6 +73,7 @@ def test_project_conversation_produces_author_and_assistant_entries():
     assert author["turnId"] == "web_t1"
     assert assistant["texts"] == ["开场写好了。"]
     assert assistant["authorOptions"] == [{"id": "npc", "label": "写主要人物"}]
+    assert assistant["budgetExhausted"] is False
     labels = [step["label"] for step in assistant["workLog"]]
     assert labels == ["第 1 轮思考", "保存了剧本草稿", "第 2 轮思考"]
     assert assistant["workLog"][1]["ok"] is True
@@ -133,6 +134,7 @@ def test_project_turn_status_resolution():
     done = project_turn(events, "web_t1", has_active_task=False)
     assert done["status"] == "completed"
     assert done["result"]["replies"] == ["开场写好了。"]
+    assert done["result"]["budgetExhausted"] is False
     assert [step["label"] for step in done["steps"]][0] == "第 1 轮思考"
 
     running_events = events[:3]
@@ -144,6 +146,30 @@ def test_project_turn_status_resolution():
     assert interrupted["status"] == "interrupted"
 
     assert project_turn(events, "web_missing", has_active_task=False) is None
+
+
+def test_project_turn_and_conversation_surface_budget_exhaustion():
+    events = _turn_events()
+    events.insert(
+        -1,
+        _event(
+            "sev_budget",
+            "tool-result",
+            {
+                "stage": "build-world",
+                "tool": "tool_budget",
+                "status": "error",
+                "payload": {"reason": "tool_budget_exhausted"},
+            },
+            4,
+        ),
+    )
+
+    turn = project_turn(events, "web_t1", has_active_task=False)
+    entries = project_conversation(events)
+
+    assert turn["result"]["budgetExhausted"] is True
+    assert entries[1]["budgetExhausted"] is True
 
 
 def test_unknown_tool_falls_back_to_generic_label():

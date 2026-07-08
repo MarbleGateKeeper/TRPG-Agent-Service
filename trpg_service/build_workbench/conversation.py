@@ -22,6 +22,7 @@ def project_conversation(events) -> list[dict]:
     pending_steps: list[dict] = []
     active_turn_id: str | None = None
     round_counter = 0
+    budget_exhausted = False
     for event in events:
         payload = event.payload if isinstance(event.payload, dict) else {}
         kind = event.kind
@@ -29,6 +30,7 @@ def project_conversation(events) -> list[dict]:
             active_turn_id = payload.get("turnId")
             pending_steps = []
             round_counter = 0
+            budget_exhausted = False
             entries.append(
                 {
                     "id": event.id,
@@ -42,6 +44,8 @@ def project_conversation(events) -> list[dict]:
             round_counter += 1
             pending_steps.append(_model_step(event, round_counter))
         elif kind == TOOL_RESULT and active_turn_id is not None:
+            if payload.get("tool") == "tool_budget":
+                budget_exhausted = True
             pending_steps.append(_tool_step(event, payload))
         elif kind == TURN_COMPLETED:
             entries.append(
@@ -54,6 +58,8 @@ def project_conversation(events) -> list[dict]:
                         if isinstance(text, str)
                     ],
                     "authorOptions": payload.get("authorOptions") or [],
+                    "budgetExhausted": bool(payload.get("budgetExhausted"))
+                    or budget_exhausted,
                     "processing": payload.get("processing") or {},
                     "workLog": pending_steps,
                     "turnId": payload.get("turnId"),
@@ -62,6 +68,7 @@ def project_conversation(events) -> list[dict]:
             )
             active_turn_id = None
             pending_steps = []
+            budget_exhausted = False
         elif kind == TURN_FAILED:
             entries.append(
                 {
@@ -74,6 +81,7 @@ def project_conversation(events) -> list[dict]:
             )
             active_turn_id = None
             pending_steps = []
+            budget_exhausted = False
         elif kind == SYSTEM:
             entries.append(
                 {
@@ -92,6 +100,7 @@ def project_turn(events, turn_id: str, *, has_active_task: bool) -> dict | None:
     terminal = None
     steps: list[dict] = []
     round_counter = 0
+    budget_exhausted = False
     collecting = False
     for event in events:
         payload = event.payload if isinstance(event.payload, dict) else {}
@@ -105,6 +114,8 @@ def project_turn(events, turn_id: str, *, has_active_task: bool) -> dict | None:
             round_counter += 1
             steps.append(_model_step(event, round_counter))
         elif event.kind == TOOL_RESULT:
+            if payload.get("tool") == "tool_budget":
+                budget_exhausted = True
             steps.append(_tool_step(event, payload))
         elif event.kind in _TERMINAL and payload.get("turnId") == turn_id:
             terminal = event
@@ -132,6 +143,7 @@ def project_turn(events, turn_id: str, *, has_active_task: bool) -> dict | None:
                 if isinstance(text, str)
             ],
             "authorOptions": payload.get("authorOptions") or [],
+            "budgetExhausted": bool(payload.get("budgetExhausted")) or budget_exhausted,
             "processing": payload.get("processing") or {},
         }
     else:
