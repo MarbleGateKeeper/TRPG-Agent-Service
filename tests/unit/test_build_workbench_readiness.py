@@ -875,7 +875,7 @@ def test_readiness_missing_build_confirmation_blockers_include_kind():
         "reason": "missing_build_milestone_confirmation",
         "productType": "scenario",
         "draftId": "draft_scn_kind",
-        "milestone": "scope_budget",
+        "milestone": "scope-budget",
         "kind": "scope-budget",
     } in readiness["blockers"]
     assert {

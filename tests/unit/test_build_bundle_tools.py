@@ -941,6 +941,46 @@ def test_build_preseal_policy_reports_missing_confirmation_ledger():
     }
 
 
+def test_build_preseal_policy_accepts_canonical_scenario_milestones():
+    from trpg_service.stage_sessions.build_bundle_preseal import (
+        BuildPresealPolicy,
+        SCENARIO_MILESTONE_KINDS,
+    )
+
+    draft = {
+        "id": "draft_scn_1",
+        "draftType": "scenario",
+        "version": 1,
+        "content": workbench_scenario_draft(),
+    }
+    ledger = build_confirmation_ledger()
+    ledger["milestones"] = {
+        SCENARIO_MILESTONE_KINDS[milestone]: confirmation
+        for milestone, confirmation in ledger["milestones"].items()
+    }
+    workspace = {"buildWorkspace": {"confirmationLedger": ledger}}
+
+    result = BuildPresealPolicy().scenario_confirmation_error(draft, workspace)
+
+    assert result is None or result["reason"] != "missing_build_milestone_confirmation"
+
+
+def test_build_preseal_policy_still_accepts_legacy_scenario_milestones():
+    from trpg_service.stage_sessions.build_bundle_preseal import BuildPresealPolicy
+
+    draft = {
+        "id": "draft_scn_1",
+        "draftType": "scenario",
+        "version": 1,
+        "content": workbench_scenario_draft(),
+    }
+    workspace = {"buildWorkspace": {"confirmationLedger": build_confirmation_ledger()}}
+
+    result = BuildPresealPolicy().scenario_confirmation_error(draft, workspace)
+
+    assert result is None or result["reason"] != "missing_build_milestone_confirmation"
+
+
 def test_seal_scenario_rejects_unconfirmed_review_blocks(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
     create_tables(engine)

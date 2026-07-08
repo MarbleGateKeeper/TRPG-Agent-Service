@@ -238,7 +238,8 @@ class BuildPresealPolicy:
         if not isinstance(milestones, dict):
             milestones = {}
         for milestone in REQUIRED_SCENARIO_BUILD_MILESTONES:
-            confirmation = milestones.get(milestone)
+            canonical_milestone = SCENARIO_MILESTONE_KINDS[milestone]
+            confirmation = milestones.get(milestone) or milestones.get(canonical_milestone)
             if not self.valid_build_confirmation(
                 confirmation,
                 draft_id=draft_id,
@@ -255,7 +256,7 @@ class BuildPresealPolicy:
                     "ok": False,
                     "reason": "missing_build_milestone_confirmation",
                     "draftId": draft_id,
-                    "milestone": milestone,
+                    "milestone": canonical_milestone,
                 }
         required_by_kind = self.required_confirmations_by_kind(ledger)
         for kind in REQUIRED_SCENARIO_CONFIRMATIONS:
@@ -395,13 +396,14 @@ class BuildPresealPolicy:
         milestones = ledger.get("milestones")
         milestones = milestones if isinstance(milestones, dict) else {}
         for milestone in REQUIRED_SCENARIO_BUILD_MILESTONES:
-            confirmation = milestones.get(milestone)
+            canonical_milestone = SCENARIO_MILESTONE_KINDS[milestone]
+            confirmation = milestones.get(milestone) or milestones.get(canonical_milestone)
             blocker = self.confirmation_blocker(
                 confirmation,
                 product_type=product_type,
                 draft=draft,
                 missing_reason="missing_build_milestone_confirmation",
-                milestone=milestone,
+                milestone=canonical_milestone,
             )
             if blocker is not None:
                 blockers.append(blocker)
