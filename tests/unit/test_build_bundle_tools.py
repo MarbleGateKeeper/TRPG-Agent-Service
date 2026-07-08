@@ -943,8 +943,8 @@ def test_build_preseal_policy_reports_missing_confirmation_ledger():
 
 def test_build_preseal_policy_accepts_canonical_scenario_milestones():
     from trpg_service.stage_sessions.build_bundle_preseal import (
-        BuildPresealPolicy,
         SCENARIO_MILESTONE_KINDS,
+        BuildPresealPolicy,
     )
 
     draft = {
@@ -979,6 +979,25 @@ def test_build_preseal_policy_still_accepts_legacy_scenario_milestones():
     result = BuildPresealPolicy().scenario_confirmation_error(draft, workspace)
 
     assert result is None or result["reason"] != "missing_build_milestone_confirmation"
+
+
+def test_build_preseal_policy_accepts_stale_scenario_milestone_versions():
+    from trpg_service.stage_sessions.build_bundle_preseal import BuildPresealPolicy
+
+    draft = {
+        "id": "draft_scn_1",
+        "draftType": "scenario",
+        "version": 5,
+        "content": workbench_scenario_draft(),
+    }
+    ledger = build_confirmation_ledger()
+    for confirmation in ledger["milestones"].values():
+        confirmation["appliesToDraftVersion"] = 2
+    workspace = {"buildWorkspace": {"confirmationLedger": ledger}}
+
+    result = BuildPresealPolicy().scenario_confirmation_error(draft, workspace)
+
+    assert result is None
 
 
 def test_seal_scenario_rejects_unconfirmed_review_blocks(tmp_path):
@@ -3935,7 +3954,7 @@ def test_seal_scenario_bundle_rejects_unconfirmed_build_milestone(tmp_path):
         "ok": False,
         "reason": "missing_build_milestone_confirmation",
         "draftId": "draft_scn_1",
-        "milestone": "player_packaging",
+        "milestone": "player-packaging",
     }
     assert scenario_artifacts(engine) == []
     assert not (tmp_path / "artifacts" / "scenario").exists()

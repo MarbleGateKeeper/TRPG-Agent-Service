@@ -243,12 +243,12 @@ class BuildPresealPolicy:
             if not self.valid_build_confirmation(
                 confirmation,
                 draft_id=draft_id,
-                draft_version=draft_version,
+                draft_version=None,
             ):
                 stale = self.stale_confirmation_error(
                     confirmation,
                     draft_id=draft_id,
-                    draft_version=draft_version,
+                    draft_version=None,
                 )
                 if stale is not None:
                     return stale
@@ -404,6 +404,7 @@ class BuildPresealPolicy:
                 draft=draft,
                 missing_reason="missing_build_milestone_confirmation",
                 milestone=canonical_milestone,
+                ignore_draft_version=True,
             )
             if blocker is not None:
                 blockers.append(blocker)
@@ -706,11 +707,13 @@ class BuildPresealPolicy:
         missing_reason: str,
         milestone: str | None = None,
         confirmation_kind: str | None = None,
+        ignore_draft_version: bool = False,
     ) -> dict | None:
+        draft_version = None if ignore_draft_version else draft.get("version")
         if self.valid_build_confirmation(
             confirmation,
             draft_id=draft.get("id"),
-            draft_version=draft.get("version"),
+            draft_version=draft_version,
         ):
             return None
         stale = self.stale_confirmation_blocker(
@@ -719,6 +722,7 @@ class BuildPresealPolicy:
             draft=draft,
             milestone=milestone,
             confirmation_kind=confirmation_kind,
+            ignore_draft_version=ignore_draft_version,
         )
         if stale is not None:
             return stale
@@ -745,11 +749,12 @@ class BuildPresealPolicy:
         draft: dict,
         milestone: str | None = None,
         confirmation_kind: str | None = None,
+        ignore_draft_version: bool = False,
     ) -> dict | None:
         if not isinstance(confirmation, dict):
             return None
         draft_id = draft.get("id")
-        draft_version = draft.get("version")
+        draft_version = None if ignore_draft_version else draft.get("version")
         confirmation_draft_id = _text(confirmation.get("appliesToDraftId")) or _text(
             confirmation.get("draftId")
         )
