@@ -10,6 +10,11 @@ from tests.support.providers import FailingProvider, SequentialProvider
 from trpg_service.adapters.napcat.onebot_events import normalize_event
 from trpg_service.ai.providers.base import ModelResponse, ModelToolCall
 from trpg_service.ai.providers.fake import FakeModelProvider
+from trpg_service.stage_sessions.build_bundle_preseal import (
+    REQUIRED_BACKGROUND_PACKAGE_CONFIRMATIONS,
+    REQUIRED_RULE_PACKAGE_CONFIRMATIONS,
+    REQUIRED_SCENARIO_CONFIRMATIONS,
+)
 from trpg_service.stage_sessions.profile_tools import StageProfileTools
 from trpg_service.stage_sessions.profiles import StageProfileProvider
 from trpg_service.stage_sessions.service import InMemoryStageSessionService
@@ -2389,6 +2394,34 @@ async def test_stage_session_prompt_includes_compact_tool_specs():
     assert "These are model-callable service tools, not player QQ commands." in system_prompt
     assert "Do not present these as QQ commands." in system_prompt
     assert "Choose them yourself." in system_prompt
+
+
+async def test_build_workbench_prompt_teaches_ledger_kinds_and_budget_wrapup():
+    provider = SequentialProvider(["I can continue naturally."])
+    service = InMemoryStageSessionService(provider=provider)
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="group",
+            text="继续构建这个剧本。",
+            group_id="100",
+            user_id="200",
+            message_id="m_build_runtime_prompt",
+            raw={"source": "build-workbench"},
+        )
+    )
+
+    system_prompt = provider.requests[0].messages[0]["content"]
+    assert f"scenario: {', '.join(REQUIRED_SCENARIO_CONFIRMATIONS)}" in system_prompt
+    assert (
+        f"background package: {', '.join(REQUIRED_BACKGROUND_PACKAGE_CONFIRMATIONS)}"
+        in system_prompt
+    )
+    assert f"rule package: {', '.join(REQUIRED_RULE_PACKAGE_CONFIRMATIONS)}" in system_prompt
+    assert "Extra kinds you invent are fine as notes but do NOT satisfy the gate." in system_prompt
+    assert "BUDGET WRAP-UP" in system_prompt
+    assert "wrap up in plain text" in system_prompt
 
 
 async def test_stage_session_prompt_only_lists_tools_available_to_current_stage():
