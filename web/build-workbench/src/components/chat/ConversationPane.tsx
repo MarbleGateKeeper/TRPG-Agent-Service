@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { workbenchCopy } from "../../copy";
+import { AUTO_CONTINUE_MAX_ROUNDS } from "../../state/autoContinue";
 import type { PollingState } from "../../state/turnPolling";
 import type { WorkbenchSendContext } from "../../state/useWorkbench";
 import type { ConversationEntry, MaterialItem, TurnView } from "../../types";
@@ -15,10 +16,15 @@ export interface ConversationPaneProps {
   pendingLaunchIntent?: string;
   readOnly?: boolean;
   sending?: boolean;
+  autoContinueEnabled?: boolean;
+  autoContinueActive?: boolean;
+  autoContinueRounds?: number;
   contexts: ComposerContext[];
   onContextsChange: (contexts: ComposerContext[]) => void;
   onLoadOlder: () => Promise<void> | void;
   onSendMessage: (text: string, ctx?: WorkbenchSendContext) => Promise<void> | void;
+  onAutoContinueEnabledChange?: (enabled: boolean) => void;
+  onPauseAutoContinue?: () => void;
   onUploadMaterial: (file: File) => Promise<MaterialItem>;
   onJumpToSection: (path: string) => void;
 }
@@ -31,10 +37,15 @@ export default function ConversationPane({
   pendingLaunchIntent = "",
   readOnly = false,
   sending = false,
+  autoContinueEnabled = true,
+  autoContinueActive = false,
+  autoContinueRounds = 0,
   contexts,
   onContextsChange,
   onLoadOlder,
   onSendMessage,
+  onAutoContinueEnabledChange,
+  onPauseAutoContinue,
   onUploadMaterial,
   onJumpToSection,
 }: ConversationPaneProps) {
@@ -66,6 +77,16 @@ export default function ConversationPane({
           setAutoScroll(target.scrollHeight - target.scrollTop - target.clientHeight < scrollPauseDistance());
         }}
       >
+        {autoContinueActive && autoContinueRounds > 0 && (
+          <button
+            type="button"
+            className="auto-continue-banner"
+            onClick={onPauseAutoContinue}
+            title={workbenchCopy.chat.autoContinuePause}
+          >
+            {workbenchCopy.chat.autoContinueBanner(autoContinueRounds, AUTO_CONTINUE_MAX_ROUNDS)}
+          </button>
+        )}
         {hasMore && (
           <button type="button" className="load-older-button" onClick={() => void onLoadOlder()}>
             {workbenchCopy.chat.loadOlder}
@@ -106,6 +127,8 @@ export default function ConversationPane({
         onContextsChange={onContextsChange}
         disabled={optionsDisabled}
         readOnly={readOnly}
+        autoContinueEnabled={autoContinueEnabled}
+        onAutoContinueEnabledChange={onAutoContinueEnabledChange}
         onSubmit={onSendMessage}
         onUploadMaterial={onUploadMaterial}
       />

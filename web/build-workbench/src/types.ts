@@ -337,6 +337,7 @@ export interface TurnResult {
   replies: string[];
   authorOptions: AuthorOption[];
   processing: WorkbenchProcessingSummary;
+  budgetExhausted?: boolean;
 }
 
 export type TurnStatus = "running" | "completed" | "failed" | "interrupted";
@@ -354,7 +355,8 @@ export interface TurnView {
 export type ConversationEntry =
   | { id: string; role: "author"; text: string; turnId?: string; createdAt: string }
   | { id: string; role: "assistant"; texts: string[]; authorOptions: AuthorOption[];
-      workLog: TurnStep[]; processing?: WorkbenchProcessingSummary; turnId?: string; createdAt: string }
+      workLog: TurnStep[]; processing?: WorkbenchProcessingSummary; budgetExhausted?: boolean;
+      turnId?: string; createdAt: string }
   | { id: string; role: "system"; event?: string; text: string; createdAt: string }
   | { id: string; role: "error"; text: string; turnId?: string; createdAt: string };
 

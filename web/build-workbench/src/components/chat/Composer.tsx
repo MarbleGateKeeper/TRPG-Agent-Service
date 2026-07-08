@@ -13,6 +13,8 @@ export interface ComposerProps {
   onContextsChange: (contexts: ComposerContext[]) => void;
   disabled?: boolean;
   readOnly?: boolean;
+  autoContinueEnabled?: boolean;
+  onAutoContinueEnabledChange?: (enabled: boolean) => void;
   onSubmit: (text: string, ctx: WorkbenchSendContext) => Promise<void> | void;
   onUploadMaterial: (file: File) => Promise<MaterialItem>;
 }
@@ -23,6 +25,8 @@ export default function Composer({
   onContextsChange,
   disabled = false,
   readOnly = false,
+  autoContinueEnabled = true,
+  onAutoContinueEnabledChange,
   onSubmit,
   onUploadMaterial,
 }: ComposerProps) {
@@ -83,7 +87,13 @@ export default function Composer({
   }
 
   return (
-    <form className="composer" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+    <form
+      className="composer"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submit();
+      }}
+    >
       {contexts.length > 0 && (
         <div className="context-chips">
           {contexts.map((context, index) => (
@@ -99,6 +109,20 @@ export default function Composer({
               </button>
             </span>
           ))}
+        </div>
+      )}
+      {onAutoContinueEnabledChange && (
+        <div className="composer-toolbar">
+          <label className="composer-toggle" title={workbenchCopy.chat.autoContinueSwitchTitle}>
+            <input
+              type="checkbox"
+              checked={autoContinueEnabled}
+              disabled={readOnly}
+              onChange={(event) => onAutoContinueEnabledChange(event.currentTarget.checked)}
+            />
+            <span className="composer-toggle-switch" aria-hidden="true" />
+            <span>{workbenchCopy.chat.autoContinueSwitch}</span>
+          </label>
         </div>
       )}
       <div className="composer-row">

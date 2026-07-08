@@ -31,6 +31,11 @@ import type {
   TurnView,
   WorkbenchPreview,
 } from "../types";
+import {
+  AUTO_CONTINUE_MESSAGE,
+  AUTO_CONTINUE_STORAGE_KEY,
+  shouldAutoContinue,
+} from "./autoContinue.ts";
 import { useTurnPolling } from "./useTurnPolling.ts";
 
 export interface WorkbenchSendContext {
@@ -46,10 +51,15 @@ export interface WorkbenchState {
   activeTurnId: string | null;
   sending: boolean;
   operationError: string;
+  autoContinueEnabled: boolean;
+  autoContinueActive: boolean;
+  autoContinueRounds: number;
   polling: ReturnType<typeof useTurnPolling>;
   loadAll: () => Promise<WorkbenchPreview>;
   loadOlder: () => Promise<void>;
   sendMessage: (text: string, ctx?: WorkbenchSendContext) => Promise<void>;
+  setAutoContinueEnabled: (enabled: boolean) => void;
+  pauseAutoContinue: () => void;
   recordReviewDecision: (
     reviewBlockId: string,
     decision: Extract<ReviewDecisionLabel, "accepted" | "edited" | "rejected">,
@@ -77,8 +87,39 @@ export function useWorkbench(): WorkbenchState {
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [operationError, setOperationError] = useState("");
+  const [autoContinueEnabled, setAutoContinueEnabledState] = useState(readAutoContinuePreference);
+  const [autoContinueActive, setAutoContinueActive] = useState(false);
+  const [autoContinueRounds, setAutoContinueRounds] = useState(0);
   const validatingPatchIds = useRef(new Set<string>());
   const readinessCache = useRef(new Map<ProductType, Readiness>());
+  const autoContinueEnabledRef = useRef(autoContinueEnabled);
+  const autoContinueRoundsRef = useRef(0);
+
+  const setAutoContinueRoundsValue = useCallback((rounds: number) => {
+    autoContinueRoundsRef.current = rounds;
+    setAutoContinueRounds(rounds);
+  }, []);
+
+  const stopAutoContinueChain = useCallback(() => {
+    setAutoContinueActive(false);
+    setAutoContinueRoundsValue(0);
+  }, [setAutoContinueRoundsValue]);
+
+  const setAutoContinueEnabled = useCallback(
+    (enabled: boolean) => {
+      autoContinueEnabledRef.current = enabled;
+      setAutoContinueEnabledState(enabled);
+      writeAutoContinuePreference(enabled);
+      if (!enabled) {
+        stopAutoContinueChain();
+      }
+    },
+    [stopAutoContinueChain],
+  );
+
+  const pauseAutoContinue = useCallback(() => {
+    setAutoContinueEnabled(false);
+  }, [setAutoContinueEnabled]);
 
   const loadAll = useCallback(async (): Promise<WorkbenchPreview> => {
     const [nextPreview, nextConversation] = await Promise.all([loadWorkbenchPreview(), fetchConversation()]);
@@ -121,37 +162,15 @@ export function useWorkbench(): WorkbenchState {
     );
   }, []);
 
-  const handleTerminal = useCallback(
-    async (_turn: TurnView) => {
-      const nextPreview = await loadAll();
-      await validateMappedProposals(nextPreview);
-      await loadAll();
-      setActiveTurnId(null);
-    },
-    [loadAll, validateMappedProposals],
-  );
-
-  const polling = useTurnPolling(activeTurnId, handleTerminal);
-
-  const loadOlder = useCallback(async () => {
-    const before = conversation.entries[0]?.id;
-    if (!before || !conversation.hasMore) {
-      return;
-    }
-    const older = await fetchConversation({ before });
-    setConversation((current) => ({
-      entries: dedupeEntries([...older.entries, ...current.entries]),
-      hasMore: older.hasMore,
-      activeTurn: current.activeTurn,
-    }));
-  }, [conversation.entries, conversation.hasMore]);
-
-  const sendMessage = useCallback(async (text: string, ctx: WorkbenchSendContext = {}) => {
+  const sendMessageInternal = useCallback(async (text: string, ctx: WorkbenchSendContext = {}, autoContinue = false) => {
     const trimmed = text.trim();
     if (!trimmed) {
       return;
     }
 
+    if (!autoContinue) {
+      stopAutoContinueChain();
+    }
     setSending(true);
     setOperationError("");
     const localEntry: ConversationEntry = {
@@ -182,11 +201,55 @@ export function useWorkbench(): WorkbenchState {
         ),
       }));
     } catch (error) {
+      if (autoContinue) {
+        stopAutoContinueChain();
+      }
       await recoverAfterSendFailure(error, localEntry.id, setConversation, setActiveTurnId, setOperationError);
     } finally {
       setSending(false);
     }
-  }, []);
+  }, [stopAutoContinueChain]);
+
+  const handleTerminal = useCallback(
+    async (turn: TurnView) => {
+      const nextPreview = await loadAll();
+      await validateMappedProposals(nextPreview);
+      await loadAll();
+      setActiveTurnId(null);
+
+      if (shouldAutoContinue(turn.result, autoContinueRoundsRef.current, autoContinueEnabledRef.current)) {
+        const nextRound = autoContinueRoundsRef.current + 1;
+        setAutoContinueRoundsValue(nextRound);
+        setAutoContinueActive(true);
+        await sendMessageInternal(AUTO_CONTINUE_MESSAGE, {}, true);
+        return;
+      }
+      stopAutoContinueChain();
+    },
+    [loadAll, sendMessageInternal, setAutoContinueRoundsValue, stopAutoContinueChain, validateMappedProposals],
+  );
+
+  const polling = useTurnPolling(activeTurnId, handleTerminal);
+
+  const loadOlder = useCallback(async () => {
+    const before = conversation.entries[0]?.id;
+    if (!before || !conversation.hasMore) {
+      return;
+    }
+    const older = await fetchConversation({ before });
+    setConversation((current) => ({
+      entries: dedupeEntries([...older.entries, ...current.entries]),
+      hasMore: older.hasMore,
+      activeTurn: current.activeTurn,
+    }));
+  }, [conversation.entries, conversation.hasMore]);
+
+  const sendMessage = useCallback(
+    async (text: string, ctx: WorkbenchSendContext = {}) => {
+      await sendMessageInternal(text, ctx, false);
+    },
+    [sendMessageInternal],
+  );
 
   const recordReviewDecision = useCallback(
     async (
@@ -381,10 +444,15 @@ export function useWorkbench(): WorkbenchState {
     activeTurnId,
     sending,
     operationError,
+    autoContinueEnabled,
+    autoContinueActive,
+    autoContinueRounds,
     polling,
     loadAll,
     loadOlder,
     sendMessage,
+    setAutoContinueEnabled,
+    pauseAutoContinue,
     recordReviewDecision,
     createSectionPatch,
     uploadMaterial,
@@ -399,6 +467,29 @@ export function useWorkbench(): WorkbenchState {
     seal,
     clearOperationError: () => setOperationError(""),
   };
+}
+
+function readAutoContinuePreference(): boolean {
+  if (typeof window === "undefined") {
+    return true;
+  }
+  try {
+    const stored = window.localStorage.getItem(AUTO_CONTINUE_STORAGE_KEY);
+    return stored === null ? true : stored === "true";
+  } catch {
+    return true;
+  }
+}
+
+function writeAutoContinuePreference(enabled: boolean): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  try {
+    window.localStorage.setItem(AUTO_CONTINUE_STORAGE_KEY, enabled ? "true" : "false");
+  } catch {
+    // Browsers can deny storage; the in-memory switch still works for this page load.
+  }
 }
 
 function dedupeEntries(entries: ConversationEntry[]): ConversationEntry[] {

@@ -91,10 +91,15 @@ function WorkbenchRoute() {
           pendingLaunchIntent={pendingLaunchIntent}
           readOnly={readOnly}
           sending={workbench.sending}
+          autoContinueEnabled={workbench.autoContinueEnabled}
+          autoContinueActive={workbench.autoContinueActive}
+          autoContinueRounds={workbench.autoContinueRounds}
           contexts={composerContexts}
           onContextsChange={setComposerContexts}
           onLoadOlder={workbench.loadOlder}
           onSendMessage={workbench.sendMessage}
+          onAutoContinueEnabledChange={workbench.setAutoContinueEnabled}
+          onPauseAutoContinue={workbench.pauseAutoContinue}
           onUploadMaterial={async (file) => {
             const material = await workbench.uploadMaterial(file);
             setMaterialsDirty(true);
