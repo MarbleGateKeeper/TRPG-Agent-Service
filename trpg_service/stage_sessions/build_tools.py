@@ -1,7 +1,9 @@
 from copy import deepcopy
 from dataclasses import dataclass
+from uuid import uuid4
 
 from trpg_service.build_workbench.playability import (
+    canonical_content_hash,
     current_playability_snapshot,
     validate_generation_contract,
     validate_play_unit_graph,
@@ -137,8 +139,20 @@ class StageBuildTools(ToolDefinitionProviderMixin):
             return context
         draft = context["draft"]
         product_type = context["productType"]
+        contract = (
+            request.get("playabilityContract")
+            if "playabilityContract" in request
+            else request.get("contract")
+        )
+        contract, relocated = self._with_latest_draft_metadata(
+            contract,
+            draft=draft,
+            product_type=product_type,
+            id_field="contractId",
+            id_prefix="playability_contract",
+        )
         validation = validate_playability_contract(
-            request.get("contract"),
+            contract,
             draft=draft,
             product_type=product_type,
         )
@@ -155,6 +169,7 @@ class StageBuildTools(ToolDefinitionProviderMixin):
             draft=draft,
             key="contract",
             record=stored,
+            metadata_relocated=context["metadataRelocated"] or relocated,
         )
 
     def record_play_unit_graph(self, request: dict, workspace: dict) -> dict:
@@ -164,6 +179,13 @@ class StageBuildTools(ToolDefinitionProviderMixin):
         draft = context["draft"]
         product_type = context["productType"]
         graph = request.get("playUnitGraph") if "playUnitGraph" in request else request.get("graph")
+        graph, relocated = self._with_latest_draft_metadata(
+            graph,
+            draft=draft,
+            product_type=product_type,
+            id_field="graphId",
+            id_prefix="play_unit_graph",
+        )
         validation = validate_play_unit_graph(
             graph,
             draft=draft,
@@ -182,6 +204,7 @@ class StageBuildTools(ToolDefinitionProviderMixin):
             draft=draft,
             key="playUnitGraph",
             record=stored,
+            metadata_relocated=context["metadataRelocated"] or relocated,
         )
 
     def record_generation_contract(self, request: dict, workspace: dict) -> dict:
@@ -194,6 +217,13 @@ class StageBuildTools(ToolDefinitionProviderMixin):
             request.get("generationContract")
             if "generationContract" in request
             else request.get("contract")
+        )
+        contract, relocated = self._with_latest_draft_metadata(
+            contract,
+            draft=draft,
+            product_type=product_type,
+            id_field="generationContractId",
+            id_prefix="generation_contract",
         )
         validation = validate_generation_contract(
             contract,
@@ -213,6 +243,7 @@ class StageBuildTools(ToolDefinitionProviderMixin):
             draft=draft,
             key="generationContract",
             record=stored,
+            metadata_relocated=context["metadataRelocated"] or relocated,
         )
 
     def record_build_semantic_gate_report(self, request: dict, workspace: dict) -> dict:
@@ -256,6 +287,13 @@ class StageBuildTools(ToolDefinitionProviderMixin):
             if "semanticGateReport" in request
             else request.get("report")
         )
+        report, relocated = self._with_latest_draft_metadata(
+            report,
+            draft=draft,
+            product_type=product_type,
+            id_field="reportId",
+            id_prefix="semantic_gate_report",
+        )
         validation = validate_semantic_gate_report(
             report,
             draft=draft,
@@ -279,6 +317,7 @@ class StageBuildTools(ToolDefinitionProviderMixin):
             draft=draft,
             key="semanticGateReport",
             record=stored,
+            metadata_relocated=context["metadataRelocated"] or relocated,
         )
 
     def _validate_build_draft(
@@ -333,25 +372,126 @@ class StageBuildTools(ToolDefinitionProviderMixin):
             return int(version.strip())
         return -1
 
+    def _latest_draft(self, workspace: dict, draft_type: str) -> dict | None:
+        candidates = []
+        for draft in workspace.get("draftVersions") or []:
+            if not isinstance(draft, dict):
+                continue
+            if draft.get("draftType") == draft_type:
+                candidates.append(draft)
+        if not candidates:
+            return None
+        return max(candidates, key=self._draft_version_sort_key)
+
     def _playability_record_context(self, request: dict, workspace: dict) -> dict:
-        draft_id = request.get("draftId")
-        if not isinstance(draft_id, str) or not draft_id.strip():
-            return {"ok": False, "reason": "missing_draft_id"}
         product_type = self._product_type(request)
-        draft = self._find_draft(workspace, draft_id.strip(), product_type)
+        draft = self._latest_draft(workspace, product_type)
         if draft is None:
+            draft_id = request.get("draftId")
+            if isinstance(draft_id, str) and draft_id.strip():
+                return {
+                    "ok": False,
+                    "reason": "draft_not_found",
+                    "draftId": draft_id,
+                }
             return {
                 "ok": False,
                 "reason": "draft_not_found",
-                "draftId": draft_id,
+                "productType": product_type,
             }
-        return {"ok": True, "draft": draft, "productType": product_type}
+        return {
+            "ok": True,
+            "draft": draft,
+            "productType": product_type,
+            "metadataRelocated": self._request_metadata_relocated(
+                request,
+                draft=draft,
+                product_type=product_type,
+            ),
+        }
 
     def _product_type(self, request: dict) -> str:
         product_type = request.get("productType")
         if not isinstance(product_type, str) or not product_type.strip():
             return "scenario"
         return product_type.strip()
+
+    def _with_latest_draft_metadata(
+        self,
+        record: object,
+        *,
+        draft: dict,
+        product_type: str,
+        id_field: str,
+        id_prefix: str,
+    ) -> tuple[object, bool]:
+        if not isinstance(record, dict):
+            return record, False
+        prepared = deepcopy(record)
+        relocated = self._record_metadata_relocated(
+            prepared,
+            draft=draft,
+            product_type=product_type,
+        )
+        prepared["productType"] = product_type
+        prepared["draftId"] = draft["id"]
+        prepared["draftVersion"] = draft["version"]
+        prepared["contentHash"] = self._draft_content_hash(draft)
+        record_id = prepared.get(id_field)
+        if not isinstance(record_id, str) or not record_id.strip() or relocated:
+            prepared[id_field] = f"{id_prefix}_{uuid4().hex}"
+        return prepared, relocated
+
+    def _request_metadata_relocated(
+        self,
+        request: dict,
+        *,
+        draft: dict,
+        product_type: str,
+    ) -> bool:
+        return self._metadata_relocated(
+            request,
+            draft=draft,
+            product_type=product_type,
+            fields=("productType", "draftId", "draftVersion", "contentHash"),
+        )
+
+    def _record_metadata_relocated(
+        self,
+        record: dict,
+        *,
+        draft: dict,
+        product_type: str,
+    ) -> bool:
+        return self._metadata_relocated(
+            record,
+            draft=draft,
+            product_type=product_type,
+            fields=("productType", "draftId", "draftVersion", "contentHash"),
+        )
+
+    def _metadata_relocated(
+        self,
+        value: dict,
+        *,
+        draft: dict,
+        product_type: str,
+        fields: tuple[str, ...],
+    ) -> bool:
+        expected = {
+            "productType": product_type,
+            "draftId": draft["id"],
+            "draftVersion": draft["version"],
+            "contentHash": self._draft_content_hash(draft),
+        }
+        return any(field in value and value.get(field) != expected[field] for field in fields)
+
+    def _draft_content_hash(self, draft: dict) -> str | None:
+        if isinstance(draft.get("contentHash"), str) and draft["contentHash"].strip():
+            return draft["contentHash"]
+        if "content" in draft:
+            return canonical_content_hash(draft["content"])
+        return None
 
     def _store_playability_record(
         self,
@@ -487,14 +627,20 @@ class StageBuildTools(ToolDefinitionProviderMixin):
         draft: dict,
         key: str,
         record: dict,
+        metadata_relocated: bool = False,
     ) -> dict:
-        return {
+        result = {
             "ok": True,
             "recordType": record_type,
             "draftId": draft["id"],
             "version": draft["version"],
             key: deepcopy(record),
         }
+        if metadata_relocated:
+            result["note"] = (
+                f"metadata relocated to the latest draft (v{draft['version']})"
+            )
+        return result
 
     def _validate_payload(self, payload: dict, schema: str) -> dict:
         if self.validation_bridge is None:

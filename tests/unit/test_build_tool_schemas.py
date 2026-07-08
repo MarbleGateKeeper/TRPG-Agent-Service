@@ -29,6 +29,14 @@ def test_record_build_confirmation_declares_required_fields():
     assert schema["properties"]["sourceEventIds"]["type"] == "array"
 
 
+def test_record_playability_contract_schema_allows_auto_filled_metadata():
+    schema = DEFAULT_INPUT_SCHEMAS["record_playability_contract"]
+    assert "draftId" not in schema["required"]
+    assert schema["properties"]["draftId"]["type"] == "string"
+    assert schema["properties"]["playabilityContract"]["type"] == "object"
+    assert schema["properties"]["contract"]["type"] == "object"
+
+
 def test_draft_section_tools_declare_input_schemas():
     save = DEFAULT_INPUT_SCHEMAS["save_draft_section"]
     assert save["required"] == ["draftId", "sectionPath"]

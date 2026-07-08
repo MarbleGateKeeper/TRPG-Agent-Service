@@ -198,22 +198,26 @@ def _default_tool_descriptions() -> dict[str, str]:
         "record_playability_contract": (
             "Record internal build-world evidence for the current draft's "
             "author-confirmed play promise, boundaries, and capabilities. "
-            "This is not a QQ command."
+            "draft metadata is auto-filled from the latest draft; supply only "
+            "the contract body. This is not a QQ command."
         ),
         "record_play_unit_graph": (
             "Record internal build-world evidence for the current draft's "
             "playable decomposition into mixed, scoped, or composite units. "
-            "This is not a QQ command."
+            "draft metadata is auto-filled from the latest draft; supply only "
+            "the contract body. This is not a QQ command."
         ),
         "record_generation_contract": (
             "Record internal build-world evidence for generation and "
             "randomization boundaries when random or procedural content "
-            "exists. This is not a QQ command."
+            "exists. draft metadata is auto-filled from the latest draft; "
+            "supply only the contract body. This is not a QQ command."
         ),
         "record_build_semantic_gate_report": (
             "Record internal build-world evidence for scoped semantic quality "
-            "results, supporting evidence, and author repair hints. This is "
-            "not a QQ command."
+            "results, supporting evidence, and author repair hints. draft "
+            "metadata is auto-filled from the latest draft; supply only the "
+            "contract body. This is not a QQ command."
         ),
         "record_rule_package_verification_report": (
             "Record an internal build-world rule-package source-verification "
@@ -706,9 +710,10 @@ DEFAULT_INPUT_SCHEMAS = {
         {
             "draftId": {"type": "string"},
             "productType": {"type": "string"},
+            "playabilityContract": {"type": "object"},
             "contract": {"type": "object"},
         },
-        required=["draftId", "contract"],
+        required=[],
     ),
     "record_camp_promotion": object_schema(
         {

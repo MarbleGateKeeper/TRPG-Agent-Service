@@ -347,6 +347,13 @@ def _workspace_with_current_contract_and_graph(*, randomized: bool = False) -> d
     return workspace
 
 
+def _without_server_metadata(record: dict, id_field: str) -> dict:
+    body = copy.deepcopy(record)
+    for field in (id_field, "productType", "draftId", "draftVersion", "contentHash"):
+        body.pop(field, None)
+    return body
+
+
 def test_save_scenario_draft_records_build_workspace_and_draft_version():
     tools = StageBuildTools()
     workspace = {}
@@ -829,7 +836,72 @@ def test_record_playability_contract_validates_and_stores_deep_copy():
     )
 
 
-def test_record_playability_contract_rejects_stale_contract_without_storing():
+def test_record_playability_contract_autofills_draft_metadata():
+    workspace = _workspace_with_validated_scenario_draft()
+    draft = workspace["draftVersions"][0]
+    contract = _without_server_metadata(
+        _valid_playability_contract_for_draft(draft),
+        "contractId",
+    )
+
+    result = StageBuildTools().record_playability_contract(
+        {"playabilityContract": contract},
+        workspace,
+    )
+
+    assert result["ok"] is True, result
+    stored = workspace["buildWorkbench"]["playability"]["contracts"][0]
+    assert stored["contractId"].startswith("playability_contract_")
+    assert stored["productType"] == "scenario"
+    assert stored["draftId"] == draft["id"]
+    assert stored["draftVersion"] == draft["version"]
+    assert stored["contentHash"] == draft["contentHash"]
+
+
+def test_record_playability_contract_relocates_stale_metadata_with_note():
+    old_draft = _validated_scenario_draft({"title": "old"}, version=1)
+    current_draft = _validated_scenario_draft({"title": "current"}, version=2)
+    workspace = {
+        "draftVersions": [old_draft, current_draft],
+        "buildWorkbench": {"playability": {"contracts": []}},
+    }
+    contract = _valid_playability_contract_for_draft(old_draft)
+
+    result = StageBuildTools().record_playability_contract(
+        {"contract": contract},
+        workspace,
+    )
+
+    assert result["ok"] is True, result
+    assert "note" in result
+    assert "latest" in result["note"]
+    stored = workspace["buildWorkbench"]["playability"]["contracts"][0]
+    assert stored["draftId"] == current_draft["id"]
+    assert stored["draftVersion"] == current_draft["version"]
+    assert stored["contentHash"] == current_draft["contentHash"]
+
+
+def test_record_playability_contract_still_rejects_semantic_errors():
+    workspace = _workspace_with_validated_scenario_draft()
+    draft = workspace["draftVersions"][0]
+    contract = _without_server_metadata(
+        _valid_playability_contract_for_draft(draft),
+        "contractId",
+    )
+    contract.pop("audiencePromise")
+
+    result = StageBuildTools().record_playability_contract(
+        {"contract": contract},
+        workspace,
+    )
+
+    assert result["ok"] is False
+    assert result["reason"] == "invalid_playability_contract"
+    assert "empty_audience_promise" in {error["reason"] for error in result["errors"]}
+    assert workspace["buildWorkbench"]["playability"]["contracts"] == []
+
+
+def test_record_playability_contract_relocates_stale_contract_metadata():
     workspace = _workspace_with_validated_scenario_draft()
     draft = workspace["draftVersions"][0]
     contract = _valid_playability_contract_for_draft(draft)
@@ -840,10 +912,10 @@ def test_record_playability_contract_rejects_stale_contract_without_storing():
         workspace,
     )
 
-    assert result["ok"] is False
-    assert result["reason"] == "invalid_playability_contract"
-    assert "stale_content_hash" in {error["reason"] for error in result["errors"]}
-    assert workspace["buildWorkbench"]["playability"]["contracts"] == []
+    assert result["ok"] is True
+    assert "latest" in result["note"]
+    stored = workspace["buildWorkbench"]["playability"]["contracts"][0]
+    assert stored["contentHash"] == draft["contentHash"]
 
 
 def test_record_playability_contract_uses_latest_matching_draft_version():
@@ -872,16 +944,13 @@ def test_record_playability_contract_uses_latest_matching_draft_version():
         workspace,
     )
 
-    assert stale_result["ok"] is False
-    assert stale_result["reason"] == "invalid_playability_contract"
-    assert "stale_draft_version" in {
-        error["reason"] for error in stale_result["errors"]
-    }
+    assert stale_result["ok"] is True
+    assert "latest" in stale_result["note"]
     assert current_result["ok"] is True
     assert current_result["version"] == 2
     stored_contracts = workspace["buildWorkbench"]["playability"]["contracts"]
-    assert len(stored_contracts) == 1
-    assert stored_contracts[0]["draftVersion"] == 2
+    assert len(stored_contracts) == 2
+    assert {contract["draftVersion"] for contract in stored_contracts} == {2}
 
 
 def test_validate_scenario_draft_uses_latest_matching_draft_version():
@@ -959,6 +1028,25 @@ def test_record_play_unit_graph_stores_by_graph_id_and_upserts_duplicate():
     assert stored_graphs[0]["units"][0]["title"] == "Updated Garden Walk"
 
 
+def test_record_play_unit_graph_autofills_draft_metadata():
+    workspace = _workspace_with_validated_scenario_draft()
+    draft = workspace["draftVersions"][0]
+    graph = _without_server_metadata(_valid_play_unit_graph_for_draft(draft), "graphId")
+
+    result = StageBuildTools().record_play_unit_graph(
+        {"playUnitGraph": graph},
+        workspace,
+    )
+
+    assert result["ok"] is True, result
+    stored = workspace["buildWorkbench"]["playability"]["playUnitGraphs"][0]
+    assert stored["graphId"].startswith("play_unit_graph_")
+    assert stored["productType"] == "scenario"
+    assert stored["draftId"] == draft["id"]
+    assert stored["draftVersion"] == draft["version"]
+    assert stored["contentHash"] == draft["contentHash"]
+
+
 def test_record_play_unit_graph_passes_through_validation_failure_without_storing():
     workspace = _workspace_with_validated_scenario_draft()
     draft = workspace["draftVersions"][0]
@@ -996,6 +1084,28 @@ def test_record_generation_contract_stores_when_random_content_exists():
     stored = workspace["buildWorkbench"]["playability"]["generationContracts"][0]
     assert stored["generationContractId"] == generation_contract["generationContractId"]
     assert stored is not generation_contract
+
+
+def test_record_generation_contract_autofills_draft_metadata():
+    workspace = _workspace_with_current_contract_and_graph(randomized=True)
+    draft = workspace["draftVersions"][0]
+    generation_contract = _without_server_metadata(
+        _valid_generation_contract_for_draft(draft),
+        "generationContractId",
+    )
+
+    result = StageBuildTools().record_generation_contract(
+        {"generationContract": generation_contract},
+        workspace,
+    )
+
+    assert result["ok"] is True, result
+    stored = workspace["buildWorkbench"]["playability"]["generationContracts"][0]
+    assert stored["generationContractId"].startswith("generation_contract_")
+    assert stored["productType"] == "scenario"
+    assert stored["draftId"] == draft["id"]
+    assert stored["draftVersion"] == draft["version"]
+    assert stored["contentHash"] == draft["contentHash"]
 
 
 def test_record_generation_contract_passes_through_validation_failure_without_storing():
@@ -1116,7 +1226,7 @@ def test_record_build_semantic_gate_report_rejects_missing_generation_contract()
     assert playability["semanticGateReports"] == []
 
 
-def test_record_build_semantic_gate_report_rejects_stale_report():
+def test_record_build_semantic_gate_report_relocates_stale_report_metadata():
     workspace = _workspace_with_current_contract_and_graph()
     draft = workspace["draftVersions"][0]
     playability = workspace["buildWorkbench"]["playability"]
@@ -1130,10 +1240,9 @@ def test_record_build_semantic_gate_report_rejects_stale_report():
         workspace,
     )
 
-    assert result["ok"] is False
-    assert result["reason"] == "invalid_semantic_gate_report"
-    assert "stale_content_hash" in {error["reason"] for error in result["errors"]}
-    assert playability["semanticGateReports"] == []
+    assert result["ok"] is True
+    assert "latest" in result["note"]
+    assert playability["semanticGateReports"][0]["contentHash"] == draft["contentHash"]
 
 
 def test_record_build_semantic_gate_report_stores_after_contract_and_graph_are_recorded():
@@ -1165,6 +1274,31 @@ def test_record_build_semantic_gate_report_stores_after_contract_and_graph_are_r
     stored = workspace["buildWorkbench"]["playability"]["semanticGateReports"][0]
     assert stored["reportId"] == report["reportId"]
     assert stored is not report
+
+
+def test_record_build_semantic_gate_report_autofills_draft_metadata():
+    workspace = _workspace_with_current_contract_and_graph()
+    draft = workspace["draftVersions"][0]
+    playability = workspace["buildWorkbench"]["playability"]
+    contract = playability["contracts"][0]
+    graph = playability["playUnitGraphs"][0]
+    report = _without_server_metadata(
+        _valid_semantic_report_for_records(draft, contract, graph),
+        "reportId",
+    )
+
+    result = StageBuildTools().record_build_semantic_gate_report(
+        {"semanticGateReport": report},
+        workspace,
+    )
+
+    assert result["ok"] is True, result
+    stored = playability["semanticGateReports"][0]
+    assert stored["reportId"].startswith("semantic_gate_report_")
+    assert stored["productType"] == "scenario"
+    assert stored["draftId"] == draft["id"]
+    assert stored["draftVersion"] == draft["version"]
+    assert stored["contentHash"] == draft["contentHash"]
 
 
 def test_record_build_semantic_gate_report_upserts_by_report_id():
@@ -1236,6 +1370,8 @@ def test_build_world_stage_exposes_playability_record_tools_and_specs():
         assert tool_name in specs
         description = specs[tool_name]
         assert "internal build-world evidence" in description
+        assert "draft metadata is auto-filled" in description
+        assert "supply only the contract body" in description
         assert "not a QQ command" in description
 
 
