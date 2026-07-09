@@ -153,6 +153,7 @@ export default function WorkspacePane({
         <div className="document-tab">
           <JourneyStrip
             ledgers={preview.ledgers}
+            productType={preview.readiness.productType ?? preview.activeProductTypes[0]}
             pendingReviewCount={requiredPendingReviewCount}
             onOpenSeal={() => selectTab("seal")}
           />

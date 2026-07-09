@@ -337,6 +337,7 @@ function readinessPlaceholder(productType: ProductType): Readiness {
     ready: false,
     productType,
     blockers: [],
+    warnings: [],
     counts: {},
     materials: {},
     resolvedDependencies: [],

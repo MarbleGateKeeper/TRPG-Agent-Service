@@ -170,6 +170,16 @@ export interface ReadinessBlocker {
   [key: string]: unknown;
 }
 
+export interface ReadinessWarning {
+  reason: string;
+  productType?: ProductType;
+  kind?: string;
+  status?: string;
+  stage?: string;
+  title?: string;
+  [key: string]: unknown;
+}
+
 export type PlayabilityIssueScope =
   | string
   | {
@@ -257,6 +267,7 @@ export interface Readiness {
   ready: boolean;
   productType: ProductType;
   blockers: ReadinessBlocker[];
+  warnings: ReadinessWarning[];
   counts: Record<string, number>;
   materials: Record<string, number>;
   playability?: PlayabilityReadiness;
@@ -275,12 +286,49 @@ export interface WorkbenchLedgersPayload {
   events?: Array<Record<string, unknown>>;
   confirmationLedger?: Record<string, unknown>;
   confirmationLedgers?: Record<string, unknown>;
+  decisionAgendas?: Record<string, DecisionAgendaProjection>;
   [key: string]: unknown;
 }
 
 export interface WorkbenchLedgers extends WorkbenchLedgersPayload {
   reviewBlocks: ReviewBlock[];
   patchProposals: PatchProposal[];
+  decisionAgendas?: Record<string, DecisionAgendaProjection>;
+}
+
+export type DecisionAgendaStatus =
+  | "open"
+  | "proposed"
+  | "decided"
+  | "deferred"
+  | "not-applicable"
+  | "upcoming"
+  | (string & {});
+
+export interface DecisionAgendaItem {
+  kind: string;
+  title: string;
+  prompt?: string;
+  status: DecisionAgendaStatus;
+  source: "ledger" | "agenda" | (string & {});
+  stage?: string;
+  summary?: string;
+  sourceEventIds?: string[];
+}
+
+export interface DecisionAgendaStage {
+  stage: string;
+  title: string;
+  items: DecisionAgendaItem[];
+}
+
+export interface DecisionAgendaProjection {
+  productType: ProductType;
+  stages: DecisionAgendaStage[];
+  progress: {
+    decided: number;
+    visible: number;
+  };
 }
 
 export interface WorkbenchPreview {

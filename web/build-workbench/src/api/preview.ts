@@ -58,6 +58,7 @@ export function normalizeReadiness(readiness: Partial<Readiness> | null | undefi
     ready: readiness?.ready ?? false,
     productType: readiness?.productType ?? fallbackProductType,
     blockers: readiness?.blockers ?? [],
+    warnings: readiness?.warnings ?? [],
     counts: readiness?.counts ?? {},
     materials: readiness?.materials ?? {},
     playability: readiness?.playability,

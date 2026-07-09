@@ -126,6 +126,9 @@ export const workbenchCopy = {
     journeyLabel: "创作旅程",
     journeyExtra: (count: number) => `另有 ${count} 项已确认`,
     journeyPending: (count: number) => `待拍板 ${count}`,
+    roadmapProgress: (decided: number, visible: number) => `决定 ${decided}/${visible}`,
+    roadmapExpand: "展开路线图",
+    roadmapCollapse: "收起路线图",
     emptyDraft: "还没有草稿。先在左边告诉织机你想创作什么。",
     emptyDraftCard: "这里会随创作生长出剧本文档。先在左边和织机聊聊你的想法。",
     emptySection: "请选择一段草稿。",
@@ -233,6 +236,12 @@ const statusLabels: Record<string, string> = {
   sealed: "已封包",
   expired: "已过期",
   archived: "已归档",
+  open: "未决",
+  proposed: "AI 默认待确认",
+  decided: "已拍板",
+  deferred: "搁置",
+  "not-applicable": "不适用",
+  upcoming: "未到期",
   draft: "草稿",
   drafted: "待查看",
   review: "待确认",
@@ -441,6 +450,7 @@ const blockerLabels: Record<string, BlockerLabelValue> = {
   stale_semantic_gate_report: "玩法质量检查来自旧版草稿，需要重新检查。",
   playability_blocking_issue: "有玩法质量问题必须处理",
   playability_ai_read_plan_omission: "准备或运行阶段读不到必要信息",
+  agenda_open_item: "还有创作路线图里的决定未处理",
 };
 
 export function productTypeLabel(productType?: ProductType | string | null): string {
