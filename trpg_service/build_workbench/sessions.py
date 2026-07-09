@@ -413,6 +413,7 @@ class BuildWorkbenchSessionService:
             group_id=group_id,
             owner_user_id=owner_user_id,
             revoke_existing=False,
+            now=timestamp,
         )
 
     def _create_active_record(

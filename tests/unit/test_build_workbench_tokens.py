@@ -218,6 +218,21 @@ def test_consume_owner_token_sets_last_used_and_returns_session(tmp_path):
     assert records[0].last_used_at is not None
 
 
+def test_consume_token_accepts_supplied_clock_for_deterministic_expiry(tmp_path):
+    engine = _create_engine(tmp_path)
+    stage_session_id = _create_stage_session(engine)
+    service = BuildWorkbenchTokenService(engine)
+    issued = service.create_owner_token(
+        stage_session_id=stage_session_id,
+        group_id="group-1",
+        owner_user_id="owner-1",
+        expires_at=datetime(2026, 7, 9, tzinfo=UTC),
+    )
+
+    assert service.consume_token(issued.token, now=datetime(2026, 7, 8, 23, 59, tzinfo=UTC)).ok is True
+    assert service.consume_token(issued.token, now=datetime(2026, 7, 9, tzinfo=UTC)).reason == "token_expired"
+
+
 def test_consume_token_rejects_expired_revoked_and_wrong_stage(tmp_path):
     engine = _create_engine(tmp_path)
     expired_stage_session_id = _create_stage_session(

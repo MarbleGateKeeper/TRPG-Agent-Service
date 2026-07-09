@@ -113,7 +113,10 @@ def test_first_entry_creates_active_workbench_session(tmp_path):
     assert entry.owner_token.stage_session_id == record.id
     assert entry.owner_token.group_id == "100"
     assert entry.owner_token.owner_user_id == "200"
-    assert BuildWorkbenchTokenService(engine).consume_token(entry.owner_token.token).ok is True
+    assert (
+        BuildWorkbenchTokenService(engine).consume_token(entry.owner_token.token, now=NOW).ok
+        is True
+    )
 
 
 def test_repeat_entry_reuses_active_workbench_and_resends_token(tmp_path):
@@ -126,8 +129,18 @@ def test_repeat_entry_reuses_active_workbench_and_resends_token(tmp_path):
     assert second.stage_session_id == first.stage_session_id
     assert second.owner_token.token.startswith("bw_")
     assert second.owner_token.token != first.owner_token.token
-    assert BuildWorkbenchTokenService(engine).consume_token(first.owner_token.token).ok is True
-    assert BuildWorkbenchTokenService(engine).consume_token(second.owner_token.token).ok is True
+    assert (
+        BuildWorkbenchTokenService(engine)
+        .consume_token(first.owner_token.token, now=NOW + timedelta(minutes=1))
+        .ok
+        is True
+    )
+    assert (
+        BuildWorkbenchTokenService(engine)
+        .consume_token(second.owner_token.token, now=NOW + timedelta(minutes=1))
+        .ok
+        is True
+    )
     records = _token_records(engine)
     assert len(records) == 2
     assert {record.revoked_at for record in records} == {None}
@@ -149,8 +162,11 @@ def test_resend_owner_link_keeps_existing_active_token(tmp_path):
     )
 
     token_service = BuildWorkbenchTokenService(engine)
-    assert token_service.consume_token(entry.owner_token.token).ok is True
-    assert token_service.consume_token(resent.token).ok is True
+    assert (
+        token_service.consume_token(entry.owner_token.token, now=NOW + timedelta(minutes=1)).ok
+        is True
+    )
+    assert token_service.consume_token(resent.token, now=NOW + timedelta(minutes=1)).ok is True
     records = _token_records(engine)
     assert len(records) == 2
     assert {record.revoked_at for record in records} == {None}
@@ -288,7 +304,12 @@ def test_first_entry_integrity_error_reloads_concurrent_active_workbench(tmp_pat
 
     assert entry.stage_session_id == service.concurrent_stage_session_id
     assert service.create_attempts == 1
-    assert BuildWorkbenchTokenService(engine).consume_token(entry.owner_token.token).ok is True
+    assert (
+        BuildWorkbenchTokenService(engine)
+        .consume_token(entry.owner_token.token, now=NOW + timedelta(minutes=1))
+        .ok
+        is True
+    )
     assert len(_active_build_sessions(engine)) == 1
     record = _stage_session(engine, entry.stage_session_id)
     session_data = _workbench_session(record)
@@ -336,7 +357,10 @@ def test_expired_workbench_is_archived_and_replaced(tmp_path):
     assert consumed.reason == "token_expired"
     assert consumed.stage_session_id == first.stage_session_id
     assert new_record.status == "active"
-    assert BuildWorkbenchTokenService(engine).consume_token(second.owner_token.token).ok is True
+    assert (
+        BuildWorkbenchTokenService(engine).consume_token(second.owner_token.token, now=NOW).ok
+        is True
+    )
 
 
 def test_archive_and_create_marks_old_session_archived(tmp_path):
@@ -489,7 +513,7 @@ def test_resend_owner_link_rejects_wrong_owner(tmp_path):
     entry = service.ensure_workbench("100", "200", COMMAND_TEXT, now=NOW)
 
     with pytest.raises(ValueError, match="owner_user_id_mismatch"):
-        service.resend_owner_link(entry.stage_session_id, "201")
+        service.resend_owner_link(entry.stage_session_id, "201", now=NOW)
 
 
 def test_ensure_workbench_cleans_duplicate_active_sessions(tmp_path):

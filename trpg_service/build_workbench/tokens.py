@@ -68,8 +68,10 @@ class BuildWorkbenchTokenService:
         owner_user_id: str,
         expires_at: datetime | None = None,
         revoke_existing: bool = True,
+        now: datetime | None = None,
     ) -> IssuedWorkbenchToken:
         token = f"bw_{secrets.token_urlsafe(32)}"
+        timestamp = _aware_utc(now) if now is not None else _now()
 
         with session_scope(self.engine) as session:
             stage_session = get_stage_session(session, stage_session_id)
@@ -81,7 +83,7 @@ class BuildWorkbenchTokenService:
             token_expires_at = (
                 _aware_utc(expires_at)
                 if expires_at is not None
-                else token_expires_at_for_session(workbench_session)
+                else token_expires_at_for_session(workbench_session, now=timestamp)
             )
             authoritative_group_id = (
                 str(workbench_session["groupId"])
@@ -105,6 +107,7 @@ class BuildWorkbenchTokenService:
                 stage_session_id=stage_session_id,
                 owner_user_id=authoritative_owner_user_id,
                 revoke_existing=revoke_existing,
+                now=timestamp,
             )
             effective_group_id = authoritative_group_id
             effective_owner_user_id = authoritative_owner_user_id
@@ -136,26 +139,27 @@ class BuildWorkbenchTokenService:
         stage_session_id: str,
         owner_user_id: str,
         revoke_existing: bool,
+        now: datetime,
     ) -> None:
-        revoked_at = _now()
-        now = _aware_utc(revoked_at)
+        revoked_at = _aware_utc(now)
         for active_token in list_unrevoked_build_workbench_tokens(
             session,
             stage_session_id=stage_session_id,
             owner_user_id=owner_user_id,
         ):
-            if revoke_existing or _aware_utc(active_token.expires_at) <= now:
+            if revoke_existing or _aware_utc(active_token.expires_at) <= revoked_at:
                 active_token.revoked_at = revoked_at
         session.flush()
 
-    def consume_token(self, token: str) -> ConsumedWorkbenchToken:
+    def consume_token(self, token: str, now: datetime | None = None) -> ConsumedWorkbenchToken:
+        timestamp = _aware_utc(now) if now is not None else _now()
         with session_scope(self.engine) as session:
             record = get_build_workbench_token_by_hash(session, hash_workbench_token(token))
             if record is None:
                 return ConsumedWorkbenchToken(ok=False, reason="token_not_found")
             if record.revoked_at is not None:
                 return ConsumedWorkbenchToken(ok=False, reason="token_revoked")
-            if _aware_utc(record.expires_at) <= _now():
+            if _aware_utc(record.expires_at) <= timestamp:
                 return ConsumedWorkbenchToken(
                     ok=False,
                     reason="token_expired",
@@ -168,7 +172,7 @@ class BuildWorkbenchTokenService:
             if stage_session is None or stage_session.stage != "build-world":
                 return ConsumedWorkbenchToken(ok=False, reason="not_build_world_session")
 
-            record.last_used_at = _now()
+            record.last_used_at = timestamp
             session.flush()
             session.refresh(record)
             return ConsumedWorkbenchToken(
