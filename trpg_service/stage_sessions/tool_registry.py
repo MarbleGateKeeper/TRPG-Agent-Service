@@ -181,6 +181,13 @@ def _default_tool_descriptions() -> dict[str, str]:
             "standalone background-package or rule-package evidence. This is "
             "a sealing ledger, not a QQ command or rollback feature."
         ),
+        "update_decision_agenda": (
+            "Register build-world decision agenda state such as open items, "
+            "deferred/not-applicable decisions, or AI defaults as proposed in "
+            "the same turn. Milestone and required ledger kinds still go "
+            "through record_build_confirmation; the agenda derives decided "
+            "from that confirmation ledger."
+        ),
         "record_build_clearance": (
             "Record that a build-world pending-review fact, review item, "
             "risk, or warning was resolved or explicitly waived through "
@@ -450,6 +457,7 @@ STAGE_SPECIFIC_TOOLS = {
             "seal_background_package",
             "seal_rule_package",
             "seal_scenario_bundle",
+            "update_decision_agenda",
             "validate_background_package_draft",
             "validate_rule_package_draft",
             "validate_scenario_draft",
@@ -577,6 +585,27 @@ DEFAULT_INPUT_SCHEMAS = {
             "draftVersion": {"type": "integer"},
         },
         required=["kind", "summary", "sourceEventIds"],
+    ),
+    "update_decision_agenda": object_schema(
+        {
+            "kind": {"type": "string"},
+            "status": {
+                "type": "string",
+                "enum": [
+                    "open",
+                    "proposed",
+                    "decided",
+                    "deferred",
+                    "not-applicable",
+                ],
+            },
+            "summary": {"type": "string"},
+            "sourceEventIds": {"type": "array", "items": {"type": "string"}},
+            "productType": {"type": "string"},
+            "title": {"type": "string"},
+            "stage": {"type": "string"},
+        },
+        required=["kind", "status"],
     ),
     "save_player_character_draft": object_schema(
         {

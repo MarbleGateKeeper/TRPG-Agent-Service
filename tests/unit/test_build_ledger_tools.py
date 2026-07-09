@@ -1,6 +1,80 @@
 from trpg_service.stage_sessions.build_ledger_tools import StageBuildLedgerTools
 
 
+def test_update_decision_agenda_records_proposed_default():
+    tools = StageBuildLedgerTools()
+    workspace = {}
+
+    result = tools.update_decision_agenda(
+        {"kind": "rules-track", "status": "proposed", "summary": "默认:轻规则自由叙事"},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    stored = workspace["buildWorkspace"]["decisionAgendas"]["scenario"]["rules-track"]
+    assert stored["status"] == "proposed"
+    assert stored["summary"] == "默认:轻规则自由叙事"
+    assert "updatedAt" in stored
+    assert result["progress"]["visible"] > 0
+
+
+def test_update_decision_agenda_rejects_decided_on_ledger_kind_with_hint():
+    tools = StageBuildLedgerTools()
+    workspace = {}
+
+    result = tools.update_decision_agenda(
+        {
+            "kind": "scope-budget",
+            "status": "decided",
+            "summary": "史诗回响",
+            "sourceEventIds": ["sev_1"],
+        },
+        workspace,
+    )
+
+    assert result["ok"] is False
+    assert result["error"] == "ledger_kind_decided_via_agenda"
+    assert "record_build_confirmation" in result["hint"]
+    assert workspace == {}
+
+
+def test_update_decision_agenda_decided_requires_source_event_ids():
+    tools = StageBuildLedgerTools()
+    workspace = {}
+
+    result = tools.update_decision_agenda(
+        {"kind": "rules-track", "status": "decided", "summary": "挂规则包"},
+        workspace,
+    )
+
+    assert result["ok"] is False
+    assert "sourceEventIds" in (result.get("hint") or result.get("error"))
+    assert workspace == {}
+
+
+def test_update_decision_agenda_custom_kind_requires_title_and_stage():
+    tools = StageBuildLedgerTools()
+    workspace = {}
+
+    bad = tools.update_decision_agenda({"kind": "my-extra", "status": "open"}, workspace)
+    assert bad["ok"] is False
+
+    good = tools.update_decision_agenda(
+        {
+            "kind": "my-extra",
+            "status": "open",
+            "title": "临时议程项",
+            "stage": "beats-details",
+        },
+        workspace,
+    )
+
+    assert good["ok"] is True
+    stored = workspace["buildWorkspace"]["decisionAgendas"]["scenario"]["my-extra"]
+    assert stored["title"] == "临时议程项"
+    assert stored["stage"] == "beats-details"
+
+
 def test_record_build_confirmation_stores_milestone_confirmation():
     tools = StageBuildLedgerTools()
     workspace = {}

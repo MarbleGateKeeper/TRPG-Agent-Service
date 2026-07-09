@@ -29,6 +29,20 @@ def test_record_build_confirmation_declares_required_fields():
     assert schema["properties"]["sourceEventIds"]["type"] == "array"
 
 
+def test_update_decision_agenda_declares_input_schema():
+    schema = DEFAULT_INPUT_SCHEMAS["update_decision_agenda"]
+    assert schema["required"] == ["kind", "status"]
+    assert schema["properties"]["kind"]["type"] == "string"
+    assert schema["properties"]["status"]["enum"] == [
+        "open",
+        "proposed",
+        "decided",
+        "deferred",
+        "not-applicable",
+    ]
+    assert schema["properties"]["sourceEventIds"]["type"] == "array"
+
+
 def test_record_playability_contract_schema_allows_auto_filled_metadata():
     schema = DEFAULT_INPUT_SCHEMAS["record_playability_contract"]
     assert "draftId" not in schema["required"]

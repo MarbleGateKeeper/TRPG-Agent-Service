@@ -63,6 +63,7 @@ EXPECTED_STAGE_SPECIFIC_TOOLS = {
             "seal_background_package",
             "seal_rule_package",
             "seal_scenario_bundle",
+            "update_decision_agenda",
             "validate_background_package_draft",
             "validate_rule_package_draft",
             "validate_scenario_draft",
@@ -120,6 +121,7 @@ EXPECTED_SCHEMA_TOOLS = {
     "resolve_numeric",
     "select_scenario_bundle",
     "select_prepared_bundle",
+    "update_decision_agenda",
 }
 
 

@@ -1,6 +1,13 @@
 import json
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
+from trpg_service.build_workbench.decision_agenda import (
+    STORABLE_STATUSES,
+    decision_agenda_projection,
+    decision_catalog_item,
+    is_ledger_decision_kind,
+)
 from trpg_service.stage_sessions.tool_registry import ToolDefinitionProviderMixin
 from trpg_service.stage_sessions.workspace_state import build_workspace
 
@@ -23,6 +30,7 @@ class StageBuildLedgerTools(ToolDefinitionProviderMixin):
             "record_rule_package_verification_report": (
                 self.record_rule_package_verification_report
             ),
+            "update_decision_agenda": self.update_decision_agenda,
         }
 
     def record_build_confirmation(self, request: dict, workspace: dict) -> dict:
@@ -66,6 +74,62 @@ class StageBuildLedgerTools(ToolDefinitionProviderMixin):
         if warning is not None:
             result["warning"] = warning
         return result
+
+    def update_decision_agenda(self, request: dict, workspace: dict) -> dict:
+        product_type = _request_string(request, "productType") or "scenario"
+        kind = _request_string(request, "kind")
+        if kind is None:
+            return _agenda_usage_error("missing_agenda_kind")
+        status = _request_string(request, "status")
+        if status not in STORABLE_STATUSES:
+            return _agenda_usage_error("invalid_agenda_status")
+        summary = _request_string(request, "summary")
+        if status != "open" and summary is None:
+            return _agenda_usage_error("missing_agenda_summary")
+        source_event_ids = _string_list(request.get("sourceEventIds"))
+        if is_ledger_decision_kind(product_type, kind) and status == "decided":
+            return _agenda_usage_error(
+                "ledger_kind_decided_via_agenda",
+                hint=(
+                    "milestone/required decisions go through "
+                    "record_build_confirmation; the agenda derives decided "
+                    "from the ledger"
+                ),
+            )
+        if status == "decided" and not source_event_ids:
+            return _agenda_usage_error("missing_agenda_source_event_ids")
+
+        catalog_item = decision_catalog_item(product_type, kind)
+        title = _request_string(request, "title")
+        stage = _request_string(request, "stage")
+        if catalog_item is None:
+            if title is None or stage is None or not _contains_cjk(title):
+                return _agenda_usage_error("custom_agenda_item_requires_title_and_stage")
+
+        entry = {
+            "status": status,
+            "summary": summary,
+            "sourceEventIds": source_event_ids or None,
+            "updatedAt": datetime.now(UTC).isoformat(),
+        }
+        if catalog_item is None:
+            entry["title"] = title
+            entry["stage"] = stage
+        entry = _without_none(entry)
+
+        workspace_build = build_workspace(workspace)
+        agendas = workspace_build.setdefault("decisionAgendas", {})
+        if not isinstance(agendas, dict):
+            agendas = {}
+            workspace_build["decisionAgendas"] = agendas
+        product_agenda = agendas.get(product_type)
+        if not isinstance(product_agenda, dict):
+            product_agenda = {}
+            agendas[product_type] = product_agenda
+        product_agenda[kind] = entry
+
+        projection = decision_agenda_projection(workspace, product_type)
+        return {"ok": True, "item": entry, "progress": projection["progress"]}
 
     def record_build_clearance(self, request: dict, workspace: dict) -> dict:
         item_id = _request_string(request, "itemId") or _request_string(request, "id")
@@ -374,6 +438,24 @@ def _confirmation_usage_error(reason: str) -> dict:
     return {"ok": False, "reason": reason, "hint": _CONFIRMATION_USAGE_HINT}
 
 
+_AGENDA_USAGE_HINT = (
+    "update_decision_agenda requires: kind (string), status "
+    "(open/proposed/decided/deferred/not-applicable). Summary is required "
+    "unless reopening as open. Decided agenda items require sourceEventIds; "
+    "milestone/required ledger kinds must be decided with record_build_confirmation. "
+    "Custom kinds require a Chinese title and stage."
+)
+
+
+def _agenda_usage_error(error: str, *, hint: str | None = None) -> dict:
+    return {
+        "ok": False,
+        "error": error,
+        "reason": error,
+        "hint": hint or _AGENDA_USAGE_HINT,
+    }
+
+
 def _request_string(request: dict, key: str) -> str | None:
     value = request.get(key)
     if not isinstance(value, str):
@@ -397,6 +479,10 @@ def _normalized_status(value) -> str | None:
         return None
     value = value.strip().casefold()
     return value or None
+
+
+def _contains_cjk(value: str) -> bool:
+    return any("\u4e00" <= char <= "\u9fff" for char in value)
 
 
 def _upsert_by_key(items: list, key: str, entry: dict) -> None:
