@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from datetime import UTC, datetime
 
+from trpg_service.build_workbench.decision_agenda import decision_agenda_projection
 from trpg_service.prompt_safety import (
     contains_secret_like_prompt_string,
     contains_unsafe_prompt_string,
@@ -95,6 +96,12 @@ def workspace_prompt_view(workspace: dict) -> dict:
         view["workspaceIndex"] = _workspace_index_prompt_entry(
             workspace["workspaceIndex"],
         )
+    if isinstance(workspace.get("buildWorkspace"), dict):
+        decision_agenda = _decision_agenda_prompt_entry(
+            decision_agenda_projection(workspace, "scenario")
+        )
+        if decision_agenda:
+            view["decisionAgenda"] = decision_agenda
     if isinstance(workspace.get("draftVersions"), list):
         view["draftVersions"] = [
             _draft_prompt_entry(draft)
@@ -236,6 +243,33 @@ def _workbench_readiness_prompt_summary(value) -> dict:
     reasons = _workbench_blocker_reasons(value.get("blockers"))
     if reasons:
         entry["blockerReasons"] = reasons
+    return entry
+
+
+def _decision_agenda_prompt_entry(projection: dict) -> dict:
+    progress = projection.get("progress") if isinstance(projection, dict) else None
+    decided = progress.get("decided") if isinstance(progress, dict) else 0
+    visible = progress.get("visible") if isinstance(progress, dict) else 0
+    entry = {
+        "productType": projection.get("productType"),
+        "progress": f"{decided}/{visible}",
+    }
+    attention = []
+    for stage in projection.get("stages", []):
+        if not isinstance(stage, dict):
+            continue
+        stage_key = stage.get("stage")
+        for item in stage.get("items", []):
+            if not isinstance(item, dict):
+                continue
+            status = item.get("status")
+            if status not in {"open", "proposed", "upcoming"}:
+                continue
+            attention.append(f"{item.get('kind')}({stage_key}): {status}")
+    if attention:
+        entry["attention"] = attention[:24]
+        if len(attention) > 24:
+            entry["truncated"] = True
     return entry
 
 

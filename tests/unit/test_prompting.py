@@ -137,6 +137,43 @@ def test_workbench_prompt_material_summary_lists_first_eight_with_omitted_hint()
     assert summary["hint"] == "use read_material by id from materialIndex"
 
 
+def test_prompt_view_includes_compact_decision_agenda_attention():
+    workspace = {
+        "buildWorkspace": {
+            "decisionAgendas": {
+                "scenario": {
+                    "rules-track": {
+                        "status": "proposed",
+                        "summary": "默认:轻规则自由叙事",
+                    },
+                    "generation-tier": {
+                        "status": "deferred",
+                        "summary": "作者稍后决定",
+                    },
+                    "twist-consent": {
+                        "status": "proposed",
+                        "summary": "想埋一个身份反转",
+                    },
+                }
+            }
+        }
+    }
+
+    view = workspace_prompt_view(workspace)
+
+    agenda = view["decisionAgenda"]
+    assert agenda["productType"] == "scenario"
+    assert agenda["progress"] == "0/16"
+    assert agenda["attention"][:2] == [
+        "intent-anchor(foundations): open",
+        "content-mode(foundations): open",
+    ]
+    assert "rules-track(foundations): proposed" in agenda["attention"]
+    assert "twist-consent(beats-details): proposed" in agenda["attention"]
+    assert all("generation-tier" not in item for item in agenda["attention"])
+    assert agenda.get("truncated") is not True
+
+
 def test_prompt_view_lists_recent_artifact_delivery_proposals_without_paths():
     workspace = {
         "artifactDeliveryProposals": {

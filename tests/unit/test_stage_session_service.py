@@ -2422,6 +2422,12 @@ async def test_build_workbench_prompt_teaches_ledger_kinds_and_budget_wrapup():
     assert "Extra kinds you invent are fine as notes but do NOT satisfy the gate." in system_prompt
     assert "BUDGET WRAP-UP" in system_prompt
     assert "wrap up in plain text" in system_prompt
+    assert "AGENDA" in system_prompt
+    assert "update_decision_agenda" in system_prompt
+    assert "status=proposed" in system_prompt
+    assert "silent defaults are a violation" in system_prompt
+    assert "expansion-direction" in system_prompt
+    assert "twist-consent" in system_prompt
 
 
 async def test_stage_session_prompt_only_lists_tools_available_to_current_stage():
