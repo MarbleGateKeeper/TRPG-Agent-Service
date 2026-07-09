@@ -2,6 +2,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from uuid import uuid4
 
+from trpg_service.build_workbench.decision_agenda import gate_crossing_warnings
 from trpg_service.build_workbench.playability import (
     canonical_content_hash,
     current_playability_snapshot,
@@ -76,6 +77,12 @@ class StageBuildTools(ToolDefinitionProviderMixin):
         draft_type: str,
         content: dict,
     ) -> dict:
+        previous_draft = self._previous_draft_for_save(request, workspace, draft_type)
+        changed_sections = (
+            _changed_top_level_sections(previous_draft.get("content"), content)
+            if previous_draft is not None
+            else []
+        )
         draft_request = {
             "draftId": request.get("draftId"),
             "draftType": draft_type,
@@ -94,6 +101,9 @@ class StageBuildTools(ToolDefinitionProviderMixin):
             "version": draft["version"],
             "title": draft.get("title"),
         }
+        warnings = gate_crossing_warnings(workspace, draft_type, changed_sections)
+        if warnings:
+            result["warnings"] = warnings
         return result
 
     def validate_scenario_draft(self, request: dict, workspace: dict) -> dict:
@@ -383,6 +393,17 @@ class StageBuildTools(ToolDefinitionProviderMixin):
             return None
         return max(candidates, key=self._draft_version_sort_key)
 
+    def _previous_draft_for_save(
+        self,
+        request: dict,
+        workspace: dict,
+        draft_type: str,
+    ) -> dict | None:
+        draft_id = request.get("draftId")
+        if isinstance(draft_id, str) and draft_id.strip():
+            return self._find_draft(workspace, draft_id.strip(), draft_type)
+        return self._latest_draft(workspace, draft_type)
+
     def _playability_record_context(self, request: dict, workspace: dict) -> dict:
         product_type = self._product_type(request)
         draft = self._latest_draft(workspace, product_type)
@@ -670,3 +691,10 @@ class StageBuildTools(ToolDefinitionProviderMixin):
         merged["readiness"] = readiness
         merged["ok"] = bool(merged.get("ok")) and readiness["ok"]
         return merged
+
+
+def _changed_top_level_sections(previous, current: dict) -> list[str]:
+    if not isinstance(previous, dict) or not isinstance(current, dict):
+        return []
+    keys = set(previous) | set(current)
+    return sorted(key for key in keys if previous.get(key) != current.get(key))

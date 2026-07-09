@@ -14,6 +14,7 @@ from trpg_service.artifact_packages import (
     ArtifactPackageReader,
     AudienceContext,
 )
+from trpg_service.build_workbench.decision_agenda import gate_crossing_warnings
 from trpg_service.stage_sessions.artifact_visibility import (
     artifact_visible_to_workspace,
     runtime_group_id,
@@ -156,12 +157,20 @@ class StageWorkspaceTools(ToolDefinitionProviderMixin):
         )
         if not result.get("ok"):
             return result
-        return {
+        response = {
             "ok": True,
             "draftId": draft["id"],
             "version": result["draft"]["version"],
             "sectionPath": section_path,
         }
+        warnings = gate_crossing_warnings(
+            workspace,
+            draft.get("draftType"),
+            [_top_level_section(section_path)],
+        )
+        if warnings:
+            response["warnings"] = warnings
+        return response
 
     def read_draft_version(self, request: dict, workspace: dict) -> dict:
         draft_id = _request_string(request, "draftId")
@@ -414,6 +423,10 @@ def _request_string(request: dict, key: str) -> str | None:
         return None
     value = value.strip()
     return value or None
+
+
+def _top_level_section(section_path: str) -> str:
+    return section_path.split(".", 1)[0]
 
 
 _IMPORTABLE_BUNDLE_DOMAIN_TYPES = frozenset(

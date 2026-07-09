@@ -383,6 +383,52 @@ def test_save_scenario_draft_records_build_workspace_and_draft_version():
     assert workspace["draftVersions"][0]["content"] == scenario
 
 
+def test_save_scenario_draft_warns_only_for_changed_later_sections_after_first_save():
+    tools = StageBuildTools()
+    workspace = {
+        "buildWorkspace": {
+            "confirmationLedgers": {
+                "scenario": {
+                    "productType": "scenario",
+                    "milestones": {
+                        "scope-budget": {
+                            "kind": "scope-budget",
+                            "status": "confirmed",
+                            "summary": "规模已确认",
+                            "sourceEventIds": ["sev_scope"],
+                            "appliesToDraftId": "draft_scn_1",
+                        }
+                    },
+                    "requiredConfirmations": [],
+                }
+            }
+        }
+    }
+    first_scenario = {
+        "meta": {"id": "dragon-senate", "title": "Dragon Senate"},
+        "beats": [{"id": "opening"}],
+    }
+
+    first = tools.save_scenario_draft(
+        {"draftId": "draft_scn_1", "scenario": first_scenario},
+        workspace,
+    )
+    second = tools.save_scenario_draft(
+        {
+            "draftId": "draft_scn_1",
+            "scenario": {
+                **first_scenario,
+                "beats": [{"id": "opening"}, {"id": "vote"}],
+            },
+        },
+        workspace,
+    )
+
+    assert first.get("warnings", []) == []
+    assert second["warnings"][0]["warning"] == "gate_crossing"
+    assert second["warnings"][0]["milestone"] == "skeleton"
+
+
 def test_validate_scenario_draft_uses_validator_and_records_result():
     validator = RecordingValidationBridge(ok=True)
     tools = StageBuildTools(validation_bridge=validator)

@@ -3,6 +3,7 @@ from __future__ import annotations
 from trpg_service.build_workbench.decision_agenda import (
     SCENARIO_DECISION_CATALOG,
     decision_agenda_projection,
+    gate_crossing_warnings,
 )
 from trpg_service.stage_sessions.build_bundle_preseal import (
     REQUIRED_BACKGROUND_PACKAGE_CONFIRMATIONS,
@@ -212,3 +213,29 @@ def test_custom_overlay_kind_appears_with_declared_stage():
         item["kind"] == "my-extra" and item["title"] == "临时议程项"
         for item in stage["items"]
     )
+
+
+def test_gate_crossing_warns_on_later_stage_section_with_earlier_milestone_open():
+    warnings = gate_crossing_warnings(
+        _ws(ledger_milestones=("scope-budget",)),
+        "scenario",
+        ["beats"],
+    )
+
+    assert warnings
+    assert warnings[0]["warning"] == "gate_crossing"
+    assert warnings[0]["milestone"] == "skeleton"
+    assert "skeleton" in warnings[0]["message"]
+
+
+def test_gate_crossing_silent_for_custom_sections_and_decided_stages():
+    all_ms = (
+        "scope-budget",
+        "skeleton",
+        "timeline",
+        "beats-details",
+        "player-packaging",
+    )
+
+    assert gate_crossing_warnings(_ws(ledger_milestones=all_ms), "scenario", ["beats"]) == []
+    assert gate_crossing_warnings(_ws(), "scenario", ["myCustomSection"]) == []

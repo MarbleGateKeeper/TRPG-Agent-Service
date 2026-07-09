@@ -214,6 +214,43 @@ _SCENARIO_LEGACY_MILESTONE_BY_KIND = {
 }
 _POLICY = BuildPresealPolicy()
 
+SECTION_STAGE_MAP = {
+    "arc": "skeleton",
+    "arcCandidates": "skeleton",
+    "designPressures": "skeleton",
+    "timeline": "timeline",
+    "defaultTimeline": "timeline",
+    "beats": "beats-details",
+    "scenes": "beats-details",
+    "nodeGraph": "beats-details",
+    "sideThreads": "beats-details",
+    "clues": "beats-details",
+    "sea": "beats-details",
+    "playerSetup": "player-packaging",
+    "accessPoints": "player-packaging",
+    "strongStart": "player-packaging",
+    "statSchema": "player-packaging",
+    "difficultyPresets": "player-packaging",
+    "castingOptions": "player-packaging",
+    "partySize": "player-packaging",
+}
+
+STAGE_MILESTONE_PRECONDITIONS = {
+    "skeleton": (_MILESTONE_SCOPE_BUDGET,),
+    "timeline": (_MILESTONE_SCOPE_BUDGET, _MILESTONE_SKELETON),
+    "beats-details": (
+        _MILESTONE_SCOPE_BUDGET,
+        _MILESTONE_SKELETON,
+        _MILESTONE_TIMELINE,
+    ),
+    "player-packaging": (
+        _MILESTONE_SCOPE_BUDGET,
+        _MILESTONE_SKELETON,
+        _MILESTONE_TIMELINE,
+        _MILESTONE_BEATS_DETAILS,
+    ),
+}
+
 
 def decision_agenda_projection(workspace: dict, product_type: str) -> dict:
     workspace = workspace if isinstance(workspace, dict) else {}
@@ -285,6 +322,50 @@ def decision_catalog_item(product_type: str, kind: str) -> dict | None:
 def is_ledger_decision_kind(product_type: str, kind: str) -> bool:
     item = decision_catalog_item(product_type, kind)
     return item is not None and item.get("source") == "ledger"
+
+
+def gate_crossing_warnings(
+    workspace: dict,
+    product_type: str,
+    top_level_sections: list[str],
+) -> list[dict]:
+    if product_type != "scenario":
+        return []
+    projection = decision_agenda_projection(workspace, product_type)
+    items = {
+        item["kind"]: item
+        for stage in projection["stages"]
+        for item in stage["items"]
+        if isinstance(item.get("kind"), str)
+    }
+    warnings = []
+    seen = set()
+    for section in top_level_sections:
+        if not isinstance(section, str):
+            continue
+        stage = SECTION_STAGE_MAP.get(section)
+        if stage is None:
+            continue
+        for milestone in STAGE_MILESTONE_PRECONDITIONS.get(stage, ()):
+            if items.get(milestone, {}).get("status") == "decided":
+                continue
+            key = (stage, milestone)
+            if key in seen:
+                continue
+            seen.add(key)
+            warnings.append(
+                {
+                    "warning": "gate_crossing",
+                    "stage": stage,
+                    "milestone": milestone,
+                    "message": (
+                        f"sections for stage '{stage}' were written while "
+                        f"earlier milestone '{milestone}' is not confirmed - "
+                        "stop and put that decision to the author first"
+                    ),
+                }
+            )
+    return warnings
 
 
 def _project_catalog_item(

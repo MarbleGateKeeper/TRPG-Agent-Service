@@ -1142,6 +1142,28 @@ def _seeded_workspace() -> dict:
     return workspace
 
 
+def _workspace_with_scope_milestone() -> dict:
+    workspace = _seeded_workspace()
+    workspace["buildWorkspace"] = {
+        "confirmationLedgers": {
+            "scenario": {
+                "productType": "scenario",
+                "milestones": {
+                    "scope-budget": {
+                        "kind": "scope-budget",
+                        "status": "confirmed",
+                        "summary": "规模已确认",
+                        "sourceEventIds": ["sev_scope"],
+                        "appliesToDraftId": "draft_1",
+                    }
+                },
+                "requiredConfirmations": [],
+            }
+        }
+    }
+    return workspace
+
+
 def test_save_draft_section_replaces_top_level_section():
     tools = StageWorkspaceTools()
     workspace = _seeded_workspace()
@@ -1156,6 +1178,20 @@ def test_save_draft_section_replaces_top_level_section():
     assert latest["content"]["premise"] == "新的开场"
     assert latest["content"]["scenes"] == [{"title": "码头"}, {"title": "大厦"}]
     assert latest["title"] == "纽约之战"
+
+
+def test_save_draft_section_warns_when_later_section_crosses_open_gate():
+    tools = StageWorkspaceTools()
+    workspace = _workspace_with_scope_milestone()
+
+    result = tools.save_draft_section(
+        {"draftId": "draft_1", "sectionPath": "beats", "value": [{"id": "beat_1"}]},
+        workspace,
+    )
+
+    assert result["ok"] is True
+    assert result["warnings"][0]["warning"] == "gate_crossing"
+    assert result["warnings"][0]["milestone"] == "skeleton"
 
 
 def test_save_draft_section_edits_nested_list_path_and_appends():
