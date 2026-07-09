@@ -13,6 +13,7 @@ export interface ComposerProps {
   onContextsChange: (contexts: ComposerContext[]) => void;
   disabled?: boolean;
   readOnly?: boolean;
+  focusSignal?: number;
   autoContinueEnabled?: boolean;
   onAutoContinueEnabledChange?: (enabled: boolean) => void;
   onSubmit: (text: string, ctx: WorkbenchSendContext) => Promise<void> | void;
@@ -25,6 +26,7 @@ export default function Composer({
   onContextsChange,
   disabled = false,
   readOnly = false,
+  focusSignal = 0,
   autoContinueEnabled = true,
   onAutoContinueEnabledChange,
   onSubmit,
@@ -50,6 +52,12 @@ export default function Composer({
     textarea.style.height = "auto";
     textarea.style.height = `${Math.min(textarea.scrollHeight, maxComposerHeight())}px`;
   }, [text]);
+
+  useEffect(() => {
+    if (focusSignal > 0 && !readOnly) {
+      textareaRef.current?.focus();
+    }
+  }, [focusSignal, readOnly]);
 
   async function submit() {
     const trimmed = text.trim();
@@ -179,6 +187,9 @@ function contextLabel(context: ComposerContext): string {
   }
   if (context.kind === "material") {
     return workbenchCopy.chat.contextMaterial(context.title);
+  }
+  if (context.kind === "agenda") {
+    return workbenchCopy.chat.contextAgenda(context.title);
   }
   return workbenchCopy.chat.contextReview(context.title);
 }

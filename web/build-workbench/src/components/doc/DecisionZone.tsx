@@ -1,11 +1,22 @@
-import { HelpCircle } from "lucide-react";
+import { Check, HelpCircle, PencilLine } from "lucide-react";
 import { useEffect, useState } from "react";
 import { workbenchCopy } from "../../copy.ts";
-import type { ContentBlock, ProductType, ReviewBlock, ReviewDecisionLabel, SelectedOption, WorkbenchPreview } from "../../types";
+import type {
+  ContentBlock,
+  DecisionAgendaProjection,
+  ProductType,
+  ReviewBlock,
+  ReviewDecisionLabel,
+  SelectedOption,
+  WorkbenchPreview,
+} from "../../types";
 import {
+  agendaConfirmOption,
+  agendaProposedItems,
   candidatePickState,
   decisionItemsFromPreview,
   selectedOptionFromCandidate,
+  type AgendaProposedItem,
   type CandidateDecisionItem,
   type OpenQuestionsDecisionItem,
   type PickedCandidate,
@@ -16,9 +27,12 @@ import ReviewBadge from "./ReviewBadge.tsx";
 
 export interface DecisionZoneProps {
   preview: WorkbenchPreview;
+  agendaProjection?: DecisionAgendaProjection;
   busy?: boolean;
   readOnly?: boolean;
   onPickCandidate: (label: string, selectedOption: SelectedOption) => void;
+  onConfirmAgenda: (message: string, selectedOption: SelectedOption) => void;
+  onDiscussAgenda: (item: AgendaProposedItem) => void;
   onDiscussSection: (block: ContentBlock) => void;
   onDiscussReview: (review: ReviewBlock) => void;
   onAnswerOpenQuestions: (block: ContentBlock) => void;
@@ -31,15 +45,20 @@ export interface DecisionZoneProps {
 
 export default function DecisionZone({
   preview,
+  agendaProjection,
   busy = false,
   readOnly = false,
   onPickCandidate,
+  onConfirmAgenda,
+  onDiscussAgenda,
   onDiscussSection,
   onDiscussReview,
   onAnswerOpenQuestions,
   onDecision,
 }: DecisionZoneProps) {
   const items = decisionItemsFromPreview(preview);
+  const agendaItems = agendaProposedItems(agendaProjection);
+  const itemCount = items.length + agendaItems.length;
   const [pickedCandidate, setPickedCandidate] = useState<PickedCandidate | null>(null);
 
   useEffect(() => {
@@ -48,7 +67,7 @@ export default function DecisionZone({
     }
   }, [pickedCandidate, preview.contentBlocks]);
 
-  if (items.length === 0) {
+  if (itemCount === 0) {
     return null;
   }
 
@@ -57,9 +76,18 @@ export default function DecisionZone({
       <details open>
         <summary>
           <span>{workbenchCopy.doc.decisionZoneTitle}</span>
-          <em>{workbenchCopy.doc.decisionZoneCount(items.length)}</em>
+          <em>{workbenchCopy.doc.decisionZoneCount(itemCount)}</em>
         </summary>
         <div className="decision-zone-list">
+          {agendaItems.length > 0 && (
+            <AgendaProposedDecision
+              items={agendaItems}
+              busy={busy}
+              readOnly={readOnly}
+              onConfirmAgenda={onConfirmAgenda}
+              onDiscussAgenda={onDiscussAgenda}
+            />
+          )}
           {items.map((item) => {
             if (item.kind === "candidate-section") {
               return (
@@ -103,6 +131,53 @@ export default function DecisionZone({
         </div>
       </details>
     </section>
+  );
+}
+
+function AgendaProposedDecision({
+  items,
+  busy,
+  readOnly,
+  onConfirmAgenda,
+  onDiscussAgenda,
+}: {
+  items: AgendaProposedItem[];
+  busy: boolean;
+  readOnly: boolean;
+  onConfirmAgenda: (message: string, selectedOption: SelectedOption) => void;
+  onDiscussAgenda: (item: AgendaProposedItem) => void;
+}) {
+  const disabled = busy || readOnly;
+  return (
+    <article className="decision-item decision-agenda-proposed">
+      <header>
+        <strong>{workbenchCopy.doc.agendaProposedTitle}</strong>
+        <span>{workbenchCopy.doc.agendaProposedHint}</span>
+      </header>
+      <div className="agenda-proposed-list">
+        {items.map((item) => (
+          <article className="agenda-proposed-card" key={item.kind}>
+            <h3>{item.title}</h3>
+            <p>{item.summary || workbenchCopy.doc.agendaNoSummary}</p>
+            <div className="candidate-actions">
+              <button
+                type="button"
+                className="secondary-button"
+                disabled={disabled}
+                onClick={() => onConfirmAgenda(workbenchCopy.doc.agendaConfirmMessage(item.title), agendaConfirmOption(item))}
+              >
+                <Check aria-hidden="true" size={16} />
+                <span>{workbenchCopy.doc.agendaConfirm}</span>
+              </button>
+              <button type="button" className="secondary-button" disabled={disabled} onClick={() => onDiscussAgenda(item)}>
+                <PencilLine aria-hidden="true" size={16} />
+                <span>{workbenchCopy.doc.agendaRevise}</span>
+              </button>
+            </div>
+          </article>
+        ))}
+      </div>
+    </article>
   );
 }
 

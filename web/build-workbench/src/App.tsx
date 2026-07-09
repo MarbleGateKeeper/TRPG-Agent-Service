@@ -35,6 +35,7 @@ function WorkbenchRoute() {
   const [jumpTarget, setJumpTarget] = useState("");
   const [materialsDirty, setMaterialsDirty] = useState(false);
   const [restartBusy, setRestartBusy] = useState(false);
+  const [composerFocusSignal, setComposerFocusSignal] = useState(0);
 
   async function restartWorkbench() {
     if (restartBusy || !window.confirm(workbenchCopy.restartConfirm)) {
@@ -91,6 +92,7 @@ function WorkbenchRoute() {
           pendingLaunchIntent={pendingLaunchIntent}
           readOnly={readOnly}
           sending={workbench.sending}
+          focusSignal={composerFocusSignal}
           autoContinueEnabled={workbench.autoContinueEnabled}
           autoContinueActive={workbench.autoContinueActive}
           autoContinueRounds={workbench.autoContinueRounds}
@@ -121,6 +123,8 @@ function WorkbenchRoute() {
           onPickCandidate={(label, selectedOption) =>
             workbench.sendMessage(workbenchCopy.doc.pickCandidateMessage(label), { selectedOption })
           }
+          onConfirmAgenda={(message, selectedOption) => workbench.sendMessage(message, { selectedOption })}
+          onFocusComposer={() => setComposerFocusSignal((current) => current + 1)}
           onCreatePatch={workbench.createSectionPatch}
           onEditSectionConversational={(block, text) =>
             workbench.sendMessage(

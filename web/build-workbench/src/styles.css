@@ -1150,6 +1150,34 @@ button:disabled,
   padding: var(--sp-3);
 }
 
+.agenda-proposed-list {
+  display: grid;
+  gap: var(--sp-2);
+}
+
+.agenda-proposed-card {
+  border: var(--line-w) solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--paper-raised);
+  box-shadow: var(--shadow-paper);
+  padding: var(--sp-3);
+}
+
+.agenda-proposed-card h3 {
+  margin: 0 0 var(--sp-1);
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  line-height: 1.4;
+}
+
+.agenda-proposed-card p {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: var(--fs-caption);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
 .document-body {
   display: grid;
   min-height: 0;

@@ -16,6 +16,7 @@ export interface ConversationPaneProps {
   pendingLaunchIntent?: string;
   readOnly?: boolean;
   sending?: boolean;
+  focusSignal?: number;
   autoContinueEnabled?: boolean;
   autoContinueActive?: boolean;
   autoContinueRounds?: number;
@@ -37,6 +38,7 @@ export default function ConversationPane({
   pendingLaunchIntent = "",
   readOnly = false,
   sending = false,
+  focusSignal = 0,
   autoContinueEnabled = true,
   autoContinueActive = false,
   autoContinueRounds = 0,
@@ -127,6 +129,7 @@ export default function ConversationPane({
         onContextsChange={onContextsChange}
         disabled={optionsDisabled}
         readOnly={readOnly}
+        focusSignal={focusSignal}
         autoContinueEnabled={autoContinueEnabled}
         onAutoContinueEnabledChange={onAutoContinueEnabledChange}
         onSubmit={onSendMessage}

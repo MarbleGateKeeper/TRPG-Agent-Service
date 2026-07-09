@@ -1,5 +1,5 @@
 import { workbenchCopy } from "../../copy.ts";
-import type { ContentBlock, ReviewBlock, SelectedOption, WorkbenchPreview } from "../../types";
+import type { ContentBlock, DecisionAgendaProjection, ReviewBlock, SelectedOption, WorkbenchPreview } from "../../types";
 import {
   candidateEntriesFromBlock,
   isPendingReview,
@@ -27,6 +27,12 @@ export interface OpenQuestionsDecisionItem {
   id: string;
   title: string;
   block: ContentBlock;
+}
+
+export interface AgendaProposedItem {
+  kind: string;
+  title: string;
+  summary: string;
 }
 
 export type DecisionItem = CandidateDecisionItem | ReviewDecisionItem | OpenQuestionsDecisionItem;
@@ -104,5 +110,29 @@ export function selectedOptionFromCandidate(
     sourceTurnId: block.id,
     optionId: candidate.id ?? candidate.label,
     label: candidate.label,
+  };
+}
+
+export function agendaProposedItems(projection: DecisionAgendaProjection | null | undefined): AgendaProposedItem[] {
+  if (!projection) {
+    return [];
+  }
+  return projection.stages.flatMap((stage) =>
+    stage.items
+      .filter((item) => item.status === "proposed")
+      .map((item) => ({
+        kind: item.kind,
+        title: item.title,
+        summary: item.summary ?? "",
+      })),
+  );
+}
+
+export function agendaConfirmOption(item: Pick<AgendaProposedItem, "kind" | "title">): SelectedOption {
+  const anchor = `agenda:${item.kind}`;
+  return {
+    sourceTurnId: anchor,
+    optionId: anchor,
+    label: workbenchCopy.doc.agendaConfirmMessage(item.title),
   };
 }

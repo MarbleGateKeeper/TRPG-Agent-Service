@@ -16,6 +16,7 @@ import {
   sectionDisplayTitleFromBlock,
   sectionGroupsFromPreview,
 } from "./documentModel.ts";
+import type { AgendaProposedItem } from "./decisionModel.ts";
 import DecisionZone from "./DecisionZone.tsx";
 import JourneyStrip from "./JourneyStrip.tsx";
 import MaterialsTab from "./MaterialsTab.tsx";
@@ -39,6 +40,8 @@ export interface WorkspacePaneProps {
     productType?: ProductType,
   ) => Promise<void> | void;
   onPickCandidate: (label: string, selectedOption: SelectedOption) => void;
+  onConfirmAgenda: (message: string, selectedOption: SelectedOption) => void;
+  onFocusComposer?: () => void;
   onCreatePatch: (reviewBlockId: string, authorEditedMarkdown: string, productType?: ProductType) => Promise<void> | void;
   onEditSectionConversational: (block: ContentBlock, text: string) => Promise<void> | void;
   onUploadMaterial: (file: File) => Promise<MaterialItem>;
@@ -69,6 +72,8 @@ export default function WorkspacePane({
   onContextsChange,
   onReviewDecision,
   onPickCandidate,
+  onConfirmAgenda,
+  onFocusComposer,
   onCreatePatch,
   onEditSectionConversational,
   onUploadMaterial,
@@ -130,6 +135,11 @@ export default function WorkspacePane({
     onContextsChange((current) => addContext(current, { kind: "section", title: sectionDisplayTitleFromBlock(block) }));
   }
 
+  function addAgendaContext(item: AgendaProposedItem) {
+    onContextsChange((current) => addContext(current, { kind: "agenda", id: item.kind, title: item.title }));
+    onFocusComposer?.();
+  }
+
   return (
     <div className="workspace-pane">
       <div className="workspace-tabs" role="tablist" aria-label={workbenchCopy.workspacePlaceholder}>
@@ -159,9 +169,12 @@ export default function WorkspacePane({
           />
           <DecisionZone
             preview={preview}
+            agendaProjection={decisionAgendaForProduct(preview)}
             busy={busy}
             readOnly={readOnly}
             onPickCandidate={onPickCandidate}
+            onConfirmAgenda={onConfirmAgenda}
+            onDiscussAgenda={addAgendaContext}
             onDiscussSection={addSectionContext}
             onDiscussReview={(review) =>
               onContextsChange((current) => addContext(current, { kind: "review", id: review.id, title: review.title }))
@@ -240,8 +253,15 @@ function addContext(contexts: ComposerContext[], next: ComposerContext): Compose
 }
 
 function contextKey(context: ComposerContext): string {
-  if (context.kind === "material" || context.kind === "review") {
+  if (context.kind === "material" || context.kind === "review" || context.kind === "agenda") {
     return `${context.kind}:${context.id}`;
   }
   return `${context.kind}:${context.title}`;
+}
+
+function decisionAgendaForProduct(preview: WorkbenchPreview) {
+  const productType = preview.readiness.productType ?? preview.activeProductTypes[0] ?? "scenario";
+  return preview.ledgers.decisionAgendas?.[productType]
+    ?? preview.ledgers.decisionAgendas?.scenario
+    ?? Object.values(preview.ledgers.decisionAgendas ?? {})[0];
 }

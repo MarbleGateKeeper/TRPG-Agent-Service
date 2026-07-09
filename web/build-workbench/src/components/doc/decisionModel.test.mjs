@@ -165,3 +165,44 @@ test("candidate card selections carry the candidate section source, option id, a
     label: "观景者之路",
   });
 });
+
+test("agendaProposedItems extracts proposed agenda defaults across stages", async () => {
+  const { agendaProposedItems } = await import("./decisionModel.ts");
+  const projection = {
+    productType: "scenario",
+    progress: { decided: 1, visible: 3 },
+    stages: [
+      {
+        stage: "foundations",
+        title: "奠基",
+        items: [
+          { kind: "rules-track", title: "规则两轨", status: "proposed", summary: "默认:轻规则自由叙事", source: "agenda" },
+          { kind: "player-count", title: "游玩人数", status: "open", source: "agenda" },
+        ],
+      },
+      {
+        stage: "beats-details",
+        title: "细节",
+        items: [
+          { kind: "background-packaging", title: "背景是否拆包", status: "proposed", summary: "默认:内联保留", source: "agenda" },
+          { kind: "beats-details", title: "节拍细节", status: "decided", source: "ledger" },
+        ],
+      },
+    ],
+  };
+
+  assert.deepEqual(agendaProposedItems(projection), [
+    { kind: "rules-track", title: "规则两轨", summary: "默认:轻规则自由叙事" },
+    { kind: "background-packaging", title: "背景是否拆包", summary: "默认:内联保留" },
+  ]);
+});
+
+test("agendaConfirmOption uses agenda selectedOption anchors", async () => {
+  const { agendaConfirmOption } = await import("./decisionModel.ts");
+
+  assert.deepEqual(agendaConfirmOption({ kind: "rules-track", title: "规则两轨", summary: "默认:轻规则自由叙事" }), {
+    sourceTurnId: "agenda:rules-track",
+    optionId: "agenda:rules-track",
+    label: "我确认议程项《规则两轨》按当前默认执行",
+  });
+});
