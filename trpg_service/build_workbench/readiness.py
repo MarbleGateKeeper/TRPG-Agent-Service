@@ -7,6 +7,7 @@ from zipfile import ZipFile
 from sqlalchemy import select
 
 from trpg_service.artifact_packages import ArtifactPackageError, ArtifactPackageReader
+from trpg_service.build_workbench.decision_agenda import decision_agenda_projection
 from trpg_service.build_workbench.playability import playability_readiness
 from trpg_service.build_workbench.seal_policy import BuildSealPolicy
 from trpg_service.build_workbench.workspace_view import latest_product_drafts
@@ -50,6 +51,7 @@ def build_workbench_readiness(
         "ready": not blockers,
         "productType": product_type,
         "blockers": blockers,
+        "warnings": _agenda_readiness_warnings(workspace, product_type),
         "counts": counts,
         "materials": material_summary,
         "playability": playability["playability"],
@@ -413,6 +415,27 @@ def _material_readiness(workspace: dict) -> tuple[dict, list[dict]]:
         {"expired": expired, "unverifiedArtifacts": unverified_artifacts},
         blockers,
     )
+
+
+def _agenda_readiness_warnings(workspace: dict, product_type: str) -> list[dict]:
+    projection = decision_agenda_projection(workspace, product_type)
+    warnings = []
+    for stage in projection["stages"]:
+        for item in stage["items"]:
+            status = item.get("status")
+            if status not in {"open", "proposed"}:
+                continue
+            warnings.append(
+                {
+                    "reason": "agenda_open_item",
+                    "productType": product_type,
+                    "kind": item.get("kind"),
+                    "status": status,
+                    "stage": stage.get("stage"),
+                    "title": item.get("title"),
+                }
+            )
+    return warnings
 
 
 def _extend_unique_blockers(

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 
+from trpg_service.build_workbench.decision_agenda import decision_agenda_projection
 from trpg_service.build_workbench.workspace_view import (
     PRODUCT_TYPES,
     latest_product_drafts,
@@ -116,7 +117,7 @@ def build_workbench_preview(stage_session_id, workspace, events) -> dict:
             metadata_by_id=metadata_by_id,
         ),
         "versions": versions,
-        "ledgers": _redact_internal_paths(_ledgers(workbench, workspace_build)),
+        "ledgers": _redact_internal_paths(_ledgers(workbench, workspace)),
         "readiness": _redact_internal_paths(_readiness(workbench, workspace_build)),
     }
 
@@ -389,8 +390,9 @@ def _manifest_summary(metadata: dict) -> dict:
     return _redact_internal_paths(summary or manifest)
 
 
-def _ledgers(build_workbench: dict, build_workspace: dict) -> dict:
+def _ledgers(build_workbench: dict, workspace: dict) -> dict:
     ledgers: dict = {}
+    build_workspace = _dict_value(workspace.get("buildWorkspace"))
     workbench_ledgers = build_workbench.get("ledgers")
     if isinstance(workbench_ledgers, dict):
         ledgers.update(deepcopy(workbench_ledgers))
@@ -400,7 +402,30 @@ def _ledgers(build_workbench: dict, build_workspace: dict) -> dict:
     confirmation_ledgers = build_workspace.get("confirmationLedgers")
     if isinstance(confirmation_ledgers, dict):
         ledgers["confirmationLedgers"] = deepcopy(confirmation_ledgers)
+    product_types = _decision_agenda_product_types(workspace)
+    if product_types:
+        ledgers["decisionAgendas"] = {
+            product_type: decision_agenda_projection(workspace, product_type)
+            for product_type in product_types
+        }
     return ledgers
+
+
+def _decision_agenda_product_types(workspace: dict) -> list[str]:
+    product_types = ["scenario"]
+    latest_drafts = latest_product_drafts(workspace)
+    product_types.extend(
+        product_type for product_type in PRODUCT_TYPES if product_type in latest_drafts
+    )
+    build_workspace = _dict_value(workspace.get("buildWorkspace"))
+    agendas = build_workspace.get("decisionAgendas")
+    if isinstance(agendas, dict):
+        product_types.extend(
+            product_type.strip()
+            for product_type in agendas
+            if isinstance(product_type, str) and product_type.strip()
+        )
+    return list(dict.fromkeys(product_types))
 
 
 def _readiness(build_workbench: dict, build_workspace: dict) -> dict:

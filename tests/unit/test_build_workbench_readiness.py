@@ -848,6 +848,39 @@ def test_readiness_blocks_missing_build_confirmations_and_canon_fidelity():
     } in readiness["blockers"]
 
 
+def test_readiness_reports_open_and_proposed_agenda_items_as_warnings():
+    workspace = {
+        "buildWorkspace": {
+            "decisionAgendas": {
+                "scenario": {
+                    "rules-track": {
+                        "status": "proposed",
+                        "summary": "默认:轻规则自由叙事",
+                    },
+                    "generation-tier": {
+                        "status": "deferred",
+                        "summary": "作者稍后决定",
+                    },
+                }
+            }
+        }
+    }
+
+    readiness = build_workbench_readiness(workspace, "scenario")
+
+    warnings = [
+        warning
+        for warning in readiness["warnings"]
+        if warning.get("reason") == "agenda_open_item"
+    ]
+    by_kind = {warning["kind"]: warning for warning in warnings}
+    assert by_kind["intent-anchor"]["status"] == "open"
+    assert by_kind["rules-track"]["status"] == "proposed"
+    assert "review-export" not in by_kind
+    assert "generation-tier" not in by_kind
+    assert all(warning["productType"] == "scenario" for warning in warnings)
+
+
 def test_readiness_missing_build_confirmation_blockers_include_kind():
     draft = _scenario_draft(
         {"premise": "The vault is awake."},

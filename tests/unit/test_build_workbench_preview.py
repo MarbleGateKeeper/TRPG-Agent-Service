@@ -150,6 +150,52 @@ def test_preview_projects_scenario_background_rule_drafts():
     ]
 
 
+def test_preview_includes_decision_agenda_projections_for_active_and_overlay_products():
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_scn_1",
+                "draftType": "scenario",
+                "version": 1,
+                "content": {"meta": {"title": "Dragon Senate"}},
+            },
+            {
+                "id": "draft_bg_1",
+                "draftType": "background-package",
+                "version": 1,
+                "content": {"meta": {"title": "Old City"}},
+            },
+        ],
+        "buildWorkspace": {
+            "decisionAgendas": {
+                "rule-package": {
+                    "rule-package-input-scope": {
+                        "status": "proposed",
+                        "summary": "默认:只覆盖风险骰",
+                    }
+                }
+            }
+        },
+    }
+
+    preview = build_workbench_preview("stg_sample", workspace, [])
+
+    agendas = preview["ledgers"]["decisionAgendas"]
+    assert set(agendas) == {"scenario", "background-package", "rule-package"}
+    scenario_kinds = {
+        item["kind"]
+        for stage in agendas["scenario"]["stages"]
+        for item in stage["items"]
+    }
+    assert "rules-track" in scenario_kinds
+    rule_items = {
+        item["kind"]: item
+        for stage in agendas["rule-package"]["stages"]
+        for item in stage["items"]
+    }
+    assert rule_items["rule-package-input-scope"]["status"] == "proposed"
+
+
 def test_preview_keeps_last_same_version_draft_projection():
     workspace = {
         "draftVersions": [
