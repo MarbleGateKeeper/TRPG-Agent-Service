@@ -10,10 +10,10 @@ test("backend decision agenda catalog entries carry Chinese titles", () => {
     "utf8",
   );
   const scenarioBody = source.match(
-    /SCENARIO_DECISION_CATALOG = \((?<body>[\s\S]*?)\n\)\n\n_PACKAGE_TITLES/,
+    /SCENARIO_DECISION_CATALOG = \((?<body>[\s\S]*?)\r?\n\)\r?\n\r?\n_PACKAGE_TITLES/,
   )?.groups?.body;
   assert.ok(scenarioBody, "SCENARIO_DECISION_CATALOG not found");
-  const scenarioEntries = [...scenarioBody.matchAll(/\{\n(?<entry>[\s\S]*?)\n    \}/g)]
+  const scenarioEntries = [...scenarioBody.matchAll(/\{\r?\n(?<entry>[\s\S]*?)\r?\n    \}/g)]
     .map((match) => match.groups.entry)
     .filter((entry) => entry.includes('"kind":'));
   assert.ok(scenarioEntries.length >= 17, "scenario catalog entries not found");
@@ -22,7 +22,7 @@ test("backend decision agenda catalog entries carry Chinese titles", () => {
     assert.ok(title && /[\u4e00-\u9fff]/.test(title), `missing Chinese title in ${entry}`);
   }
 
-  const packageTitleBody = source.match(/_PACKAGE_TITLES = \{(?<body>[\s\S]*?)\n\}/)?.groups?.body;
+  const packageTitleBody = source.match(/_PACKAGE_TITLES = \{(?<body>[\s\S]*?)\r?\n\}/)?.groups?.body;
   assert.ok(packageTitleBody, "_PACKAGE_TITLES not found");
   const packageTitles = [...packageTitleBody.matchAll(/"[^"]+":\s*"(?<title>[^"]+)"/g)].map(
     (match) => match.groups.title,

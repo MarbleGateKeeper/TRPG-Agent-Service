@@ -76,9 +76,12 @@ def test_campaign_schema_accepts_minimal_camp_and_rejects_extras(tmp_path: Path)
 
     ok_result = bridge.validate_json_payload(_minimal_camp(), schema="campaign")
     _assert_schema_resolved(ok_result)
-    assert ok_result["ok"] is True, ok_result
+    assert ok_result["execution"] == "completed", ok_result
+    assert ok_result["passed"] is True, ok_result
 
     extra = dict(_minimal_camp())
     extra["extraTopLevel"] = {}
     bad_result = bridge.validate_json_payload(extra, schema="campaign")
-    assert bad_result["ok"] is False, bad_result
+    assert bad_result["execution"] == "completed", bad_result
+    assert bad_result["passed"] is False, bad_result
+    assert bad_result["errorCount"] > 0, bad_result

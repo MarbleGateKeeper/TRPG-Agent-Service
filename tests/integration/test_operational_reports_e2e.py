@@ -235,7 +235,6 @@ def _insert_blocked_build(session):
         "summary": "Confirmed.",
         "sourceEventIds": ["evt_build_confirmed"],
         "appliesToDraftId": draft_id,
-        "appliesToDraftVersion": draft_version,
     }
     session.add(
         StageSessionRecord(

@@ -1,21 +1,26 @@
-import type { TurnView } from "../types";
+import type { TaskView } from "../types";
 
 export interface PollingState {
-  turn: TurnView | null;
+  task: TaskView | null;
   consecutiveErrors: number;
   unstable: boolean;
   done: boolean;
 }
 
-export const idlePolling: PollingState = { turn: null, consecutiveErrors: 0, unstable: false, done: true };
+export const idlePolling: PollingState = { task: null, consecutiveErrors: 0, unstable: false, done: true };
 
-export function startPolling(turnId: string): PollingState {
-  return { turn: { turnId, status: "running", steps: [] }, consecutiveErrors: 0, unstable: false, done: false };
+export function startPolling(rootTurnId: string): PollingState {
+  return {
+    task: { rootTurnId, status: "running", steps: [], recentCompleted: [] },
+    consecutiveErrors: 0,
+    unstable: false,
+    done: false,
+  };
 }
 
-export function applyPollSuccess(state: PollingState, turn: TurnView): PollingState {
-  const done = turn.status !== "running";
-  return { turn, consecutiveErrors: 0, unstable: false, done };
+export function applyPollSuccess(state: PollingState, task: TaskView): PollingState {
+  const done = task.status !== "running" && task.status !== "pausing";
+  return { task, consecutiveErrors: 0, unstable: false, done };
 }
 
 export function applyPollFailure(state: PollingState): PollingState {

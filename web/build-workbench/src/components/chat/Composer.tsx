@@ -14,8 +14,8 @@ export interface ComposerProps {
   disabled?: boolean;
   readOnly?: boolean;
   focusSignal?: number;
-  autoContinueEnabled?: boolean;
-  onAutoContinueEnabledChange?: (enabled: boolean) => void;
+  pendingAttentionTitle?: string;
+  onClearPendingAttention?: () => void;
   onSubmit: (text: string, ctx: WorkbenchSendContext) => Promise<void> | void;
   onUploadMaterial: (file: File) => Promise<MaterialItem>;
 }
@@ -27,8 +27,8 @@ export default function Composer({
   disabled = false,
   readOnly = false,
   focusSignal = 0,
-  autoContinueEnabled = true,
-  onAutoContinueEnabledChange,
+  pendingAttentionTitle = "",
+  onClearPendingAttention,
   onSubmit,
   onUploadMaterial,
 }: ComposerProps) {
@@ -102,6 +102,21 @@ export default function Composer({
         void submit();
       }}
     >
+      {pendingAttentionTitle && (
+        <div className="context-chips attention-context">
+          <span className="context-chip">
+            {workbenchCopy.chat.contextAttention(pendingAttentionTitle)}
+            <button
+              type="button"
+              aria-label={workbenchCopy.chat.removeContext}
+              title={workbenchCopy.chat.removeContext}
+              onClick={onClearPendingAttention}
+            >
+              <X aria-hidden="true" size={14} />
+            </button>
+          </span>
+        </div>
+      )}
       {contexts.length > 0 && (
         <div className="context-chips">
           {contexts.map((context, index) => (
@@ -117,20 +132,6 @@ export default function Composer({
               </button>
             </span>
           ))}
-        </div>
-      )}
-      {onAutoContinueEnabledChange && (
-        <div className="composer-toolbar">
-          <label className="composer-toggle" title={workbenchCopy.chat.autoContinueSwitchTitle}>
-            <input
-              type="checkbox"
-              checked={autoContinueEnabled}
-              disabled={readOnly}
-              onChange={(event) => onAutoContinueEnabledChange(event.currentTarget.checked)}
-            />
-            <span className="composer-toggle-switch" aria-hidden="true" />
-            <span>{workbenchCopy.chat.autoContinueSwitch}</span>
-          </label>
         </div>
       )}
       <div className="composer-row">
@@ -187,9 +188,6 @@ function contextLabel(context: ComposerContext): string {
   }
   if (context.kind === "material") {
     return workbenchCopy.chat.contextMaterial(context.title);
-  }
-  if (context.kind === "agenda") {
-    return workbenchCopy.chat.contextAgenda(context.title);
   }
   return workbenchCopy.chat.contextReview(context.title);
 }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { fetchTurn } from "../api/turns.ts";
-import type { TurnView } from "../types";
+import { fetchTask } from "../api/turns.ts";
+import type { TaskView } from "../types";
 import {
   applyPollFailure,
   applyPollSuccess,
@@ -9,7 +9,7 @@ import {
   startPolling,
 } from "./turnPolling.ts";
 
-export function useTurnPolling(turnId: string | null, onTerminal: (turn: TurnView) => void): PollingState {
+export function useTurnPolling(rootTurnId: string | null, onTerminal: (task: TaskView) => void): PollingState {
   const [state, setState] = useState<PollingState>(idlePolling);
   const onTerminalRef = useRef(onTerminal);
   const stateRef = useRef<PollingState>(idlePolling);
@@ -19,30 +19,30 @@ export function useTurnPolling(turnId: string | null, onTerminal: (turn: TurnVie
   }, [onTerminal]);
 
   useEffect(() => {
-    if (!turnId) {
+    if (!rootTurnId) {
       setState(idlePolling);
       return undefined;
     }
 
     let cancelled = false;
     let timer: number | undefined;
-    const pollingTurnId = turnId;
+    const pollingRootTurnId = rootTurnId;
 
-    const initial = startPolling(pollingTurnId);
+    const initial = startPolling(pollingRootTurnId);
     stateRef.current = initial;
     setState(initial);
 
     async function poll() {
       try {
-        const turn = await fetchTurn(pollingTurnId);
+        const task = await fetchTask(pollingRootTurnId);
         if (cancelled) {
           return;
         }
-        const next = applyPollSuccess(stateRef.current, turn);
+        const next = applyPollSuccess(stateRef.current, task);
         stateRef.current = next;
         setState(next);
         if (next.done) {
-          onTerminalRef.current(turn);
+          onTerminalRef.current(task);
           return;
         }
       } catch {
@@ -64,7 +64,7 @@ export function useTurnPolling(turnId: string | null, onTerminal: (turn: TurnVie
         window.clearTimeout(timer);
       }
     };
-  }, [turnId]);
+  }, [rootTurnId]);
 
   return state;
 }

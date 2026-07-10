@@ -4,8 +4,8 @@ import path from "node:path";
 import test from "node:test";
 import { apiErrorMessage, blockerLabel } from "./copy.ts";
 
-test("apiErrorMessage maps turn_in_progress to a waiting hint", () => {
-  const message = apiErrorMessage("409 turn_in_progress");
+test("apiErrorMessage maps task_in_progress to a waiting hint", () => {
+  const message = apiErrorMessage("409 task_in_progress");
   assert.ok(message.includes("正在处理"), message);
   assert.ok(!message.includes("维护者"), message);
 });

@@ -981,7 +981,7 @@ def test_build_preseal_policy_still_accepts_legacy_scenario_milestones():
     assert result is None or result["reason"] != "missing_build_milestone_confirmation"
 
 
-def test_build_preseal_policy_accepts_stale_scenario_milestone_versions():
+def test_build_preseal_policy_accepts_scenario_milestones_after_version_changes():
     from trpg_service.stage_sessions.build_bundle_preseal import BuildPresealPolicy
 
     draft = {
@@ -991,13 +991,37 @@ def test_build_preseal_policy_accepts_stale_scenario_milestone_versions():
         "content": workbench_scenario_draft(),
     }
     ledger = build_confirmation_ledger()
-    for confirmation in ledger["milestones"].values():
-        confirmation["appliesToDraftVersion"] = 2
     workspace = {"buildWorkspace": {"confirmationLedger": ledger}}
 
     result = BuildPresealPolicy().scenario_confirmation_error(draft, workspace)
 
     assert result is None
+
+
+def test_build_confirmation_validity_is_bound_to_draft_id_not_version():
+    from trpg_service.stage_sessions.build_bundle_preseal import BuildPresealPolicy
+
+    confirmation = {
+        "kind": "rules-full-mechanics",
+        "status": "confirmed",
+        "summary": "Use free narration with full mechanics.",
+        "appliesToDraftId": "draft-scenario",
+        "sourceEventIds": ["sev_author_choice"],
+    }
+    policy = BuildPresealPolicy()
+
+    assert policy.valid_build_confirmation(
+        confirmation,
+        draft_id="draft-scenario",
+    )
+    assert not policy.valid_build_confirmation(
+        confirmation,
+        draft_id="draft-replacement",
+    )
+    assert not policy.valid_build_confirmation(
+        {**confirmation, "status": "open"},
+        draft_id="draft-scenario",
+    )
 
 
 def test_seal_scenario_rejects_unconfirmed_review_blocks(tmp_path):

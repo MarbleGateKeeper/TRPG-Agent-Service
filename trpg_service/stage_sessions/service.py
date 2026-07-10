@@ -39,7 +39,8 @@ from trpg_service.stage_sessions.store import (
 )
 from trpg_service.stage_sessions.tool_registry import default_stage_allowlists
 from trpg_service.stage_sessions.tool_results import (
-    normalized_tool_status,
+    normalized_tool_result,
+    player_visible_tool_result,
     safe_tool_exception_payload,
 )
 from trpg_service.stage_sessions.tool_runner import (
@@ -803,6 +804,7 @@ class StageSessionService:
         result: StageToolResult,
         state: StageSessionCallState,
     ) -> None:
+        visible_result = player_visible_tool_result(result.tool, result.payload)
         payload_reason = (
             result.payload.get("reason") if isinstance(result.payload, dict) else None
         )
@@ -823,7 +825,10 @@ class StageSessionService:
             "requestId": result.request_id,
             "status": result.status,
             "payload": result.payload,
+            "playerVisible": visible_result is not None,
         }
+        if visible_result is not None:
+            event.update(visible_result)
         self.events.append(event)
         state.recent_events.append(
             recent_event_prompt_view(
@@ -837,17 +842,17 @@ class StageSessionService:
             )
         )
         state.recent_events = state.recent_events[-self.recent_event_limit :]
-        self._persist_event(
-            stage_session_id,
-            "tool-result",
-            {
-                "stage": stage,
-                "tool": result.tool,
-                "requestId": result.request_id,
-                "status": result.status,
-                "payload": result.payload,
-            },
-        )
+        persisted = {
+            "stage": stage,
+            "tool": result.tool,
+            "requestId": result.request_id,
+            "status": result.status,
+            "payload": result.payload,
+            "playerVisible": visible_result is not None,
+        }
+        if visible_result is not None:
+            persisted.update(visible_result)
+        self._persist_event(stage_session_id, "tool-result", persisted)
 
     def _record_tool_parse_failure(
         self,
@@ -931,10 +936,15 @@ class StageSessionService:
                 status="error",
                 payload=safe_tool_exception_payload(error),
             )
+        normalized = normalized_tool_result(payload)
         return StageToolResult(
             tool=request.tool,
             request_id=request.id,
-            status=normalized_tool_status(payload),
+            status=(
+                "error"
+                if normalized["executionStatus"] == "failed"
+                else "ok"
+            ),
             payload=payload,
         )
 

@@ -22,19 +22,28 @@ class BuildWorkbenchSessionRunner:
         selected_patch_proposal_id: str | None = None,
         selected_material_ids: list[str] | None = None,
         selected_option: dict | None = None,
+        attention_ref: dict | None = None,
         pasted_material_id: str | None = None,
         correlation_id: str | None = None,
         message_id: str | None = None,
+        internal_continuation: bool = False,
+        internal_reconciliation: bool = False,
     ) -> StageSessionResult:
         raw = {
             "source": "build-workbench",
             "selectedReviewBlockId": selected_review_block_id,
             "selectedMaterialIds": selected_material_ids,
         }
+        if internal_continuation:
+            raw["internalContinuation"] = True
+        if internal_reconciliation:
+            raw["internalReconciliation"] = True
         if selected_patch_proposal_id is not None:
             raw["selectedPatchProposalId"] = selected_patch_proposal_id
         if selected_option is not None:
             raw["selectedOption"] = selected_option
+        if attention_ref is not None:
+            raw["attentionRef"] = attention_ref
         if pasted_material_id is not None:
             raw["pastedMaterialId"] = pasted_material_id
         if correlation_id is not None:

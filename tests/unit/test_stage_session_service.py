@@ -18,6 +18,10 @@ from trpg_service.stage_sessions.build_bundle_preseal import (
 from trpg_service.stage_sessions.profile_tools import StageProfileTools
 from trpg_service.stage_sessions.profiles import StageProfileProvider
 from trpg_service.stage_sessions.service import InMemoryStageSessionService
+from trpg_service.stage_sessions.tool_results import (
+    normalized_tool_result,
+    player_visible_tool_result,
+)
 from trpg_service.stage_sessions.types import StageInbound
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.models import StageSessionRecord
@@ -786,6 +790,29 @@ async def test_tool_payload_ok_false_becomes_error_status():
     [event] = [event for event in service.events if event["kind"] == "tool-result"]
     assert event["status"] == "error"
     assert event["payload"]["reason"] == "draft_validation_failed"
+
+
+def test_normalized_tool_result_separates_execution_from_business_outcome():
+    assert normalized_tool_result(
+        {
+            "ok": True,
+            "outcome": "needs-work",
+            "detail": "发现 68 项待修复",
+        }
+    ) == {
+        "executionStatus": "completed",
+        "outcome": "needs-work",
+        "detail": "发现 68 项待修复",
+    }
+    assert normalized_tool_result({"ok": False, "reason": "draft_not_found"})[
+        "executionStatus"
+    ] == "failed"
+
+
+def test_control_tool_results_are_not_player_visible():
+    assert player_visible_tool_result("tool_budget", {"ok": False}) is None
+    assert player_visible_tool_result("final_text_retry", {"ok": False}) is None
+    assert player_visible_tool_result("conversation_memory_guard", {"ok": False}) is None
 
 
 async def test_tool_result_log_includes_reason_without_payload_secret(caplog):

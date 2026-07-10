@@ -98,12 +98,11 @@ def test_record_build_confirmation_stores_milestone_confirmation():
         "milestones": {
             "scope_budget": {
                 "kind": "scope_budget",
-                "status": "accepted",
-                "summary": "Author accepted a compact three-session scope.",
-                "appliesToDraftId": "draft_scn_1",
-                "appliesToDraftVersion": 2,
-                "sourceEventIds": ["sev_1"],
-            }
+                    "status": "accepted",
+                    "summary": "Author accepted a compact three-session scope.",
+                    "appliesToDraftId": "draft_scn_1",
+                    "sourceEventIds": ["sev_1"],
+                }
         },
         "requiredConfirmations": [],
         "clearanceItems": [],
@@ -585,3 +584,45 @@ def test_record_build_confirmation_errors_include_usage_hint():
     assert missing_sources["ok"] is False
     assert missing_sources["reason"] == "missing_source_event_ids"
     assert "sourceEventIds" in missing_sources["hint"]
+
+
+def test_record_build_confirmation_replaces_kind_and_drops_draft_version():
+    tools = StageBuildLedgerTools()
+    workspace = {}
+    base = {
+        "productType": "scenario",
+        "category": "required",
+        "kind": "difficulty-presets",
+        "draftId": "draft-scenario",
+    }
+
+    tools.record_build_confirmation(
+        {
+            **base,
+            "draftVersion": 15,
+            "status": "confirmed",
+            "summary": "Use standard difficulty presets.",
+            "sourceEventIds": ["sev_confirm"],
+        },
+        workspace,
+    )
+    result = tools.record_build_confirmation(
+        {
+            **base,
+            "draftVersion": 58,
+            "status": "open",
+            "summary": "Revisit difficulty presets.",
+            "sourceEventIds": ["sev_reopen"],
+        },
+        workspace,
+    )
+
+    assert result["confirmationLedger"]["requiredConfirmations"] == [
+        {
+            "kind": "difficulty-presets",
+            "status": "open",
+            "summary": "Revisit difficulty presets.",
+            "appliesToDraftId": "draft-scenario",
+            "sourceEventIds": ["sev_reopen"],
+        }
+    ]

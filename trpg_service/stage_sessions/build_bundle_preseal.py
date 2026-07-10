@@ -219,7 +219,6 @@ class BuildPresealPolicy:
         workspace: dict,
     ) -> dict | None:
         draft_id = draft.get("id")
-        draft_version = draft.get("version")
         ledger = self.confirmation_ledger(workspace, product_type="scenario")
         if ledger is None:
             return {
@@ -243,12 +242,10 @@ class BuildPresealPolicy:
             if not self.valid_build_confirmation(
                 confirmation,
                 draft_id=draft_id,
-                draft_version=None,
             ):
                 stale = self.stale_confirmation_error(
                     confirmation,
                     draft_id=draft_id,
-                    draft_version=None,
                 )
                 if stale is not None:
                     return stale
@@ -264,12 +261,10 @@ class BuildPresealPolicy:
             if not self.valid_build_confirmation(
                 confirmation,
                 draft_id=draft_id,
-                draft_version=draft_version,
             ):
                 stale = self.stale_confirmation_error(
                     confirmation,
                     draft_id=draft_id,
-                    draft_version=draft_version,
                 )
                 if stale is not None:
                     return stale
@@ -331,7 +326,6 @@ class BuildPresealPolicy:
         required_confirmations: tuple[str, ...],
     ) -> dict | None:
         draft_id = draft.get("id")
-        draft_version = draft.get("version")
         ledger = self.confirmation_ledger(workspace, product_type=product_type)
         if ledger is None:
             return {
@@ -352,12 +346,10 @@ class BuildPresealPolicy:
             if not self.valid_build_confirmation(
                 confirmation,
                 draft_id=draft_id,
-                draft_version=draft_version,
             ):
                 stale = self.stale_confirmation_error(
                     confirmation,
                     draft_id=draft_id,
-                    draft_version=draft_version,
                 )
                 if stale is not None:
                     return stale
@@ -404,7 +396,6 @@ class BuildPresealPolicy:
                 draft=draft,
                 missing_reason="missing_build_milestone_confirmation",
                 milestone=canonical_milestone,
-                ignore_draft_version=True,
             )
             if blocker is not None:
                 blockers.append(blocker)
@@ -585,15 +576,10 @@ class BuildPresealPolicy:
         confirmation,
         *,
         draft_id,
-        draft_version,
     ) -> bool:
         if not isinstance(confirmation, dict):
             return False
-        if self.stale_confirmation_error(
-            confirmation,
-            draft_id=draft_id,
-            draft_version=draft_version,
-        ) is not None:
+        if _text(confirmation.get("appliesToDraftId")) != draft_id:
             return False
         status = _normalized_status(confirmation.get("status"))
         if status not in BUILD_CONFIRMATION_DONE_STATUSES:
@@ -609,33 +595,16 @@ class BuildPresealPolicy:
         confirmation,
         *,
         draft_id,
-        draft_version,
     ) -> dict | None:
         if not isinstance(confirmation, dict):
             return None
-        confirmation_draft_id = _text(confirmation.get("appliesToDraftId")) or _text(
-            confirmation.get("draftId")
-        )
+        confirmation_draft_id = _text(confirmation.get("appliesToDraftId"))
         if confirmation_draft_id is not None and confirmation_draft_id != draft_id:
             return {
                 "ok": False,
                 "reason": "stale_build_confirmation",
                 "draftId": draft_id,
                 "confirmationDraftId": confirmation_draft_id,
-            }
-        confirmation_version = confirmation.get("appliesToDraftVersion")
-        if confirmation_version is None:
-            confirmation_version = confirmation.get("draftVersion")
-        if (
-            isinstance(confirmation_version, int)
-            and isinstance(draft_version, int)
-            and confirmation_version != draft_version
-        ):
-            return {
-                "ok": False,
-                "reason": "stale_build_confirmation",
-                "draftId": draft_id,
-                "confirmationDraftVersion": confirmation_version,
             }
         return None
 
@@ -707,13 +676,10 @@ class BuildPresealPolicy:
         missing_reason: str,
         milestone: str | None = None,
         confirmation_kind: str | None = None,
-        ignore_draft_version: bool = False,
     ) -> dict | None:
-        draft_version = None if ignore_draft_version else draft.get("version")
         if self.valid_build_confirmation(
             confirmation,
             draft_id=draft.get("id"),
-            draft_version=draft_version,
         ):
             return None
         stale = self.stale_confirmation_blocker(
@@ -722,7 +688,6 @@ class BuildPresealPolicy:
             draft=draft,
             milestone=milestone,
             confirmation_kind=confirmation_kind,
-            ignore_draft_version=ignore_draft_version,
         )
         if stale is not None:
             return stale
@@ -749,15 +714,11 @@ class BuildPresealPolicy:
         draft: dict,
         milestone: str | None = None,
         confirmation_kind: str | None = None,
-        ignore_draft_version: bool = False,
     ) -> dict | None:
         if not isinstance(confirmation, dict):
             return None
         draft_id = draft.get("id")
-        draft_version = None if ignore_draft_version else draft.get("version")
-        confirmation_draft_id = _text(confirmation.get("appliesToDraftId")) or _text(
-            confirmation.get("draftId")
-        )
+        confirmation_draft_id = _text(confirmation.get("appliesToDraftId"))
         blocker = {
             "reason": "stale_build_confirmation",
             "productType": product_type,
@@ -774,17 +735,6 @@ class BuildPresealPolicy:
             blocker["status"] = confirmation.get("status")
             return blocker
 
-        confirmation_version = confirmation.get("appliesToDraftVersion")
-        if confirmation_version is None:
-            confirmation_version = confirmation.get("draftVersion")
-        if (
-            isinstance(confirmation_version, int)
-            and isinstance(draft_version, int)
-            and confirmation_version != draft_version
-        ):
-            blocker["confirmationDraftVersion"] = confirmation_version
-            blocker["status"] = confirmation.get("status")
-            return blocker
         return None
 
     def clearance_item_blockers(

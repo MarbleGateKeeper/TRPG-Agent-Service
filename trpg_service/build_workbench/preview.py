@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from copy import deepcopy
 
+from trpg_service.build_workbench.attention import project_attention_items
 from trpg_service.build_workbench.decision_agenda import decision_agenda_projection
+from trpg_service.build_workbench.review_blocks import derive_review_blocks
 from trpg_service.build_workbench.workspace_view import (
     PRODUCT_TYPES,
     latest_product_drafts,
@@ -96,6 +98,11 @@ def build_workbench_preview(stage_session_id, workspace, events) -> dict:
         build_workspace=workspace_build,
         source_materials=source_materials,
     )
+    review_blocks = derive_review_blocks(workspace)
+    agenda_projections = {
+        product_type: decision_agenda_projection(workspace, product_type)
+        for product_type in _decision_agenda_product_types(workspace)
+    }
     return {
         "stageSessionId": stage_session_id,
         "stage": "build-world",
@@ -109,6 +116,11 @@ def build_workbench_preview(stage_session_id, workspace, events) -> dict:
         "worldLayers": _world_layers(source_materials, metadata_by_id),
         "structureTree": structure_tree,
         "contentBlocks": content_blocks,
+        "attentionItems": project_attention_items(
+            content_blocks=content_blocks,
+            review_blocks=review_blocks,
+            agenda_projection=list(agenda_projections.values()),
+        ),
         "sourceMaterials": source_materials,
         "downloads": _downloads(
             build_workbench=workbench,
@@ -117,7 +129,14 @@ def build_workbench_preview(stage_session_id, workspace, events) -> dict:
             metadata_by_id=metadata_by_id,
         ),
         "versions": versions,
-        "ledgers": _redact_internal_paths(_ledgers(workbench, workspace)),
+        "ledgers": _redact_internal_paths(
+            _ledgers(
+                workbench,
+                workspace,
+                review_blocks=review_blocks,
+                agenda_projections=agenda_projections,
+            )
+        ),
         "readiness": _redact_internal_paths(_readiness(workbench, workspace_build)),
     }
 
@@ -390,7 +409,13 @@ def _manifest_summary(metadata: dict) -> dict:
     return _redact_internal_paths(summary or manifest)
 
 
-def _ledgers(build_workbench: dict, workspace: dict) -> dict:
+def _ledgers(
+    build_workbench: dict,
+    workspace: dict,
+    *,
+    review_blocks: list[dict],
+    agenda_projections: dict[str, dict],
+) -> dict:
     ledgers: dict = {}
     build_workspace = _dict_value(workspace.get("buildWorkspace"))
     workbench_ledgers = build_workbench.get("ledgers")
@@ -402,12 +427,9 @@ def _ledgers(build_workbench: dict, workspace: dict) -> dict:
     confirmation_ledgers = build_workspace.get("confirmationLedgers")
     if isinstance(confirmation_ledgers, dict):
         ledgers["confirmationLedgers"] = deepcopy(confirmation_ledgers)
-    product_types = _decision_agenda_product_types(workspace)
-    if product_types:
-        ledgers["decisionAgendas"] = {
-            product_type: decision_agenda_projection(workspace, product_type)
-            for product_type in product_types
-        }
+    ledgers["reviewBlocks"] = deepcopy(review_blocks)
+    if agenda_projections:
+        ledgers["decisionAgendas"] = deepcopy(agenda_projections)
     return ledgers
 
 

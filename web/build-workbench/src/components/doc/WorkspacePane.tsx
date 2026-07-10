@@ -2,12 +2,12 @@ import { useEffect, useMemo, useState } from "react";
 import { workbenchCopy } from "../../copy.ts";
 import type { ComposerContext } from "../chat/Composer.tsx";
 import type {
+  AttentionItem,
   ContentBlock,
   MaterialItem,
   ProductType,
   Readiness,
   ReviewDecisionLabel,
-  SelectedOption,
   WorkbenchPreview,
 } from "../../types";
 import {
@@ -16,8 +16,8 @@ import {
   sectionDisplayTitleFromBlock,
   sectionGroupsFromPreview,
 } from "./documentModel.ts";
-import type { AgendaProposedItem } from "./decisionModel.ts";
-import DecisionZone from "./DecisionZone.tsx";
+import AttentionZone from "./AttentionZone.tsx";
+import type { AttentionSubmission } from "./attentionModel.ts";
 import JourneyStrip from "./JourneyStrip.tsx";
 import MaterialsTab from "./MaterialsTab.tsx";
 import SealTab from "./SealTab.tsx";
@@ -39,9 +39,12 @@ export interface WorkspacePaneProps {
     decision: Extract<ReviewDecisionLabel, "accepted" | "edited" | "rejected">,
     productType?: ProductType,
   ) => Promise<void> | void;
-  onPickCandidate: (label: string, selectedOption: SelectedOption) => void;
-  onConfirmAgenda: (message: string, selectedOption: SelectedOption) => void;
-  onFocusComposer?: () => void;
+  onSubmitAttention: (submission: AttentionSubmission) => void;
+  onDiscussAttention: (item: AttentionItem) => void;
+  onReviewAttention: (
+    item: AttentionItem,
+    decision: Extract<ReviewDecisionLabel, "accepted" | "edited" | "rejected">,
+  ) => void;
   onCreatePatch: (reviewBlockId: string, authorEditedMarkdown: string, productType?: ProductType) => Promise<void> | void;
   onEditSectionConversational: (block: ContentBlock, text: string) => Promise<void> | void;
   onUploadMaterial: (file: File) => Promise<MaterialItem>;
@@ -71,9 +74,9 @@ export default function WorkspacePane({
   onMaterialsSeen,
   onContextsChange,
   onReviewDecision,
-  onPickCandidate,
-  onConfirmAgenda,
-  onFocusComposer,
+  onSubmitAttention,
+  onDiscussAttention,
+  onReviewAttention,
   onCreatePatch,
   onEditSectionConversational,
   onUploadMaterial,
@@ -135,11 +138,6 @@ export default function WorkspacePane({
     onContextsChange((current) => addContext(current, { kind: "section", title: sectionDisplayTitleFromBlock(block) }));
   }
 
-  function addAgendaContext(item: AgendaProposedItem) {
-    onContextsChange((current) => addContext(current, { kind: "agenda", id: item.kind, title: item.title }));
-    onFocusComposer?.();
-  }
-
   return (
     <div className="workspace-pane">
       <div className="workspace-tabs" role="tablist" aria-label={workbenchCopy.workspacePlaceholder}>
@@ -167,20 +165,13 @@ export default function WorkspacePane({
             pendingReviewCount={requiredPendingReviewCount}
             onOpenSeal={() => selectTab("seal")}
           />
-          <DecisionZone
-            preview={preview}
-            agendaProjection={decisionAgendaForProduct(preview)}
+          <AttentionZone
+            items={preview.attentionItems}
             busy={busy}
             readOnly={readOnly}
-            onPickCandidate={onPickCandidate}
-            onConfirmAgenda={onConfirmAgenda}
-            onDiscussAgenda={addAgendaContext}
-            onDiscussSection={addSectionContext}
-            onDiscussReview={(review) =>
-              onContextsChange((current) => addContext(current, { kind: "review", id: review.id, title: review.title }))
-            }
-            onAnswerOpenQuestions={addSectionContext}
-            onDecision={onReviewDecision}
+            onSubmit={onSubmitAttention}
+            onDiscuss={onDiscussAttention}
+            onReview={onReviewAttention}
           />
           <div className="document-body">
             {visibleBlocks.length === 0 ? (
@@ -199,7 +190,6 @@ export default function WorkspacePane({
                   onDiscussReview={(review) =>
                     onContextsChange((current) => addContext(current, { kind: "review", id: review.id, title: review.title }))
                   }
-                  onPickCandidate={onPickCandidate}
                   onDecision={onReviewDecision}
                   onCreatePatch={onCreatePatch}
                   onEditSectionConversational={onEditSectionConversational}
@@ -253,15 +243,8 @@ function addContext(contexts: ComposerContext[], next: ComposerContext): Compose
 }
 
 function contextKey(context: ComposerContext): string {
-  if (context.kind === "material" || context.kind === "review" || context.kind === "agenda") {
+  if (context.kind === "material" || context.kind === "review") {
     return `${context.kind}:${context.id}`;
   }
   return `${context.kind}:${context.title}`;
-}
-
-function decisionAgendaForProduct(preview: WorkbenchPreview) {
-  const productType = preview.readiness.productType ?? preview.activeProductTypes[0] ?? "scenario";
-  return preview.ledgers.decisionAgendas?.[productType]
-    ?? preview.ledgers.decisionAgendas?.scenario
-    ?? Object.values(preview.ledgers.decisionAgendas ?? {})[0];
 }

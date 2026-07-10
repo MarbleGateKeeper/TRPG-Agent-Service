@@ -49,7 +49,7 @@ test("fetchConversation waits for owner token consumption before requesting hist
         headers: { "Content-Type": "application/json" },
       });
     }
-    return new Response(JSON.stringify({ entries: [], hasMore: false, activeTurn: null }), {
+    return new Response(JSON.stringify({ entries: [], hasMore: false, activeTask: null }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });

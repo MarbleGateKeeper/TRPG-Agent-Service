@@ -74,7 +74,8 @@ function WorkbenchRoute() {
   const sessionStatus = workbench.preview.session.status;
   const readOnly = terminalWorkbenchStatuses.has(sessionStatus);
   const pendingLaunchIntent = pendingLaunchIntentText(workbench.preview.session);
-  const busy = Boolean(workbench.activeTurnId || workbench.conversation.activeTurn || workbench.polling.turn) || workbench.sending;
+  const activeTask = workbench.polling.task ?? workbench.conversation.activeTask;
+  const busy = workbench.sending || activeTask?.status === "running" || activeTask?.status === "pausing";
 
   return (
     <WorkbenchShell
@@ -87,21 +88,19 @@ function WorkbenchRoute() {
         <ConversationPane
           entries={workbench.conversation.entries}
           hasMore={workbench.conversation.hasMore}
-          activeTurn={workbench.conversation.activeTurn}
+          activeTask={workbench.conversation.activeTask}
           polling={workbench.polling}
           pendingLaunchIntent={pendingLaunchIntent}
           readOnly={readOnly}
           sending={workbench.sending}
           focusSignal={composerFocusSignal}
-          autoContinueEnabled={workbench.autoContinueEnabled}
-          autoContinueActive={workbench.autoContinueActive}
-          autoContinueRounds={workbench.autoContinueRounds}
+          pendingAttentionTitle={workbench.pendingAttention?.title}
           contexts={composerContexts}
           onContextsChange={setComposerContexts}
           onLoadOlder={workbench.loadOlder}
           onSendMessage={workbench.sendMessage}
-          onAutoContinueEnabledChange={workbench.setAutoContinueEnabled}
-          onPauseAutoContinue={workbench.pauseAutoContinue}
+          onPauseTask={workbench.pauseTask}
+          onClearPendingAttention={workbench.clearPendingAttention}
           onUploadMaterial={async (file) => {
             const material = await workbench.uploadMaterial(file);
             setMaterialsDirty(true);
@@ -120,11 +119,12 @@ function WorkbenchRoute() {
           onMaterialsSeen={() => setMaterialsDirty(false)}
           onContextsChange={(updater) => setComposerContexts((current) => updater(current))}
           onReviewDecision={workbench.recordReviewDecision}
-          onPickCandidate={(label, selectedOption) =>
-            workbench.sendMessage(workbenchCopy.doc.pickCandidateMessage(label), { selectedOption })
-          }
-          onConfirmAgenda={(message, selectedOption) => workbench.sendMessage(message, { selectedOption })}
-          onFocusComposer={() => setComposerFocusSignal((current) => current + 1)}
+          onSubmitAttention={workbench.submitAttention}
+          onDiscussAttention={(item) => {
+            workbench.discussAttention(item);
+            setComposerFocusSignal((current) => current + 1);
+          }}
+          onReviewAttention={workbench.reviewAttention}
           onCreatePatch={workbench.createSectionPatch}
           onEditSectionConversational={(block, text) =>
             workbench.sendMessage(

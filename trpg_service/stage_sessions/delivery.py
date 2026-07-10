@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 
+from trpg_service.build_workbench.attention import normalize_attention_ref
 from trpg_service.runners.tool_loop import strip_json_fence
 from trpg_service.stage_sessions.types import StageSessionResult
 
@@ -25,6 +26,8 @@ def parse_delivery_result(text: str, workspace: dict) -> StageSessionResult | No
     private_replies: list[tuple[str, str]] = []
     audit: list[dict] = []
     author_options: list[dict] = []
+    public_attention_refs: list[dict] = []
+    invalid_public_attention_ref = False
     seat_user_map = _workspace_seat_user_map(workspace)
     pc_seat_map = _workspace_pc_seat_map(workspace)
 
@@ -43,6 +46,18 @@ def parse_delivery_result(text: str, workspace: dict) -> StageSessionResult | No
                 author_options.extend(
                     _delivery_author_options(delivery, len(author_options))
                 )
+                if "attentionRef" in delivery:
+                    attention_ref = normalize_attention_ref(delivery.get("attentionRef"))
+                    if attention_ref is None:
+                        invalid_public_attention_ref = True
+                        audit.append(
+                            {
+                                "kind": "invalid-attention-ref",
+                                "reason": "invalid_public_reference",
+                            }
+                        )
+                    else:
+                        public_attention_refs.append(attention_ref)
             elif audience == "private":
                 user_ids = _private_delivery_user_ids(
                     delivery,
@@ -74,11 +89,26 @@ def parse_delivery_result(text: str, workspace: dict) -> StageSessionResult | No
             elif isinstance(event, str) and event.strip():
                 audit.append({"kind": "audit", "text": event.strip()})
 
+    distinct_attention_refs = {
+        reference["id"]: reference for reference in public_attention_refs
+    }
+    attention_ref = None
+    if len(distinct_attention_refs) > 1:
+        audit.append(
+            {
+                "kind": "invalid-attention-ref",
+                "reason": "conflicting_public_references",
+            }
+        )
+    elif len(distinct_attention_refs) == 1 and not invalid_public_attention_ref:
+        attention_ref = next(iter(distinct_attention_refs.values()))
+
     return StageSessionResult(
         public_replies=public_replies,
         private_replies=private_replies,
         audit_events=audit,
         author_options=author_options,
+        attention_ref=attention_ref,
     )
 
 

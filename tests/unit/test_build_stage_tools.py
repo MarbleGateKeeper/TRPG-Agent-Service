@@ -12,17 +12,96 @@ from trpg_service.stage_sessions.tool_registry import (
 
 
 class RecordingValidationBridge:
-    def __init__(self, ok: bool = True):
+    def __init__(self, ok: bool = True, diagnostics: list[dict] | None = None):
         self.ok = ok
+        self.diagnostics = diagnostics
         self.calls = []
 
     def validate_json_payload(self, payload: dict, schema: str):
         self.calls.append({"payload": payload, "schema": schema})
+        diagnostics = self.diagnostics
+        if diagnostics is None:
+            diagnostics = [] if self.ok else [
+                {
+                    "severity": "error",
+                    "path": None,
+                    "message": "invalid scenario",
+                }
+            ]
         return {
-            "ok": self.ok,
             "schema": schema,
-            "errors": [] if self.ok else ["invalid scenario"],
+            "execution": "completed",
+            "passed": self.ok and not any(
+                item["severity"] == "error" for item in diagnostics
+            ),
+            "errorCount": sum(
+                item["severity"] == "error" for item in diagnostics
+            ),
+            "warningCount": sum(
+                item["severity"] == "warning" for item in diagnostics
+            ),
+            "diagnostics": diagnostics,
+            "diagnosticsIncomplete": False,
+            "diagnosticDigest": "a" * 64,
         }
+
+
+def test_validate_scenario_draft_merges_diagnostics_and_tracks_changes():
+    validator = RecordingValidationBridge(
+        ok=False,
+        diagnostics=[
+            {
+                "severity": "error",
+                "path": "accessPoints/0",
+                "message": "'where' is required",
+            }
+        ],
+    )
+    tools = StageBuildTools(validation_bridge=validator)
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft_scn_1",
+                "draftType": "scenario",
+                "version": 1,
+                "content": {
+                    "meta": {"scenarioId": "dragon-senate"},
+                    "statSchema": {"dimensions": [{"id": "fire", "name": "Fire"}]},
+                },
+            }
+        ]
+    }
+
+    first = tools.validate_scenario_draft({"draftId": "draft_scn_1"}, workspace)
+
+    assert first["ok"] is True
+    assert first["outcome"] == "needs-work"
+    assert first["detail"] == "发现 3 项待修复"
+    validation = first["validation"]
+    assert validation["execution"] == "completed"
+    assert validation["passed"] is False
+    assert validation["errorCount"] == 3
+    assert {
+        item["message"]
+        for item in validation["diagnostics"]
+        if item["severity"] == "error"
+    } == {
+        "'where' is required",
+        "playerSetup is required for prepare-world handoff",
+        "difficultyPresets must include at least one player-facing difficulty option",
+    }
+    assert validation["change"] == {"added": 3, "resolved": 0, "unchanged": 0}
+
+    validator.diagnostics = []
+    workspace["draftVersions"][0]["content"] = playable_scenario()
+    second = tools.validate_scenario_draft({"draftId": "draft_scn_1"}, workspace)
+
+    assert second["outcome"] == "passed"
+    assert second["validation"]["change"] == {
+        "added": 0,
+        "resolved": 3,
+        "unchanged": 0,
+    }
 
 
 def playable_scenario() -> dict:
@@ -448,17 +527,18 @@ def test_validate_scenario_draft_uses_validator_and_records_result():
         workspace,
     )
 
-    assert result == {
+    assert result["ok"] is True
+    assert result["outcome"] == "passed"
+    assert result["detail"] == "校验通过"
+    assert result["draftId"] == "draft_scn_1"
+    assert result["version"] == 1
+    assert result["validation"]["execution"] == "completed"
+    assert result["validation"]["passed"] is True
+    assert result["validation"]["diagnostics"] == []
+    assert result["validation"]["readiness"] == {
         "ok": True,
-        "draftId": "draft_scn_1",
-        "version": 1,
-        "validation": {
-            "ok": True,
-            "schema": "scenario",
-            "errors": [],
-            "warnings": [],
-            "readiness": {"ok": True, "errors": [], "warnings": []},
-        },
+        "errors": [],
+        "warnings": [],
     }
     assert validator.calls == [
         {
@@ -466,13 +546,7 @@ def test_validate_scenario_draft_uses_validator_and_records_result():
             "schema": "scenario",
         }
     ]
-    assert workspace["draftVersions"][0]["validation"] == {
-        "ok": True,
-        "schema": "scenario",
-        "errors": [],
-        "warnings": [],
-        "readiness": {"ok": True, "errors": [], "warnings": []},
-    }
+    assert workspace["draftVersions"][0]["validation"] == result["validation"]
 
 
 def test_validate_scenario_draft_rejects_missing_player_facing_menu():
@@ -491,7 +565,9 @@ def test_validate_scenario_draft_rejects_missing_player_facing_menu():
 
     result = tools.validate_scenario_draft({"draftId": "draft_scn_1"}, workspace)
 
-    assert result["ok"] is False
+    assert result["ok"] is True
+    assert result["outcome"] == "needs-work"
+    assert result["validation"]["passed"] is False
     assert result["validation"]["readiness"]["errors"] == [
         "playerSetup is required for prepare-world handoff",
         "difficultyPresets must include at least one player-facing difficulty option",
@@ -542,7 +618,9 @@ def test_validate_scenario_draft_blocks_toolkit_generator_missing_protocol():
 
     result = tools.validate_scenario_draft({"draftId": "draft_scn_toolkit"}, workspace)
 
-    assert result["ok"] is False
+    assert result["ok"] is True
+    assert result["outcome"] == "needs-work"
+    assert result["validation"]["passed"] is False
     assert result["validation"]["readiness"]["errors"] == [
         (
             "missing_worldgen_protocol: worldGenProtocol must include "
@@ -569,7 +647,9 @@ def test_validate_scenario_draft_requires_protocol_for_hybrid_mode():
 
     result = tools.validate_scenario_draft({"draftId": "draft_scn_hybrid"}, workspace)
 
-    assert result["ok"] is False
+    assert result["ok"] is True
+    assert result["outcome"] == "needs-work"
+    assert result["validation"]["passed"] is False
     assert result["validation"]["readiness"]["errors"] == [
         (
             "missing_worldgen_protocol: worldGenProtocol must include "
@@ -596,7 +676,9 @@ def test_validate_scenario_draft_rejects_self_build_without_hard_requirements():
 
     result = tools.validate_scenario_draft({"draftId": "draft_scn_1"}, workspace)
 
-    assert result["ok"] is False
+    assert result["ok"] is True
+    assert result["outcome"] == "needs-work"
+    assert result["validation"]["passed"] is False
     assert result["validation"]["readiness"]["errors"] == [
         "castingOption 'heir' must declare hardRequirements for self-build/archetype character creation"
     ]
@@ -650,7 +732,9 @@ def test_validate_scenario_draft_rejects_player_menu_reference_gaps():
 
     result = tools.validate_scenario_draft({"draftId": "draft_scn_1"}, workspace)
 
-    assert result["ok"] is False
+    assert result["ok"] is True
+    assert result["outcome"] == "needs-work"
+    assert result["validation"]["passed"] is False
     assert result["validation"]["readiness"]["errors"] == [
         "castingOption 'heir' entryRefs contains unknown accessPoint 'missing-entry'",
         "castingOption 'heir' strongStartRef points to unknown strongStart 'missing-start'",
@@ -779,23 +863,21 @@ def test_validate_library_package_draft_uses_schema_name_and_records_result():
         workspace,
     )
 
-    assert result == {
-        "ok": True,
-        "draftId": "draft_bg_1",
-        "version": 1,
-        "validation": {"ok": True, "schema": "background-package", "errors": []},
-    }
+    assert result["ok"] is True
+    assert result["outcome"] == "passed"
+    assert result["draftId"] == "draft_bg_1"
+    assert result["version"] == 1
+    assert result["validation"]["schema"] == "background-package"
+    assert result["validation"]["execution"] == "completed"
+    assert result["validation"]["passed"] is True
+    assert result["validation"]["diagnostics"] == []
     assert validator.calls == [
         {
             "payload": {"meta": {"id": "old-city"}},
             "schema": "background-package",
         }
     ]
-    assert workspace["draftVersions"][0]["validation"] == {
-        "ok": True,
-        "schema": "background-package",
-        "errors": [],
-    }
+    assert workspace["draftVersions"][0]["validation"] == result["validation"]
 
 
 def test_validate_rule_package_draft_uses_rule_engine_schema():
@@ -822,23 +904,21 @@ def test_validate_rule_package_draft_uses_rule_engine_schema():
         workspace,
     )
 
-    assert result == {
-        "ok": True,
-        "draftId": "draft_rule_1",
-        "version": 1,
-        "validation": {"ok": True, "schema": "rule-engine", "errors": []},
-    }
+    assert result["ok"] is True
+    assert result["outcome"] == "passed"
+    assert result["draftId"] == "draft_rule_1"
+    assert result["version"] == 1
+    assert result["validation"]["schema"] == "rule-engine"
+    assert result["validation"]["execution"] == "completed"
+    assert result["validation"]["passed"] is True
+    assert result["validation"]["diagnostics"] == []
     assert validator.calls == [
         {
             "payload": package,
             "schema": "rule-engine",
         }
     ]
-    assert workspace["draftVersions"][0]["validation"] == {
-        "ok": True,
-        "schema": "rule-engine",
-        "errors": [],
-    }
+    assert workspace["draftVersions"][0]["validation"] == result["validation"]
 
 
 def test_validate_rule_package_draft_rejects_missing_draft():

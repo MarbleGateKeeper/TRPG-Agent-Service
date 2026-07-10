@@ -57,7 +57,6 @@ def _done_confirmation(draft_id: str, version: int, **extra) -> dict:
         "summary": "Confirmed.",
         "sourceEventIds": ["evt_confirm"],
         "appliesToDraftId": draft_id,
-        "appliesToDraftVersion": version,
     }
     confirmation.update(extra)
     return confirmation
@@ -920,7 +919,7 @@ def test_readiness_missing_build_confirmation_blockers_include_kind():
     } in readiness["blockers"]
 
 
-def test_readiness_accepts_stale_scenario_milestone_versions():
+def test_readiness_accepts_scenario_milestones_after_version_changes():
     draft = _scenario_draft(
         {"premise": "The vault is awake."},
         draft_id="draft_scn_milestone_versions",
@@ -931,8 +930,6 @@ def test_readiness_accepts_stale_scenario_milestone_versions():
         "buildWorkbench": {"materials": []},
         "buildWorkspace": _passing_scenario_build_workspace(draft["id"], draft["version"]),
     }
-    for confirmation in workspace["buildWorkspace"]["confirmationLedgers"]["scenario"]["milestones"].values():
-        confirmation["appliesToDraftVersion"] = 3
     _accept_current_review_blocks(workspace)
     _attach_passing_playability(workspace)
 
@@ -944,7 +941,7 @@ def test_readiness_accepts_stale_scenario_milestone_versions():
     )
 
 
-def test_readiness_still_rejects_stale_required_confirmation_versions():
+def test_readiness_accepts_required_confirmations_after_version_changes():
     draft = _scenario_draft(
         {"premise": "The vault is awake."},
         draft_id="draft_scn_required_versions",
@@ -955,22 +952,18 @@ def test_readiness_still_rejects_stale_required_confirmation_versions():
         "buildWorkbench": {"materials": []},
         "buildWorkspace": _passing_scenario_build_workspace(draft["id"], draft["version"]),
     }
-    required = workspace["buildWorkspace"]["confirmationLedgers"]["scenario"]["requiredConfirmations"]
-    required[0]["appliesToDraftVersion"] = 3
     _accept_current_review_blocks(workspace)
     _attach_passing_playability(workspace)
 
     readiness = build_workbench_readiness(workspace, "scenario")
 
-    assert {
-        "reason": "stale_build_confirmation",
-        "productType": "scenario",
-        "draftId": draft["id"],
-        "confirmation": "difficulty-presets",
-        "kind": "difficulty-presets",
-        "confirmationDraftVersion": 3,
-        "status": "accepted",
-    } in readiness["blockers"]
+    assert not any(
+        blocker["reason"] in {
+            "missing_build_required_confirmation",
+            "stale_build_confirmation",
+        }
+        for blocker in readiness["blockers"]
+    )
 
 
 def test_readiness_blocks_missing_and_failed_draft_validation():

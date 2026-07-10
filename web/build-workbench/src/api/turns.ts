@@ -1,5 +1,5 @@
 import { fetchJson, postJson } from "./client.ts";
-import type { ConversationPage, SelectedOption, TurnView } from "../types";
+import type { AttentionRef, ConversationPage, SelectedOption, TaskView } from "../types";
 
 export interface SendMessagePayload {
   text: string;
@@ -7,14 +7,19 @@ export interface SendMessagePayload {
   selectedPatchProposalId?: string;
   selectedMaterialIds?: string[];
   selectedOption?: SelectedOption;
+  attentionRef?: AttentionRef;
 }
 
-export async function sendWorkbenchMessage(payload: SendMessagePayload): Promise<{ turnId: string; acceptedAt: string }> {
+export async function sendWorkbenchMessage(payload: SendMessagePayload): Promise<{ rootTurnId: string; acceptedAt: string }> {
   return postJson("/build-workbench/api/messages", payload);
 }
 
-export async function fetchTurn(turnId: string): Promise<TurnView> {
-  return fetchJson(`/build-workbench/api/turns/${encodeURIComponent(turnId)}`);
+export async function fetchTask(rootTurnId: string): Promise<TaskView> {
+  return fetchJson(`/build-workbench/api/turns/${encodeURIComponent(rootTurnId)}`);
+}
+
+export async function pauseWorkbenchTask(rootTurnId: string): Promise<{ rootTurnId: string; status: "pausing" }> {
+  return postJson(`/build-workbench/api/turns/${encodeURIComponent(rootTurnId)}/pause`, {});
 }
 
 export function normalizeConversationPage(payload: unknown): ConversationPage {
@@ -22,6 +27,6 @@ export function normalizeConversationPage(payload: unknown): ConversationPage {
   return {
     entries: Array.isArray(body.entries) ? body.entries : [],
     hasMore: body.hasMore === true,
-    activeTurn: body.activeTurn ?? null,
+    activeTask: body.activeTask ?? null,
   };
 }

@@ -76,7 +76,6 @@ def _passing_scenario_build_workspace(draft_id: str, version: int) -> dict:
         "summary": "Confirmed.",
         "sourceEventIds": ["evt_confirm"],
         "appliesToDraftId": draft_id,
-        "appliesToDraftVersion": version,
     }
     return {
         "confirmationLedgers": {

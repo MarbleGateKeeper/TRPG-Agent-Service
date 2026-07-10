@@ -482,11 +482,9 @@ def _valid_confirmation_for_item(
         return False
     if not isinstance(draft, dict):
         return _valid_confirmation_without_draft(confirmation)
-    draft_version = None if item.get("category") == "milestone" else draft.get("version")
     return _POLICY.valid_build_confirmation(
         confirmation,
         draft_id=draft.get("id"),
-        draft_version=draft_version,
     )
 
 

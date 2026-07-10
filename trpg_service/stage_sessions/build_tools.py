@@ -1,5 +1,7 @@
+import json
 from copy import deepcopy
 from dataclasses import dataclass
+from hashlib import sha256
 from uuid import uuid4
 
 from trpg_service.build_workbench.decision_agenda import gate_crossing_warnings
@@ -119,13 +121,12 @@ class StageBuildTools(ToolDefinitionProviderMixin):
             }
         validation = self._validate_payload(draft["content"], schema="scenario")
         validation = self._with_scenario_readiness(validation, draft["content"])
+        validation = self._with_validation_change(
+            validation,
+            previous=draft.get("validation"),
+        )
         draft["validation"] = validation
-        return {
-            "ok": bool(validation.get("ok")),
-            "draftId": draft["id"],
-            "version": draft["version"],
-            "validation": validation,
-        }
+        return self._validation_tool_result(draft, validation)
 
     def validate_background_package_draft(self, request: dict, workspace: dict) -> dict:
         return self._validate_build_draft(
@@ -348,13 +349,12 @@ class StageBuildTools(ToolDefinitionProviderMixin):
                 "draftId": draft_id,
             }
         validation = self._validate_payload(draft["content"], schema=schema)
+        validation = self._with_validation_change(
+            validation,
+            previous=draft.get("validation"),
+        )
         draft["validation"] = validation
-        return {
-            "ok": bool(validation.get("ok")),
-            "draftId": draft["id"],
-            "version": draft["version"],
-            "validation": validation,
-        }
+        return self._validation_tool_result(draft, validation)
 
     def _find_draft(
         self,
@@ -665,32 +665,82 @@ class StageBuildTools(ToolDefinitionProviderMixin):
 
     def _validate_payload(self, payload: dict, schema: str) -> dict:
         if self.validation_bridge is None:
-            return {
-                "ok": False,
-                "schema": schema,
-                "errors": ["validation bridge is not configured"],
-            }
+            return _failed_validation_report(
+                schema,
+                "validation bridge is not configured",
+            )
         if hasattr(self.validation_bridge, "validate_json_payload"):
             result = self.validation_bridge.validate_json_payload(payload, schema)
-            return result if isinstance(result, dict) else {"ok": False, "schema": schema}
-        return {
-            "ok": False,
-            "schema": schema,
-            "errors": ["validation bridge does not support JSON payload validation"],
-        }
+            if isinstance(result, dict):
+                normalized = dict(result)
+                normalized.pop("audit", None)
+                return normalized
+            return _failed_validation_report(schema, "validator returned no report")
+        return _failed_validation_report(
+            schema,
+            "validation bridge does not support JSON payload validation",
+        )
 
     def _with_scenario_readiness(self, validation: dict, scenario: dict) -> dict:
         readiness = validate_scenario_readiness(scenario)
         merged = dict(validation)
-        errors = list(merged.get("errors") or [])
-        errors.extend(readiness["errors"])
-        warnings = list(merged.get("warnings") or [])
-        warnings.extend(readiness["warnings"])
-        merged["errors"] = errors
-        merged["warnings"] = warnings
+        diagnostics = [
+            item
+            for item in merged.get("diagnostics") or []
+            if isinstance(item, dict)
+        ]
+        diagnostics.extend(
+            _readiness_diagnostic("error", message)
+            for message in readiness["errors"]
+        )
+        diagnostics.extend(
+            _readiness_diagnostic("warning", message)
+            for message in readiness["warnings"]
+        )
+        diagnostics.sort(key=_diagnostic_sort_key)
+        merged["diagnostics"] = diagnostics[:100]
+        merged["diagnosticsIncomplete"] = bool(
+            merged.get("diagnosticsIncomplete") or len(diagnostics) > 100
+        )
+        merged["errorCount"] = sum(
+            item.get("severity") == "error" for item in diagnostics
+        )
+        merged["warningCount"] = sum(
+            item.get("severity") == "warning" for item in diagnostics
+        )
+        merged["passed"] = bool(
+            merged.get("execution") == "completed" and not merged["errorCount"]
+        )
+        merged["diagnosticDigest"] = _diagnostic_digest(diagnostics)
         merged["readiness"] = readiness
-        merged["ok"] = bool(merged.get("ok")) and readiness["ok"]
         return merged
+
+    def _with_validation_change(
+        self,
+        validation: dict,
+        *,
+        previous,
+    ) -> dict:
+        current_identities = _diagnostic_identities(validation)
+        previous_identities = _diagnostic_identities(previous)
+        merged = dict(validation)
+        merged["change"] = {
+            "added": len(current_identities - previous_identities),
+            "resolved": len(previous_identities - current_identities),
+            "unchanged": len(current_identities & previous_identities),
+        }
+        return merged
+
+    def _validation_tool_result(self, draft: dict, validation: dict) -> dict:
+        executed = validation.get("execution") == "completed"
+        return {
+            "ok": executed,
+            "outcome": "passed" if validation.get("passed") else "needs-work",
+            "detail": _validation_detail(validation),
+            "draftId": draft["id"],
+            "version": draft["version"],
+            "validation": validation,
+        }
 
 
 def _changed_top_level_sections(previous, current: dict) -> list[str]:
@@ -698,3 +748,72 @@ def _changed_top_level_sections(previous, current: dict) -> list[str]:
         return []
     keys = set(previous) | set(current)
     return sorted(key for key in keys if previous.get(key) != current.get(key))
+
+
+def _failed_validation_report(schema: str, message: str) -> dict:
+    diagnostics = [_readiness_diagnostic("error", message)]
+    return {
+        "schema": schema,
+        "execution": "failed",
+        "passed": False,
+        "errorCount": 1,
+        "warningCount": 0,
+        "diagnostics": diagnostics,
+        "diagnosticsIncomplete": True,
+        "diagnosticDigest": _diagnostic_digest(diagnostics),
+    }
+
+
+def _readiness_diagnostic(severity: str, message: str) -> dict:
+    return {
+        "severity": severity,
+        "path": None,
+        "message": str(message),
+    }
+
+
+def _diagnostic_sort_key(item: dict) -> tuple:
+    severity_order = 0 if item.get("severity") == "error" else 1
+    path = item.get("path")
+    return (
+        severity_order,
+        path is None,
+        path or "",
+        item.get("message") or "",
+    )
+
+
+def _diagnostic_digest(diagnostics: list[dict]) -> str:
+    canonical = json.dumps(
+        diagnostics,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    return sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _diagnostic_identities(value) -> set[tuple[str | None, str | None, str | None]]:
+    if not isinstance(value, dict):
+        return set()
+    return {
+        (
+            item.get("severity"),
+            item.get("path"),
+            item.get("message"),
+        )
+        for item in value.get("diagnostics") or []
+        if isinstance(item, dict)
+    }
+
+
+def _validation_detail(validation: dict) -> str:
+    if validation.get("execution") != "completed":
+        return "校验执行失败"
+    error_count = validation.get("errorCount")
+    if isinstance(error_count, int) and error_count > 0:
+        return f"发现 {error_count} 项待修复"
+    warning_count = validation.get("warningCount")
+    if isinstance(warning_count, int) and warning_count > 0:
+        return f"校验通过，发现 {warning_count} 项警告"
+    return "校验通过"

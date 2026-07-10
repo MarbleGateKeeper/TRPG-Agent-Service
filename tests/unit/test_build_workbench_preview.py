@@ -11,6 +11,7 @@ EXPECTED_PREVIEW_KEYS = {
     "worldLayers",
     "structureTree",
     "contentBlocks",
+    "attentionItems",
     "sourceMaterials",
     "downloads",
     "versions",
@@ -194,6 +195,11 @@ def test_preview_includes_decision_agenda_projections_for_active_and_overlay_pro
         for item in stage["items"]
     }
     assert rule_items["rule-package-input-scope"]["status"] == "proposed"
+    assert preview["attentionItems"][0]["sourceRef"] == {
+        "id": "agenda:rule-package-input-scope",
+        "sourceKind": "agenda",
+        "sourceId": "rule-package-input-scope",
+    }
 
 
 def test_preview_keeps_last_same_version_draft_projection():

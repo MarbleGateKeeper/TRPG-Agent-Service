@@ -773,19 +773,19 @@ def send_workbench_message_and_wait(
         headers=headers,
     )
     assert response.status_code == 202, response.text
-    turn_id = response.json()["turnId"]
+    root_turn_id = response.json()["rootTurnId"]
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         turn_response = client.get(
-            f"/build-workbench/api/turns/{turn_id}",
+            f"/build-workbench/api/turns/{root_turn_id}",
             headers=headers,
         )
         assert turn_response.status_code == 200, turn_response.text
         turn = turn_response.json()
-        if turn["status"] in {"completed", "failed"}:
+        if turn["status"] not in {"running", "pausing"}:
             return turn
         time.sleep(0.05)
-    raise AssertionError(f"turn {turn_id} did not reach a terminal state")
+    raise AssertionError(f"root task {root_turn_id} did not reach a terminal state")
 
 
 def accept_current_review_blocks(

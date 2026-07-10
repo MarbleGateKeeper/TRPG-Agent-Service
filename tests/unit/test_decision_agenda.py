@@ -17,7 +17,6 @@ def _confirmation(
     kind: str,
     *,
     draft_id: str | None = None,
-    draft_version: int | None = None,
 ) -> dict:
     confirmation = {
         "kind": kind,
@@ -27,8 +26,6 @@ def _confirmation(
     }
     if draft_id is not None:
         confirmation["appliesToDraftId"] = draft_id
-    if draft_version is not None:
-        confirmation["appliesToDraftVersion"] = draft_version
     return confirmation
 
 
@@ -46,14 +43,13 @@ def _ws(
                 "scenario": {
                     "productType": "scenario",
                     "milestones": {
-                        k: _confirmation(k, draft_id=draft_id, draft_version=draft_version)
+                        k: _confirmation(k, draft_id=draft_id)
                         for k in ledger_milestones
                     },
                     "requiredConfirmations": [
                         _confirmation(
                             k,
                             draft_id=draft_id,
-                            draft_version=draft_version,
                         )
                         for k in required
                     ],
@@ -160,7 +156,7 @@ def test_required_projection_matches_preseal_stale_semantics():
         _items(decision_agenda_projection(version_stale, "scenario"))[
             "difficulty-presets"
         ]["status"]
-        == "open"
+        == "decided"
     )
 
 

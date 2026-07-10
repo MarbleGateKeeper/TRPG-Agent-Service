@@ -52,11 +52,6 @@ class StageBuildLedgerTools(ToolDefinitionProviderMixin):
             "status": status,
             "summary": summary,
             "appliesToDraftId": _request_string(request, "draftId"),
-            "appliesToDraftVersion": (
-                request.get("draftVersion")
-                if isinstance(request.get("draftVersion"), int)
-                else None
-            ),
             "sourceEventIds": source_event_ids,
         }
         entry = _without_none(entry)
@@ -430,7 +425,7 @@ _CONFIRMATION_USAGE_HINT = (
     "record_build_confirmation requires: kind (string), summary (string), "
     "sourceEventIds (non-empty list of event id strings). Optional: category "
     "('milestone' or 'required', default 'required'), status (default "
-    "'confirmed'), productType, draftId, draftVersion."
+    "'confirmed'), productType, draftId."
 )
 
 

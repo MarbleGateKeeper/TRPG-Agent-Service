@@ -2,15 +2,13 @@ import { MessageSquare, Pencil } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { productTypeLabel, statusLabel, workbenchCopy } from "../../copy.ts";
-import type { ContentBlock, ProductType, ReviewBlock, ReviewDecisionLabel, SelectedOption } from "../../types";
+import type { ContentBlock, ProductType, ReviewBlock, ReviewDecisionLabel } from "../../types";
 import {
-  candidateEntriesFromBlock,
   editableReviewForSection,
   fieldBlocksFromContent,
   pendingReviewsForSection,
   sectionDisplayTitleFromBlock,
 } from "./documentModel.ts";
-import { selectedOptionFromCandidate } from "./decisionModel.ts";
 import ReviewBadge from "./ReviewBadge.tsx";
 import SectionEditBox from "./SectionEditBox.tsx";
 import { useState } from "react";
@@ -21,7 +19,6 @@ export interface SectionViewProps {
   busy?: boolean;
   readOnly?: boolean;
   onDiscussSection: (block: ContentBlock) => void;
-  onPickCandidate: (label: string, selectedOption: SelectedOption) => void;
   onDiscussReview: (review: ReviewBlock) => void;
   onDecision: (
     reviewBlockId: string,
@@ -38,7 +35,6 @@ export default function SectionView({
   busy = false,
   readOnly = false,
   onDiscussSection,
-  onPickCandidate,
   onDiscussReview,
   onDecision,
   onCreatePatch,
@@ -59,7 +55,6 @@ export default function SectionView({
   const editableReview = editableReviewForSection(block, reviewBlocks);
   const disabled = busy || readOnly;
   const { authorText, fields, backstage, structuralCollapsed } = fieldBlocksFromContent(block.content);
-  const candidates = candidateEntriesFromBlock(block);
   const title = sectionDisplayTitleFromBlock(block);
 
   return (
@@ -118,75 +113,46 @@ export default function SectionView({
         </div>
       )}
 
-      {candidates ? (
-        <div className="candidate-zone">
-          <p className="candidate-zone-hint">{workbenchCopy.doc.candidateHint}</p>
-          {candidates.map((candidate) => (
-            <article className="candidate-card" key={candidate.id ?? candidate.label}>
-              <h3>{candidate.label}</h3>
-              {candidate.pitch?.split(/\n{2,}/).map((paragraph) => (
-                <p className="candidate-pitch" key={paragraph}>{paragraph}</p>
-              ))}
-              {candidate.fields.map((field, index) => (
-                <section className="section-field" key={`${field.label}-${index}`}>
-                  <h3>{field.label}</h3>
-                  <p>{field.text}</p>
-                </section>
-              ))}
-              <div className="candidate-actions">
-                <button type="button" className="secondary-button" disabled={disabled}
-                  onClick={() => onPickCandidate(candidate.label, selectedOptionFromCandidate(block, candidate))}>
-                  {workbenchCopy.doc.pickCandidate}
-                </button>
-                <button type="button" className="secondary-button" disabled={disabled} onClick={() => onDiscussSection(block)}>
-                  {workbenchCopy.doc.reviewDiscuss}
-                </button>
-              </div>
-            </article>
-          ))}
-        </div>
-      ) : (
-        <>
-          {structuralCollapsed && fields.length > 0 ? (
-            <details className="backstage-fields structural-fields">
-              <summary>{workbenchCopy.doc.structuralSummary}</summary>
-              {fields.map((field, index) => (
-                <section className="section-field" key={`structural-${field.label}-${index}`}>
-                  <h3>{field.label}</h3>
-                  {field.text.split(/\n{2,}/).map((paragraph) => (
-                    <p key={paragraph}>{paragraph}</p>
-                  ))}
-                </section>
-              ))}
-            </details>
-          ) : (
-            <div className="section-fields">
-              {fields.map((field, index) => (
-                <section className="section-field" key={`${field.label}-${index}`}>
-                  <h3>{field.label}</h3>
-                  {field.text.split(/\n{2,}/).map((paragraph) => (
-                    <p key={paragraph}>{paragraph}</p>
-                  ))}
-                </section>
-              ))}
-            </div>
-          )}
+      <>
+        {structuralCollapsed && fields.length > 0 ? (
+          <details className="backstage-fields structural-fields">
+            <summary>{workbenchCopy.doc.structuralSummary}</summary>
+            {fields.map((field, index) => (
+              <section className="section-field" key={`structural-${field.label}-${index}`}>
+                <h3>{field.label}</h3>
+                {field.text.split(/\n{2,}/).map((paragraph) => (
+                  <p key={paragraph}>{paragraph}</p>
+                ))}
+              </section>
+            ))}
+          </details>
+        ) : (
+          <div className="section-fields">
+            {fields.map((field, index) => (
+              <section className="section-field" key={`${field.label}-${index}`}>
+                <h3>{field.label}</h3>
+                {field.text.split(/\n{2,}/).map((paragraph) => (
+                  <p key={paragraph}>{paragraph}</p>
+                ))}
+              </section>
+            ))}
+          </div>
+        )}
 
-          {backstage.length > 0 && (
-            <details className="backstage-fields">
-              <summary>{workbenchCopy.doc.backstageSummary}</summary>
-              {backstage.map((field, index) => (
-                <section className="section-field" key={`backstage-${field.label}-${index}`}>
-                  <h3>{field.label}</h3>
-                  {field.text.split(/\n{2,}/).map((paragraph) => (
-                    <p key={paragraph}>{paragraph}</p>
-                  ))}
-                </section>
-              ))}
-            </details>
-          )}
-        </>
-      )}
+        {backstage.length > 0 && (
+          <details className="backstage-fields">
+            <summary>{workbenchCopy.doc.backstageSummary}</summary>
+            {backstage.map((field, index) => (
+              <section className="section-field" key={`backstage-${field.label}-${index}`}>
+                <h3>{field.label}</h3>
+                {field.text.split(/\n{2,}/).map((paragraph) => (
+                  <p key={paragraph}>{paragraph}</p>
+                ))}
+              </section>
+            ))}
+          </details>
+        )}
+      </>
     </article>
   );
 }

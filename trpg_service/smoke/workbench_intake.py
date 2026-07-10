@@ -121,7 +121,7 @@ def run_workbench_intake_smoke(settings: Settings | None = None, *, timeout_s: f
     report.update(
         {
             "status": turn.get("status"),
-            "turnId": turn.get("turnId"),
+            "rootTurnId": turn.get("rootTurnId"),
             "materialId": material["id"],
             "materialTitle": material.get("title") or material.get("fileName"),
             "metrics": metrics,
@@ -211,14 +211,16 @@ def _run_turn(
         json={"text": text, "selectedMaterialIds": selected_material_ids},
     )
     accepted.raise_for_status()
-    turn_id = accepted.json()["turnId"]
+    root_turn_id = accepted.json()["rootTurnId"]
     deadline = time.time() + timeout_s
     while time.time() < deadline:
-        turn = client.get(f"/build-workbench/api/turns/{turn_id}").json()
-        if turn["status"] != "running":
+        turn = client.get(f"/build-workbench/api/turns/{root_turn_id}").json()
+        if turn["status"] not in {"running", "pausing"}:
             return turn
         time.sleep(2)
-    raise TimeoutError(f"turn {turn_id} did not finish within {timeout_s}s")
+    raise TimeoutError(
+        f"root task {root_turn_id} did not finish within {timeout_s}s"
+    )
 
 
 def _workspace_and_events(client: TestClient) -> tuple[dict, list[Any]]:

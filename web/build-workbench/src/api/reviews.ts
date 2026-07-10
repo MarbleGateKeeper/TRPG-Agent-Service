@@ -43,7 +43,7 @@ export async function applyPatchProposal(
   );
 }
 
-export async function mapPatchProposalViaAi(proposalId: string): Promise<{ turnId: string; acceptedAt: string }> {
+export async function mapPatchProposalViaAi(proposalId: string): Promise<{ rootTurnId: string; acceptedAt: string }> {
   return sendWorkbenchMessage({
     text: "请根据作者编辑内容生成结构化补丁。",
     selectedPatchProposalId: proposalId,

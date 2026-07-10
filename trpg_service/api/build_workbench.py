@@ -6,6 +6,7 @@ import threading
 from concurrent.futures import Future
 from copy import deepcopy
 from dataclasses import asdict, dataclass, is_dataclass
+from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
 from urllib.parse import urlparse
@@ -15,10 +16,11 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 
 from trpg_service.api.multipart import parse_multipart_request, parse_request_fields
+from trpg_service.build_workbench.attention import normalize_attention_ref
 from trpg_service.build_workbench.conversation import (
     _aware_utc_iso,
     project_conversation,
-    project_turn,
+    project_task,
 )
 from trpg_service.build_workbench.downloads import BuildWorkbenchDownloadService
 from trpg_service.build_workbench.facade import (
@@ -47,7 +49,10 @@ from trpg_service.build_workbench.patches import (
     validate_patch_proposal,
 )
 from trpg_service.build_workbench.preview import build_workbench_preview
-from trpg_service.build_workbench.processing_summary import build_processing_summary
+from trpg_service.build_workbench.processing_summary import (
+    build_processing_summary,
+    validation_change_from_workspace,
+)
 from trpg_service.build_workbench.readiness import build_workbench_readiness
 from trpg_service.build_workbench.review_blocks import (
     derive_review_blocks,
@@ -56,6 +61,10 @@ from trpg_service.build_workbench.review_blocks import (
 )
 from trpg_service.build_workbench.session_runner import BuildWorkbenchSessionRunner
 from trpg_service.build_workbench.sessions import BuildWorkbenchSessionService
+from trpg_service.build_workbench.task_runner import (
+    TaskRoundResult,
+    WorkbenchTaskRunner,
+)
 from trpg_service.build_workbench.tokens import BuildWorkbenchTokenService
 from trpg_service.build_workbench.workspace_view import (
     patch_proposals as workspace_patch_proposals,
@@ -91,15 +100,16 @@ _write_locks: dict[str, asyncio.Lock] = {}
 
 
 @dataclass
-class _ActiveTurn:
-    turn_id: str
+class _ActiveTask:
+    root_turn_id: str
     task: Future
+    pause_requested: threading.Event
 
 
-_active_turns: dict[str, _ActiveTurn] = {}
-_turn_loop: asyncio.AbstractEventLoop | None = None
-_turn_loop_thread: threading.Thread | None = None
-_turn_loop_guard = threading.Lock()
+_active_tasks: dict[str, _ActiveTask] = {}
+_task_loop: asyncio.AbstractEventLoop | None = None
+_task_loop_thread: threading.Thread | None = None
+_task_loop_guard = threading.Lock()
 
 
 @dataclass
@@ -165,31 +175,31 @@ def _runtime_from_request(request: Request) -> _WorkbenchRuntime:
     )
 
 
-def _turn_background_loop() -> asyncio.AbstractEventLoop:
-    global _turn_loop, _turn_loop_thread
-    with _turn_loop_guard:
-        if _turn_loop is not None and _turn_loop.is_running():
-            return _turn_loop
+def _task_background_loop() -> asyncio.AbstractEventLoop:
+    global _task_loop, _task_loop_thread
+    with _task_loop_guard:
+        if _task_loop is not None and _task_loop.is_running():
+            return _task_loop
         loop = asyncio.new_event_loop()
         thread = threading.Thread(
-            target=_run_turn_background_loop,
+            target=_run_task_background_loop,
             args=(loop,),
             daemon=True,
-            name="build-workbench-turn-loop",
+            name="build-workbench-task-loop",
         )
         thread.start()
-        _turn_loop = loop
-        _turn_loop_thread = thread
+        _task_loop = loop
+        _task_loop_thread = thread
         return loop
 
 
-def _run_turn_background_loop(loop: asyncio.AbstractEventLoop) -> None:
+def _run_task_background_loop(loop: asyncio.AbstractEventLoop) -> None:
     asyncio.set_event_loop(loop)
     loop.run_forever()
 
 
-def _schedule_workbench_turn(coro) -> Future:
-    return asyncio.run_coroutine_threadsafe(coro, _turn_background_loop())
+def _schedule_workbench_task(coro) -> Future:
+    return asyncio.run_coroutine_threadsafe(coro, _task_background_loop())
 
 
 def _session_write_lock(stage_session_id: str) -> asyncio.Lock:
@@ -447,13 +457,18 @@ def _require_active_writable_workbench(context: WorkbenchContext) -> None:
         ) from exc
 
 
-def _require_no_active_turn(stage_session_id: str) -> None:
-    active = _active_turns.get(stage_session_id)
+def _require_no_active_task(stage_session_id: str) -> None:
+    active = _active_tasks.get(stage_session_id)
     if active is not None and not active.task.done():
         raise HTTPException(
             status_code=409,
-            detail={"reason": "turn_in_progress", "activeTurnId": active.turn_id},
+            detail={
+                "reason": "task_in_progress",
+                "activeRootTurnId": active.root_turn_id,
+            },
         )
+    if active is not None:
+        _active_tasks.pop(stage_session_id, None)
 
 
 def _active_context_for_write(
@@ -463,7 +478,7 @@ def _active_context_for_write(
 ) -> WorkbenchContext:
     context = _stage_session_context(request, fields=fields)
     _require_active_writable_workbench(context)
-    _require_no_active_turn(context.stage_session_id)
+    _require_no_active_task(context.stage_session_id)
     return context
 
 
@@ -492,24 +507,28 @@ def _append_workbench_event(engine, stage_session_id: str, kind: str, payload: d
         return {"id": event.id, "createdAt": _aware_utc_iso(event.created_at)}
 
 
-def _turn_budget_exhausted(engine, stage_session_id: str, turn_id: str) -> bool:
+def _stage_event_ids(engine, stage_session_id: str) -> set[str]:
     with session_scope(engine) as session:
-        collecting = False
-        for event in list_stage_session_events(session, stage_session_id):
-            payload = event.payload if isinstance(event.payload, dict) else {}
-            if event.kind == "workbench-turn-accepted" and payload.get("turnId") == turn_id:
-                collecting = True
-                continue
-            if not collecting:
-                continue
-            if event.kind == "tool-result" and payload.get("tool") == "tool_budget":
-                return True
-            if event.kind in {"workbench-turn-completed", "workbench-turn-failed"}:
-                if payload.get("turnId") == turn_id:
-                    return False
-            if event.kind == "workbench-turn-accepted":
-                return False
-    return False
+        return {
+            event.id
+            for event in list_stage_session_events(session, stage_session_id)
+        }
+
+
+def _stage_events_after(engine, stage_session_id: str, before_ids: set[str]):
+    with session_scope(engine) as session:
+        return [
+            _EventView(
+                id=event.id,
+                kind=event.kind,
+                payload=deepcopy(
+                    event.payload if isinstance(event.payload, dict) else {}
+                ),
+                created_at=event.created_at,
+            )
+            for event in list_stage_session_events(session, stage_session_id)
+            if event.id not in before_ids
+        ]
 
 
 def _event_views(events) -> list[_EventView]:
@@ -864,12 +883,14 @@ def _serialize_stage_result(result) -> dict:
             "private_replies": getattr(result, "private_replies", []),
             "audit_events": getattr(result, "audit_events", []),
             "author_options": getattr(result, "author_options", []),
+            "attention_ref": getattr(result, "attention_ref", None),
         }
     return {
         "publicReplies": value.get("public_replies", []),
         "privateReplies": value.get("private_replies", []),
         "auditEvents": value.get("audit_events", []),
         "authorOptions": value.get("author_options", []),
+        "attentionRef": value.get("attention_ref"),
     }
 
 
@@ -907,6 +928,45 @@ def _model_seal_notification_metadata(context: WorkbenchContext) -> tuple[list[s
                 if isinstance(artifact_id, str) and artifact_id.strip():
                     artifact_ids.append(artifact_id.strip())
     return list(dict.fromkeys(artifact_ids)), product_type
+
+
+async def _finalize_model_seal_for_completed_task(
+    runtime: _WorkbenchRuntime,
+    context: WorkbenchContext,
+    status: str,
+) -> bool:
+    if status != "completed" or not _model_seal_needs_finalize(context):
+        return False
+    async with _session_write_lock(context.stage_session_id):
+        try:
+            runtime.session_service.finalize_model_sealed(context.stage_session_id)
+            refreshed = _context_from_db(
+                runtime.engine,
+                stage_session_id=context.stage_session_id,
+                owner_user_id=context.owner_user_id,
+                group_id=context.group_id,
+                token=context.token,
+            )
+            artifact_ids, product_type = _model_seal_notification_metadata(refreshed)
+            await _record_and_send_qq_notification_with_dispatcher(
+                runtime.napcat_dispatcher,
+                refreshed,
+                artifact_ids=artifact_ids,
+                product_type=product_type,
+            )
+            _save_notification_workspace_with(
+                runtime.engine,
+                runtime.session_service,
+                refreshed,
+            )
+            return True
+        except ValueError as exc:
+            logger.warning(
+                "build_workbench_model_seal_finalize_failed stageSessionId=%s error=%s",
+                context.stage_session_id,
+                str(exc),
+            )
+            return False
 
 
 def _authorize_owner_token(
@@ -1053,7 +1113,7 @@ async def archive_and_create_session(request: Request):
     payload = await _request_payload(request)
     context = _stage_session_context(request, fields=payload)
     _require_active_writable_workbench(context)
-    _require_no_active_turn(context.stage_session_id)
+    _require_no_active_task(context.stage_session_id)
     command_text = _text(payload.get("commandText")) or _text(payload.get("text")) or ""
     try:
         entry = _session_service(request).archive_and_create(
@@ -1079,7 +1139,7 @@ async def attach_pending_intent(request: Request) -> dict:
     payload = await _request_payload(request)
     context = _stage_session_context(request, fields=payload)
     _require_active_writable_workbench(context)
-    _require_no_active_turn(context.stage_session_id)
+    _require_no_active_task(context.stage_session_id)
     text = _text(payload.get("text")) or _text(payload.get("pendingLaunchIntent"))
     if text is None:
         raise HTTPException(status_code=400, detail="pending_intent_empty")
@@ -1320,38 +1380,141 @@ async def review_block_decision(blockId: str, request: Request) -> dict:
         }
 
 
-async def _run_workbench_turn(
+async def _run_workbench_task(
     runtime: _WorkbenchRuntime,
     context: WorkbenchContext,
     *,
-    turn_id: str,
+    root_turn_id: str,
     text: str,
     selected_review_block_id: str | None,
     selected_patch_proposal_id: str | None,
     selected_material_ids: list[str],
     selected_option: dict | None,
+    attention_ref: dict | None,
     pasted_material_id: str | None,
     correlation_id: str,
+    pause_requested: threading.Event,
 ) -> None:
     stage_session_id = context.stage_session_id
     try:
         before_workspace = deepcopy(context.workspace)
         runner = BuildWorkbenchSessionRunner(runtime.stage_session_service)
-        result = await runner.send_message(
-            stage_session_id=stage_session_id,
-            group_id=context.group_id,
-            owner_user_id=context.owner_user_id,
-            text=text,
-            selected_review_block_id=selected_review_block_id,
-            selected_patch_proposal_id=selected_patch_proposal_id,
-            selected_material_ids=selected_material_ids,
-            selected_option=selected_option,
-            pasted_material_id=pasted_material_id,
-            correlation_id=correlation_id,
-            message_id=turn_id,
+        subround_index = 0
+
+        async def refresh_workspace() -> dict:
+            refreshed_context = _context_from_db(
+                runtime.engine,
+                stage_session_id=stage_session_id,
+                owner_user_id=context.owner_user_id,
+                group_id=context.group_id,
+                token=context.token,
+            )
+            return deepcopy(refreshed_context.workspace)
+
+        async def run_subround(
+            *,
+            text: str,
+            attention_ref: dict | None,
+            internal_continuation: bool,
+            internal_reconciliation: bool,
+        ) -> TaskRoundResult:
+            nonlocal subround_index
+            subround_index += 1
+            message_id = (
+                root_turn_id
+                if subround_index == 1
+                else f"{root_turn_id}_internal_{subround_index}"
+            )
+            before_event_ids = _stage_event_ids(runtime.engine, stage_session_id)
+            result = await runner.send_message(
+                stage_session_id=stage_session_id,
+                group_id=context.group_id,
+                owner_user_id=context.owner_user_id,
+                text=text,
+                selected_review_block_id=(
+                    selected_review_block_id if subround_index == 1 else None
+                ),
+                selected_patch_proposal_id=(
+                    selected_patch_proposal_id if subround_index == 1 else None
+                ),
+                selected_material_ids=(
+                    selected_material_ids if subround_index == 1 else []
+                ),
+                selected_option=selected_option if subround_index == 1 else None,
+                attention_ref=attention_ref,
+                pasted_material_id=(
+                    pasted_material_id if subround_index == 1 else None
+                ),
+                correlation_id=correlation_id,
+                message_id=message_id,
+                internal_continuation=internal_continuation,
+                internal_reconciliation=internal_reconciliation,
+            )
+            new_events = _stage_events_after(
+                runtime.engine,
+                stage_session_id,
+                before_event_ids,
+            )
+            budget_exhausted = any(
+                event.kind == "tool-result"
+                and event.payload.get("tool") == "tool_budget"
+                for event in new_events
+            )
+            with session_scope(runtime.engine) as session:
+                projected = project_task(
+                    _event_views(
+                        list_stage_session_events(session, stage_session_id)
+                    ),
+                    root_turn_id,
+                    has_active_task=True,
+                    pause_requested=pause_requested.is_set(),
+                ) or {}
+            live_workspace = _context_from_db(
+                runtime.engine,
+                stage_session_id=stage_session_id,
+                owner_user_id=context.owner_user_id,
+                group_id=context.group_id,
+                token=context.token,
+            ).workspace
+            return TaskRoundResult(
+                completed=not budget_exhausted,
+                budget_exhausted=budget_exhausted,
+                author_options=tuple(result.author_options),
+                attention_ref=result.attention_ref,
+                public_replies=tuple(result.public_replies),
+                successful_write_ids=tuple(
+                    _successful_write_event_ids(new_events)
+                ),
+                current_action=projected.get("currentAction"),
+                last_progress_at=projected.get("lastProgressAt"),
+                recent_completed=tuple(projected.get("recentCompleted") or ()),
+                outcome_summary=projected.get("outcomeSummary"),
+                validation_change=validation_change_from_workspace(
+                    live_workspace
+                ),
+            )
+
+        task_result = await WorkbenchTaskRunner().run(
+            initial_text=text,
+            inbound_attention_ref=attention_ref,
+            run_subround=run_subround,
+            refresh_workspace=refresh_workspace,
+            pause_requested=pause_requested.is_set,
+            record_progress=lambda value: None,
         )
-        seal_finalized = False
-        async with _session_write_lock(stage_session_id):
+        refreshed = _context_from_db(
+            runtime.engine,
+            stage_session_id=stage_session_id,
+            owner_user_id=context.owner_user_id,
+            group_id=context.group_id,
+            token=context.token,
+        )
+        seal_finalized = await _finalize_model_seal_for_completed_task(
+            runtime,
+            refreshed,
+            task_result.status,
+        )
+        if seal_finalized:
             refreshed = _context_from_db(
                 runtime.engine,
                 stage_session_id=stage_session_id,
@@ -1359,93 +1522,85 @@ async def _run_workbench_turn(
                 group_id=context.group_id,
                 token=context.token,
             )
-            if _model_seal_needs_finalize(refreshed):
-                try:
-                    runtime.session_service.finalize_model_sealed(stage_session_id)
-                    refreshed = _context_from_db(
-                        runtime.engine,
-                        stage_session_id=stage_session_id,
-                        owner_user_id=context.owner_user_id,
-                        group_id=context.group_id,
-                        token=context.token,
-                    )
-                    artifact_ids, product_type = _model_seal_notification_metadata(refreshed)
-                    await _record_and_send_qq_notification_with_dispatcher(
-                        runtime.napcat_dispatcher,
-                        refreshed,
-                        artifact_ids=artifact_ids,
-                        product_type=product_type,
-                    )
-                    _save_notification_workspace_with(
-                        runtime.engine,
-                        runtime.session_service,
-                        refreshed,
-                    )
-                    refreshed = _context_from_db(
-                        runtime.engine,
-                        stage_session_id=stage_session_id,
-                        owner_user_id=context.owner_user_id,
-                        group_id=context.group_id,
-                        token=context.token,
-                    )
-                    seal_finalized = True
-                except ValueError as exc:
-                    logger.warning(
-                        "build_workbench_model_seal_finalize_failed stageSessionId=%s error=%s",
-                        stage_session_id,
-                        str(exc),
-                    )
-        serialized_result = _serialize_stage_result(result)
+        with session_scope(runtime.engine) as session:
+            event_views = _event_views(
+                list_stage_session_events(session, stage_session_id)
+            )
+        projected = project_task(
+            event_views,
+            root_turn_id,
+            has_active_task=True,
+            pause_requested=pause_requested.is_set(),
+        ) or {}
         processing = build_processing_summary(
             before_workspace,
             deepcopy(refreshed.workspace),
-            stage_result=serialized_result,
+            stage_result={
+                "publicReplies": list(task_result.public_replies),
+                "currentAction": projected.get("currentAction"),
+                "steps": projected.get("steps", []),
+            },
         )
-        completed_payload = {
-            "turnId": turn_id,
-            "publicReplies": serialized_result["publicReplies"],
-            "authorOptions": serialized_result.get("authorOptions", []),
-            "budgetExhausted": _turn_budget_exhausted(
-                runtime.engine,
-                stage_session_id,
-                turn_id,
-            ),
+        terminal_payload = {
+            "rootTurnId": root_turn_id,
+            "publicReplies": list(task_result.public_replies),
+            "authorOptions": list(task_result.author_options),
             "processing": processing,
         }
+        if task_result.attention_ref is not None:
+            terminal_payload["attentionRef"] = task_result.attention_ref
+        if task_result.status == "stalled":
+            terminal_payload["authorMessage"] = (
+                "任务在同一草稿和诊断状态下重复，且没有成功写入，"
+                "已停止无价值消耗。"
+            )
+        elif task_result.status == "paused":
+            terminal_payload["authorMessage"] = "任务已在当前安全边界暂停。"
+        elif task_result.status == "failed":
+            terminal_payload["authorMessage"] = BUILD_WORKBENCH_TURN_FAILED_MESSAGE
         if seal_finalized:
-            completed_payload["sealFinalized"] = True
+            terminal_payload["sealFinalized"] = True
+        terminal_kind = {
+            "waiting-author": "workbench-task-waiting-author",
+            "completed": "workbench-task-completed",
+            "paused": "workbench-task-paused",
+            "stalled": "workbench-task-stalled",
+            "failed": "workbench-task-failed",
+        }[task_result.status]
         _append_workbench_event(
             runtime.engine,
             stage_session_id,
-            "workbench-turn-completed",
-            _redact_paths(completed_payload),
+            terminal_kind,
+            _redact_paths(terminal_payload),
         )
         logger.info(
-            "build_workbench_turn_completed stageSessionId=%s turnId=%s workspaceChanged=%s",
+            "build_workbench_task_terminal stageSessionId=%s rootTurnId=%s "
+            "status=%s workspaceChanged=%s",
             stage_session_id,
-            turn_id,
+            root_turn_id,
+            task_result.status,
             processing["workspaceChanged"],
         )
     except Exception:
         logger.exception(
-            "build_workbench_turn_failed stageSessionId=%s turnId=%s",
+            "build_workbench_task_failed stageSessionId=%s rootTurnId=%s",
             stage_session_id,
-            turn_id,
+            root_turn_id,
         )
         _append_workbench_event(
             runtime.engine,
             stage_session_id,
-            "workbench-turn-failed",
+            "workbench-task-failed",
             {
-                "turnId": turn_id,
+                "rootTurnId": root_turn_id,
                 "reason": "internal_error",
                 "authorMessage": BUILD_WORKBENCH_TURN_FAILED_MESSAGE,
             },
         )
     finally:
-        active = _active_turns.get(stage_session_id)
-        if active is not None and active.turn_id == turn_id:
-            _active_turns.pop(stage_session_id, None)
+        active = _active_tasks.get(stage_session_id)
+        if active is not None and active.root_turn_id == root_turn_id:
+            _active_tasks.pop(stage_session_id, None)
 
 
 @router.post("/messages")
@@ -1456,30 +1611,36 @@ async def send_message(request: Request):
     text = _text(payload.get("text")) or _text(payload.get("message"))
     if text is None:
         raise HTTPException(status_code=400, detail="message_text_empty")
-    _require_no_active_turn(context.stage_session_id)
-    turn_id = f"web_{uuid4().hex}"
+    _require_no_active_task(context.stage_session_id)
+    root_turn_id = f"task_{uuid4().hex}"
     correlation_id = f"bwmsg_{uuid4().hex}"
     selected_review_block_id = _text(payload.get("selectedReviewBlockId"))
     selected_patch_proposal_id = _text(payload.get("selectedPatchProposalId"))
     selected_material_ids = [
-        item for item in _list(payload.get("selectedMaterialIds")) if isinstance(item, str)
+        item
+        for item in _list(payload.get("selectedMaterialIds"))
+        if isinstance(item, str)
     ]
     selected_option = _selected_option(payload.get("selectedOption"))
+    attention_ref = normalize_attention_ref(payload.get("attentionRef"))
+    if "attentionRef" in payload and attention_ref is None:
+        raise HTTPException(status_code=400, detail="invalid_attention_ref")
     logger.info(
-        "build_workbench_message_received stageSessionId=%s groupId=%s ownerUserId=%s "
-        "correlationId=%s turnId=%s textChars=%s selectedReviewBlockId=%s selectedMaterialCount=%s",
+        "build_workbench_message_received stageSessionId=%s groupId=%s "
+        "ownerUserId=%s correlationId=%s rootTurnId=%s textChars=%s "
+        "selectedReviewBlockId=%s selectedMaterialCount=%s",
         context.stage_session_id,
         context.group_id,
         context.owner_user_id,
         correlation_id,
-        turn_id,
+        root_turn_id,
         len(text),
         selected_review_block_id,
         len(selected_material_ids),
     )
     runtime = _runtime_from_request(request)
     accepted_payload = {
-        "turnId": turn_id,
+        "rootTurnId": root_turn_id,
         "text": text,
         "selectedReviewBlockId": selected_review_block_id,
         "selectedPatchProposalId": selected_patch_proposal_id,
@@ -1487,10 +1648,12 @@ async def send_message(request: Request):
     }
     if selected_option is not None:
         accepted_payload["selectedOption"] = selected_option
+    if attention_ref is not None:
+        accepted_payload["attentionRef"] = attention_ref
     accepted = _append_workbench_event(
         runtime.engine,
         context.stage_session_id,
-        "workbench-turn-accepted",
+        "workbench-task-accepted",
         accepted_payload,
     )
     pasted_material_id = None
@@ -1505,10 +1668,10 @@ async def send_message(request: Request):
             pasted_material_id = _text(material.get("id"))
         except Exception as exc:
             logger.warning(
-                "build_workbench_long_paste_materialization_failed stageSessionId=%s "
-                "turnId=%s error=%s",
+                "build_workbench_long_paste_materialization_failed "
+                "stageSessionId=%s rootTurnId=%s error=%s",
                 context.stage_session_id,
-                turn_id,
+                root_turn_id,
                 str(exc),
             )
     _touch_active_workbench(request, context.stage_session_id)
@@ -1516,40 +1679,114 @@ async def send_message(request: Request):
         runtime.session_service.clear_pending_intent(context.stage_session_id)
     except ValueError:
         pass
-    task = _schedule_workbench_turn(
-        _run_workbench_turn(
+    pause_requested = threading.Event()
+    task = _schedule_workbench_task(
+        _run_workbench_task(
             runtime,
             context,
-            turn_id=turn_id,
+            root_turn_id=root_turn_id,
             text=text,
             selected_review_block_id=selected_review_block_id,
             selected_patch_proposal_id=selected_patch_proposal_id,
             selected_material_ids=selected_material_ids,
             selected_option=selected_option,
+            attention_ref=attention_ref,
             pasted_material_id=pasted_material_id,
             correlation_id=correlation_id,
+            pause_requested=pause_requested,
         )
     )
-    _active_turns[context.stage_session_id] = _ActiveTurn(turn_id=turn_id, task=task)
-    return JSONResponse({"turnId": turn_id, "acceptedAt": accepted["createdAt"]}, status_code=202)
+    _active_tasks[context.stage_session_id] = _ActiveTask(
+        root_turn_id=root_turn_id,
+        task=task,
+        pause_requested=pause_requested,
+    )
+    return JSONResponse(
+        {"rootTurnId": root_turn_id, "acceptedAt": accepted["createdAt"]},
+        status_code=202,
+    )
 
 
-@router.get("/turns/{turnId}")
-def get_turn(turnId: str, request: Request) -> dict:
+@router.get("/turns/{rootTurnId}")
+def get_task(rootTurnId: str, request: Request) -> dict:
     context = _stage_session_context(request)
     _require_readable_workbench(context)
     with session_scope(request.app.state.engine) as session:
         events = _event_views(
             list_stage_session_events(session, context.stage_session_id)
         )
-    active = _active_turns.get(context.stage_session_id)
+    active = _active_tasks.get(context.stage_session_id)
     has_active_task = (
-        active is not None and active.turn_id == turnId and not active.task.done()
+        active is not None
+        and active.root_turn_id == rootTurnId
+        and not active.task.done()
     )
-    turn = project_turn(events, turnId, has_active_task=has_active_task)
-    if turn is None:
-        raise HTTPException(status_code=404, detail="turn_not_found")
-    return _redact_paths(turn)
+    task = project_task(
+        events,
+        rootTurnId,
+        has_active_task=has_active_task,
+        pause_requested=bool(active and active.pause_requested.is_set()),
+    )
+    if task is None:
+        raise HTTPException(status_code=404, detail="task_not_found")
+    validation_change = validation_change_from_workspace(context.workspace)
+    if validation_change is not None:
+        task["validationChange"] = validation_change
+    if task["status"] in {"running", "pausing"}:
+        task["heartbeatAt"] = datetime.now(UTC).isoformat()
+    return _redact_paths(task)
+
+
+@router.post("/turns/{rootTurnId}/pause")
+def pause_task(rootTurnId: str, request: Request) -> JSONResponse:
+    context = _stage_session_context(request)
+    _require_readable_workbench(context)
+    active = _active_tasks.get(context.stage_session_id)
+    if active is None or active.root_turn_id != rootTurnId or active.task.done():
+        raise HTTPException(status_code=409, detail="task_not_running")
+    active.pause_requested.set()
+    return JSONResponse(
+        {"rootTurnId": rootTurnId, "status": "pausing"},
+        status_code=202,
+    )
+
+
+def _successful_write_event_ids(events) -> list[str]:
+    write_prefixes = ("apply_", "map_", "record_", "save_", "seal_", "update_")
+    return [
+        event.id
+        for event in events
+        if event.kind == "tool-result"
+        and isinstance(event.payload.get("tool"), str)
+        and event.payload["tool"].startswith(write_prefixes)
+        and (
+            event.payload.get("executionStatus") == "completed"
+            or event.payload.get("status") == "ok"
+        )
+    ]
+
+
+def _latest_unfinished_root_turn_id(events) -> str | None:
+    terminal_ids = {
+        event.payload.get("rootTurnId")
+        for event in events
+        if event.kind
+        in {
+            "workbench-task-waiting-author",
+            "workbench-task-completed",
+            "workbench-task-paused",
+            "workbench-task-stalled",
+            "workbench-task-failed",
+        }
+        and isinstance(event.payload, dict)
+    }
+    for event in reversed(events):
+        if event.kind != "workbench-task-accepted":
+            continue
+        root_turn_id = event.payload.get("rootTurnId")
+        if isinstance(root_turn_id, str) and root_turn_id not in terminal_ids:
+            return root_turn_id
+    return None
 
 
 @router.get("/conversation")
@@ -1570,15 +1807,32 @@ def conversation(
             end,
         )
     start = max(0, end - limit)
-    active = _active_turns.get(context.stage_session_id)
-    active_turn = None
+    active = _active_tasks.get(context.stage_session_id)
+    active_task = None
     if active is not None and not active.task.done():
-        active_turn = project_turn(events, active.turn_id, has_active_task=True)
+        active_task = project_task(
+            events,
+            active.root_turn_id,
+            has_active_task=True,
+            pause_requested=active.pause_requested.is_set(),
+        )
+    if active_task is None:
+        interrupted_root_turn_id = _latest_unfinished_root_turn_id(events)
+        if interrupted_root_turn_id is not None:
+            active_task = project_task(
+                events,
+                interrupted_root_turn_id,
+                has_active_task=False,
+            )
+    if active_task is not None:
+        validation_change = validation_change_from_workspace(context.workspace)
+        if validation_change is not None:
+            active_task["validationChange"] = validation_change
     return _redact_paths(
         {
             "entries": entries[start:end],
             "hasMore": start > 0,
-            "activeTurn": active_turn,
+            "activeTask": active_task,
         }
     )
 
@@ -1713,7 +1967,7 @@ async def seal(request: Request):
     payload = await _request_payload(request)
     context = _stage_session_context(request, fields=payload)
     _require_active_writable_workbench(context)
-    _require_no_active_turn(context.stage_session_id)
+    _require_no_active_task(context.stage_session_id)
     product_type = _text(payload.get("productType")) or "scenario"
     seal_handlers = {
         "scenario": "seal_scenario_bundle",
@@ -1818,7 +2072,7 @@ async def notify_qq(request: Request) -> dict:
     payload = await _request_payload(request)
     context = _stage_session_context(request, fields=payload)
     _require_readable_workbench(context)
-    _require_no_active_turn(context.stage_session_id)
+    _require_no_active_task(context.stage_session_id)
     async with _session_write_lock(context.stage_session_id):
         notification = await _record_and_send_qq_notification(
             request,

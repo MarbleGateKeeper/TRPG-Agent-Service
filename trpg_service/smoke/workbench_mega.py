@@ -89,10 +89,10 @@ def _run_turn(client: TestClient, text: str) -> dict:
     started = time.time()
     accepted = client.post("/build-workbench/api/messages", json={"text": text})
     accepted.raise_for_status()
-    turn_id = accepted.json()["turnId"]
+    root_turn_id = accepted.json()["rootTurnId"]
     while True:
-        turn = client.get(f"/build-workbench/api/turns/{turn_id}").json()
-        if turn["status"] != "running":
+        turn = client.get(f"/build-workbench/api/turns/{root_turn_id}").json()
+        if turn["status"] not in {"running", "pausing"}:
             turn["elapsedSeconds"] = round(time.time() - started, 1)
             return turn
         time.sleep(2)

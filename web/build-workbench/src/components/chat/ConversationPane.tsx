@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { workbenchCopy } from "../../copy";
-import { AUTO_CONTINUE_MAX_ROUNDS } from "../../state/autoContinue";
 import type { PollingState } from "../../state/turnPolling";
 import type { WorkbenchSendContext } from "../../state/useWorkbench";
-import type { ConversationEntry, MaterialItem, TurnView } from "../../types";
+import type { ConversationEntry, MaterialItem, TaskView } from "../../types";
 import Composer, { type ComposerContext } from "./Composer";
 import MessageCard from "./MessageCard";
 import TurnProgressCard from "./TurnProgressCard";
@@ -11,21 +10,19 @@ import TurnProgressCard from "./TurnProgressCard";
 export interface ConversationPaneProps {
   entries: ConversationEntry[];
   hasMore: boolean;
-  activeTurn: TurnView | null;
+  activeTask: TaskView | null;
   polling: PollingState;
   pendingLaunchIntent?: string;
   readOnly?: boolean;
   sending?: boolean;
   focusSignal?: number;
-  autoContinueEnabled?: boolean;
-  autoContinueActive?: boolean;
-  autoContinueRounds?: number;
+  pendingAttentionTitle?: string;
   contexts: ComposerContext[];
   onContextsChange: (contexts: ComposerContext[]) => void;
   onLoadOlder: () => Promise<void> | void;
   onSendMessage: (text: string, ctx?: WorkbenchSendContext) => Promise<void> | void;
-  onAutoContinueEnabledChange?: (enabled: boolean) => void;
-  onPauseAutoContinue?: () => void;
+  onPauseTask: (rootTurnId: string) => Promise<void> | void;
+  onClearPendingAttention: () => void;
   onUploadMaterial: (file: File) => Promise<MaterialItem>;
   onJumpToSection: (path: string) => void;
 }
@@ -33,28 +30,26 @@ export interface ConversationPaneProps {
 export default function ConversationPane({
   entries,
   hasMore,
-  activeTurn,
+  activeTask,
   polling,
   pendingLaunchIntent = "",
   readOnly = false,
   sending = false,
   focusSignal = 0,
-  autoContinueEnabled = true,
-  autoContinueActive = false,
-  autoContinueRounds = 0,
+  pendingAttentionTitle = "",
   contexts,
   onContextsChange,
   onLoadOlder,
   onSendMessage,
-  onAutoContinueEnabledChange,
-  onPauseAutoContinue,
+  onPauseTask,
+  onClearPendingAttention,
   onUploadMaterial,
   onJumpToSection,
 }: ConversationPaneProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [autoScroll, setAutoScroll] = useState(true);
-  const visibleTurn = polling.turn ?? activeTurn;
-  const optionsDisabled = readOnly || Boolean(visibleTurn) || sending;
+  const visibleTask = taskForDisplay(polling.task, activeTask);
+  const optionsDisabled = readOnly || isTaskBusy(visibleTask) || sending;
   const latestAssistantId = useMemo(() => latestAssistantWithOptions(entries), [entries]);
   const latestAssistantEntryId = useMemo(() => latestAssistant(entries), [entries]);
   const initialText = entries.length === 0 ? pendingLaunchIntent : "";
@@ -67,7 +62,7 @@ export default function ConversationPane({
     if (scroller) {
       scroller.scrollTop = scroller.scrollHeight;
     }
-  }, [autoScroll, entries.length, visibleTurn?.steps.length]);
+  }, [autoScroll, entries.length, visibleTask?.steps.length]);
 
   return (
     <div className="conversation-pane">
@@ -79,16 +74,6 @@ export default function ConversationPane({
           setAutoScroll(target.scrollHeight - target.scrollTop - target.clientHeight < scrollPauseDistance());
         }}
       >
-        {autoContinueActive && autoContinueRounds > 0 && (
-          <button
-            type="button"
-            className="auto-continue-banner"
-            onClick={onPauseAutoContinue}
-            title={workbenchCopy.chat.autoContinuePause}
-          >
-            {workbenchCopy.chat.autoContinueBanner(autoContinueRounds, AUTO_CONTINUE_MAX_ROUNDS)}
-          </button>
-        )}
         {hasMore && (
           <button type="button" className="load-older-button" onClick={() => void onLoadOlder()}>
             {workbenchCopy.chat.loadOlder}
@@ -106,14 +91,18 @@ export default function ConversationPane({
             latestAssistantId={latestAssistantId}
             latestAssistantEntryId={latestAssistantEntryId}
             optionsDisabled={optionsDisabled}
-            onPickOption={(label, selectedOption) => void onSendMessage(label, { selectedOption })}
+            onPickOption={(label, selectedOption, attentionRef) =>
+              void onSendMessage(label, { selectedOption, attentionRef })
+            }
             onContinueWithheld={(message) => void onSendMessage(message)}
             onJumpToSection={onJumpToSection}
           />
         ))}
-        {visibleTurn && (
+        {visibleTask && (
           <TurnProgressCard
-            polling={{ ...polling, turn: visibleTurn, done: visibleTurn.status !== "running" }}
+            task={visibleTask}
+            polling={polling}
+            onPause={onPauseTask}
             onRetry={() => {
               const lastAuthor = [...entries].reverse().find((entry) => entry.role === "author");
               if (lastAuthor?.role === "author") {
@@ -130,13 +119,27 @@ export default function ConversationPane({
         disabled={optionsDisabled}
         readOnly={readOnly}
         focusSignal={focusSignal}
-        autoContinueEnabled={autoContinueEnabled}
-        onAutoContinueEnabledChange={onAutoContinueEnabledChange}
+        pendingAttentionTitle={pendingAttentionTitle}
+        onClearPendingAttention={onClearPendingAttention}
         onSubmit={onSendMessage}
         onUploadMaterial={onUploadMaterial}
       />
     </div>
   );
+}
+
+function isTaskBusy(task: TaskView | null): boolean {
+  return task?.status === "running" || task?.status === "pausing";
+}
+
+function taskForDisplay(polled: TaskView | null, projected: TaskView | null): TaskView | null {
+  if (!polled) {
+    return projected;
+  }
+  if (projected?.rootTurnId === polled.rootTurnId && projected.status === "pausing" && polled.status === "running") {
+    return { ...polled, status: "pausing" };
+  }
+  return polled;
 }
 
 function latestAssistantWithOptions(entries: ConversationEntry[]): string | undefined {

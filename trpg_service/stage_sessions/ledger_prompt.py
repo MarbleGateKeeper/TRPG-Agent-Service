@@ -6,7 +6,6 @@ LEDGER_ITEM_KEYS = (
     "severity",
     "summary",
     "appliesToDraftId",
-    "appliesToDraftVersion",
     "sourceEventIds",
 )
 

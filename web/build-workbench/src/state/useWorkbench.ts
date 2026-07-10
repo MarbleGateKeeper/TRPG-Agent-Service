@@ -19,8 +19,16 @@ import {
   validatePatchProposal,
 } from "../api/reviews.ts";
 import { sealWorkbench } from "../api/seal.ts";
-import { sendWorkbenchMessage, type SendMessagePayload } from "../api/turns.ts";
+import { pauseWorkbenchTask, sendWorkbenchMessage, type SendMessagePayload } from "../api/turns.ts";
+import {
+  attentionRefForRequest,
+  attentionReviewAction,
+  pendingAttentionAfterAccepted,
+  type AttentionSubmission,
+} from "../components/doc/attentionModel.ts";
 import type {
+  AttentionItem,
+  AttentionRef,
   ConversationEntry,
   MaterialItem,
   ConversationPage,
@@ -28,14 +36,9 @@ import type {
   Readiness,
   ReviewDecisionLabel,
   SelectedOption,
-  TurnView,
+  TaskView,
   WorkbenchPreview,
 } from "../types";
-import {
-  AUTO_CONTINUE_MESSAGE,
-  AUTO_CONTINUE_STORAGE_KEY,
-  shouldAutoContinue,
-} from "./autoContinue.ts";
 import { useTurnPolling } from "./useTurnPolling.ts";
 
 export interface WorkbenchSendContext {
@@ -43,23 +46,33 @@ export interface WorkbenchSendContext {
   selectedPatchProposalId?: string;
   selectedMaterialIds?: string[];
   selectedOption?: SelectedOption;
+  attentionRef?: AttentionRef;
+}
+
+export interface PendingAttention {
+  attentionRef: AttentionRef;
+  title: string;
 }
 
 export interface WorkbenchState {
   preview: WorkbenchPreview | null;
   conversation: ConversationPage;
-  activeTurnId: string | null;
+  activeRootTurnId: string | null;
+  pendingAttention: PendingAttention | null;
   sending: boolean;
   operationError: string;
-  autoContinueEnabled: boolean;
-  autoContinueActive: boolean;
-  autoContinueRounds: number;
   polling: ReturnType<typeof useTurnPolling>;
   loadAll: () => Promise<WorkbenchPreview>;
   loadOlder: () => Promise<void>;
   sendMessage: (text: string, ctx?: WorkbenchSendContext) => Promise<void>;
-  setAutoContinueEnabled: (enabled: boolean) => void;
-  pauseAutoContinue: () => void;
+  submitAttention: (submission: AttentionSubmission) => Promise<void>;
+  discussAttention: (item: AttentionItem) => void;
+  reviewAttention: (
+    item: AttentionItem,
+    decision: Extract<ReviewDecisionLabel, "accepted" | "edited" | "rejected">,
+  ) => Promise<void>;
+  clearPendingAttention: () => void;
+  pauseTask: (rootTurnId: string) => Promise<void>;
   recordReviewDecision: (
     reviewBlockId: string,
     decision: Extract<ReviewDecisionLabel, "accepted" | "edited" | "rejected">,
@@ -79,47 +92,17 @@ export interface WorkbenchState {
   clearOperationError: () => void;
 }
 
-const emptyConversation: ConversationPage = { entries: [], hasMore: false, activeTurn: null };
+const emptyConversation: ConversationPage = { entries: [], hasMore: false, activeTask: null };
 
 export function useWorkbench(): WorkbenchState {
   const [preview, setPreview] = useState<WorkbenchPreview | null>(null);
   const [conversation, setConversation] = useState<ConversationPage>(emptyConversation);
-  const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
+  const [activeRootTurnId, setActiveRootTurnId] = useState<string | null>(null);
+  const [pendingAttention, setPendingAttention] = useState<PendingAttention | null>(null);
   const [sending, setSending] = useState(false);
   const [operationError, setOperationError] = useState("");
-  const [autoContinueEnabled, setAutoContinueEnabledState] = useState(readAutoContinuePreference);
-  const [autoContinueActive, setAutoContinueActive] = useState(false);
-  const [autoContinueRounds, setAutoContinueRounds] = useState(0);
   const validatingPatchIds = useRef(new Set<string>());
   const readinessCache = useRef(new Map<ProductType, Readiness>());
-  const autoContinueEnabledRef = useRef(autoContinueEnabled);
-  const autoContinueRoundsRef = useRef(0);
-
-  const setAutoContinueRoundsValue = useCallback((rounds: number) => {
-    autoContinueRoundsRef.current = rounds;
-    setAutoContinueRounds(rounds);
-  }, []);
-
-  const stopAutoContinueChain = useCallback(() => {
-    setAutoContinueActive(false);
-    setAutoContinueRoundsValue(0);
-  }, [setAutoContinueRoundsValue]);
-
-  const setAutoContinueEnabled = useCallback(
-    (enabled: boolean) => {
-      autoContinueEnabledRef.current = enabled;
-      setAutoContinueEnabledState(enabled);
-      writeAutoContinuePreference(enabled);
-      if (!enabled) {
-        stopAutoContinueChain();
-      }
-    },
-    [stopAutoContinueChain],
-  );
-
-  const pauseAutoContinue = useCallback(() => {
-    setAutoContinueEnabled(false);
-  }, [setAutoContinueEnabled]);
 
   const loadAll = useCallback(async (): Promise<WorkbenchPreview> => {
     const [nextPreview, nextConversation] = await Promise.all([loadWorkbenchPreview(), fetchConversation()]);
@@ -127,7 +110,13 @@ export function useWorkbench(): WorkbenchState {
     readinessCache.current.set(nextPreview.readiness.productType, nextPreview.readiness);
     setPreview(nextPreview);
     setConversation(nextConversation);
-    setActiveTurnId(nextConversation.activeTurn?.turnId ?? null);
+    setActiveRootTurnId(nextConversation.activeTask?.rootTurnId ?? null);
+    setPendingAttention((current) => {
+      if (current && nextPreview.attentionItems.some((item) => item.sourceRef.id === current.attentionRef.id)) {
+        return current;
+      }
+      return pendingAttentionFrom(nextPreview, nextConversation);
+    });
     return nextPreview;
   }, []);
 
@@ -162,15 +151,12 @@ export function useWorkbench(): WorkbenchState {
     );
   }, []);
 
-  const sendMessageInternal = useCallback(async (text: string, ctx: WorkbenchSendContext = {}, autoContinue = false) => {
+  const sendMessage = useCallback(async (text: string, ctx: WorkbenchSendContext = {}) => {
     const trimmed = text.trim();
     if (!trimmed) {
       return;
     }
 
-    if (!autoContinue) {
-      stopAutoContinueChain();
-    }
     setSending(true);
     setOperationError("");
     const localEntry: ConversationEntry = {
@@ -185,51 +171,60 @@ export function useWorkbench(): WorkbenchState {
     }));
 
     try {
+      const attentionRef = attentionRefForRequest(ctx.attentionRef, pendingAttention);
       const payload: SendMessagePayload = {
         text: trimmed,
         selectedReviewBlockId: ctx.selectedReviewBlockId,
         selectedPatchProposalId: ctx.selectedPatchProposalId,
         selectedMaterialIds: ctx.selectedMaterialIds,
         selectedOption: ctx.selectedOption,
+        attentionRef,
       };
       const accepted = await sendWorkbenchMessage(payload);
-      setActiveTurnId(accepted.turnId);
+      setPendingAttention((current) => pendingAttentionAfterAccepted(current, attentionRef));
+      setActiveRootTurnId(accepted.rootTurnId);
       setConversation((current) => ({
         ...current,
         entries: current.entries.map((entry) =>
-          entry.id === localEntry.id ? { ...localEntry, turnId: accepted.turnId } : entry,
+          entry.id === localEntry.id ? { ...localEntry, rootTurnId: accepted.rootTurnId } : entry,
         ),
       }));
     } catch (error) {
-      if (autoContinue) {
-        stopAutoContinueChain();
-      }
-      await recoverAfterSendFailure(error, localEntry.id, setConversation, setActiveTurnId, setOperationError);
+      await recoverAfterSendFailure(error, localEntry.id, setConversation, setActiveRootTurnId, setOperationError);
     } finally {
       setSending(false);
     }
-  }, [stopAutoContinueChain]);
+  }, [pendingAttention]);
+
+  const submitAttention = useCallback(
+    async (submission: AttentionSubmission) => {
+      await sendMessage(submission.text, {
+        selectedOption: submission.selectedOption,
+        attentionRef: submission.attentionRef,
+      });
+    },
+    [sendMessage],
+  );
+
+  const discussAttention = useCallback((item: AttentionItem) => {
+    setPendingAttention({ attentionRef: item.sourceRef, title: item.title });
+  }, []);
+
+  const clearPendingAttention = useCallback(() => {
+    setPendingAttention(null);
+  }, []);
 
   const handleTerminal = useCallback(
-    async (turn: TurnView) => {
+    async (_task: TaskView) => {
       const nextPreview = await loadAll();
       await validateMappedProposals(nextPreview);
       await loadAll();
-      setActiveTurnId(null);
-
-      if (shouldAutoContinue(turn.result, autoContinueRoundsRef.current, autoContinueEnabledRef.current)) {
-        const nextRound = autoContinueRoundsRef.current + 1;
-        setAutoContinueRoundsValue(nextRound);
-        setAutoContinueActive(true);
-        await sendMessageInternal(AUTO_CONTINUE_MESSAGE, {}, true);
-        return;
-      }
-      stopAutoContinueChain();
+      setActiveRootTurnId(null);
     },
-    [loadAll, sendMessageInternal, setAutoContinueRoundsValue, stopAutoContinueChain, validateMappedProposals],
+    [loadAll, validateMappedProposals],
   );
 
-  const polling = useTurnPolling(activeTurnId, handleTerminal);
+  const polling = useTurnPolling(activeRootTurnId, handleTerminal);
 
   const loadOlder = useCallback(async () => {
     const before = conversation.entries[0]?.id;
@@ -240,16 +235,25 @@ export function useWorkbench(): WorkbenchState {
     setConversation((current) => ({
       entries: dedupeEntries([...older.entries, ...current.entries]),
       hasMore: older.hasMore,
-      activeTurn: current.activeTurn,
+      activeTask: current.activeTask,
     }));
   }, [conversation.entries, conversation.hasMore]);
 
-  const sendMessage = useCallback(
-    async (text: string, ctx: WorkbenchSendContext = {}) => {
-      await sendMessageInternal(text, ctx, false);
-    },
-    [sendMessageInternal],
-  );
+  const pauseTask = useCallback(async (rootTurnId: string) => {
+    setOperationError("");
+    try {
+      await pauseWorkbenchTask(rootTurnId);
+      setConversation((current) => ({
+        ...current,
+        activeTask: current.activeTask?.rootTurnId === rootTurnId
+          ? { ...current.activeTask, status: "pausing" }
+          : current.activeTask,
+      }));
+    } catch (error) {
+      setOperationError(error instanceof Error ? error.message : String(error ?? ""));
+      throw error;
+    }
+  }, []);
 
   const recordReviewDecision = useCallback(
     async (
@@ -275,6 +279,17 @@ export function useWorkbench(): WorkbenchState {
     [loadAll],
   );
 
+  const reviewAttention = useCallback(
+    async (
+      item: AttentionItem,
+      decision: Extract<ReviewDecisionLabel, "accepted" | "edited" | "rejected">,
+    ) => {
+      const action = attentionReviewAction(item, decision);
+      await recordReviewDecision(action.reviewBlockId, decision, item.productType);
+    },
+    [recordReviewDecision],
+  );
+
   const createSectionPatch = useCallback(
     async (reviewBlockId: string, authorEditedMarkdown: string, productType?: ProductType) => {
       const trimmed = authorEditedMarkdown.trim();
@@ -288,7 +303,7 @@ export function useWorkbench(): WorkbenchState {
         const created = await createPatchProposal({ reviewBlockId, authorEditedMarkdown: trimmed, productType });
         const proposalId = created.proposal.id;
         const accepted = await mapPatchProposalViaAi(proposalId);
-        setActiveTurnId(accepted.turnId);
+        setActiveRootTurnId(accepted.rootTurnId);
         await loadAll();
       } catch (error) {
         setOperationError(error instanceof Error ? error.message : String(error ?? ""));
@@ -406,7 +421,7 @@ export function useWorkbench(): WorkbenchState {
       setSending(true);
       try {
         const accepted = await mapPatchProposalViaAi(proposalId);
-        setActiveTurnId(accepted.turnId);
+        setActiveRootTurnId(accepted.rootTurnId);
         await loadAll();
       } catch (error) {
         setOperationError(error instanceof Error ? error.message : String(error ?? ""));
@@ -441,18 +456,19 @@ export function useWorkbench(): WorkbenchState {
   return {
     preview,
     conversation,
-    activeTurnId,
+    activeRootTurnId,
+    pendingAttention,
     sending,
     operationError,
-    autoContinueEnabled,
-    autoContinueActive,
-    autoContinueRounds,
     polling,
     loadAll,
     loadOlder,
     sendMessage,
-    setAutoContinueEnabled,
-    pauseAutoContinue,
+    submitAttention,
+    discussAttention,
+    reviewAttention,
+    clearPendingAttention,
+    pauseTask,
     recordReviewDecision,
     createSectionPatch,
     uploadMaterial,
@@ -469,27 +485,21 @@ export function useWorkbench(): WorkbenchState {
   };
 }
 
-function readAutoContinuePreference(): boolean {
-  if (typeof window === "undefined") {
-    return true;
+function pendingAttentionFrom(
+  preview: WorkbenchPreview,
+  conversation: ConversationPage,
+): PendingAttention | null {
+  for (let index = conversation.entries.length - 1; index >= 0; index -= 1) {
+    const entry = conversation.entries[index];
+    if (entry.role !== "assistant" || !entry.attentionRef) {
+      continue;
+    }
+    const item = preview.attentionItems.find((candidate) => candidate.sourceRef.id === entry.attentionRef?.id);
+    if (item) {
+      return { attentionRef: item.sourceRef, title: item.title };
+    }
   }
-  try {
-    const stored = window.localStorage.getItem(AUTO_CONTINUE_STORAGE_KEY);
-    return stored === null ? true : stored === "true";
-  } catch {
-    return true;
-  }
-}
-
-function writeAutoContinuePreference(enabled: boolean): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-  try {
-    window.localStorage.setItem(AUTO_CONTINUE_STORAGE_KEY, enabled ? "true" : "false");
-  } catch {
-    // Browsers can deny storage; the in-memory switch still works for this page load.
-  }
+  return null;
 }
 
 function dedupeEntries(entries: ConversationEntry[]): ConversationEntry[] {
@@ -509,26 +519,16 @@ async function recoverAfterSendFailure(
   error: unknown,
   localEntryId: string,
   setConversation: React.Dispatch<React.SetStateAction<ConversationPage>>,
-  setActiveTurnId: React.Dispatch<React.SetStateAction<string | null>>,
+  setActiveRootTurnId: React.Dispatch<React.SetStateAction<string | null>>,
   setOperationError: React.Dispatch<React.SetStateAction<string>>,
 ) {
-  const activeTurnId = await activeTurnIdFromError(error);
-  if (activeTurnId) {
-    setActiveTurnId(activeTurnId);
-    setConversation((current) => ({
-      ...current,
-      entries: current.entries.map((entry) =>
-        entry.id === localEntryId && entry.role === "author" ? { ...entry, turnId: activeTurnId } : entry,
-      ),
-    }));
-    return;
-  }
+  const activeRootTurnId = await activeRootTurnIdFromError(error);
 
   try {
     const current = await fetchConversation();
-    if (current.activeTurn) {
+    if (current.activeTask || activeRootTurnId) {
       setConversation(current);
-      setActiveTurnId(current.activeTurn.turnId);
+      setActiveRootTurnId(current.activeTask?.rootTurnId ?? activeRootTurnId);
       return;
     }
   } catch {
@@ -552,15 +552,15 @@ async function recoverAfterSendFailure(
   }));
 }
 
-async function activeTurnIdFromError(error: unknown): Promise<string | null> {
+async function activeRootTurnIdFromError(error: unknown): Promise<string | null> {
   if (!(error instanceof ApiRequestError) || error.response.status !== 409) {
     return null;
   }
   try {
     const body = await error.response.clone().json();
     const detail = body?.detail;
-    if (detail?.reason === "turn_in_progress" && typeof detail.activeTurnId === "string") {
-      return detail.activeTurnId;
+    if (detail?.reason === "task_in_progress" && typeof detail.activeRootTurnId === "string") {
+      return detail.activeRootTurnId;
     }
   } catch {
     return null;

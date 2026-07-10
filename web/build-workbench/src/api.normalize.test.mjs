@@ -51,6 +51,17 @@ test("normalizePreview preserves playability readiness while filling preview def
       worldLayers: [],
       structureTree: [],
       contentBlocks: [],
+      attentionItems: [
+        {
+          id: "agenda:rules-track",
+          type: "confirmation",
+          title: "规则两轨",
+          summary: "采用轻规则自由叙事。",
+          action: "confirm",
+          sourceRef: { id: "agenda:rules-track", sourceKind: "agenda", sourceId: "rules-track" },
+          productType: "scenario",
+        },
+      ],
       readiness: {
         ready: false,
         productType: "scenario",
@@ -87,6 +98,7 @@ test("normalizePreview preserves playability readiness while filling preview def
     assert.deepEqual(result.versions, []);
     assert.deepEqual(result.ledgers.reviewBlocks, []);
     assert.deepEqual(result.ledgers.patchProposals, []);
+    assert.deepEqual(result.attentionItems.map((item) => item.id), ["agenda:rules-track"]);
     assert.deepEqual(calls, [
       "/build-workbench/api/review-blocks",
       "/build-workbench/api/patch-proposals",

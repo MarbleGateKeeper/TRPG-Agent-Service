@@ -16,12 +16,3 @@ test("composePayload keeps the first review selected and prefixes additional rev
     "关于章节《开场》:\n关于确认项《地点》:\n请按这些确认项继续整理。",
   );
 });
-
-test("composePayload prefixes agenda contexts without adding backend selection fields", () => {
-  const result = composePayload("我想改成挂规则包。", [
-    { kind: "agenda", id: "rules-track", title: "规则两轨" },
-  ]);
-
-  assert.deepEqual(result.context, { selectedMaterialIds: undefined, selectedReviewBlockId: undefined });
-  assert.equal(result.messageText, "关于议程项《规则两轨》:\n我想改成挂规则包。");
-});

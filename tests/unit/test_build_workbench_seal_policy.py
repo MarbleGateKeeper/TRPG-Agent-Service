@@ -22,7 +22,6 @@ def _done_confirmation(draft_id: str, version: int, **extra) -> dict:
         "summary": "Confirmed.",
         "sourceEventIds": ["evt_confirm"],
         "appliesToDraftId": draft_id,
-        "appliesToDraftVersion": version,
     }
     confirmation.update(extra)
     return confirmation

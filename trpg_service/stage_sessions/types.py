@@ -23,6 +23,7 @@ class StageSessionResult:
     private_replies: list[tuple[str, str]] = field(default_factory=list)
     audit_events: list[dict] = field(default_factory=list)
     author_options: list[dict] = field(default_factory=list)
+    attention_ref: dict | None = None
 
 
 @dataclass(frozen=True)

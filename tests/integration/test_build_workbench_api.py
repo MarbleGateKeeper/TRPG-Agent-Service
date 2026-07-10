@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
+import threading
 import time
 from copy import deepcopy
 from datetime import UTC, datetime
@@ -52,10 +54,15 @@ from trpg_service.storage.models import (
     BuildWorkbenchTokenRecord,
     StageSessionRecord,
 )
-from trpg_service.storage.repositories import add_artifact, list_stage_session_events
+from trpg_service.storage.repositories import (
+    add_artifact,
+    append_stage_session_event,
+    list_stage_session_events,
+)
 from trpg_service.texts import build_workbench_seal_notification
 
 NOW = datetime(2026, 6, 26, 9, 0, tzinfo=UTC)
+ACTIVE_SESSION_EXPIRES_AT = "2026-07-11T09:00:00+00:00"
 
 
 class FakeNotificationDispatcher:
@@ -116,7 +123,7 @@ def create_stage_session(
                     "groupId": group_id,
                     "ownerUserId": owner_user_id,
                     "lastActivityAt": "2026-06-26T09:00:00+00:00",
-                    "activeIdleExpiresAt": "2026-07-10T09:00:00+00:00",
+                    "activeIdleExpiresAt": ACTIVE_SESSION_EXPIRES_AT,
                     "artifactRetentionExpiresAt": artifact_retention_expires_at,
                     "materialRetentionExpiresAt": material_retention_expires_at,
                     "sealedArtifactIds": sealed_artifact_ids or [],
@@ -221,7 +228,7 @@ def scenario_workspace(
                 "groupId": group_id,
                 "ownerUserId": owner_user_id,
                 "lastActivityAt": "2026-06-26T09:00:00+00:00",
-                "activeIdleExpiresAt": "2026-07-10T09:00:00+00:00",
+                "activeIdleExpiresAt": ACTIVE_SESSION_EXPIRES_AT,
                 "artifactRetentionExpiresAt": "2026-07-26T09:00:00+00:00",
                 "materialRetentionExpiresAt": "2026-07-26T09:00:00+00:00",
                 "sealedArtifactIds": [],
@@ -258,7 +265,6 @@ def _package_confirmation_ledger(product_type: str, draft_id: str, version: int)
                 "summary": f"Confirmed {kind}.",
                 "sourceEventIds": [f"evt_{kind}"],
                 "appliesToDraftId": draft_id,
-                "appliesToDraftVersion": version,
             }
             for kind in required
         ],
@@ -445,7 +451,6 @@ def ready_scenario_workspace() -> dict:
         "summary": "Confirmed.",
         "sourceEventIds": ["evt_confirm"],
         "appliesToDraftId": "draft_scn_1",
-        "appliesToDraftVersion": 1,
     }
     workspace["buildWorkspace"] = {
         "confirmationLedgers": {
@@ -494,16 +499,16 @@ def owner_cookie_client(tmp_path: Path, *, workspace: dict | None = None) -> Tes
 def send_message_and_wait(client, json_payload, *, timeout_s: float = 10.0) -> dict:
     response = client.post("/build-workbench/api/messages", json=json_payload)
     assert response.status_code == 202, response.text
-    turn_id = response.json()["turnId"]
+    root_turn_id = response.json()["rootTurnId"]
     deadline = time.time() + timeout_s
     while time.time() < deadline:
-        turn_response = client.get(f"/build-workbench/api/turns/{turn_id}")
-        assert turn_response.status_code == 200, turn_response.text
-        turn = turn_response.json()
-        if turn["status"] in {"completed", "failed"}:
-            return turn
+        task_response = client.get(f"/build-workbench/api/turns/{root_turn_id}")
+        assert task_response.status_code == 200, task_response.text
+        task = task_response.json()
+        if task["status"] not in {"running", "pausing"}:
+            return task
         time.sleep(0.05)
-    raise AssertionError(f"turn {turn_id} did not reach a terminal state")
+    raise AssertionError(f"task {root_turn_id} did not reach a terminal state")
 
 
 def terminal_owner_cookie_client(
@@ -1307,11 +1312,313 @@ def test_message_endpoint_targets_existing_stage_session(tmp_path, monkeypatch):
             "selected_patch_proposal_id": None,
             "selected_material_ids": ["mat_1"],
             "selected_option": None,
+            "attention_ref": None,
             "pasted_material_id": None,
             "correlation_id": correlation_id,
-            "message_id": turn["turnId"],
+            "message_id": turn["rootTurnId"],
+            "internal_continuation": False,
+            "internal_reconciliation": False,
         }
     ]
+
+
+def test_one_message_drives_more_than_eight_productive_subrounds(
+    tmp_path,
+    monkeypatch,
+):
+    client = owner_cookie_client(tmp_path)
+    calls: list[dict] = []
+
+    class ScriptedRunner:
+        def __init__(self, stage_session_service):
+            self.stage_session_service = stage_session_service
+
+        async def send_message(self, **kwargs):
+            calls.append(kwargs)
+            index = len(calls)
+            with session_scope(client.app.state.engine) as session:
+                record = session.get(StageSessionRecord, kwargs["stage_session_id"])
+                workspace = deepcopy(record.workspace)
+                workspace["revision"] = index
+                record.workspace = workspace
+                if index <= 9:
+                    append_stage_session_event(
+                        session,
+                        kwargs["stage_session_id"],
+                        "tool-result",
+                        {
+                            "tool": "tool_budget",
+                            "requestId": None,
+                            "status": "error",
+                            "playerVisible": False,
+                            "executionStatus": "failed",
+                            "payload": {"code": "tool_budget_exhausted"},
+                        },
+                    )
+                session.flush()
+            return StageSessionResult(public_replies=[f"round {index}"])
+
+    monkeypatch.setattr(
+        "trpg_service.api.build_workbench.BuildWorkbenchSessionRunner",
+        ScriptedRunner,
+    )
+
+    accepted = client.post(
+        "/build-workbench/api/messages",
+        json={"text": "Finish all remaining scenario work."},
+    )
+
+    assert accepted.status_code == 202
+    root_turn_id = accepted.json()["rootTurnId"]
+    deadline = time.monotonic() + 10
+    while True:
+        task = client.get(
+            f"/build-workbench/api/turns/{root_turn_id}"
+        ).json()
+        if task["status"] != "running":
+            break
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    conversation = client.get("/build-workbench/api/conversation").json()
+
+    assert task["status"] == "completed"
+    assert len(calls) == 10
+    assert all(call["text"] != "继续" for call in calls)
+    assert len(
+        [entry for entry in conversation["entries"] if entry["role"] == "author"]
+    ) == 1
+    assert len(
+        [entry for entry in conversation["entries"] if entry["role"] == "assistant"]
+    ) == 1
+    assert conversation["activeTask"] is None
+
+
+def test_pause_waits_for_current_subround_safe_boundary(tmp_path, monkeypatch):
+    client = owner_cookie_client(tmp_path)
+    started = threading.Event()
+    release = threading.Event()
+    calls: list[dict] = []
+
+    class BlockingRunner:
+        def __init__(self, stage_session_service):
+            self.stage_session_service = stage_session_service
+
+        async def send_message(self, **kwargs):
+            calls.append(kwargs)
+            started.set()
+            await asyncio.to_thread(release.wait, 5)
+            with session_scope(client.app.state.engine) as session:
+                record = session.get(StageSessionRecord, kwargs["stage_session_id"])
+                workspace = deepcopy(record.workspace)
+                workspace["notes"] = [{"id": "saved-before-pause"}]
+                record.workspace = workspace
+                append_stage_session_event(
+                    session,
+                    kwargs["stage_session_id"],
+                    "tool-result",
+                    {
+                        "tool": "tool_budget",
+                        "status": "error",
+                        "playerVisible": False,
+                        "executionStatus": "failed",
+                        "payload": {"code": "tool_budget_exhausted"},
+                    },
+                )
+                session.flush()
+            return StageSessionResult(public_replies=["paused"])
+
+    monkeypatch.setattr(
+        "trpg_service.api.build_workbench.BuildWorkbenchSessionRunner",
+        BlockingRunner,
+    )
+
+    accepted = client.post(
+        "/build-workbench/api/messages",
+        json={"text": "Work until I pause."},
+    )
+    assert accepted.status_code == 202
+    root_turn_id = accepted.json()["rootTurnId"]
+    assert started.wait(5)
+
+    pause = client.post(
+        f"/build-workbench/api/turns/{root_turn_id}/pause"
+    )
+    assert pause.status_code == 202
+    assert pause.json()["status"] == "pausing"
+    running = client.get(
+        f"/build-workbench/api/turns/{root_turn_id}"
+    ).json()
+    assert running["status"] == "pausing"
+
+    release.set()
+    deadline = time.monotonic() + 5
+    while True:
+        task = client.get(
+            f"/build-workbench/api/turns/{root_turn_id}"
+        ).json()
+        if task["status"] == "paused":
+            break
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+
+    assert len(calls) == 1
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        assert record.workspace["notes"] == [{"id": "saved-before-pause"}]
+
+
+def test_running_task_projects_persisted_validation_change(tmp_path, monkeypatch):
+    client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
+    started = threading.Event()
+    release = threading.Event()
+
+    class ValidatingRunner:
+        def __init__(self, stage_session_service):
+            self.stage_session_service = stage_session_service
+
+        async def send_message(self, **kwargs):
+            with session_scope(client.app.state.engine) as session:
+                record = session.get(StageSessionRecord, kwargs["stage_session_id"])
+                workspace = deepcopy(record.workspace)
+                workspace["revision"] = 2
+                workspace["draftVersions"][-1]["validation"] = {
+                    "passed": False,
+                    "errorCount": 17,
+                    "warningCount": 2,
+                    "diagnosticDigest": "qa-diagnostics",
+                    "change": {"added": 3, "resolved": 2, "unchanged": 12},
+                }
+                record.workspace = workspace
+                append_stage_session_event(
+                    session,
+                    kwargs["stage_session_id"],
+                    "progress",
+                    {
+                        "phase": "model-call",
+                        "label": "正在补齐玩家入口",
+                        "turnId": kwargs["message_id"],
+                        "stage": "build-world",
+                    },
+                )
+                session.flush()
+            started.set()
+            await asyncio.to_thread(release.wait, 5)
+            return StageSessionResult(public_replies=["完成。"])
+
+    monkeypatch.setattr(
+        "trpg_service.api.build_workbench.BuildWorkbenchSessionRunner",
+        ValidatingRunner,
+    )
+    accepted = client.post(
+        "/build-workbench/api/messages",
+        json={"text": "检查玩家入口。"},
+    )
+    assert accepted.status_code == 202
+    assert started.wait(5)
+
+    task = client.get(
+        f"/build-workbench/api/turns/{accepted.json()['rootTurnId']}"
+    ).json()
+    release.set()
+
+    assert task["status"] == "running"
+    assert task["validationChange"] == {
+        "passed": False,
+        "errorCount": 17,
+        "warningCount": 2,
+        "added": 3,
+        "resolved": 2,
+        "unchanged": 12,
+    }
+    deadline = time.monotonic() + 5
+    while client.get(
+        f"/build-workbench/api/turns/{accepted.json()['rootTurnId']}"
+    ).json()["status"] == "running":
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+
+
+def test_referenced_answer_gets_one_internal_reconciliation_subround(
+    tmp_path,
+    monkeypatch,
+):
+    workspace = scenario_workspace()
+    workspace["draftVersions"][-1]["content"]["difficultyCandidates"] = [
+        {"id": "standard", "label": "Standard", "pitch": "Balanced."}
+    ]
+    client = owner_cookie_client(tmp_path, workspace=workspace)
+    calls: list[dict] = []
+    attention_ref = {
+        "id": "content-block:difficultyCandidates",
+        "sourceKind": "content-block",
+        "sourceId": "difficultyCandidates",
+    }
+
+    class ReconciliationRunner:
+        def __init__(self, stage_session_service):
+            self.stage_session_service = stage_session_service
+
+        async def send_message(self, **kwargs):
+            calls.append(kwargs)
+            if kwargs["internal_reconciliation"]:
+                with session_scope(client.app.state.engine) as session:
+                    record = session.get(StageSessionRecord, kwargs["stage_session_id"])
+                    refreshed = deepcopy(record.workspace)
+                    refreshed["draftVersions"][-1]["content"].pop(
+                        "difficultyCandidates"
+                    )
+                    refreshed["revision"] = 2
+                    record.workspace = refreshed
+                    session.flush()
+            return StageSessionResult(public_replies=["已采用 Standard。"])
+
+    monkeypatch.setattr(
+        "trpg_service.api.build_workbench.BuildWorkbenchSessionRunner",
+        ReconciliationRunner,
+    )
+
+    task = send_message_and_wait(
+        client,
+        {"text": "就用 Standard。", "attentionRef": attention_ref},
+    )
+    preview = client.get("/build-workbench/api/preview").json()
+
+    assert task["status"] == "completed"
+    assert len(calls) == 2
+    assert calls[1]["internal_reconciliation"] is True
+    assert calls[1]["attention_ref"] == attention_ref
+    assert all(
+        item["sourceRef"] != attention_ref for item in preview["attentionItems"]
+    )
+
+
+def test_accepted_without_terminal_projects_interrupted_and_allows_recovery(
+    tmp_path,
+):
+    from trpg_service.api import build_workbench as build_workbench_api
+
+    client = owner_cookie_client(tmp_path)
+    build_workbench_api._active_tasks.pop("stg_workbench_api", None)
+    root_turn_id = "task_interrupted"
+    with session_scope(client.app.state.engine) as session:
+        append_stage_session_event(
+            session,
+            "stg_workbench_api",
+            "workbench-task-accepted",
+            {"rootTurnId": root_turn_id, "text": "Continue the scenario."},
+        )
+
+    task = client.get(f"/build-workbench/api/turns/{root_turn_id}").json()
+    conversation = client.get("/build-workbench/api/conversation").json()
+
+    assert task["status"] == "interrupted"
+    assert conversation["activeTask"]["rootTurnId"] == root_turn_id
+    assert conversation["activeTask"]["status"] == "interrupted"
+
+    client.app.state.stage_session_service.provider = StaticProvider("恢复完成。")
+    recovered = send_message_and_wait(client, {"text": "从已保存成果继续。"})
+
+    assert recovered["status"] == "completed"
 
 
 def test_message_endpoint_passes_selected_patch_proposal_id(tmp_path, monkeypatch):
@@ -1362,7 +1669,9 @@ def test_selected_option_flows_into_inbound_raw(tmp_path):
             (event.kind, deepcopy(event.payload))
             for event in list_stage_session_events(session, "stg_workbench_api")
         ]
-    accepted = next(payload for kind, payload in events if kind == "workbench-turn-accepted")
+    accepted = next(
+        payload for kind, payload in events if kind == "workbench-task-accepted"
+    )
     assert accepted["selectedOption"] == selected
     inbound = next(payload for kind, payload in events if kind == "inbound")
     assert inbound["raw"]["selectedOption"] == selected
@@ -1372,6 +1681,57 @@ def test_selected_option_flows_into_inbound_raw(tmp_path):
         if "STAGE_INBOUND" in message.get("content", "")
     )
     assert "mid-三幕中篇" in stage_inbound_prompt
+
+
+def test_attention_ref_flows_into_accepted_event_and_inbound_raw(tmp_path):
+    client = owner_cookie_client(tmp_path)
+    provider = StaticProvider("收到。")
+    client.app.state.stage_session_service.provider = provider
+    attention_ref = {
+        "id": "content-block:difficulty-candidates",
+        "sourceKind": "content-block",
+        "sourceId": "difficulty-candidates",
+    }
+
+    send_message_and_wait(
+        client,
+        {
+            "text": "使用标准难度。",
+            "attentionRef": attention_ref,
+        },
+    )
+
+    with session_scope(client.app.state.engine) as session:
+        events = [
+            (event.kind, deepcopy(event.payload))
+            for event in list_stage_session_events(session, "stg_workbench_api")
+        ]
+    accepted = next(
+        payload for kind, payload in events if kind == "workbench-task-accepted"
+    )
+    inbound = next(payload for kind, payload in events if kind == "inbound")
+
+    assert accepted["attentionRef"] == attention_ref
+    assert inbound["raw"]["attentionRef"] == attention_ref
+
+
+def test_message_endpoint_rejects_malformed_attention_ref(tmp_path):
+    client = owner_cookie_client(tmp_path)
+
+    response = client.post(
+        "/build-workbench/api/messages",
+        json={
+            "text": "使用标准难度。",
+            "attentionRef": {
+                "id": "content-block:wrong",
+                "sourceKind": "content-block",
+                "sourceId": "difficulty-candidates",
+            },
+        },
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "invalid_attention_ref"
 
 
 def test_message_endpoint_logs_processing_summary_without_token(
@@ -1403,7 +1763,7 @@ def test_message_endpoint_logs_processing_summary_without_token(
     correlation_id = calls[0]["correlation_id"]
     assert re.fullmatch(r"bwmsg_[0-9a-f]{32}", correlation_id)
     rendered = "\n".join(record.getMessage() for record in caplog.records)
-    assert "build_workbench_turn_completed" in rendered
+    assert "build_workbench_task_terminal" in rendered
     assert "workspaceChanged=" in rendered
     assert f"correlationId={correlation_id}" in rendered
     assert "bw_" not in rendered
@@ -1532,7 +1892,7 @@ def test_message_processing_persists_progress_events(tmp_path):
         ]
     assert progress, "expected at least one progress event"
     assert progress[0]["phase"] == "model-call"
-    assert progress[0]["turnId"].startswith("web_")
+    assert progress[0]["turnId"].startswith("task_")
     assert progress[0]["stage"] == "build-world"
 
 
@@ -1545,18 +1905,18 @@ def test_message_and_turn_timestamps_include_explicit_utc_offset(tmp_path):
     assert response.status_code == 202, response.text
     accepted = response.json()
     assert accepted["acceptedAt"].endswith("+00:00")
-    turn_id = accepted["turnId"]
+    root_turn_id = accepted["rootTurnId"]
     deadline = time.time() + 10
     while time.time() < deadline:
-        turn_response = client.get(f"/build-workbench/api/turns/{turn_id}")
-        assert turn_response.status_code == 200, turn_response.text
-        turn = turn_response.json()
-        assert turn["startedAt"].endswith("+00:00")
-        if turn["status"] in {"completed", "failed"}:
-            assert turn["finishedAt"].endswith("+00:00")
+        task_response = client.get(f"/build-workbench/api/turns/{root_turn_id}")
+        assert task_response.status_code == 200, task_response.text
+        task = task_response.json()
+        assert task["startedAt"].endswith("+00:00")
+        if task["status"] not in {"running", "pausing"}:
+            assert task["finishedAt"].endswith("+00:00")
             return
         time.sleep(0.05)
-    raise AssertionError(f"turn {turn_id} did not reach a terminal state")
+    raise AssertionError(f"task {root_turn_id} did not reach a terminal state")
 
 
 def test_send_message_runs_async_turn_with_events(tmp_path):
@@ -1568,7 +1928,7 @@ def test_send_message_runs_async_turn_with_events(tmp_path):
 
     turn = send_message_and_wait(client, {"text": "写一个雪国边境的开场"})
 
-    assert turn["status"] == "completed"
+    assert turn["status"] == "waiting-author"
     assert turn["result"]["replies"] == ["我先记录你的创作方向。"]
     assert turn["result"]["authorOptions"] == [{"id": "go", "label": "继续细化"}]
     assert any(step["kind"] == "model-call" for step in turn["steps"])
@@ -1579,8 +1939,8 @@ def test_send_message_runs_async_turn_with_events(tmp_path):
         ]
         record = session.get(StageSessionRecord, "stg_workbench_api")
         workspace = deepcopy(record.workspace)
-    assert "workbench-turn-accepted" in kinds
-    assert "workbench-turn-completed" in kinds
+    assert "workbench-task-accepted" in kinds
+    assert "workbench-task-waiting-author" in kinds
     assert "pendingLaunchIntent" not in workspace["buildWorkbench"]["session"]
 
 
@@ -1599,12 +1959,12 @@ def test_send_message_rejects_concurrent_turn(tmp_path):
     assert first.status_code == 202
     second = client.post("/build-workbench/api/messages", json={"text": "第二句"})
     assert second.status_code == 409
-    assert second.json()["detail"]["reason"] == "turn_in_progress"
-    assert second.json()["detail"]["activeTurnId"] == first.json()["turnId"]
-    turn_id = first.json()["turnId"]
+    assert second.json()["detail"]["reason"] == "task_in_progress"
+    assert second.json()["detail"]["activeRootTurnId"] == first.json()["rootTurnId"]
+    root_turn_id = first.json()["rootTurnId"]
     deadline = time.time() + 10
     while time.time() < deadline:
-        if client.get(f"/build-workbench/api/turns/{turn_id}").json()["status"] != "running":
+        if client.get(f"/build-workbench/api/turns/{root_turn_id}").json()["status"] != "running":
             break
         time.sleep(0.05)
 
@@ -1638,7 +1998,7 @@ def test_model_can_read_conversation_events_from_web_turn(tmp_path):
     assert read_results[0]["status"] == "ok", read_results[0]
 
 
-def test_workbench_turn_allows_extended_tool_budget(tmp_path):
+def test_workbench_subround_allows_extended_tool_budget(tmp_path):
     from tests.support.providers import SequentialProvider
 
     client = owner_cookie_client(tmp_path)
@@ -1666,7 +2026,7 @@ def test_workbench_turn_allows_extended_tool_budget(tmp_path):
     assert not any(p.get("tool") == "tool_budget" for p in tool_events)
 
 
-def test_workbench_turn_completed_payload_surfaces_budget_exhaustion(tmp_path):
+def test_budget_exhaustion_continues_inside_one_root_task(tmp_path):
     from tests.support.providers import SequentialProvider
 
     client = owner_cookie_client(tmp_path)
@@ -1682,21 +2042,31 @@ def test_workbench_turn_completed_payload_surfaces_budget_exhaustion(tmp_path):
     turn = send_message_and_wait(client, {"text": "一直整理到预算耗尽"})
 
     assert turn["status"] == "completed"
-    assert turn["result"]["budgetExhausted"] is True
     with session_scope(client.app.state.engine) as session:
-        events = list_stage_session_events(session, "stg_workbench_api")
+        events = [
+            {"kind": event.kind, "payload": dict(event.payload)}
+            for event in list_stage_session_events(session, "stg_workbench_api")
+        ]
         completed_payloads = [
-            dict(event.payload)
+            event["payload"]
             for event in events
-            if event.kind == "workbench-turn-completed"
+            if event["kind"] == "workbench-task-completed"
         ]
         tool_payloads = [
-            dict(event.payload)
+            event["payload"]
             for event in events
-            if event.kind == "tool-result"
+            if event["kind"] == "tool-result"
         ]
     assert any(payload.get("tool") == "tool_budget" for payload in tool_payloads)
-    assert completed_payloads[-1]["budgetExhausted"] is True
+    assert len(completed_payloads) == 1
+    assert "budgetExhausted" not in completed_payloads[-1]
+    assert len(
+        [event for event in events if event["kind"] == "workbench-task-accepted"]
+    ) == 1
+    assert not any(
+        event["kind"] == "inbound" and event["payload"].get("text") == "继续"
+        for event in events
+    )
 
 
 def test_build_workbench_prompt_appends_runtime_adaptation_after_profile(tmp_path):
@@ -1757,7 +2127,7 @@ def test_workspace_mutations_rejected_while_turn_running(tmp_path):
     client.app.state.stage_session_service.provider = SlowProvider("好。")
     first = client.post("/build-workbench/api/messages", json={"text": "第一句"})
     assert first.status_code == 202
-    turn_id = first.json()["turnId"]
+    root_turn_id = first.json()["rootTurnId"]
 
     blocked_requests = [
         (
@@ -1781,12 +2151,12 @@ def test_workspace_mutations_rejected_while_turn_running(tmp_path):
         response = getattr(client, method)(path, **kwargs)
         assert response.status_code == 409, (path, response.text)
         detail = response.json()["detail"]
-        assert detail["reason"] == "turn_in_progress", (path, detail)
-        assert detail["activeTurnId"] == turn_id
+        assert detail["reason"] == "task_in_progress", (path, detail)
+        assert detail["activeRootTurnId"] == root_turn_id
 
     deadline = time.time() + 10
     while time.time() < deadline:
-        if client.get(f"/build-workbench/api/turns/{turn_id}").json()["status"] != "running":
+        if client.get(f"/build-workbench/api/turns/{root_turn_id}").json()["status"] != "running":
             break
         time.sleep(0.05)
 
@@ -1824,7 +2194,7 @@ def test_conversation_endpoint_returns_history_and_active_turn(tmp_path):
     assert roles == ["author", "assistant", "author", "assistant"]
     assert body["entries"][2]["text"] == "第二句想法"
     assert body["entries"][3]["texts"] == ["第二轮回复。"]
-    assert body["activeTurn"] is None
+    assert body["activeTask"] is None
     assert body["hasMore"] is False
 
     paged = client.get(
@@ -3436,7 +3806,7 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
 
     expected_api_exports = [
         "export async function sendWorkbenchMessage",
-        "export async function fetchTurn",
+        "export async function fetchTask",
         "export async function uploadWorkbenchMaterial",
         "export async function registerWorkbenchUrlMaterial",
         "export async function attachWorkbenchMaterialToMessage",
@@ -3456,7 +3826,7 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
 
     expected_endpoints = [
         '"/build-workbench/api/messages"',
-        "`/build-workbench/api/turns/${encodeURIComponent(turnId)}`",
+        "`/build-workbench/api/turns/${encodeURIComponent(rootTurnId)}`",
         '"/build-workbench/api/materials/upload"',
         '"/build-workbench/api/materials/register-url"',
         "`/build-workbench/api/materials/${encodeURIComponent(materialId)}/attach-to-message`",

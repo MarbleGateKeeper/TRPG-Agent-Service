@@ -508,7 +508,6 @@ def ready_build_stage_workspace(scenario: dict) -> dict:
         "summary": "Confirmed.",
         "sourceEventIds": ["evt_confirm"],
         "appliesToDraftId": draft_id,
-        "appliesToDraftVersion": 1,
     }
     return {
         "draftVersions": [

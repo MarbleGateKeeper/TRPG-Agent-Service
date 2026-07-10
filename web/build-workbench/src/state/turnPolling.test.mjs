@@ -6,40 +6,54 @@ import {
   startPolling,
 } from "./turnPolling.ts";
 
-test("startPolling creates a running turn state", () => {
-  assert.deepEqual(startPolling("web_1"), {
-    turn: { turnId: "web_1", status: "running", steps: [] },
+test("startPolling creates a running root-task state", () => {
+  assert.deepEqual(startPolling("task_1"), {
+    task: { rootTurnId: "task_1", status: "running", steps: [], recentCompleted: [] },
     consecutiveErrors: 0,
     unstable: false,
     done: false,
   });
 });
 
-test("applyPollSuccess marks terminal turn states as done", () => {
-  const running = startPolling("web_1");
+test("applyPollSuccess stops for every terminal task status", () => {
+  let running = startPolling("task_1");
+  for (let index = 0; index < 10; index += 1) {
+    running = applyPollSuccess(running, {
+      rootTurnId: "task_1",
+      status: "running",
+      steps: [],
+      recentCompleted: [],
+    });
+    assert.equal(running.done, false);
+  }
 
-  for (const status of ["completed", "failed", "interrupted"]) {
+  for (const status of ["waiting-author", "completed", "paused", "stalled", "failed", "interrupted"]) {
     assert.equal(
-      applyPollSuccess(running, { turnId: "web_1", status, steps: [] }).done,
+      applyPollSuccess(running, { rootTurnId: "task_1", status, steps: [], recentCompleted: [] }).done,
       true,
       `${status} should stop polling`,
     );
   }
 });
 
-test("applyPollSuccess keeps running turns active and resets failures", () => {
-  const failedState = applyPollFailure(applyPollFailure(startPolling("web_1")));
+test("applyPollSuccess keeps running and pausing tasks active and resets failures", () => {
+  const failedState = applyPollFailure(applyPollFailure(startPolling("task_1")));
 
-  assert.deepEqual(applyPollSuccess(failedState, { turnId: "web_1", status: "running", steps: [] }), {
-    turn: { turnId: "web_1", status: "running", steps: [] },
-    consecutiveErrors: 0,
-    unstable: false,
-    done: false,
-  });
+  for (const status of ["running", "pausing"]) {
+    assert.deepEqual(
+      applyPollSuccess(failedState, { rootTurnId: "task_1", status, steps: [], recentCompleted: [] }),
+      {
+        task: { rootTurnId: "task_1", status, steps: [], recentCompleted: [] },
+        consecutiveErrors: 0,
+        unstable: false,
+        done: false,
+      },
+    );
+  }
 });
 
 test("applyPollFailure marks unstable after five consecutive errors", () => {
-  let state = startPolling("web_1");
+  let state = startPolling("task_1");
 
   for (let index = 0; index < 4; index += 1) {
     state = applyPollFailure(state);

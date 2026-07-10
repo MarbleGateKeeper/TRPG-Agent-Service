@@ -60,6 +60,20 @@ export interface WorkbenchProcessingSummary {
   createdDraftId?: string;
   noopReason?: "no_workspace_change" | "tool_parse_failed" | "tool_failed" | string;
   authorMessage?: string;
+  currentAction?: string;
+  lastProgressAt?: string;
+  recentCompleted?: TurnStep[];
+  outcomeSummary?: string;
+  validationChange?: ValidationChange;
+}
+
+export interface ValidationChange {
+  passed: boolean;
+  errorCount: number;
+  warningCount: number;
+  added: number;
+  resolved: number;
+  unchanged: number;
 }
 
 export interface WorldLayer {
@@ -346,6 +360,7 @@ export interface WorkbenchPreview {
   versions: WorkbenchVersion[];
   ledgers: WorkbenchLedgers;
   readiness: Readiness;
+  attentionItems: AttentionItem[];
 }
 
 export type WorkbenchPreviewPayload = Omit<
@@ -373,43 +388,83 @@ export interface SelectedOption {
 
 export interface AuthorOption { id: string; label: string; hint?: string }
 
+export interface AttentionRef {
+  id: string;
+  sourceKind: "agenda" | "content-block" | "review-block";
+  sourceId: string;
+}
+
+export interface AttentionOption {
+  id: string;
+  label: string;
+  summary?: string;
+  selectedOption: SelectedOption;
+}
+
+export interface AttentionItem {
+  id: string;
+  type: "choice" | "question" | "confirmation" | "review";
+  title: string;
+  summary: string;
+  action: "choose" | "answer" | "confirm" | "review";
+  sourceRef: AttentionRef;
+  options?: AttentionOption[];
+  productType: ProductType;
+}
+
 export interface TurnStep {
   id: string;
-  kind: "model-call" | "tool" | (string & {});
+  kind: "model-call" | "tool";
   label: string;
-  ok?: boolean;
+  executionStatus: "running" | "completed" | "failed";
+  outcome?: "passed" | "needs-work" | "blocked";
+  detail?: string;
   at?: string;
 }
 
-export interface TurnResult {
+export interface TaskResult {
   replies: string[];
   authorOptions: AuthorOption[];
+  attentionRef?: AttentionRef;
   processing: WorkbenchProcessingSummary;
-  budgetExhausted?: boolean;
 }
 
-export type TurnStatus = "running" | "completed" | "failed" | "interrupted";
+export type TaskStatus =
+  | "running"
+  | "waiting-author"
+  | "completed"
+  | "pausing"
+  | "paused"
+  | "stalled"
+  | "failed"
+  | "interrupted";
 
-export interface TurnView {
-  turnId: string;
-  status: TurnStatus;
+export interface TaskView {
+  rootTurnId: string;
+  status: TaskStatus;
   steps: TurnStep[];
+  currentAction?: string;
   startedAt?: string;
+  lastProgressAt?: string;
+  heartbeatAt?: string;
   finishedAt?: string;
-  result?: TurnResult;
+  recentCompleted: TurnStep[];
+  outcomeSummary?: string;
+  validationChange?: ValidationChange;
+  result?: TaskResult;
   error?: { authorMessage: string };
 }
 
 export type ConversationEntry =
-  | { id: string; role: "author"; text: string; turnId?: string; createdAt: string }
+  | { id: string; role: "author"; text: string; rootTurnId?: string; createdAt: string }
   | { id: string; role: "assistant"; texts: string[]; authorOptions: AuthorOption[];
-      workLog: TurnStep[]; processing?: WorkbenchProcessingSummary; budgetExhausted?: boolean;
-      turnId?: string; createdAt: string }
+      workLog: TurnStep[]; processing?: WorkbenchProcessingSummary; attentionRef?: AttentionRef;
+      rootTurnId?: string; createdAt: string }
   | { id: string; role: "system"; event?: string; text: string; createdAt: string }
-  | { id: string; role: "error"; text: string; turnId?: string; createdAt: string };
+  | { id: string; role: "error"; text: string; rootTurnId?: string; createdAt: string };
 
 export interface ConversationPage {
   entries: ConversationEntry[];
   hasMore: boolean;
-  activeTurn: TurnView | null;
+  activeTask: TaskView | null;
 }
