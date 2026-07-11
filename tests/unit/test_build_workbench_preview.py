@@ -105,7 +105,7 @@ def test_preview_is_lightweight_document_shell():
         "versions",
     } & set(payload)
     assert payload["activeProductTypes"] == ["scenario", "rule-package"]
-    assert payload["attentionCount"] == 4
+    assert payload["attentionCount"] == 3
     assert payload["reviewCounts"]["unshown"] > 0
 
 

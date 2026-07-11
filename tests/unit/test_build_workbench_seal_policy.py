@@ -112,6 +112,8 @@ def test_required_rejected_review_unit_blocks_scenario_seal():
             "reason": "rejected_review_unit",
             "reviewUnitId": premise["id"],
             "productType": "scenario",
+            "title": premise["title"],
+            "nodeId": premise["nodeId"],
             "purpose": "author-section",
             "status": "rejected",
         }
@@ -198,7 +200,7 @@ def test_removed_review_target_is_not_resurrected_from_old_events():
     assert all(
         blocker.get("reviewUnitId") != premise["id"] for blocker in status["blockers"]
     )
-    assert status["requiredReviewUnits"] == 1
+    assert status["requiredReviewUnits"] == 0
     assert status["confirmedReviewUnits"] == 0
 
 

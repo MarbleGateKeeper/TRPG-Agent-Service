@@ -3,6 +3,7 @@ from copy import deepcopy
 from tests.integration.test_build_workbench_api import (
     owner_cookie_client,
     scenario_workspace,
+    wait_for_turn,
 )
 from trpg_service.build_workbench import documents as documents_module
 from trpg_service.storage.db import session_scope
@@ -147,6 +148,7 @@ def test_attention_answer_creates_one_root_task_with_normalized_metadata(tmp_pat
         "customText": "自定档",
         "sourceHash": item["sourceHash"],
     }
+    wait_for_turn(client, response.json()["rootTurnId"])
 
 
 def test_attention_answer_returns_conflict_when_candidates_changed(tmp_path):

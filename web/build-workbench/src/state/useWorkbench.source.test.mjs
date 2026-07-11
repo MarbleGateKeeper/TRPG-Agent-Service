@@ -19,3 +19,14 @@ test("workbench resources refresh independently without a broad loadAll path", a
   assert.match(source, /invalidationForReviewDecision/);
   assert.match(source, /nodes-invalidated/);
 });
+
+test("review shown refreshes shell readiness after the local unit update", async () => {
+  const source = await readFile(new URL("./useWorkbench.ts", import.meta.url), "utf8");
+  const markShownBody = source.match(
+    /const markReviewShown = useCallback\((?<body>[\s\S]*?)\n\s*const uploadMaterial/,
+  )?.groups?.body;
+
+  assert.ok(markShownBody, "markReviewShown callback not found");
+  assert.match(markShownBody, /dispatchDocument\(\{ type: "review-updated"/);
+  assert.match(markShownBody, /await loadShell\(\)/);
+});

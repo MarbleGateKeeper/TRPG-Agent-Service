@@ -400,6 +400,7 @@ export function useWorkbench(): WorkbenchState {
       try {
         const result = await recordReviewUnitShown(unitId, contentHash);
         dispatchDocument({ type: "review-updated", reviewUnit: result.reviewUnit });
+        await loadShell();
       } catch (error) {
         if (error instanceof ApiRequestError && error.response.status === 409) {
           try {
@@ -410,7 +411,7 @@ export function useWorkbench(): WorkbenchState {
         }
       }
     },
-    [loadReviewUnits],
+    [loadReviewUnits, loadShell],
   );
 
   const uploadMaterial = useCallback(async (file: File): Promise<MaterialItem> => {
