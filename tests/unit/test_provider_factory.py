@@ -6,6 +6,7 @@ from trpg_service.ai.providers.cached import CachedModelProvider
 from trpg_service.ai.providers.factory import ProviderConfigurationError, create_model_provider
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.ai.providers.openai_compatible import OpenAICompatibleProvider
+from trpg_service.ai.providers.openai_responses import OpenAIResponsesProvider
 from trpg_service.ai.providers.run_override import RunOverrideModelProvider
 from trpg_service.config import Settings
 
@@ -143,3 +144,42 @@ def test_unknown_provider_is_rejected():
 
     with pytest.raises(ProviderConfigurationError, match="unsupported model provider"):
         create_model_provider(settings)
+
+
+def test_openai_responses_provider_uses_responses_protocol():
+    settings = make_test_settings(
+        model_provider="openai-responses",
+        openai_base_url="https://gateway.example.test/v1",
+        openai_api_key="key",
+        openai_model="gpt-5.6-sol",
+    )
+
+    provider = create_model_provider(settings)
+
+    assert isinstance(provider, CachedModelProvider)
+    assert isinstance(provider.inner, OpenAIResponsesProvider)
+    assert provider.inner.base_url == "https://gateway.example.test/v1"
+    assert provider.inner.model == "gpt-5.6-sol"
+
+
+def test_openai_responses_provider_requires_key_and_model():
+    settings = make_test_settings(model_provider="openai-responses")
+
+    with pytest.raises(ProviderConfigurationError):
+        create_model_provider(settings)
+
+
+def test_openai_responses_run_override_uses_responses_protocol_too():
+    settings = make_test_settings(
+        model_provider="openai-responses",
+        openai_base_url="https://gateway.example.test/v1",
+        openai_api_key="key",
+        openai_model="gpt-5.6-sol",
+        run_openai_model="gpt-5.6-run",
+    )
+
+    provider = create_model_provider(settings)
+
+    assert isinstance(provider.inner, RunOverrideModelProvider)
+    assert isinstance(provider.inner.run_provider, OpenAIResponsesProvider)
+    assert provider.inner.run_provider.model == "gpt-5.6-run"
