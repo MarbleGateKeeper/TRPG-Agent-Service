@@ -1068,6 +1068,60 @@ def test_register_url_material_rejects_invalid_url(tmp_path):
     assert response.json()["detail"] == "invalid_url"
 
 
+def test_record_review_shown_transitions_unshown_to_pending(tmp_path):
+    client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
+    units = client.get("/build-workbench/api/review-units").json()["reviewUnits"]
+    unit = next(item for item in units if item["effectiveStatus"] == "unshown")
+
+    first = client.post(
+        f"/build-workbench/api/review-units/{unit['id']}/shown",
+        json={
+            "expectedContentHash": unit["currentContentHash"],
+            "eventId": "shown-evt-1",
+        },
+    )
+    replay = client.post(
+        f"/build-workbench/api/review-units/{unit['id']}/shown",
+        json={
+            "expectedContentHash": unit["currentContentHash"],
+            "eventId": "shown-evt-1",
+        },
+    )
+
+    assert first.status_code == 200
+    assert first.json()["reviewUnit"]["effectiveStatus"] == "pending"
+    assert replay.status_code == 200
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        events = record.workspace["buildWorkbench"]["reviewEvents"]
+        assert [event["kind"] for event in events] == ["shown"]
+
+
+def test_record_review_shown_conflicts_on_stale_hash(tmp_path):
+    client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
+    unit = client.get("/build-workbench/api/review-units").json()["reviewUnits"][0]
+
+    response = client.post(
+        f"/build-workbench/api/review-units/{unit['id']}/shown",
+        json={"expectedContentHash": "bogus"},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["reason"] == "source_changed"
+
+
+def test_record_review_shown_returns_not_found_for_unknown_unit(tmp_path):
+    client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
+
+    response = client.post(
+        "/build-workbench/api/review-units/review-missing/shown",
+        json={"expectedContentHash": "bogus"},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"]["reason"] == "review_unit_not_found"
+
+
 def test_review_unit_decision_endpoint_records_shown_and_decision_atomically(tmp_path):
     client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
     units_response = client.get("/build-workbench/api/review-units")

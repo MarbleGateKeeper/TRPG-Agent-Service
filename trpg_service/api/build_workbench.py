@@ -1508,6 +1508,37 @@ async def answer_attention(attentionId: str, request: Request):
         )
 
 
+@router.post("/review-units/{reviewUnitId}/shown")
+async def review_unit_shown(reviewUnitId: str, request: Request) -> dict:
+    payload = await _request_payload(request)
+    context = _active_context_for_write(request, fields=payload)
+    async with _session_write_lock(context.stage_session_id):
+        workspace = context.workspace
+        try:
+            result = ReviewLedger(workspace).record_shown(
+                reviewUnitId,
+                payload.get("expectedContentHash"),
+                context.owner_user_id,
+                event_id=payload.get("eventId"),
+            )
+        except ReviewConflict as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={"reason": str(exc)},
+            ) from exc
+        except ValueError as exc:
+            reason = str(exc)
+            raise HTTPException(
+                status_code=404 if reason == "review_unit_not_found" else 422,
+                detail={"reason": reason},
+            ) from exc
+        _save_workspace_and_touch(request, context.stage_session_id, workspace)
+        return {
+            "ok": True,
+            "reviewUnit": _redact_paths(result["reviewUnit"]),
+        }
+
+
 @router.post("/review-units/{reviewUnitId}/decision")
 async def review_unit_decision(reviewUnitId: str, request: Request) -> dict:
     payload = await _request_payload(request)
