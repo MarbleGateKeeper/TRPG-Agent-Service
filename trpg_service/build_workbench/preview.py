@@ -3,6 +3,7 @@ from __future__ import annotations
 from copy import deepcopy
 
 from trpg_service.build_workbench.attention import AttentionService
+from trpg_service.build_workbench.decision_agenda import decision_agenda_projection
 from trpg_service.build_workbench.review_units import ReviewLedger
 from trpg_service.build_workbench.workspace_view import (
     PRODUCT_TYPES,
@@ -50,6 +51,7 @@ def build_workbench_preview(stage_session_id, workspace, events) -> dict:
             if product_type in latest_drafts
         ],
         "attentionCount": len(AttentionService(workspace).items()),
+        "decisionAgendas": _decision_agendas(workspace),
         "reviewCounts": ReviewLedger(workspace).counts(),
         "downloads": _downloads(
             build_workbench=workbench,
@@ -58,6 +60,22 @@ def build_workbench_preview(stage_session_id, workspace, events) -> dict:
         ),
         "materials": materials,
         "readiness": _redact_internal_paths(_readiness(workbench, workspace_build)),
+    }
+
+
+def _decision_agendas(workspace: dict) -> dict:
+    build_workspace = workspace.get("buildWorkspace")
+    agendas = (
+        build_workspace.get("decisionAgendas")
+        if isinstance(build_workspace, dict)
+        else None
+    )
+    if not isinstance(agendas, dict):
+        return {}
+    return {
+        product_type: decision_agenda_projection(workspace, product_type)
+        for product_type in PRODUCT_TYPES
+        if product_type in agendas
     }
 
 

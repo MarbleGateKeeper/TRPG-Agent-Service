@@ -139,3 +139,33 @@ def test_preview_is_pure_and_deterministic():
 
     assert first == second
     assert workspace == original
+
+
+def test_preview_projects_present_decision_agendas():
+    workspace = _workspace()
+    workspace["buildWorkspace"] = {
+        "decisionAgendas": {
+            "scenario": {
+                "rules-track": {
+                    "status": "proposed",
+                    "summary": "默认采用轻规则自由叙事",
+                }
+            }
+        }
+    }
+
+    payload = build_workbench_preview("stg_1", workspace, [])
+
+    scenario_agenda = payload["decisionAgendas"]["scenario"]
+    assert scenario_agenda["stages"]
+    assert any(
+        item["kind"] == "rules-track" and item["status"] == "proposed"
+        for stage in scenario_agenda["stages"]
+        for item in stage["items"]
+    )
+
+
+def test_preview_uses_empty_decision_agendas_without_storage():
+    payload = build_workbench_preview("stg_1", _workspace(), [])
+
+    assert payload["decisionAgendas"] == {}
