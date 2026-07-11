@@ -186,7 +186,9 @@ export interface ReviewUnit {
   productType: ProductType;
   title: string;
   purpose?: string;
-  blockingLevel: "required" | "recommended" | "optional";
+  blockingLevel: "required" | "advisory";
+  nodeId?: string;
+  excerpt?: string;
   anchor: SourceAnchor;
   currentContentHash: string;
   effectiveStatus: "unshown" | "pending" | "confirmed" | "stale" | "rejected";

@@ -32,6 +32,7 @@ export type DocumentResourceAction =
   | { type: "node-failed"; productType: ProductType; nodeId: string; error: string }
   | { type: "attention-loaded"; attentionItems: AttentionItem[] }
   | { type: "review-units-loaded"; reviewUnits: ReviewUnit[] }
+  | { type: "review-updated"; reviewUnit: ReviewUnit }
   | { type: "nodes-invalidated"; nodeIds: string[] };
 
 export function initialDocumentState(): DocumentResourceState {
@@ -107,6 +108,13 @@ export function reduceDocumentState(
       return { ...state, attentionItems: action.attentionItems };
     case "review-units-loaded":
       return { ...state, reviewUnits: action.reviewUnits };
+    case "review-updated":
+      return {
+        ...state,
+        reviewUnits: state.reviewUnits.map((reviewUnit) =>
+          reviewUnit.id === action.reviewUnit.id ? action.reviewUnit : reviewUnit
+        ),
+      };
     case "nodes-invalidated": {
       const invalidated = new Set(action.nodeIds);
       return {

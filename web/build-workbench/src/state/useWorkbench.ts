@@ -26,6 +26,7 @@ import {
   fetchReviewUnits,
   mapPatchProposalViaAi,
   recordReviewUnitDecision,
+  recordReviewUnitShown,
   rejectPatchProposal,
   validatePatchProposal,
 } from "../api/reviews.ts";
@@ -93,6 +94,8 @@ export interface WorkbenchState {
     decision: "accepted" | "rejected",
     idempotencyKey?: string,
   ) => Promise<void>;
+  sentShown: ReadonlySet<string>;
+  markReviewShown: (unitId: string, contentHash: string) => Promise<void>;
   uploadMaterial: (file: File) => Promise<MaterialItem>;
   registerUrlMaterial: (url: string) => Promise<MaterialItem>;
   attachMaterial: (materialId: string) => Promise<void>;
@@ -125,6 +128,7 @@ export function useWorkbench(): WorkbenchState {
   const [sending, setSending] = useState(false);
   const [operationError, setOperationError] = useState("");
   const validatingPatchIds = useRef(new Set<string>());
+  const sentShownRef = useRef(new Set<string>());
   const readinessCache = useRef(new Map<ProductType, Readiness>());
 
   const loadShell = useCallback(async (): Promise<WorkbenchPreview> => {
@@ -386,6 +390,29 @@ export function useWorkbench(): WorkbenchState {
     [loadCatalog, loadReviewUnits],
   );
 
+  const markReviewShown = useCallback(
+    async (unitId: string, contentHash: string) => {
+      const key = `${unitId}:${contentHash}`;
+      if (sentShownRef.current.has(key)) {
+        return;
+      }
+      sentShownRef.current.add(key);
+      try {
+        const result = await recordReviewUnitShown(unitId, contentHash);
+        dispatchDocument({ type: "review-updated", reviewUnit: result.reviewUnit });
+      } catch (error) {
+        if (error instanceof ApiRequestError && error.response.status === 409) {
+          try {
+            await loadReviewUnits();
+          } catch {
+            return;
+          }
+        }
+      }
+    },
+    [loadReviewUnits],
+  );
+
   const uploadMaterial = useCallback(async (file: File): Promise<MaterialItem> => {
     return runAndRefresh(
       async () => (await uploadWorkbenchMaterial(file)).material,
@@ -514,6 +541,8 @@ export function useWorkbench(): WorkbenchState {
     refreshAttention: loadAttention,
     pauseTask,
     recordReviewDecision,
+    sentShown: sentShownRef.current,
+    markReviewShown,
     uploadMaterial,
     registerUrlMaterial,
     attachMaterial,

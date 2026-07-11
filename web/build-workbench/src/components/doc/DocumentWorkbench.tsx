@@ -11,6 +11,7 @@ import type {
 } from "../../types.ts";
 import type { DocumentResourceState } from "./documentState.ts";
 import { nodeCacheKey, selectedProduct } from "./documentState.ts";
+import { shownCandidateForNode } from "./reviewShownModel.ts";
 import DocumentOutline from "./DocumentOutline.tsx";
 import DecisionDrawer from "./DecisionDrawer.tsx";
 import RendererRegistry from "./renderers/RendererRegistry.tsx";
@@ -33,6 +34,8 @@ export interface DocumentWorkbenchProps {
   ) => Promise<unknown>;
   onRefreshAttention: () => Promise<unknown>;
   onReviewDecision: (review: ReviewUnit, decision: "accepted" | "rejected", idempotencyKey: string) => Promise<void> | void;
+  sentShown: ReadonlySet<string>;
+  onReviewShown: (unitId: string, contentHash: string) => Promise<void> | void;
 }
 
 export default function DocumentWorkbench({
@@ -49,6 +52,8 @@ export default function DocumentWorkbench({
   onAnswerAttention,
   onRefreshAttention,
   onReviewDecision,
+  sentShown,
+  onReviewShown,
 }: DocumentWorkbenchProps) {
   const [query, setQuery] = useState("");
   const [searchPage, setSearchPage] = useState<DocumentSearchPage | null>(null);
@@ -122,6 +127,34 @@ export default function DocumentWorkbench({
       }
     }
   }, [documentState.nodes, node, onNodePrefetch, productType, visibleOutline]);
+
+  useEffect(() => {
+    if (readOnly || node?.capabilities.readOnlyReason || !node || !product) {
+      return;
+    }
+    const candidate = shownCandidateForNode(
+      node,
+      product.outline,
+      documentState.reviewUnits,
+      sentShown,
+    );
+    if (!candidate) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void Promise.resolve(
+        onReviewShown(candidate.unitId, candidate.contentHash),
+      ).catch(() => undefined);
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [
+    documentState.reviewUnits,
+    node,
+    onReviewShown,
+    product,
+    readOnly,
+    sentShown,
+  ]);
 
   useEffect(() => {
     if (!outlineOpen) return;

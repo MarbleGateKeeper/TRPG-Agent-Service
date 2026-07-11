@@ -141,6 +141,8 @@ function WorkbenchRoute() {
           onMaterialsSeen={() => setMaterialsDirty(false)}
           onContextsChange={(updater) => setComposerContexts((current) => updater(current))}
           onReviewDecision={workbench.recordReviewDecision}
+          sentShown={workbench.sentShown}
+          onReviewShown={workbench.markReviewShown}
           onAnswerAttention={workbench.answerAttention}
           onRefreshAttention={workbench.refreshAttention}
           onDocumentProductChange={workbench.selectDocumentProduct}

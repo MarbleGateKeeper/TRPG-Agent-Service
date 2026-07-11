@@ -29,6 +29,16 @@ export async function recordReviewUnitDecision(payload: {
   );
 }
 
+export async function recordReviewUnitShown(
+  unitId: string,
+  expectedContentHash: string,
+): Promise<{ ok: boolean; reviewUnit: ReviewUnit }> {
+  return postJson(
+    `/build-workbench/api/review-units/${encodeURIComponent(unitId)}/shown`,
+    { expectedContentHash },
+  );
+}
+
 export async function fetchPatchProposals(): Promise<PatchProposal[]> {
   const response = await fetchJson<{ patchProposals?: PatchProposal[] }>(
     "/build-workbench/api/patch-proposals",

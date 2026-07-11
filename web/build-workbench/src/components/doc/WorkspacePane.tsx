@@ -31,6 +31,8 @@ export interface WorkspacePaneProps {
   onMaterialsSeen?: () => void;
   onContextsChange: (updater: (contexts: ComposerContext[]) => ComposerContext[]) => void;
   onReviewDecision: (review: ReviewUnit, decision: "accepted" | "rejected", idempotencyKey?: string) => Promise<void> | void;
+  sentShown: ReadonlySet<string>;
+  onReviewShown: (unitId: string, contentHash: string) => Promise<void> | void;
   onAnswerAttention: (
     attentionId: string,
     request: { selectedOptionIds: string[]; customText?: string; expectedSourceHash: string },
@@ -71,6 +73,8 @@ export default function WorkspacePane({
   onMaterialsSeen,
   onContextsChange,
   onReviewDecision,
+  sentShown,
+  onReviewShown,
   onAnswerAttention,
   onRefreshAttention,
   onDocumentProductChange,
@@ -136,6 +140,8 @@ export default function WorkspacePane({
           onAnswerAttention={onAnswerAttention}
           onRefreshAttention={onRefreshAttention}
           onReviewDecision={(review, decision, idempotencyKey) => onReviewDecision(review, decision, idempotencyKey)}
+          sentShown={sentShown}
+          onReviewShown={onReviewShown}
         />
       )}
 
