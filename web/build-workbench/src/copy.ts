@@ -157,6 +157,7 @@ export const workbenchCopy = {
     discussSection: "讨论这段",
     editSection: "修改",
     reviewDiscuss: "讨论",
+    confirmSection: "确认本节",
     attentionZoneTitle: "待你处理",
     attentionZoneCount: (count: number) => `${count} 项`,
     attentionTypeChoice: "选择",

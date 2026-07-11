@@ -171,3 +171,21 @@ export function selectedProduct(
 ): DocumentProductSummary | undefined {
   return catalog.products.find((product) => product.productType === productType) ?? catalog.products[0];
 }
+
+export function visibleOutlineNodes<T extends { id: string }>(
+  outline: T[],
+  _viewMode: "reading" | "structure",
+): T[] {
+  return outline;
+}
+
+export function reviewDotStatus(
+  node: { id: string; reviewUnitId?: string },
+  reviewUnits: Array<Pick<ReviewUnit, "id" | "effectiveStatus">>,
+): ReviewUnit["effectiveStatus"] | null {
+  if (!node.reviewUnitId) {
+    return null;
+  }
+  return reviewUnits.find((reviewUnit) => reviewUnit.id === node.reviewUnitId)
+    ?.effectiveStatus ?? null;
+}

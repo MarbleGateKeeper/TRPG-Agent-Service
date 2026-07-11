@@ -1,6 +1,7 @@
 import { BookOpen, Inbox, ListTree, Network, RefreshCcw, Search, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
+import { reviewStatusLabel, workbenchCopy } from "../../copy.ts";
 import type {
   DocumentNode,
   DocumentSearchPage,
@@ -10,7 +11,11 @@ import type {
   WorkbenchPreview,
 } from "../../types.ts";
 import type { DocumentResourceState } from "./documentState.ts";
-import { nodeCacheKey, selectedProduct } from "./documentState.ts";
+import {
+  nodeCacheKey,
+  selectedProduct,
+  visibleOutlineNodes,
+} from "./documentState.ts";
 import { shownCandidateForNode } from "./reviewShownModel.ts";
 import DocumentOutline from "./DocumentOutline.tsx";
 import DecisionDrawer from "./DecisionDrawer.tsx";
@@ -67,13 +72,9 @@ export default function DocumentWorkbench({
   const catalog = documentState.catalog;
   const product = catalog ? selectedProduct(catalog, documentState.activeProductType) : undefined;
   const productType = product?.productType ?? null;
-  const visibleOutline = useMemo(() => {
-    if (!product) return [];
-    const matching = product.outline.filter((node) => documentState.viewMode === "reading"
-      ? node.renderer === "reading" || node.renderer === "prose"
-      : node.renderer !== "reading" && node.renderer !== "prose");
-    return matching.length > 0 ? matching : product.outline;
-  }, [documentState.viewMode, product]);
+  const visibleOutline = product
+    ? visibleOutlineNodes(product.outline, documentState.viewMode)
+    : [];
   const activeNodeIsVisible = visibleOutline.some((node) => node.id === documentState.activeNodeId)
     || searchPage?.results.some((result) => result.nodeId === documentState.activeNodeId);
   const activeNodeId = activeNodeIsVisible
@@ -82,6 +83,13 @@ export default function DocumentWorkbench({
   const key = productType && activeNodeId ? nodeCacheKey(productType, activeNodeId) : null;
   const node = key ? documentState.nodes[key] ?? null : null;
   const nodeError = key ? documentState.nodeErrors[key] ?? "" : "";
+  const activeReviewUnitId = node
+    ? product?.outline.find((outlineNode) => outlineNode.id === node.id)?.reviewUnitId
+    : undefined;
+  const activeReviewUnit = documentState.reviewUnits.find(
+    (reviewUnit) =>
+      reviewUnit.id === activeReviewUnitId && reviewUnit.blockingLevel === "required",
+  );
 
   useEffect(() => {
     if (!productType || !activeNodeId || node || nodeError) return;
@@ -233,6 +241,7 @@ export default function DocumentWorkbench({
             title={product.title}
             nodes={visibleOutline}
             activeNodeId={activeNodeId}
+            reviewUnits={documentState.reviewUnits}
             searchResults={query.trim() && !searching ? searchPage?.results ?? [] : undefined}
             onSelect={(nodeId) => { selectNode(nodeId); closeOutline(); }}
           />
@@ -250,6 +259,27 @@ export default function DocumentWorkbench({
             <article className="document-node">
               <header>
                 <div><span>{node.nodeKind}</span><h2>{node.title}</h2></div>
+                {activeReviewUnit && (
+                  <span className={`document-review-status is-${activeReviewUnit.effectiveStatus}`}>
+                    {reviewStatusLabel(activeReviewUnit.effectiveStatus)}
+                  </span>
+                )}
+                {activeReviewUnit
+                  && !readOnly
+                  && !node.capabilities.readOnlyReason
+                  && ["unshown", "pending", "stale"].includes(activeReviewUnit.effectiveStatus)
+                  && (
+                    <button
+                      type="button"
+                      onClick={() => void onReviewDecision(
+                        activeReviewUnit,
+                        "accepted",
+                        crypto.randomUUID(),
+                      )}
+                    >
+                      {workbenchCopy.doc.confirmSection}
+                    </button>
+                  )}
                 {(readOnly || node.capabilities.readOnlyReason) && <em title={node.capabilities.readOnlyReason}>只读</em>}
               </header>
               <RendererRegistry node={node} viewMode={documentState.viewMode} onAnchor={onAnchor} />

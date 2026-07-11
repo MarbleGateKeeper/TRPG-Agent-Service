@@ -1,12 +1,15 @@
 import { FileCode2, FileText, Network, Table2 } from "lucide-react";
 
-import type { DocumentOutlineNode, DocumentSearchResult } from "../../types.ts";
+import { reviewStatusLabel } from "../../copy.ts";
+import type { DocumentOutlineNode, DocumentSearchResult, ReviewUnit } from "../../types.ts";
+import { reviewDotStatus } from "./documentState.ts";
 import VirtualList from "./VirtualList.tsx";
 
 export interface DocumentOutlineProps {
   title: string;
   nodes: DocumentOutlineNode[];
   activeNodeId: string | null;
+  reviewUnits: ReviewUnit[];
   searchResults?: DocumentSearchResult[];
   onSelect: (nodeId: string) => void;
 }
@@ -15,6 +18,7 @@ export default function DocumentOutline({
   title,
   nodes,
   activeNodeId,
+  reviewUnits,
   searchResults,
   onSelect,
 }: DocumentOutlineProps) {
@@ -50,21 +54,30 @@ export default function DocumentOutline({
 
   return (
     <nav className="document-outline" aria-label={`${title}目录`}>
-      {nodes.map((node) => (
-        <button
-          key={node.id}
-          type="button"
-          className={node.id === activeNodeId ? "is-active" : ""}
-          aria-current={node.id === activeNodeId ? "page" : undefined}
-          disabled={!node.hasBody}
-          style={{ paddingInlineStart: `${12 + outlineDepth(node.id, nodes) * 14}px` }}
-          onClick={() => onSelect(node.id)}
-        >
-          <OutlineIcon renderer={node.renderer} />
-          <span>{node.title}</span>
-          {node.attentionCount > 0 && <small>{node.attentionCount}</small>}
-        </button>
-      ))}
+      {nodes.map((node) => {
+        const status = reviewDotStatus(node, reviewUnits);
+        return (
+          <button
+            key={node.id}
+            type="button"
+            className={node.id === activeNodeId ? "is-active" : ""}
+            aria-current={node.id === activeNodeId ? "page" : undefined}
+            disabled={!node.hasBody}
+            style={{ paddingInlineStart: `${12 + outlineDepth(node.id, nodes) * 14}px` }}
+            onClick={() => onSelect(node.id)}
+          >
+            <OutlineIcon renderer={node.renderer} />
+            <span>{node.title}</span>
+            {node.attentionCount > 0 && <small>{node.attentionCount}</small>}
+            {status && (
+              <i
+                className={`review-dot is-${status}`}
+                aria-label={reviewStatusLabel(status)}
+              />
+            )}
+          </button>
+        );
+      })}
     </nav>
   );
 }

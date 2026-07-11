@@ -6,6 +6,8 @@ import {
   invalidationForReviewDecision,
   nodeCacheKey,
   reduceDocumentState,
+  reviewDotStatus,
+  visibleOutlineNodes,
 } from "./documentState.ts";
 
 const catalog = {
@@ -109,4 +111,30 @@ test("review decision invalidates only counts and server-named related nodes", (
     reloadReviewUnits: true,
     nodeIds: ["node-1"],
   });
+});
+
+test("visibleOutlineNodes keeps every node in reading and structure modes", () => {
+  const outline = [
+    { id: "reading", renderer: "reading" },
+    { id: "schema", renderer: "schema" },
+    { id: "graph", renderer: "graph" },
+  ];
+
+  assert.deepEqual(visibleOutlineNodes(outline, "reading"), outline);
+  assert.deepEqual(visibleOutlineNodes(outline, "structure"), outline);
+});
+
+test("reviewDotStatus returns the bound unit status or null", () => {
+  const reviewUnits = [
+    {
+      id: "review-1",
+      effectiveStatus: "stale",
+    },
+  ];
+
+  assert.equal(
+    reviewDotStatus({ id: "node-1", reviewUnitId: "review-1" }, reviewUnits),
+    "stale",
+  );
+  assert.equal(reviewDotStatus({ id: "node-2" }, reviewUnits), null);
 });
