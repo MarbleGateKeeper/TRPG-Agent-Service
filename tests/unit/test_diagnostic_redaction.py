@@ -350,3 +350,27 @@ def test_redact_diagnostics_serialized_json_contains_no_private_or_prompt_sentin
     assert "PRIVATE_SENTINEL" not in text
     assert "PROMPT_SENTINEL" not in text
     assert redacted["safe"][2]["summary"] == "public status"
+
+
+def test_redact_error_detail_strips_credentials_and_keeps_message():
+    from trpg_service.diagnostic_redaction import redact_error_detail
+
+    detail = redact_error_detail(
+        "provider unavailable api_key=secret-token Bearer abc123456789 "
+        "sk-live0123456789: 模型 gpt-x 不支持 chat completions 协议"
+    )
+
+    assert "secret-token" not in detail
+    assert "abc123456789" not in detail
+    assert "sk-live0123456789" not in detail
+    assert "provider unavailable" in detail
+    assert "不支持 chat completions" in detail
+    assert "C:/secret" not in redact_error_detail("failed at C:/secret/config.json")
+
+
+def test_redact_error_detail_handles_colon_assignments_and_plain_text():
+    from trpg_service.diagnostic_redaction import redact_error_detail
+
+    assert "hunter2" not in redact_error_detail("password: hunter2")
+    assert redact_error_detail("普通错误信息") == "普通错误信息"
+    assert redact_error_detail("") == ""

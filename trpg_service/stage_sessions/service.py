@@ -82,6 +82,8 @@ from trpg_service.stage_sessions.types import (
 )
 from trpg_service.texts import BUILD_WORKBENCH_WITHHELD_PLACEHOLDER
 
+from trpg_service.diagnostic_redaction import redact_error_detail
+
 logger = logging.getLogger(__name__)
 
 _MAX_SAFE_ATTACHMENT_TEXT = 160
@@ -735,11 +737,13 @@ class StageSessionService:
             return response
         except Exception as error:
             logger.warning(
-                "stage_session_model_error stage=%s stageSessionId=%s messageId=%s errorType=%s",
+                "stage_session_model_error stage=%s stageSessionId=%s messageId=%s "
+                "errorType=%s detail=%s",
                 inbound.stage,
                 stage_session_id,
                 inbound.message_id,
                 type(error).__name__,
+                redact_error_detail(str(error).strip())[:300],
             )
             self._record_model_error(stage_session_id, inbound, error)
             return None
@@ -866,6 +870,9 @@ class StageSessionService:
             ),
             "errorType": type(error).__name__,
         }
+        detail = redact_error_detail(str(error).strip())
+        if detail:
+            payload["detail"] = detail[:300]
         if isinstance(error, ContextCapacityInsufficientError):
             payload["reason"] = "context_capacity_insufficient"
         self.events.append({"kind": "model-error", "payload": payload})

@@ -282,6 +282,37 @@ async def test_second_context_overflow_becomes_capacity_insufficient():
     assert error["payload"]["reason"] == "context_capacity_insufficient"
 
 
+async def test_model_error_event_carries_provider_detail():
+    class ProtocolRejectingProvider:
+        async def complete(self, request):
+            raise RuntimeError(
+                "OpenAI Responses provider HTTP 400: 模型 gpt-x 不支持 chat completions 协议"
+            )
+
+    service = InMemoryStageSessionService(
+        provider=ProtocolRejectingProvider(),
+        workspace=_context_test_workspace(),
+        build_model_profile=_context_test_profile(),
+    )
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+            message_id="task_provider_detail",
+            text="Continue.",
+            raw={"source": "build-workbench", "intent": "discussion"},
+        )
+    )
+
+    error = next(event for event in service.events if event["kind"] == "model-error")
+    assert error["payload"]["errorType"] == "RuntimeError"
+    assert "不支持 chat completions" in error["payload"]["detail"]
+    assert len(error["payload"]["detail"]) <= 300
+
+
 async def test_build_workbench_bounds_consumed_tool_results_and_wraps_material_data():
     class MaterialReadingProvider:
         def __init__(self):
@@ -829,12 +860,13 @@ async def test_stage_session_provider_failure_returns_controlled_error_and_event
         "progress",
         "model-error",
     ]
-    assert events[-1]["payload"] == {
-        "stage": "prepare-world",
-        "messageId": "m_provider_error",
-        "retryable": True,
-        "errorType": "RuntimeError",
-    }
+    failure_payload = events[-1]["payload"]
+    assert failure_payload["stage"] == "prepare-world"
+    assert failure_payload["messageId"] == "m_provider_error"
+    assert failure_payload["retryable"] is True
+    assert failure_payload["errorType"] == "RuntimeError"
+    assert "secret-token" not in json.dumps(failure_payload)
+    assert "provider unavailable" in failure_payload["detail"]
 
 
 async def test_stage_session_executes_tool_request_and_reprompts_with_result():

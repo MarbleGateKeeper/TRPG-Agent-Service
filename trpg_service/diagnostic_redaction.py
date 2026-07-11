@@ -99,3 +99,17 @@ def _redact_path_substrings(value: str) -> str:
     for pattern in _SECRET_SUBSTRING_RES:
         value = pattern.sub(_REDACTED_SECRET, value)
     return value
+
+
+_CREDENTIAL_ASSIGNMENT_RE = re.compile(
+    r"(?i)\b(api[_-]?key|apikey|token|secret|authorization|password|passwd|pwd)"
+    r"\s*[=:]\s*\S+"
+)
+
+
+def redact_error_detail(value: str) -> str:
+    """Redact secrets from a provider/tool error string before persisting it."""
+    if not isinstance(value, str):
+        value = str(value)
+    value = _CREDENTIAL_ASSIGNMENT_RE.sub(rf"\1={_REDACTED_SECRET}", value)
+    return _redact_path_substrings(value)
