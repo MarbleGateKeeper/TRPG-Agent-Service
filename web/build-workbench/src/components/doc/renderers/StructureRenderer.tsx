@@ -20,7 +20,7 @@ interface StructureRendererProps extends DocumentRendererProps {
 }
 
 export default function StructureRenderer(props: StructureRendererProps) {
-  const { node, forceGeneric = false, onAnchor } = props;
+  const { node, forceGeneric = false, onAnchor, readOnly } = props;
   let content;
   if (forceGeneric) {
     content = <GenericValue value={node.payload} />;
@@ -57,7 +57,7 @@ export default function StructureRenderer(props: StructureRendererProps) {
   }
   return (
     <div className={`structure-renderer structure-${node.renderer}`}>
-      {onAnchor && <AnchorToolbar anchor={node.anchor} title={node.title} onAnchor={onAnchor} requestChange={node.capabilities.requestChange} readOnlyReason={node.capabilities.readOnlyReason} />}
+      {onAnchor && <AnchorToolbar anchor={node.anchor} title={node.title} onAnchor={onAnchor} requestChange={node.capabilities.requestChange} readOnly={readOnly} />}
       {content}
     </div>
   );
@@ -218,7 +218,7 @@ function SchemaNode({ value, pointer, name, context }: { value: unknown; pointer
 }
 
 function CodeView({ context }: { context: DocumentRendererProps }) {
-  const { node, onAnchor } = context;
+  const { node, onAnchor, readOnly } = context;
   const payload = node.payload;
   const source = typeof payload === "string"
     ? payload
@@ -230,9 +230,9 @@ function CodeView({ context }: { context: DocumentRendererProps }) {
       const anchor = line.trim() ? lineSelectionAnchor(node.anchor, lines, index + 1, index + 1) : node.anchor;
       return (
       <span className="code-line" key={index} data-line={index + 1}>
-        <button type="button" aria-label={`批注第 ${index + 1} 行`} onClick={() => onAnchor?.(anchor, `${node.title} 第 ${index + 1} 行`, "discussion")}>{index + 1}</button>
+        {!readOnly && onAnchor && <button type="button" aria-label={`批注第 ${index + 1} 行`} onClick={() => onAnchor(anchor, `${node.title} 第 ${index + 1} 行`, "discussion")}>{index + 1}</button>}
         <span>{line || " "}</span>
-        {node.capabilities.directPatch && <button type="button" className="code-edit-line" aria-label={`改写第 ${index + 1} 行`} onClick={() => setEditingAnchor(anchor)}>改</button>}
+        {!readOnly && node.capabilities.directPatch && <button type="button" className="code-edit-line" aria-label={`改写第 ${index + 1} 行`} onClick={() => setEditingAnchor(anchor)}>改</button>}
         {index < lines.length - 1 ? "\n" : ""}
       </span>
     );})}</code></pre>
@@ -282,7 +282,7 @@ function GenericValue({ value, seen = new WeakSet<object>() }: { value: unknown;
 }
 
 function TargetButton({ context, anchor, title }: { context: DocumentRendererProps; anchor: import("../../../types.ts").SourceAnchor; title: string }) {
-  if (!context.onAnchor) return null;
+  if (!context.onAnchor || context.readOnly) return null;
   return <button type="button" className="anchor-target-button" aria-label={`批注${title}`} onClick={() => context.onAnchor?.(anchor, title, "discussion")}><MessageSquareText aria-hidden="true" size={14} /></button>;
 }
 

@@ -10,10 +10,10 @@ import type { DocumentRendererProps } from "./RendererRegistry.tsx";
 
 interface AnnotationCapabilities {
   requestChange: boolean;
-  readOnlyReason?: string;
+  readOnly: boolean;
 }
 
-export default function ReadingRenderer({ node, onAnchor }: DocumentRendererProps) {
+export default function ReadingRenderer({ node, readOnly, onAnchor }: DocumentRendererProps) {
   const [selectionAnchor, setSelectionAnchor] = useState<SourceAnchor | null>(null);
   const [editing, setEditing] = useState(false);
   const payload = node.payload;
@@ -24,7 +24,7 @@ export default function ReadingRenderer({ node, onAnchor }: DocumentRendererProp
       : "";
   const annotationCapabilities = {
     requestChange: node.capabilities.requestChange,
-    readOnlyReason: node.capabilities.readOnlyReason,
+    readOnly,
   };
 
   function captureSelection(event: SyntheticEvent<HTMLElement>) {
@@ -64,8 +64,8 @@ export default function ReadingRenderer({ node, onAnchor }: DocumentRendererProp
       onKeyUp={captureSelection}
       onTouchEnd={captureSelection}
     >
-      {onAnchor && <AnchorToolbar anchor={node.anchor} title={node.title} onAnchor={onAnchor} requestChange={node.capabilities.requestChange} readOnlyReason={node.capabilities.readOnlyReason} directPatch={node.capabilities.directPatch && Boolean(editableText)} onDirectPatch={() => setEditing(true)} />}
-      {onAnchor && <AnchorToolbar anchor={selectionAnchor} title={`${node.title}选中文本`} onAnchor={onAnchor} requestChange={node.capabilities.requestChange} readOnlyReason={node.capabilities.readOnlyReason} directPatch={node.capabilities.directPatch} onDirectPatch={() => setEditing(true)} />}
+      {onAnchor && <AnchorToolbar anchor={node.anchor} title={node.title} onAnchor={onAnchor} requestChange={node.capabilities.requestChange} readOnly={readOnly} directPatch={node.capabilities.directPatch && Boolean(editableText)} onDirectPatch={() => setEditing(true)} />}
+      {onAnchor && <AnchorToolbar anchor={selectionAnchor} title={`${node.title}选中文本`} onAnchor={onAnchor} requestChange={node.capabilities.requestChange} readOnly={readOnly} directPatch={node.capabilities.directPatch} onDirectPatch={() => setEditing(true)} />}
       {content}
       {editing && editableText && (
         <AnchoredEditDialog title={node.title} sourceAnchor={selectionAnchor ?? node.anchor} initialText={selectionAnchor?.textAnchor?.exact ?? editableText} onClose={() => setEditing(false)} />
@@ -104,7 +104,7 @@ function ReadingRecord({
           <section className="reading-field" key={key} data-field={key}>
             <header>
               <h3>{humanizeKey(key)}</h3>
-              {onAnchor && <AnchorToolbar anchor={fieldAnchor(baseAnchor, key)} title={humanizeKey(key)} onAnchor={onAnchor} {...annotationCapabilities} />}
+              {onAnchor && <AnchorToolbar anchor={fieldAnchor(baseAnchor, key)} title={humanizeKey(key)} variant="compact" onAnchor={onAnchor} {...annotationCapabilities} />}
             </header>
             <ReadableValue value={value} baseAnchor={fieldAnchor(baseAnchor, key)} onAnchor={onAnchor} annotationCapabilities={annotationCapabilities} />
           </section>
@@ -157,7 +157,7 @@ function ReadableValue({
           <div className="reading-nested-field" key={key}>
             <header>
               <h4>{humanizeKey(key)}</h4>
-              {baseAnchor && onAnchor && <AnchorToolbar anchor={fieldAnchor(baseAnchor, key)} title={humanizeKey(key)} onAnchor={onAnchor} {...annotationCapabilities} />}
+              {baseAnchor && onAnchor && <AnchorToolbar anchor={fieldAnchor(baseAnchor, key)} title={humanizeKey(key)} variant="compact" onAnchor={onAnchor} {...annotationCapabilities} />}
             </header>
             <ReadableValue value={nested} depth={depth + 1} baseAnchor={baseAnchor ? fieldAnchor(baseAnchor, key) : undefined} onAnchor={onAnchor} annotationCapabilities={annotationCapabilities} />
           </div>

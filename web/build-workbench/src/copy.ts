@@ -244,6 +244,12 @@ export const workbenchCopy = {
     noDownloads: "封包完成后,成果会出现在这里。",
     downloadRetention: (expiresAt?: string) => `保留到 ${expiresAt ?? "当前创作期结束"}`,
   },
+  anchor: {
+    toolbarLabel: (title: string) => `${title}批注工具`,
+    discuss: "提出想法",
+    requestChange: "建议修改",
+    directPatch: "精确改写",
+  },
 };
 
 const productLabels: Record<string, string> = {

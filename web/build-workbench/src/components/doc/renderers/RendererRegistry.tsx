@@ -11,6 +11,7 @@ const StructureRenderer = lazy(() => import("./StructureRenderer.tsx"));
 export interface DocumentRendererProps {
   node: DocumentNode;
   viewMode: "reading" | "structure";
+  readOnly: boolean;
   onAnchor?: (anchor: SourceAnchor, title: string, intent: "discussion" | "change-request") => void;
 }
 

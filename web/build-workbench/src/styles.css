@@ -2062,6 +2062,41 @@ button:disabled,
   margin: var(--sp-2) 0;
 }
 
+.anchor-toolbar.is-compact {
+  gap: 2px;
+  margin: 0;
+}
+
+.anchor-toolbar.is-compact button {
+  padding: 2px 4px;
+}
+
+.reading-field > header .anchor-toolbar.is-compact,
+.reading-nested-field > header .anchor-toolbar.is-compact {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.reading-field:hover > header .anchor-toolbar.is-compact,
+.reading-field:focus-within > header .anchor-toolbar.is-compact,
+.reading-nested-field:hover > header .anchor-toolbar.is-compact,
+.reading-nested-field:focus-within > header .anchor-toolbar.is-compact {
+  opacity: 1;
+}
+
+@media (pointer: coarse) {
+  .reading-field > header .anchor-toolbar.is-compact,
+  .reading-nested-field > header .anchor-toolbar.is-compact {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anchor-toolbar.is-compact {
+    transition: none;
+  }
+}
+
 .sr-only {
   position: absolute;
   width: 1px;

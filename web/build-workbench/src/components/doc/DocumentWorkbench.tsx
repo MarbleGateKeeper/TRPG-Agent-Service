@@ -292,7 +292,12 @@ export default function DocumentWorkbench({
                   )}
                 {(readOnly || node.capabilities.readOnlyReason) && <em title={node.capabilities.readOnlyReason}>只读</em>}
               </header>
-              <RendererRegistry node={node} viewMode={documentState.viewMode} onAnchor={onAnchor} />
+              <RendererRegistry
+                node={node}
+                viewMode={documentState.viewMode}
+                readOnly={readOnly || Boolean(node.capabilities.readOnlyReason)}
+                onAnchor={onAnchor}
+              />
             </article>
           )}
           {!activeNodeId && <p className="document-empty">当前模式没有可显示的节点。</p>}
