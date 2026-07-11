@@ -2007,6 +2007,18 @@ button:disabled,
   margin: var(--sp-2) 0;
 }
 
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .anchor-toolbar button,
 .anchor-target-button {
   border-color: var(--line);
@@ -2039,7 +2051,7 @@ button:disabled,
   padding: 0;
 }
 
-.candidate-form legend {
+.candidate-form legend:not(.sr-only) {
   margin-bottom: var(--sp-2);
   color: var(--ink);
   font-weight: 600;
@@ -2144,11 +2156,19 @@ button:disabled,
 }
 
 .decision-item + .decision-item { margin-top: var(--sp-3); }
-.decision-item > header { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2); }
-.decision-item h3 { margin: 0; color: var(--ink); font-size: var(--fs-ui); }
+.decision-item > header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: flex-start; gap: var(--sp-2); }
+.decision-item h3 { margin: 0 auto 0 0; color: var(--ink); font-size: var(--fs-ui); }
 .decision-item > header span { color: var(--ink-faint); font-size: var(--fs-note); }
 .decision-item p { color: var(--ink-soft); font-size: var(--fs-caption); line-height: 1.6; }
-.decision-actions { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.decision-kind,
+.decision-status { border: var(--line-w) solid var(--line); border-radius: var(--r-s); padding: 2px var(--sp-1); }
+.decision-status.is-unshown { border-color: var(--vermilion); background: transparent; color: var(--vermilion); }
+.decision-status.is-pending { border-color: var(--amber); background: var(--amber-wash); color: var(--amber); }
+.decision-status.is-confirmed { border-color: var(--bamboo); background: var(--bamboo-wash); color: var(--bamboo); }
+.decision-status.is-stale { border-color: var(--amber); background: var(--amber-wash); color: var(--amber); }
+.decision-status.is-rejected { border-color: var(--vermilion); background: var(--vermilion-wash); color: var(--vermilion); }
+.decision-excerpt { border-left: 3px solid var(--line-strong); padding-left: var(--sp-2); }
+.decision-actions { grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); }
 .decision-actions button { display: inline-flex; min-height: var(--control-h); align-items: center; justify-content: center; gap: var(--sp-1); border: var(--line-w) solid var(--line-strong); border-radius: var(--r-s); background: var(--paper-raised); color: var(--ink); cursor: pointer; }
 
 .anchored-edit-backdrop { align-items: center; justify-content: center; padding: var(--sp-4); }

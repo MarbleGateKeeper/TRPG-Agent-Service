@@ -182,6 +182,12 @@ export default function DocumentWorkbench({
     onOpenDecisions?.();
   }
 
+  function jumpToNode(targetProductType: ProductType, nodeId: string) {
+    closeDecisions();
+    onProductChange(targetProductType);
+    void Promise.resolve(onNodeSelect(targetProductType, nodeId)).catch(() => undefined);
+  }
+
   return (
     <div className="document-workbench">
       <header className="document-toolbar">
@@ -264,6 +270,7 @@ export default function DocumentWorkbench({
         onAnswer={onAnswerAttention}
         onRefreshAttention={onRefreshAttention}
         onReviewDecision={onReviewDecision}
+        onJumpToNode={jumpToNode}
         onDiscussReview={(review) => {
           onAnchor?.(review.anchor, review.title, "discussion");
           closeDecisions();

@@ -442,6 +442,10 @@ export interface AttentionItem {
   sourceHash: string;
   candidateSet?: CandidateSet;
   reviewUnitId?: string;
+  excerpt?: string;
+  nodeId?: string;
+  blockingLevel?: "required" | "advisory";
+  purpose?: string;
 }
 
 export interface TurnStep {

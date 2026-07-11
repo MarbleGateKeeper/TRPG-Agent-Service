@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { workbenchCopy } from "../../copy.ts";
 import type { AttentionItem, CandidateSet } from "../../types.ts";
 import { candidateSelectionState } from "./candidateModel.ts";
 
@@ -48,8 +49,7 @@ export default function CandidateForm({ item, disabled = false, conflictDraft, o
   return (
     <form className="candidate-form" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
       <fieldset disabled={disabled || submitting}>
-        <legend>{candidateSet.title}</legend>
-        {candidateSet.prompt && <p>{candidateSet.prompt}</p>}
+        <legend className="sr-only">{candidateSet.title}</legend>
         <div className="candidate-options">
           {candidateSet.options.map((option) => (
             <label className="candidate-option" key={option.id}>
@@ -70,15 +70,15 @@ export default function CandidateForm({ item, disabled = false, conflictDraft, o
         </div>
         {candidateSet.selection.allowCustom && (
           <label className="candidate-custom">
-            <span>自定义</span>
+            <span>{workbenchCopy.decision.custom}</span>
             <textarea value={customText} onChange={(event) => setCustomText(event.target.value)} rows={3} />
           </label>
         )}
       </fieldset>
-      {conflictDraft && <p className="candidate-conflict" role="alert">候选内容已经变化。原选择保留在表单中，请对照新内容后再次确认。</p>}
+      {conflictDraft && <p className="candidate-conflict" role="alert">{workbenchCopy.decision.candidateConflict}</p>}
       {!selection.valid && <p className="candidate-error">{selection.error}</p>}
       <button type="submit" disabled={disabled || submitting || !selection.valid}>
-        {conflictDraft ? "确认新候选并提交" : "提交选择"}
+        {conflictDraft ? workbenchCopy.decision.confirmNewCandidate : workbenchCopy.decision.submitChoice}
       </button>
     </form>
   );

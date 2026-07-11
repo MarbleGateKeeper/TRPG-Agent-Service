@@ -4,6 +4,7 @@ import test from "node:test";
 
 test("decision drawer is a focus-managed dialog with conflict-preserving forms", async () => {
   const source = await readFile(new URL("./DecisionDrawer.tsx", import.meta.url), "utf8");
+  const candidateForm = await readFile(new URL("./CandidateForm.tsx", import.meta.url), "utf8");
   assert.match(source, /role="dialog"/);
   assert.match(source, /aria-modal="true"/);
   assert.match(source, /Escape/);
@@ -11,5 +12,14 @@ test("decision drawer is a focus-managed dialog with conflict-preserving forms",
   assert.match(source, /attention_changed/);
   assert.match(source, /crypto\.randomUUID/);
   assert.match(source, /item\.type !== "review"/);
+  assert.match(source, /reviewStatusLabel/);
+  assert.match(source, /purposeLabel/);
+  assert.match(source, /attentionTypeLabel/);
+  assert.match(source, /onJumpToNode/);
+  assert.doesNotMatch(source, />\{review\.effectiveStatus\}</);
+  assert.doesNotMatch(source, />\{item\.type\}</);
+  assert.doesNotMatch(source, />\{review\.purpose\}/);
+  assert.match(candidateForm, /<legend className="sr-only">/);
+  assert.doesNotMatch(candidateForm, /candidateSet\.prompt/);
   assert.doesNotMatch(source, /edited/);
 });

@@ -1,8 +1,14 @@
-import { Check, MessageSquareText, X } from "lucide-react";
+import { BookOpen, Check, MessageSquareText, X } from "lucide-react";
 import { useEffect, useRef, useState, type RefObject } from "react";
 
 import { ApiRequestError } from "../../api/client.ts";
-import type { AttentionItem, ReviewUnit } from "../../types.ts";
+import {
+  attentionTypeLabel,
+  purposeLabel,
+  reviewStatusLabel,
+  workbenchCopy,
+} from "../../copy.ts";
+import type { AttentionItem, ProductType, ReviewUnit } from "../../types.ts";
 import CandidateForm, { type CandidateDraft } from "./CandidateForm.tsx";
 
 export interface DecisionDrawerProps {
@@ -24,6 +30,7 @@ export interface DecisionDrawerProps {
     idempotencyKey: string,
   ) => Promise<void> | void;
   onDiscussReview?: (review: ReviewUnit) => void;
+  onJumpToNode?: (productType: ProductType, nodeId: string) => void;
 }
 
 export default function DecisionDrawer({
@@ -38,6 +45,7 @@ export default function DecisionDrawer({
   onRefreshAttention,
   onReviewDecision,
   onDiscussReview,
+  onJumpToNode,
 }: DecisionDrawerProps) {
   const dialogRef = useRef<HTMLElement | null>(null);
   const [conflicts, setConflicts] = useState<Record<string, CandidateDraft>>({});
@@ -76,7 +84,9 @@ export default function DecisionDrawer({
   }, [onClose, open, openerRef]);
 
   if (!open) return null;
-  const pendingReviews = reviewUnits.filter((review) => review.effectiveStatus !== "confirmed");
+  const pendingReviews = reviewUnits.filter(
+    (review) => review.blockingLevel === "required" && review.effectiveStatus !== "confirmed",
+  );
   const visibleAttention = attentionItems.filter(
     (item) => item.type !== "review" && !resolvedAttention.has(item.id),
   );
@@ -109,14 +119,14 @@ export default function DecisionDrawer({
     <div className="decision-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <section ref={dialogRef} className="decision-drawer decision-sheet" role="dialog" aria-modal="true" aria-labelledby="decision-title">
         <header>
-          <div><span>作者决定</span><h2 id="decision-title">待你拍板</h2></div>
-          <button type="button" aria-label="关闭待处理项" onClick={onClose}><X aria-hidden="true" size={18} /></button>
+          <div><span>{workbenchCopy.decision.eyebrow}</span><h2 id="decision-title">{workbenchCopy.decision.title}</h2></div>
+          <button type="button" aria-label={workbenchCopy.decision.close} onClick={onClose}><X aria-hidden="true" size={18} /></button>
         </header>
         <div className="decision-scroll">
           {visibleAttention.map((item) => (
             <article className="decision-item" key={item.id}>
-              <header><h3>{item.title}</h3><span>{item.type}</span></header>
-              <p>{item.summary}</p>
+              <header><h3>{item.title}</h3><span className="decision-kind">{attentionTypeLabel(item.type)}</span></header>
+              {item.summary && <p>{item.summary}</p>}
               {item.candidateSet ? (
                 <CandidateForm
                   key={`${item.id}:${Boolean(conflicts[item.id])}`}
@@ -132,17 +142,28 @@ export default function DecisionDrawer({
           ))}
           {pendingReviews.map((review) => (
             <article className={`decision-item review-${review.effectiveStatus}`} key={review.id}>
-              <header><h3>{review.title}</h3><span>{review.effectiveStatus}</span></header>
-              {review.purpose && <p>{review.purpose}</p>}
-              {review.effectiveStatus === "stale" && <p role="alert">内容已变化，请重新查看后确认。</p>}
+              <header>
+                <h3>{review.title}</h3>
+                <span className="decision-kind">{purposeLabel(review.purpose)}</span>
+                <span className={`decision-status is-${review.effectiveStatus}`}>
+                  {reviewStatusLabel(review.effectiveStatus)}
+                </span>
+              </header>
+              {review.excerpt && <p className="decision-excerpt">{review.excerpt}</p>}
+              {review.effectiveStatus === "stale" && <p role="alert">{workbenchCopy.decision.staleNotice}</p>}
               <div className="decision-actions">
-                {onDiscussReview && <button type="button" disabled={disabled} onClick={() => onDiscussReview(review)}><MessageSquareText aria-hidden="true" size={16} />讨论</button>}
-                <button type="button" disabled={disabled} onClick={() => void onReviewDecision(review, "accepted", crypto.randomUUID())}><Check aria-hidden="true" size={16} />接受</button>
-                <button type="button" disabled={disabled} onClick={() => void onReviewDecision(review, "rejected", crypto.randomUUID())}><X aria-hidden="true" size={16} />拒绝</button>
+                {review.nodeId && onJumpToNode && (
+                  <button type="button" onClick={() => onJumpToNode(review.productType, review.nodeId!)}>
+                    <BookOpen aria-hidden="true" size={16} />{workbenchCopy.decision.viewSource}
+                  </button>
+                )}
+                {onDiscussReview && <button type="button" disabled={disabled} onClick={() => onDiscussReview(review)}><MessageSquareText aria-hidden="true" size={16} />{workbenchCopy.decision.discuss}</button>}
+                <button type="button" disabled={disabled} onClick={() => void onReviewDecision(review, "accepted", crypto.randomUUID())}><Check aria-hidden="true" size={16} />{workbenchCopy.decision.accept}</button>
+                <button type="button" disabled={disabled} onClick={() => void onReviewDecision(review, "rejected", crypto.randomUUID())}><X aria-hidden="true" size={16} />{workbenchCopy.decision.reject}</button>
               </div>
             </article>
           ))}
-          {visibleAttention.length === 0 && pendingReviews.length === 0 && <p className="document-empty">当前没有待处理项。</p>}
+          {visibleAttention.length === 0 && pendingReviews.length === 0 && <p className="document-empty">{workbenchCopy.decision.empty}</p>}
           {error && <p className="document-error" role="alert">{error}</p>}
         </div>
       </section>
@@ -155,7 +176,9 @@ function AttentionTextForm({ item, disabled, onSubmit }: { item: AttentionItem; 
   return (
     <form onSubmit={(event) => { event.preventDefault(); void onSubmit({ selectedOptionIds: [], customText: text.trim() }); }}>
       <textarea value={text} onChange={(event) => setText(event.target.value)} rows={4} disabled={disabled} />
-      <button type="submit" disabled={disabled || !text.trim()}>{item.action === "confirm" ? "确认" : "提交回答"}</button>
+      <button type="submit" disabled={disabled || !text.trim()}>
+        {item.action === "confirm" ? workbenchCopy.decision.confirm : workbenchCopy.decision.submitAnswer}
+      </button>
     </form>
   );
 }
