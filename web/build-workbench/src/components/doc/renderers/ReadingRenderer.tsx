@@ -1,11 +1,12 @@
-import { useState, type SyntheticEvent } from "react";
+import { useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import type { SourceAnchor } from "../../../types.ts";
 import AnchorToolbar from "../AnchorToolbar.tsx";
 import AnchoredEditDialog from "../AnchoredEditDialog.tsx";
-import { fieldAnchor, textSelectionAnchor } from "../anchorModel.ts";
+import SelectionToolbar from "../SelectionToolbar.tsx";
+import { fieldAnchor } from "../anchorModel.ts";
 import type { DocumentRendererProps } from "./RendererRegistry.tsx";
 
 interface AnnotationCapabilities {
@@ -14,7 +15,8 @@ interface AnnotationCapabilities {
 }
 
 export default function ReadingRenderer({ node, readOnly, onAnchor }: DocumentRendererProps) {
-  const [selectionAnchor, setSelectionAnchor] = useState<SourceAnchor | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [editAnchor, setEditAnchor] = useState<SourceAnchor | null>(null);
   const [editing, setEditing] = useState(false);
   const payload = node.payload;
   const editableText = typeof payload === "string"
@@ -27,28 +29,6 @@ export default function ReadingRenderer({ node, readOnly, onAnchor }: DocumentRe
     readOnly,
   };
 
-  function captureSelection(event: SyntheticEvent<HTMLElement>) {
-    const selection = window.getSelection();
-    if (!selection || selection.isCollapsed || !event.currentTarget.contains(selection.anchorNode)) {
-      setSelectionAnchor(null);
-      return;
-    }
-    const exact = selection.toString();
-    if (!exact.trim()) {
-      setSelectionAnchor(null);
-      return;
-    }
-    const localText = selection.anchorNode?.textContent ?? exact;
-    const start = selection.anchorNode === selection.focusNode
-      ? Math.min(selection.anchorOffset, selection.focusOffset)
-      : localText.indexOf(exact);
-    try {
-      setSelectionAnchor(textSelectionAnchor(node.anchor, localText, Math.max(0, start), Math.max(0, start) + exact.length));
-    } catch {
-      setSelectionAnchor(null);
-    }
-  }
-
   const content = typeof payload === "string" ? (
     <ReactMarkdown remarkPlugins={[remarkGfm]}>{payload}</ReactMarkdown>
   ) : !isRecord(payload) ? (
@@ -58,17 +38,23 @@ export default function ReadingRenderer({ node, readOnly, onAnchor }: DocumentRe
   );
 
   return (
-    <div
-      className="reading-renderer"
-      onMouseUp={captureSelection}
-      onKeyUp={captureSelection}
-      onTouchEnd={captureSelection}
-    >
-      {onAnchor && <AnchorToolbar anchor={node.anchor} title={node.title} onAnchor={onAnchor} requestChange={node.capabilities.requestChange} readOnly={readOnly} directPatch={node.capabilities.directPatch && Boolean(editableText)} onDirectPatch={() => setEditing(true)} />}
-      {onAnchor && <AnchorToolbar anchor={selectionAnchor} title={`${node.title}选中文本`} onAnchor={onAnchor} requestChange={node.capabilities.requestChange} readOnly={readOnly} directPatch={node.capabilities.directPatch} onDirectPatch={() => setEditing(true)} />}
+    <div ref={containerRef} className="reading-renderer">
+      {onAnchor && <AnchorToolbar anchor={node.anchor} title={node.title} onAnchor={onAnchor} requestChange={node.capabilities.requestChange} readOnly={readOnly} directPatch={node.capabilities.directPatch && Boolean(editableText)} onDirectPatch={() => { setEditAnchor(null); setEditing(true); }} />}
       {content}
-      {editing && editableText && (
-        <AnchoredEditDialog title={node.title} sourceAnchor={selectionAnchor ?? node.anchor} initialText={selectionAnchor?.textAnchor?.exact ?? editableText} onClose={() => setEditing(false)} />
+      {onAnchor && (
+        <SelectionToolbar
+          containerRef={containerRef}
+          baseAnchor={node.anchor}
+          title={node.title}
+          requestChange={node.capabilities.requestChange}
+          readOnly={readOnly}
+          directPatch={node.capabilities.directPatch}
+          onAnchor={onAnchor}
+          onDirectPatch={(anchor) => { setEditAnchor(anchor); setEditing(true); }}
+        />
+      )}
+      {editing && (editAnchor?.textAnchor?.exact || editableText) && (
+        <AnchoredEditDialog title={node.title} sourceAnchor={editAnchor ?? node.anchor} initialText={editAnchor?.textAnchor?.exact ?? editableText} onClose={() => setEditing(false)} />
       )}
     </div>
   );

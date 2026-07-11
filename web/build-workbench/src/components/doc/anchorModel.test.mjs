@@ -26,6 +26,27 @@ test("text selection captures exact prefix and suffix", async () => {
   assert.throws(() => textSelectionAnchor(anchor, "nothing", 2, 2), /anchor_selection_empty/);
 });
 
+test("DOM selection anchors retain the base target and bounded range context", async () => {
+  const { domSelectionAnchor } = await import("./anchorModel.ts");
+  const result = domSelectionAnchor(
+    { ...anchor, lineAnchor: { startLine: 2, endLine: 2, exact: "old" } },
+    "selected text",
+    `start-${"p".repeat(60)}`,
+    `${"s".repeat(60)}-end`,
+  );
+
+  assert.equal(result.productType, anchor.productType);
+  assert.equal(result.semanticId, anchor.semanticId);
+  assert.equal(result.revision.contentHash, anchor.revision.contentHash);
+  assert.deepEqual(result.textAnchor, {
+    exact: "selected text",
+    prefix: "p".repeat(48),
+    suffix: "s".repeat(48),
+  });
+  assert.equal(result.lineAnchor, undefined);
+  assert.throws(() => domSelectionAnchor(anchor, "   ", "before", "after"), /anchor_selection_empty/);
+});
+
 test("line and structured constructors retain precise target identity", async () => {
   const { fieldAnchor, lineSelectionAnchor, pointerAnchor } = await import("./anchorModel.ts");
   assert.equal(fieldAnchor(anchor, "failureForward").jsonPointer, "/beats/0/failureForward");

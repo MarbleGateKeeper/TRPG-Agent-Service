@@ -2071,6 +2071,18 @@ button:disabled,
   padding: 2px 4px;
 }
 
+.selection-toolbar {
+  border: var(--line-w) solid var(--line);
+  border-radius: var(--r-s);
+  background: var(--paper-raised);
+  box-shadow: var(--shadow-paper);
+  padding: 2px;
+}
+
+.selection-toolbar .anchor-toolbar {
+  margin: 0;
+}
+
 .reading-field > header .anchor-toolbar.is-compact,
 .reading-nested-field > header .anchor-toolbar.is-compact {
   opacity: 0;

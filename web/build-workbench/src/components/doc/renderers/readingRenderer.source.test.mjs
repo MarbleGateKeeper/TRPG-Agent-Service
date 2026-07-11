@@ -20,3 +20,12 @@ test("sealed renderer toolbars render no annotation controls", async () => {
   assert.match(toolbar, /if \(!anchor \|\| readOnly\) return null/);
   assert.doesNotMatch(toolbar, /disabled=\{!requestChange\}/);
 });
+
+test("reading renderer delegates text selections to the floating toolbar", async () => {
+  const source = await readFile(new URL("./ReadingRenderer.tsx", import.meta.url), "utf8");
+
+  assert.match(source, /SelectionToolbar/);
+  assert.match(source, /ref=\{containerRef\}/);
+  assert.doesNotMatch(source, /onMouseUp=\{captureSelection\}/);
+  assert.doesNotMatch(source, /selectionAnchor/);
+});

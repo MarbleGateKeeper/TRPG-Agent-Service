@@ -54,6 +54,26 @@ export function textSelectionAnchor(
   };
 }
 
+export function domSelectionAnchor(
+  base: SourceAnchor,
+  exact: string,
+  prefix: string,
+  suffix: string,
+): SourceAnchor {
+  if (!exact.trim()) {
+    throw new Error("anchor_selection_empty");
+  }
+  return {
+    ...base,
+    textAnchor: {
+      exact,
+      ...(prefix ? { prefix: prefix.slice(-CONTEXT_LENGTH) } : {}),
+      ...(suffix ? { suffix: suffix.slice(0, CONTEXT_LENGTH) } : {}),
+    },
+    lineAnchor: undefined,
+  };
+}
+
 export function fieldAnchor(base: SourceAnchor, field: string): SourceAnchor {
   const pointer = `${base.jsonPointer ?? ""}/${escapePointer(field)}`;
   return pointerAnchor(base, pointer);

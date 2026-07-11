@@ -246,6 +246,7 @@ export const workbenchCopy = {
   },
   anchor: {
     toolbarLabel: (title: string) => `${title}批注工具`,
+    selectionTitle: (title: string) => `${title}选中文本`,
     discuss: "提出想法",
     requestChange: "建议修改",
     directPatch: "精确改写",
