@@ -74,7 +74,9 @@ export function patchComparison(patch: Pick<PatchProposal, "originalMarkdown" | 
 }
 
 export function pendingReviewUnits(reviewUnits: ReviewUnit[]): ReviewUnit[] {
-  return reviewUnits.filter((review) => review.effectiveStatus !== "confirmed");
+  return reviewUnits.filter(
+    (review) => review.blockingLevel !== "required" && review.effectiveStatus !== "confirmed",
+  );
 }
 
 export function canApplyPatch(patch: Pick<PatchProposal, "status" | "structuredPatch">): boolean {

@@ -51,14 +51,28 @@ test("readinessSummary separates confirmed counts, blockers, and warnings", () =
   });
 });
 
-test("pendingReviewUnits excludes only confirmed review units", () => {
-  const confirmed = { ...pendingReview, id: "rev_confirmed", effectiveStatus: "confirmed" };
-  const stale = { ...pendingReview, id: "rev_stale", effectiveStatus: "stale" };
+test("pendingReviewUnits lists only unconfirmed advisory units", () => {
+  const advisoryPending = { ...pendingReview, id: "rev_advisory", blockingLevel: "advisory" };
+  const advisoryConfirmed = {
+    ...pendingReview,
+    id: "rev_advisory_confirmed",
+    blockingLevel: "advisory",
+    effectiveStatus: "confirmed",
+  };
+  const requiredPending = { ...pendingReview, id: "rev_required", blockingLevel: "required" };
+  const requiredStale = {
+    ...pendingReview,
+    id: "rev_required_stale",
+    blockingLevel: "required",
+    effectiveStatus: "stale",
+  };
 
-  assert.deepEqual(pendingReviewUnits([pendingReview, confirmed, stale]).map((review) => review.id), [
-    "rev_locations",
-    "rev_stale",
-  ]);
+  assert.deepEqual(
+    pendingReviewUnits([advisoryPending, advisoryConfirmed, requiredPending, requiredStale]).map(
+      (review) => review.id,
+    ),
+    ["rev_advisory"],
+  );
 });
 
 test("patch action helpers only enable valid terminal actions", () => {
