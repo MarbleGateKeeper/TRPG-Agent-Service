@@ -23,3 +23,11 @@ test("decision drawer is a focus-managed dialog with conflict-preserving forms",
   assert.doesNotMatch(candidateForm, /candidateSet\.prompt/);
   assert.doesNotMatch(source, /edited/);
 });
+
+test("confirmation items can submit without text as accept-default", async () => {
+  const source = await readFile(new URL("./DecisionDrawer.tsx", import.meta.url), "utf8");
+  assert.match(source, /isConfirmation = item\.action === "confirm"/);
+  assert.match(source, /disabled \|\| \(!isConfirmation && !text\.trim\(\)\)/);
+  assert.match(source, /confirmDefault/);
+  assert.match(source, /confirmPlaceholder/);
+});

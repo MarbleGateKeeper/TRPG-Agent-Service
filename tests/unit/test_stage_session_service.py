@@ -2787,6 +2787,87 @@ async def test_stage_session_prompt_omits_unsafe_raw_payload():
     assert "ownerToken" not in prompt
 
 
+async def test_stage_session_prompt_keeps_answered_attention_source_metadata():
+    provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
+    service = InMemoryStageSessionService(provider=provider)
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+            message_id="web_attention_answer",
+            text="提交待处理项答复。",
+            raw={
+                "source": "build-workbench",
+                "intent": "change-request",
+                "sourceAnchors": [],
+                "answeredAttention": {
+                    "attentionId": "attention:scenario:open-questions",
+                    "selectedOptionIds": [],
+                    "customText": "四位,兼容三到五人。",
+                    "sourceHash": "a" * 64,
+                    "type": "question",
+                    "sourceKind": "draft-content",
+                    "sourceKey": "openQuestions",
+                    "title": "Open Questions",
+                },
+            },
+        )
+    )
+
+    inbound_prompt = next(
+        message["content"]
+        for message in provider.requests[0].messages
+        if message["content"].startswith("STAGE_INBOUND\n")
+    )
+
+    assert '"type":"question"' in inbound_prompt
+    assert '"sourceKind":"draft-content"' in inbound_prompt
+    assert '"sourceKey":"openQuestions"' in inbound_prompt
+    assert '"title":"Open Questions"' in inbound_prompt
+
+
+async def test_stage_session_prompt_drops_answered_attention_with_invalid_metadata():
+    provider = SequentialProvider(['{"deliveries":[{"audience":"public","text":"ok"}]}'])
+    service = InMemoryStageSessionService(provider=provider)
+
+    await service.handle_inbound(
+        StageInbound(
+            stage="build-world",
+            scope="web",
+            group_id="100",
+            user_id="200",
+            message_id="web_attention_answer_bad",
+            text="提交待处理项答复。",
+            raw={
+                "source": "build-workbench",
+                "intent": "change-request",
+                "sourceAnchors": [],
+                "answeredAttention": {
+                    "attentionId": "attention:scenario:open-questions",
+                    "selectedOptionIds": [],
+                    "customText": "四位",
+                    "sourceHash": "a" * 64,
+                    "type": "evil-injection",
+                    "sourceKind": "draft-content",
+                    "sourceKey": "openQuestions",
+                },
+            },
+        )
+    )
+
+    inbound_prompt = next(
+        message["content"]
+        for message in provider.requests[0].messages
+        if message["content"].startswith("STAGE_INBOUND\n")
+    )
+
+    assert "answeredAttention" not in inbound_prompt
+    assert "evil-injection" not in inbound_prompt
+
+
 async def test_stage_session_returns_unknown_tool_as_controlled_tool_error():
     provider = SequentialProvider(
         [

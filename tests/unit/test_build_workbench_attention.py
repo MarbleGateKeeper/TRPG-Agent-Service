@@ -181,6 +181,10 @@ def test_attention_answer_deduplicates_ids_and_counts_custom_as_one_selection():
         "selectedOptionIds": ["gentle", "standard"],
         "customText": "自定档",
         "sourceHash": item["sourceHash"],
+        "type": "candidate-set",
+        "sourceKind": "draft-content",
+        "sourceKey": "difficultyCandidates",
+        "title": "选择世界如何生长",
     }
 
 
@@ -234,3 +238,93 @@ def test_bare_list_candidate_section_is_not_accepted_as_candidate_set():
         item.get("type") == "candidate-set"
         for item in AttentionService(workspace).items()
     )
+
+
+def question_workspace() -> dict:
+    return {
+        "draftVersions": [
+            {
+                "id": "draft_scenario_q_1",
+                "draftType": "scenario",
+                "version": 1,
+                "content": {"openQuestions": ["这次剧本最适合支持几位玩家?"]},
+            }
+        ],
+        "buildWorkbench": {},
+    }
+
+
+def confirmation_workspace() -> dict:
+    return {
+        "buildWorkspace": {
+            "decisionAgendas": {
+                "scenario": {
+                    "rules-track": {
+                        "status": "proposed",
+                        "summary": "默认:轻规则自由叙事",
+                    }
+                }
+            }
+        },
+        "buildWorkbench": {},
+    }
+
+
+def test_question_answer_requires_text_and_carries_source_metadata():
+    service = AttentionService(question_workspace())
+    item = next(entry for entry in service.items() if entry["type"] == "question")
+
+    with pytest.raises(AttentionError, match="answer_required"):
+        service.validate_answer(item["id"], [], None, item["sourceHash"])
+    with pytest.raises(AttentionError, match="unknown_option"):
+        service.validate_answer(item["id"], ["gentle"], "四位", item["sourceHash"])
+
+    answer = service.validate_answer(
+        item["id"], [], " 四位,兼容三到五人。 ", item["sourceHash"]
+    )
+
+    assert answer == {
+        "attentionId": item["id"],
+        "selectedOptionIds": [],
+        "customText": "四位,兼容三到五人。",
+        "sourceHash": item["sourceHash"],
+        "type": "question",
+        "sourceKind": "draft-content",
+        "sourceKey": "openQuestions",
+        "title": item["title"],
+    }
+
+
+def test_confirmation_answer_allows_empty_text_as_default_accept():
+    service = AttentionService(confirmation_workspace())
+    item = next(
+        entry for entry in service.items() if entry["type"] == "confirmation"
+    )
+
+    answer = service.validate_answer(item["id"], None, None, item["sourceHash"])
+
+    assert answer["customText"] is None
+    assert answer["type"] == "confirmation"
+    assert answer["sourceKind"] == "agenda"
+    assert answer["sourceKey"] == "rules-track"
+
+    amended = service.validate_answer(
+        item["id"], None, "改用中等规则密度。", item["sourceHash"]
+    )
+    assert amended["customText"] == "改用中等规则密度。"
+
+
+def test_question_answer_hash_conflict_and_review_items_not_answerable():
+    question_service = AttentionService(question_workspace())
+    question = next(
+        entry for entry in question_service.items() if entry["type"] == "question"
+    )
+    with pytest.raises(AttentionConflict, match="attention_changed"):
+        question_service.validate_answer(question["id"], [], "四位", "0" * 64)
+
+    review_service = AttentionService(scenario_review_workspace())
+    review = next(
+        entry for entry in review_service.items() if entry["type"] == "review"
+    )
+    with pytest.raises(AttentionError, match="attention_not_found"):
+        review_service.validate_answer(review["id"], [], "看过了", review["sourceHash"])

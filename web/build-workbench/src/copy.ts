@@ -98,6 +98,8 @@ export const workbenchCopy = {
     accept: "接受",
     reject: "拒绝",
     confirm: "确认",
+    confirmDefault: "确认默认",
+    confirmPlaceholder: "留空直接确认默认方案，或写下补充与修改意见。",
     submitAnswer: "提交回答",
     custom: "自定义",
     candidateConflict: "候选内容已经变化。原选择保留在表单中，请对照新内容后再次确认。",

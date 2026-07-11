@@ -268,6 +268,13 @@ BUILD_WORKBENCH_RUNTIME_PROMPT = (
     "choices into canonical content and delete the resolved CandidateSet; a "
     "completed task alone does not resolve it. For an ambiguous prose reply, "
     "restate the full option content and ask for confirmation before persisting.\n"
+    "- answeredAttention with type \"question\" carries the author's answer in "
+    "customText for the open question named by sourceKey: record the answer in "
+    "canonical draft content and remove the answered entry from openQuestions. "
+    "Type \"confirmation\" means the author settled the agenda item named by "
+    "sourceKey: empty customText accepts the proposed default as-is, non-empty "
+    "customText amends it; persist the decision through the confirmation ledger "
+    "in the same turn so the item leaves the proposed state.\n"
     "GATE CROSSING: milestones are hard stops at runtime too - before doing "
     "the substantive work of the NEXT milestone (especially running the "
     "world simulation for the default timeline), verify the previous "
@@ -1906,6 +1913,28 @@ def _safe_answered_attention(value) -> dict | None:
         if safe_custom_text is None:
             return None
         safe["customText"] = safe_custom_text
+    item_type = value.get("type")
+    if item_type is not None:
+        if item_type not in {"candidate-set", "question", "confirmation"}:
+            return None
+        safe["type"] = item_type
+    source_kind = value.get("sourceKind")
+    if source_kind is not None:
+        if source_kind not in {"agenda", "draft-content"}:
+            return None
+        safe["sourceKind"] = source_kind
+    source_key = value.get("sourceKey")
+    if source_key is not None:
+        safe_source_key = _safe_answer_text(source_key)
+        if safe_source_key is None:
+            return None
+        safe["sourceKey"] = safe_source_key
+    title = value.get("title")
+    if title is not None:
+        safe_title = _safe_answer_text(title)
+        if safe_title is None:
+            return None
+        safe["title"] = safe_title
     return safe
 
 

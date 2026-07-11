@@ -173,11 +173,22 @@ export default function DecisionDrawer({
 
 function AttentionTextForm({ item, disabled, onSubmit }: { item: AttentionItem; disabled: boolean; onSubmit: (draft: CandidateDraft) => Promise<void> }) {
   const [text, setText] = useState("");
+  const isConfirmation = item.action === "confirm";
   return (
     <form onSubmit={(event) => { event.preventDefault(); void onSubmit({ selectedOptionIds: [], customText: text.trim() }); }}>
-      <textarea value={text} onChange={(event) => setText(event.target.value)} rows={4} disabled={disabled} />
-      <button type="submit" disabled={disabled || !text.trim()}>
-        {item.action === "confirm" ? workbenchCopy.decision.confirm : workbenchCopy.decision.submitAnswer}
+      <textarea
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        rows={4}
+        disabled={disabled}
+        placeholder={isConfirmation ? workbenchCopy.decision.confirmPlaceholder : undefined}
+      />
+      <button type="submit" disabled={disabled || (!isConfirmation && !text.trim())}>
+        {isConfirmation
+          ? text.trim()
+            ? workbenchCopy.decision.confirm
+            : workbenchCopy.decision.confirmDefault
+          : workbenchCopy.decision.submitAnswer}
       </button>
     </form>
   );

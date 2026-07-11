@@ -1770,6 +1770,10 @@ def test_referenced_answer_gets_one_internal_reconciliation_subround(
         "selectedOptionIds": ["standard"],
         "customText": None,
         "sourceHash": attention_item["sourceHash"],
+        "type": "candidate-set",
+        "sourceKind": "draft-content",
+        "sourceKey": "difficultyCandidates",
+        "title": "Difficulty",
     }
 
     class ReconciliationRunner:
@@ -1937,6 +1941,10 @@ def test_answered_attention_flows_into_accepted_event_and_inbound_raw(tmp_path):
         "selectedOptionIds": ["standard"],
         "customText": None,
         "sourceHash": attention_item["sourceHash"],
+        "type": "candidate-set",
+        "sourceKind": "draft-content",
+        "sourceKey": "difficultyCandidates",
+        "title": "Difficulty",
     }
 
     accepted_response = client.post(
@@ -1962,6 +1970,45 @@ def test_answered_attention_flows_into_accepted_event_and_inbound_raw(tmp_path):
 
     assert accepted["answeredAttention"] == answered_attention
     assert inbound["raw"]["answeredAttention"] == answered_attention
+
+
+def test_question_answer_flows_into_accepted_event_and_inbound_raw(tmp_path):
+    workspace = scenario_workspace()
+    workspace["draftVersions"][-1]["content"]["openQuestions"] = [
+        "这次剧本最适合支持几位玩家?"
+    ]
+    client = owner_cookie_client(tmp_path, workspace=workspace)
+    provider = StaticProvider("收到。")
+    client.app.state.stage_session_service.provider = provider
+    attention_item = next(
+        item
+        for item in client.get("/build-workbench/api/attention").json()["items"]
+        if item["type"] == "question"
+    )
+
+    accepted_response = client.post(
+        f"/build-workbench/api/attention/{attention_item['id']}/answer",
+        json={
+            "customText": "四位,兼容三到五人。",
+            "expectedSourceHash": attention_item["sourceHash"],
+        },
+    )
+    assert accepted_response.status_code == 202, accepted_response.text
+    wait_for_turn(client, accepted_response.json()["rootTurnId"])
+
+    with session_scope(client.app.state.engine) as session:
+        events = [
+            (event.kind, deepcopy(event.payload))
+            for event in list_stage_session_events(session, "stg_workbench_api")
+        ]
+    inbound = next(payload for kind, payload in events if kind == "inbound")
+    answered = inbound["raw"]["answeredAttention"]
+
+    assert answered["type"] == "question"
+    assert answered["sourceKind"] == "draft-content"
+    assert answered["sourceKey"] == "openQuestions"
+    assert answered["customText"] == "四位,兼容三到五人。"
+    assert answered["selectedOptionIds"] == []
 
 
 def test_message_endpoint_rejects_removed_attention_ref(tmp_path):

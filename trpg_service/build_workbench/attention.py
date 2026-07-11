@@ -23,6 +23,9 @@ class AttentionConflict(AttentionError):
     pass
 
 
+_ANSWERABLE_TYPES = {"candidate-set", "question", "confirmation"}
+
+
 class AttentionService:
     def __init__(self, workspace: dict):
         self.workspace = workspace if isinstance(workspace, dict) else {}
@@ -46,7 +49,7 @@ class AttentionService:
             (candidate for candidate in self.items() if candidate["id"] == attention_id),
             None,
         )
-        if item is None or item.get("type") != "candidate-set":
+        if item is None or item.get("type") not in _ANSWERABLE_TYPES:
             raise AttentionError("attention_not_found")
         if item["sourceHash"] != expected_source_hash:
             raise AttentionConflict("attention_changed")
@@ -59,12 +62,28 @@ class AttentionService:
         if any(not isinstance(option_id, str) or not option_id.strip() for option_id in raw_selected):
             raise AttentionError("invalid_selected_options")
 
+        custom = custom_text.strip() if isinstance(custom_text, str) and custom_text.strip() else None
+        base = {
+            "attentionId": attention_id,
+            "sourceHash": item["sourceHash"],
+            "type": item["type"],
+            "sourceKind": item["sourceKind"],
+            "sourceKey": item["sourceKey"],
+            "title": item["title"],
+        }
+
+        if item["type"] != "candidate-set":
+            if raw_selected:
+                raise AttentionError("unknown_option")
+            if item["type"] == "question" and custom is None:
+                raise AttentionError("answer_required")
+            return {**base, "selectedOptionIds": [], "customText": custom}
+
         candidate_set = item["candidateSet"]
         known = {option["id"] for option in candidate_set["options"]}
         selected = list(dict.fromkeys(option_id.strip() for option_id in raw_selected))
         if any(option_id not in known for option_id in selected):
             raise AttentionError("unknown_option")
-        custom = custom_text.strip() if isinstance(custom_text, str) and custom_text.strip() else None
         if custom is not None and not candidate_set["selection"]["allowCustom"]:
             raise AttentionError("custom_not_allowed")
 
@@ -74,12 +93,7 @@ class AttentionService:
             raise AttentionError("selection_cardinality")
         if count < selection["minSelections"] or count > selection["maxSelections"]:
             raise AttentionError("selection_cardinality")
-        return {
-            "attentionId": attention_id,
-            "selectedOptionIds": selected,
-            "customText": custom,
-            "sourceHash": item["sourceHash"],
-        }
+        return {**base, "selectedOptionIds": selected, "customText": custom}
 
 
 def project_agenda_items(workspace: dict) -> list[dict]:
