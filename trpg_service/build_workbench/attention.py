@@ -186,6 +186,8 @@ def project_open_questions(workspace: dict) -> list[dict]:
 def project_review_units(workspace: dict) -> list[dict]:
     items: list[dict] = []
     for unit in ReviewLedger(workspace).units():
+        if unit["blockingLevel"] != "required":
+            continue
         if unit["effectiveStatus"] == "confirmed":
             continue
         items.append(
@@ -198,13 +200,17 @@ def project_review_units(workspace: dict) -> list[dict]:
                 ),
                 "type": "review",
                 "title": unit["title"],
-                "summary": unit.get("purpose", ""),
+                "summary": unit.get("excerpt", ""),
+                "excerpt": unit.get("excerpt", ""),
                 "action": "review",
                 "productType": unit["productType"],
                 "sourceKind": "review-unit",
                 "sourceKey": unit["id"],
                 "sourceHash": unit["currentContentHash"],
                 "reviewUnitId": unit["id"],
+                "nodeId": unit.get("nodeId"),
+                "blockingLevel": unit["blockingLevel"],
+                "purpose": unit["purpose"],
             }
         )
     return items

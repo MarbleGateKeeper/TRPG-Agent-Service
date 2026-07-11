@@ -72,6 +72,36 @@ def candidate_workspace() -> dict:
     )
 
 
+def scenario_review_workspace() -> dict:
+    return {
+        "draftVersions": [
+            {
+                "id": "draft_scenario_review_1",
+                "draftType": "scenario",
+                "version": 1,
+                "title": "The Gate",
+                "content": {
+                    "premise": "The gate opens at dusk.",
+                    "cast": [{"id": "warden", "name": "The Warden"}],
+                    "difficultyCandidates": {
+                        "title": "难度组合",
+                        "selection": {
+                            "mode": "multiple",
+                            "minSelections": 1,
+                            "maxSelections": 2,
+                            "allowCustom": False,
+                        },
+                        "options": [
+                            {"id": "clear", "label": "清晰", "summary": "直给信息"}
+                        ],
+                    },
+                },
+            }
+        ],
+        "buildWorkbench": {},
+    }
+
+
 def test_difficulty_candidate_set_is_multiple_and_preserves_visible_explanations():
     item = AttentionService(candidate_workspace()).items()[0]
 
@@ -89,6 +119,16 @@ def test_difficulty_candidate_set_is_multiple_and_preserves_visible_explanations
         "impact": "较少致命后果",
     }
     assert len(item["sourceHash"]) == 64
+
+
+def test_attention_projects_only_required_review_units_with_excerpt():
+    items = AttentionService(scenario_review_workspace()).items()
+    reviews = [item for item in items if item["type"] == "review"]
+
+    assert reviews
+    assert all(item["blockingLevel"] == "required" for item in reviews)
+    assert all(item["excerpt"] is not None and item["nodeId"] for item in reviews)
+    assert all(item["summary"] == item["excerpt"] for item in reviews)
 
 
 def test_selection_mode_comes_from_candidate_set_not_section_name():

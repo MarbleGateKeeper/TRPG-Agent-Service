@@ -280,3 +280,15 @@ def test_required_status_uses_review_unit_reason_names_and_counts():
 
     assert after["confirmedReviewUnits"] == 1
     assert all(blocker["reviewUnitId"] != premise["id"] for blocker in after["blockers"])
+
+
+def test_review_blockers_carry_title_and_node_id():
+    status = ReviewLedger(_scenario_workspace()).required_status("scenario")
+    blocker = next(
+        blocker
+        for blocker in status["blockers"]
+        if blocker["reason"] == "unshown_required_review_unit"
+    )
+
+    assert blocker["title"]
+    assert blocker["nodeId"]

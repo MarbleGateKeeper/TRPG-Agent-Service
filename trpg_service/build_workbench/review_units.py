@@ -164,6 +164,8 @@ class ReviewLedger:
                     "reason": reason,
                     "reviewUnitId": unit["id"],
                     "productType": unit["productType"],
+                    "title": unit["title"],
+                    "nodeId": unit.get("nodeId"),
                     "purpose": unit["purpose"],
                     "status": status,
                 }
