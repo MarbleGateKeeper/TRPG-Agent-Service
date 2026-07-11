@@ -293,8 +293,15 @@ class WorkbenchDocumentService:
             revision=_draft_revision(source.draft),
             projection_records=projection_records,
         )
-        for node, review in zip(outline, review_definitions, strict=False):
-            node["reviewUnitId"] = review["id"]
+        review_by_node = {
+            review["nodeId"]: review["id"]
+            for review in review_definitions
+            if review.get("nodeId")
+        }
+        for node in outline:
+            review_id = review_by_node.get(node["id"])
+            if review_id is not None:
+                node["reviewUnitId"] = review_id
         return {
             "productType": source.product_type,
             "title": _draft_title(source.draft, source.product_type),

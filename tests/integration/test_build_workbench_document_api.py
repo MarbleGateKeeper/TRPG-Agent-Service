@@ -4,6 +4,7 @@ from tests.integration.test_build_workbench_api import (
     owner_cookie_client,
     scenario_workspace,
 )
+from trpg_service.build_workbench import documents as documents_module
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import StageSessionRecord
 from trpg_service.storage.repositories import list_stage_session_events
@@ -83,6 +84,38 @@ def test_document_catalog_node_search_and_etag(tmp_path):
     search = client.get("/build-workbench/api/documents/scenario/search?q=observatory")
     assert search.status_code == 200
     assert search.json()["results"]
+
+
+def test_catalog_binds_review_units_by_node_id_when_definition_order_differs(
+    tmp_path,
+    monkeypatch,
+):
+    adapter_factory = documents_module.adapter_for_product
+
+    def reordered_adapter(product_type):
+        adapter = adapter_factory(product_type)
+        if product_type == "scenario":
+            review_definitions = adapter.review_definitions
+            adapter.review_definitions = lambda *args, **kwargs: list(
+                reversed(review_definitions(*args, **kwargs))
+            )
+        return adapter
+
+    monkeypatch.setattr(documents_module, "adapter_for_product", reordered_adapter)
+    client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
+
+    product = client.get("/build-workbench/api/documents").json()["products"][0]
+    review_units = client.get("/build-workbench/api/review-units").json()[
+        "reviewUnits"
+    ]
+    review_by_id = {unit["id"]: unit for unit in review_units}
+    bound_nodes = [node for node in product["outline"] if node.get("reviewUnitId")]
+
+    assert len(bound_nodes) > 1
+    assert all(
+        node["id"] == review_by_id[node["reviewUnitId"]]["nodeId"]
+        for node in bound_nodes
+    )
 
 
 def test_attention_answer_creates_one_root_task_with_normalized_metadata(tmp_path):
