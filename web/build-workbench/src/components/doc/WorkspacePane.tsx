@@ -44,7 +44,7 @@ export interface WorkspacePaneProps {
   onRefreshAttention: () => Promise<unknown>;
   onDocumentProductChange: (productType: ProductType) => void;
   onDocumentModeChange: (viewMode: "reading" | "structure") => void;
-  onDocumentNodeSelect: (productType: ProductType, nodeId: string) => Promise<DocumentNode> | void;
+  onDocumentNodeSelect: (productType: ProductType, nodeId: string) => Promise<DocumentNode | null> | void;
   onDocumentNodePrefetch: (productType: ProductType, nodeId: string) => Promise<DocumentNode> | void;
   onDocumentSearch: (productType: ProductType, query: string) => Promise<DocumentSearchPage>;
   onSourceAnchor: (anchor: SourceAnchor, title: string, intent: "discussion" | "change-request") => void;

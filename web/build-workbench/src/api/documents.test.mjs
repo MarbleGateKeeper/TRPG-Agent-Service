@@ -125,3 +125,16 @@ function jsonResponse(value, headers = {}, status = 200) {
     headers: { "Content-Type": "application/json", ...headers },
   });
 }
+
+
+test("isMissingDocumentNode detects stale-node 404s", async () => {
+  const { isMissingDocumentNode } = await import("./documents.ts");
+  const { ApiRequestError } = await import("./client.ts");
+
+  const gone = new ApiRequestError("document_node_not_found", new Response("", { status: 404 }));
+  const denied = new ApiRequestError("forbidden", new Response("", { status: 403 }));
+
+  assert.equal(isMissingDocumentNode(gone), true);
+  assert.equal(isMissingDocumentNode(denied), false);
+  assert.equal(isMissingDocumentNode(new Error("boom")), false);
+});

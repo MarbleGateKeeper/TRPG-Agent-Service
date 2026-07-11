@@ -341,6 +341,8 @@ class ArtifactDocumentAdapter:
         for key, payload in source.items():
             if key in known_keys:
                 continue
+            if not _has_custom_content(payload):
+                continue
             nodes.append(
                 self._node(
                     payload=payload,
@@ -821,6 +823,16 @@ def _review_blocking_level(
     if node.node_kind == "custom" or node.renderer == "generic":
         return "advisory"
     return "advisory" if purpose in _ADVISORY_PURPOSES else "required"
+
+
+def _has_custom_content(payload) -> bool:
+    if payload is None:
+        return False
+    if isinstance(payload, str):
+        return bool(payload.strip())
+    if isinstance(payload, (Mapping, list)):
+        return bool(payload)
+    return True
 
 
 def _custom_node_title(key, payload) -> str:

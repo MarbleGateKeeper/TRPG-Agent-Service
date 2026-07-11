@@ -8,6 +8,7 @@ import {
 import { ApiRequestError, consumeOwnerTokenFromUrl } from "../api/client.ts";
 import { fetchConversation } from "../api/conversation.ts";
 import {
+  isMissingDocumentNode,
   documentNodeClient,
   fetchDocumentCatalog,
   searchDocumentNodes,
@@ -75,7 +76,7 @@ export interface WorkbenchState {
   sending: boolean;
   operationError: string;
   polling: ReturnType<typeof useTurnPolling>;
-  loadNode: (productType: ProductType, nodeId: string) => Promise<DocumentNode>;
+  loadNode: (productType: ProductType, nodeId: string) => Promise<DocumentNode | null>;
   prefetchNode: (productType: ProductType, nodeId: string) => Promise<DocumentNode>;
   searchDocuments: (productType: ProductType, query: string) => Promise<DocumentSearchPage>;
   selectDocumentProduct: (productType: ProductType) => void;
@@ -129,6 +130,7 @@ export function useWorkbench(): WorkbenchState {
   const [operationError, setOperationError] = useState("");
   const validatingPatchIds = useRef(new Set<string>());
   const sentShownRef = useRef(new Set<string>());
+  const staleNodeRefreshRef = useRef(new Set<string>());
   const readinessCache = useRef(new Map<ProductType, Readiness>());
 
   const loadShell = useCallback(async (): Promise<WorkbenchPreview> => {
@@ -177,6 +179,17 @@ export function useWorkbench(): WorkbenchState {
       dispatchDocument({ type: "node-loaded", productType, node });
       return node;
     } catch (error) {
+      // 节点在服务端已被删除/替换(如模型消费掉候选节):outline 过期,
+      // 自动刷新目录一次,让工作台回退到仍然存在的节点,而不是留着死重试。
+      if (isMissingDocumentNode(error) && !staleNodeRefreshRef.current.has(nodeId)) {
+        staleNodeRefreshRef.current.add(nodeId);
+        try {
+          await loadCatalog();
+          return null;
+        } catch {
+          // 刷新失败则回落到普通错误展示
+        }
+      }
       dispatchDocument({
         type: "node-failed",
         productType,
@@ -185,7 +198,7 @@ export function useWorkbench(): WorkbenchState {
       });
       throw error;
     }
-  }, []);
+  }, [loadCatalog]);
 
   const prefetchNode = useCallback(async (productType: ProductType, nodeId: string) => {
     try {

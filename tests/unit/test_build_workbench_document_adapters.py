@@ -179,3 +179,22 @@ def test_unknown_node_id_fails_without_returning_an_arbitrary_payload():
             "node:missing",
             source_key="scenario:active-draft",
         )
+
+
+def test_empty_custom_sections_are_not_projected_as_nodes():
+    adapter = adapter_for_product("scenario")
+    source = {
+        "premise": "The gate opens at dusk.",
+        "openQuestions": [],
+        "emptyNotes": "",
+        "emptyMap": {},
+        "answeredQuestions": ["这次剧本最适合支持几位玩家?"],
+    }
+
+    catalog = adapter.catalog(source, source_key="scenario:active-draft")
+    pointers = {node.get("jsonPointer") for node in catalog}
+
+    assert "/openQuestions" not in pointers
+    assert "/emptyNotes" not in pointers
+    assert "/emptyMap" not in pointers
+    assert "/answeredQuestions" in pointers

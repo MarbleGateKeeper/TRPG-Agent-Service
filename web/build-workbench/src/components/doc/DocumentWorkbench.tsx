@@ -29,7 +29,7 @@ export interface DocumentWorkbenchProps {
   busy?: boolean;
   onProductChange: (productType: ProductType) => void;
   onModeChange: (viewMode: "reading" | "structure") => void;
-  onNodeSelect: (productType: ProductType, nodeId: string) => Promise<DocumentNode> | DocumentNode | void;
+  onNodeSelect: (productType: ProductType, nodeId: string) => Promise<DocumentNode | null> | DocumentNode | void;
   onNodePrefetch?: (productType: ProductType, nodeId: string) => Promise<DocumentNode> | DocumentNode | void;
   onSearch: (productType: ProductType, query: string) => Promise<DocumentSearchPage>;
   onAnchor?: (anchor: SourceAnchor, title: string, intent: "discussion" | "change-request") => void;

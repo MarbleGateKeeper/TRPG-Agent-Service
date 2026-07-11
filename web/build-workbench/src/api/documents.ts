@@ -4,7 +4,15 @@ import type {
   DocumentSearchPage,
   ProductType,
 } from "../types.ts";
-import { fetchJson, fetchJsonResponse } from "./client.ts";
+import { ApiRequestError, fetchJson, fetchJsonResponse } from "./client.ts";
+
+export function isMissingDocumentNode(error: unknown): boolean {
+  return (
+    error instanceof ApiRequestError
+    && error.response.status === 404
+    && error.message.includes("document_node_not_found")
+  );
+}
 
 interface CachedNode {
   etag: string;

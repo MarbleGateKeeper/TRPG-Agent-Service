@@ -17,10 +17,12 @@ export interface DocumentRendererProps {
 
 export default function RendererRegistry(props: DocumentRendererProps) {
   const kind = rendererName(props.node.renderer);
-  const component = kind === "reading" ? ReadingRenderer : StructureRenderer;
+  const reading = props.viewMode === "reading";
+  const component = reading ? ReadingRenderer : StructureRenderer;
+  const forceGeneric = reading ? kind === "generic" : kind !== "structure";
   return createElement(
     Suspense,
     { fallback: createElement("p", { className: "document-loading" }, "正在整理视图...") },
-    createElement(component, { ...props, forceGeneric: kind === "generic" }),
+    createElement(component, { ...props, forceGeneric }),
   );
 }
