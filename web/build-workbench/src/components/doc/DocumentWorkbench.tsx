@@ -1,7 +1,7 @@
 import { BookOpen, Inbox, ListTree, Network, RefreshCcw, Search, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { reviewStatusLabel, workbenchCopy } from "../../copy.ts";
+import { nodeKindLabel, reviewStatusLabel, workbenchCopy } from "../../copy.ts";
 import type {
   DocumentNode,
   DocumentSearchPage,
@@ -271,7 +271,7 @@ export default function DocumentWorkbench({
           {node && (
             <article className="document-node">
               <header>
-                <div><span>{node.nodeKind}</span><h2>{node.title}</h2></div>
+                <div><span>{nodeKindLabel(node.nodeKind)}</span><h2>{node.title}</h2></div>
                 {activeReviewUnit && (
                   <span className={`document-review-status is-${activeReviewUnit.effectiveStatus}`}>
                     {reviewStatusLabel(activeReviewUnit.effectiveStatus)}

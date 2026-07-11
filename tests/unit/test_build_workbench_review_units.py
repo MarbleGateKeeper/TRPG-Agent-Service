@@ -301,3 +301,21 @@ def test_review_excerpt_uses_item_ids_for_content_batches():
     )
 
     assert batch["excerpt"] == "entry-0、entry-1、entry-2"
+
+
+def test_custom_mapping_nodes_use_payload_title():
+    workspace = _scenario_workspace()
+    workspace["draftVersions"][0]["content"]["difficultyCandidates"] = {
+        "title": "难度组合",
+        "selection": {"mode": "multiple", "minSelections": 1, "maxSelections": 2, "allowCustom": True},
+        "options": [{"id": "a", "label": "清晰线索", "summary": "直给信息"}],
+    }
+
+    units = ReviewLedger(workspace).units("scenario")
+    unit = next(
+        candidate
+        for candidate in units
+        if candidate["anchor"].get("jsonPointer") == "/difficultyCandidates"
+    )
+
+    assert unit["title"] == "难度组合"

@@ -554,6 +554,37 @@ export function productTypeDescription(productType?: ProductType | string | null
   return productDescriptions[productType] ?? "";
 }
 
+const nodeKindLabels: Record<string, string> = {
+  document: "文档",
+  section: "章节",
+  "beat-tree": "节拍结构",
+  beat: "节拍",
+  scene: "场景",
+  entities: "设定条目",
+  catalog: "内容集",
+  "catalog-item": "条目",
+  "shard-catalog": "分片集",
+  graph: "关系图",
+  timeline: "时间线",
+  markdown: "文稿",
+  validation: "校验结果",
+  examples: "示例",
+  dependencies: "依赖",
+  overrides: "覆盖",
+  conflicts: "冲突",
+  "source-file": "源码文件",
+  protocol: "协议记录",
+  record: "记录",
+  custom: "自定义段落",
+};
+
+export function nodeKindLabel(nodeKind?: string | null): string {
+  if (!nodeKind) {
+    return "段落";
+  }
+  return nodeKindLabels[nodeKind] ?? "段落";
+}
+
 export function statusLabel(status?: string | null): string {
   if (!status) {
     return "未开始";

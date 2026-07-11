@@ -344,7 +344,7 @@ class ArtifactDocumentAdapter:
             nodes.append(
                 self._node(
                     payload=payload,
-                    title=_human_title(key),
+                    title=_custom_node_title(key, payload),
                     node_kind="custom",
                     renderer="generic",
                     source_key=source_key,
@@ -821,6 +821,14 @@ def _review_blocking_level(
     if node.node_kind == "custom" or node.renderer == "generic":
         return "advisory"
     return "advisory" if purpose in _ADVISORY_PURPOSES else "required"
+
+
+def _custom_node_title(key, payload) -> str:
+    if isinstance(payload, Mapping):
+        title = payload.get("title")
+        if isinstance(title, str) and title.strip():
+            return title.strip()
+    return _human_title(str(key))
 
 
 def _review_excerpt(payload, limit: int = 200) -> str:
