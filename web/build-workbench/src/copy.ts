@@ -250,6 +250,7 @@ export const workbenchCopy = {
     discuss: "提出想法",
     requestChange: "建议修改",
     directPatch: "精确改写",
+    rawPatch: "查看原始补丁",
   },
 };
 

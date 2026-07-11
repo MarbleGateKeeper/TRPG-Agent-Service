@@ -2278,6 +2278,12 @@ button:disabled,
 .anchored-edit-dialog > textarea { min-height: 18rem; margin: var(--sp-4); font-family: var(--font-doc); font-size: var(--fs-doc); line-height: 1.7; }
 .anchored-edit-diff { margin: 0 var(--sp-4) var(--sp-4); }
 .anchored-edit-diff pre { max-height: 14rem; overflow: auto; background: var(--paper-inset); padding: var(--sp-3); }
+.anchored-diff { color: var(--ink-soft); white-space: pre-wrap; }
+.diff-line { display: block; padding: 0 var(--sp-1); }
+.diff-line.is-removed { background: var(--vermilion-wash); color: var(--vermilion); }
+.diff-line.is-added { background: var(--bamboo-wash); color: var(--bamboo); }
+.anchored-edit-diff details { margin-top: var(--sp-2); color: var(--ink-soft); }
+.anchored-edit-diff summary { cursor: pointer; }
 .anchored-edit-dialog footer { display: flex; justify-content: flex-end; gap: var(--sp-2); border-top: var(--line-w) solid var(--line); padding: var(--sp-3) var(--sp-4); }
 
 @media (max-width: 900px) {

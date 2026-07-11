@@ -9,8 +9,10 @@ import {
   mapPatchProposalViaAi,
   validatePatchProposal,
 } from "../../api/reviews.ts";
+import { workbenchCopy } from "../../copy.ts";
 import type { PatchProposal, SourceAnchor } from "../../types.ts";
 import { anchoredEditRequest } from "./anchorModel.ts";
+import { lineDiff } from "./lineDiff.ts";
 
 export interface AnchoredEditDialogProps {
   title: string;
@@ -97,7 +99,19 @@ export default function AnchoredEditDialog({
         {proposal && phase === "ready" && (
           <div className="anchored-edit-diff">
             <h3>修改预览</h3>
-            <pre>{JSON.stringify(proposal.structuredPatch ?? proposal.validation ?? {}, null, 2)}</pre>
+            <pre className="anchored-diff">
+              {lineDiff(initialText, authorEditedText).map((line, index, lines) => (
+                <span className={`diff-line is-${line.kind}`} key={`${line.kind}:${index}`}>
+                  {line.kind === "removed" ? "- " : line.kind === "added" ? "+ " : "  "}
+                  {line.text}
+                  {index < lines.length - 1 ? "\n" : ""}
+                </span>
+              ))}
+            </pre>
+            <details>
+              <summary>{workbenchCopy.anchor.rawPatch}</summary>
+              <pre className="anchored-raw-patch">{JSON.stringify(proposal.structuredPatch ?? proposal.validation ?? {}, null, 2)}</pre>
+            </details>
           </div>
         )}
         {error && <p className="document-error" role="alert">{error === "source_changed" ? "原文已经变化。你的改写仍保留，请对照新内容后再次提交。" : error}</p>}
