@@ -10,6 +10,8 @@ export interface WorkbenchShellProps {
   readOnlyGuidance: string;
   conversationPane: ReactNode;
   workspacePane: ReactNode;
+  decisionCount: number;
+  onOpenDecisions: () => void;
   onOpenDownloads?: () => void;
   onRestartWorkbench?: () => void;
   restartBusy?: boolean;
@@ -21,11 +23,12 @@ export default function WorkbenchShell({
   readOnlyGuidance,
   conversationPane,
   workspacePane,
+  decisionCount,
+  onOpenDecisions,
   onOpenDownloads,
   onRestartWorkbench,
   restartBusy = false,
 }: WorkbenchShellProps) {
-  const pendingCount = preview.readiness.blockers.length;
   const readinessClass = preview.readiness.ready ? "is-ready" : "is-blocked";
   const [mobilePane, setMobilePane] = useState<MobilePane>("chat");
 
@@ -37,9 +40,16 @@ export default function WorkbenchShell({
           <p>{statusLabel(preview.session.status)}</p>
         </div>
         <div className="workbench-actions" aria-label={workbenchCopy.appSubtitle}>
-          <span className={`readiness-pill ${readinessClass}`}>
-            {preview.readiness.ready ? workbenchCopy.readyToSeal : workbenchCopy.pendingItems(pendingCount)}
-          </span>
+          <button
+            type="button"
+            className={`readiness-pill ${readinessClass}`}
+            onClick={() => {
+              setMobilePane("workspace");
+              onOpenDecisions();
+            }}
+          >
+            {workbenchCopy.pendingItems(decisionCount)}
+          </button>
           {preview.downloads.length > 0 && (
             <button type="button" className="secondary-button" onClick={onOpenDownloads}>
               {workbenchCopy.downloadEntry}
@@ -69,11 +79,11 @@ export default function WorkbenchShell({
           {workspacePane}
         </section>
       </div>
-      <nav className="mobile-workbench-tabs" aria-label="工作台视图">
-        {[
-          ["chat", "对话"],
-          ["workspace", "剧本"],
-        ].map(([pane, label]) => (
+      <nav className="mobile-workbench-tabs" aria-label={workbenchCopy.mobileWorkbenchViews}>
+        {([
+          ["chat", workbenchCopy.mobileChat],
+          ["workspace", workbenchCopy.mobileWorkspace],
+        ] as const).map(([pane, label]) => (
           <button
             key={pane}
             type="button"
@@ -82,6 +92,7 @@ export default function WorkbenchShell({
             onClick={() => setMobilePane(switchMobilePane(pane))}
           >
             {label}
+            {pane === "workspace" && decisionCount > 0 && <span>{decisionCount}</span>}
           </button>
         ))}
       </nav>

@@ -10,7 +10,14 @@ import {
   workbenchCopy,
 } from "../../copy.ts";
 import type { ComposerContext } from "../chat/Composer.tsx";
-import type { PatchProposal, ProductType, Readiness, ReviewUnit, WorkbenchPreview } from "../../types";
+import type {
+  PatchProposal,
+  ProductType,
+  Readiness,
+  ReadinessBlocker,
+  ReviewUnit,
+  WorkbenchPreview,
+} from "../../types";
 import ReviewBadge from "./ReviewBadge.tsx";
 import {
   artifactDownloadHref,
@@ -36,6 +43,7 @@ export interface SealTabProps {
   onApplyPatch: (proposalId: string, productType?: ProductType) => Promise<void> | void;
   onRejectPatch: (proposalId: string, productType?: ProductType) => Promise<void> | void;
   onRemapPatch: (proposalId: string) => Promise<void> | void;
+  onResolveBlocker: (blocker: ReadinessBlocker) => void;
   readinessFor: (productType: ProductType) => Promise<Readiness>;
   onSeal: (productType: ProductType) => Promise<void> | void;
 }
@@ -51,6 +59,7 @@ export default function SealTab({
   onApplyPatch,
   onRejectPatch,
   onRemapPatch,
+  onResolveBlocker,
   readinessFor,
   onSeal,
 }: SealTabProps) {
@@ -175,6 +184,9 @@ export default function SealTab({
                 <strong>{blockerLabel(blocker)}</strong>
                 {typeof blocker.repairHint === "string" && blocker.repairHint.trim() && <p>{blocker.repairHint}</p>}
               </div>
+              <button type="button" onClick={() => onResolveBlocker(blocker)}>
+                {workbenchCopy.doc.resolveBlocker}
+              </button>
             </article>
           ))}
         </div>

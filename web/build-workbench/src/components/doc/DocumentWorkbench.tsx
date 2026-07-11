@@ -41,6 +41,8 @@ export interface DocumentWorkbenchProps {
   onReviewDecision: (review: ReviewUnit, decision: "accepted" | "rejected", idempotencyKey: string) => Promise<void> | void;
   sentShown: ReadonlySet<string>;
   onReviewShown: (unitId: string, contentHash: string) => Promise<void> | void;
+  decisionCount: number;
+  openDecisionsSignal: number;
 }
 
 export default function DocumentWorkbench({
@@ -59,6 +61,8 @@ export default function DocumentWorkbench({
   onReviewDecision,
   sentShown,
   onReviewShown,
+  decisionCount,
+  openDecisionsSignal,
 }: DocumentWorkbenchProps) {
   const [query, setQuery] = useState("");
   const [searchPage, setSearchPage] = useState<DocumentSearchPage | null>(null);
@@ -176,6 +180,12 @@ export default function DocumentWorkbench({
     };
   }, [closeOutline, outlineOpen]);
 
+  useEffect(() => {
+    if (openDecisionsSignal > 0) {
+      setDecisionOpen(true);
+    }
+  }, [openDecisionsSignal]);
+
   if (!catalog || !product) {
     return <p className="document-empty">当前还没有可阅读的制品。</p>;
   }
@@ -230,8 +240,8 @@ export default function DocumentWorkbench({
           <ListTree aria-hidden="true" size={16} />目录
         </button>
         <button ref={decisionOpenerRef} type="button" className="document-decisions-button" onClick={openDecisions}>
-          <Inbox aria-hidden="true" size={16} />待你拍板
-          {catalog.attentionCount > 0 && <span>{catalog.attentionCount}</span>}
+          <Inbox aria-hidden="true" size={16} />{workbenchCopy.decision.title}
+          {decisionCount > 0 && <span>{decisionCount}</span>}
         </button>
       </header>
       <div className="document-main">

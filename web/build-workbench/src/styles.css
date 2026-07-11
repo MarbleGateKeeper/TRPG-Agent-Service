@@ -311,6 +311,8 @@ button {
 
 .readiness-pill {
   border: var(--line-w) solid transparent;
+  cursor: pointer;
+  font-family: inherit;
   padding: 0 var(--sp-3);
 }
 
@@ -1441,6 +1443,22 @@ button:disabled,
   background: var(--amber-wash);
 }
 
+.blocker-item > div {
+  min-width: 0;
+  flex: 1;
+}
+
+.blocker-item > button {
+  min-height: var(--control-h);
+  flex: 0 0 auto;
+  border: var(--line-w) solid var(--line-strong);
+  border-radius: var(--r-s);
+  background: var(--paper-raised);
+  color: var(--ink);
+  cursor: pointer;
+  padding: 0 var(--sp-3);
+}
+
 .dependency-list {
   display: grid;
   gap: var(--sp-2);
@@ -2320,6 +2338,19 @@ button:disabled,
   .mobile-workbench-tabs button.is-active {
     background: var(--paper-inset);
     color: var(--ink);
+  }
+
+  .mobile-workbench-tabs button span {
+    display: inline-flex;
+    min-width: 1.25rem;
+    min-height: 1.25rem;
+    align-items: center;
+    justify-content: center;
+    margin-left: var(--sp-1);
+    border-radius: 999px;
+    background: var(--vermilion);
+    color: var(--paper-raised);
+    font-size: var(--fs-note);
   }
 }
 

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { workbenchCopy } from "../../copy.ts";
 import type {
@@ -25,6 +25,9 @@ export interface WorkspacePaneProps {
   documentState: DocumentResourceState;
   reviewUnits: ReviewUnit[];
   patchProposals: PatchProposal[];
+  decisionCount: number;
+  blockerCount: number;
+  openDecisionsSignal: number;
   readOnly?: boolean;
   busy?: boolean;
   materialsDirty?: boolean;
@@ -67,6 +70,9 @@ export default function WorkspacePane({
   documentState,
   reviewUnits,
   patchProposals,
+  decisionCount,
+  blockerCount,
+  openDecisionsSignal,
   readOnly = false,
   busy = false,
   materialsDirty = false,
@@ -95,15 +101,38 @@ export default function WorkspacePane({
   onSeal,
 }: WorkspacePaneProps) {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("document");
-  const pendingReviewCount = reviewUnits.filter(
-    (review) => review.effectiveStatus !== "confirmed",
-  ).length;
+  const [decisionOpenSignal, setDecisionOpenSignal] = useState(0);
+
+  useEffect(() => {
+    if (openDecisionsSignal <= 0) {
+      return;
+    }
+    setActiveTab("document");
+    setDecisionOpenSignal((current) => current + 1);
+  }, [openDecisionsSignal]);
 
   function selectTab(tab: WorkspaceTab) {
     setActiveTab(tab);
     if (tab === "materials") {
       onMaterialsSeen?.();
     }
+  }
+
+  function openDecisionDrawer() {
+    setActiveTab("document");
+    setDecisionOpenSignal((current) => current + 1);
+  }
+
+  function resolveBlocker(blocker: Readiness["blockers"][number]) {
+    if (blocker.nodeId && blocker.productType) {
+      setActiveTab("document");
+      onDocumentProductChange(blocker.productType);
+      void Promise.resolve(
+        onDocumentNodeSelect(blocker.productType, blocker.nodeId),
+      ).catch(() => undefined);
+      return;
+    }
+    openDecisionDrawer();
   }
 
   return (
@@ -120,7 +149,7 @@ export default function WorkspacePane({
           >
             <span>{tab.label}</span>
             {tab.id === "materials" && materialsDirty && <i aria-label={workbenchCopy.doc.dirtyDot} />}
-            {tab.id === "seal" && pendingReviewCount > 0 && <i aria-label={`${pendingReviewCount} 项待处理`} />}
+            {tab.id === "seal" && blockerCount > 0 && <i aria-label={workbenchCopy.pendingItems(blockerCount)} />}
           </button>
         ))}
       </div>
@@ -142,6 +171,8 @@ export default function WorkspacePane({
           onReviewDecision={(review, decision, idempotencyKey) => onReviewDecision(review, decision, idempotencyKey)}
           sentShown={sentShown}
           onReviewShown={onReviewShown}
+          decisionCount={decisionCount}
+          openDecisionsSignal={decisionOpenSignal}
         />
       )}
 
@@ -177,6 +208,7 @@ export default function WorkspacePane({
           onApplyPatch={onApplyPatch}
           onRejectPatch={onRejectPatch}
           onRemapPatch={onRemapPatch}
+          onResolveBlocker={resolveBlocker}
           readinessFor={readinessFor}
           onSeal={onSeal}
         />

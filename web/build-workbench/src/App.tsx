@@ -8,6 +8,7 @@ import HomePage from "./components/HomePage";
 import WorkbenchShell from "./components/shell/WorkbenchShell";
 import { apiErrorMessage, terminalStatusGuidance, workbenchCopy } from "./copy";
 import { useWorkbench } from "./state/useWorkbench";
+import { pendingCounts } from "./state/pendingCounts.ts";
 import type { SourceAnchor, WorkbenchStatus, WorkbenchSession } from "./types";
 
 const terminalWorkbenchStatuses = new Set<WorkbenchStatus>(["sealed", "expired", "archived"]);
@@ -36,6 +37,7 @@ function WorkbenchRoute() {
   const [materialsDirty, setMaterialsDirty] = useState(false);
   const [restartBusy, setRestartBusy] = useState(false);
   const [composerFocusSignal, setComposerFocusSignal] = useState(0);
+  const [openDecisionsSignal, setOpenDecisionsSignal] = useState(0);
 
   async function restartWorkbench() {
     if (restartBusy || !window.confirm(workbenchCopy.restartConfirm)) {
@@ -98,12 +100,15 @@ function WorkbenchRoute() {
   const pendingLaunchIntent = pendingLaunchIntentText(workbench.preview.session);
   const activeTask = workbench.polling.task ?? workbench.conversation.activeTask;
   const busy = workbench.sending || activeTask?.status === "running" || activeTask?.status === "pausing";
+  const counts = pendingCounts({ catalog: workbench.catalog, preview: workbench.preview });
 
   return (
     <WorkbenchShell
       preview={workbench.preview}
       readOnly={readOnly}
       readOnlyGuidance={terminalStatusGuidance(sessionStatus)}
+      decisionCount={counts.decisions}
+      onOpenDecisions={() => setOpenDecisionsSignal((current) => current + 1)}
       onRestartWorkbench={restartWorkbench}
       restartBusy={restartBusy}
       conversationPane={
@@ -135,6 +140,9 @@ function WorkbenchRoute() {
           documentState={workbench.documentState}
           reviewUnits={workbench.reviewUnits}
           patchProposals={workbench.patchProposals}
+          decisionCount={counts.decisions}
+          blockerCount={counts.blockers}
+          openDecisionsSignal={openDecisionsSignal}
           readOnly={readOnly}
           busy={busy}
           materialsDirty={materialsDirty}

@@ -73,6 +73,9 @@ export const workbenchCopy = {
   workspacePlaceholder: "剧本区重建中",
   readyToSeal: "可以封包",
   pendingItems: (count: number) => `${count} 项待处理`,
+  mobileWorkbenchViews: "工作台视图",
+  mobileChat: "对话",
+  mobileWorkspace: "剧本",
   downloadEntry: "下载成果",
   restartWorkbench: "归档并重开",
   restartConfirm:
@@ -218,6 +221,7 @@ export const workbenchCopy = {
     readinessSummary: (confirmed: number, required: number, blockers: number, warnings: number) =>
       `已确认 ${confirmed}/${required} 项 · 阻塞 ${blockers} · 提醒 ${warnings}`,
     blockersTitle: "阻塞项",
+    resolveBlocker: "去处理",
     noBlockers: "封包前必须处理的事项都已完成。",
     unboundReviewsTitle: "其他确认项",
     noUnboundReviews: "没有脱离章节的确认项。",
