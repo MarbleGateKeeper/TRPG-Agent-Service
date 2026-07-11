@@ -161,7 +161,6 @@ export const workbenchCopy = {
     editSection: "修改",
     reviewDiscuss: "讨论",
     confirmSection: "确认本节",
-    attentionZoneTitle: "待你处理",
     attentionZoneCount: (count: number) => `${count} 项`,
     attentionTypeChoice: "选择",
     attentionTypeQuestion: "问题",
@@ -250,6 +249,7 @@ export const workbenchCopy = {
     discuss: "提出想法",
     requestChange: "建议修改",
     directPatch: "精确改写",
+    editTitle: (title: string) => `精确改写 · ${title}`,
     rawPatch: "查看原始补丁",
   },
 };

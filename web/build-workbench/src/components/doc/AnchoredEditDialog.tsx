@@ -92,7 +92,7 @@ export default function AnchoredEditDialog({
     <div className="anchored-edit-backdrop" role="presentation">
       <section className="anchored-edit-dialog" role="dialog" aria-modal="true" aria-labelledby="anchored-edit-title">
         <header>
-          <h2 id="anchored-edit-title">精确改写 · {title}</h2>
+          <h2 id="anchored-edit-title">{workbenchCopy.anchor.editTitle(title)}</h2>
           <button type="button" aria-label="关闭" onClick={onClose}><X aria-hidden="true" size={18} /></button>
         </header>
         <textarea value={authorEditedText} onChange={(event) => setAuthorEditedText(event.target.value)} rows={12} disabled={phase !== "editing"} />
