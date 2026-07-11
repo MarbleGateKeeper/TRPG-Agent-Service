@@ -10,7 +10,17 @@ class ModelProviderError(RuntimeError):
     pass
 
 
+class ModelContextOverflowError(ModelProviderError):
+    pass
+
+
 _RETRY_DELAYS_SEC = (0.5, 2.0)
+_CONTEXT_OVERFLOW_MARKERS = (
+    "maximum context length",
+    "context_length_exceeded",
+    "context window",
+    "too many tokens",
+)
 
 
 class OpenAICompatibleProvider:
@@ -21,12 +31,20 @@ class OpenAICompatibleProvider:
         model: str,
         timeout_sec: float = 180,
         transport: httpx.AsyncBaseTransport | None = None,
+        context_window_tokens: int | None = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.model = model
         self.timeout_sec = timeout_sec
         self.transport = transport
+        self.context_window_tokens = (
+            context_window_tokens
+            if isinstance(context_window_tokens, int)
+            and not isinstance(context_window_tokens, bool)
+            and context_window_tokens > 0
+            else None
+        )
         self._client: httpx.AsyncClient | None = None
 
     def build_payload(self, request: ModelRequest) -> dict:
@@ -58,9 +76,14 @@ class OpenAICompatibleProvider:
     async def complete(self, request: ModelRequest) -> ModelResponse:
         response = await self._post_with_retries(request)
         if response.status_code >= 400:
+            summary = _response_error_summary(response)
+            if response.status_code == 400 and _is_context_overflow(summary):
+                raise ModelContextOverflowError(
+                    "OpenAI-compatible provider context capacity exceeded"
+                )
             raise ModelProviderError(
                 f"OpenAI-compatible provider HTTP {response.status_code}: "
-                f"{_response_error_summary(response)}"
+                f"{summary}"
             )
         try:
             data = response.json()
@@ -179,3 +202,12 @@ def _response_error_summary(response: httpx.Response) -> str:
 
 def _retryable_status(status_code: int) -> bool:
     return status_code == 429 or status_code >= 500
+
+
+def _is_context_overflow(message: str) -> bool:
+    normalized = message.casefold()
+    if "context window" in normalized and (
+        "exceed" in normalized or "maximum" in normalized
+    ):
+        return True
+    return any(marker in normalized for marker in _CONTEXT_OVERFLOW_MARKERS if marker != "context window")

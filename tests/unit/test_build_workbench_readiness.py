@@ -1,27 +1,9 @@
 from __future__ import annotations
 
-import hashlib
-import json
-
 from trpg_service.build_workbench import playability
 from trpg_service.build_workbench.playability import canonical_content_hash
 from trpg_service.build_workbench.readiness import build_workbench_readiness
-from trpg_service.build_workbench.review_blocks import (
-    derive_review_blocks,
-    record_review_block_decision,
-    record_review_block_shown,
-)
-from trpg_service.build_workbench.workspace_view import current_review_blocks
-
-
-def _content_hash(value) -> str:
-    encoded = json.dumps(
-        value,
-        sort_keys=True,
-        ensure_ascii=False,
-        separators=(",", ":"),
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
+from trpg_service.build_workbench.review_units import ReviewLedger
 
 
 def _scenario_draft(content: dict, *, draft_id: str, version: int) -> dict:
@@ -37,17 +19,15 @@ def _scenario_draft(content: dict, *, draft_id: str, version: int) -> dict:
 
 
 def _accept_current_review_blocks(workspace: dict, product_type: str = "scenario") -> None:
-    for block in derive_review_blocks(workspace):
-        if block["productType"] != product_type:
-            continue
-        record_review_block_shown(workspace, block["id"], f"evt_show_{block['blockType']}")
-        record_review_block_decision(
-            workspace,
-            block["id"],
+    ledger = ReviewLedger(workspace)
+    for unit in ledger.units(product_type):
+        ledger.decide(
+            unit["id"],
             "accepted",
-            "Ready.",
-            f"evt_accept_{block['blockType']}",
+            unit["currentContentHash"],
+            f"idem_accept_{unit['id']}",
             "user_123",
+            "Ready.",
         )
 
 
@@ -137,7 +117,7 @@ def _passing_scenario_build_workspace(draft_id: str, version: int) -> dict:
     }
 
 
-def test_stale_block_is_blocking_when_draft_version_changes():
+def test_changed_content_is_stale_but_draft_version_alone_is_not():
     workspace = {
         "draftVersions": [
             _scenario_draft(
@@ -147,15 +127,15 @@ def test_stale_block_is_blocking_when_draft_version_changes():
             )
         ]
     }
-    derive_review_blocks(workspace)
-    record_review_block_shown(workspace, "rb:scenario:premise", "evt_show")
-    record_review_block_decision(
-        workspace,
-        "rb:scenario:premise",
+    ledger = ReviewLedger(workspace)
+    unit = ledger.units("scenario")[0]
+    ledger.decide(
+        unit["id"],
         "accepted",
-        "Ready before revision.",
-        "evt_accept",
+        unit["currentContentHash"],
+        "idem-v1",
         "user_123",
+        "Ready before revision.",
     )
     workspace["draftVersions"].append(
         _scenario_draft(
@@ -171,13 +151,13 @@ def test_stale_block_is_blocking_when_draft_version_changes():
 
     assert readiness["ready"] is False
     assert {
-        blocker["reason"]: blocker["reviewBlockId"]
+        blocker["reason"]: blocker["reviewUnitId"]
         for blocker in readiness["blockers"]
-        if "reviewBlockId" in blocker
-    } == {"stale_review_block": "rb:scenario:premise"}
+        if "reviewUnitId" in blocker
+    } == {"stale_review_unit": unit["id"]}
     assert readiness["counts"] == {
-        "requiredReviewBlocks": 1,
-        "confirmedReviewBlocks": 0,
+        "requiredReviewUnits": 1,
+        "confirmedReviewUnits": 0,
         "playabilityBlockingIssues": 0,
         "playabilityImportantWarnings": 0,
         "playabilityNotApplicable": 0,
@@ -185,7 +165,7 @@ def test_stale_block_is_blocking_when_draft_version_changes():
     }
 
 
-def test_reaccepting_stale_review_block_rebinds_to_latest_draft_metadata():
+def test_atomic_reaccepting_stale_review_unit_clears_blocker_immediately():
     workspace = {
         "draftVersions": [
             _scenario_draft(
@@ -195,14 +175,15 @@ def test_reaccepting_stale_review_block_rebinds_to_latest_draft_metadata():
             )
         ]
     }
-    record_review_block_shown(workspace, "rb:scenario:premise", "evt_show_v1")
-    record_review_block_decision(
-        workspace,
-        "rb:scenario:premise",
+    ledger = ReviewLedger(workspace)
+    unit = ledger.units("scenario")[0]
+    ledger.decide(
+        unit["id"],
         "accepted",
-        "Ready before revision.",
-        "evt_accept_v1",
+        unit["currentContentHash"],
+        "idem-v1",
         "user_123",
+        "Ready before revision.",
     )
     workspace["draftVersions"].append(
         _scenario_draft(
@@ -217,46 +198,38 @@ def test_reaccepting_stale_review_block_rebinds_to_latest_draft_metadata():
     stale_readiness = build_workbench_readiness(workspace, "scenario")
 
     assert any(
-        blocker["reason"] == "stale_review_block"
-        and blocker["reviewBlockId"] == "rb:scenario:premise"
+        blocker["reason"] == "stale_review_unit"
+        and blocker["reviewUnitId"] == unit["id"]
         for blocker in stale_readiness["blockers"]
     )
 
-    record_review_block_shown(workspace, "rb:scenario:premise", "evt_show_v2")
-    record_review_block_decision(
-        workspace,
-        "rb:scenario:premise",
+    refreshed = ReviewLedger(workspace)
+    current = refreshed.unit(unit["id"])
+    result = refreshed.decide(
+        unit["id"],
         "accepted",
-        "Ready after revision.",
-        "evt_accept_v2",
+        current["currentContentHash"],
+        "idem-v2",
         "user_123",
+        "Ready after revision.",
     )
     readiness = build_workbench_readiness(workspace, "scenario")
 
-    premise = next(
-        block
-        for block in workspace["buildWorkbench"]["reviewBlocks"]
-        if block["id"] == "rb:scenario:premise"
-    )
     assert readiness["ready"] is True
+    assert result["reviewUnit"]["effectiveStatus"] == "confirmed"
     assert not any(
-        blocker["reason"] == "stale_review_block"
+        blocker["reason"] == "stale_review_unit"
         for blocker in readiness["blockers"]
     )
-    assert premise["draftId"] == "draft_scn_2"
-    assert premise["draftVersion"] == 2
-    assert premise["contentHash"] == _content_hash(
-        "The revised comet opens a different vault."
-    )
-    assert premise["shownEventIds"] == ["evt_show_v1", "evt_show_v2"]
-    assert premise["decisionEventIds"] == ["evt_accept_v1", "evt_accept_v2"]
-    assert [decision["eventId"] for decision in premise["decisions"]] == [
-        "evt_accept_v1",
-        "evt_accept_v2",
+    assert [event["kind"] for event in workspace["buildWorkbench"]["reviewEvents"]] == [
+        "shown",
+        "accepted",
+        "shown",
+        "accepted",
     ]
 
 
-def test_decision_without_re_showing_revised_review_block_stays_unshown():
+def test_unrelated_version_change_keeps_confirmed_review_unit():
     workspace = {
         "draftVersions": [
             _scenario_draft(
@@ -266,39 +239,35 @@ def test_decision_without_re_showing_revised_review_block_stays_unshown():
             )
         ]
     }
-    record_review_block_shown(workspace, "rb:scenario:premise", "evt_show_v1")
-    record_review_block_decision(
-        workspace,
-        "rb:scenario:premise",
+    ledger = ReviewLedger(workspace)
+    unit = ledger.units("scenario")[0]
+    ledger.decide(
+        unit["id"],
         "accepted",
-        "Ready before revision.",
-        "evt_accept_v1",
+        unit["currentContentHash"],
+        "idem-v1",
         "user_123",
+        "Ready before revision.",
     )
     workspace["draftVersions"].append(
         _scenario_draft(
-            {"premise": "The revised comet opens a different vault."},
+            {
+                "premise": "The old comet opens the vault.",
+                "cast": [{"id": "new-arrival"}],
+            },
             draft_id="draft_scn_2",
             version=2,
         )
     )
     workspace["buildWorkspace"] = _passing_scenario_build_workspace("draft_scn_2", 2)
 
-    record_review_block_decision(
-        workspace,
-        "rb:scenario:premise",
-        "accepted",
-        "Accepted without re-showing.",
-        "evt_accept_v2",
-        "user_123",
-    )
+    _attach_passing_playability(workspace)
     readiness = build_workbench_readiness(workspace, "scenario")
 
-    assert readiness["ready"] is False
-    assert any(
-        blocker["reason"] == "unshown_required_review_block"
-        and blocker["reviewBlockId"] == "rb:scenario:premise"
-        for blocker in readiness["blockers"]
+    premise = ReviewLedger(workspace).unit(unit["id"])
+    assert premise["effectiveStatus"] == "confirmed"
+    assert not any(
+        blocker.get("reviewUnitId") == unit["id"] for blocker in readiness["blockers"]
     )
 
 
@@ -315,83 +284,6 @@ def test_readiness_blocks_unshown_unconfirmed_stale_and_open_patch():
             _scenario_draft(current_content, draft_id="draft_scn_2", version=2)
         ],
         "buildWorkbench": {
-            "reviewBlocks": [
-                {
-                    "id": "rb:scenario:premise",
-                    "productType": "scenario",
-                    "blockType": "premise",
-                    "required": True,
-                    "status": "drafted",
-                    "draftId": "draft_scn_2",
-                    "draftVersion": 2,
-                    "draftPath": ["premise"],
-                    "contentHash": _content_hash(current_content["premise"]),
-                    "title": "Premise",
-                    "shownEventIds": [],
-                    "decisionEventIds": [],
-                    "decisions": [],
-                },
-                {
-                    "id": "rb:scenario:cast",
-                    "productType": "scenario",
-                    "blockType": "cast",
-                    "required": True,
-                    "status": "shown",
-                    "draftId": "draft_scn_2",
-                    "draftVersion": 2,
-                    "draftPath": ["cast"],
-                    "contentHash": _content_hash(current_content["cast"]),
-                    "title": "Cast",
-                    "shownEventIds": ["evt_show_cast"],
-                    "decisionEventIds": [],
-                    "decisions": [],
-                },
-                {
-                    "id": "rb:scenario:locations",
-                    "productType": "scenario",
-                    "blockType": "locations",
-                    "required": True,
-                    "status": "accepted",
-                    "draftId": "draft_scn_1",
-                    "draftVersion": 1,
-                    "draftPath": ["locations"],
-                    "contentHash": _content_hash([{"id": "old-dome"}]),
-                    "title": "Locations",
-                    "shownEventIds": ["evt_show_locations"],
-                    "decisionEventIds": ["evt_accept_locations"],
-                    "decisions": [{"decision": "accepted"}],
-                },
-                {
-                    "id": "rb:scenario:clues",
-                    "productType": "scenario",
-                    "blockType": "clues",
-                    "required": True,
-                    "status": "accepted",
-                    "draftId": "draft_scn_2",
-                    "draftVersion": 2,
-                    "draftPath": ["clues"],
-                    "contentHash": _content_hash(current_content["clues"]),
-                    "title": "Clues",
-                    "shownEventIds": ["evt_show_clues"],
-                    "decisionEventIds": ["evt_accept_clues"],
-                    "decisions": [{"decision": "accepted"}],
-                },
-                {
-                    "id": "rb:scenario:beats",
-                    "productType": "scenario",
-                    "blockType": "beats",
-                    "required": True,
-                    "status": "edited",
-                    "draftId": "draft_scn_2",
-                    "draftVersion": 2,
-                    "draftPath": ["beats"],
-                    "contentHash": _content_hash(current_content["beats"]),
-                    "title": "Beats",
-                    "shownEventIds": ["evt_show_beats"],
-                    "decisionEventIds": ["evt_edit_beats"],
-                    "decisions": [{"decision": "edited"}],
-                },
-            ],
             "patchProposals": [
                 {
                     "id": "patch_1",
@@ -407,15 +299,52 @@ def test_readiness_blocks_unshown_unconfirmed_stale_and_open_patch():
         },
         "buildWorkspace": _passing_scenario_build_workspace("draft_scn_2", 2),
     }
+    ledger = ReviewLedger(workspace)
+    units = {
+        unit["anchor"].get("jsonPointer"): unit
+        for unit in ledger.units("scenario")
+    }
+    ledger.record_shown(
+        units["/cast"]["id"],
+        units["/cast"]["currentContentHash"],
+        "user_123",
+        event_id="evt_show_cast",
+    )
+    ledger.decide(
+        units["/clues"]["id"],
+        "accepted",
+        units["/clues"]["currentContentHash"],
+        "idem_clues",
+        "user_123",
+    )
+    ledger.record_applied_author_edit(
+        units["/beats"]["id"],
+        units["/beats"]["currentContentHash"],
+        "user_123",
+        event_id="evt_edit_beats",
+    )
+    workspace["buildWorkbench"]["reviewEvents"].append(
+        {
+            "kind": "accepted",
+            "reviewUnitId": units["/locations"]["id"],
+            "contentHash": canonical_content_hash([{"id": "old-dome"}]),
+            "eventId": "evt_accept_locations_v1",
+            "userId": "user_123",
+            "createdAt": "2026-07-10T00:00:00+00:00",
+        }
+    )
     _attach_passing_playability(workspace)
 
     readiness = build_workbench_readiness(workspace, "scenario")
 
     assert readiness["ready"] is False
-    blockers = {(blocker["reason"], blocker.get("reviewBlockId")) for blocker in readiness["blockers"]}
-    assert ("unshown_required_review_block", "rb:scenario:premise") in blockers
-    assert ("unconfirmed_required_review_block", "rb:scenario:cast") in blockers
-    assert ("stale_review_block", "rb:scenario:locations") in blockers
+    blockers = {
+        (blocker["reason"], blocker.get("reviewUnitId"))
+        for blocker in readiness["blockers"]
+    }
+    assert ("unshown_required_review_unit", units["/premise"]["id"]) in blockers
+    assert ("unconfirmed_required_review_unit", units["/cast"]["id"]) in blockers
+    assert ("stale_review_unit", units["/locations"]["id"]) in blockers
     assert any(
         blocker["reason"] == "open_patch_proposal"
         and blocker["patchProposalId"] == "patch_1"
@@ -427,8 +356,8 @@ def test_readiness_blocks_unshown_unconfirmed_stale_and_open_patch():
         for blocker in readiness["blockers"]
     )
     assert readiness["counts"] == {
-        "requiredReviewBlocks": 5,
-        "confirmedReviewBlocks": 2,
+        "requiredReviewUnits": 6,
+        "confirmedReviewUnits": 2,
         "playabilityBlockingIssues": 0,
         "playabilityImportantWarnings": 0,
         "playabilityNotApplicable": 0,
@@ -490,16 +419,7 @@ def test_readiness_includes_material_and_artifact_blockers():
         },
         "buildWorkspace": _passing_scenario_build_workspace("draft_scn_1", 1),
     }
-    derive_review_blocks(workspace)
-    record_review_block_shown(workspace, "rb:scenario:premise", "evt_show")
-    record_review_block_decision(
-        workspace,
-        "rb:scenario:premise",
-        "accepted",
-        "Ready.",
-        "evt_accept",
-        "user_123",
-    )
+    _accept_current_review_blocks(workspace)
 
     readiness = build_workbench_readiness(workspace, "scenario")
 
@@ -1068,8 +988,8 @@ def test_readiness_for_background_package():
     readiness = build_workbench_readiness(workspace, "background-package")
 
     assert readiness["ready"] is True
-    assert readiness["counts"]["requiredReviewBlocks"] == 1
-    assert readiness["counts"]["confirmedReviewBlocks"] == 1
+    assert readiness["counts"]["requiredReviewUnits"] == 1
+    assert readiness["counts"]["confirmedReviewUnits"] == 1
     without_ledger = {
         **workspace,
         "buildWorkspace": {"confirmationLedgers": {}},
@@ -1082,7 +1002,7 @@ def test_readiness_for_background_package():
     } in missing["blockers"]
 
 
-def test_workspace_view_generates_package_review_block():
+def test_review_ledger_generates_fine_grained_package_units():
     workspace = {
         "draftVersions": [
             {
@@ -1104,29 +1024,20 @@ def test_workspace_view_generates_package_review_block():
         ]
     }
 
-    blocks = current_review_blocks(workspace)
+    units = ReviewLedger(workspace).units()
 
     assert {
-        (block["id"], block["kind"], block["productType"], block["blockType"])
-        for block in blocks
+        (unit["productType"], unit["purpose"], unit["anchor"].get("jsonPointer"))
+        for unit in units
     } >= {
-        (
-            "rb:background-package:package-content",
-            "package-content",
-            "background-package",
-            "package-content",
-        ),
-        (
-            "rb:rule-package:package-content",
-            "package-content",
-            "rule-package",
-            "package-content",
-        ),
+        ("background-package", "background-section", "/facts"),
+        ("rule-package", "rules-section", "/rules"),
     }
     original_hash = next(
-        block["contentHash"]
-        for block in blocks
-        if block["id"] == "rb:background-package:package-content"
+        unit["currentContentHash"]
+        for unit in units
+        if unit["productType"] == "background-package"
+        and unit["anchor"].get("jsonPointer") == "/facts"
     )
     workspace["draftVersions"][0] = {
         **workspace["draftVersions"][0],
@@ -1135,9 +1046,9 @@ def test_workspace_view_generates_package_review_block():
     }
 
     changed_hash = next(
-        block["contentHash"]
-        for block in current_review_blocks(workspace)
-        if block["id"] == "rb:background-package:package-content"
+        unit["currentContentHash"]
+        for unit in ReviewLedger(workspace).units("background-package")
+        if unit["anchor"].get("jsonPointer") == "/facts"
     )
 
     assert changed_hash != original_hash
@@ -1201,8 +1112,8 @@ def test_readiness_is_ready_when_scenario_reviews_ledgers_canon_and_materials_ar
     assert readiness["productType"] == "scenario"
     assert readiness["blockers"] == []
     assert readiness["counts"] == {
-        "requiredReviewBlocks": 1,
-        "confirmedReviewBlocks": 1,
+        "requiredReviewUnits": 1,
+        "confirmedReviewUnits": 1,
         "playabilityBlockingIssues": 0,
         "playabilityImportantWarnings": 0,
         "playabilityNotApplicable": 0,

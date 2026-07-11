@@ -1,0 +1,129 @@
+import { Check, LoaderCircle, X } from "lucide-react";
+import { useEffect, useState } from "react";
+
+import { ApiRequestError } from "../../api/client.ts";
+import {
+  applyPatchProposal,
+  createPatchProposal,
+  fetchPatchProposals,
+  mapPatchProposalViaAi,
+  validatePatchProposal,
+} from "../../api/reviews.ts";
+import type { PatchProposal, SourceAnchor } from "../../types.ts";
+import { anchoredEditRequest } from "./anchorModel.ts";
+
+export interface AnchoredEditDialogProps {
+  title: string;
+  sourceAnchor: SourceAnchor;
+  initialText: string;
+  onClose: () => void;
+  onApplied?: () => void;
+}
+
+export default function AnchoredEditDialog({
+  title,
+  sourceAnchor,
+  initialText,
+  onClose,
+  onApplied,
+}: AnchoredEditDialogProps) {
+  const [authorEditedText, setAuthorEditedText] = useState(initialText);
+  const [proposal, setProposal] = useState<PatchProposal | null>(null);
+  const [phase, setPhase] = useState<"editing" | "mapping" | "ready" | "applying">("editing");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (phase !== "mapping" || !proposal) return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      void fetchPatchProposals().then(async (proposals) => {
+        const current = proposals.find((item) => item.id === proposal.id);
+        if (!active || !current) return;
+        if (current.status === "mapped") {
+          await validatePatchProposal(current.id, current.productType);
+          return;
+        }
+        setProposal(current);
+        if (current.status === "ready" || current.status === "validated") {
+          setPhase("ready");
+        } else if (current.status === "validation-failed" || current.status === "stale") {
+          setError(current.status === "stale" ? "source_changed" : "补丁检查未通过");
+          setPhase("editing");
+        }
+      }).catch(() => undefined);
+    }, 1000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [phase, proposal]);
+
+  async function submitEdit() {
+    setError("");
+    try {
+      const { expectedContentHash, ...request } = anchoredEditRequest(sourceAnchor, authorEditedText);
+      const result = await createPatchProposal({ ...request, expectedContentHash });
+      setProposal(result.proposal);
+      setPhase("mapping");
+      await mapPatchProposalViaAi(result.proposal.id);
+    } catch (reason) {
+      setError(await conflictReason(reason));
+      setPhase("editing");
+    }
+  }
+
+  async function apply() {
+    if (!proposal) return;
+    setPhase("applying");
+    setError("");
+    try {
+      await applyPatchProposal(proposal.id, proposal.productType);
+      onApplied?.();
+      onClose();
+    } catch (reason) {
+      setError(await conflictReason(reason));
+      setPhase("ready");
+    }
+  }
+
+  return (
+    <div className="anchored-edit-backdrop" role="presentation">
+      <section className="anchored-edit-dialog" role="dialog" aria-modal="true" aria-labelledby="anchored-edit-title">
+        <header>
+          <h2 id="anchored-edit-title">精确改写 · {title}</h2>
+          <button type="button" aria-label="关闭" onClick={onClose}><X aria-hidden="true" size={18} /></button>
+        </header>
+        <textarea value={authorEditedText} onChange={(event) => setAuthorEditedText(event.target.value)} rows={12} disabled={phase !== "editing"} />
+        {proposal && phase === "ready" && (
+          <div className="anchored-edit-diff">
+            <h3>修改预览</h3>
+            <pre>{JSON.stringify(proposal.structuredPatch ?? proposal.validation ?? {}, null, 2)}</pre>
+          </div>
+        )}
+        {error && <p className="document-error" role="alert">{error === "source_changed" ? "原文已经变化。你的改写仍保留，请对照新内容后再次提交。" : error}</p>}
+        <footer>
+          <button type="button" onClick={onClose}>取消</button>
+          {phase === "editing" && <button type="button" onClick={() => void submitEdit()} disabled={!authorEditedText.trim()}>生成修改预览</button>}
+          {phase === "mapping" && <button type="button" disabled><LoaderCircle aria-hidden="true" size={16} />正在映射</button>}
+          {phase === "ready" && <button type="button" onClick={() => void apply()}><Check aria-hidden="true" size={16} />应用</button>}
+          {phase === "applying" && <button type="button" disabled><LoaderCircle aria-hidden="true" size={16} />正在应用</button>}
+        </footer>
+      </section>
+    </div>
+  );
+}
+
+async function conflictReason(reason: unknown): Promise<string> {
+  if (reason instanceof ApiRequestError) {
+    try {
+      const body = await reason.response.clone().json();
+      if (body?.detail?.reason === "source_changed" || body?.detail === "source_changed") {
+        return "source_changed";
+      }
+    } catch {
+      // Fall through to the preserved API message.
+    }
+  }
+  const message = reason instanceof Error ? reason.message : String(reason ?? "");
+  return message.includes("source_changed") ? "source_changed" : message;
+}

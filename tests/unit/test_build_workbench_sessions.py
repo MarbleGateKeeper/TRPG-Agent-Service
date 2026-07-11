@@ -653,8 +653,8 @@ def test_stale_workspace_write_conflicts(tmp_path):
     entry = service.ensure_workbench("100", "200", COMMAND_TEXT, now=NOW)
     stale_workspace = deepcopy(_stage_session(engine, entry.stage_session_id).workspace)
     fresh_workspace = deepcopy(stale_workspace)
-    fresh_workspace.setdefault("buildWorkbench", {})["reviewBlocks"] = [
-        {"id": "rb:scenario:premise", "status": "accepted"}
+    fresh_workspace.setdefault("buildWorkbench", {})["reviewEvents"] = [
+        {"eventId": "review-event-1", "kind": "accepted"}
     ]
     service.save_active_workspace(
         entry.stage_session_id,

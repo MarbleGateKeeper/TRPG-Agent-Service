@@ -42,8 +42,15 @@ test("normalizeConversationPage preserves normal conversation payloads", () => {
   );
 });
 
-test("sendWorkbenchMessage returns the root task id and carries attentionRef", async () => {
+test("sendWorkbenchMessage emits only intent, anchors, and selected materials", async () => {
   const calls = [];
+  const sourceAnchor = {
+    productType: "scenario",
+    sourceKind: "draft-content",
+    sourceKey: "scenario:active-draft",
+    jsonPointer: "/premise",
+    revision: { contentHash: "a".repeat(64) },
+  };
   globalThis.fetch = async (url, init) => {
     calls.push({ url, init });
     return new Response(JSON.stringify({ rootTurnId: "task_1", acceptedAt: "2026-07-10T10:00:00Z" }), {
@@ -51,11 +58,19 @@ test("sendWorkbenchMessage returns the root task id and carries attentionRef", a
       headers: { "Content-Type": "application/json" },
     });
   };
-  const attentionRef = { id: "attention_1", sourceKind: "agenda", sourceId: "player-count" };
-
-  const accepted = await sendWorkbenchMessage({ text: "四人", attentionRef });
+  const accepted = await sendWorkbenchMessage({
+    text: "重写前提",
+    intent: "change-request",
+    sourceAnchors: [sourceAnchor],
+    selectedMaterialIds: ["mat_1"],
+  });
 
   assert.deepEqual(accepted, { rootTurnId: "task_1", acceptedAt: "2026-07-10T10:00:00Z" });
   assert.equal(calls[0].url, "/build-workbench/api/messages");
-  assert.deepEqual(JSON.parse(calls[0].init.body), { text: "四人", attentionRef });
+  assert.deepEqual(JSON.parse(calls[0].init.body), {
+    text: "重写前提",
+    intent: "change-request",
+    sourceAnchors: [sourceAnchor],
+    selectedMaterialIds: ["mat_1"],
+  });
 });

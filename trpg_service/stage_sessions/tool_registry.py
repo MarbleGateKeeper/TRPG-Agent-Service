@@ -242,13 +242,14 @@ def _default_tool_descriptions() -> dict[str, str]:
         ),
         "list_patch_proposals": (
             "List author edit patch proposals in the build workbench with compact "
-            "status, reviewBlockId, authorEditedMarkdown, and baseDraftPath fields."
+            "status, sourceAnchor, authorEditedText, baseJsonPointer, and "
+            "baseContentHash fields."
         ),
         "map_patch_proposal": (
             "Map one author edit patch proposal into JSON Patch operations and "
             "validate it immediately. Payload: proposalId and structuredPatch "
             'such as [{"op":"replace","path":"/scenes/0/title","value":"..."}]. '
-            "Paths must stay under the proposal baseDraftPath review block."
+            "Paths must stay under the proposal baseJsonPointer sourceAnchor."
         ),
         "seal_scenario_bundle": (
             "Package a validated build-world scenario draft into a scenario "
@@ -501,6 +502,24 @@ PRODUCT_STAGE_TOOLS = frozenset().union(
     SHARED_STAGE_TOOLS,
     *STAGE_SPECIFIC_TOOLS.values(),
 )
+
+
+def build_workbench_handlers_for_context_phase(
+    handlers: dict[str, StageToolHandler],
+    phase: str,
+) -> dict[str, StageToolHandler]:
+    if phase == "apply":
+        return dict(handlers)
+    if phase not in {"read", "synthesize", "validate"}:
+        raise ValueError("invalid_context_phase")
+    return {
+        name: handler
+        for name, handler in handlers.items()
+        if name.startswith(("read_", "list_", "validate_"))
+        or name in {"inspect_artifact", "search_web"}
+    }
+
+
 DEFAULT_STAGE_ALLOWLISTS = {
     stage: frozenset(SHARED_STAGE_TOOLS | tools)
     for stage, tools in STAGE_SPECIFIC_TOOLS.items()

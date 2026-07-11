@@ -47,6 +47,28 @@ def _assert_schema_resolved(result: dict) -> None:
     assert not any(marker in combined.lower() for marker in missing_markers), result
 
 
+def test_build_world_source_skill_matches_candidate_set_contract():
+    skill = (SKILL_SOURCE / "skills" / "build-world" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    texture = (
+        SKILL_SOURCE
+        / "skills"
+        / "build-world"
+        / "references"
+        / "creation-texture.md"
+    ).read_text(encoding="utf-8")
+
+    assert "可组合的创作方向必须多选" in skill
+    assert "不得把‘揉合/全要’伪装成互斥按钮" in skill
+    assert "难度候选必须显式声明多选" in skill
+    assert all(
+        marker in texture
+        for marker in ("`label`", "`summary`", "`impact`", "`selection`")
+    )
+    assert "明确选择基数" in texture
+
+
 def test_rule_engine_schema_resolves_against_real_source(tmp_path: Path):
     bridge = _bridge(tmp_path)
     result = bridge.validate_json_payload({"meta": {}}, schema="rule-engine")

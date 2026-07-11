@@ -1,122 +1,196 @@
-from trpg_service.build_workbench.attention import project_attention_items
+from copy import deepcopy
+
+import pytest
+
+from trpg_service.build_workbench.attention import (
+    AttentionConflict,
+    AttentionError,
+    AttentionService,
+)
 
 
-def _sources():
-    content_blocks = [
-        {
-            "id": "difficulty-candidates",
-            "productType": "scenario",
-            "section": "difficultyCandidates",
-            "title": "难度预设",
-            "content": [
-                {
-                    "id": "standard",
-                    "label": "Standard",
-                    "pitch": "Balanced pressure and recovery.",
-                }
-            ],
-        },
-        {
-            "id": "scenario-open-questions",
-            "productType": "scenario",
-            "section": "openQuestions",
-            "title": "待定问题",
-            "content": ["How many players should the scenario support?"],
-        },
-    ]
-    review_blocks = [
-        {
-            "id": "scenario-final-review",
-            "productType": "scenario",
-            "title": "最终审阅",
-            "summary": "Confirm the player-facing package.",
-            "required": True,
-            "status": "shown",
-        },
-        {
-            "id": "accepted-review",
-            "productType": "scenario",
-            "title": "Accepted",
-            "required": True,
-            "status": "accepted",
-        },
-    ]
-    agenda_projection = {
-        "productType": "scenario",
-        "stages": [
+def workspace_with_candidate_set(
+    section_name: str,
+    *,
+    mode: str,
+    minimum: int,
+    maximum: int,
+    allow_custom: bool,
+    options: list[dict],
+) -> dict:
+    return {
+        "draftVersions": [
             {
-                "stage": "player-packaging",
-                "title": "玩家面",
-                "items": [
-                    {
-                        "kind": "rules-full-mechanics",
-                        "title": "完整规则使用方式",
-                        "summary": "Use the full mechanics package.",
-                        "status": "proposed",
-                    },
-                    {
-                        "kind": "already-decided",
-                        "title": "已决定",
-                        "summary": "Done.",
-                        "status": "decided",
-                    },
-                ],
+                "id": "draft_scenario_1",
+                "draftType": "scenario",
+                "version": 1,
+                "content": {
+                    section_name: {
+                        "title": "选择世界如何生长",
+                        "prompt": "请选择要保留的方向。",
+                        "selection": {
+                            "mode": mode,
+                            "minSelections": minimum,
+                            "maxSelections": maximum,
+                            "allowCustom": allow_custom,
+                        },
+                        "options": deepcopy(options),
+                    }
+                },
             }
-        ],
+        ]
     }
-    return content_blocks, review_blocks, agenda_projection
 
 
-def test_attention_projection_maps_each_unresolved_source_once():
-    content_blocks, review_blocks, agenda_projection = _sources()
-    content_blocks.append(dict(content_blocks[0]))
-
-    items = project_attention_items(
-        content_blocks=content_blocks,
-        review_blocks=review_blocks,
-        agenda_projection=agenda_projection,
+def candidate_workspace() -> dict:
+    return workspace_with_candidate_set(
+        "difficultyCandidates",
+        mode="multiple",
+        minimum=1,
+        maximum=3,
+        allow_custom=True,
+        options=[
+            {
+                "id": "gentle",
+                "label": "温和",
+                "summary": "失败推动局势",
+                "impact": "较少致命后果",
+            },
+            {
+                "id": "standard",
+                "label": "标准",
+                "summary": "资源与时钟平衡",
+                "impact": "保留恢复窗口",
+            },
+            {
+                "id": "severe",
+                "label": "严酷",
+                "summary": "后果会快速累积",
+                "impact": "恢复机会稀少",
+            },
+        ],
     )
 
-    assert [item["id"] for item in items] == [
-        "agenda:rules-full-mechanics",
-        "content-block:difficulty-candidates",
-        "content-block:scenario-open-questions",
-        "review-block:scenario-final-review",
+
+def test_difficulty_candidate_set_is_multiple_and_preserves_visible_explanations():
+    item = AttentionService(candidate_workspace()).items()[0]
+
+    assert item["type"] == "candidate-set"
+    assert item["candidateSet"]["selection"] == {
+        "mode": "multiple",
+        "minSelections": 1,
+        "maxSelections": 3,
+        "allowCustom": True,
+    }
+    assert item["candidateSet"]["options"][0] == {
+        "id": "gentle",
+        "label": "温和",
+        "summary": "失败推动局势",
+        "impact": "较少致命后果",
+    }
+    assert len(item["sourceHash"]) == 64
+
+
+def test_selection_mode_comes_from_candidate_set_not_section_name():
+    workspace = workspace_with_candidate_set(
+        "arcCandidates",
+        mode="single",
+        minimum=1,
+        maximum=1,
+        allow_custom=False,
+        options=[
+            {"id": "a", "label": "A", "summary": "A summary"},
+            {"id": "b", "label": "B", "summary": "B summary"},
+        ],
+    )
+
+    item = AttentionService(workspace).items()[0]
+
+    assert item["candidateSet"]["selection"]["mode"] == "single"
+
+
+@pytest.mark.parametrize(
+    ("ids", "custom", "reason"),
+    [
+        ([], None, "selection_cardinality"),
+        (["missing"], None, "unknown_option"),
+        (["gentle", "standard", "severe"], "自定", "selection_cardinality"),
+    ],
+)
+def test_attention_answer_validates_cardinality(ids, custom, reason):
+    service = AttentionService(candidate_workspace())
+    item = service.items()[0]
+
+    with pytest.raises(AttentionError, match=reason):
+        service.validate_answer(item["id"], ids, custom, item["sourceHash"])
+
+
+def test_attention_answer_deduplicates_ids_and_counts_custom_as_one_selection():
+    service = AttentionService(candidate_workspace())
+    item = service.items()[0]
+
+    answer = service.validate_answer(
+        item["id"],
+        ["gentle", "gentle", "standard"],
+        "  自定档  ",
+        item["sourceHash"],
+    )
+
+    assert answer == {
+        "attentionId": item["id"],
+        "selectedOptionIds": ["gentle", "standard"],
+        "customText": "自定档",
+        "sourceHash": item["sourceHash"],
+    }
+
+
+def test_single_selection_rejects_option_plus_custom_text():
+    workspace = workspace_with_candidate_set(
+        "arcCandidates",
+        mode="single",
+        minimum=1,
+        maximum=1,
+        allow_custom=True,
+        options=[{"id": "a", "label": "A", "summary": "A summary"}],
+    )
+    service = AttentionService(workspace)
+    item = service.items()[0]
+
+    with pytest.raises(AttentionError, match="selection_cardinality"):
+        service.validate_answer(item["id"], ["a"], "另一条", item["sourceHash"])
+
+
+def test_custom_text_is_rejected_when_candidate_set_disallows_it():
+    workspace = workspace_with_candidate_set(
+        "arcCandidates",
+        mode="single",
+        minimum=1,
+        maximum=1,
+        allow_custom=False,
+        options=[{"id": "a", "label": "A", "summary": "A summary"}],
+    )
+    service = AttentionService(workspace)
+    item = service.items()[0]
+
+    with pytest.raises(AttentionError, match="custom_not_allowed"):
+        service.validate_answer(item["id"], [], "另一条", item["sourceHash"])
+
+
+def test_changed_candidate_set_returns_attention_changed():
+    service = AttentionService(candidate_workspace())
+    item = service.items()[0]
+
+    with pytest.raises(AttentionConflict, match="attention_changed"):
+        service.validate_answer(item["id"], ["gentle"], None, "0" * 64)
+
+
+def test_bare_list_candidate_section_is_not_accepted_as_candidate_set():
+    workspace = candidate_workspace()
+    workspace["draftVersions"][0]["content"]["difficultyCandidates"] = [
+        {"id": "gentle", "label": "温和", "summary": "旧协议"}
     ]
-    assert items[0] == {
-        "id": "agenda:rules-full-mechanics",
-        "type": "confirmation",
-        "title": "完整规则使用方式",
-        "summary": "Use the full mechanics package.",
-        "action": "confirm",
-        "sourceRef": {
-            "id": "agenda:rules-full-mechanics",
-            "sourceKind": "agenda",
-            "sourceId": "rules-full-mechanics",
-        },
-        "productType": "scenario",
-    }
-    assert items[1]["options"][0] == {
-        "id": "standard",
-        "label": "Standard",
-        "summary": "Balanced pressure and recovery.",
-        "selectedOption": {
-            "sourceTurnId": "difficulty-candidates",
-            "optionId": "standard",
-            "label": "Standard",
-        },
-    }
 
-
-def test_attention_projection_drops_resolved_or_empty_sources():
-    content_blocks, review_blocks, agenda_projection = _sources()
-    content_blocks[0]["content"] = []
-    content_blocks[1]["content"] = []
-    review_blocks[0]["status"] = "edited"
-    agenda_projection["stages"][0]["items"][0]["status"] = "decided"
-
-    assert project_attention_items(
-        content_blocks=content_blocks,
-        review_blocks=review_blocks,
-        agenda_projection=agenda_projection,
-    ) == []
+    assert not any(
+        item.get("type") == "candidate-set"
+        for item in AttentionService(workspace).items()
+    )

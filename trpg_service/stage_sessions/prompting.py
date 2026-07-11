@@ -4,6 +4,10 @@ import re
 from datetime import UTC, datetime
 
 from trpg_service.build_workbench.decision_agenda import decision_agenda_projection
+from trpg_service.build_workbench.document_contracts import (
+    DocumentContractError,
+    normalize_source_anchor,
+)
 from trpg_service.prompt_safety import (
     contains_secret_like_prompt_string,
     contains_unsafe_prompt_string,
@@ -211,11 +215,11 @@ def _workbench_prompt_summary(workbench: dict) -> dict:
     readiness = _workbench_readiness_prompt_summary(workbench.get("readiness"))
     if readiness:
         summary["readiness"] = readiness
-    review_blocks = _workbench_review_blocks_prompt_summary(
-        workbench.get("reviewBlocks")
+    review_events = _workbench_review_events_prompt_summary(
+        workbench.get("reviewEvents")
     )
-    if review_blocks:
-        summary["reviewBlocks"] = review_blocks
+    if review_events:
+        summary["reviewEvents"] = review_events
     patch_proposals = _workbench_patch_proposals_prompt_summary(
         workbench.get("patchProposals")
     )
@@ -291,25 +295,29 @@ def _workbench_blocker_reasons(value) -> list[str]:
     return reasons
 
 
-def _workbench_review_blocks_prompt_summary(value) -> list[dict]:
+def _workbench_review_events_prompt_summary(value) -> list[dict]:
     if not isinstance(value, list):
         return []
-    blocks = []
-    for block in value:
-        if not isinstance(block, dict):
+    events = []
+    for event in value:
+        if not isinstance(event, dict):
             continue
         entry = {}
-        block_id = _safe_prompt_id(block.get("id"))
-        status = _safe_prompt_text(block.get("status"))
-        if block_id is not None:
-            entry["id"] = block_id
-        if status is not None:
-            entry["status"] = status
+        for key in ("eventId", "reviewUnitId"):
+            identifier = _safe_prompt_id(event.get(key))
+            if identifier is not None:
+                entry[key] = identifier
+        kind = _safe_prompt_text(event.get("kind"))
+        content_hash = event.get("contentHash")
+        if kind is not None:
+            entry["kind"] = kind
+        if isinstance(content_hash, str) and re.fullmatch(r"[0-9a-f]{64}", content_hash):
+            entry["contentHash"] = content_hash
         if entry:
-            blocks.append(entry)
-        if len(blocks) >= 12:
+            events.append(entry)
+        if len(events) >= 12:
             break
-    return blocks
+    return events
 
 
 def _workbench_patch_proposals_prompt_summary(value) -> list[dict]:
@@ -322,13 +330,29 @@ def _workbench_patch_proposals_prompt_summary(value) -> list[dict]:
         entry = {}
         proposal_id = _safe_prompt_id(proposal.get("id"))
         status = _safe_prompt_text(proposal.get("status"))
-        review_block_id = _safe_prompt_id(proposal.get("reviewBlockId"))
+        try:
+            source_anchor = normalize_source_anchor(proposal.get("sourceAnchor"))
+        except DocumentContractError:
+            source_anchor = None
+        raw_base_pointer = proposal.get("baseJsonPointer")
+        base_json_pointer = (
+            raw_base_pointer
+            if source_anchor is not None
+            and isinstance(raw_base_pointer, str)
+            and raw_base_pointer == source_anchor.get("jsonPointer")
+            else None
+        )
+        base_content_hash = _safe_prompt_id(proposal.get("baseContentHash"))
         if proposal_id is not None:
             entry["id"] = proposal_id
         if status is not None:
             entry["status"] = status
-        if review_block_id is not None:
-            entry["reviewBlockId"] = review_block_id
+        if source_anchor is not None:
+            entry["sourceAnchor"] = source_anchor
+        if base_json_pointer is not None:
+            entry["baseJsonPointer"] = base_json_pointer
+        if base_content_hash is not None:
+            entry["baseContentHash"] = base_content_hash
         if entry:
             proposals.append(entry)
         if len(proposals) >= 8:

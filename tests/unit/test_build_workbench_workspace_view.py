@@ -1,5 +1,4 @@
 from trpg_service.build_workbench.workspace_view import (
-    current_review_blocks,
     latest_product_drafts,
     patch_proposals,
     workbench_session,
@@ -29,23 +28,3 @@ def test_workbench_session_and_patch_proposals_normalize_shapes():
     assert workspace["buildWorkbench"]["session"] == {}
     assert workspace["buildWorkbench"]["patchProposals"] == []
 
-
-def test_current_review_blocks_returns_required_scenario_blocks():
-    workspace = {
-        "draftVersions": [
-            {
-                "id": "draft_scn",
-                "draftType": "scenario",
-                "version": 1,
-                "content": {
-                    "meta": {"title": "Dragon Gate"},
-                    "playerSetup": {"briefSpoilerFree": "A gate waits."},
-                },
-            }
-        ]
-    }
-
-    blocks = current_review_blocks(workspace)
-
-    assert blocks
-    assert all("id" in block for block in blocks)

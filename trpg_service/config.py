@@ -39,6 +39,9 @@ class Settings(BaseSettings):
     run_openai_timeout_sec: float | None = None
     model_response_cache_enabled: bool = True
     model_context_window_tokens: int = 0
+    build_model_context_window_tokens: int = 0
+    build_model_request_token_cap: int = 0
+    build_model_max_output_tokens: int = 4000
 
     web_search_provider: str = "bridge"
     web_search_endpoint_url: str = ""

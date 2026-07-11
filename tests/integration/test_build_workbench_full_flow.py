@@ -14,19 +14,15 @@ from tests.integration.test_build_workbench_api import (
     make_source_root,
     owner_cookie_client,
     ready_scenario_workspace,
+    scenario_source_anchor,
     scenario_workspace,
     send_message_and_wait,
 )
 from trpg_service.ai.providers.base import ModelRequest, ModelResponse
 from trpg_service.ai.providers.metrics import InstrumentedModelProvider, ModelProviderMetrics
-from trpg_service.build_workbench.review_blocks import (
-    derive_review_blocks,
-    record_review_block_decision,
-    record_review_block_shown,
-)
+from trpg_service.build_workbench.review_units import ReviewLedger
 from trpg_service.config import Settings
 from trpg_service.main import create_app
-from trpg_service.stage_sessions.build_patch_tools import StageBuildPatchTools
 from trpg_service.stage_sessions.types import StageSessionResult
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import ArtifactRecord, StageSessionRecord
@@ -129,59 +125,41 @@ def test_three_package_types_seal_and_download(tmp_path, monkeypatch):
     assert set(artifact_ids) == {"scenario", "background-package", "rule-package"}
 
 
-def test_author_edit_ai_mapping_apply_then_seal_has_no_patch_blocker(tmp_path, monkeypatch):
-    client = owner_cookie_client(tmp_path, workspace=ready_scenario_workspace())
+def test_author_edit_mapping_apply_then_seal_has_no_patch_blocker(tmp_path):
+    workspace = ready_scenario_workspace()
+    source_anchor = scenario_source_anchor(workspace)
+    client = owner_cookie_client(tmp_path, workspace=workspace)
     created = client.post(
         "/build-workbench/api/patch-proposals",
         json={
-            "reviewBlockId": "rb:scenario:premise",
-            "authorEditedMarkdown": "A meteor opens the observatory vault.",
+            "sourceAnchor": source_anchor,
+            "authorEditedText": "A meteor opens the observatory vault.",
         },
     )
     assert created.status_code == 200
-    proposal_id = created.json()["proposal"]["id"]
+    proposal = created.json()["proposal"]
+    proposal_id = proposal["id"]
 
-    class ScriptedRunner:
-        def __init__(self, stage_session_service):
-            self.stage_session_service = stage_session_service
-
-        async def send_message(self, **kwargs):
-            with session_scope(client.app.state.engine) as session:
-                record = session.get(StageSessionRecord, kwargs["stage_session_id"])
-                workspace = deepcopy(record.workspace)
-                StageBuildPatchTools().map_patch_proposal(
-                    {
-                        "proposalId": kwargs["selected_patch_proposal_id"],
-                        "structuredPatch": [
-                            {
-                                "op": "replace",
-                                "path": "/premise",
-                                "value": "A meteor opens the observatory vault.",
-                            }
-                        ],
-                    },
-                    workspace,
-                )
-                record.workspace = workspace
-                session.flush()
-            return StageSessionResult(public_replies=["Mapped."])
-
-    monkeypatch.setattr(
-        "trpg_service.api.build_workbench.BuildWorkbenchSessionRunner",
-        ScriptedRunner,
-    )
-
-    mapped = send_message_and_wait(
-        client,
-        {
-            "text": "Map the author edit.",
-            "selectedPatchProposalId": proposal_id,
+    mapped = client.post(
+        f"/build-workbench/api/patch-proposals/{proposal_id}/map",
+        json={
+            "ops": [
+                {
+                    "op": "replace",
+                    "path": "/premise",
+                    "value": "A meteor opens the observatory vault.",
+                }
+            ]
         },
     )
-    applied = client.post(f"/build-workbench/api/patch-proposals/{proposal_id}/apply")
+    applied = client.post(
+        f"/build-workbench/api/patch-proposals/{proposal_id}/apply",
+        json={"expectedBaseHash": proposal["baseContentHash"]},
+    )
     readiness = client.get("/build-workbench/api/readiness")
 
-    assert mapped["status"] == "completed"
+    assert mapped.status_code == 200
+    assert mapped.json()["proposal"]["status"] == "mapped"
     assert applied.status_code == 200
     assert applied.json()["draftVersion"] == 2
     assert readiness.status_code == 200
@@ -370,7 +348,7 @@ def _background_ready_workspace(*, group_id: str, owner_user_id: str) -> dict:
             ),
         }
     }
-    _accept_all_review_blocks(workspace)
+    _accept_all_review_units(workspace)
     return workspace
 
 
@@ -395,18 +373,20 @@ def _rule_ready_workspace(*, group_id: str, owner_user_id: str) -> dict:
             ),
         }
     }
-    _accept_all_review_blocks(workspace)
+    _accept_all_review_units(workspace)
     return workspace
 
 
-def _accept_all_review_blocks(workspace: dict) -> None:
-    for block in derive_review_blocks(workspace):
-        record_review_block_shown(workspace, block["id"], f"evt_show_{block['id']}")
-        record_review_block_decision(
-            workspace,
-            block["id"],
+def _accept_all_review_units(workspace: dict) -> None:
+    ledger = ReviewLedger(workspace)
+    for unit in ledger.units():
+        if unit["blockingLevel"] != "required":
+            continue
+        ledger.decide(
+            unit["id"],
             "accepted",
-            "Ready.",
-            f"evt_accept_{block['id']}",
+            unit["currentContentHash"],
+            f"evt_accept_{unit['id']}",
             "owner-200",
+            "Ready.",
         )

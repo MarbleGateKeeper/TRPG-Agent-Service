@@ -25,8 +25,7 @@ export interface MaterialItem {
 }
 
 export interface DraftRef {
-  draftId?: string | null;
-  draftType?: ProductType | null;
+  id?: string | null;
   version?: number;
 }
 
@@ -36,6 +35,103 @@ export interface DownloadableArtifact {
   sha256?: string;
   sizeBytes?: number;
   retentionExpiresAt?: string;
+}
+
+export type DocumentViewKind = "reading" | "structure" | (string & {});
+export type DocumentNodeKind = string;
+export type RendererKind =
+  | "reading"
+  | "graph"
+  | "table"
+  | "entity"
+  | "markdown"
+  | "schema"
+  | "code"
+  | "validation"
+  | "generic"
+  | (string & {});
+
+export interface SourceAnchor {
+  productType: ProductType;
+  sourceKind: "draft-content" | "playability-record" | "artifact-member" | "derived-view";
+  sourceKey: string;
+  semanticId?: string;
+  jsonPointer?: string;
+  memberId?: string;
+  textAnchor?: {
+    exact: string;
+    prefix?: string;
+    suffix?: string;
+  };
+  lineAnchor?: {
+    startLine: number;
+    endLine: number;
+    exact: string;
+  };
+  revision: {
+    sourceRecordId?: string;
+    draftVersion?: number;
+    contentHash: string;
+  };
+}
+
+export interface DocumentOutlineNode {
+  id: string;
+  parentId?: string;
+  title: string;
+  nodeKind: DocumentNodeKind;
+  renderer: RendererKind;
+  childCount: number;
+  hasBody: boolean;
+  reviewUnitId?: string;
+  attentionCount: number;
+}
+
+export interface DocumentProductSummary {
+  productType: ProductType;
+  title: string;
+  draftRef?: DraftRef;
+  sealedArtifactId?: string;
+  readOnly: boolean;
+  supportedViews: DocumentViewKind[];
+  outline: DocumentOutlineNode[];
+}
+
+export interface DocumentCatalog {
+  products: DocumentProductSummary[];
+  attentionCount: number;
+  reviewCounts: Record<string, number>;
+}
+
+export interface DocumentNode {
+  id: string;
+  title: string;
+  nodeKind: DocumentNodeKind;
+  renderer: RendererKind;
+  payload: unknown;
+  anchor: SourceAnchor;
+  referenceIds: string[];
+  capabilities: {
+    discuss: boolean;
+    requestChange: boolean;
+    directPatch: boolean;
+    readOnlyReason?: string;
+  };
+  reviewUnitId?: string;
+  etag: string;
+}
+
+export interface DocumentSearchResult {
+  nodeId: string;
+  title: string;
+  nodeKind?: DocumentNodeKind;
+  renderer?: RendererKind;
+  [key: string]: unknown;
+}
+
+export interface DocumentSearchPage {
+  results: DocumentSearchResult[];
+  nextCursor: string | null;
 }
 
 export interface WorkbenchSession {
@@ -76,70 +172,25 @@ export interface ValidationChange {
   unchanged: number;
 }
 
-export interface WorldLayer {
-  id: string;
-  kind: string;
-  materialId?: string;
-  artifactId?: string;
-  title: string;
-  status: DraftStatus;
-  sha256?: string;
-  sourceRefs?: Record<string, unknown>;
-}
-
-export interface TreeNode {
-  id: string;
-  kind: string;
-  productType: ProductType;
-  title: string;
-  draftRef: DraftRef;
-  children?: string[];
-  parentId?: string;
-  section?: string;
-  contentBlockId?: string;
-}
-
-export interface ContentBlock {
-  id: string;
-  productType: ProductType;
-  section: string;
-  title: string;
-  content: unknown;
-  draftRef: DraftRef;
-  sourceEventIds: string[];
-  validation?: Record<string, unknown>;
-}
-
-export interface ReviewDecision {
-  decision?: string;
-  label?: string;
-  note?: string | null;
-  eventId?: string | null;
-  userId?: string | null;
-  status?: string;
-  decidedBy?: string;
-  decidedAt?: string;
-}
-
-export interface ReviewBlock {
-  id: string;
-  productType: ProductType;
-  blockType: string;
-  required: boolean;
-  status: string;
-  draftId: string;
-  draftVersion: number;
-  draftPath: Array<string | number>;
+export interface ReviewEvent {
+  kind: "shown" | "accepted" | "rejected" | "applied-author-edit";
   contentHash: string;
+  eventId: string;
+  userId: string;
+  createdAt: string;
+  note?: string;
+}
+
+export interface ReviewUnit {
+  id: string;
+  productType: ProductType;
   title: string;
-  shownEventIds: string[];
-  decisionEventIds: string[];
-  decisions: ReviewDecision[];
-  shownDraftId?: string;
-  shownDraftVersion?: number;
-  shownContentHash?: string;
-  shownMarkdown?: string;
-  shownJson?: unknown;
+  purpose?: string;
+  blockingLevel: "required" | "recommended" | "optional";
+  anchor: SourceAnchor;
+  currentContentHash: string;
+  effectiveStatus: "unshown" | "pending" | "confirmed" | "stale" | "rejected";
+  history: ReviewEvent[];
 }
 
 export interface JsonPatchOperation {
@@ -150,14 +201,17 @@ export interface JsonPatchOperation {
 
 export interface PatchProposal {
   id: string;
-  reviewBlockId: string;
   productType: ProductType;
-  blockType: string;
-  baseDraftId: string;
-  baseDraftVersion: number;
-  baseDraftPath: Array<string | number>;
+  sourceAnchor: SourceAnchor;
+  baseJsonPointer?: string;
   baseContentHash: string;
   originalRenderedContent: unknown;
+  authorEditedText?: string | null;
+  reviewBlockId?: string;
+  blockType?: string;
+  baseDraftId?: string;
+  baseDraftVersion?: number;
+  baseDraftPath?: Array<string | number>;
   originalMarkdown?: string | null;
   authorEditedMarkdown?: string | null;
   authorId?: string | null;
@@ -174,7 +228,7 @@ export interface ReadinessBlocker {
   kind?: string;
   message?: string;
   severity?: "warning" | "blocker" | "info" | (string & {});
-  reviewBlockId?: string;
+  reviewUnitId?: string;
   patchProposalId?: string;
   productType?: ProductType;
   blockType?: string;
@@ -288,28 +342,6 @@ export interface Readiness {
   resolvedDependencies: ResolvedDependency[];
 }
 
-export interface WorkbenchVersion {
-  draftId?: string | null;
-  draftType?: ProductType | null;
-  version?: number;
-}
-
-export interface WorkbenchLedgersPayload {
-  reviewBlocks?: ReviewBlock[];
-  patchProposals?: PatchProposal[];
-  events?: Array<Record<string, unknown>>;
-  confirmationLedger?: Record<string, unknown>;
-  confirmationLedgers?: Record<string, unknown>;
-  decisionAgendas?: Record<string, DecisionAgendaProjection>;
-  [key: string]: unknown;
-}
-
-export interface WorkbenchLedgers extends WorkbenchLedgersPayload {
-  reviewBlocks: ReviewBlock[];
-  patchProposals: PatchProposal[];
-  decisionAgendas?: Record<string, DecisionAgendaProjection>;
-}
-
 export type DecisionAgendaStatus =
   | "open"
   | "proposed"
@@ -351,40 +383,23 @@ export interface WorkbenchPreview {
   title: string;
   session: WorkbenchSession;
   activeProductTypes: ProductType[];
-  worldLayers: WorldLayer[];
-  structureTree: TreeNode[];
-  contentBlocks: ContentBlock[];
-  sourceMaterials: MaterialItem[];
+  attentionCount: number;
+  reviewCounts: Record<string, number>;
   materials: MaterialItem[];
   downloads: DownloadableArtifact[];
-  versions: WorkbenchVersion[];
-  ledgers: WorkbenchLedgers;
   readiness: Readiness;
-  attentionItems: AttentionItem[];
 }
 
-export type WorkbenchPreviewPayload = Omit<
-  WorkbenchPreview,
-  "title" | "sourceMaterials" | "materials" | "downloads" | "versions" | "ledgers" | "readiness"
-> & {
+export type WorkbenchPreviewPayload = Omit<WorkbenchPreview, "title" | "materials" | "downloads" | "readiness"> & {
   title?: string | null;
-  sourceMaterials?: MaterialItem[];
   materials?: MaterialItem[];
   downloads?: DownloadableArtifact[];
-  versions?: WorkbenchVersion[];
-  ledgers?: WorkbenchLedgersPayload;
   readiness?: Partial<Readiness> & {
     blockers?: ReadinessBlocker[];
     counts?: Record<string, number>;
     materials?: Record<string, number>;
   };
 };
-
-export interface SelectedOption {
-  sourceTurnId: string;
-  optionId: string;
-  label: string;
-}
 
 export interface AuthorOption { id: string; label: string; hint?: string }
 
@@ -394,22 +409,35 @@ export interface AttentionRef {
   sourceId: string;
 }
 
-export interface AttentionOption {
-  id: string;
-  label: string;
-  summary?: string;
-  selectedOption: SelectedOption;
+export interface CandidateSet {
+  title: string;
+  prompt?: string;
+  selection: {
+    mode: "single" | "multiple";
+    minSelections: number;
+    maxSelections: number;
+    allowCustom: boolean;
+  };
+  options: Array<{
+    id: string;
+    label: string;
+    summary: string;
+    impact?: string;
+  }>;
 }
 
 export interface AttentionItem {
   id: string;
-  type: "choice" | "question" | "confirmation" | "review";
+  type: "candidate-set" | "question" | "confirmation" | "review";
   title: string;
   summary: string;
   action: "choose" | "answer" | "confirm" | "review";
-  sourceRef: AttentionRef;
-  options?: AttentionOption[];
   productType: ProductType;
+  sourceKind: string;
+  sourceKey: string;
+  sourceHash: string;
+  candidateSet?: CandidateSet;
+  reviewUnitId?: string;
 }
 
 export interface TurnStep {

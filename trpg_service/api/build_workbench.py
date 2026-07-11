@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import threading
 from concurrent.futures import Future
@@ -13,14 +14,28 @@ from urllib.parse import urlparse
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from trpg_service.api.multipart import parse_multipart_request, parse_request_fields
-from trpg_service.build_workbench.attention import normalize_attention_ref
+from trpg_service.build_workbench.attention import (
+    AttentionConflict,
+    AttentionError,
+    AttentionService,
+)
+from trpg_service.build_workbench.change_sets import apply_anchored_change_set
 from trpg_service.build_workbench.conversation import (
     _aware_utc_iso,
     project_conversation,
     project_task,
+)
+from trpg_service.build_workbench.document_contracts import (
+    DocumentContractError,
+    normalize_source_anchor,
+    stable_document_id,
+)
+from trpg_service.build_workbench.documents import (
+    AuthorDocumentContext,
+    WorkbenchDocumentService,
 )
 from trpg_service.build_workbench.downloads import BuildWorkbenchDownloadService
 from trpg_service.build_workbench.facade import (
@@ -54,18 +69,19 @@ from trpg_service.build_workbench.processing_summary import (
     validation_change_from_workspace,
 )
 from trpg_service.build_workbench.readiness import build_workbench_readiness
-from trpg_service.build_workbench.review_blocks import (
-    derive_review_blocks,
-    record_review_block_decision,
-    record_review_block_shown,
-)
+from trpg_service.build_workbench.review_units import ReviewConflict, ReviewLedger
 from trpg_service.build_workbench.session_runner import BuildWorkbenchSessionRunner
 from trpg_service.build_workbench.sessions import BuildWorkbenchSessionService
 from trpg_service.build_workbench.task_runner import (
     TaskRoundResult,
+    TaskRunResult,
     WorkbenchTaskRunner,
+    build_task_checkpoint,
 )
 from trpg_service.build_workbench.tokens import BuildWorkbenchTokenService
+from trpg_service.build_workbench.workspace_view import (
+    latest_product_drafts,
+)
 from trpg_service.build_workbench.workspace_view import (
     patch_proposals as workspace_patch_proposals,
 )
@@ -74,6 +90,7 @@ from trpg_service.engine_bridge.rule_package import RulePackageVerificationBridg
 from trpg_service.engine_bridge.validate import ValidationBridge
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
 from trpg_service.stage_sessions.material_tools import StageMaterialTools
+from trpg_service.stage_sessions.types import StageInbound
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.repositories import (
     append_stage_session_event,
@@ -146,6 +163,57 @@ def _download_service(request: Request) -> BuildWorkbenchDownloadService:
         request.app.state.engine,
         artifact_root=settings.trpg_artifact_root,
     )
+
+
+def _document_service(request: Request) -> WorkbenchDocumentService:
+    settings = request.app.state.settings
+    return WorkbenchDocumentService(
+        request.app.state.engine,
+        settings.trpg_artifact_root,
+    )
+
+
+def _author_document_context(context: WorkbenchContext) -> AuthorDocumentContext:
+    return AuthorDocumentContext(
+        stage_session_id=context.stage_session_id,
+        owner_user_id=context.owner_user_id,
+        group_id=context.group_id,
+    )
+
+
+def _validated_source_anchors(
+    request: Request,
+    context: WorkbenchContext,
+    raw_anchors,
+) -> list[dict]:
+    if raw_anchors is None:
+        raw_anchors = []
+    if not isinstance(raw_anchors, list) or len(raw_anchors) > 8:
+        raise HTTPException(status_code=422, detail="source_anchor_limit")
+    document_service = _document_service(request)
+    author_context = _author_document_context(context)
+    normalized: list[dict] = []
+    for raw_anchor in raw_anchors:
+        try:
+            anchor = normalize_source_anchor(raw_anchor)
+        except DocumentContractError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        resolved = document_service.resolve_anchor(
+            context.workspace,
+            author_context,
+            anchor,
+        )
+        if resolved.get("ok") is not True:
+            raise HTTPException(
+                status_code=410,
+                detail={
+                    "reason": "anchor_orphaned",
+                    "anchor": anchor,
+                    "parent": resolved.get("parent"),
+                },
+            )
+        normalized.append(anchor)
+    return normalized
 
 
 def _token_service(request: Request) -> BuildWorkbenchTokenService:
@@ -261,20 +329,6 @@ def _text(value) -> str | None:
         return None
     value = value.strip()
     return value or None
-
-
-def _selected_option(value) -> dict | None:
-    if not isinstance(value, dict):
-        return None
-    if not all(isinstance(key, str) for key in value):
-        return None
-    selected = {}
-    for key in ("sourceTurnId", "optionId", "label"):
-        item = _text(value.get(key))
-        if item is None:
-            return None
-        selected[key] = item
-    return selected
 
 
 def _validated_material_url(value) -> str:
@@ -678,13 +732,6 @@ def _payload_with_resolved_dependencies(
     enriched = deepcopy(payload)
     enriched["dependencyArtifactIds"] = list(dict.fromkeys(dependency_ids))
     return enriched
-
-
-def _review_block_by_id(workspace: dict, block_id: str) -> dict | None:
-    for block in derive_review_blocks(workspace):
-        if block.get("id") == block_id:
-            return block
-    return None
 
 
 def _raise_service_error(result: dict) -> None:
@@ -1170,8 +1217,79 @@ def preview(request: Request) -> dict:
         events,
     )
     _ensure_preview_readiness(payload, context.workspace, "scenario")
-    payload["materials"] = deepcopy(payload.get("sourceMaterials", []))
     return _redact_paths(payload)
+
+
+@router.get("/documents")
+def documents(request: Request) -> dict:
+    context = _stage_session_context(request)
+    _require_readable_workbench(context)
+    return _redact_paths(
+        _document_service(request).catalog(
+            context.workspace,
+            _author_document_context(context),
+        )
+    )
+
+
+@router.get("/documents/{productType}/nodes/{nodeId}")
+def document_node(productType: str, nodeId: str, request: Request):
+    context = _stage_session_context(request)
+    _require_readable_workbench(context)
+    try:
+        node = _document_service(request).read_node(
+            context.workspace,
+            _author_document_context(context),
+            productType,
+            nodeId,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    etag = f'"{node["etag"]}"'
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    return JSONResponse(_redact_paths(node), headers={"ETag": etag})
+
+
+@router.get("/documents/{productType}/search")
+def document_search(
+    productType: str,
+    request: Request,
+    q: str = Query(""),
+    cursor: str | None = Query(None),
+) -> dict:
+    context = _stage_session_context(request)
+    _require_readable_workbench(context)
+    return _redact_paths(
+        _document_service(request).search(
+            context.workspace,
+            _author_document_context(context),
+            productType,
+            q,
+            cursor,
+        )
+    )
+
+
+@router.get("/attention")
+def attention_items(request: Request) -> dict:
+    context = _stage_session_context(request)
+    _require_readable_workbench(context)
+    return {"items": _redact_paths(AttentionService(context.workspace).items())}
+
+
+@router.get("/review-units")
+def review_units(
+    request: Request,
+    productType: str | None = Query(None),
+) -> dict:
+    context = _stage_session_context(request)
+    _require_readable_workbench(context)
+    return {
+        "reviewUnits": _redact_paths(
+            ReviewLedger(context.workspace).units(productType)
+        )
+    }
 
 
 @router.get("/materials")
@@ -1322,60 +1440,118 @@ async def import_material_artifact(materialId: str, request: Request) -> dict:
         return payload
 
 
-@router.get("/review-blocks")
-def review_blocks(request: Request) -> dict:
-    context = _stage_session_context(request)
-    _require_readable_workbench(context)
-    workspace = context.workspace
-    blocks = derive_review_blocks(workspace)
-    workspace.setdefault("buildWorkbench", {})["reviewBlocks"] = blocks
-    _workbench_readiness(workspace, "scenario")
-    return {"reviewBlocks": _redact_paths(blocks)}
-
-
-@router.post("/review-blocks/{blockId}/shown")
-async def review_block_shown(blockId: str, request: Request) -> dict:
+@router.post("/attention/{attentionId}/answer")
+async def answer_attention(attentionId: str, request: Request):
     payload = await _request_payload(request)
     context = _active_context_for_write(request, fields=payload)
     async with _session_write_lock(context.stage_session_id):
-        workspace = context.workspace
-        event_id = _text(payload.get("eventId")) or f"evt_bw_show_{uuid4().hex}"
-        result = record_review_block_shown(workspace, blockId, event_id)
-        if result.get("ok") is not True:
-            _raise_service_error(result)
-        readiness = _workbench_readiness(workspace, _text(payload.get("productType")) or "scenario")
-        _save_workspace_and_touch(request, context.stage_session_id, workspace)
-        return {
-            **result,
-            "eventId": event_id,
-            "reviewBlock": _redact_paths(_review_block_by_id(workspace, blockId)),
-            "readiness": _redact_paths(readiness),
-        }
+        try:
+            answered_attention = AttentionService(context.workspace).validate_answer(
+                attentionId,
+                payload.get("selectedOptionIds"),
+                payload.get("customText"),
+                payload.get("expectedSourceHash"),
+            )
+        except AttentionConflict as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={"reason": str(exc)},
+            ) from exc
+        except AttentionError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail={"reason": str(exc)},
+            ) from exc
 
-
-@router.post("/review-blocks/{blockId}/decision")
-async def review_block_decision(blockId: str, request: Request) -> dict:
-    payload = await _request_payload(request)
-    context = _active_context_for_write(request, fields=payload)
-    async with _session_write_lock(context.stage_session_id):
-        workspace = context.workspace
-        event_id = _text(payload.get("eventId")) or f"evt_bw_decision_{uuid4().hex}"
-        result = record_review_block_decision(
-            workspace,
-            blockId,
-            payload.get("decision"),
-            payload.get("note"),
-            event_id,
-            context.owner_user_id,
+        root_turn_id = f"task_{uuid4().hex}"
+        correlation_id = f"bwattn_{uuid4().hex}"
+        text = _text(payload.get("text")) or "提交待处理项答复。"
+        runtime = _runtime_from_request(request)
+        accepted = _append_workbench_event(
+            runtime.engine,
+            context.stage_session_id,
+            "workbench-task-accepted",
+            {
+                "rootTurnId": root_turn_id,
+                "text": text,
+                "intent": "change-request",
+                "sourceAnchors": [],
+                "selectedMaterialIds": [],
+                "answeredAttention": answered_attention,
+            },
         )
-        if result.get("ok") is not True:
-            _raise_service_error(result)
-        readiness = _workbench_readiness(workspace, _text(payload.get("productType")) or "scenario")
+        _touch_active_workbench(request, context.stage_session_id)
+        pause_requested = threading.Event()
+        task = _schedule_workbench_task(
+            _run_workbench_task(
+                runtime,
+                context,
+                root_turn_id=root_turn_id,
+                text=text,
+                intent="change-request",
+                source_anchors=[],
+                selected_material_ids=[],
+                answered_attention=answered_attention,
+                pasted_material_id=None,
+                correlation_id=correlation_id,
+                pause_requested=pause_requested,
+            )
+        )
+        _active_tasks[context.stage_session_id] = _ActiveTask(
+            root_turn_id=root_turn_id,
+            task=task,
+            pause_requested=pause_requested,
+        )
+        return JSONResponse(
+            {"rootTurnId": root_turn_id, "acceptedAt": accepted["createdAt"]},
+            status_code=202,
+        )
+
+
+@router.post("/review-units/{reviewUnitId}/decision")
+async def review_unit_decision(reviewUnitId: str, request: Request) -> dict:
+    payload = await _request_payload(request)
+    context = _active_context_for_write(request, fields=payload)
+    async with _session_write_lock(context.stage_session_id):
+        workspace = context.workspace
+        ledger = ReviewLedger(workspace)
+        try:
+            result = ledger.decide(
+                reviewUnitId,
+                payload.get("decision"),
+                payload.get("expectedContentHash"),
+                payload.get("idempotencyKey"),
+                context.owner_user_id,
+                payload.get("note"),
+            )
+        except ReviewConflict as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={"reason": str(exc)},
+            ) from exc
+        except ValueError as exc:
+            reason = str(exc)
+            raise HTTPException(
+                status_code=404 if reason == "review_unit_not_found" else 422,
+                detail={"reason": reason},
+            ) from exc
+        review_unit = result["reviewUnit"]
+        readiness = _workbench_readiness(workspace, review_unit["productType"])
+        catalog = _document_service(request).catalog(
+            workspace,
+            _author_document_context(context),
+        )
+        invalidated_node_ids = [
+            node["id"]
+            for product in catalog["products"]
+            for node in product.get("outline", [])
+            if node.get("reviewUnitId") == reviewUnitId
+        ]
         _save_workspace_and_touch(request, context.stage_session_id, workspace)
         return {
-            **result,
-            "eventId": event_id,
-            "reviewBlock": _redact_paths(_review_block_by_id(workspace, blockId)),
+            "ok": True,
+            "reviewUnit": _redact_paths(review_unit),
+            "invalidatedNodeIds": invalidated_node_ids,
             "readiness": _redact_paths(readiness),
         }
 
@@ -1386,11 +1562,10 @@ async def _run_workbench_task(
     *,
     root_turn_id: str,
     text: str,
-    selected_review_block_id: str | None,
-    selected_patch_proposal_id: str | None,
+    intent: str,
+    source_anchors: list[dict],
     selected_material_ids: list[str],
-    selected_option: dict | None,
-    attention_ref: dict | None,
+    answered_attention: dict | None,
     pasted_material_id: str | None,
     correlation_id: str,
     pause_requested: threading.Event,
@@ -1414,7 +1589,6 @@ async def _run_workbench_task(
         async def run_subround(
             *,
             text: str,
-            attention_ref: dict | None,
             internal_continuation: bool,
             internal_reconciliation: bool,
         ) -> TaskRoundResult:
@@ -1431,17 +1605,14 @@ async def _run_workbench_task(
                 group_id=context.group_id,
                 owner_user_id=context.owner_user_id,
                 text=text,
-                selected_review_block_id=(
-                    selected_review_block_id if subround_index == 1 else None
-                ),
-                selected_patch_proposal_id=(
-                    selected_patch_proposal_id if subround_index == 1 else None
-                ),
+                intent=intent,
+                source_anchors=source_anchors,
                 selected_material_ids=(
                     selected_material_ids if subround_index == 1 else []
                 ),
-                selected_option=selected_option if subround_index == 1 else None,
-                attention_ref=attention_ref,
+                answered_attention=(
+                    answered_attention if subround_index == 1 else None
+                ),
                 pasted_material_id=(
                     pasted_material_id if subround_index == 1 else None
                 ),
@@ -1494,14 +1665,46 @@ async def _run_workbench_task(
                 ),
             )
 
-        task_result = await WorkbenchTaskRunner().run(
-            initial_text=text,
-            inbound_attention_ref=attention_ref,
-            run_subround=run_subround,
-            refresh_workspace=refresh_workspace,
-            pause_requested=pause_requested.is_set,
-            record_progress=lambda value: None,
+        context_envelope = runtime.stage_session_service.workbench_context_envelope(
+            StageInbound(
+                stage="build-world",
+                scope="web",
+                group_id=context.group_id,
+                user_id=context.owner_user_id,
+                message_id=root_turn_id,
+                text=text,
+                raw={
+                    "source": "build-workbench",
+                    "intent": intent,
+                    "sourceAnchors": source_anchors,
+                    "selectedMaterialIds": selected_material_ids,
+                },
+                stage_session_id=stage_session_id,
+            ),
+            context.workspace,
         )
+        staged_plan = context_envelope.get("stagedPlan") or []
+        if staged_plan:
+            task_result = await _run_staged_workbench_change_set(
+                runtime,
+                context,
+                runner=runner,
+                root_turn_id=root_turn_id,
+                text=text,
+                intent=intent,
+                source_anchors=source_anchors,
+                staged_plan=staged_plan,
+                correlation_id=correlation_id,
+            )
+        else:
+            task_result = await WorkbenchTaskRunner().run(
+                initial_text=text,
+                inbound_answered_attention=answered_attention,
+                run_subround=run_subround,
+                refresh_workspace=refresh_workspace,
+                pause_requested=pause_requested.is_set,
+                record_progress=lambda value: None,
+            )
         refreshed = _context_from_db(
             runtime.engine,
             stage_session_id=stage_session_id,
@@ -1603,53 +1806,265 @@ async def _run_workbench_task(
             _active_tasks.pop(stage_session_id, None)
 
 
+async def _run_staged_workbench_change_set(
+    runtime: _WorkbenchRuntime,
+    context: WorkbenchContext,
+    *,
+    runner: BuildWorkbenchSessionRunner,
+    root_turn_id: str,
+    text: str,
+    intent: str,
+    source_anchors: list[dict],
+    staged_plan: list[dict],
+    correlation_id: str,
+) -> TaskRunResult:
+    stage_session_id = context.stage_session_id
+    anchors_by_ref = {
+        _context_anchor_ref(anchor): deepcopy(anchor) for anchor in source_anchors
+    }
+    phase_index = 0
+    final_replies: tuple[str, ...] = ()
+
+    async def run_context_phase(*, stage, evidence, change_set):
+        nonlocal phase_index, final_replies
+        phase_index += 1
+        phase = stage["phase"]
+        phase_anchors: list[dict] = []
+        if phase == "read":
+            refs = _context_stage_refs(stage)
+            if not refs or any(ref not in anchors_by_ref for ref in refs):
+                return {"ok": False, "reason": "source_anchor_unresolved"}
+            phase_anchors = [anchors_by_ref[ref] for ref in refs]
+            phase_text = (
+                "Read the required anchored source data for this staged author task. "
+                "Return a concise evidence summary with the exact constraints and "
+                "cross-references needed for later synthesis. Do not write drafts.\n"
+                f"AUTHOR_TASK: {text}"
+            )
+        elif phase == "synthesize":
+            phase_text = (
+                "Synthesize one AnchoredChangeSet from the author task, source "
+                "anchors, and evidence summaries. Return only JSON shaped as "
+                '{"changeSet":{"id":"...","operations":['
+                '{"op":"add|remove|replace","anchor":{},"value":null}]}}. '
+                "Every operation must retain its exact expected content hash.\n"
+                f"AUTHOR_TASK: {text}\n"
+                f"SOURCE_ANCHORS: {_stable_json(source_anchors)}\n"
+                f"EVIDENCE: {_stable_json(list(evidence))}"
+            )
+        elif phase == "validate":
+            phase_text = (
+                "Review the committed staged change set and report a concise "
+                "author-facing completion summary. Do not perform further writes."
+            )
+        else:
+            return {"ok": False, "reason": "invalid_context_phase"}
+
+        result = await runner.send_message(
+            stage_session_id=stage_session_id,
+            group_id=context.group_id,
+            owner_user_id=context.owner_user_id,
+            text=phase_text,
+            intent=intent,
+            source_anchors=phase_anchors,
+            selected_material_ids=[],
+            answered_attention=None,
+            pasted_material_id=None,
+            correlation_id=correlation_id,
+            message_id=f"{root_turn_id}_context_{phase_index}",
+            internal_continuation=True,
+            context_phase=phase,
+        )
+        if phase == "read":
+            evidence_summary = "\n".join(result.public_replies).strip()
+            if not evidence_summary:
+                return {"ok": False, "reason": "missing_context_evidence"}
+            return {"ok": True, "evidence": evidence_summary}
+        if phase == "synthesize":
+            if result.change_set is None:
+                return {"ok": False, "reason": "invalid_change_set"}
+            return {"ok": True, "changeSet": result.change_set}
+        final_replies = tuple(result.public_replies)
+        return {"ok": True}
+
+    async def apply_change_set(change_set):
+        async with _session_write_lock(stage_session_id):
+            refreshed = _context_from_db(
+                runtime.engine,
+                stage_session_id=stage_session_id,
+                owner_user_id=context.owner_user_id,
+                group_id=context.group_id,
+                token=context.token,
+            )
+            candidate = deepcopy(refreshed.workspace)
+            result = apply_anchored_change_set(
+                candidate,
+                change_set,
+                validate_candidate=lambda working: _validate_staged_candidate(
+                    runtime.stage_session_service,
+                    working,
+                    change_set,
+                ),
+            )
+            if result.get("ok") is True:
+                _save_workspace_and_touch_with(
+                    runtime.session_service,
+                    stage_session_id,
+                    candidate,
+                )
+            return result
+
+    staged_result = await WorkbenchTaskRunner().run_staged(
+        root_turn_id=root_turn_id,
+        staged_plan=staged_plan,
+        run_context_phase=run_context_phase,
+        apply_change_set=apply_change_set,
+        record_phase=lambda kind, payload: _append_workbench_event(
+            runtime.engine,
+            stage_session_id,
+            kind,
+            payload,
+        ),
+    )
+    refreshed = _context_from_db(
+        runtime.engine,
+        stage_session_id=stage_session_id,
+        owner_user_id=context.owner_user_id,
+        group_id=context.group_id,
+        token=context.token,
+    )
+    if staged_result.get("ok") is not True:
+        return TaskRunResult(
+            status="failed",
+            reason=str(staged_result.get("reason") or "context_stage_failed"),
+            checkpoint=build_task_checkpoint(refreshed.workspace),
+        )
+    return TaskRunResult(
+        status="completed",
+        reason="staged_change_set_completed",
+        public_replies=final_replies,
+        checkpoint=build_task_checkpoint(refreshed.workspace),
+    )
+
+
+def _validate_staged_candidate(
+    stage_session_service,
+    workspace: dict,
+    change_set,
+) -> dict:
+    products = list(
+        dict.fromkeys(operation.anchor["productType"] for operation in change_set.operations)
+    )
+    validator_names = {
+        "scenario": "validate_scenario_draft",
+        "background-package": "validate_background_package_draft",
+        "rule-package": "validate_rule_package_draft",
+    }
+    results = []
+    for product_type in products:
+        draft = latest_product_drafts(workspace).get(product_type)
+        validator_name = validator_names.get(product_type)
+        handler = stage_session_service.tool_handlers.get(validator_name)
+        if not isinstance(draft, dict) or handler is None:
+            return {
+                "ok": False,
+                "reason": "change_set_validation_unavailable",
+                "productType": product_type,
+            }
+        result = handler({"draftId": draft.get("id")}, workspace)
+        if (
+            not isinstance(result, dict)
+            or result.get("ok") is not True
+            or result.get("outcome") != "passed"
+        ):
+            return {
+                "ok": False,
+                "reason": "change_set_validation_failed",
+                "productType": product_type,
+                "result": _redact_paths(result if isinstance(result, dict) else {}),
+            }
+        results.append(
+            {
+                "productType": product_type,
+                "outcome": result.get("outcome"),
+            }
+        )
+    return {"ok": True, "results": results}
+
+
+def _context_anchor_ref(anchor: dict) -> str:
+    return stable_document_id("anchor-slice", _stable_json(anchor))
+
+
+def _context_stage_refs(stage: dict) -> list[str]:
+    refs = []
+    for value in stage.get("requiredSlices") or []:
+        ref = value.get("ref") if isinstance(value, dict) else None
+        if isinstance(ref, str) and ref:
+            refs.append(ref)
+    return refs
+
+
+def _stable_json(value) -> str:
+    return json.dumps(
+        value,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
 @router.post("/messages")
 async def send_message(request: Request):
     payload = await _request_payload(request)
+    allowed_fields = {"text", "intent", "sourceAnchors", "selectedMaterialIds"}
+    unsupported = next((field for field in payload if field not in allowed_fields), None)
+    if unsupported is not None:
+        raise HTTPException(status_code=422, detail="unsupported_message_field")
     context = _stage_session_context(request, fields=payload)
     _require_active_writable_workbench(context)
-    text = _text(payload.get("text")) or _text(payload.get("message"))
+    text = _text(payload.get("text"))
     if text is None:
         raise HTTPException(status_code=400, detail="message_text_empty")
+    intent = payload.get("intent", "discussion")
+    if intent not in {"discussion", "change-request"}:
+        raise HTTPException(status_code=422, detail="invalid_message_intent")
+    source_anchors = _validated_source_anchors(
+        request,
+        context,
+        payload.get("sourceAnchors", []),
+    )
+    raw_material_ids = payload.get("selectedMaterialIds", [])
+    if not isinstance(raw_material_ids, list) or any(
+        not isinstance(item, str) for item in raw_material_ids
+    ):
+        raise HTTPException(status_code=422, detail="invalid_selected_material_ids")
+    selected_material_ids = list(dict.fromkeys(raw_material_ids))
     _require_no_active_task(context.stage_session_id)
     root_turn_id = f"task_{uuid4().hex}"
     correlation_id = f"bwmsg_{uuid4().hex}"
-    selected_review_block_id = _text(payload.get("selectedReviewBlockId"))
-    selected_patch_proposal_id = _text(payload.get("selectedPatchProposalId"))
-    selected_material_ids = [
-        item
-        for item in _list(payload.get("selectedMaterialIds"))
-        if isinstance(item, str)
-    ]
-    selected_option = _selected_option(payload.get("selectedOption"))
-    attention_ref = normalize_attention_ref(payload.get("attentionRef"))
-    if "attentionRef" in payload and attention_ref is None:
-        raise HTTPException(status_code=400, detail="invalid_attention_ref")
     logger.info(
         "build_workbench_message_received stageSessionId=%s groupId=%s "
         "ownerUserId=%s correlationId=%s rootTurnId=%s textChars=%s "
-        "selectedReviewBlockId=%s selectedMaterialCount=%s",
+        "intent=%s sourceAnchorCount=%s selectedMaterialCount=%s",
         context.stage_session_id,
         context.group_id,
         context.owner_user_id,
         correlation_id,
         root_turn_id,
         len(text),
-        selected_review_block_id,
+        intent,
+        len(source_anchors),
         len(selected_material_ids),
     )
     runtime = _runtime_from_request(request)
     accepted_payload = {
         "rootTurnId": root_turn_id,
         "text": text,
-        "selectedReviewBlockId": selected_review_block_id,
-        "selectedPatchProposalId": selected_patch_proposal_id,
+        "intent": intent,
+        "sourceAnchors": source_anchors,
         "selectedMaterialIds": selected_material_ids,
     }
-    if selected_option is not None:
-        accepted_payload["selectedOption"] = selected_option
-    if attention_ref is not None:
-        accepted_payload["attentionRef"] = attention_ref
     accepted = _append_workbench_event(
         runtime.engine,
         context.stage_session_id,
@@ -1686,11 +2101,10 @@ async def send_message(request: Request):
             context,
             root_turn_id=root_turn_id,
             text=text,
-            selected_review_block_id=selected_review_block_id,
-            selected_patch_proposal_id=selected_patch_proposal_id,
+            intent=intent,
+            source_anchors=source_anchors,
             selected_material_ids=selected_material_ids,
-            selected_option=selected_option,
-            attention_ref=attention_ref,
+            answered_attention=None,
             pasted_material_id=pasted_material_id,
             correlation_id=correlation_id,
             pause_requested=pause_requested,
@@ -1849,10 +2263,15 @@ async def create_patch(request: Request) -> dict:
     payload = await _request_payload(request)
     context = _active_context_for_write(request, fields=payload)
     async with _session_write_lock(context.stage_session_id):
+        source_anchor = _validated_source_anchors(
+            request,
+            context,
+            [payload.get("sourceAnchor")],
+        )[0]
         result = create_patch_proposal(
             context.workspace,
-            payload.get("reviewBlockId"),
-            payload.get("authorEditedMarkdown"),
+            source_anchor,
+            payload.get("authorEditedText"),
             author_id=_text(payload.get("authorId")) or context.owner_user_id,
         )
         if result.get("ok") is not True:
@@ -1906,14 +2325,16 @@ async def apply_patch(proposalId: str, request: Request) -> dict:
     payload = await _request_payload(request)
     context = _active_context_for_write(request, fields=payload)
     async with _session_write_lock(context.stage_session_id):
-        result = apply_patch_proposal(context.workspace, proposalId)
+        expected_base_hash = payload.get("expectedBaseHash")
+        if not isinstance(expected_base_hash, str):
+            raise HTTPException(status_code=422, detail="expected_base_hash_required")
+        result = apply_patch_proposal(
+            context.workspace,
+            proposalId,
+            expected_base_hash=expected_base_hash,
+        )
         if result.get("ok") is not True:
-            _save_then_raise_service_error(
-                request,
-                context,
-                result,
-                _text(payload.get("productType")) or "scenario",
-            )
+            _raise_service_error(result)
         _workbench_readiness(context.workspace, _text(payload.get("productType")) or "scenario")
         _save_workspace_and_touch(request, context.stage_session_id, context.workspace)
         return _redact_paths(result)
@@ -2056,7 +2477,6 @@ async def seal(request: Request):
         )
     finally:
         _restore_runtime_context(sealed_context, previous_runtime_context)
-    preview_payload["materials"] = deepcopy(preview_payload.get("sourceMaterials", []))
     return _redact_paths(
         {
             **result,

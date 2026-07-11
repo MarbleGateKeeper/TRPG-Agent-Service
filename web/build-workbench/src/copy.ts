@@ -1,5 +1,5 @@
 import { JOURNEY_MILESTONES } from "./components/doc/journeyModel.ts";
-import type { ProductType, Readiness, ReviewBlock } from "./types";
+import type { ProductType, Readiness } from "./types";
 
 export const workbenchCopy = {
   appTitle: "手稿工坊",
@@ -521,10 +521,6 @@ export function apiErrorMessage(message: string): string {
     return "织机正在处理上一条消息。等这一轮完成后再继续操作。";
   }
   return "操作没有完成。请稍后重试；如果反复出现，请把当前时间和操作告诉维护者。";
-}
-
-export function reviewBlockLabel(reviewBlock: Pick<ReviewBlock, "title" | "blockType">): string {
-  return reviewBlockLabels[reviewBlock.blockType] || "确认项";
 }
 
 export function sectionLabel(section?: string | null): string {

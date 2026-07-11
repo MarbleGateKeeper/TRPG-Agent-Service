@@ -459,10 +459,12 @@ def test_operational_diagnostics_redacts_end_to_end_persisted_sources(tmp_path):
 
     assert report["build"]["total"] == 1
     assert report["build"]["reasonCounts"] == [
-        {"count": 1, "reason": "canon_fidelity_report_not_passed"}
+        {"count": 1, "reason": "canon_fidelity_report_not_passed"},
+        {"count": 4, "reason": "unshown_required_review_unit"},
     ]
     assert report["build"]["blockedBuilds"][0]["reasons"] == [
-        "canon_fidelity_report_not_passed"
+        "canon_fidelity_report_not_passed",
+        "unshown_required_review_unit",
     ]
     assert report["build"]["playability"] == {
         "missingContracts": 0,

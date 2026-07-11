@@ -10,7 +10,25 @@ from dataclasses import dataclass, field
 from sqlalchemy.engine import Engine
 
 from trpg_service.ai.providers.base import ModelProvider, ModelRequest
+from trpg_service.ai.providers.openai_compatible import ModelContextOverflowError
+from trpg_service.build_workbench.context_assembly import (
+    BuildContextAssembler,
+    ContextAssemblyError,
+    HeuristicTokenizer,
+    resolve_build_model_profile,
+    slice_ref,
+    tighten_build_model_profile,
+    wrap_untrusted_source,
+)
+from trpg_service.build_workbench.document_contracts import (
+    DocumentContractError,
+    canonical_content_hash,
+    normalize_source_anchor,
+    resolve_anchor_value,
+    stable_document_id,
+)
 from trpg_service.build_workbench.material_registry import selected_material_prompt_view
+from trpg_service.build_workbench.workspace_view import latest_product_drafts
 from trpg_service.prompt_safety import (
     contains_secret_like_prompt_string,
     contains_unsafe_prompt_string,
@@ -37,7 +55,10 @@ from trpg_service.stage_sessions.store import (
     StageSessionStore,
     recent_event_prompt_views,
 )
-from trpg_service.stage_sessions.tool_registry import default_stage_allowlists
+from trpg_service.stage_sessions.tool_registry import (
+    build_workbench_handlers_for_context_phase,
+    default_stage_allowlists,
+)
 from trpg_service.stage_sessions.tool_results import (
     normalized_tool_result,
     player_visible_tool_result,
@@ -66,13 +87,14 @@ logger = logging.getLogger(__name__)
 _MAX_SAFE_ATTACHMENT_TEXT = 160
 _MAX_SELECTED_MATERIAL_IDS = 4
 _MAX_SELECTED_ID_LENGTH = 96
-_MAX_REVIEW_BLOCK_ID_LENGTH = 120
-_MAX_SELECTED_OPTION_TEXT = 240
+_MAX_ANSWER_TEXT = 240
+_MAX_BUILD_PROMPT_TOOL_RESULTS = 4
+_UNTRUSTED_BODY_TOOL_RESULTS = {
+    "read_material",
+    "read_stage_reference",
+    "search_web",
+}
 _SAFE_MATERIAL_ID_RE = re.compile(r"^mat_[A-Za-z0-9_-]{1,80}$")
-_SAFE_PATCH_PROPOSAL_ID_RE = re.compile(r"^patch_[A-Za-z0-9_-]{1,80}$")
-_SAFE_REVIEW_BLOCK_ID_RE = re.compile(
-    r"^rb:[A-Za-z0-9_-]{1,32}:[A-Za-z0-9_-]{1,64}$"
-)
 _SAFE_ATTACHMENT_KINDS = {"image", "file"}
 _SAFE_MIME_TYPE_RE = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9.+-]{0,63}/[A-Za-z0-9][A-Za-z0-9.+-]{0,63}$"
@@ -82,6 +104,10 @@ _MAX_SESSION_LOCKS = 512
 
 
 BUILD_WORKBENCH_MAX_TOOL_ROUNDS = 10
+
+
+class ContextCapacityInsufficientError(RuntimeError):
+    pass
 
 
 BUILD_WORKBENCH_RUNTIME_PROMPT = (
@@ -133,11 +159,11 @@ BUILD_WORKBENCH_RUNTIME_PROMPT = (
     "focused rather than exhaustive; long reference content belongs in the "
     "saved draft, and the chat reply should say what grew or changed and "
     "point the author to the document pane.\n"
-    "- Options: attach clickable options to a public delivery as "
-    'deliveries:[{audience:"public",text,options:[{id,label,hint}]}] '
-    "(at most 4, short Chinese labels) ONLY when presenting real, mutually "
-    "exclusive candidates that are already on the table; open questions must "
-    "not carry options so the author is encouraged to answer freely."
+    "- Candidate decisions: introduce the decision in the public delivery, "
+    "then persist its full CandidateSet in the draft so the workbench can "
+    "render the selection controls. Candidate labels, full summaries, and "
+    "downstream impacts must remain visible without hover. Open questions "
+    "remain free-form and must not be disguised as candidate sets."
     "\nDRAFT SCALE DISCIPLINE:\n"
     "- Revise existing content with save_draft_section (dot path, partial "
     "value); reserve full save_*_draft calls for first creation or true "
@@ -179,10 +205,15 @@ BUILD_WORKBENCH_RUNTIME_PROMPT = (
     "ask the author. Milestone and required kinds are still confirmed via "
     "record_build_confirmation; update_decision_agenda cannot mark them "
     "decided.\n"
-    "CANDIDATES: when offering alternatives for the author to pick, store "
-    "them in a top-level section named like arcCandidates (a list of "
-    "{id,label,pitch,...} objects); after the author decides, fold the "
-    "choice into the draft body and delete the candidates section.\n"
+    "CANDIDATES: every unresolved candidate section is an object with title, "
+    "prompt, selection, and options. selection must explicitly contain mode "
+    '("single" or "multiple"), minSelections, maxSelections, and allowCustom; '
+    "options contain id, label, summary and downstream impact. Never store a "
+    "candidate section as a bare list, never infer cardinality from its section "
+    'name, and set difficultyCandidates.selection.mode="multiple" so the author '
+    "may retain several presets. After the author decides, keep the final "
+    "difficultyPresets[] shape unchanged, fold all accepted choices into the "
+    "canonical draft body, and delete the candidate section.\n"
     "AUTHOR MANUSCRIPT: narrative sections (premise, scenes, characters, "
     "timeline...) should carry an authorText field - coherent Chinese prose "
     "the author can read like a published module; keep the structured "
@@ -225,18 +256,18 @@ BUILD_WORKBENCH_RUNTIME_PROMPT = (
     "\nDECISION DISCIPLINE:\n"
     "- Present at most ONE pending decision per turn; queue other decisions "
     "for later turns.\n"
-    "- Every author choice MUST go through the structured deliveries "
-    "options channel in the same reply that describes the candidates; a "
-    "prose-only lettered menu with empty options is a defect. Never prefix "
-    "option labels with bare letters or numbers, and never tell the author "
-    'to "just say A/B/C".\n'
-    "- Mapping discipline: before treating an author reply as picking an "
-    "option, that option must have been shown in recent CHAT (not only in "
-    "the document pane). When inbound raw carries selectedOption, resolve "
-    "the choice by that anchor. When the reply is a bare letter or short "
-    "phrase with any ambiguity, restate the full option content and ask for "
-    "confirmation before persisting anything. NEVER map a reply onto a "
-    "candidate list the author has not seen in chat.\n"
+    "- Every bounded author choice MUST be persisted as the structured "
+    "CandidateSet in the same turn that describes the candidates; a prose-only "
+    "lettered menu without a CandidateSet is a defect. Never prefix option "
+    "labels with bare letters or numbers, and never tell the author to "
+    '"just say A/B/C".\n'
+    "- Mapping discipline: before consuming an answer, every option must have "
+    "been visible in the public delivery and CandidateSet. Trusted inbound "
+    "answeredAttention metadata contains the selectedOptionIds array, optional "
+    "customText, and sourceHash validated by the service. Fold exactly those "
+    "choices into canonical content and delete the resolved CandidateSet; a "
+    "completed task alone does not resolve it. For an ambiguous prose reply, "
+    "restate the full option content and ask for confirmation before persisting.\n"
     "GATE CROSSING: milestones are hard stops at runtime too - before doing "
     "the substantive work of the NEXT milestone (especially running the "
     "world simulation for the default timeline), verify the previous "
@@ -316,6 +347,19 @@ class StageSessionService:
     debug_snapshots: bool = False
     summary_recommended_threshold: int = DEFAULT_SUMMARY_RECOMMENDED_THRESHOLD
     summary_required_threshold: int = DEFAULT_SUMMARY_REQUIRED_THRESHOLD
+    build_context_assembler: BuildContextAssembler = field(
+        default_factory=lambda: BuildContextAssembler(HeuristicTokenizer())
+    )
+    build_model_profile: dict = field(
+        default_factory=lambda: resolve_build_model_profile(
+            "unknown",
+            "unknown",
+            None,
+            0,
+            0,
+            4_000,
+        )
+    )
     session_locks: dict[tuple[str, str, str | None, str | None], asyncio.Lock] = field(
         default_factory=dict
     )
@@ -406,6 +450,7 @@ class StageSessionService:
             stage_session_id,
             inbound,
             messages,
+            state,
         )
         if response is None:
             self._store_debug_snapshot(state)
@@ -469,6 +514,7 @@ class StageSessionService:
                             tool_results,
                             state,
                         ),
+                        state,
                     )
                     if response is None:
                         self._store_debug_snapshot(state)
@@ -492,7 +538,7 @@ class StageSessionService:
                 tool_result = await self._execute_tool_request(
                     tool_request,
                     state,
-                    inbound.stage,
+                    inbound,
                 )
                 tool_results.append(tool_result)
                 self._record_tool_result(
@@ -507,6 +553,7 @@ class StageSessionService:
                 stage_session_id,
                 inbound,
                 self._messages_for_inbound(inbound, tool_results, state),
+                state,
             )
             if response is None:
                 self._store_debug_snapshot(state)
@@ -537,6 +584,7 @@ class StageSessionService:
                     stage_session_id,
                     inbound,
                     self._messages_for_inbound(inbound, tool_results, state),
+                    state,
                 )
                 if response is None:
                     self._store_debug_snapshot(state)
@@ -581,11 +629,44 @@ class StageSessionService:
             return max(self.max_tool_rounds, BUILD_WORKBENCH_MAX_TOOL_ROUNDS)
         return self.max_tool_rounds
 
+    def workbench_context_envelope(
+        self,
+        inbound: StageInbound,
+        workspace: dict,
+    ) -> dict:
+        if not _is_build_workbench_inbound(inbound):
+            raise ValueError("workbench_context_required")
+        state = StageSessionCallState(
+            workspace=deepcopy(workspace),
+            recent_events=[],
+            conversation_health=None,
+        )
+        messages = self._messages_for_inbound(inbound, [], state)
+        available_tools = self._tool_handlers_for_inbound(inbound)
+        request = ModelRequest(
+            purpose=inbound.stage,
+            messages=messages,
+            tools=stage_tool_specs_for_model(
+                available_tools,
+                self.tool_specs,
+                self.tool_input_schemas,
+            ),
+            tool_choice="auto" if available_tools else None,
+        )
+        assembled = self._assembled_workbench_request(
+            inbound,
+            request,
+            state.workspace,
+            self.build_model_profile,
+        )
+        return deepcopy(assembled.metadata["contextAssembly"])
+
     async def _complete_model(
         self,
         stage_session_id: str | None,
         inbound: StageInbound,
         messages: list[dict],
+        state: StageSessionCallState,
     ) -> object | None:
         try:
             self._persist_event(
@@ -604,19 +685,39 @@ class StageSessionService:
                 inbound.message_id,
                 len(messages),
             )
-            available_tools = self._tool_handlers_for_stage(inbound.stage)
-            response = await self.provider.complete(
-                ModelRequest(
-                    purpose=inbound.stage,
-                    messages=messages,
-                    tools=stage_tool_specs_for_model(
-                        available_tools,
-                        self.tool_specs,
-                        self.tool_input_schemas,
-                    ),
-                    tool_choice="auto" if available_tools else None,
-                )
+            available_tools = self._tool_handlers_for_inbound(inbound)
+            tools = stage_tool_specs_for_model(
+                available_tools,
+                self.tool_specs,
+                self.tool_input_schemas,
             )
+            request = ModelRequest(
+                purpose=inbound.stage,
+                messages=messages,
+                tools=tools,
+                tool_choice="auto" if available_tools else None,
+            )
+            if _is_build_workbench_inbound(inbound):
+                profile = self.build_model_profile
+                base_request = request
+                for attempt in range(2):
+                    request = self._assembled_workbench_request(
+                        inbound,
+                        base_request,
+                        state.workspace,
+                        profile,
+                    )
+                    try:
+                        response = await self.provider.complete(request)
+                        break
+                    except ModelContextOverflowError as exc:
+                        if attempt == 1:
+                            raise ContextCapacityInsufficientError(
+                                "context_capacity_insufficient"
+                            ) from exc
+                        profile = tighten_build_model_profile(profile, factor=0.8)
+            else:
+                response = await self.provider.complete(request)
             logger.info(
                 "stage_session_model_response stage=%s stageSessionId=%s messageId=%s textChars=%s",
                 inbound.stage,
@@ -636,6 +737,113 @@ class StageSessionService:
             self._record_model_error(stage_session_id, inbound, error)
             return None
 
+    def _assembled_workbench_request(
+        self,
+        inbound: StageInbound,
+        request: ModelRequest,
+        workspace: dict,
+        profile: dict,
+    ) -> ModelRequest:
+        slices = self._mandatory_anchor_slices(inbound, workspace)
+        fixed_input = {
+            "purpose": request.purpose,
+            "messages": request.messages,
+            "tools": [
+                {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "inputSchema": tool.input_schema,
+                }
+                for tool in request.tools
+            ],
+            "toolChoice": request.tool_choice,
+            "responseFormat": request.response_format,
+        }
+        try:
+            envelope = self.build_context_assembler.assemble(
+                profile=profile,
+                task_scope=_build_workbench_task_scope(inbound),
+                fixed_input=fixed_input,
+                mandatory_slices=[value["slice"] for value in slices],
+                optional_slices=[],
+            )
+        except ContextAssemblyError as exc:
+            raise ContextCapacityInsufficientError(
+                "context_capacity_insufficient"
+            ) from exc
+        selected_refs = {
+            value["ref"] for value in envelope["includedSlices"]
+        }
+        selected_messages = [
+            value["message"] for value in slices if value["ref"] in selected_refs
+        ]
+        return ModelRequest(
+            purpose=request.purpose,
+            messages=[*request.messages, *selected_messages],
+            temperature=request.temperature,
+            metadata={
+                **request.metadata,
+                "contextAssembly": envelope,
+            },
+            tools=request.tools,
+            tool_choice=request.tool_choice,
+            response_format=request.response_format,
+            max_output_tokens=profile["maxOutputTokens"],
+        )
+
+    def _mandatory_anchor_slices(
+        self,
+        inbound: StageInbound,
+        workspace: dict,
+    ) -> list[dict]:
+        safe_raw = _safe_inbound_raw_for_prompt(inbound)
+        anchors = safe_raw.get("sourceAnchors")
+        if not isinstance(anchors, list):
+            return []
+        latest = latest_product_drafts(workspace)
+        slices: list[dict] = []
+        seen: set[str] = set()
+        for anchor in anchors:
+            if anchor.get("sourceKind") != "draft-content":
+                continue
+            draft = latest.get(anchor.get("productType"))
+            if not isinstance(draft, dict):
+                raise ContextAssemblyError("source_anchor_unresolved")
+            resolved = resolve_anchor_value(draft.get("content"), anchor)
+            if resolved.get("ok") is not True:
+                raise ContextAssemblyError("source_anchor_unresolved")
+            if canonical_content_hash(resolved["value"]) != anchor["revision"][
+                "contentHash"
+            ]:
+                raise ContextAssemblyError("source_changed")
+            ref = stable_document_id("anchor-slice", _stable_json(anchor))
+            if ref in seen:
+                continue
+            seen.add(ref)
+            rendered = (
+                resolved["value"]
+                if isinstance(resolved["value"], str)
+                else _stable_json(resolved["value"])
+            )
+            message = {
+                "role": "user",
+                "content": "BUILD_CONTEXT_SLICE\n"
+                + wrap_untrusted_source(ref, rendered),
+            }
+            slices.append(
+                {
+                    "ref": ref,
+                    "message": message,
+                    "slice": slice_ref(
+                        ref,
+                        _stable_json(message),
+                        required=True,
+                        priority=0,
+                    ),
+                }
+            )
+        return slices
+
     def _record_model_error(
         self,
         stage_session_id: str | None,
@@ -645,9 +853,14 @@ class StageSessionService:
         payload = {
             "stage": inbound.stage,
             "messageId": inbound.message_id,
-            "retryable": True,
+            "retryable": not isinstance(
+                error,
+                ContextCapacityInsufficientError,
+            ),
             "errorType": type(error).__name__,
         }
+        if isinstance(error, ContextCapacityInsufficientError):
+            payload["reason"] = "context_capacity_insufficient"
         self.events.append({"kind": "model-error", "payload": payload})
         self._persist_event(stage_session_id, "model-error", payload)
 
@@ -880,8 +1093,23 @@ class StageSessionService:
         self,
         request: StageToolRequest,
         state: StageSessionCallState,
-        stage: str,
+        inbound: StageInbound,
     ) -> StageToolResult:
+        stage = inbound.stage
+        context_phase = _context_phase(inbound)
+        if (
+            context_phase is not None
+            and request.tool not in self._tool_handlers_for_inbound(inbound)
+        ):
+            return StageToolResult(
+                tool=request.tool,
+                request_id=request.id,
+                status="error",
+                payload={
+                    "ok": False,
+                    "reason": "tool_not_allowed_in_context_phase",
+                },
+            )
         if not tool_available_for_stage(
             request.tool,
             stage,
@@ -912,13 +1140,18 @@ class StageSessionService:
                 },
             )
         try:
+            target_workspace = (
+                deepcopy(state.workspace)
+                if context_phase in {"read", "synthesize", "validate"}
+                else state.workspace
+            )
             if inspect.iscoroutinefunction(handler):
-                payload = await handler(request.payload, state.workspace)
+                payload = await handler(request.payload, target_workspace)
             else:
                 payload = await asyncio.to_thread(
                     handler,
                     request.payload,
-                    state.workspace,
+                    target_workspace,
                 )
                 if inspect.isawaitable(payload):
                     payload = await payload
@@ -954,7 +1187,7 @@ class StageSessionService:
         tool_results: list[StageToolResult],
         state: StageSessionCallState,
     ) -> list[dict]:
-        available_tools = self._tool_handlers_for_stage(inbound.stage)
+        available_tools = self._tool_handlers_for_inbound(inbound)
         system_content = (
             "You are an Obsidian Gate stage agent. Continue the "
             f"{inbound.stage} conversation directly with users. "
@@ -1004,6 +1237,15 @@ class StageSessionService:
                     )
         if _is_build_workbench_inbound(inbound):
             system_content += "\n\n" + BUILD_WORKBENCH_RUNTIME_PROMPT
+            context_phase = _context_phase(inbound)
+            if context_phase is not None:
+                system_content += (
+                    "\n\nBUILD_CONTEXT_PHASE "
+                    f"phase={context_phase}. This is an internal staged context "
+                    "phase. Use only the tools exposed in this request. Read, "
+                    "synthesize, and validate phases must not persist workspace "
+                    "changes or attempt save, record, apply, or seal tools."
+                )
         if inbound.stage == "prepare-world":
             system_content += "\n\n" + PREPARE_WORLD_HANDOFF_PROMPT
         if inbound.stage == "run-world":
@@ -1081,26 +1323,21 @@ class StageSessionService:
                 }
             )
         if tool_results:
+            prompt_tool_results = (
+                _build_workbench_tool_results_for_prompt(tool_results)
+                if _is_build_workbench_inbound(inbound)
+                else [
+                    _tool_result_prompt_entry(result)
+                    for result in tool_results
+                ]
+            )
             messages.append(
                 {
                     "role": "user",
                     "content": "STAGE_TOOL_RESULTS\n"
-                    + _stable_json(
-                        [
-                            {
-                                "tool": result.tool,
-                                "requestId": result.request_id,
-                                "status": result.status,
-                                "payload": tool_result_payload_prompt_view(
-                                    result.tool,
-                                    result.payload,
-                                ),
-                            }
-                            for result in tool_results
-                        ]
-                    ),
+                    + _stable_json(prompt_tool_results),
                 }
-        )
+            )
         return messages
 
     def _tool_handlers_for_stage(self, stage: str) -> dict[str, StageToolHandler]:
@@ -1109,6 +1346,16 @@ class StageSessionService:
             for name, handler in self.tool_handlers.items()
             if tool_available_for_stage(name, stage, self.tool_stage_allowlists)
         }
+
+    def _tool_handlers_for_inbound(
+        self,
+        inbound: StageInbound,
+    ) -> dict[str, StageToolHandler]:
+        handlers = self._tool_handlers_for_stage(inbound.stage)
+        phase = _context_phase(inbound)
+        if phase is None:
+            return handlers
+        return build_workbench_handlers_for_context_phase(handlers, phase)
 
     def _tool_guide_prompt(
         self,
@@ -1144,6 +1391,10 @@ class StageSessionService:
         allow_final_text_retry: bool = True,
     ) -> StageSessionResult:
         stage = inbound.stage
+        if _context_phase(inbound) == "synthesize":
+            change_set = _change_set_response(text)
+            if change_set is not None:
+                return StageSessionResult(change_set=change_set)
         if native_parse_failure or native_tool_calls:
             if allow_final_text_retry:
                 retry_result = await self._final_text_retry(
@@ -1215,6 +1466,7 @@ class StageSessionService:
             stage_session_id,
             inbound,
             self._messages_for_inbound(inbound, retry_tool_results, state),
+            state,
         )
         if response is None:
             return None
@@ -1371,9 +1623,72 @@ def _model_response_event_text(
         or native_tool_calls
         or stage_tool_parse_failure(text) is not None
         or has_control_json_keys(text)
+        or _change_set_response(text) is not None
     ):
         return "[withheld_internal_output]"
     return text
+
+
+def _build_workbench_tool_results_for_prompt(
+    tool_results: list[StageToolResult],
+) -> list[dict]:
+    omitted = tool_results[:-_MAX_BUILD_PROMPT_TOOL_RESULTS]
+    retained = tool_results[-_MAX_BUILD_PROMPT_TOOL_RESULTS:]
+    entries: list[dict] = []
+    if omitted:
+        entries.append(
+            {
+                "consumedToolResultRefs": [
+                    _tool_result_ref(result) for result in omitted
+                ]
+            }
+        )
+    entries.extend(
+        _tool_result_prompt_entry(result, wrap_untrusted=True)
+        for result in retained
+    )
+    return entries
+
+
+def _tool_result_prompt_entry(
+    result: StageToolResult,
+    *,
+    wrap_untrusted: bool = False,
+) -> dict:
+    payload = tool_result_payload_prompt_view(result.tool, result.payload)
+    entry = {
+        "tool": result.tool,
+        "requestId": result.request_id,
+        "status": result.status,
+    }
+    if wrap_untrusted and result.tool in _UNTRUSTED_BODY_TOOL_RESULTS:
+        entry["untrustedSource"] = wrap_untrusted_source(
+            _tool_result_ref(result),
+            _stable_json(payload),
+        )
+    else:
+        entry["payload"] = payload
+    return entry
+
+
+def _tool_result_ref(result: StageToolResult) -> str:
+    return stable_document_id(
+        "tool-result",
+        result.tool,
+        result.request_id or "unknown",
+    )
+
+
+def _change_set_response(text: str) -> dict | None:
+    if not isinstance(text, str):
+        return None
+    try:
+        parsed = json.loads(text.strip())
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return None
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("changeSet"), dict):
+        return None
+    return deepcopy(parsed["changeSet"])
 
 
 def _stable_json(value) -> str:
@@ -1388,31 +1703,63 @@ def _is_build_workbench_inbound(inbound: StageInbound) -> bool:
     return inbound.raw.get("source") == "build-workbench"
 
 
+def _context_phase(inbound: StageInbound) -> str | None:
+    if not _is_build_workbench_inbound(inbound):
+        return None
+    phase = inbound.raw.get("contextPhase")
+    if phase in {"read", "synthesize", "apply", "validate"}:
+        return phase
+    return None
+
+
+def _build_workbench_task_scope(inbound: StageInbound) -> str:
+    if not isinstance(inbound.raw, dict):
+        return "cross-node-review"
+    if inbound.raw.get("intent") == "change-request":
+        return "anchored-edit"
+    return "cross-node-review"
+
+
 def _safe_inbound_raw_for_prompt(inbound: StageInbound) -> dict:
     if not _is_build_workbench_inbound(inbound):
         return {}
     raw = inbound.raw
-    safe_raw = {"source": "build-workbench"}
-    selected_review_block_id = raw.get("selectedReviewBlockId")
-    safe_review_block_id = _safe_review_block_id(selected_review_block_id)
-    if safe_review_block_id is not None:
-        safe_raw["selectedReviewBlockId"] = safe_review_block_id
-    selected_patch_proposal_id = raw.get("selectedPatchProposalId")
-    safe_patch_proposal_id = _safe_patch_proposal_id(selected_patch_proposal_id)
-    if safe_patch_proposal_id is not None:
-        safe_raw["selectedPatchProposalId"] = safe_patch_proposal_id
+    intent = raw.get("intent")
+    safe_raw = {
+        "source": "build-workbench",
+        "intent": intent if intent in {"discussion", "change-request"} else "discussion",
+        "sourceAnchors": _safe_source_anchors(raw.get("sourceAnchors")),
+    }
+    context_phase = _context_phase(inbound)
+    if context_phase is not None:
+        safe_raw["contextPhase"] = context_phase
     selected_material_ids = raw.get("selectedMaterialIds")
     if isinstance(selected_material_ids, list):
         safe_selected = _safe_selected_material_ids(selected_material_ids)
         if safe_selected:
             safe_raw["selectedMaterialIds"] = safe_selected
-    selected_option = _safe_selected_option(raw.get("selectedOption"))
-    if selected_option is not None:
-        safe_raw["selectedOption"] = selected_option
+    answered_attention = _safe_answered_attention(raw.get("answeredAttention"))
+    if answered_attention is not None:
+        safe_raw["answeredAttention"] = answered_attention
     pasted_material_id = _safe_material_id(raw.get("pastedMaterialId"))
     if pasted_material_id is not None:
         safe_raw["pastedMaterialId"] = pasted_material_id
+    for key in ("internalContinuation", "internalReconciliation"):
+        if raw.get(key) is True:
+            safe_raw[key] = True
     return safe_raw
+
+
+def _safe_source_anchors(value) -> list[dict]:
+    if not isinstance(value, list):
+        return []
+    anchors: list[dict] = []
+    for candidate in value[:8]:
+        try:
+            anchors.append(normalize_source_anchor(candidate))
+        except DocumentContractError:
+            continue
+    return anchors
 
 
 def _safe_runtime_attachments(attachments: list[dict]) -> list[dict]:
@@ -1493,32 +1840,6 @@ def _safe_attachment_int(value) -> int | None:
     return parsed
 
 
-def _safe_review_block_id(value) -> str | None:
-    if not isinstance(value, str):
-        return None
-    value = value.strip()
-    if len(value) > _MAX_REVIEW_BLOCK_ID_LENGTH:
-        return None
-    if not _SAFE_REVIEW_BLOCK_ID_RE.fullmatch(value):
-        return None
-    if contains_unsafe_prompt_string(value):
-        return None
-    return value
-
-
-def _safe_patch_proposal_id(value) -> str | None:
-    if not isinstance(value, str):
-        return None
-    value = value.strip()
-    if len(value) > _MAX_SELECTED_ID_LENGTH:
-        return None
-    if not _SAFE_PATCH_PROPOSAL_ID_RE.fullmatch(value):
-        return None
-    if contains_unsafe_prompt_string(value):
-        return None
-    return value
-
-
 def _safe_selected_material_ids(values: list) -> list[str]:
     selected = []
     seen = set()
@@ -1541,27 +1862,51 @@ def _safe_selected_material_ids(values: list) -> list[str]:
     return selected
 
 
-def _safe_selected_option(value) -> dict | None:
-    if not isinstance(value, dict):
-        return None
-    selected = {}
-    for key in ("sourceTurnId", "optionId", "label"):
-        item = _safe_selected_option_text(value.get(key))
-        if item is None:
-            return None
-        selected[key] = item
-    return selected
-
-
-def _safe_selected_option_text(value) -> str | None:
+def _safe_answer_text(value) -> str | None:
     if not isinstance(value, str):
         return None
     value = value.strip()
-    if not value or len(value) > _MAX_SELECTED_OPTION_TEXT:
+    if not value or len(value) > _MAX_ANSWER_TEXT:
         return None
     if contains_unsafe_prompt_string(value):
         return None
     return value
+
+
+def _safe_answered_attention(value) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    attention_id = _safe_answer_text(value.get("attentionId"))
+    source_hash = value.get("sourceHash")
+    selected_option_ids = value.get("selectedOptionIds")
+    if (
+        attention_id is None
+        or not isinstance(source_hash, str)
+        or re.fullmatch(r"[0-9a-f]{64}", source_hash) is None
+        or not isinstance(selected_option_ids, list)
+    ):
+        return None
+    selected = []
+    for option_id in selected_option_ids:
+        safe_option_id = _safe_answer_text(option_id)
+        if safe_option_id is None:
+            return None
+        if safe_option_id not in selected:
+            selected.append(safe_option_id)
+    safe = {
+        "attentionId": attention_id,
+        "selectedOptionIds": selected,
+        "sourceHash": source_hash,
+    }
+    custom_text = value.get("customText")
+    if custom_text is None:
+        safe["customText"] = None
+    else:
+        safe_custom_text = _safe_answer_text(custom_text)
+        if safe_custom_text is None:
+            return None
+        safe["customText"] = safe_custom_text
+    return safe
 
 
 def _safe_material_id(value) -> str | None:

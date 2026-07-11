@@ -2,11 +2,12 @@ from copy import deepcopy
 
 import pytest
 
+from trpg_service.build_workbench.attention import AttentionService
 from trpg_service.build_workbench.task_runner import (
     TaskCheckpoint,
     TaskRoundResult,
     WorkbenchTaskRunner,
-    attention_is_resolved,
+    answered_attention_is_resolved,
     build_task_checkpoint,
     task_progress,
 )
@@ -100,10 +101,11 @@ def test_first_new_diagnostic_is_meaningful_progress_without_draft_change():
 
 
 def test_reconciliation_is_available_exactly_once():
-    attention = {
-        "id": "content-block:difficulty-candidates",
-        "sourceKind": "content-block",
-        "sourceId": "difficulty-candidates",
+    answer = {
+        "attentionId": "attention:difficulty-candidates",
+        "selectedOptionIds": ["standard"],
+        "customText": None,
+        "sourceHash": "a" * 64,
     }
     before = checkpoint()
     after_answer = checkpoint()
@@ -111,7 +113,7 @@ def test_reconciliation_is_available_exactly_once():
         previous=before,
         current=after_answer,
         round_result=round_result(completed=True, budget_exhausted=False),
-        inbound_attention_ref=attention,
+        inbound_answered_attention=answer,
         attention_resolved=False,
         reconciliation_available=True,
     )
@@ -120,7 +122,7 @@ def test_reconciliation_is_available_exactly_once():
         previous=after_answer,
         current=after_answer,
         round_result=round_result(completed=True, budget_exhausted=False),
-        inbound_attention_ref=attention,
+        inbound_answered_attention=answer,
         attention_resolved=False,
         reconciliation_available=False,
     )
@@ -168,8 +170,14 @@ def test_checkpoint_tracks_meaningful_state_and_ignores_audit_timestamps():
             },
         },
         "buildWorkbench": {
-            "reviewBlocks": [
-                {"id": "review-1", "status": "shown", "updatedAt": "old"}
+            "reviewEvents": [
+                {
+                    "eventId": "review-event-1",
+                    "reviewUnitId": "review-1",
+                    "kind": "shown",
+                    "contentHash": "a" * 64,
+                    "createdAt": "old",
+                }
             ]
         },
     }
@@ -178,13 +186,16 @@ def test_checkpoint_tracks_meaningful_state_and_ignores_audit_timestamps():
     workspace["buildWorkspace"]["decisionAgendas"]["scenario"]["rules-track"][
         "updatedAt"
     ] = "new"
-    workspace["buildWorkbench"]["reviewBlocks"][0]["updatedAt"] = "new"
+    workspace["buildWorkbench"]["reviewEvents"][0]["createdAt"] = "new"
     workspace["draftVersions"][0]["validation"]["audit"]["createdAt"] = "new"
     unchanged = build_task_checkpoint(workspace)
+    workspace["buildWorkbench"]["reviewEvents"][0]["kind"] = "accepted"
+    review_changed = build_task_checkpoint(workspace)
     workspace["draftVersions"][0]["validation"]["diagnosticDigest"] = "changed"
     changed = build_task_checkpoint(workspace)
 
     assert first == unchanged
+    assert review_changed.review_digest != first.review_digest
     assert changed.validation_digest != first.validation_digest
 
 
@@ -261,7 +272,7 @@ async def test_async_runner_continues_nine_productive_budget_subrounds():
 
     result = await WorkbenchTaskRunner().run(
         initial_text="Finish all remaining scenario work.",
-        inbound_attention_ref=None,
+        inbound_answered_attention=None,
         run_subround=run_subround,
         refresh_workspace=refresh_workspace,
         pause_requested=lambda: False,
@@ -298,7 +309,7 @@ async def test_async_runner_applies_pause_after_current_subround():
 
     result = await WorkbenchTaskRunner().run(
         initial_text="Work until paused.",
-        inbound_attention_ref=None,
+        inbound_answered_attention=None,
         run_subround=run_subround,
         refresh_workspace=refresh_workspace,
         pause_requested=lambda: pause,
@@ -311,11 +322,6 @@ async def test_async_runner_applies_pause_after_current_subround():
 
 @pytest.mark.asyncio
 async def test_async_runner_reconciles_referenced_item_once():
-    attention_ref = {
-        "id": "content-block:difficultyCandidates",
-        "sourceKind": "content-block",
-        "sourceId": "difficultyCandidates",
-    }
     workspace = {
         "revision": 1,
         "draftVersions": [
@@ -324,12 +330,32 @@ async def test_async_runner_reconciles_referenced_item_once():
                 "draftType": "scenario",
                 "version": 1,
                 "content": {
-                    "difficultyCandidates": [
-                        {"id": "standard", "label": "Standard"}
-                    ]
+                    "difficultyCandidates": {
+                        "title": "Difficulty",
+                        "selection": {
+                            "mode": "multiple",
+                            "minSelections": 1,
+                            "maxSelections": 2,
+                            "allowCustom": False,
+                        },
+                        "options": [
+                            {
+                                "id": "standard",
+                                "label": "Standard",
+                                "summary": "Balanced.",
+                            }
+                        ],
+                    }
                 },
             }
         ],
+    }
+    attention_item = AttentionService(workspace).items()[0]
+    answered_attention = {
+        "attentionId": attention_item["id"],
+        "selectedOptionIds": ["standard"],
+        "customText": None,
+        "sourceHash": attention_item["sourceHash"],
     }
     calls = []
 
@@ -350,7 +376,7 @@ async def test_async_runner_reconciles_referenced_item_once():
 
     result = await WorkbenchTaskRunner().run(
         initial_text="Use Standard.",
-        inbound_attention_ref=attention_ref,
+        inbound_answered_attention=answered_attention,
         run_subround=run_subround,
         refresh_workspace=refresh_workspace,
         pause_requested=lambda: False,
@@ -360,46 +386,146 @@ async def test_async_runner_reconciles_referenced_item_once():
     assert result.status == "completed"
     assert len(calls) == 2
     assert calls[1]["internal_reconciliation"] is True
-    assert calls[1]["attention_ref"] == attention_ref
-    assert attention_is_resolved(workspace, attention_ref) is True
+    assert "attention_ref" not in calls[1]
+    assert answered_attention_is_resolved(workspace, answered_attention) is True
 
 
-def test_attention_resolution_uses_source_specific_persisted_state():
-    assert attention_is_resolved(
-        {
-            "buildWorkspace": {
-                "confirmationLedgers": {
-                    "scenario": {
-                        "requiredConfirmations": [
+def test_answered_attention_is_unresolved_while_candidate_set_remains_open():
+    workspace = {
+        "draftVersions": [
+            {
+                "id": "draft-scenario",
+                "draftType": "scenario",
+                "version": 1,
+                "content": {
+                    "difficultyCandidates": {
+                        "title": "Difficulty",
+                        "selection": {
+                            "mode": "multiple",
+                            "minSelections": 1,
+                            "maxSelections": 2,
+                            "allowCustom": False,
+                        },
+                        "options": [
                             {
-                                "kind": "difficulty-presets",
-                                "status": "confirmed",
-                                "summary": "Standard.",
-                                "appliesToDraftId": "draft-scenario",
-                                "sourceEventIds": ["sev-1"],
+                                "id": "standard",
+                                "label": "Standard",
+                                "summary": "Balanced.",
                             }
-                        ]
+                        ],
                     }
-                }
+                },
             }
-        },
-        {
-            "id": "agenda:difficulty-presets",
-            "sourceKind": "agenda",
-            "sourceId": "difficulty-presets",
-        },
-    )
-    assert attention_is_resolved(
-        {
-            "buildWorkbench": {
-                "reviewBlocks": [
-                    {"id": "review-1", "status": "accepted"}
-                ]
+        ]
+    }
+    item = AttentionService(workspace).items()[0]
+    answer = {
+        "attentionId": item["id"],
+        "selectedOptionIds": ["standard"],
+        "customText": None,
+        "sourceHash": item["sourceHash"],
+    }
+
+    assert answered_attention_is_resolved(workspace, answer) is False
+    workspace["draftVersions"][0]["content"].pop("difficultyCandidates")
+    assert answered_attention_is_resolved(workspace, answer) is True
+
+
+async def test_staged_change_set_uses_one_root_identity_and_atomic_phase_order():
+    runner = WorkbenchTaskRunner()
+    phase_calls = []
+    applied = []
+    events = []
+    staged_plan = [
+        {"id": "read-a", "phase": "read", "requiredSlices": [{"ref": "a"}]},
+        {"id": "read-b", "phase": "read", "requiredSlices": [{"ref": "b"}]},
+        {"id": "synthesize", "phase": "synthesize", "requiredSlices": []},
+        {"id": "apply", "phase": "apply", "requiredSlices": []},
+        {"id": "validate", "phase": "validate", "requiredSlices": []},
+    ]
+
+    async def run_context_phase(*, stage, evidence, change_set):
+        phase_calls.append((stage["phase"], tuple(evidence), change_set))
+        if stage["phase"] == "read":
+            return {"ok": True, "evidence": f"evidence:{stage['id']}"}
+        if stage["phase"] == "synthesize":
+            return {
+                "ok": True,
+                "changeSet": {
+                    "id": "changeset-1",
+                    "operations": [
+                        {
+                            "op": "replace",
+                            "anchor": {
+                                "productType": "scenario",
+                                "sourceKind": "draft-content",
+                                "sourceKey": "scenario:active-draft",
+                                "jsonPointer": "/premise",
+                                "revision": {"contentHash": "a" * 64},
+                            },
+                            "value": "New",
+                        }
+                    ],
+                },
             }
-        },
-        {
-            "id": "review-block:review-1",
-            "sourceKind": "review-block",
-            "sourceId": "review-1",
-        },
+        return {"ok": True}
+
+    async def apply_change_set(change_set):
+        applied.append(change_set)
+        return {"ok": True, "changeSetId": change_set.id}
+
+    result = await runner.run_staged(
+        root_turn_id="task_root_1",
+        staged_plan=staged_plan,
+        run_context_phase=run_context_phase,
+        apply_change_set=apply_change_set,
+        record_phase=lambda kind, payload: events.append((kind, payload)),
     )
+
+    assert result == {"ok": True, "changeSetId": "changeset-1"}
+    assert [call[0] for call in phase_calls] == [
+        "read",
+        "read",
+        "synthesize",
+        "validate",
+    ]
+    assert len(applied) == 1
+    assert applied[0].id == "changeset-1"
+    assert phase_calls[2][1] == ("evidence:read-a", "evidence:read-b")
+    assert [payload["phase"] for kind, payload in events if kind.endswith("started")] == [
+        "read",
+        "read",
+        "synthesize",
+        "apply",
+        "validate",
+    ]
+    assert {payload["rootTurnId"] for _, payload in events} == {"task_root_1"}
+
+
+async def test_staged_read_failure_never_calls_apply():
+    events = []
+    applied = []
+
+    async def run_context_phase(*, stage, evidence, change_set):
+        return {"ok": False, "reason": "source_changed"}
+
+    async def apply_change_set(change_set):
+        applied.append(change_set)
+        return {"ok": True}
+
+    result = await WorkbenchTaskRunner().run_staged(
+        root_turn_id="task_root_failed",
+        staged_plan=[{"id": "read-a", "phase": "read"}],
+        run_context_phase=run_context_phase,
+        apply_change_set=apply_change_set,
+        record_phase=lambda kind, payload: events.append((kind, payload)),
+    )
+
+    assert result == {
+        "ok": False,
+        "reason": "source_changed",
+        "stageId": "read-a",
+    }
+    assert applied == []
+    assert events[-1][0] == "context-stage-failed"
+    assert events[-1][1]["rootTurnId"] == "task_root_failed"

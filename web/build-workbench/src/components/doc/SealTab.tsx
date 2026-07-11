@@ -10,7 +10,7 @@ import {
   workbenchCopy,
 } from "../../copy.ts";
 import type { ComposerContext } from "../chat/Composer.tsx";
-import type { PatchProposal, ProductType, Readiness, ReviewBlock, ReviewDecisionLabel, WorkbenchPreview } from "../../types";
+import type { PatchProposal, ProductType, Readiness, ReviewUnit, WorkbenchPreview } from "../../types";
 import ReviewBadge from "./ReviewBadge.tsx";
 import {
   artifactDownloadHref,
@@ -22,19 +22,17 @@ import {
   patchComparison,
   readinessSummary,
   sealProductChoices,
-  unboundReviewBlocks,
+  pendingReviewUnits,
 } from "./sealModel.ts";
 
 export interface SealTabProps {
   preview: WorkbenchPreview;
+  reviewUnits: ReviewUnit[];
+  patchProposals: PatchProposal[];
   readOnly?: boolean;
   busy?: boolean;
   onContextsChange: (updater: (contexts: ComposerContext[]) => ComposerContext[]) => void;
-  onReviewDecision: (
-    reviewBlockId: string,
-    decision: Extract<ReviewDecisionLabel, "accepted" | "edited" | "rejected">,
-    productType?: ProductType,
-  ) => Promise<void> | void;
+  onReviewDecision: (review: ReviewUnit, decision: "accepted" | "rejected") => Promise<void> | void;
   onApplyPatch: (proposalId: string, productType?: ProductType) => Promise<void> | void;
   onRejectPatch: (proposalId: string, productType?: ProductType) => Promise<void> | void;
   onRemapPatch: (proposalId: string) => Promise<void> | void;
@@ -44,6 +42,8 @@ export interface SealTabProps {
 
 export default function SealTab({
   preview,
+  reviewUnits,
+  patchProposals,
   readOnly = false,
   busy = false,
   onContextsChange,
@@ -66,7 +66,7 @@ export default function SealTab({
     : readinessPlaceholder(selectedProductType);
   const summary = readinessSummary(readiness);
   const disabled = readOnly || busy || loadingReadiness;
-  const looseReviewBlocks = unboundReviewBlocks(preview.ledgers.reviewBlocks, preview.contentBlocks);
+  const pendingReviews = pendingReviewUnits(reviewUnits);
   const productDescription = productTypeDescription(selectedProductType);
   const resolvedDependencyLines = dependencyLines(readiness.resolvedDependencies);
 
@@ -168,7 +168,7 @@ export default function SealTab({
           {readiness.blockers.map((blocker, index) => (
             <article
               className={`blocker-item ${blocker.severity === "warning" ? "is-warning" : "is-blocker"}`}
-              key={`${blocker.reason}-${blocker.reviewBlockId ?? blocker.patchProposalId ?? blocker.materialId ?? index}`}
+              key={`${blocker.reason}-${blocker.reviewUnitId ?? blocker.patchProposalId ?? blocker.materialId ?? index}`}
             >
               <AlertTriangle aria-hidden="true" size={16} />
               <div>
@@ -194,15 +194,20 @@ export default function SealTab({
       <section className="seal-section">
         <h3>{workbenchCopy.doc.unboundReviewsTitle}</h3>
         <div className="review-badge-list">
-          {looseReviewBlocks.length === 0 && <p className="empty-note">{workbenchCopy.doc.noUnboundReviews}</p>}
-          {looseReviewBlocks.map((review) => (
+          {pendingReviews.length === 0 && <p className="empty-note">{workbenchCopy.doc.noUnboundReviews}</p>}
+          {pendingReviews.map((review) => (
             <ReviewBadge
               key={review.id}
               review={review}
               busy={busy}
               readOnly={readOnly}
-              onDiscuss={(reviewBlock) =>
-                onContextsChange((current) => addContext(current, { kind: "review", id: reviewBlock.id, title: reviewBlock.title }))
+              onDiscuss={(review) =>
+                onContextsChange((current) => addContext(current, {
+                  kind: "source-anchor",
+                  title: review.title,
+                  anchor: review.anchor,
+                  intent: "discussion",
+                }))
               }
               onDecision={onReviewDecision}
             />
@@ -213,8 +218,8 @@ export default function SealTab({
       <section className="seal-section">
         <h3>{workbenchCopy.doc.patchTitle}</h3>
         <div className="patch-list">
-          {preview.ledgers.patchProposals.length === 0 && <p className="empty-note">{workbenchCopy.doc.noPatches}</p>}
-          {preview.ledgers.patchProposals.map((patch) => (
+          {patchProposals.length === 0 && <p className="empty-note">{workbenchCopy.doc.noPatches}</p>}
+          {patchProposals.map((patch) => (
             <PatchRow
               key={patch.id}
               patch={patch}
@@ -278,11 +283,16 @@ function PatchRow({
   const changeCount = patch.structuredPatch?.length ?? 0;
   const comparison = patchComparison(patch);
   const canRemap = patch.status === "validation-failed" || patch.status === "stale";
+  const target = patch.baseJsonPointer
+    ?? patch.baseDraftPath?.map(String).join(".")
+    ?? patch.sourceAnchor.semanticId
+    ?? patch.sourceAnchor.memberId
+    ?? "document";
   return (
     <article className={`patch-row status-${patch.status}`}>
       <div>
-        <strong>{workbenchCopy.doc.patchItemTitle(sectionLabel(patch.baseDraftPath.map(String).join(".")))}</strong>
-        <p>{patch.authorEditedMarkdown || patchStatusLabel[patch.status] || statusLabel(patch.status)}</p>
+        <strong>{workbenchCopy.doc.patchItemTitle(sectionLabel(target))}</strong>
+        <p>{patch.authorEditedText || patch.authorEditedMarkdown || patchStatusLabel[patch.status] || statusLabel(patch.status)}</p>
         <span>{changeCount ? workbenchCopy.doc.patchChangeCount(changeCount) : patchStatusLabel[patch.status] ?? statusLabel(patch.status)}</span>
         {(comparison.original || comparison.edited) && (
           <div className="patch-comparison">
@@ -322,7 +332,19 @@ function PatchRow({
 }
 
 function addContext(contexts: ComposerContext[], next: ComposerContext): ComposerContext[] {
-  if (contexts.some((context) => context.kind === next.kind && ("id" in context ? context.id : context.title) === ("id" in next ? next.id : next.title))) {
+  const key = next.kind === "material"
+    ? `material:${next.id}`
+    : `source-anchor:${next.anchor.sourceKey}:${next.anchor.semanticId ?? next.anchor.jsonPointer ?? next.anchor.memberId ?? next.title}`;
+  const index = contexts.findIndex((context) => {
+    const contextKey = context.kind === "material"
+      ? `material:${context.id}`
+      : `source-anchor:${context.anchor.sourceKey}:${context.anchor.semanticId ?? context.anchor.jsonPointer ?? context.anchor.memberId ?? context.title}`;
+    return contextKey === key;
+  });
+  if (index >= 0) {
+    return contexts.map((context, itemIndex) => itemIndex === index ? next : context);
+  }
+  if (contexts.filter((context) => context.kind === "source-anchor").length >= 8 && next.kind === "source-anchor") {
     return contexts;
   }
   return [...contexts, next];

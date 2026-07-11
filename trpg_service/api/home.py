@@ -20,6 +20,7 @@ _MINIMAL_FRONTEND_SHELL = """<!doctype html>
       name="description"
       content="Build Workbench public home for TRPG world authoring, review, sealing, and artifact downloads."
     />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='8' fill='%23f4efe3'/%3E%3Cpath d='M16 15h32v34H16z' fill='%23fffaf0' stroke='%23362f2a' stroke-width='4'/%3E%3Cpath d='M23 24h18M23 32h18M23 40h12' stroke='%23a23b2a' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E" />
     <title>Build Workbench</title>
   </head>
   <body>

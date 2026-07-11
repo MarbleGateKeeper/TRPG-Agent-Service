@@ -157,6 +157,17 @@ class AuthorizedDownload:
     size_bytes: int
 
 
+@dataclass(frozen=True)
+class AuthorizedArtifact:
+    artifact_id: str
+    kind: str
+    domain_type: str | None
+    manifest: dict
+    primary_member_id: str | None
+    path: Path
+    size_bytes: int
+
+
 class BuildWorkbenchDownloadService:
     def __init__(self, engine: Engine, artifact_root: str | Path | None = None):
         self.engine = engine
@@ -166,7 +177,13 @@ class BuildWorkbenchDownloadService:
             else _artifact_root_for_engine(engine)
         )
 
-    def authorize_download(self, stage_session_id, owner_user_id, artifact_id, now=None) -> AuthorizedDownload:
+    def authorize_artifact(
+        self,
+        stage_session_id,
+        owner_user_id,
+        artifact_id,
+        now=None,
+    ) -> AuthorizedArtifact:
         timestamp = _aware_utc(now)
         with session_scope(self.engine) as session:
             stage_session = get_stage_session(session, stage_session_id)
@@ -205,14 +222,42 @@ class BuildWorkbenchDownloadService:
             path = artifact_abs_path(artifact, self.artifact_root)
             if not path.exists() or not path.is_file():
                 raise ValueError("artifact_file_not_found")
-            media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-            return AuthorizedDownload(
+            return AuthorizedArtifact(
                 artifact_id=artifact.id,
-                filename=_download_filename(artifact, path),
-                media_type=media_type,
+                kind=artifact.kind,
+                domain_type=artifact.domain_type,
+                manifest=dict(artifact.manifest or {}),
+                primary_member_id=artifact.primary_member_id,
                 path=path,
                 size_bytes=artifact.size_bytes,
             )
+
+    def authorize_download(
+        self,
+        stage_session_id,
+        owner_user_id,
+        artifact_id,
+        now=None,
+    ) -> AuthorizedDownload:
+        artifact = self.authorize_artifact(
+            stage_session_id,
+            owner_user_id,
+            artifact_id,
+            now=now,
+        )
+        path = artifact.path
+        media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        artifact_record = _ArtifactFilenameRecord(
+            kind=artifact.kind,
+            id=artifact.artifact_id,
+        )
+        return AuthorizedDownload(
+            artifact_id=artifact.artifact_id,
+            filename=_download_filename(artifact_record, path),
+            media_type=media_type,
+            path=path,
+            size_bytes=artifact.size_bytes,
+        )
 
     def record_download(self, workspace, artifact_id, owner_user_id, now=None) -> dict:
         workbench = workspace.setdefault("buildWorkbench", {})
@@ -231,6 +276,12 @@ def _normalized_status(value) -> str | None:
         return None
     value = value.strip().casefold()
     return value or None
+
+
+@dataclass(frozen=True)
+class _ArtifactFilenameRecord:
+    kind: str
+    id: str
 
 
 def _download_filename(artifact, path: Path) -> str:

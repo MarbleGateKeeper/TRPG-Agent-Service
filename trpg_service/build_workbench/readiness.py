@@ -29,7 +29,7 @@ def build_workbench_readiness(
     product_type = product_type if isinstance(product_type, str) else ""
     seal_policy = BuildSealPolicy()
     blockers = seal_policy.blockers(workspace, product_type)
-    review_status = seal_policy.review_block_status(workspace, product_type)
+    review_status = seal_policy.review_unit_status(workspace, product_type)
     playability = playability_readiness(workspace, product_type)
     _extend_unique_blockers(blockers, playability["blockers"])
     material_summary, material_blockers = _material_readiness(workspace)
@@ -43,8 +43,8 @@ def build_workbench_readiness(
     blockers.extend(dependency_readiness["blockers"])
 
     counts = {
-        "requiredReviewBlocks": review_status["requiredReviewBlocks"],
-        "confirmedReviewBlocks": review_status["confirmedReviewBlocks"],
+        "requiredReviewUnits": review_status["requiredReviewUnits"],
+        "confirmedReviewUnits": review_status["confirmedReviewUnits"],
     }
     counts.update(playability["counts"])
     return {

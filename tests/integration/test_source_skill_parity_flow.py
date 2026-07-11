@@ -95,6 +95,9 @@ def make_app(tmp_path: Path):
             trpg_db_url=f"sqlite:///{tmp_path / 'source-parity.db'}",
             trpg_artifact_root=tmp_path / "artifacts",
             model_provider="fake",
+            build_model_context_window_tokens=353_400,
+            build_model_request_token_cap=300_000,
+            build_model_max_output_tokens=12_000,
         )
     )
     app.state.stage_session_service.debug_snapshots = True
@@ -788,37 +791,27 @@ def send_workbench_message_and_wait(
     raise AssertionError(f"root task {root_turn_id} did not reach a terminal state")
 
 
-def accept_current_review_blocks(
+def accept_current_review_units(
     client: TestClient,
     token: str,
     workspace: dict | None = None,
 ) -> None:
     headers = {"X-Build-Workbench-Token": token}
-    response = client.get("/build-workbench/api/review-blocks", headers=headers)
+    response = client.get("/build-workbench/api/review-units", headers=headers)
     assert response.status_code == 200
-    accepted_blocks = []
-    for block in response.json()["reviewBlocks"]:
-        block_id = block["id"]
-        shown = client.post(
-            f"/build-workbench/api/review-blocks/{block_id}/shown",
-            json={"eventId": f"evt_show_{block_id}"},
-            headers=headers,
-        )
-        assert shown.status_code == 200
+    for unit in response.json()["reviewUnits"]:
+        unit_id = unit["id"]
         accepted = client.post(
-            f"/build-workbench/api/review-blocks/{block_id}/decision",
+            f"/build-workbench/api/review-units/{unit_id}/decision",
             json={
                 "decision": "accepted",
-                "note": "Owner accepted this review block.",
-                "eventId": f"evt_accept_{block_id}",
+                "note": "Owner accepted this review unit.",
+                "expectedContentHash": unit["currentContentHash"],
+                "idempotencyKey": f"evt_accept_{unit_id}",
             },
             headers=headers,
         )
         assert accepted.status_code == 200
-        review_block = accepted.json()["reviewBlock"]
-        accepted_blocks.append(review_block)
-    if workspace is not None:
-        workspace.setdefault("buildWorkbench", {})["reviewBlocks"] = accepted_blocks
 
 
 def receive_stage_entry_output(websocket) -> dict:
@@ -854,12 +847,11 @@ def test_source_skill_parity_flow_uses_ai_led_stage_sessions_and_real_artifact_h
             client,
             {
                 "text": "Build a playable dragon gate scenario.",
-                "stageSessionId": workbench_auth["stageSessionId"],
             },
             headers=headers,
         )
         assert build_response["status"] == "completed"
-        accept_current_review_blocks(
+        accept_current_review_units(
             client,
             workbench_auth["token"],
             app.state.stage_session_service.workspace,
@@ -868,7 +860,6 @@ def test_source_skill_parity_flow_uses_ai_led_stage_sessions_and_real_artifact_h
             client,
             {
                 "text": "Seal the reviewed Dragon Gate scenario.",
-                "stageSessionId": workbench_auth["stageSessionId"],
             },
             headers=headers,
         )

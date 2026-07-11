@@ -30,12 +30,13 @@ class StageBuildPatchTools(ToolDefinitionProviderMixin):
                 {
                     "id": proposal.get("id"),
                     "status": proposal.get("status"),
-                    "reviewBlockId": proposal.get("reviewBlockId"),
-                    "authorEditedMarkdown": _truncate_text(
-                        proposal.get("authorEditedMarkdown"),
+                    "sourceAnchor": deepcopy(proposal.get("sourceAnchor")),
+                    "authorEditedText": _truncate_text(
+                        proposal.get("authorEditedText"),
                         _MAX_AUTHOR_EDIT_CHARS,
                     ),
-                    "baseDraftPath": deepcopy(proposal.get("baseDraftPath")),
+                    "baseJsonPointer": proposal.get("baseJsonPointer"),
+                    "baseContentHash": proposal.get("baseContentHash"),
                 }
             )
         return {"ok": True, "patchProposals": summaries}

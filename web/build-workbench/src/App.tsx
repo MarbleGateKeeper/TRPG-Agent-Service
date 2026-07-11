@@ -2,13 +2,13 @@ import { useState } from "react";
 import { archiveAndCreateWorkbench } from "./api/sessions.ts";
 import ConversationPane from "./components/chat/ConversationPane";
 import type { ComposerContext } from "./components/chat/Composer";
-import { sectionDisplayTitle } from "./components/doc/documentModel";
 import WorkspacePane from "./components/doc/WorkspacePane";
+import { anchorIdentity } from "./components/doc/anchorModel";
 import HomePage from "./components/HomePage";
 import WorkbenchShell from "./components/shell/WorkbenchShell";
 import { apiErrorMessage, terminalStatusGuidance, workbenchCopy } from "./copy";
 import { useWorkbench } from "./state/useWorkbench";
-import type { WorkbenchStatus, WorkbenchSession } from "./types";
+import type { SourceAnchor, WorkbenchStatus, WorkbenchSession } from "./types";
 
 const terminalWorkbenchStatuses = new Set<WorkbenchStatus>(["sealed", "expired", "archived"]);
 
@@ -54,6 +54,28 @@ function WorkbenchRoute() {
   }
   const loadError = workbench.operationError && !workbench.preview ? apiErrorMessage(workbench.operationError) : "";
 
+  function addSourceAnchor(
+    anchor: SourceAnchor,
+    title: string,
+    intent: "discussion" | "change-request",
+  ) {
+    setComposerContexts((current) => {
+      const identity = anchorIdentity(anchor);
+      const next = { kind: "source-anchor" as const, title, anchor, intent };
+      const index = current.findIndex(
+        (context) => context.kind === "source-anchor" && anchorIdentity(context.anchor) === identity,
+      );
+      if (index >= 0) {
+        return current.map((context, itemIndex) => itemIndex === index ? next : context);
+      }
+      if (current.filter((context) => context.kind === "source-anchor").length >= 8) {
+        return current;
+      }
+      return [...current, next];
+    });
+    setComposerFocusSignal((current) => current + 1);
+  }
+
   if (loadError) {
     return (
       <main className="screen-guard">
@@ -63,7 +85,7 @@ function WorkbenchRoute() {
     );
   }
 
-  if (!workbench.preview) {
+  if (!workbench.preview || !workbench.catalog) {
     return (
       <main className="screen-guard">
         <p>{workbenchCopy.loadingWorkbench}</p>
@@ -94,13 +116,11 @@ function WorkbenchRoute() {
           readOnly={readOnly}
           sending={workbench.sending}
           focusSignal={composerFocusSignal}
-          pendingAttentionTitle={workbench.pendingAttention?.title}
           contexts={composerContexts}
           onContextsChange={setComposerContexts}
           onLoadOlder={workbench.loadOlder}
           onSendMessage={workbench.sendMessage}
           onPauseTask={workbench.pauseTask}
-          onClearPendingAttention={workbench.clearPendingAttention}
           onUploadMaterial={async (file) => {
             const material = await workbench.uploadMaterial(file);
             setMaterialsDirty(true);
@@ -112,25 +132,23 @@ function WorkbenchRoute() {
       workspacePane={
         <WorkspacePane
           preview={workbench.preview}
-          jumpTarget={jumpTarget}
+          documentState={workbench.documentState}
+          reviewUnits={workbench.reviewUnits}
+          patchProposals={workbench.patchProposals}
           readOnly={readOnly}
           busy={busy}
           materialsDirty={materialsDirty}
           onMaterialsSeen={() => setMaterialsDirty(false)}
           onContextsChange={(updater) => setComposerContexts((current) => updater(current))}
           onReviewDecision={workbench.recordReviewDecision}
-          onSubmitAttention={workbench.submitAttention}
-          onDiscussAttention={(item) => {
-            workbench.discussAttention(item);
-            setComposerFocusSignal((current) => current + 1);
-          }}
-          onReviewAttention={workbench.reviewAttention}
-          onCreatePatch={workbench.createSectionPatch}
-          onEditSectionConversational={(block, text) =>
-            workbench.sendMessage(
-              workbenchCopy.doc.editSectionMessage(sectionDisplayTitle(block.section, block.title), text),
-            )
-          }
+          onAnswerAttention={workbench.answerAttention}
+          onRefreshAttention={workbench.refreshAttention}
+          onDocumentProductChange={workbench.selectDocumentProduct}
+          onDocumentModeChange={workbench.selectDocumentViewMode}
+          onDocumentNodeSelect={workbench.loadNode}
+          onDocumentNodePrefetch={workbench.prefetchNode}
+          onDocumentSearch={workbench.searchDocuments}
+          onSourceAnchor={addSourceAnchor}
           onUploadMaterial={async (file) => {
             const material = await workbench.uploadMaterial(file);
             setMaterialsDirty(true);

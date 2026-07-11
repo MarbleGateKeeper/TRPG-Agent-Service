@@ -1,6 +1,6 @@
 import { Paperclip, Send, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { workbenchCopy } from "../../copy";
+import { productTypeLabel, workbenchCopy } from "../../copy";
 import type { WorkbenchSendContext } from "../../state/useWorkbench";
 import type { MaterialItem } from "../../types";
 import { composePayload, type ComposerContext } from "./composerModel";
@@ -14,8 +14,6 @@ export interface ComposerProps {
   disabled?: boolean;
   readOnly?: boolean;
   focusSignal?: number;
-  pendingAttentionTitle?: string;
-  onClearPendingAttention?: () => void;
   onSubmit: (text: string, ctx: WorkbenchSendContext) => Promise<void> | void;
   onUploadMaterial: (file: File) => Promise<MaterialItem>;
 }
@@ -27,8 +25,6 @@ export default function Composer({
   disabled = false,
   readOnly = false,
   focusSignal = 0,
-  pendingAttentionTitle = "",
-  onClearPendingAttention,
   onSubmit,
   onUploadMaterial,
 }: ComposerProps) {
@@ -102,21 +98,6 @@ export default function Composer({
         void submit();
       }}
     >
-      {pendingAttentionTitle && (
-        <div className="context-chips attention-context">
-          <span className="context-chip">
-            {workbenchCopy.chat.contextAttention(pendingAttentionTitle)}
-            <button
-              type="button"
-              aria-label={workbenchCopy.chat.removeContext}
-              title={workbenchCopy.chat.removeContext}
-              onClick={onClearPendingAttention}
-            >
-              <X aria-hidden="true" size={14} />
-            </button>
-          </span>
-        </div>
-      )}
       {contexts.length > 0 && (
         <div className="context-chips">
           {contexts.map((context, index) => (
@@ -183,13 +164,10 @@ export default function Composer({
 }
 
 function contextLabel(context: ComposerContext): string {
-  if (context.kind === "section") {
-    return workbenchCopy.chat.contextSection(context.title);
-  }
   if (context.kind === "material") {
     return workbenchCopy.chat.contextMaterial(context.title);
   }
-  return workbenchCopy.chat.contextReview(context.title);
+  return `${productTypeLabel(context.anchor.productType)} · ${context.title}`;
 }
 
 function maxComposerHeight(): number {

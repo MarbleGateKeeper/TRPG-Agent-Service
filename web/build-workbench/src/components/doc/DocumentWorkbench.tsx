@@ -1,0 +1,241 @@
+import { BookOpen, Inbox, ListTree, Network, RefreshCcw, Search, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import type {
+  DocumentNode,
+  DocumentSearchPage,
+  ProductType,
+  ReviewUnit,
+  SourceAnchor,
+  WorkbenchPreview,
+} from "../../types.ts";
+import type { DocumentResourceState } from "./documentState.ts";
+import { nodeCacheKey, selectedProduct } from "./documentState.ts";
+import DocumentOutline from "./DocumentOutline.tsx";
+import DecisionDrawer from "./DecisionDrawer.tsx";
+import RendererRegistry from "./renderers/RendererRegistry.tsx";
+
+export interface DocumentWorkbenchProps {
+  shell: WorkbenchPreview;
+  documentState: DocumentResourceState;
+  readOnly?: boolean;
+  busy?: boolean;
+  onProductChange: (productType: ProductType) => void;
+  onModeChange: (viewMode: "reading" | "structure") => void;
+  onNodeSelect: (productType: ProductType, nodeId: string) => Promise<DocumentNode> | DocumentNode | void;
+  onNodePrefetch?: (productType: ProductType, nodeId: string) => Promise<DocumentNode> | DocumentNode | void;
+  onSearch: (productType: ProductType, query: string) => Promise<DocumentSearchPage>;
+  onAnchor?: (anchor: SourceAnchor, title: string, intent: "discussion" | "change-request") => void;
+  onOpenDecisions?: () => void;
+  onAnswerAttention: (
+    attentionId: string,
+    request: { selectedOptionIds: string[]; customText?: string; expectedSourceHash: string },
+  ) => Promise<unknown>;
+  onRefreshAttention: () => Promise<unknown>;
+  onReviewDecision: (review: ReviewUnit, decision: "accepted" | "rejected", idempotencyKey: string) => Promise<void> | void;
+}
+
+export default function DocumentWorkbench({
+  documentState,
+  readOnly = false,
+  busy = false,
+  onProductChange,
+  onModeChange,
+  onNodeSelect,
+  onNodePrefetch,
+  onSearch,
+  onAnchor,
+  onOpenDecisions,
+  onAnswerAttention,
+  onRefreshAttention,
+  onReviewDecision,
+}: DocumentWorkbenchProps) {
+  const [query, setQuery] = useState("");
+  const [searchPage, setSearchPage] = useState<DocumentSearchPage | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [decisionOpen, setDecisionOpen] = useState(false);
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const decisionOpenerRef = useRef<HTMLButtonElement | null>(null);
+  const outlineOpenerRef = useRef<HTMLButtonElement | null>(null);
+  const closeDecisions = useCallback(() => setDecisionOpen(false), []);
+  const closeOutline = useCallback(() => setOutlineOpen(false), []);
+  const catalog = documentState.catalog;
+  const product = catalog ? selectedProduct(catalog, documentState.activeProductType) : undefined;
+  const productType = product?.productType ?? null;
+  const visibleOutline = useMemo(() => {
+    if (!product) return [];
+    const matching = product.outline.filter((node) => documentState.viewMode === "reading"
+      ? node.renderer === "reading" || node.renderer === "prose"
+      : node.renderer !== "reading" && node.renderer !== "prose");
+    return matching.length > 0 ? matching : product.outline;
+  }, [documentState.viewMode, product]);
+  const activeNodeIsVisible = visibleOutline.some((node) => node.id === documentState.activeNodeId)
+    || searchPage?.results.some((result) => result.nodeId === documentState.activeNodeId);
+  const activeNodeId = activeNodeIsVisible
+    ? documentState.activeNodeId
+    : visibleOutline.find((node) => node.hasBody)?.id ?? null;
+  const key = productType && activeNodeId ? nodeCacheKey(productType, activeNodeId) : null;
+  const node = key ? documentState.nodes[key] ?? null : null;
+  const nodeError = key ? documentState.nodeErrors[key] ?? "" : "";
+
+  useEffect(() => {
+    if (!productType || !activeNodeId || node || nodeError) return;
+    void Promise.resolve(onNodeSelect(productType, activeNodeId)).catch(() => undefined);
+  }, [activeNodeId, node, nodeError, onNodeSelect, productType]);
+
+  useEffect(() => {
+    const normalized = query.trim();
+    if (!productType || !normalized) {
+      setSearchPage(null);
+      setSearching(false);
+      return;
+    }
+    let active = true;
+    setSearching(true);
+    const timer = window.setTimeout(() => {
+      void onSearch(productType, normalized).then(
+        (page) => {
+          if (active) setSearchPage(page);
+        },
+        () => {
+          if (active) setSearchPage({ results: [], nextCursor: null });
+        },
+      ).finally(() => {
+        if (active) setSearching(false);
+      });
+    }, 200);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [onSearch, productType, query]);
+
+  useEffect(() => {
+    if (!node || !productType || !onNodePrefetch) return;
+    const index = visibleOutline.findIndex((item) => item.id === node.id);
+    const neighbors = [visibleOutline[index - 1], visibleOutline[index + 1]].filter(
+      (item): item is NonNullable<typeof item> => Boolean(item?.hasBody),
+    );
+    for (const neighbor of neighbors) {
+      if (!documentState.nodes[nodeCacheKey(productType, neighbor.id)]) {
+        void Promise.resolve(onNodePrefetch(productType, neighbor.id)).catch(() => undefined);
+      }
+    }
+  }, [documentState.nodes, node, onNodePrefetch, productType, visibleOutline]);
+
+  useEffect(() => {
+    if (!outlineOpen) return;
+    function handleEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") closeOutline();
+    }
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("keydown", handleEscape);
+      outlineOpenerRef.current?.focus();
+    };
+  }, [closeOutline, outlineOpen]);
+
+  if (!catalog || !product) {
+    return <p className="document-empty">当前还没有可阅读的制品。</p>;
+  }
+
+  function selectNode(nodeId: string) {
+    if (!productType) return;
+    void Promise.resolve(onNodeSelect(productType, nodeId)).catch(() => undefined);
+  }
+
+  function openDecisions() {
+    setDecisionOpen(true);
+    onOpenDecisions?.();
+  }
+
+  return (
+    <div className="document-workbench">
+      <header className="document-toolbar">
+        <div className="document-product-tabs" role="tablist" aria-label="制品">
+          {catalog.products.map((item) => (
+            <button
+              key={`${item.productType}:${item.sealedArtifactId ?? "draft"}`}
+              type="button"
+              role="tab"
+              aria-selected={item.productType === product.productType}
+              className={item.productType === product.productType ? "is-active" : ""}
+              onClick={() => onProductChange(item.productType)}
+            >
+              {item.title}
+            </button>
+          ))}
+        </div>
+        <div className="document-mode-switch" role="group" aria-label="文档模式">
+          <button type="button" className={documentState.viewMode === "reading" ? "is-active" : ""} onClick={() => onModeChange("reading")}>
+            <BookOpen aria-hidden="true" size={16} />阅读
+          </button>
+          <button type="button" className={documentState.viewMode === "structure" ? "is-active" : ""} onClick={() => onModeChange("structure")}>
+            <Network aria-hidden="true" size={16} />结构
+          </button>
+        </div>
+        <label className="document-search">
+          <Search aria-hidden="true" size={16} />
+          <span className="sr-only">搜索文档</span>
+          <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索文档" />
+        </label>
+        <button ref={outlineOpenerRef} type="button" className="document-outline-button" onClick={() => setOutlineOpen(true)}>
+          <ListTree aria-hidden="true" size={16} />目录
+        </button>
+        <button ref={decisionOpenerRef} type="button" className="document-decisions-button" onClick={openDecisions}>
+          <Inbox aria-hidden="true" size={16} />待你拍板
+          {catalog.attentionCount > 0 && <span>{catalog.attentionCount}</span>}
+        </button>
+      </header>
+      <div className="document-main">
+        <div className={`document-outline-sheet ${outlineOpen ? "is-open" : ""}`}>
+          <header><h2>{product.title}目录</h2><button type="button" aria-label="关闭目录" onClick={closeOutline}><X aria-hidden="true" size={18} /></button></header>
+          <DocumentOutline
+            title={product.title}
+            nodes={visibleOutline}
+            activeNodeId={activeNodeId}
+            searchResults={query.trim() && !searching ? searchPage?.results ?? [] : undefined}
+            onSelect={(nodeId) => { selectNode(nodeId); closeOutline(); }}
+          />
+        </div>
+        <main className="document-scroll" aria-live="polite">
+          {searching && <p className="document-loading">正在搜索...</p>}
+          {!searching && !node && !nodeError && activeNodeId && <p className="document-loading">正在读取正文...</p>}
+          {nodeError && (
+            <div className="document-error" role="alert">
+              <p>读取失败：{nodeError}</p>
+              <button type="button" onClick={() => activeNodeId && selectNode(activeNodeId)}><RefreshCcw aria-hidden="true" size={16} />重试</button>
+            </div>
+          )}
+          {node && (
+            <article className="document-node">
+              <header>
+                <div><span>{node.nodeKind}</span><h2>{node.title}</h2></div>
+                {(readOnly || node.capabilities.readOnlyReason) && <em title={node.capabilities.readOnlyReason}>只读</em>}
+              </header>
+              <RendererRegistry node={node} viewMode={documentState.viewMode} onAnchor={onAnchor} />
+            </article>
+          )}
+          {!activeNodeId && <p className="document-empty">当前模式没有可显示的节点。</p>}
+          {busy && <span className="document-busy" aria-live="polite">正在更新文档</span>}
+        </main>
+      </div>
+      <DecisionDrawer
+        open={decisionOpen}
+        openerRef={decisionOpenerRef}
+        attentionItems={documentState.attentionItems}
+        reviewUnits={documentState.reviewUnits}
+        busy={busy}
+        readOnly={readOnly}
+        onClose={closeDecisions}
+        onAnswer={onAnswerAttention}
+        onRefreshAttention={onRefreshAttention}
+        onReviewDecision={onReviewDecision}
+        onDiscussReview={(review) => {
+          onAnchor?.(review.anchor, review.title, "discussion");
+          closeDecisions();
+        }}
+      />
+    </div>
+  );
+}

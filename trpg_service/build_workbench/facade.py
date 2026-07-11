@@ -110,8 +110,10 @@ def service_error(result: dict) -> WorkbenchServiceError:
             "base_draft_not_found",
             "current_draft_not_found",
         }
+        else 410
+        if reason == "anchor_orphaned"
         else 409
-        if reason in {"material_in_use"}
+        if reason in {"material_in_use", "source_changed"}
         else 400
     )
     return WorkbenchServiceError(

@@ -7,35 +7,27 @@ import {
   canRejectPatch,
   dependencyLines,
   patchComparison,
+  pendingReviewUnits,
   readinessSummary,
   sealProductChoices,
-  unboundReviewBlocks,
 } from "./sealModel.ts";
 
-const linkedBlock = {
-  id: "block_locations",
-  productType: "scenario",
-  section: "locations",
-  title: "地点",
-  content: "玻璃穹顶",
-  draftRef: { draftId: "draft_1", draftType: "scenario", version: 2 },
-  sourceEventIds: [],
-};
-
-const linkedReview = {
+const pendingReview = {
   id: "rev_locations",
   productType: "scenario",
-  blockType: "locations",
-  required: true,
-  status: "shown",
-  draftId: "draft_1",
-  draftVersion: 2,
-  draftPath: ["locations"],
-  contentHash: "hash_1",
   title: "地点",
-  shownEventIds: [],
-  decisionEventIds: [],
-  decisions: [],
+  purpose: "section",
+  blockingLevel: "required",
+  anchor: {
+    productType: "scenario",
+    sourceKind: "draft-content",
+    sourceKey: "scenario:active-draft",
+    jsonPointer: "/locations",
+    revision: { contentHash: "a".repeat(64) },
+  },
+  currentContentHash: "a".repeat(64),
+  effectiveStatus: "pending",
+  history: [],
 };
 
 test("readinessSummary separates confirmed counts, blockers, and warnings", () => {
@@ -47,7 +39,7 @@ test("readinessSummary separates confirmed counts, blockers, and warnings", () =
       { reason: "playability_warning", severity: "warning" },
       { reason: "missing_semantic_gate_report" },
     ],
-    counts: { confirmedReviewBlocks: 2, requiredReviewBlocks: 5 },
+    counts: { confirmedReviewUnits: 2, requiredReviewUnits: 5 },
     materials: {},
   });
 
@@ -59,16 +51,13 @@ test("readinessSummary separates confirmed counts, blockers, and warnings", () =
   });
 });
 
-test("unboundReviewBlocks excludes review blocks that belong to visible sections", () => {
-  const looseReview = {
-    ...linkedReview,
-    id: "rev_loose",
-    draftPath: ["beats"],
-    blockType: "beats",
-  };
+test("pendingReviewUnits excludes only confirmed review units", () => {
+  const confirmed = { ...pendingReview, id: "rev_confirmed", effectiveStatus: "confirmed" };
+  const stale = { ...pendingReview, id: "rev_stale", effectiveStatus: "stale" };
 
-  assert.deepEqual(unboundReviewBlocks([linkedReview, looseReview], [linkedBlock]).map((review) => review.id), [
-    "rev_loose",
+  assert.deepEqual(pendingReviewUnits([pendingReview, confirmed, stale]).map((review) => review.id), [
+    "rev_locations",
+    "rev_stale",
   ]);
 });
 

@@ -12,7 +12,7 @@ TRACKED_TOP_LEVEL_PATHS = (
 )
 
 TRACKED_WORKBENCH_PATHS = (
-    "reviewBlocks",
+    "reviewEvents",
     "patchProposals",
     "materials",
     "messageAttachments",

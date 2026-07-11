@@ -23,15 +23,19 @@ def test_prompt_view_includes_workbench_summary():
                     {"reason": "sixth_reason_should_be_omitted"},
                 ],
             },
-            "reviewBlocks": [
+            "reviewEvents": [
                 {
-                    "id": "rb:scenario:premise",
-                    "status": "accepted",
+                    "eventId": "review-event-1",
+                    "reviewUnitId": "ru:scenario:premise",
+                    "kind": "accepted",
+                    "contentHash": "a" * 64,
                     "content": "hidden",
                 },
                 {
-                    "id": "rb:scenario:scenes",
-                    "status": "pending",
+                    "eventId": "review-event-2",
+                    "reviewUnitId": "ru:scenario:scenes",
+                    "kind": "shown",
+                    "contentHash": "b" * 64,
                     "draftPath": ["content", "scenes"],
                 },
             ],
@@ -39,8 +43,20 @@ def test_prompt_view_includes_workbench_summary():
                 {
                     "id": "patch_1",
                     "status": "drafted",
-                    "reviewBlockId": "rb:scenario:premise",
-                    "authorEditedMarkdown": "hidden edit",
+                    "sourceAnchor": {
+                        "productType": "scenario",
+                        "sourceKind": "draft-content",
+                        "sourceKey": "scenario:active-draft",
+                        "jsonPointer": "/premise",
+                        "revision": {
+                            "sourceRecordId": "draft_scn_1",
+                            "draftVersion": 1,
+                            "contentHash": "a" * 64,
+                        },
+                    },
+                    "baseJsonPointer": "/premise",
+                    "baseContentHash": "a" * 64,
+                    "authorEditedText": "hidden edit",
                 }
             ],
             "materials": [
@@ -74,15 +90,37 @@ def test_prompt_view_includes_workbench_summary():
                 "unconfirmed_required_review_block",
             ],
         },
-        "reviewBlocks": [
-            {"id": "rb:scenario:premise", "status": "accepted"},
-            {"id": "rb:scenario:scenes", "status": "pending"},
+        "reviewEvents": [
+            {
+                "eventId": "review-event-1",
+                "reviewUnitId": "ru:scenario:premise",
+                "kind": "accepted",
+                "contentHash": "a" * 64,
+            },
+            {
+                "eventId": "review-event-2",
+                "reviewUnitId": "ru:scenario:scenes",
+                "kind": "shown",
+                "contentHash": "b" * 64,
+            },
         ],
         "patchProposals": [
             {
                 "id": "patch_1",
                 "status": "drafted",
-                "reviewBlockId": "rb:scenario:premise",
+                "sourceAnchor": {
+                    "productType": "scenario",
+                    "sourceKind": "draft-content",
+                    "sourceKey": "scenario:active-draft",
+                    "jsonPointer": "/premise",
+                    "revision": {
+                        "sourceRecordId": "draft_scn_1",
+                        "draftVersion": 1,
+                        "contentHash": "a" * 64,
+                    },
+                },
+                "baseJsonPointer": "/premise",
+                "baseContentHash": "a" * 64,
             }
         ],
         "materials": {
@@ -105,9 +143,9 @@ def test_prompt_view_includes_workbench_summary():
     rendered = str(view)
     assert "ownerToken" not in rendered
     assert "bw_secret_owner" not in rendered
-    assert "authorEditedMarkdown" not in rendered
+    assert "authorEditedText" not in rendered
     assert "hidden edit" not in rendered
-    assert "content" not in rendered
+    assert "'content': 'hidden'" not in rendered
     assert "C:/secret/path.txt" not in rendered
 
 

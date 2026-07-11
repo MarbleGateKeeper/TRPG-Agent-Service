@@ -4,19 +4,20 @@ import uuid
 from copy import deepcopy
 from datetime import UTC, datetime
 
-from trpg_service.build_workbench.review_blocks import (
-    record_review_block_decision,
-    record_review_block_shown,
+from trpg_service.build_workbench.document_contracts import (
+    DocumentContractError,
+    canonical_content_hash,
+    normalize_source_anchor,
+    resolve_anchor_value,
 )
+from trpg_service.build_workbench.review_units import ReviewLedger
 from trpg_service.build_workbench.workspace_view import (
-    current_review_blocks,
     latest_product_drafts,
     patch_proposals,
 )
 from trpg_service.stage_sessions.workspace_state import (
     append_draft,
     build_workbench,
-    draft_versions,
     runtime_context,
 )
 
@@ -34,40 +35,54 @@ PROTECTED_CONTENT_ROOTS = {
 
 def create_patch_proposal(
     workspace,
-    review_block_id,
-    author_edited_markdown,
+    source_anchor,
+    author_edited_text,
     *,
     author_id=None,
 ) -> dict:
     workspace = workspace if isinstance(workspace, dict) else {}
-    block = _current_review_block(workspace, review_block_id)
-    if block is None:
+    try:
+        anchor = normalize_source_anchor(source_anchor)
+    except DocumentContractError as exc:
         return {
             "ok": False,
-            "reason": "review_block_not_found",
-            "reviewBlockId": review_block_id,
+            "reason": str(exc),
         }
-    draft = _draft_by_id(workspace, block.get("draftId"))
+    if anchor["sourceKind"] != "draft-content":
+        return {"ok": False, "reason": "source_anchor_not_patchable"}
+    draft = _draft_for_anchor(workspace, anchor)
     if draft is None:
         return {
             "ok": False,
             "reason": "base_draft_not_found",
-            "reviewBlockId": review_block_id,
-            "baseDraftId": block.get("draftId"),
+            "sourceAnchor": anchor,
         }
-    rendered = _value_at_path(draft.get("content"), block.get("draftPath"))
+    resolved = resolve_anchor_value(draft.get("content"), anchor)
+    if resolved.get("ok") is not True:
+        return {
+            "ok": False,
+            "reason": "anchor_orphaned",
+            "sourceAnchor": anchor,
+            **({"parent": resolved["parent"]} if "parent" in resolved else {}),
+        }
+    pointer = resolved.get("jsonPointer") or anchor.get("jsonPointer")
+    if not isinstance(pointer, str) or not pointer:
+        return {"ok": False, "reason": "source_anchor_not_patchable"}
+    rendered = resolved["value"]
+    current_hash = canonical_content_hash(rendered)
+    if current_hash != anchor["revision"]["contentHash"]:
+        return {"ok": False, "reason": "source_changed", "sourceAnchor": anchor}
     proposal = {
         "id": _new_id("patch"),
-        "reviewBlockId": block["id"],
-        "productType": block.get("productType"),
-        "blockType": block.get("blockType"),
-        "baseDraftId": block.get("draftId"),
-        "baseDraftVersion": block.get("draftVersion"),
-        "baseDraftPath": deepcopy(block.get("draftPath")),
-        "baseContentHash": block.get("contentHash"),
+        "sourceAnchor": anchor,
+        "productType": anchor["productType"],
+        "baseDraftId": draft.get("id"),
+        "baseDraftVersion": draft.get("version"),
+        "baseJsonPointer": pointer,
+        "baseContentHash": current_hash,
         "originalRenderedContent": deepcopy(rendered),
-        "originalMarkdown": rendered if isinstance(rendered, str) else None,
-        "authorEditedMarkdown": author_edited_markdown,
+        "originalText": rendered if isinstance(rendered, str) else None,
+        "authorEditedText": author_edited_text,
         "authorId": _author_id(workspace, author_id),
         "status": "drafted",
         "history": [
@@ -122,23 +137,35 @@ def validate_patch_proposal(workspace, proposal_id) -> dict:
             "proposalId": proposal_id,
             "productType": proposal.get("productType"),
         }
-    base_version = proposal.get("baseDraftVersion")
-    current_version = _version(draft)
-    if current_version != base_version:
+    resolved = _resolved_proposal_anchor(draft, proposal)
+    if resolved.get("ok") is not True:
         proposal["status"] = "stale"
         proposal["validation"] = {
             "ok": False,
-            "reason": "stale_patch_base",
-            "baseDraftVersion": base_version,
-            "currentDraftVersion": current_version,
+            "reason": resolved.get("reason", "anchor_orphaned"),
         }
         _append_history(proposal, "stale")
         return {
             "ok": False,
-            "reason": "stale_patch_base",
+            "reason": resolved.get("reason", "anchor_orphaned"),
             "proposalId": proposal_id,
-            "baseDraftVersion": base_version,
-            "currentDraftVersion": current_version,
+        }
+    current_hash = canonical_content_hash(resolved["value"])
+    if current_hash != proposal.get("baseContentHash"):
+        proposal["status"] = "stale"
+        proposal["validation"] = {
+            "ok": False,
+            "reason": "source_changed",
+            "expectedContentHash": proposal.get("baseContentHash"),
+            "currentContentHash": current_hash,
+        }
+        _append_history(proposal, "stale")
+        return {
+            "ok": False,
+            "reason": "source_changed",
+            "proposalId": proposal_id,
+            "expectedContentHash": proposal.get("baseContentHash"),
+            "currentContentHash": current_hash,
         }
     ops = proposal.get("structuredPatch")
     if not isinstance(ops, list):
@@ -170,7 +197,7 @@ def validate_patch_proposal(workspace, proposal_id) -> dict:
     }
 
 
-def apply_patch_proposal(workspace, proposal_id) -> dict:
+def apply_patch_proposal(workspace, proposal_id, *, expected_base_hash) -> dict:
     proposal = _find_proposal(workspace, proposal_id)
     if proposal is None:
         return {"ok": False, "reason": "patch_proposal_not_found", "proposalId": proposal_id}
@@ -181,48 +208,73 @@ def apply_patch_proposal(workspace, proposal_id) -> dict:
             "proposalId": proposal_id,
             "status": proposal.get("status"),
         }
-    validation = validate_patch_proposal(workspace, proposal_id)
+    if (
+        not isinstance(expected_base_hash, str)
+        or expected_base_hash != proposal.get("baseContentHash")
+    ):
+        return {
+            "ok": False,
+            "reason": "source_changed",
+            "proposalId": proposal_id,
+        }
+
+    working = deepcopy(workspace)
+    working_proposal = _find_proposal(working, proposal_id)
+    validation = validate_patch_proposal(working, proposal_id)
     if validation.get("ok") is not True:
         return validation
-    draft = _current_draft(workspace, proposal)
+    draft = _current_draft(working, working_proposal)
     if draft is None:
         return {
             "ok": False,
             "reason": "current_draft_not_found",
             "proposalId": proposal_id,
-            "productType": proposal.get("productType"),
+            "productType": working_proposal.get("productType"),
         }
     content = deepcopy(draft.get("content"))
-    for op in proposal.get("structuredPatch", []):
+    for op in working_proposal.get("structuredPatch", []):
         apply_error = _try_apply_operation(content, op)
         if apply_error is not None:
-            return _validation_failed(proposal, **apply_error)
-    new_draft = append_draft(workspace, _new_draft(draft, content))
+            return _validation_failed(working_proposal, **apply_error)
+    if content == draft.get("content"):
+        return {
+            "ok": False,
+            "reason": "no_content_change",
+            "proposalId": proposal_id,
+        }
+
+    new_draft = append_draft(working, _new_draft(draft, content))
     event_id = _new_id("evt_patch_applied")
-    proposal["status"] = "applied"
-    proposal["appliedDraftId"] = new_draft["id"]
-    proposal["appliedDraftVersion"] = new_draft["version"]
-    proposal["appliedEventId"] = event_id
-    proposal["appliedAt"] = _now()
-    _append_history(proposal, "applied", event_id=event_id)
-    record_review_block_shown(
-        workspace,
-        proposal.get("reviewBlockId"),
-        event_id,
+    working_proposal["status"] = "applied"
+    working_proposal["appliedDraftId"] = new_draft["id"]
+    working_proposal["appliedDraftVersion"] = new_draft["version"]
+    working_proposal["appliedEventId"] = event_id
+    working_proposal["appliedAt"] = _now()
+    _append_history(working_proposal, "applied", event_id=event_id)
+
+    ledger = ReviewLedger(working)
+    unit = _review_unit_for_proposal(ledger, working_proposal)
+    if unit is None:
+        return {
+            "ok": False,
+            "reason": "review_unit_not_found",
+            "proposalId": proposal_id,
+        }
+    ledger.record_applied_author_edit(
+        unit["id"],
+        unit["currentContentHash"],
+        working_proposal.get("authorId"),
+        event_id=event_id,
+        note="Exact author edit applied.",
     )
-    record_review_block_decision(
-        workspace,
-        proposal.get("reviewBlockId"),
-        "edited",
-        "Patch proposal applied.",
-        event_id,
-        proposal.get("authorId"),
-    )
+    workspace.clear()
+    workspace.update(working)
     return {
         "ok": True,
         "proposalId": proposal_id,
         "draftId": new_draft["id"],
         "draftVersion": new_draft["version"],
+        "reviewUnitId": unit["id"],
     }
 
 
@@ -251,13 +303,6 @@ def _terminal_status_error(proposal: dict) -> dict | None:
         "proposalId": proposal.get("id"),
         "status": status,
     }
-
-
-def _current_review_block(workspace: dict, review_block_id) -> dict | None:
-    for block in current_review_blocks(workspace):
-        if block.get("id") == review_block_id:
-            return block
-    return None
 
 
 def _find_proposal(workspace, proposal_id) -> dict | None:
@@ -298,8 +343,9 @@ def _validate_operation(content: dict, op: dict, proposal: dict) -> dict | None:
         return {"reason": "patch_path_outside_content_root", "path": path}
     if tokens[0] in PROTECTED_CONTENT_ROOTS or any(token in {".", ".."} for token in tokens):
         return {"reason": "patch_path_outside_content_root", "path": path}
-    if not _path_starts_with_base(tokens, proposal.get("baseDraftPath")):
-        return {"reason": "patch_path_outside_review_block", "path": path}
+    base_tokens = _json_pointer_tokens(proposal.get("baseJsonPointer"))
+    if base_tokens is None or not _path_starts_with_base(tokens, base_tokens):
+        return {"reason": "patch_path_outside_source_anchor", "path": path}
     if operation in {"add", "replace"} and "value" not in op:
         return {"reason": "missing_patch_value", "path": path, "op": operation}
     if operation in {"replace", "remove"} and not _path_exists(content, tokens):
@@ -471,17 +517,61 @@ def _json_pointer_tokens(path) -> list[str] | None:
 
 
 def _current_draft(workspace: dict, proposal: dict) -> dict | None:
-    product_type = proposal.get("productType")
+    anchor = proposal.get("sourceAnchor")
+    if not isinstance(anchor, dict):
+        return None
+    return _draft_for_anchor(workspace, anchor)
+
+
+def _draft_for_anchor(workspace: dict, anchor: dict) -> dict | None:
+    product_type = anchor.get("productType")
     if not isinstance(product_type, str):
+        return None
+    if anchor.get("sourceKey") != f"{product_type}:active-draft":
         return None
     return latest_product_drafts(workspace).get(product_type)
 
 
-def _draft_by_id(workspace: dict, draft_id) -> dict | None:
-    for draft in draft_versions(workspace):
-        if isinstance(draft, dict) and draft.get("id") == draft_id:
-            return draft
-    return None
+def _resolved_proposal_anchor(draft: dict, proposal: dict) -> dict:
+    anchor = proposal.get("sourceAnchor")
+    if not isinstance(anchor, dict):
+        return {"ok": False, "reason": "invalid_source_anchor"}
+    try:
+        return resolve_anchor_value(draft.get("content"), anchor)
+    except DocumentContractError:
+        return {"ok": False, "reason": "invalid_source_anchor"}
+
+
+def _review_unit_for_proposal(ledger: ReviewLedger, proposal: dict) -> dict | None:
+    anchor = proposal.get("sourceAnchor")
+    if not isinstance(anchor, dict):
+        return None
+    target_pointer = proposal.get("baseJsonPointer")
+    target_semantic_id = anchor.get("semanticId")
+    candidates: list[tuple[int, dict]] = []
+    for unit in ledger.units(proposal.get("productType")):
+        unit_anchor = unit.get("anchor")
+        if not isinstance(unit_anchor, dict):
+            continue
+        if unit_anchor.get("sourceKey") != anchor.get("sourceKey"):
+            continue
+        unit_semantic_id = unit_anchor.get("semanticId")
+        if (
+            isinstance(target_semantic_id, str)
+            and unit_semantic_id == target_semantic_id
+        ):
+            candidates.append((10_000, unit))
+            continue
+        unit_pointer = unit_anchor.get("jsonPointer")
+        if not isinstance(target_pointer, str) or not isinstance(unit_pointer, str):
+            continue
+        if target_pointer == unit_pointer or target_pointer.startswith(
+            f"{unit_pointer}/"
+        ):
+            candidates.append((len(unit_pointer), unit))
+    if not candidates:
+        return None
+    return max(candidates, key=lambda item: item[0])[1]
 
 
 def _new_draft(base: dict, content: dict) -> dict:
@@ -499,27 +589,10 @@ def _new_draft(base: dict, content: dict) -> dict:
     return draft
 
 
-def _path_starts_with_base(tokens: list[str], base_path) -> bool:
-    if not isinstance(base_path, list) or not base_path:
+def _path_starts_with_base(tokens: list[str], base_tokens) -> bool:
+    if not isinstance(base_tokens, list) or not base_tokens:
         return False
-    base_tokens = [str(item) for item in base_path]
-    return tokens[: len(base_tokens)] == base_tokens
-
-
-def _value_at_path(value, path):
-    current = value
-    if not isinstance(path, list):
-        return None
-    for item in path:
-        if isinstance(current, dict):
-            current = current.get(item)
-        elif isinstance(current, list) and isinstance(item, int):
-            if item < 0 or item >= len(current):
-                return None
-            current = current[item]
-        else:
-            return None
-    return current
+    return tokens[: len(base_tokens)] == [str(item) for item in base_tokens]
 
 
 def _author_id(workspace: dict, explicit) -> str | None:

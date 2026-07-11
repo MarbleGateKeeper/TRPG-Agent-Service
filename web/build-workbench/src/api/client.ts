@@ -32,6 +32,25 @@ export async function fetchJson<T>(url: string, init: RequestInit = {}): Promise
   return (await response.json()) as T;
 }
 
+export async function fetchJsonResponse<T>(
+  url: string,
+  init: RequestInit = {},
+): Promise<{ data: T | undefined; response: Response }> {
+  const response = await fetch(url, {
+    ...init,
+    credentials: "same-origin",
+    headers: jsonHeaders(init.headers),
+  });
+
+  if (response.status === 304) {
+    return { data: undefined, response };
+  }
+  if (!response.ok) {
+    throw new ApiRequestError(await apiErrorDetail(response, url), response);
+  }
+  return { data: (await response.json()) as T, response };
+}
+
 export async function postJson<T>(url: string, payload: unknown): Promise<T> {
   return fetchJson<T>(url, {
     method: "POST",

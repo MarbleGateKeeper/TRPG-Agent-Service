@@ -1,6 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+
+import {
+  answerAttention as submitAttentionAnswer,
+  fetchAttentionItems,
+  type AttentionAnswerRequest,
+} from "../api/attention.ts";
+import { ApiRequestError, consumeOwnerTokenFromUrl } from "../api/client.ts";
 import { fetchConversation } from "../api/conversation.ts";
-import { ApiRequestError } from "../api/client.ts";
+import {
+  documentNodeClient,
+  fetchDocumentCatalog,
+  searchDocumentNodes,
+} from "../api/documents.ts";
 import {
   attachWorkbenchMaterialToMessage,
   deselectWorkbenchMaterial,
@@ -11,74 +22,77 @@ import {
 import { fetchWorkbenchReadiness, loadWorkbenchPreview } from "../api/preview.ts";
 import {
   applyPatchProposal,
-  createPatchProposal,
+  fetchPatchProposals,
+  fetchReviewUnits,
   mapPatchProposalViaAi,
-  recordReviewBlockDecision,
-  recordReviewBlockShown,
+  recordReviewUnitDecision,
   rejectPatchProposal,
   validatePatchProposal,
 } from "../api/reviews.ts";
 import { sealWorkbench } from "../api/seal.ts";
-import { pauseWorkbenchTask, sendWorkbenchMessage, type SendMessagePayload } from "../api/turns.ts";
 import {
-  attentionRefForRequest,
-  attentionReviewAction,
-  pendingAttentionAfterAccepted,
-  type AttentionSubmission,
-} from "../components/doc/attentionModel.ts";
+  pauseWorkbenchTask,
+  sendWorkbenchMessage,
+  type SendMessagePayload,
+} from "../api/turns.ts";
 import type {
-  AttentionItem,
-  AttentionRef,
   ConversationEntry,
-  MaterialItem,
   ConversationPage,
+  DocumentNode,
+  DocumentSearchPage,
+  MaterialItem,
+  PatchProposal,
   ProductType,
   Readiness,
-  ReviewDecisionLabel,
-  SelectedOption,
-  TaskView,
+  ReviewUnit,
+  SourceAnchor,
   WorkbenchPreview,
-} from "../types";
+} from "../types.ts";
+import {
+  initialDocumentState,
+  invalidationForReviewDecision,
+  reduceDocumentState,
+  type DocumentResourceState,
+} from "../components/doc/documentState.ts";
 import { useTurnPolling } from "./useTurnPolling.ts";
 
 export interface WorkbenchSendContext {
-  selectedReviewBlockId?: string;
-  selectedPatchProposalId?: string;
+  intent?: "discussion" | "change-request";
+  sourceAnchors?: SourceAnchor[];
   selectedMaterialIds?: string[];
-  selectedOption?: SelectedOption;
-  attentionRef?: AttentionRef;
-}
-
-export interface PendingAttention {
-  attentionRef: AttentionRef;
-  title: string;
 }
 
 export interface WorkbenchState {
   preview: WorkbenchPreview | null;
+  documentState: DocumentResourceState;
+  catalog: DocumentResourceState["catalog"];
+  attentionItems: DocumentResourceState["attentionItems"];
+  reviewUnits: DocumentResourceState["reviewUnits"];
+  patchProposals: PatchProposal[];
   conversation: ConversationPage;
   activeRootTurnId: string | null;
-  pendingAttention: PendingAttention | null;
   sending: boolean;
   operationError: string;
   polling: ReturnType<typeof useTurnPolling>;
-  loadAll: () => Promise<WorkbenchPreview>;
+  loadNode: (productType: ProductType, nodeId: string) => Promise<DocumentNode>;
+  prefetchNode: (productType: ProductType, nodeId: string) => Promise<DocumentNode>;
+  searchDocuments: (productType: ProductType, query: string) => Promise<DocumentSearchPage>;
+  selectDocumentProduct: (productType: ProductType) => void;
+  selectDocumentViewMode: (viewMode: "reading" | "structure") => void;
+  selectDocumentNode: (productType: ProductType, nodeId: string) => void;
   loadOlder: () => Promise<void>;
   sendMessage: (text: string, ctx?: WorkbenchSendContext) => Promise<void>;
-  submitAttention: (submission: AttentionSubmission) => Promise<void>;
-  discussAttention: (item: AttentionItem) => void;
-  reviewAttention: (
-    item: AttentionItem,
-    decision: Extract<ReviewDecisionLabel, "accepted" | "edited" | "rejected">,
-  ) => Promise<void>;
-  clearPendingAttention: () => void;
+  answerAttention: (
+    attentionId: string,
+    request: AttentionAnswerRequest,
+  ) => Promise<{ rootTurnId: string; acceptedAt: string }>;
+  refreshAttention: () => Promise<import("../types.ts").AttentionItem[]>;
   pauseTask: (rootTurnId: string) => Promise<void>;
   recordReviewDecision: (
-    reviewBlockId: string,
-    decision: Extract<ReviewDecisionLabel, "accepted" | "edited" | "rejected">,
-    productType?: ProductType,
+    review: ReviewUnit,
+    decision: "accepted" | "rejected",
+    idempotencyKey?: string,
   ) => Promise<void>;
-  createSectionPatch: (reviewBlockId: string, authorEditedMarkdown: string, productType?: ProductType) => Promise<void>;
   uploadMaterial: (file: File) => Promise<MaterialItem>;
   registerUrlMaterial: (url: string) => Promise<MaterialItem>;
   attachMaterial: (materialId: string) => Promise<void>;
@@ -92,32 +106,114 @@ export interface WorkbenchState {
   clearOperationError: () => void;
 }
 
-const emptyConversation: ConversationPage = { entries: [], hasMore: false, activeTask: null };
+const emptyConversation: ConversationPage = {
+  entries: [],
+  hasMore: false,
+  activeTask: null,
+};
 
 export function useWorkbench(): WorkbenchState {
   const [preview, setPreview] = useState<WorkbenchPreview | null>(null);
+  const [documentState, dispatchDocument] = useReducer(
+    reduceDocumentState,
+    undefined,
+    initialDocumentState,
+  );
+  const [patchProposals, setPatchProposals] = useState<PatchProposal[]>([]);
   const [conversation, setConversation] = useState<ConversationPage>(emptyConversation);
   const [activeRootTurnId, setActiveRootTurnId] = useState<string | null>(null);
-  const [pendingAttention, setPendingAttention] = useState<PendingAttention | null>(null);
   const [sending, setSending] = useState(false);
   const [operationError, setOperationError] = useState("");
   const validatingPatchIds = useRef(new Set<string>());
   const readinessCache = useRef(new Map<ProductType, Readiness>());
 
-  const loadAll = useCallback(async (): Promise<WorkbenchPreview> => {
-    const [nextPreview, nextConversation] = await Promise.all([loadWorkbenchPreview(), fetchConversation()]);
+  const loadShell = useCallback(async (): Promise<WorkbenchPreview> => {
+    const nextPreview = await loadWorkbenchPreview();
     readinessCache.current.clear();
     readinessCache.current.set(nextPreview.readiness.productType, nextPreview.readiness);
     setPreview(nextPreview);
+    return nextPreview;
+  }, []);
+
+  const loadConversation = useCallback(async (): Promise<ConversationPage> => {
+    const nextConversation = await fetchConversation();
     setConversation(nextConversation);
     setActiveRootTurnId(nextConversation.activeTask?.rootTurnId ?? null);
-    setPendingAttention((current) => {
-      if (current && nextPreview.attentionItems.some((item) => item.sourceRef.id === current.attentionRef.id)) {
-        return current;
-      }
-      return pendingAttentionFrom(nextPreview, nextConversation);
-    });
-    return nextPreview;
+    return nextConversation;
+  }, []);
+
+  const loadCatalog = useCallback(async () => {
+    const catalog = await fetchDocumentCatalog();
+    dispatchDocument({ type: "catalog-loaded", catalog });
+    return catalog;
+  }, []);
+
+  const loadAttention = useCallback(async () => {
+    const attentionItems = await fetchAttentionItems();
+    dispatchDocument({ type: "attention-loaded", attentionItems });
+    return attentionItems;
+  }, []);
+
+  const loadReviewUnits = useCallback(async () => {
+    const reviewUnits = await fetchReviewUnits();
+    dispatchDocument({ type: "review-units-loaded", reviewUnits });
+    return reviewUnits;
+  }, []);
+
+  const loadPatchProposals = useCallback(async () => {
+    const proposals = await fetchPatchProposals();
+    setPatchProposals(proposals);
+    return proposals;
+  }, []);
+
+  const loadNode = useCallback(async (productType: ProductType, nodeId: string) => {
+    dispatchDocument({ type: "node-selected", productType, nodeId });
+    try {
+      const node = await documentNodeClient.read(productType, nodeId);
+      dispatchDocument({ type: "node-loaded", productType, node });
+      return node;
+    } catch (error) {
+      dispatchDocument({
+        type: "node-failed",
+        productType,
+        nodeId,
+        error: errorText(error),
+      });
+      throw error;
+    }
+  }, []);
+
+  const prefetchNode = useCallback(async (productType: ProductType, nodeId: string) => {
+    try {
+      const node = await documentNodeClient.read(productType, nodeId);
+      dispatchDocument({ type: "node-loaded", productType, node });
+      return node;
+    } catch (error) {
+      dispatchDocument({
+        type: "node-failed",
+        productType,
+        nodeId,
+        error: errorText(error),
+      });
+      throw error;
+    }
+  }, []);
+
+  const searchDocuments = useCallback(
+    (productType: ProductType, query: string) => searchDocumentNodes(productType, query),
+    [],
+  );
+
+  const selectDocumentProduct = useCallback((productType: ProductType) => {
+    dispatchDocument({ type: "product-selected", productType });
+  }, []);
+
+  const selectDocumentViewMode = useCallback((viewMode: "reading" | "structure") => {
+    dispatchDocument({ type: "view-mode-selected", viewMode });
+  }, []);
+
+  const selectDocumentNode = useCallback((productType: ProductType, nodeId: string) => {
+    dispatchDocument({ type: "node-selected", productType, nodeId });
   }, []);
 
   const readinessFor = useCallback(async (productType: ProductType): Promise<Readiness> => {
@@ -130,12 +226,8 @@ export function useWorkbench(): WorkbenchState {
     return nextReadiness;
   }, []);
 
-  const validateMappedProposals = useCallback(async (nextPreview: WorkbenchPreview) => {
-    const mapped = nextPreview.ledgers.patchProposals.filter((proposal) => proposal.status === "mapped");
-    if (mapped.length === 0) {
-      return;
-    }
-
+  const validateMappedProposals = useCallback(async (proposals: PatchProposal[]) => {
+    const mapped = proposals.filter((proposal) => proposal.status === "mapped");
     await Promise.all(
       mapped.map(async (proposal) => {
         if (validatingPatchIds.current.has(proposal.id)) {
@@ -145,7 +237,9 @@ export function useWorkbench(): WorkbenchState {
         try {
           await validatePatchProposal(proposal.id, proposal.productType);
         } catch {
-          // The proposal remains visible in C4 SealTab for manual handling.
+          // The proposal remains visible for manual handling.
+        } finally {
+          validatingPatchIds.current.delete(proposal.id);
         }
       }),
     );
@@ -156,7 +250,6 @@ export function useWorkbench(): WorkbenchState {
     if (!trimmed) {
       return;
     }
-
     setSending(true);
     setOperationError("");
     const localEntry: ConversationEntry = {
@@ -165,64 +258,76 @@ export function useWorkbench(): WorkbenchState {
       text: trimmed,
       createdAt: new Date().toISOString(),
     };
-    setConversation((current) => ({
-      ...current,
-      entries: [...current.entries, localEntry],
-    }));
-
+    setConversation((current) => ({ ...current, entries: [...current.entries, localEntry] }));
     try {
-      const attentionRef = attentionRefForRequest(ctx.attentionRef, pendingAttention);
       const payload: SendMessagePayload = {
         text: trimmed,
-        selectedReviewBlockId: ctx.selectedReviewBlockId,
-        selectedPatchProposalId: ctx.selectedPatchProposalId,
+        intent: ctx.intent,
+        sourceAnchors: ctx.sourceAnchors,
         selectedMaterialIds: ctx.selectedMaterialIds,
-        selectedOption: ctx.selectedOption,
-        attentionRef,
       };
       const accepted = await sendWorkbenchMessage(payload);
-      setPendingAttention((current) => pendingAttentionAfterAccepted(current, attentionRef));
       setActiveRootTurnId(accepted.rootTurnId);
       setConversation((current) => ({
         ...current,
         entries: current.entries.map((entry) =>
-          entry.id === localEntry.id ? { ...localEntry, rootTurnId: accepted.rootTurnId } : entry,
+          entry.id === localEntry.id
+            ? { ...localEntry, rootTurnId: accepted.rootTurnId }
+            : entry,
         ),
       }));
     } catch (error) {
-      await recoverAfterSendFailure(error, localEntry.id, setConversation, setActiveRootTurnId, setOperationError);
+      await recoverAfterSendFailure(
+        error,
+        localEntry.id,
+        setConversation,
+        setActiveRootTurnId,
+        setOperationError,
+      );
     } finally {
       setSending(false);
     }
-  }, [pendingAttention]);
-
-  const submitAttention = useCallback(
-    async (submission: AttentionSubmission) => {
-      await sendMessage(submission.text, {
-        selectedOption: submission.selectedOption,
-        attentionRef: submission.attentionRef,
-      });
-    },
-    [sendMessage],
-  );
-
-  const discussAttention = useCallback((item: AttentionItem) => {
-    setPendingAttention({ attentionRef: item.sourceRef, title: item.title });
   }, []);
 
-  const clearPendingAttention = useCallback(() => {
-    setPendingAttention(null);
-  }, []);
-
-  const handleTerminal = useCallback(
-    async (_task: TaskView) => {
-      const nextPreview = await loadAll();
-      await validateMappedProposals(nextPreview);
-      await loadAll();
-      setActiveRootTurnId(null);
+  const answerAttention = useCallback(
+    async (attentionId: string, request: AttentionAnswerRequest) => {
+      setOperationError("");
+      try {
+        const accepted = await submitAttentionAnswer(attentionId, request);
+        setActiveRootTurnId(accepted.rootTurnId);
+        return accepted;
+      } catch (error) {
+        setOperationError(errorText(error));
+        throw error;
+      }
     },
-    [loadAll, validateMappedProposals],
+    [],
   );
+
+  const handleTerminal = useCallback(async () => {
+    const [, , , , mappedCandidates] = await Promise.all([
+      loadShell(),
+      loadConversation(),
+      loadCatalog(),
+      loadAttention(),
+      loadPatchProposals(),
+      loadReviewUnits(),
+    ]);
+    const mapped = mappedCandidates.filter((proposal) => proposal.status === "mapped");
+    if (mapped.length > 0) {
+      await validateMappedProposals(mapped);
+      await Promise.all([loadShell(), loadCatalog(), loadPatchProposals(), loadReviewUnits()]);
+    }
+    setActiveRootTurnId(null);
+  }, [
+    loadAttention,
+    loadCatalog,
+    loadConversation,
+    loadPatchProposals,
+    loadReviewUnits,
+    loadShell,
+    validateMappedProposals,
+  ]);
 
   const polling = useTurnPolling(activeRootTurnId, handleTerminal);
 
@@ -245,232 +350,170 @@ export function useWorkbench(): WorkbenchState {
       await pauseWorkbenchTask(rootTurnId);
       setConversation((current) => ({
         ...current,
-        activeTask: current.activeTask?.rootTurnId === rootTurnId
-          ? { ...current.activeTask, status: "pausing" }
-          : current.activeTask,
+        activeTask:
+          current.activeTask?.rootTurnId === rootTurnId
+            ? { ...current.activeTask, status: "pausing" }
+            : current.activeTask,
       }));
     } catch (error) {
-      setOperationError(error instanceof Error ? error.message : String(error ?? ""));
+      setOperationError(errorText(error));
       throw error;
     }
   }, []);
 
   const recordReviewDecision = useCallback(
-    async (
-      reviewBlockId: string,
-      decision: Extract<ReviewDecisionLabel, "accepted" | "edited" | "rejected">,
-      productType?: ProductType,
-    ) => {
+    async (review: ReviewUnit, decision: "accepted" | "rejected", idempotencyKey?: string) => {
       setOperationError("");
       try {
-        await recordReviewBlockShown(reviewBlockId, productType);
-        await recordReviewBlockDecision({
-          reviewBlockId,
+        const result = await recordReviewUnitDecision({
+          reviewUnitId: review.id,
           decision,
+          expectedContentHash: review.currentContentHash,
+          idempotencyKey: idempotencyKey ?? `review-${Date.now()}-${review.id}`,
           note: `作者在手稿工坊中选择:${decision}`,
-          productType,
         });
-        await loadAll();
+        const invalidation = invalidationForReviewDecision(result);
+        documentNodeClient.invalidateMany(invalidation.nodeIds);
+        dispatchDocument({ type: "nodes-invalidated", nodeIds: invalidation.nodeIds });
+        setPreview((current) => current ? { ...current, readiness: result.readiness } : current);
+        readinessCache.current.set(result.readiness.productType, result.readiness);
+        await Promise.all([loadCatalog(), loadReviewUnits()]);
       } catch (error) {
-        setOperationError(error instanceof Error ? error.message : String(error ?? ""));
+        setOperationError(errorText(error));
         throw error;
       }
     },
-    [loadAll],
+    [loadCatalog, loadReviewUnits],
   );
 
-  const reviewAttention = useCallback(
-    async (
-      item: AttentionItem,
-      decision: Extract<ReviewDecisionLabel, "accepted" | "edited" | "rejected">,
-    ) => {
-      const action = attentionReviewAction(item, decision);
-      await recordReviewDecision(action.reviewBlockId, decision, item.productType);
-    },
-    [recordReviewDecision],
-  );
+  const uploadMaterial = useCallback(async (file: File): Promise<MaterialItem> => {
+    return runAndRefresh(
+      async () => (await uploadWorkbenchMaterial(file)).material,
+      loadShell,
+      setOperationError,
+    );
+  }, [loadShell]);
 
-  const createSectionPatch = useCallback(
-    async (reviewBlockId: string, authorEditedMarkdown: string, productType?: ProductType) => {
-      const trimmed = authorEditedMarkdown.trim();
-      if (!trimmed) {
-        return;
-      }
-      setOperationError("");
-      setSending(true);
-      try {
-        await recordReviewBlockShown(reviewBlockId, productType);
-        const created = await createPatchProposal({ reviewBlockId, authorEditedMarkdown: trimmed, productType });
-        const proposalId = created.proposal.id;
-        const accepted = await mapPatchProposalViaAi(proposalId);
-        setActiveRootTurnId(accepted.rootTurnId);
-        await loadAll();
-      } catch (error) {
-        setOperationError(error instanceof Error ? error.message : String(error ?? ""));
-        throw error;
-      } finally {
-        setSending(false);
-      }
-    },
-    [loadAll],
-  );
+  const registerUrlMaterial = useCallback(async (url: string): Promise<MaterialItem> => {
+    return runAndRefresh(
+      async () => (await registerWorkbenchUrlMaterial(url)).material,
+      loadShell,
+      setOperationError,
+    );
+  }, [loadShell]);
 
-  const uploadMaterial = useCallback(
-    async (file: File): Promise<MaterialItem> => {
-      setOperationError("");
-      try {
-        const result = await uploadWorkbenchMaterial(file);
-        await loadAll();
-        return result.material;
-      } catch (error) {
-        setOperationError(error instanceof Error ? error.message : String(error ?? ""));
-        throw error;
-      }
-    },
-    [loadAll],
-  );
+  const attachMaterial = useCallback(async (materialId: string) => {
+    await runAndRefresh(
+      () => attachWorkbenchMaterialToMessage(materialId),
+      loadShell,
+      setOperationError,
+    );
+  }, [loadShell]);
 
-  const registerUrlMaterial = useCallback(
-    async (url: string): Promise<MaterialItem> => {
-      setOperationError("");
-      try {
-        const result = await registerWorkbenchUrlMaterial(url);
-        await loadAll();
-        return result.material;
-      } catch (error) {
-        setOperationError(error instanceof Error ? error.message : String(error ?? ""));
-        throw error;
-      }
-    },
-    [loadAll],
-  );
+  const deselectMaterial = useCallback(async (materialId: string) => {
+    await runAndRefresh(
+      () => deselectWorkbenchMaterial(materialId),
+      loadShell,
+      setOperationError,
+    );
+  }, [loadShell]);
 
-  const attachMaterial = useCallback(
-    async (materialId: string) => {
-      setOperationError("");
-      try {
-        await attachWorkbenchMaterialToMessage(materialId);
-        await loadAll();
-      } catch (error) {
-        setOperationError(error instanceof Error ? error.message : String(error ?? ""));
-        throw error;
-      }
-    },
-    [loadAll],
-  );
+  const removeMaterial = useCallback(async (materialId: string) => {
+    await runAndRefresh(
+      () => removeWorkbenchMaterial(materialId),
+      loadShell,
+      setOperationError,
+    );
+  }, [loadShell]);
 
-  const deselectMaterial = useCallback(
-    async (materialId: string) => {
-      setOperationError("");
-      try {
-        await deselectWorkbenchMaterial(materialId);
-        await loadAll();
-      } catch (error) {
-        setOperationError(error instanceof Error ? error.message : String(error ?? ""));
-        throw error;
-      }
-    },
-    [loadAll],
-  );
+  const refreshPatchResources = useCallback(async () => {
+    await Promise.all([loadShell(), loadCatalog(), loadPatchProposals(), loadReviewUnits()]);
+  }, [loadCatalog, loadPatchProposals, loadReviewUnits, loadShell]);
 
-  const removeMaterial = useCallback(
-    async (materialId: string) => {
-      setOperationError("");
-      try {
-        await removeWorkbenchMaterial(materialId);
-        await loadAll();
-      } catch (error) {
-        setOperationError(error instanceof Error ? error.message : String(error ?? ""));
-        throw error;
-      }
-    },
-    [loadAll],
-  );
+  const applyPatch = useCallback(async (proposalId: string, productType?: ProductType) => {
+    await runAndRefresh(
+      () => applyPatchProposal(proposalId, productType),
+      refreshPatchResources,
+      setOperationError,
+    );
+  }, [refreshPatchResources]);
 
-  const applyPatch = useCallback(
-    async (proposalId: string, productType?: ProductType) => {
-      setOperationError("");
-      try {
-        await applyPatchProposal(proposalId, productType);
-        await loadAll();
-      } catch (error) {
-        setOperationError(error instanceof Error ? error.message : String(error ?? ""));
-        throw error;
-      }
-    },
-    [loadAll],
-  );
+  const rejectPatch = useCallback(async (proposalId: string, productType?: ProductType) => {
+    await runAndRefresh(
+      () => rejectPatchProposal(
+        proposalId,
+        "作者在手稿工坊中拒绝这条修改建议。",
+        productType,
+      ),
+      async () => {
+        await Promise.all([loadShell(), loadPatchProposals()]);
+      },
+      setOperationError,
+    );
+  }, [loadPatchProposals, loadShell]);
 
-  const rejectPatch = useCallback(
-    async (proposalId: string, productType?: ProductType) => {
-      setOperationError("");
-      try {
-        await rejectPatchProposal(proposalId, "作者在手稿工坊中拒绝这条修改建议。", productType);
-        await loadAll();
-      } catch (error) {
-        setOperationError(error instanceof Error ? error.message : String(error ?? ""));
-        throw error;
-      }
-    },
-    [loadAll],
-  );
+  const remapPatch = useCallback(async (proposalId: string) => {
+    setSending(true);
+    setOperationError("");
+    try {
+      const accepted = await mapPatchProposalViaAi(proposalId);
+      setActiveRootTurnId(accepted.rootTurnId);
+    } catch (error) {
+      setOperationError(errorText(error));
+      throw error;
+    } finally {
+      setSending(false);
+    }
+  }, []);
 
-  const remapPatch = useCallback(
-    async (proposalId: string) => {
-      setOperationError("");
-      setSending(true);
-      try {
-        const accepted = await mapPatchProposalViaAi(proposalId);
-        setActiveRootTurnId(accepted.rootTurnId);
-        await loadAll();
-      } catch (error) {
-        setOperationError(error instanceof Error ? error.message : String(error ?? ""));
-        throw error;
-      } finally {
-        setSending(false);
-      }
-    },
-    [loadAll],
-  );
-
-  const seal = useCallback(
-    async (productType: ProductType) => {
-      setOperationError("");
-      try {
-        await sealWorkbench(productType);
-        await loadAll();
-      } catch (error) {
-        setOperationError(error instanceof Error ? error.message : String(error ?? ""));
-        throw error;
-      }
-    },
-    [loadAll],
-  );
+  const seal = useCallback(async (productType: ProductType) => {
+    await runAndRefresh(() => sealWorkbench(productType), loadShell, setOperationError);
+  }, [loadShell]);
 
   useEffect(() => {
-    void loadAll().catch((error) => {
-      setOperationError(error instanceof Error ? error.message : String(error ?? ""));
-    });
-  }, [loadAll]);
+    void consumeOwnerTokenFromUrl()
+      .then(() => Promise.all([
+        loadShell(),
+        loadConversation(),
+        loadCatalog(),
+        loadAttention(),
+        loadReviewUnits(),
+        loadPatchProposals(),
+      ]))
+      .catch((error) => setOperationError(errorText(error)));
+  }, [
+    loadAttention,
+    loadCatalog,
+    loadConversation,
+    loadPatchProposals,
+    loadReviewUnits,
+    loadShell,
+  ]);
 
   return {
     preview,
+    documentState,
+    catalog: documentState.catalog,
+    attentionItems: documentState.attentionItems,
+    reviewUnits: documentState.reviewUnits,
+    patchProposals,
     conversation,
     activeRootTurnId,
-    pendingAttention,
     sending,
     operationError,
     polling,
-    loadAll,
+    loadNode,
+    prefetchNode,
+    searchDocuments,
+    selectDocumentProduct,
+    selectDocumentViewMode,
+    selectDocumentNode,
     loadOlder,
     sendMessage,
-    submitAttention,
-    discussAttention,
-    reviewAttention,
-    clearPendingAttention,
+    answerAttention,
+    refreshAttention: loadAttention,
     pauseTask,
     recordReviewDecision,
-    createSectionPatch,
     uploadMaterial,
     registerUrlMaterial,
     attachMaterial,
@@ -485,34 +528,31 @@ export function useWorkbench(): WorkbenchState {
   };
 }
 
-function pendingAttentionFrom(
-  preview: WorkbenchPreview,
-  conversation: ConversationPage,
-): PendingAttention | null {
-  for (let index = conversation.entries.length - 1; index >= 0; index -= 1) {
-    const entry = conversation.entries[index];
-    if (entry.role !== "assistant" || !entry.attentionRef) {
-      continue;
-    }
-    const item = preview.attentionItems.find((candidate) => candidate.sourceRef.id === entry.attentionRef?.id);
-    if (item) {
-      return { attentionRef: item.sourceRef, title: item.title };
-    }
+async function runAndRefresh<T>(
+  operation: () => Promise<T>,
+  refresh: () => Promise<unknown>,
+  setOperationError: React.Dispatch<React.SetStateAction<string>>,
+): Promise<T> {
+  setOperationError("");
+  try {
+    const result = await operation();
+    await refresh();
+    return result;
+  } catch (error) {
+    setOperationError(errorText(error));
+    throw error;
   }
-  return null;
 }
 
 function dedupeEntries(entries: ConversationEntry[]): ConversationEntry[] {
   const seen = new Set<string>();
-  const deduped: ConversationEntry[] = [];
-  for (const entry of entries) {
+  return entries.filter((entry) => {
     if (seen.has(entry.id)) {
-      continue;
+      return false;
     }
     seen.add(entry.id);
-    deduped.push(entry);
-  }
-  return deduped;
+    return true;
+  });
 }
 
 async function recoverAfterSendFailure(
@@ -523,7 +563,6 @@ async function recoverAfterSendFailure(
   setOperationError: React.Dispatch<React.SetStateAction<string>>,
 ) {
   const activeRootTurnId = await activeRootTurnIdFromError(error);
-
   try {
     const current = await fetchConversation();
     if (current.activeTask || activeRootTurnId) {
@@ -532,10 +571,9 @@ async function recoverAfterSendFailure(
       return;
     }
   } catch {
-    // Keep the local error entry below when conversation recovery is unavailable.
+    // Keep the local error entry when conversation recovery is unavailable.
   }
-
-  const text = error instanceof Error ? error.message : String(error ?? "");
+  const text = errorText(error);
   setOperationError(text);
   setConversation((current) => ({
     ...current,
@@ -558,12 +596,15 @@ async function activeRootTurnIdFromError(error: unknown): Promise<string | null>
   }
   try {
     const body = await error.response.clone().json();
-    const detail = body?.detail;
-    if (detail?.reason === "task_in_progress" && typeof detail.activeRootTurnId === "string") {
-      return detail.activeRootTurnId;
-    }
+    return body?.detail?.reason === "task_in_progress" &&
+      typeof body.detail.activeRootTurnId === "string"
+      ? body.detail.activeRootTurnId
+      : null;
   } catch {
     return null;
   }
-  return null;
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error ?? "");
 }

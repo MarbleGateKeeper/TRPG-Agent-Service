@@ -25,10 +25,17 @@ from tests.support.artifact_package_compat import (
 )
 from tests.support.packages import write_v2_scenario_package
 from tests.support.providers import StaticProvider
+from trpg_service.ai.providers.base import ModelResponse
 from trpg_service.artifact_packages import (
     ARTIFACT_FORMAT_VERSION,
     ArtifactPackageWriter,
     PackageStage,
+)
+from trpg_service.build_workbench.document_contracts import (
+    canonical_content_hash as canonical_document_hash,
+)
+from trpg_service.build_workbench.document_contracts import (
+    stable_document_id,
 )
 from trpg_service.build_workbench.lifecycle import (
     workbench_permissions as lifecycle_workbench_permissions,
@@ -37,16 +44,11 @@ from trpg_service.build_workbench.playability import (
     canonical_content_hash,
     required_obligation_ids,
 )
-from trpg_service.build_workbench.review_blocks import (
-    derive_review_blocks,
-    record_review_block_decision,
-    record_review_block_shown,
-)
+from trpg_service.build_workbench.review_units import ReviewLedger
 from trpg_service.build_workbench.sessions import BuildWorkbenchSessionService
 from trpg_service.build_workbench.tokens import BuildWorkbenchTokenService
 from trpg_service.config import Settings
 from trpg_service.main import create_app
-from trpg_service.stage_sessions.build_patch_tools import StageBuildPatchTools
 from trpg_service.stage_sessions.types import StageSessionResult
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.models import (
@@ -436,16 +438,7 @@ def _install_current_playability_records(workspace: dict) -> None:
 
 def ready_scenario_workspace() -> dict:
     workspace = scenario_workspace()
-    for block in derive_review_blocks(workspace):
-        record_review_block_shown(workspace, block["id"], f"evt_show_{block['blockType']}")
-        record_review_block_decision(
-            workspace,
-            block["id"],
-            "accepted",
-            "Ready.",
-            f"evt_accept_{block['blockType']}",
-            "owner-200",
-        )
+    _confirm_all_review_units(workspace)
     confirmation = {
         "status": "accepted",
         "summary": "Confirmed.",
@@ -488,6 +481,45 @@ def ready_scenario_workspace() -> dict:
     return workspace
 
 
+def scenario_source_anchor(
+    workspace: dict,
+    *,
+    json_pointer: str = "/premise",
+    content_hash: str | None = None,
+) -> dict:
+    draft = workspace["draftVersions"][-1]
+    pointer_tokens = [token for token in json_pointer.split("/") if token]
+    value = draft["content"]
+    for token in pointer_tokens:
+        value = value[int(token)] if isinstance(value, list) else value[token]
+    return {
+        "productType": "scenario",
+        "sourceKind": "draft-content",
+        "sourceKey": "scenario:active-draft",
+        "jsonPointer": json_pointer,
+        "revision": {
+            "sourceRecordId": draft["id"],
+            "draftVersion": draft["version"],
+            "contentHash": content_hash or canonical_document_hash(value),
+        },
+    }
+
+
+def _confirm_all_review_units(workspace: dict) -> None:
+    ledger = ReviewLedger(workspace)
+    for index, unit in enumerate(ledger.units()):
+        if unit["effectiveStatus"] == "confirmed":
+            continue
+        ledger.decide(
+            unit["id"],
+            "accepted",
+            unit["currentContentHash"],
+            f"ready-review-{index}-{unit['currentContentHash'][:12]}",
+            "owner-200",
+            "Ready.",
+        )
+
+
 def owner_cookie_client(tmp_path: Path, *, workspace: dict | None = None) -> TestClient:
     client = make_client(tmp_path)
     create_stage_session(client, workspace=workspace)
@@ -499,7 +531,10 @@ def owner_cookie_client(tmp_path: Path, *, workspace: dict | None = None) -> Tes
 def send_message_and_wait(client, json_payload, *, timeout_s: float = 10.0) -> dict:
     response = client.post("/build-workbench/api/messages", json=json_payload)
     assert response.status_code == 202, response.text
-    root_turn_id = response.json()["rootTurnId"]
+    return wait_for_turn(client, response.json()["rootTurnId"], timeout_s=timeout_s)
+
+
+def wait_for_turn(client, root_turn_id: str, *, timeout_s: float = 10.0) -> dict:
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         task_response = client.get(f"/build-workbench/api/turns/{root_turn_id}")
@@ -624,6 +659,8 @@ def test_home_page_serves_html(tmp_path):
     assert "<title" in response.text
     assert "Build Workbench" in response.text
     assert 'name="description"' in response.text
+    assert 'rel="icon"' in response.text
+    assert "data:image/svg+xml" in response.text
     assert "TRPG" in response.text
 
 
@@ -861,25 +898,27 @@ def test_session_endpoint_reports_enabled_web_search_capability(tmp_path):
     assert response.json()["capabilities"] == {"webSearch": True}
 
 
-def test_preview_endpoint_returns_world_layers(tmp_path):
+def test_preview_endpoint_returns_lightweight_shell(tmp_path):
     client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
 
     response = client.get("/build-workbench/api/preview")
 
     assert response.status_code == 200
     payload = response.json()
-    for key in (
-        "worldLayers",
-        "structureTree",
-        "contentBlocks",
+    assert set(payload) >= {
+        "stageSessionId",
+        "stage",
+        "title",
+        "session",
+        "activeProductTypes",
+        "attentionCount",
+        "reviewCounts",
         "materials",
         "downloads",
         "readiness",
-    ):
-        assert key in payload
+    }
+    assert not {"worldLayers", "structureTree", "contentBlocks", "sourceMaterials", "ledgers"} & set(payload)
     assert payload["stageSessionId"] == "stg_workbench_api"
-    assert payload["materials"] == payload["sourceMaterials"]
-    assert payload["structureTree"][0]["productType"] == "scenario"
     assert isinstance(payload["readiness"]["blockers"], list)
     assert str(tmp_path) not in json.dumps(payload)
 
@@ -1029,53 +1068,54 @@ def test_register_url_material_rejects_invalid_url(tmp_path):
     assert response.json()["detail"] == "invalid_url"
 
 
-def test_review_block_shown_and_decision_endpoints(tmp_path):
+def test_review_unit_decision_endpoint_records_shown_and_decision_atomically(tmp_path):
     client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
-    blocks_response = client.get("/build-workbench/api/review-blocks")
-    assert blocks_response.status_code == 200
-    block_ids = [block["id"] for block in blocks_response.json()["reviewBlocks"]]
+    units_response = client.get("/build-workbench/api/review-units")
+    assert units_response.status_code == 200
+    units = units_response.json()["reviewUnits"]
 
-    shown = client.post(
-        f"/build-workbench/api/review-blocks/{block_ids[0]}/shown",
-        json={"eventId": "evt_show_premise"},
-    )
     accepted = client.post(
-        f"/build-workbench/api/review-blocks/{block_ids[0]}/decision",
+        f"/build-workbench/api/review-units/{units[0]['id']}/decision",
         json={
             "decision": "accepted",
             "note": "Ready.",
-            "eventId": "evt_accept_premise",
+            "expectedContentHash": units[0]["currentContentHash"],
+            "idempotencyKey": "review-accept-first",
             "userId": "attacker",
         },
     )
     rejected = client.post(
-        f"/build-workbench/api/review-blocks/{block_ids[1]}/decision",
-        json={"decision": "rejected", "note": "Needs changes."},
-    )
-    delegated = client.post(
-        f"/build-workbench/api/review-blocks/{block_ids[2]}/decision",
-        json={"decision": "delegated", "note": "Ask table."},
+        f"/build-workbench/api/review-units/{units[1]['id']}/decision",
+        json={
+            "decision": "rejected",
+            "note": "Needs changes.",
+            "expectedContentHash": units[1]["currentContentHash"],
+            "idempotencyKey": "review-reject-second",
+        },
     )
 
-    assert shown.status_code == 200
     assert accepted.status_code == 200
     assert rejected.status_code == 200
-    assert delegated.status_code == 200
-    assert accepted.json()["reviewBlock"]["status"] == "accepted"
-    assert rejected.json()["reviewBlock"]["status"] == "rejected"
-    assert delegated.json()["reviewBlock"]["status"] == "delegated"
-    assert accepted.json()["readiness"]["counts"]["confirmedReviewBlocks"] == 1
+    assert accepted.json()["reviewUnit"]["effectiveStatus"] == "confirmed"
+    assert rejected.json()["reviewUnit"]["effectiveStatus"] == "rejected"
+    assert accepted.json()["readiness"]["counts"]["confirmedReviewUnits"] == 1
     with session_scope(client.app.state.engine) as session:
         record = session.get(StageSessionRecord, "stg_workbench_api")
-        persisted = record.workspace["buildWorkbench"]["reviewBlocks"]
-        assert persisted[0]["shownEventIds"] == ["evt_show_premise"]
-        assert persisted[0]["decisions"][-1]["userId"] == "owner-200"
+        events = record.workspace["buildWorkbench"]["reviewEvents"]
+        assert [event["kind"] for event in events] == [
+            "shown",
+            "accepted",
+            "shown",
+            "rejected",
+        ]
+        assert all(event["userId"] == "owner-200" for event in events)
         assert record.workspace["buildWorkbench"]["readiness"]["productType"] == "scenario"
 
 
 def test_expired_active_workbench_cannot_write_even_with_valid_token(tmp_path):
     client = make_client(tmp_path)
     workspace = scenario_workspace()
+    unit = ReviewLedger(workspace).units()[0]
     session_data = workspace["buildWorkbench"]["session"]
     session_data["lastActivityAt"] = "2026-05-18T00:00:00+00:00"
     session_data["activeIdleExpiresAt"] = "2026-06-01T00:00:00+00:00"
@@ -1086,21 +1126,27 @@ def test_expired_active_workbench_cannot_write_even_with_valid_token(tmp_path):
     )
 
     response = client.post(
-        "/build-workbench/api/review-blocks/rb:scenario:premise/decision",
+        f"/build-workbench/api/review-units/{unit['id']}/decision",
         headers=owner_headers(token),
-        json={"decision": "accepted", "note": "Ready."},
+        json={
+            "decision": "accepted",
+            "note": "Ready.",
+            "expectedContentHash": unit["currentContentHash"],
+            "idempotencyKey": "expired-review",
+        },
     )
 
     assert response.status_code == 409
     assert response.json()["detail"] == "active_idle_expired"
 
 
-def test_review_block_decision_refreshes_idle_expiry_and_owner_token(
+def test_review_unit_decision_refreshes_idle_expiry_and_owner_token(
     tmp_path,
     monkeypatch,
 ):
     client = make_client(tmp_path)
     workspace = scenario_workspace()
+    unit = ReviewLedger(workspace).units()[0]
     session_data = workspace["buildWorkbench"]["session"]
     session_data["lastActivityAt"] = "2026-06-17T00:00:00+00:00"
     session_data["activeIdleExpiresAt"] = "2026-07-02T00:00:00+00:00"
@@ -1112,8 +1158,13 @@ def test_review_block_decision_refreshes_idle_expiry_and_owner_token(
     expected_expiry = "2026-07-11T12:00:00+00:00"
 
     response = client.post(
-        "/build-workbench/api/review-blocks/rb:scenario:premise/decision",
-        json={"decision": "accepted", "note": "Ready."},
+        f"/build-workbench/api/review-units/{unit['id']}/decision",
+        json={
+            "decision": "accepted",
+            "note": "Ready.",
+            "expectedContentHash": unit["currentContentHash"],
+            "idempotencyKey": "refresh-review",
+        },
     )
 
     assert response.status_code == 200
@@ -1126,11 +1177,13 @@ def test_review_block_decision_refreshes_idle_expiry_and_owner_token(
         assert token_record.expires_at == datetime(2026, 7, 11, 12, 0)
 
 
-def test_review_block_decision_rolls_back_workspace_when_lifecycle_touch_fails(
+def test_review_unit_decision_rolls_back_workspace_when_lifecycle_touch_fails(
     tmp_path,
     monkeypatch,
 ):
-    client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
+    workspace = scenario_workspace()
+    unit = ReviewLedger(workspace).units()[0]
+    client = owner_cookie_client(tmp_path, workspace=workspace)
 
     def fail_token_extension(self, **kwargs):
         raise RuntimeError("token extension failed")
@@ -1144,14 +1197,19 @@ def test_review_block_decision_rolls_back_workspace_when_lifecycle_touch_fails(
 
     with pytest.raises(RuntimeError, match="token extension failed"):
         client.post(
-            "/build-workbench/api/review-blocks/rb:scenario:premise/decision",
-            json={"decision": "accepted", "note": "Ready."},
+            f"/build-workbench/api/review-units/{unit['id']}/decision",
+            json={
+                "decision": "accepted",
+                "note": "Ready.",
+                "expectedContentHash": unit["currentContentHash"],
+                "idempotencyKey": "rollback-review",
+            },
         )
 
     with session_scope(client.app.state.engine) as session:
         record = session.get(StageSessionRecord, "stg_workbench_api")
         workbench = record.workspace["buildWorkbench"]
-        assert "reviewBlocks" not in workbench
+        assert "reviewEvents" not in workbench
 
 
 def test_save_workspace_and_touch_rejects_stale_context(tmp_path):
@@ -1171,8 +1229,8 @@ def test_save_workspace_and_touch_rejects_stale_context(tmp_path):
     )()
     stale_context = build_workbench_api._stage_session_context(request)
     fresh_workspace = deepcopy(stale_context.workspace)
-    fresh_workspace.setdefault("buildWorkbench", {})["reviewBlocks"] = [
-        {"id": "rb:scenario:premise", "status": "accepted"}
+    fresh_workspace.setdefault("buildWorkbench", {})["reviewEvents"] = [
+        {"kind": "shown", "eventId": "newer-write"}
     ]
     client.app.state.build_workbench_session_service.save_active_workspace(
         stale_context.stage_session_id,
@@ -1197,6 +1255,7 @@ async def test_api_write_endpoints_serialize_stale_review_decisions(tmp_path, mo
     token = client.cookies.get("build_workbench_owner_token")
     build_workbench_api._write_locks.clear()
     original_context_for_write = build_workbench_api._active_context_for_write
+    unit = ReviewLedger(scenario_workspace()).units()[0]
 
     class RequestStub:
         app = client.app
@@ -1210,15 +1269,26 @@ async def test_api_write_endpoints_serialize_stale_review_decisions(tmp_path, mo
         async def json(self):
             return self._payload
 
+    payloads = [
+        {
+            "decision": "accepted",
+            "note": "first",
+            "expectedContentHash": unit["currentContentHash"],
+            "idempotencyKey": "serialized-review-first",
+        },
+        {
+            "decision": "accepted",
+            "note": "second",
+            "expectedContentHash": unit["currentContentHash"],
+            "idempotencyKey": "serialized-review-second",
+        },
+    ]
     captured_contexts = [
         original_context_for_write(
-            RequestStub({"decision": "accepted", "note": "first"}),
-            fields={"decision": "accepted", "note": "first"},
-        ),
-        original_context_for_write(
-            RequestStub({"decision": "accepted", "note": "second"}),
-            fields={"decision": "accepted", "note": "second"},
-        ),
+            RequestStub(payload),
+            fields=payload,
+        )
+        for payload in payloads
     ]
 
     def context_for_write_from_captured(*args, **kwargs):
@@ -1232,17 +1302,17 @@ async def test_api_write_endpoints_serialize_stale_review_decisions(tmp_path, mo
         context_for_write_from_captured,
     )
 
-    async def route_decision(note: str):
-        request = RequestStub({"decision": "accepted", "note": note})
+    async def route_decision(payload: dict):
+        request = RequestStub(payload)
         try:
-            return await build_workbench_api.review_block_decision(
-                "rb:scenario:premise",
+            return await build_workbench_api.review_unit_decision(
+                unit["id"],
                 request,
             )
         except HTTPException as exc:
             return exc
 
-    responses = [await route_decision("first"), await route_decision("second")]
+    responses = [await route_decision(payload) for payload in payloads]
     statuses = sorted(
         409 if isinstance(response, HTTPException) else 200
         for response in responses
@@ -1255,18 +1325,20 @@ async def test_api_write_endpoints_serialize_stale_review_decisions(tmp_path, mo
     assert conflicts[0].detail == "workspace_conflict"
     with session_scope(client.app.state.engine) as session:
         record = session.get(StageSessionRecord, "stg_workbench_api")
-        persisted = record.workspace["buildWorkbench"]["reviewBlocks"]
+        persisted = record.workspace["buildWorkbench"]["reviewEvents"]
         decisions = [
-            decision
-            for block in persisted
-            for decision in block.get("decisions", [])
+            event
+            for event in persisted
+            if event.get("kind") in {"accepted", "rejected"}
         ]
         assert len(decisions) == 1
 
 
 def test_message_endpoint_targets_existing_stage_session(tmp_path, monkeypatch):
-    client = owner_cookie_client(tmp_path)
+    workspace = scenario_workspace()
+    client = owner_cookie_client(tmp_path, workspace=workspace)
     calls: list[dict] = []
+    anchors = [scenario_source_anchor(workspace) for _ in range(8)]
 
     class FakeRunner:
         def __init__(self, stage_session_service):
@@ -1289,7 +1361,8 @@ def test_message_endpoint_targets_existing_stage_session(tmp_path, monkeypatch):
         client,
         {
             "text": "Please revise the premise.",
-            "selectedReviewBlockId": "rb:scenario:premise",
+            "intent": "change-request",
+            "sourceAnchors": anchors,
             "selectedMaterialIds": ["mat_1"],
         },
     )
@@ -1299,6 +1372,8 @@ def test_message_endpoint_targets_existing_stage_session(tmp_path, monkeypatch):
     assert turn["result"]["processing"]["workspaceChanged"] is False
     assert turn["result"]["processing"]["noopReason"] == "no_workspace_change"
     assert stage_session_count(client) == before_count
+    assert calls[0]["intent"] == "change-request"
+    assert calls[0]["source_anchors"] == anchors
     assert calls[0]["selected_material_ids"] == ["mat_1"]
     assert re.fullmatch(r"bwmsg_[0-9a-f]{32}", calls[0]["correlation_id"])
     correlation_id = calls[0]["correlation_id"]
@@ -1308,11 +1383,10 @@ def test_message_endpoint_targets_existing_stage_session(tmp_path, monkeypatch):
             "group_id": "group-100",
             "owner_user_id": "owner-200",
             "text": "Please revise the premise.",
-            "selected_review_block_id": "rb:scenario:premise",
-            "selected_patch_proposal_id": None,
+            "intent": "change-request",
+            "source_anchors": anchors,
             "selected_material_ids": ["mat_1"],
-            "selected_option": None,
-            "attention_ref": None,
+            "answered_attention": None,
             "pasted_material_id": None,
             "correlation_id": correlation_id,
             "message_id": turn["rootTurnId"],
@@ -1320,6 +1394,75 @@ def test_message_endpoint_targets_existing_stage_session(tmp_path, monkeypatch):
             "internal_reconciliation": False,
         }
     ]
+
+    with session_scope(client.app.state.engine) as session:
+        events = [
+            (event.kind, deepcopy(event.payload))
+            for event in list_stage_session_events(session, "stg_workbench_api")
+        ]
+    accepted = next(
+        payload for kind, payload in events if kind == "workbench-task-accepted"
+    )
+    assert accepted["intent"] == "change-request"
+    assert accepted["sourceAnchors"] == anchors
+    assert turn["intent"] == "change-request"
+    assert turn["sourceAnchors"] == anchors
+
+    conversation = client.get("/build-workbench/api/conversation").json()
+    author_entry = next(
+        entry for entry in conversation["entries"] if entry["role"] == "author"
+    )
+    assert author_entry["intent"] == "change-request"
+    assert author_entry["sourceAnchors"] == anchors
+
+
+def test_message_defaults_to_discussion_and_rejects_invalid_intent(tmp_path):
+    client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
+
+    invalid = client.post(
+        "/build-workbench/api/messages",
+        json={"text": "Invalid", "intent": "rewrite-everything"},
+    )
+
+    assert invalid.status_code == 422
+    assert invalid.json()["detail"] == "invalid_message_intent"
+    with session_scope(client.app.state.engine) as session:
+        assert not any(
+            event.kind == "workbench-task-accepted"
+            for event in list_stage_session_events(session, "stg_workbench_api")
+        )
+
+
+def test_message_rejects_ninth_or_orphaned_anchor_without_creating_task(tmp_path):
+    workspace = scenario_workspace()
+    client = owner_cookie_client(tmp_path, workspace=workspace)
+    valid = scenario_source_anchor(workspace)
+
+    ninth = client.post(
+        "/build-workbench/api/messages",
+        json={"text": "Too many", "sourceAnchors": [valid for _ in range(9)]},
+    )
+    orphaned_anchor = scenario_source_anchor(workspace, json_pointer="/premise")
+    orphaned_anchor["jsonPointer"] = "/missing"
+    orphaned = client.post(
+        "/build-workbench/api/messages",
+        json={
+            "text": "Change missing content",
+            "intent": "change-request",
+            "sourceAnchors": [orphaned_anchor],
+        },
+    )
+
+    assert ninth.status_code == 422
+    assert ninth.json()["detail"] == "source_anchor_limit"
+    assert orphaned.status_code == 410
+    assert orphaned.json()["detail"]["reason"] == "anchor_orphaned"
+    assert orphaned.json()["detail"]["anchor"] == orphaned_anchor
+    with session_scope(client.app.state.engine) as session:
+        assert not any(
+            event.kind == "workbench-task-accepted"
+            for event in list_stage_session_events(session, "stg_workbench_api")
+        )
 
 
 def test_one_message_drives_more_than_eight_productive_subrounds(
@@ -1543,15 +1686,36 @@ def test_referenced_answer_gets_one_internal_reconciliation_subround(
     monkeypatch,
 ):
     workspace = scenario_workspace()
-    workspace["draftVersions"][-1]["content"]["difficultyCandidates"] = [
-        {"id": "standard", "label": "Standard", "pitch": "Balanced."}
-    ]
+    workspace["draftVersions"][-1]["content"]["difficultyCandidates"] = {
+        "title": "Difficulty",
+        "prompt": "Which presets should remain?",
+        "selection": {
+            "mode": "multiple",
+            "minSelections": 1,
+            "maxSelections": 2,
+            "allowCustom": False,
+        },
+        "options": [
+            {
+                "id": "standard",
+                "label": "Standard",
+                "summary": "Balanced.",
+                "impact": "Keeps the default recovery window.",
+            }
+        ],
+    }
     client = owner_cookie_client(tmp_path, workspace=workspace)
     calls: list[dict] = []
-    attention_ref = {
-        "id": "content-block:difficultyCandidates",
-        "sourceKind": "content-block",
-        "sourceId": "difficultyCandidates",
+    attention_item = next(
+        item
+        for item in client.get("/build-workbench/api/attention").json()["items"]
+        if item["sourceKey"] == "difficultyCandidates"
+    )
+    answered_attention = {
+        "attentionId": attention_item["id"],
+        "selectedOptionIds": ["standard"],
+        "customText": None,
+        "sourceHash": attention_item["sourceHash"],
     }
 
     class ReconciliationRunner:
@@ -1577,19 +1741,24 @@ def test_referenced_answer_gets_one_internal_reconciliation_subround(
         ReconciliationRunner,
     )
 
-    task = send_message_and_wait(
-        client,
-        {"text": "就用 Standard。", "attentionRef": attention_ref},
+    accepted = client.post(
+        f"/build-workbench/api/attention/{attention_item['id']}/answer",
+        json={
+            "selectedOptionIds": ["standard"],
+            "expectedSourceHash": attention_item["sourceHash"],
+            "text": "就用 Standard。",
+        },
     )
-    preview = client.get("/build-workbench/api/preview").json()
+    assert accepted.status_code == 202, accepted.text
+    task = wait_for_turn(client, accepted.json()["rootTurnId"])
+    attention_items = client.get("/build-workbench/api/attention").json()["items"]
 
     assert task["status"] == "completed"
     assert len(calls) == 2
+    assert calls[0]["answered_attention"] == answered_attention
     assert calls[1]["internal_reconciliation"] is True
-    assert calls[1]["attention_ref"] == attention_ref
-    assert all(
-        item["sourceRef"] != attention_ref for item in preview["attentionItems"]
-    )
+    assert calls[1]["answered_attention"] is None
+    assert all(item["id"] != attention_item["id"] for item in attention_items)
 
 
 def test_accepted_without_terminal_projects_interrupted_and_allows_recovery(
@@ -1621,7 +1790,10 @@ def test_accepted_without_terminal_projects_interrupted_and_allows_recovery(
     assert recovered["status"] == "completed"
 
 
-def test_message_endpoint_passes_selected_patch_proposal_id(tmp_path, monkeypatch):
+def test_message_endpoint_rejects_removed_selected_patch_proposal_id(
+    tmp_path,
+    monkeypatch,
+):
     client = owner_cookie_client(tmp_path)
     calls: list[dict] = []
 
@@ -1638,18 +1810,20 @@ def test_message_endpoint_passes_selected_patch_proposal_id(tmp_path, monkeypatc
         FakeRunner,
     )
 
-    send_message_and_wait(
-        client,
-        {
+    response = client.post(
+        "/build-workbench/api/messages",
+        json={
             "text": "Map the author edit.",
             "selectedPatchProposalId": "patch_abc",
         },
     )
 
-    assert calls[0]["selected_patch_proposal_id"] == "patch_abc"
+    assert response.status_code == 422
+    assert response.json()["detail"] == "unsupported_message_field"
+    assert calls == []
 
 
-def test_selected_option_flows_into_inbound_raw(tmp_path):
+def test_message_endpoint_rejects_removed_singular_selected_option(tmp_path):
     client = owner_cookie_client(tmp_path)
     provider = StaticProvider("收到。")
     client.app.state.stage_session_service.provider = provider
@@ -1659,47 +1833,68 @@ def test_selected_option_flows_into_inbound_raw(tmp_path):
         "optionId": "mid-三幕中篇",
         "label": "三幕中篇:前夜、战时、战后余波",
     }
-    send_message_and_wait(
-        client,
-        {"text": "我选:三幕中篇", "selectedOption": selected},
+    response = client.post(
+        "/build-workbench/api/messages",
+        json={"text": "我选:三幕中篇", "selectedOption": selected},
     )
 
+    assert response.status_code == 422
+    assert response.json()["detail"] == "unsupported_message_field"
     with session_scope(client.app.state.engine) as session:
-        events = [
-            (event.kind, deepcopy(event.payload))
+        accepted_events = [
+            event
             for event in list_stage_session_events(session, "stg_workbench_api")
+            if event.kind == "workbench-task-accepted"
         ]
-    accepted = next(
-        payload for kind, payload in events if kind == "workbench-task-accepted"
-    )
-    assert accepted["selectedOption"] == selected
-    inbound = next(payload for kind, payload in events if kind == "inbound")
-    assert inbound["raw"]["selectedOption"] == selected
-    stage_inbound_prompt = next(
-        message["content"]
-        for message in provider.requests[0].messages
-        if "STAGE_INBOUND" in message.get("content", "")
-    )
-    assert "mid-三幕中篇" in stage_inbound_prompt
+    assert accepted_events == []
+    assert provider.requests == []
 
 
-def test_attention_ref_flows_into_accepted_event_and_inbound_raw(tmp_path):
-    client = owner_cookie_client(tmp_path)
+def test_answered_attention_flows_into_accepted_event_and_inbound_raw(tmp_path):
+    workspace = scenario_workspace()
+    workspace["draftVersions"][-1]["content"]["difficultyCandidates"] = {
+        "title": "Difficulty",
+        "prompt": "Which presets should remain?",
+        "selection": {
+            "mode": "multiple",
+            "minSelections": 1,
+            "maxSelections": 2,
+            "allowCustom": False,
+        },
+        "options": [
+            {
+                "id": "standard",
+                "label": "Standard",
+                "summary": "Balanced.",
+                "impact": "Keeps the default recovery window.",
+            }
+        ],
+    }
+    client = owner_cookie_client(tmp_path, workspace=workspace)
     provider = StaticProvider("收到。")
     client.app.state.stage_session_service.provider = provider
-    attention_ref = {
-        "id": "content-block:difficulty-candidates",
-        "sourceKind": "content-block",
-        "sourceId": "difficulty-candidates",
+    attention_item = next(
+        item
+        for item in client.get("/build-workbench/api/attention").json()["items"]
+        if item["sourceKey"] == "difficultyCandidates"
+    )
+    answered_attention = {
+        "attentionId": attention_item["id"],
+        "selectedOptionIds": ["standard"],
+        "customText": None,
+        "sourceHash": attention_item["sourceHash"],
     }
 
-    send_message_and_wait(
-        client,
-        {
+    accepted_response = client.post(
+        f"/build-workbench/api/attention/{attention_item['id']}/answer",
+        json={
             "text": "使用标准难度。",
-            "attentionRef": attention_ref,
+            "selectedOptionIds": ["standard"],
+            "expectedSourceHash": attention_item["sourceHash"],
         },
     )
+    assert accepted_response.status_code == 202, accepted_response.text
+    wait_for_turn(client, accepted_response.json()["rootTurnId"])
 
     with session_scope(client.app.state.engine) as session:
         events = [
@@ -1711,11 +1906,11 @@ def test_attention_ref_flows_into_accepted_event_and_inbound_raw(tmp_path):
     )
     inbound = next(payload for kind, payload in events if kind == "inbound")
 
-    assert accepted["attentionRef"] == attention_ref
-    assert inbound["raw"]["attentionRef"] == attention_ref
+    assert accepted["answeredAttention"] == answered_attention
+    assert inbound["raw"]["answeredAttention"] == answered_attention
 
 
-def test_message_endpoint_rejects_malformed_attention_ref(tmp_path):
+def test_message_endpoint_rejects_removed_attention_ref(tmp_path):
     client = owner_cookie_client(tmp_path)
 
     response = client.post(
@@ -1730,8 +1925,8 @@ def test_message_endpoint_rejects_malformed_attention_ref(tmp_path):
         },
     )
 
-    assert response.status_code == 400
-    assert response.json()["detail"] == "invalid_attention_ref"
+    assert response.status_code == 422
+    assert response.json()["detail"] == "unsupported_message_field"
 
 
 def test_message_endpoint_logs_processing_summary_without_token(
@@ -1846,7 +2041,10 @@ def test_build_workbench_author_options_prompt_mentions_author_options(tmp_path)
 
     system_message = provider.requests[0].messages[0]
     assert system_message["role"] == "system"
-    assert 'options:[{id,label' in system_message["content"]
+    assert "CandidateSet" in system_message["content"]
+    assert "selectedOptionIds" in system_message["content"]
+    assert "answeredAttention" in system_message["content"]
+    assert re.search(r"\bselectedOption\b", system_message["content"]) is None
 
 
 def test_long_paste_is_materialized_and_annotated(tmp_path):
@@ -2081,7 +2279,9 @@ def test_build_workbench_prompt_appends_runtime_adaptation_after_profile(tmp_pat
     adaptation = content[marker:]
     assert "save_scenario_draft" in adaptation
     assert "partial drafts" in adaptation
-    assert 'options:[{id,label' in adaptation
+    assert "CandidateSet" in adaptation
+    assert "selectedOptionIds" in adaptation
+    assert "answeredAttention" in adaptation
     assert "NEVER be compressed" in adaptation
     assert "why this decision is needed now" in adaptation
     assert 'known schema sections) MUST carry a short Chinese "title" field' in adaptation
@@ -2099,14 +2299,12 @@ def test_build_workbench_prompt_appends_runtime_adaptation_after_profile(tmp_pat
     assert "record_camp_promotion" in adaptation
     for expected in [
         "at most ONE pending decision",
-        "options channel",
-        "NEVER map",
         "explicit permission",
         "authored-sandbox",
         "inventing load-bearing plot",
-        "selectedOption",
     ]:
         assert expected in adaptation
+    assert re.search(r"\bselectedOption\b", adaptation) is None
     assert "meta.backgroundPackages" in adaptation
     assert "worldGenProtocol" in adaptation
     assert "10 lines" not in adaptation
@@ -2115,7 +2313,10 @@ def test_build_workbench_prompt_appends_runtime_adaptation_after_profile(tmp_pat
 
 
 def test_workspace_mutations_rejected_while_turn_running(tmp_path):
-    client = owner_cookie_client(tmp_path)
+    workspace = scenario_workspace()
+    source_anchor = scenario_source_anchor(workspace)
+    client = owner_cookie_client(tmp_path, workspace=workspace)
+    review_unit = client.get("/build-workbench/api/review-units").json()["reviewUnits"][0]
 
     class SlowProvider(StaticProvider):
         async def complete(self, request):
@@ -2137,13 +2338,24 @@ def test_workspace_mutations_rejected_while_turn_running(tmp_path):
         ),
         (
             "post",
-            "/build-workbench/api/review-blocks/rb:any/decision",
-            {"json": {"decision": "accepted"}},
+            f"/build-workbench/api/review-units/{review_unit['id']}/decision",
+            {
+                "json": {
+                    "decision": "accepted",
+                    "expectedContentHash": review_unit["currentContentHash"],
+                    "idempotencyKey": "blocked-review",
+                }
+            },
         ),
         (
             "post",
             "/build-workbench/api/patch-proposals",
-            {"json": {"reviewBlockId": "rb:any", "authorEditedMarkdown": "改一下"}},
+            {
+                "json": {
+                    "sourceAnchor": source_anchor,
+                    "authorEditedText": "改一下",
+                }
+            },
         ),
         ("post", "/build-workbench/api/seal", {"json": {"productType": "scenario"}}),
     ]
@@ -2253,16 +2465,33 @@ def test_message_endpoint_records_author_request_and_logs_processing(tmp_path, c
         ),
         (
             "post",
-            "/build-workbench/api/review-blocks/rb:scenario:premise/decision",
-            {"json": {"decision": "accepted", "note": "Ready."}},
+            "/build-workbench/api/review-units/any/decision",
+            {
+                "json": {
+                    "decision": "accepted",
+                    "note": "Ready.",
+                    "expectedContentHash": "0" * 64,
+                    "idempotencyKey": "terminal-review",
+                }
+            },
         ),
         (
             "post",
             "/build-workbench/api/patch-proposals",
             {
                 "json": {
-                    "reviewBlockId": "rb:scenario:premise",
-                    "authorEditedMarkdown": "A meteor opens the observatory vault.",
+                    "sourceAnchor": {
+                        "productType": "scenario",
+                        "sourceKind": "draft-content",
+                        "sourceKey": "scenario:active-draft",
+                        "jsonPointer": "/premise",
+                        "revision": {
+                            "sourceRecordId": "draft_scn_1",
+                            "draftVersion": 1,
+                            "contentHash": "0" * 64,
+                        },
+                    },
+                    "authorEditedText": "A meteor opens the observatory vault.",
                 }
             },
         ),
@@ -2458,13 +2687,15 @@ def test_owner_cookie_is_secure_when_public_base_url_is_https(tmp_path):
 
 
 def test_patch_endpoints_create_validate_apply(tmp_path):
-    client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
+    workspace = scenario_workspace()
+    source_anchor = scenario_source_anchor(workspace)
+    client = owner_cookie_client(tmp_path, workspace=workspace)
 
     created = client.post(
         "/build-workbench/api/patch-proposals",
         json={
-            "reviewBlockId": "rb:scenario:premise",
-            "authorEditedMarkdown": "A meteor opens the observatory vault.",
+            "sourceAnchor": source_anchor,
+            "authorEditedText": "A meteor opens the observatory vault.",
         },
     )
     assert created.status_code == 200
@@ -2488,6 +2719,7 @@ def test_patch_endpoints_create_validate_apply(tmp_path):
 
     applied = client.post(
         f"/build-workbench/api/patch-proposals/{proposal['id']}/apply",
+        json={"expectedBaseHash": proposal["baseContentHash"]},
     )
     assert applied.status_code == 200
     assert applied.json()["draftVersion"] == 2
@@ -2496,67 +2728,47 @@ def test_patch_endpoints_create_validate_apply(tmp_path):
         assert record.workspace["draftVersions"][-1]["content"]["premise"] == (
             "A meteor opens the observatory vault."
         )
-        review_block = record.workspace["buildWorkbench"]["reviewBlocks"][0]
-        assert review_block["status"] == "edited"
+        review_unit = ReviewLedger(record.workspace).unit(
+            applied.json()["reviewUnitId"]
+        )
+        assert review_unit["effectiveStatus"] == "confirmed"
+        assert review_unit["history"][-1]["kind"] == "applied-author-edit"
 
 
-def test_message_ai_patch_mapping_then_apply_clears_patch_blocker(tmp_path, monkeypatch):
-    client = owner_cookie_client(tmp_path, workspace=ready_scenario_workspace())
+def test_mapped_patch_apply_clears_patch_blocker(tmp_path):
+    workspace = ready_scenario_workspace()
+    source_anchor = scenario_source_anchor(workspace)
+    client = owner_cookie_client(tmp_path, workspace=workspace)
     created = client.post(
         "/build-workbench/api/patch-proposals",
         json={
-            "reviewBlockId": "rb:scenario:premise",
-            "authorEditedMarkdown": "A meteor opens the observatory vault.",
+            "sourceAnchor": source_anchor,
+            "authorEditedText": "A meteor opens the observatory vault.",
         },
     )
     assert created.status_code == 200
-    proposal_id = created.json()["proposal"]["id"]
+    proposal = created.json()["proposal"]
+    proposal_id = proposal["id"]
 
-    class ScriptedRunner:
-        def __init__(self, stage_session_service):
-            self.stage_session_service = stage_session_service
-
-        async def send_message(self, **kwargs):
-            with session_scope(client.app.state.engine) as session:
-                record = session.get(StageSessionRecord, kwargs["stage_session_id"])
-                workspace = deepcopy(record.workspace)
-                result = StageBuildPatchTools().map_patch_proposal(
-                    {
-                        "proposalId": kwargs["selected_patch_proposal_id"],
-                        "structuredPatch": [
-                            {
-                                "op": "replace",
-                                "path": "/premise",
-                                "value": "A meteor opens the observatory vault.",
-                            }
-                        ],
-                    },
-                    workspace,
-                )
-                record.workspace = workspace
-                session.flush()
-            return StageSessionResult(
-                public_replies=[f"Mapped: {result['status']}"],
-            )
-
-    monkeypatch.setattr(
-        "trpg_service.api.build_workbench.BuildWorkbenchSessionRunner",
-        ScriptedRunner,
-    )
-
-    mapped = send_message_and_wait(
-        client,
-        {
-            "text": "请把作者编辑映射成结构化补丁。",
-            "selectedPatchProposalId": proposal_id,
+    mapped = client.post(
+        f"/build-workbench/api/patch-proposals/{proposal_id}/map",
+        json={
+            "ops": [
+                {
+                    "op": "replace",
+                    "path": "/premise",
+                    "value": "A meteor opens the observatory vault.",
+                }
+            ]
         },
     )
     applied = client.post(
         f"/build-workbench/api/patch-proposals/{proposal_id}/apply",
+        json={"expectedBaseHash": proposal["baseContentHash"]},
     )
 
-    assert mapped["status"] == "completed"
-    assert mapped["result"]["replies"] == ["Mapped: ready"]
+    assert mapped.status_code == 200
+    assert mapped.json()["proposal"]["status"] == "mapped"
     assert applied.status_code == 200
     with session_scope(client.app.state.engine) as session:
         record = session.get(StageSessionRecord, "stg_workbench_api")
@@ -2578,7 +2790,9 @@ def test_patch_malformed_map_persists_validation_failure_and_refreshes_lifecycle
     tmp_path,
     monkeypatch,
 ):
-    client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
+    workspace = scenario_workspace()
+    source_anchor = scenario_source_anchor(workspace)
+    client = owner_cookie_client(tmp_path, workspace=workspace)
     touch_time = datetime(2026, 6, 27, 12, 0, tzinfo=UTC)
     monkeypatch.setattr(
         "trpg_service.build_workbench.sessions.utcnow",
@@ -2587,8 +2801,8 @@ def test_patch_malformed_map_persists_validation_failure_and_refreshes_lifecycle
     created = client.post(
         "/build-workbench/api/patch-proposals",
         json={
-            "reviewBlockId": "rb:scenario:premise",
-            "authorEditedMarkdown": "A meteor opens the observatory vault.",
+            "sourceAnchor": source_anchor,
+            "authorEditedText": "A meteor opens the observatory vault.",
         },
     )
     proposal_id = created.json()["proposal"]["id"]
@@ -2613,13 +2827,15 @@ def test_patch_malformed_map_persists_validation_failure_and_refreshes_lifecycle
         assert token_record.expires_at == datetime(2026, 7, 11, 12, 5)
 
 
-def test_patch_stale_validate_persists_stale_status(tmp_path):
-    client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
+def test_patch_changed_source_validate_persists_stale_status(tmp_path):
+    workspace = scenario_workspace()
+    source_anchor = scenario_source_anchor(workspace)
+    client = owner_cookie_client(tmp_path, workspace=workspace)
     created = client.post(
         "/build-workbench/api/patch-proposals",
         json={
-            "reviewBlockId": "rb:scenario:premise",
-            "authorEditedMarkdown": "A meteor opens the observatory vault.",
+            "sourceAnchor": source_anchor,
+            "authorEditedText": "A meteor opens the observatory vault.",
         },
     )
     proposal_id = created.json()["proposal"]["id"]
@@ -2638,9 +2854,10 @@ def test_patch_stale_validate_persists_stale_status(tmp_path):
     assert mapped.status_code == 200
     with session_scope(client.app.state.engine) as session:
         record = session.get(StageSessionRecord, "stg_workbench_api")
-        stale_draft = dict(record.workspace["draftVersions"][0])
+        stale_draft = deepcopy(record.workspace["draftVersions"][0])
         stale_draft["id"] = "draft_scn_2"
         stale_draft["version"] = 2
+        stale_draft["content"]["premise"] = "A different revision already landed."
         workspace = dict(record.workspace)
         workspace["draftVersions"] = [*workspace["draftVersions"], stale_draft]
         record.workspace = workspace
@@ -2650,12 +2867,12 @@ def test_patch_stale_validate_persists_stale_status(tmp_path):
         f"/build-workbench/api/patch-proposals/{proposal_id}/validate",
     )
 
-    assert response.status_code == 400
+    assert response.status_code == 409
     with session_scope(client.app.state.engine) as session:
         record = session.get(StageSessionRecord, "stg_workbench_api")
         proposal = record.workspace["buildWorkbench"]["patchProposals"][0]
         assert proposal["status"] == "stale"
-        assert proposal["validation"]["reason"] == "stale_patch_base"
+        assert proposal["validation"]["reason"] == "source_changed"
 
 
 def test_seal_endpoint_returns_readiness_blockers_when_not_ready(tmp_path, monkeypatch):
@@ -2674,7 +2891,7 @@ def test_seal_endpoint_returns_readiness_blockers_when_not_ready(tmp_path, monke
     assert payload["detail"]["reason"] == "workbench_not_ready"
     assert payload["detail"]["readiness"]["ready"] is False
     assert any(
-        blocker["reason"] == "missing_required_review_block"
+        blocker["reason"] == "unshown_required_review_unit"
         for blocker in payload["detail"]["readiness"]["blockers"]
     )
     with session_scope(client.app.state.engine) as session:
@@ -2746,16 +2963,7 @@ def test_seal_endpoint_accepts_background_and_rule(tmp_path, monkeypatch):
             ),
         }
     }
-    for block in derive_review_blocks(workspace):
-        record_review_block_shown(workspace, block["id"], f"evt_show_{block['id']}")
-        record_review_block_decision(
-            workspace,
-            block["id"],
-            "accepted",
-            "Ready.",
-            f"evt_accept_{block['id']}",
-            "owner-200",
-        )
+    _confirm_all_review_units(workspace)
     client = owner_cookie_client(tmp_path, workspace=workspace)
 
     class FakeBundleTools:
@@ -2864,7 +3072,8 @@ def test_seal_success_keeps_seal_time_artifact_retention(tmp_path, monkeypatch):
     assert payload["downloads"][0]["artifactId"] == artifact_id
     assert payload["session"]["status"] == "sealed"
     assert payload["preview"]["session"]["status"] == "sealed"
-    assert payload["preview"]["materials"] == payload["preview"]["sourceMaterials"]
+    assert payload["preview"]["materials"] == []
+    assert "sourceMaterials" not in payload["preview"]
     assert str(tmp_path) not in json.dumps(payload)
     with session_scope(client.app.state.engine) as session:
         record = session.get(StageSessionRecord, "stg_workbench_api")
@@ -2901,6 +3110,7 @@ def test_seal_resolves_package_pins_into_dependency_artifact_ids(tmp_path, monke
     workspace["draftVersions"][0]["content"].setdefault("meta", {})[
         "backgroundPackages"
     ] = [{"package": "pkg.snow-frontier", "version": "1.2.0"}]
+    _confirm_all_review_units(workspace)
     client = owner_cookie_client(tmp_path, workspace=workspace)
     artifact_path = tmp_path / "artifacts" / "snow-frontier.artifact-package.zip"
     artifact_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2985,6 +3195,7 @@ def test_seal_blocks_on_unresolved_package_pin(tmp_path, monkeypatch):
     workspace["draftVersions"][0]["content"].setdefault("meta", {})[
         "backgroundPackages"
     ] = [{"package": "pkg.missing", "version": "1.0.0"}]
+    _confirm_all_review_units(workspace)
     client = owner_cookie_client(tmp_path, workspace=workspace)
 
     def fail_bundle_tools(request):
@@ -3812,8 +4023,12 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
         "export async function attachWorkbenchMaterialToMessage",
         "export async function deselectWorkbenchMaterial",
         "export async function removeWorkbenchMaterial",
-        "export async function recordReviewBlockShown",
-        "export async function recordReviewBlockDecision",
+        "export async function fetchDocumentCatalog",
+        "export async function searchDocumentNodes",
+        "export async function fetchAttentionItems",
+        "export async function answerAttention",
+        "export async function fetchReviewUnits",
+        "export async function recordReviewUnitDecision",
         "export async function createPatchProposal",
         "export async function mapPatchProposalViaAi",
         "export async function validatePatchProposal",
@@ -3832,8 +4047,11 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
         "`/build-workbench/api/materials/${encodeURIComponent(materialId)}/attach-to-message`",
         '`/build-workbench/api/materials/${encodeURIComponent(materialId)}/deselect`',
         '`/build-workbench/api/materials/${encodeURIComponent(materialId)}`',
-        '`/build-workbench/api/review-blocks/${encodeURIComponent(reviewBlockId)}/shown`',
-        '`/build-workbench/api/review-blocks/${encodeURIComponent(reviewBlockId)}/decision`',
+        '"/build-workbench/api/documents"',
+        "`/build-workbench/api/documents/${encodeURIComponent(productType)}/search?${parameters.toString()}`",
+        '"/build-workbench/api/attention"',
+        '`/build-workbench/api/attention/${encodeURIComponent(attentionId)}/answer`',
+        "`/build-workbench/api/review-units/${encodeURIComponent(reviewUnitId)}/decision`",
         '"/build-workbench/api/patch-proposals"',
         '`/build-workbench/api/patch-proposals/${encodeURIComponent(proposalId)}/validate`',
         '`/build-workbench/api/patch-proposals/${encodeURIComponent(proposalId)}/apply`',
@@ -3852,15 +4070,20 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
         "attachWorkbenchMaterialToMessage(",
         "deselectWorkbenchMaterial(",
         "removeWorkbenchMaterial(",
-        "recordReviewBlockShown(",
-        "recordReviewBlockDecision(",
-        "createPatchProposal(",
+        "fetchDocumentCatalog(",
+        "fetchAttentionItems(",
+        "fetchReviewUnits(",
+        "recordReviewUnitDecision(",
         "mapPatchProposalViaAi(",
         "validatePatchProposal(",
         "applyPatchProposal(",
         "rejectPatchProposal(",
         "sealWorkbench(",
-        "loadAll(",
+        "loadShell(",
+        "loadConversation(",
+        "loadCatalog(",
+        "loadAttention(",
+        "loadReviewUnits(",
     ]
     for call in expected_state_calls:
         assert call in state_source
@@ -3869,11 +4092,10 @@ def test_workbench_frontend_wires_mutating_controls_to_api():
     assert "preview?: WorkbenchPreview;" in api_sources["api/seal.ts"]
     assert "session?: WorkbenchSession;" in api_sources["api/seal.ts"]
     assert "preview: response.preview ? await normalizePreview(response.preview) : undefined" in api_source
-    assert "await sealWorkbench(productType);" in state_source
-    assert "await loadAll();" in state_source
+    assert "runAndRefresh(() => sealWorkbench(productType), loadShell" in state_source
+    assert "loadAll(" not in state_source
 
     assert '"accepted"' in review_source
-    assert '"edited"' in review_source
     assert '"rejected"' in review_source
     assert 'proposal.status === "mapped"' in state_source
     assert 'patch.status === "ready"' in seal_model_source
@@ -3921,8 +4143,11 @@ def test_workbench_frontend_keeps_empty_active_workbench_writable():
     home_source = (frontend_root / "components" / "HomePage.tsx").read_text(
         encoding="utf-8"
     )
-    section_source = (
-        frontend_root / "components" / "doc" / "SectionView.tsx"
+    document_source = (
+        frontend_root / "components" / "doc" / "DocumentWorkbench.tsx"
+    ).read_text(encoding="utf-8")
+    structure_source = (
+        frontend_root / "components" / "doc" / "renderers" / "StructureRenderer.tsx"
     ).read_text(encoding="utf-8")
     seal_source = (frontend_root / "components" / "doc" / "SealTab.tsx").read_text(
         encoding="utf-8"
@@ -3935,8 +4160,9 @@ def test_workbench_frontend_keeps_empty_active_workbench_writable():
     assert 'pathname.startsWith("/workbench")' not in app_source
     assert "if (!selectedLayer || !selectedBlock || !selectedMaterial)" not in app_source
     assert 'href="/workbench"' not in home_source
-    assert "详细数据" not in section_source
-    assert "<pre>" not in section_source
+    assert "RendererRegistry" in document_source
+    assert "function GenericValue" in structure_source
+    assert "Object.entries(value)" in structure_source
     assert "<code key={patch.id}" not in seal_source
     assert "<code>{(patch.structuredPatch" not in seal_source
 
@@ -4005,11 +4231,14 @@ def test_workbench_frontend_does_not_render_raw_author_visible_labels():
     seal_model_source = (
         frontend_root / "components" / "doc" / "sealModel.ts"
     ).read_text(encoding="utf-8")
-    nav_source = (frontend_root / "components" / "doc" / "SectionNav.tsx").read_text(
-        encoding="utf-8"
-    )
-    section_source = (
-        frontend_root / "components" / "doc" / "SectionView.tsx"
+    document_source = (
+        frontend_root / "components" / "doc" / "DocumentWorkbench.tsx"
+    ).read_text(encoding="utf-8")
+    decision_source = (
+        frontend_root / "components" / "doc" / "DecisionDrawer.tsx"
+    ).read_text(encoding="utf-8")
+    structure_source = (
+        frontend_root / "components" / "doc" / "renderers" / "StructureRenderer.tsx"
     ).read_text(encoding="utf-8")
     material_source = (
         frontend_root / "components" / "doc" / "MaterialsTab.tsx"
@@ -4025,19 +4254,9 @@ def test_workbench_frontend_does_not_render_raw_author_visible_labels():
     ]:
         assert expected_label in copy_source
 
-    assert "return reviewBlock.title ||" not in copy_source
-    assert "reviewBlockLabel(review)" in review_source
-
-    for raw_title_render in [
-        "<span>{node.title}</span>",
-        "<strong>{block.title}</strong>",
-        "<h1>{block.title}</h1>",
-        "<strong>{review.title}</strong>",
-        "<span>{review.title}</span>",
-    ]:
-        assert raw_title_render not in "\n".join(
-            [nav_source, section_source, review_source]
-        )
+    assert "<strong>{review.title}</strong>" in review_source
+    assert "<h2>{node.title}</h2>" in document_source
+    assert "<h3>{item.title}</h3>" in decision_source
 
     assert "{artifact.artifactId} - {artifact.sha256" not in seal_source
     assert "artifact.sha256 ??" not in seal_source
@@ -4046,10 +4265,8 @@ def test_workbench_frontend_does_not_render_raw_author_visible_labels():
     assert "shortArtifactId(artifact.artifactId)" in seal_source
     assert "<small>{material.fileName ?? material.id}</small>" not in material_source
     assert "workbenchCopy.doc.materialFileFallback" in material_source
-    assert "sectionDisplayTitleFromBlock(block)" in section_source
-    assert "sectionLabel(key)" in (
-        frontend_root / "components" / "doc" / "documentModel.ts"
-    ).read_text(encoding="utf-8")
+    assert "function GenericValue" in structure_source
+    assert "Object.entries(value)" in structure_source
 
 
 def test_workbench_frontend_does_not_repeat_primary_labels_as_subtitles():
@@ -4122,3 +4339,175 @@ def test_workbench_frontend_labels_every_known_preview_section():
     assert 'return knownLabels.length ? knownLabels.join(" - ") : section;' in copy_source
     for model_written_key in ("arcCandidates", "hardConstraints", "openQuestions", "scope"):
         assert model_written_key in section_labels, model_written_key
+
+
+class _StagedChangeSetProvider:
+    def __init__(self, change_set: dict):
+        self.change_set = change_set
+        self.requests = []
+        self.read_count = 0
+
+    async def complete(self, request):
+        self.requests.append(request)
+        system = request.messages[0]["content"]
+        if "phase=read" in system:
+            self.read_count += 1
+            return ModelResponse(text=f"evidence-{self.read_count}")
+        if "phase=synthesize" in system:
+            return ModelResponse(text=json.dumps({"changeSet": self.change_set}))
+        if "phase=validate" in system:
+            return ModelResponse(text="Validated staged change set.")
+        return ModelResponse(text="Unexpected non-staged request.")
+
+
+def _forced_staged_plan(anchors: list[dict]) -> dict:
+    read_stages = [
+        {
+            "id": f"read-{index}",
+            "phase": "read",
+            "requiredSlices": [
+                {
+                    "ref": stable_document_id(
+                        "anchor-slice",
+                        json.dumps(
+                            anchor,
+                            ensure_ascii=False,
+                            sort_keys=True,
+                            separators=(",", ":"),
+                        ),
+                    )
+                }
+            ],
+        }
+        for index, anchor in enumerate(anchors, start=1)
+    ]
+    return {
+        "stagedPlan": [
+            *read_stages,
+            {"id": "synthesize", "phase": "synthesize", "requiredSlices": []},
+            {"id": "apply", "phase": "apply", "requiredSlices": []},
+            {"id": "validate", "phase": "validate", "requiredSlices": []},
+        ]
+    }
+
+
+def test_staged_change_set_commits_once_and_keeps_one_root_turn_id(tmp_path):
+    workspace = scenario_workspace()
+    anchors = [
+        scenario_source_anchor(workspace, json_pointer="/premise"),
+        scenario_source_anchor(workspace, json_pointer="/cast"),
+    ]
+    change_set = {
+        "id": "changeset-api-success",
+        "operations": [
+            {"op": "replace", "anchor": anchors[0], "value": "New premise"},
+            {
+                "op": "replace",
+                "anchor": anchors[1],
+                "value": [{"id": "guest", "name": "The Guest"}],
+            },
+        ],
+    }
+    client = owner_cookie_client(tmp_path, workspace=workspace)
+    service = client.app.state.stage_session_service
+    service.provider = _StagedChangeSetProvider(change_set)
+    service.workbench_context_envelope = (
+        lambda inbound, current_workspace: _forced_staged_plan(anchors)
+    )
+    service.tool_handlers["validate_scenario_draft"] = (
+        lambda payload, candidate: {"ok": True, "outcome": "passed"}
+    )
+
+    turn = send_message_and_wait(
+        client,
+        {
+            "text": "Update both anchored sections.",
+            "intent": "change-request",
+            "sourceAnchors": anchors,
+        },
+    )
+
+    assert turn["status"] == "completed"
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        stored = deepcopy(record.workspace)
+        phase_events = [
+            {"kind": event.kind, "payload": deepcopy(event.payload)}
+            for event in list_stage_session_events(session, "stg_workbench_api")
+            if event.kind.startswith("context-stage-")
+        ]
+    assert len(stored["draftVersions"]) == 2
+    assert stored["draftVersions"][-1]["version"] == 2
+    assert stored["draftVersions"][-1]["content"]["premise"] == "New premise"
+    assert stored["draftVersions"][-1]["content"]["cast"] == [
+        {"id": "guest", "name": "The Guest"}
+    ]
+    assert [
+        event["payload"]["phase"]
+        for event in phase_events
+        if event["kind"] == "context-stage-started"
+    ] == ["read", "read", "synthesize", "apply", "validate"]
+    assert {event["payload"]["rootTurnId"] for event in phase_events} == {
+        turn["rootTurnId"]
+    }
+
+
+def test_staged_change_set_stale_operation_leaves_persisted_workspace_identical(tmp_path):
+    workspace = scenario_workspace()
+    before = deepcopy(workspace)
+    premise_anchor = scenario_source_anchor(workspace, json_pointer="/premise")
+    current_cast_anchor = scenario_source_anchor(workspace, json_pointer="/cast")
+    stale_cast_anchor = deepcopy(current_cast_anchor)
+    stale_cast_anchor["revision"]["contentHash"] = canonical_document_hash(
+        [{"id": "not-current"}]
+    )
+    anchors = [premise_anchor, current_cast_anchor]
+    change_set = {
+        "id": "changeset-api-stale",
+        "operations": [
+            {"op": "replace", "anchor": premise_anchor, "value": "Partial"},
+            {
+                "op": "replace",
+                "anchor": stale_cast_anchor,
+                "value": [{"id": "guest"}],
+            },
+        ],
+    }
+    client = owner_cookie_client(tmp_path, workspace=workspace)
+    service = client.app.state.stage_session_service
+    service.provider = _StagedChangeSetProvider(change_set)
+    service.workbench_context_envelope = (
+        lambda inbound, current_workspace: _forced_staged_plan(anchors)
+    )
+    service.tool_handlers["validate_scenario_draft"] = (
+        lambda payload, candidate: {"ok": True, "outcome": "passed"}
+    )
+
+    turn = send_message_and_wait(
+        client,
+        {
+            "text": "Attempt a staged update.",
+            "intent": "change-request",
+            "sourceAnchors": anchors,
+        },
+    )
+
+    assert turn["status"] == "failed"
+    with session_scope(client.app.state.engine) as session:
+        record = session.get(StageSessionRecord, "stg_workbench_api")
+        stored = deepcopy(record.workspace)
+        phase_events = [
+            {"kind": event.kind, "payload": deepcopy(event.payload)}
+            for event in list_stage_session_events(session, "stg_workbench_api")
+            if event.kind.startswith("context-stage-")
+        ]
+    assert stored["draftVersions"] == before["draftVersions"]
+    assert stored["buildWorkbench"].get("reviewLedger") == before[
+        "buildWorkbench"
+    ].get("reviewLedger")
+    assert phase_events[-1]["kind"] == "context-stage-failed"
+    assert phase_events[-1]["payload"]["phase"] == "apply"
+    assert phase_events[-1]["payload"]["reason"] == "source_changed"
+    assert {event["payload"]["rootTurnId"] for event in phase_events} == {
+        turn["rootTurnId"]
+    }

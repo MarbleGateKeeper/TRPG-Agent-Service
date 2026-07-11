@@ -22,11 +22,7 @@ from trpg_service.artifact_packages import (
 from trpg_service.artifacts.hashing import sha256_file
 from trpg_service.build_workbench import playability
 from trpg_service.build_workbench.playability import canonical_content_hash
-from trpg_service.build_workbench.review_blocks import (
-    derive_review_blocks,
-    record_review_block_decision,
-    record_review_block_shown,
-)
+from trpg_service.build_workbench.review_units import ReviewLedger
 from trpg_service.stage_sessions.build_bundle_registration import BuildArtifactRegistrar
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
 from trpg_service.storage.artifact_repository import artifact_abs_path
@@ -612,35 +608,24 @@ def workbench_scenario_workspace() -> dict:
     }
 
 
-def accept_all_workbench_review_blocks(
+def accept_all_workbench_review_units(
     workspace: dict,
     *,
     product_type: str = "scenario",
 ) -> None:
-    for block in derive_review_blocks(workspace):
-        if block.get("productType") != product_type or block.get("required") is not True:
+    ledger = ReviewLedger(workspace)
+    for unit in ledger.units(product_type):
+        if unit["blockingLevel"] != "required":
             continue
-        assert record_review_block_shown(
-            workspace,
-            block["id"],
-            f"sev_show_{block['blockType']}",
-        ) == {
-            "ok": True,
-            "reviewBlockId": block["id"],
-            "status": "shown",
-        }
-        assert record_review_block_decision(
-            workspace,
-            block["id"],
+        result = ledger.decide(
+            unit["id"],
             "accepted",
-            f"Accepted {block['blockType']}.",
-            f"sev_accept_{block['blockType']}",
+            unit["currentContentHash"],
+            f"sev_accept_{unit['id']}",
             "user_1",
-        ) == {
-            "ok": True,
-            "reviewBlockId": block["id"],
-            "status": "accepted",
-        }
+            f"Accepted {unit['purpose']}.",
+        )
+        assert result["reviewUnit"]["effectiveStatus"] == "confirmed"
 
 
 def _ready_workspace_with_current_playability_records(
@@ -652,7 +637,7 @@ def _ready_workspace_with_current_playability_records(
     draft["content"]["debugFullDraftText"] = "NEVER_FULL_DRAFT_CONTENT"
     draft["content"]["playerSetup"]["privateNotes"] = "NEVER_FULL_DRAFT_PLAYER_TEXT"
     draft["contentHash"] = canonical_content_hash(draft["content"])
-    accept_all_workbench_review_blocks(workspace)
+    accept_all_workbench_review_units(workspace)
 
     contract = _playability_contract(draft)
     graph = _play_unit_graph(draft, requires_generation=include_generation_contract)
@@ -1024,7 +1009,7 @@ def test_build_confirmation_validity_is_bound_to_draft_id_not_version():
     )
 
 
-def test_seal_scenario_rejects_unconfirmed_review_blocks(tmp_path):
+def test_seal_scenario_rejects_unconfirmed_review_units(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
     create_tables(engine)
     tools = StageBuildBundleTools(
@@ -1034,23 +1019,24 @@ def test_seal_scenario_rejects_unconfirmed_review_blocks(tmp_path):
         
     )
     workspace = workbench_scenario_workspace()
-    [first_block, *_] = derive_review_blocks(workspace)
-    assert record_review_block_shown(
-        workspace,
-        first_block["id"],
-        "sev_show_premise",
-    ) == {
-        "ok": True,
-        "reviewBlockId": first_block["id"],
-        "status": "shown",
-    }
+    ledger = ReviewLedger(workspace)
+    first_unit = next(
+        unit for unit in ledger.units("scenario") if unit["blockingLevel"] == "required"
+    )
+    shown = ledger.record_shown(
+        first_unit["id"],
+        first_unit["currentContentHash"],
+        "user_1",
+        event_id="sev_show_premise",
+    )
+    assert shown["reviewUnit"]["effectiveStatus"] == "pending"
 
     result = tools.seal_scenario_bundle({"draftId": "draft_scn_1"}, workspace)
 
     assert result["ok"] is False
     assert result["reason"] == "workbench_not_ready"
     assert result["readiness"]["ready"] is False
-    assert "unconfirmed_required_review_block" in readiness_blocker_reasons(result)
+    assert "unconfirmed_required_review_unit" in readiness_blocker_reasons(result)
     assert scenario_artifacts(engine) == []
     assert not (tmp_path / "artifacts" / "scenario").exists()
 
@@ -1065,7 +1051,7 @@ def test_seal_scenario_rejects_open_patch_proposals(tmp_path):
         
     )
     workspace = workbench_scenario_workspace()
-    accept_all_workbench_review_blocks(workspace)
+    accept_all_workbench_review_units(workspace)
     workspace["buildWorkbench"]["patchProposals"] = [
         {
             "id": "patch_gate_name",
@@ -1086,7 +1072,7 @@ def test_seal_scenario_rejects_open_patch_proposals(tmp_path):
     assert not (tmp_path / "artifacts" / "scenario").exists()
 
 
-def test_seal_scenario_rejects_stale_review_block_hash(tmp_path):
+def test_seal_scenario_rejects_stale_review_unit_hash(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
     create_tables(engine)
     tools = StageBuildBundleTools(
@@ -1096,7 +1082,7 @@ def test_seal_scenario_rejects_stale_review_block_hash(tmp_path):
         
     )
     workspace = workbench_scenario_workspace()
-    accept_all_workbench_review_blocks(workspace)
+    accept_all_workbench_review_units(workspace)
     draft = workspace["draftVersions"][0]
     draft["content"]["premise"] = "A changed premise invalidates the shown review hash."
 
@@ -1105,7 +1091,7 @@ def test_seal_scenario_rejects_stale_review_block_hash(tmp_path):
     assert result["ok"] is False
     assert result["reason"] == "workbench_not_ready"
     assert result["readiness"]["ready"] is False
-    assert "stale_review_block" in readiness_blocker_reasons(result)
+    assert "stale_review_unit" in readiness_blocker_reasons(result)
     assert scenario_artifacts(engine) == []
     assert not (tmp_path / "artifacts" / "scenario").exists()
 
@@ -2597,7 +2583,7 @@ def test_seal_background_package_allows_workbench_side_product(tmp_path):
         
     )
     workspace = {
-        "buildWorkbench": {"session": {"status": "active"}, "reviewBlocks": []},
+        "buildWorkbench": {"session": {"status": "active"}, "reviewEvents": []},
         "buildWorkspace": {
             "draftArtifacts": {
                 "background-package": {
@@ -2619,7 +2605,7 @@ def test_seal_background_package_allows_workbench_side_product(tmp_path):
             }
         ],
     }
-    accept_all_workbench_review_blocks(workspace, product_type="background-package")
+    accept_all_workbench_review_units(workspace, product_type="background-package")
 
     result = tools.seal_background_package({"draftId": "draft_bg_1"}, workspace)
 
@@ -2627,7 +2613,7 @@ def test_seal_background_package_allows_workbench_side_product(tmp_path):
     assert artifacts_of_kind(engine, "background-package")
 
 
-def test_seal_background_package_rejects_unconfirmed_workbench_review(tmp_path):
+def test_seal_background_package_rejects_unconfirmed_review_units(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
     create_tables(engine)
     tools = StageBuildBundleTools(
@@ -2636,7 +2622,7 @@ def test_seal_background_package_rejects_unconfirmed_workbench_review(tmp_path):
         validation_bridge=RecordingValidationBridge(ok=True),
     )
     workspace = {
-        "buildWorkbench": {"session": {"status": "active"}, "reviewBlocks": []},
+        "buildWorkbench": {"session": {"status": "active"}, "reviewEvents": []},
         "buildWorkspace": {
             "draftArtifacts": {
                 "background-package": {
@@ -2663,12 +2649,12 @@ def test_seal_background_package_rejects_unconfirmed_workbench_review(tmp_path):
 
     assert result["ok"] is False
     assert result["reason"] == "workbench_not_ready"
-    assert {
-        "reason": "missing_required_review_block",
-        "reviewBlockId": "rb:background-package:package-content",
-        "productType": "background-package",
-        "blockType": "package-content",
-    } in result["readiness"]["blockers"]
+    assert any(
+        blocker.get("reason") == "unshown_required_review_unit"
+        and blocker.get("productType") == "background-package"
+        and blocker.get("reviewUnitId")
+        for blocker in result["readiness"]["blockers"]
+    )
     assert artifacts_of_kind(engine, "background-package") == []
 
 
@@ -2857,7 +2843,7 @@ def test_seal_rule_package_allows_workbench_side_product(tmp_path):
         rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
     )
     workspace = {
-        "buildWorkbench": {"session": {"status": "active"}, "reviewBlocks": []},
+        "buildWorkbench": {"session": {"status": "active"}, "reviewEvents": []},
         "buildWorkspace": {
             "draftArtifacts": {
                 "rule-package": {
@@ -2879,7 +2865,7 @@ def test_seal_rule_package_allows_workbench_side_product(tmp_path):
             }
         ],
     }
-    accept_all_workbench_review_blocks(workspace, product_type="rule-package")
+    accept_all_workbench_review_units(workspace, product_type="rule-package")
 
     result = tools.seal_rule_package({"draftId": "draft_rule_1"}, workspace)
 
@@ -2887,7 +2873,7 @@ def test_seal_rule_package_allows_workbench_side_product(tmp_path):
     assert artifacts_of_kind(engine, "rule-package")
 
 
-def test_seal_rule_package_rejects_unconfirmed_workbench_review(tmp_path):
+def test_seal_rule_package_rejects_unconfirmed_review_units(tmp_path):
     engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'stage-build-seal.db'}")
     create_tables(engine)
     tools = StageBuildBundleTools(
@@ -2897,7 +2883,7 @@ def test_seal_rule_package_rejects_unconfirmed_workbench_review(tmp_path):
         rule_package_verification_bridge=PassingRulePackageVerificationBridge(),
     )
     workspace = {
-        "buildWorkbench": {"session": {"status": "active"}, "reviewBlocks": []},
+        "buildWorkbench": {"session": {"status": "active"}, "reviewEvents": []},
         "buildWorkspace": {
             "draftArtifacts": {
                 "rule-package": {
@@ -2924,12 +2910,12 @@ def test_seal_rule_package_rejects_unconfirmed_workbench_review(tmp_path):
 
     assert result["ok"] is False
     assert result["reason"] == "workbench_not_ready"
-    assert {
-        "reason": "missing_required_review_block",
-        "reviewBlockId": "rb:rule-package:package-content",
-        "productType": "rule-package",
-        "blockType": "package-content",
-    } in result["readiness"]["blockers"]
+    assert any(
+        blocker.get("reason") == "unshown_required_review_unit"
+        and blocker.get("productType") == "rule-package"
+        and blocker.get("reviewUnitId")
+        for blocker in result["readiness"]["blockers"]
+    )
     assert artifacts_of_kind(engine, "rule-package") == []
 
 

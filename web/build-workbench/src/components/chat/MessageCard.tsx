@@ -1,8 +1,8 @@
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { workbenchCopy } from "../../copy";
-import type { AttentionRef, ConversationEntry, SelectedOption } from "../../types";
-import { selectedOptionFromAuthorOption, withheldContinueChip } from "./messageModel";
+import type { ConversationEntry } from "../../types";
+import { withheldContinueChip } from "./messageModel";
 import OptionChips from "./OptionChips";
 import WorkLogList from "./WorkLogList";
 
@@ -11,7 +11,7 @@ export interface MessageCardProps {
   latestAssistantId?: string;
   latestAssistantEntryId?: string;
   optionsDisabled?: boolean;
-  onPickOption: (label: string, selectedOption: SelectedOption, attentionRef?: AttentionRef) => void;
+  onPickOption: (label: string) => void;
   onContinueWithheld?: (message: string) => void;
   onJumpToSection: (path: string) => void;
 }
@@ -53,9 +53,7 @@ export default function MessageCard({
           options={entry.authorOptions}
           sourceTurnId={entry.rootTurnId ?? entry.id}
           disabled={!canPickOptions}
-          onPick={(option, sourceTurnId) =>
-            onPickOption(option.label, selectedOptionFromAuthorOption(option, sourceTurnId), entry.attentionRef)
-          }
+          onPick={(option) => onPickOption(option.label)}
         />
         {continueChip && (
           <div className="option-chips">

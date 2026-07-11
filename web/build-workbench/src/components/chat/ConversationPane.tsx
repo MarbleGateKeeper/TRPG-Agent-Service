@@ -16,13 +16,11 @@ export interface ConversationPaneProps {
   readOnly?: boolean;
   sending?: boolean;
   focusSignal?: number;
-  pendingAttentionTitle?: string;
   contexts: ComposerContext[];
   onContextsChange: (contexts: ComposerContext[]) => void;
   onLoadOlder: () => Promise<void> | void;
   onSendMessage: (text: string, ctx?: WorkbenchSendContext) => Promise<void> | void;
   onPauseTask: (rootTurnId: string) => Promise<void> | void;
-  onClearPendingAttention: () => void;
   onUploadMaterial: (file: File) => Promise<MaterialItem>;
   onJumpToSection: (path: string) => void;
 }
@@ -36,13 +34,11 @@ export default function ConversationPane({
   readOnly = false,
   sending = false,
   focusSignal = 0,
-  pendingAttentionTitle = "",
   contexts,
   onContextsChange,
   onLoadOlder,
   onSendMessage,
   onPauseTask,
-  onClearPendingAttention,
   onUploadMaterial,
   onJumpToSection,
 }: ConversationPaneProps) {
@@ -91,9 +87,7 @@ export default function ConversationPane({
             latestAssistantId={latestAssistantId}
             latestAssistantEntryId={latestAssistantEntryId}
             optionsDisabled={optionsDisabled}
-            onPickOption={(label, selectedOption, attentionRef) =>
-              void onSendMessage(label, { selectedOption, attentionRef })
-            }
+            onPickOption={(label) => void onSendMessage(label)}
             onContinueWithheld={(message) => void onSendMessage(message)}
             onJumpToSection={onJumpToSection}
           />
@@ -119,8 +113,6 @@ export default function ConversationPane({
         disabled={optionsDisabled}
         readOnly={readOnly}
         focusSignal={focusSignal}
-        pendingAttentionTitle={pendingAttentionTitle}
-        onClearPendingAttention={onClearPendingAttention}
         onSubmit={onSendMessage}
         onUploadMaterial={onUploadMaterial}
       />

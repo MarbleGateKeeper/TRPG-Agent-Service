@@ -43,6 +43,27 @@ def test_settings_default_pacing_is_conservative_and_model_arbiter_disabled():
     assert settings.qq_pacing_model_min_confidence == 0.65
 
 
+def test_settings_default_build_model_capacity_is_conservative():
+    settings = Settings(_env_file=None)
+
+    assert settings.build_model_context_window_tokens == 0
+    assert settings.build_model_request_token_cap == 0
+    assert settings.build_model_max_output_tokens == 4000
+
+
+def test_settings_accept_explicit_build_model_capacity():
+    settings = Settings(
+        _env_file=None,
+        build_model_context_window_tokens=353_400,
+        build_model_request_token_cap=300_000,
+        build_model_max_output_tokens=12_000,
+    )
+
+    assert settings.build_model_context_window_tokens == 353_400
+    assert settings.build_model_request_token_cap == 300_000
+    assert settings.build_model_max_output_tokens == 12_000
+
+
 def test_settings_accept_web_search_configuration():
     settings = Settings(
         web_search_provider="openai-responses",

@@ -35,15 +35,23 @@ def project_conversation(events) -> list[dict]:
         if kind == TASK_ACCEPTED:
             active_root_turn_id = _text(payload.get("rootTurnId"))
             pending_steps = []
-            entries.append(
-                {
-                    "id": event.id,
-                    "role": "author",
-                    "text": payload.get("text") or "",
-                    "rootTurnId": active_root_turn_id,
-                    "createdAt": _iso(event.created_at),
-                }
-            )
+            author_entry = {
+                "id": event.id,
+                "role": "author",
+                "text": payload.get("text") or "",
+                "intent": _message_intent(payload.get("intent")),
+                "sourceAnchors": _dict_list(payload.get("sourceAnchors")),
+                "selectedMaterialIds": _string_list(
+                    payload.get("selectedMaterialIds")
+                ),
+                "rootTurnId": active_root_turn_id,
+                "createdAt": _iso(event.created_at),
+            }
+            if isinstance(payload.get("answeredAttention"), dict):
+                author_entry["answeredAttention"] = dict(
+                    payload["answeredAttention"]
+                )
+            entries.append(author_entry)
         elif kind == PROGRESS and active_root_turn_id is not None:
             pending_steps.append(_model_step(event, payload))
         elif kind == TOOL_RESULT and active_root_turn_id is not None:
@@ -135,10 +143,17 @@ def _task_progress_view(root_turn_id: str, accepted, steps: list[dict]) -> dict:
     outcome_steps = [step for step in steps if _text(step.get("detail")) is not None]
     task = {
         "rootTurnId": root_turn_id,
+        "intent": _message_intent(accepted.payload.get("intent")),
+        "sourceAnchors": _dict_list(accepted.payload.get("sourceAnchors")),
+        "selectedMaterialIds": _string_list(
+            accepted.payload.get("selectedMaterialIds")
+        ),
         "steps": steps,
         "startedAt": _iso(accepted.created_at),
         "recentCompleted": completed[-5:],
     }
+    if isinstance(accepted.payload.get("answeredAttention"), dict):
+        task["answeredAttention"] = dict(accepted.payload["answeredAttention"])
     if model_steps:
         task["currentAction"] = model_steps[-1]["label"]
     if steps:
@@ -284,3 +299,7 @@ def _dict_list(value) -> list[dict]:
     if not isinstance(value, list):
         return []
     return [item for item in value if isinstance(item, dict)]
+
+
+def _message_intent(value) -> str:
+    return value if value in {"discussion", "change-request"} else "discussion"

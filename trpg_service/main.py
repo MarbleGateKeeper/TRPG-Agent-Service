@@ -22,6 +22,9 @@ from trpg_service.api import (
     tables,
 )
 from trpg_service.api.auth import require_admin_token
+from trpg_service.build_workbench.context_assembly import (
+    resolve_build_model_profile,
+)
 from trpg_service.build_workbench.sessions import BuildWorkbenchSessionService
 from trpg_service.build_workbench.sweeper import sweep_once
 from trpg_service.config import Settings, resolve_web_search_openai_config
@@ -142,8 +145,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             recovered["failedJobs"],
         )
     model_metrics = ModelProviderMetrics()
+    raw_model_provider = create_model_provider(settings)
+    build_model_profile = resolve_build_model_profile(
+        provider_id=settings.model_provider.strip().casefold() or "unknown",
+        model_id=settings.openai_model.strip()
+        or settings.model_provider.strip().casefold()
+        or "unknown",
+        provider_context_window=_provider_context_window(raw_model_provider),
+        operator_context_window=settings.build_model_context_window_tokens,
+        operator_request_cap=settings.build_model_request_token_cap,
+        operator_max_output=settings.build_model_max_output_tokens,
+    )
     model_provider = InstrumentedModelProvider(
-        create_model_provider(settings),
+        raw_model_provider,
         model_metrics,
     )
     app.state.model_provider = model_provider
@@ -236,6 +250,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         tool_input_schemas=stage_tool_registry.input_schemas(),
         tool_stage_allowlists=stage_tool_registry.stage_allowlists(),
         stage_profiles=stage_profile_provider,
+        build_model_profile=build_model_profile,
     )
     app.state.build_workbench_session_service = BuildWorkbenchSessionService(
         app.state.engine
@@ -332,6 +347,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         }
 
     return app
+
+
+def _provider_context_window(provider) -> int | None:
+    current = provider
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        value = getattr(current, "context_window_tokens", None)
+        if (
+            isinstance(value, int)
+            and not isinstance(value, bool)
+            and value > 0
+        ):
+            return value
+        current = getattr(current, "inner", None) or getattr(
+            current,
+            "default_provider",
+            None,
+        )
+    return None
 
 
 def _model_run_override(settings: Settings) -> dict:

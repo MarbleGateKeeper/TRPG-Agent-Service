@@ -45,6 +45,26 @@ def test_processing_summary_detects_top_level_notes_change():
     assert summary["changedPaths"] == ["notes"]
 
 
+def test_processing_summary_tracks_review_events():
+    before = {"buildWorkbench": {"reviewEvents": []}}
+    after = {
+        "buildWorkbench": {
+            "reviewEvents": [
+                {
+                    "eventId": "review-event-1",
+                    "reviewUnitId": "review-unit-1",
+                    "kind": "accepted",
+                    "contentHash": "a" * 64,
+                }
+            ]
+        }
+    }
+
+    summary = build_processing_summary(before, after, stage_result={})
+
+    assert summary["changedPaths"] == ["buildWorkbench.reviewEvents"]
+
+
 def test_processing_summary_exposes_player_safe_progress_and_validation_change():
     before = {"draftVersions": []}
     after = {

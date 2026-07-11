@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+from trpg_service.build_workbench.document_contracts import canonical_content_hash
 from trpg_service.build_workbench.patches import create_patch_proposal
 from trpg_service.stage_sessions.build_patch_tools import StageBuildPatchTools
-from trpg_service.stage_sessions.tool_registry import STAGE_SPECIFIC_TOOLS
+from trpg_service.stage_sessions.tool_registry import (
+    DEFAULT_TOOL_DESCRIPTIONS,
+    STAGE_SPECIFIC_TOOLS,
+)
 
 
 def _scenario_content(**overrides) -> dict:
@@ -39,11 +43,26 @@ def _workspace() -> dict:
     }
 
 
+def _premise_anchor(workspace: dict) -> dict:
+    draft = workspace["draftVersions"][-1]
+    return {
+        "productType": "scenario",
+        "sourceKind": "draft-content",
+        "sourceKey": "scenario:active-draft",
+        "jsonPointer": "/premise",
+        "revision": {
+            "sourceRecordId": draft["id"],
+            "draftVersion": draft["version"],
+            "contentHash": canonical_content_hash(draft["content"]["premise"]),
+        },
+    }
+
+
 def test_list_patch_proposals_returns_compact_summaries():
     workspace = _workspace()
     proposal = create_patch_proposal(
         workspace,
-        "rb:scenario:premise",
+        _premise_anchor(workspace),
         "A meteor opens the observatory vault. " + ("x" * 5000),
     )["proposal"]
 
@@ -55,20 +74,21 @@ def test_list_patch_proposals_returns_compact_summaries():
             {
                 "id": proposal["id"],
                 "status": "drafted",
-                "reviewBlockId": "rb:scenario:premise",
-                "authorEditedMarkdown": proposal["authorEditedMarkdown"][:4000],
-                "baseDraftPath": ["premise"],
+                "sourceAnchor": proposal["sourceAnchor"],
+                "authorEditedText": proposal["authorEditedText"][:4000],
+                "baseJsonPointer": "/premise",
+                "baseContentHash": proposal["baseContentHash"],
             }
         ],
     }
-    assert len(result["patchProposals"][0]["authorEditedMarkdown"]) == 4000
+    assert len(result["patchProposals"][0]["authorEditedText"]) == 4000
 
 
 def test_map_patch_proposal_validates_success_to_ready():
     workspace = _workspace()
     proposal = create_patch_proposal(
         workspace,
-        "rb:scenario:premise",
+        _premise_anchor(workspace),
         "A meteor opens the observatory vault.",
     )["proposal"]
 
@@ -100,7 +120,7 @@ def test_map_patch_proposal_returns_validation_failure():
     workspace = _workspace()
     proposal = create_patch_proposal(
         workspace,
-        "rb:scenario:premise",
+        _premise_anchor(workspace),
         "A meteor opens the observatory vault.",
     )["proposal"]
 
@@ -121,7 +141,7 @@ def test_map_patch_proposal_returns_validation_failure():
     assert result == {
         "ok": False,
         "proposalId": proposal["id"],
-        "reason": "patch_path_outside_review_block",
+        "reason": "patch_path_outside_source_anchor",
         "path": "/cast/0/name",
     }
     assert proposal["status"] == "validation-failed"
@@ -132,3 +152,15 @@ def test_patch_mapping_tools_are_build_world_only():
     assert "map_patch_proposal" in STAGE_SPECIFIC_TOOLS["build-world"]
     assert "list_patch_proposals" not in STAGE_SPECIFIC_TOOLS["prepare-world"]
     assert "map_patch_proposal" not in STAGE_SPECIFIC_TOOLS["run-world"]
+
+
+def test_patch_mapping_tool_descriptions_use_source_anchor_contract():
+    descriptions = " ".join(
+        DEFAULT_TOOL_DESCRIPTIONS[name]
+        for name in ("list_patch_proposals", "map_patch_proposal")
+    )
+
+    assert "sourceAnchor" in descriptions
+    assert "baseJsonPointer" in descriptions
+    assert "reviewBlockId" not in descriptions
+    assert "baseDraftPath" not in descriptions

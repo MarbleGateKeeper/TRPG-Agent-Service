@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { answerAttention } from "./api/attention.ts";
+import { ApiRequestError } from "./api/client.ts";
 import { fetchWorkbenchReadiness, normalizePreview } from "./api/preview.ts";
+import { recordReviewUnitDecision } from "./api/reviews.ts";
 
 test("normalizePreview preserves playability readiness while filling preview defaults", async () => {
   const playability = {
@@ -48,20 +51,10 @@ test("normalizePreview preserves playability readiness while filling preview def
         status: "active",
       },
       activeProductTypes: ["scenario"],
-      worldLayers: [],
-      structureTree: [],
-      contentBlocks: [],
-      attentionItems: [
-        {
-          id: "agenda:rules-track",
-          type: "confirmation",
-          title: "规则两轨",
-          summary: "采用轻规则自由叙事。",
-          action: "confirm",
-          sourceRef: { id: "agenda:rules-track", sourceKind: "agenda", sourceId: "rules-track" },
-          productType: "scenario",
-        },
-      ],
+      attentionCount: 3,
+      reviewCounts: { unshown: 2, confirmed: 1 },
+      downloads: [],
+      materials: [],
       readiness: {
         ready: false,
         productType: "scenario",
@@ -92,17 +85,11 @@ test("normalizePreview preserves playability readiness while filling preview def
         productType: "background-package",
       },
     ]);
-    assert.deepEqual(result.sourceMaterials, []);
     assert.deepEqual(result.materials, []);
     assert.deepEqual(result.downloads, []);
-    assert.deepEqual(result.versions, []);
-    assert.deepEqual(result.ledgers.reviewBlocks, []);
-    assert.deepEqual(result.ledgers.patchProposals, []);
-    assert.deepEqual(result.attentionItems.map((item) => item.id), ["agenda:rules-track"]);
-    assert.deepEqual(calls, [
-      "/build-workbench/api/review-blocks",
-      "/build-workbench/api/patch-proposals",
-    ]);
+    assert.equal(result.attentionCount, 3);
+    assert.deepEqual(result.reviewCounts, { unshown: 2, confirmed: 1 });
+    assert.deepEqual(calls, []);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -120,7 +107,7 @@ test("fetchWorkbenchReadiness requests the selected product and normalizes depen
           ready: true,
           productType: "rule-package",
           blockers: [],
-          counts: { confirmedReviewBlocks: 1, requiredReviewBlocks: 1 },
+          counts: { confirmedReviewUnits: 1, requiredReviewUnits: 1 },
           materials: {},
           resolvedDependencies: [
             {
@@ -151,6 +138,70 @@ test("fetchWorkbenchReadiness requests the selected product and normalizes depen
         productType: "rule-package",
       },
     ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("attention answers send explicit selections, custom text, and the source hash", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), body: JSON.parse(init.body) });
+    return new Response(
+      JSON.stringify({ rootTurnId: "task_1", acceptedAt: "2026-07-10T10:00:00Z" }),
+      { status: 202, headers: { "Content-Type": "application/json" } },
+    );
+  };
+
+  try {
+    await answerAttention("attention-1", {
+      selectedOptionIds: ["gentle", "standard"],
+      customText: "保留恢复窗口",
+      expectedSourceHash: "a".repeat(64),
+    });
+
+    assert.deepEqual(calls, [
+      {
+        url: "/build-workbench/api/attention/attention-1/answer",
+        body: {
+          selectedOptionIds: ["gentle", "standard"],
+          customText: "保留恢复窗口",
+          expectedSourceHash: "a".repeat(64),
+        },
+      },
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("review conflict preserves the server readback for comparison", async () => {
+  const originalFetch = globalThis.fetch;
+  const detail = {
+    reason: "source_changed",
+    currentContentHash: "b".repeat(64),
+    reviewUnit: { id: "review-1", effectiveStatus: "stale" },
+  };
+  globalThis.fetch = async () => new Response(JSON.stringify({ detail }), {
+    status: 409,
+    headers: { "Content-Type": "application/json" },
+  });
+
+  try {
+    let conflict;
+    try {
+      await recordReviewUnitDecision({
+        reviewUnitId: "review-1",
+        decision: "accepted",
+        expectedContentHash: "a".repeat(64),
+        idempotencyKey: "idem-1",
+      });
+    } catch (error) {
+      conflict = error;
+    }
+    assert.equal(conflict instanceof ApiRequestError, true);
+    assert.deepEqual(await conflict.response.clone().json(), { detail });
   } finally {
     globalThis.fetch = originalFetch;
   }

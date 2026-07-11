@@ -3,6 +3,7 @@ import re
 from sqlalchemy import select
 
 from tests.support.providers import StaticProvider
+from trpg_service.build_workbench.document_contracts import canonical_content_hash
 from trpg_service.build_workbench.session_runner import BuildWorkbenchSessionRunner
 from trpg_service.stage_sessions.service import InMemoryStageSessionService
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
@@ -16,8 +17,21 @@ async def test_workbench_session_runner_sends_web_inbound_to_existing_session(tm
     stage_session_id = "stg_workbench_runner"
     group_id = "group_100"
     owner_user_id = "owner_200"
-    selected_review_block_id = "rb:scenario:premise"
     selected_material_ids = ["mat_1", "mat_2"]
+    premise = "A comet opens the observatory vault."
+    source_anchors = [
+        {
+            "productType": "scenario",
+            "sourceKind": "draft-content",
+            "sourceKey": "scenario:active-draft",
+            "jsonPointer": "/premise",
+            "revision": {
+                "sourceRecordId": "draft_scn_1",
+                "draftVersion": 1,
+                "contentHash": canonical_content_hash(premise),
+            },
+        }
+    ]
     with session_scope(engine) as session:
         session.add(
             StageSessionRecord(
@@ -28,6 +42,15 @@ async def test_workbench_session_runner_sends_web_inbound_to_existing_session(tm
                 user_id=owner_user_id,
                 status="active",
                 workspace={
+                    "draftVersions": [
+                        {
+                            "id": "draft_scn_1",
+                            "draftType": "scenario",
+                            "version": 1,
+                            "title": "Cobalt Observatory",
+                            "content": {"premise": premise},
+                        }
+                    ],
                     "buildWorkbench": {
                         "session": {
                             "groupId": group_id,
@@ -47,7 +70,8 @@ async def test_workbench_session_runner_sends_web_inbound_to_existing_session(tm
         group_id=group_id,
         owner_user_id=owner_user_id,
         text="Continue the city draft.",
-        selected_review_block_id=selected_review_block_id,
+        intent="change-request",
+        source_anchors=source_anchors,
         selected_material_ids=selected_material_ids,
     )
 
@@ -73,7 +97,8 @@ async def test_workbench_session_runner_sends_web_inbound_to_existing_session(tm
         "attachments": [],
         "raw": {
             "source": "build-workbench",
-            "selectedReviewBlockId": selected_review_block_id,
+            "intent": "change-request",
+            "sourceAnchors": source_anchors,
             "selectedMaterialIds": selected_material_ids,
         },
     }
@@ -91,7 +116,8 @@ async def test_workbench_session_runner_sends_web_inbound_to_existing_session(tm
     assert re.fullmatch(r"web_[0-9a-f]{32}", inbound_payload["messageId"])
     assert inbound_payload["raw"] == {
         "source": "build-workbench",
-        "selectedReviewBlockId": selected_review_block_id,
+        "intent": "change-request",
+        "sourceAnchors": source_anchors,
         "selectedMaterialIds": selected_material_ids,
     }
 

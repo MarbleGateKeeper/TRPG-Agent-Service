@@ -1,14 +1,12 @@
 import { productTypeLabel } from "../../copy.ts";
 import type {
-  ContentBlock,
   DownloadableArtifact,
   PatchProposal,
   ProductType,
   Readiness,
   ResolvedDependency,
-  ReviewBlock,
+  ReviewUnit,
 } from "../../types";
-import { reviewsForSection } from "./documentModel.ts";
 
 export interface ReadinessSummary {
   confirmed: number;
@@ -30,8 +28,8 @@ export interface PatchComparison {
 export function readinessSummary(readiness: Readiness): ReadinessSummary {
   const warnings = readiness.blockers.filter((blocker) => blocker.severity === "warning").length;
   return {
-    confirmed: Number(readiness.counts.confirmedReviewBlocks ?? 0),
-    required: Number(readiness.counts.requiredReviewBlocks ?? 0),
+    confirmed: Number(readiness.counts.confirmedReviewUnits ?? 0),
+    required: Number(readiness.counts.requiredReviewUnits ?? 0),
     blockers: readiness.blockers.length - warnings,
     warnings,
   };
@@ -75,10 +73,8 @@ export function patchComparison(patch: Pick<PatchProposal, "originalMarkdown" | 
   };
 }
 
-export function unboundReviewBlocks(reviewBlocks: ReviewBlock[], contentBlocks: ContentBlock[]): ReviewBlock[] {
-  return reviewBlocks.filter(
-    (review) => !contentBlocks.some((block) => reviewsForSection(block, [review]).length > 0),
-  );
+export function pendingReviewUnits(reviewUnits: ReviewUnit[]): ReviewUnit[] {
+  return reviewUnits.filter((review) => review.effectiveStatus !== "confirmed");
 }
 
 export function canApplyPatch(patch: Pick<PatchProposal, "status" | "structuredPatch">): boolean {

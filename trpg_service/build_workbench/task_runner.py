@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import inspect
 import json
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from typing import Literal
 
+from trpg_service.build_workbench.attention import AttentionService
+from trpg_service.build_workbench.change_sets import AnchoredChangeSet
+from trpg_service.build_workbench.review_units import ReviewLedger
 from trpg_service.build_workbench.workspace_view import latest_product_drafts
 
 INTERNAL_CONTINUATION_INSTRUCTION = (
@@ -100,7 +104,7 @@ class WorkbenchTaskRunner:
         current: TaskCheckpoint,
         round_result: TaskRoundResult,
         pause_requested: bool,
-        inbound_attention_ref: dict | None = None,
+        inbound_answered_attention: dict | None = None,
         attention_resolved: bool = True,
         reconciliation_available: bool = False,
     ) -> TaskDecision:
@@ -110,7 +114,7 @@ class WorkbenchTaskRunner:
             return TaskDecision("paused", "author_pause")
         if round_result.author_options or round_result.attention_ref is not None:
             return TaskDecision("waiting-author", "author_input_required")
-        if inbound_attention_ref is not None and not attention_resolved:
+        if inbound_answered_attention is not None and not attention_resolved:
             if reconciliation_available:
                 return TaskDecision("reconcile", "referenced_item_unresolved")
             return TaskDecision("waiting-author", "referenced_item_still_open")
@@ -124,7 +128,7 @@ class WorkbenchTaskRunner:
         self,
         *,
         initial_text: str,
-        inbound_attention_ref: dict | None,
+        inbound_answered_attention: dict | None,
         run_subround,
         refresh_workspace,
         pause_requested,
@@ -135,14 +139,13 @@ class WorkbenchTaskRunner:
         next_text = initial_text
         internal_continuation = False
         internal_reconciliation = False
-        reconciliation_available = inbound_attention_ref is not None
+        reconciliation_available = inbound_answered_attention is not None
         replies_before_reconciliation: tuple[str, ...] = ()
 
         while True:
             try:
                 round_result = await run_subround(
                     text=next_text,
-                    attention_ref=inbound_attention_ref,
                     internal_continuation=internal_continuation,
                     internal_reconciliation=internal_reconciliation,
                 )
@@ -156,13 +159,16 @@ class WorkbenchTaskRunner:
                     successful_write_ids=round_result.successful_write_ids,
                 )
 
-            resolved = attention_is_resolved(workspace, inbound_attention_ref)
+            resolved = answered_attention_is_resolved(
+                workspace,
+                inbound_answered_attention,
+            )
             decision = self.decide(
                 previous=previous,
                 current=current,
                 round_result=round_result,
                 pause_requested=pause_requested(),
-                inbound_attention_ref=inbound_attention_ref,
+                inbound_answered_attention=inbound_answered_attention,
                 attention_resolved=resolved,
                 reconciliation_available=reconciliation_available,
             )
@@ -187,6 +193,96 @@ class WorkbenchTaskRunner:
                     public_replies=replies_before_reconciliation,
                 )
             return task_run_result(decision, round_result, current)
+
+    async def run_staged(
+        self,
+        *,
+        root_turn_id: str,
+        staged_plan: list[dict],
+        run_context_phase,
+        apply_change_set,
+        record_phase,
+    ) -> dict:
+        evidence: list[str] = []
+        change_set: AnchoredChangeSet | None = None
+        apply_result: dict | None = None
+        for stage in staged_plan:
+            stage_id = stage.get("id") if isinstance(stage, dict) else None
+            phase = stage.get("phase") if isinstance(stage, dict) else None
+            if (
+                not isinstance(stage_id, str)
+                or not stage_id
+                or phase not in {"read", "synthesize", "apply", "validate"}
+            ):
+                return {
+                    "ok": False,
+                    "reason": "invalid_staged_plan",
+                    "stageId": stage_id,
+                }
+            event_payload = {
+                "rootTurnId": root_turn_id,
+                "stageId": stage_id,
+                "phase": phase,
+            }
+            record_phase("context-stage-started", event_payload)
+            try:
+                if phase == "apply":
+                    if change_set is None:
+                        result = {"ok": False, "reason": "missing_change_set"}
+                    else:
+                        result = await _maybe_await(apply_change_set(change_set))
+                        if isinstance(result, dict) and result.get("ok") is True:
+                            apply_result = result
+                else:
+                    result = await _maybe_await(
+                        run_context_phase(
+                            stage=deepcopy(stage),
+                            evidence=tuple(evidence),
+                            change_set=change_set,
+                        )
+                    )
+                    if (
+                        phase == "read"
+                        and isinstance(result, dict)
+                        and result.get("ok") is True
+                    ):
+                        summary = result.get("evidence")
+                        if not isinstance(summary, str) or not summary.strip():
+                            result = {
+                                "ok": False,
+                                "reason": "missing_context_evidence",
+                            }
+                        else:
+                            evidence.append(summary.strip())
+                    elif (
+                        phase == "synthesize"
+                        and isinstance(result, dict)
+                        and result.get("ok") is True
+                    ):
+                        try:
+                            change_set = AnchoredChangeSet.from_dict(
+                                result.get("changeSet")
+                            )
+                        except ValueError:
+                            result = {
+                                "ok": False,
+                                "reason": "invalid_change_set",
+                            }
+            except Exception as exc:
+                result = {"ok": False, "reason": type(exc).__name__}
+            if not isinstance(result, dict) or result.get("ok") is not True:
+                reason = (
+                    result.get("reason", "context_stage_failed")
+                    if isinstance(result, dict)
+                    else "context_stage_failed"
+                )
+                failed_payload = {**event_payload, "reason": reason}
+                record_phase("context-stage-failed", failed_payload)
+                return {"ok": False, "reason": reason, "stageId": stage_id}
+            record_phase("context-stage-completed", event_payload)
+        if apply_result is None:
+            return {"ok": False, "reason": "missing_apply_stage"}
+        return apply_result
 
 
 def task_run_result(
@@ -230,20 +326,19 @@ def task_progress(
     return {key: value for key, value in progress.items() if value is not None}
 
 
-def attention_is_resolved(workspace: dict, attention_ref: dict | None) -> bool:
-    if attention_ref is None:
+def answered_attention_is_resolved(
+    workspace: dict,
+    answered_attention: dict | None,
+) -> bool:
+    if answered_attention is None:
         return True
-    source_kind = attention_ref.get("sourceKind")
-    source_id = _text(attention_ref.get("sourceId"))
-    if source_id is None:
+    attention_id = _text(answered_attention.get("attentionId"))
+    if attention_id is None:
         return True
-    if source_kind == "agenda":
-        return _agenda_attention_resolved(workspace, source_id)
-    if source_kind == "content-block":
-        return _content_attention_resolved(workspace, source_id)
-    if source_kind == "review-block":
-        return _review_attention_resolved(workspace, source_id)
-    return True
+    return not any(
+        item.get("id") == attention_id
+        for item in AttentionService(workspace).items()
+    )
 
 
 def build_task_checkpoint(
@@ -263,7 +358,7 @@ def build_task_checkpoint(
         draft_id=_text(draft.get("id")) if isinstance(draft, dict) else None,
         draft_version=_integer(draft.get("version")) if isinstance(draft, dict) else None,
         validation_digest=_validation_digest(validation),
-        attention_digest=_stable_digest(_attention_summary(draft, build_workspace, build_workbench)),
+        attention_digest=_stable_digest(_attention_summary(workspace, draft, build_workspace)),
         decision_digest=_stable_digest(_decision_summary(build_workspace)),
         review_digest=_stable_digest(_review_summary(build_workbench)),
         successful_write_ids=tuple(
@@ -284,83 +379,6 @@ def _validation_digest(value) -> str | None:
             "change": value.get("change"),
         }
     )
-
-
-def _agenda_attention_resolved(workspace: dict, source_id: str) -> bool:
-    build_workspace = _dict(workspace.get("buildWorkspace"))
-    ledgers = []
-    confirmation_ledger = build_workspace.get("confirmationLedger")
-    if isinstance(confirmation_ledger, dict):
-        ledgers.append(confirmation_ledger)
-    ledgers.extend(
-        ledger
-        for ledger in _dict(build_workspace.get("confirmationLedgers")).values()
-        if isinstance(ledger, dict)
-    )
-    for ledger in ledgers:
-        milestones = _dict(ledger.get("milestones"))
-        candidates = [milestones.get(source_id)]
-        candidates.extend(
-            item
-            for item in ledger.get("requiredConfirmations") or []
-            if isinstance(item, dict) and item.get("kind") == source_id
-        )
-        for confirmation in candidates:
-            if _completed_author_record(confirmation):
-                return True
-    for agenda in _dict(build_workspace.get("decisionAgendas")).values():
-        entry = _dict(agenda).get(source_id)
-        if _completed_author_record(entry):
-            return True
-    return False
-
-
-def _completed_author_record(value) -> bool:
-    if not isinstance(value, dict):
-        return False
-    status = (_text(value.get("status")) or "").casefold()
-    return (
-        status
-        in {
-            "accepted",
-            "confirmed",
-            "decided",
-            "not-applicable",
-            "resolved",
-            "waived",
-        }
-        and _text(value.get("summary")) is not None
-        and any(
-            item
-            for item in value.get("sourceEventIds") or []
-            if isinstance(item, str) and item.strip()
-        )
-    )
-
-
-def _content_attention_resolved(workspace: dict, source_id: str) -> bool:
-    for draft in latest_product_drafts(workspace).values():
-        content = _dict(draft.get("content"))
-        for section, value in content.items():
-            block_id = f"block:{draft.get('id')}:v{draft.get('version')}:{section}"
-            if source_id not in {section, block_id}:
-                continue
-            if section.casefold().endswith("candidates"):
-                return not (isinstance(value, list) and bool(value))
-            if section == "openQuestions":
-                return not bool(value)
-            return True
-    return True
-
-
-def _review_attention_resolved(workspace: dict, source_id: str) -> bool:
-    build_workbench = _dict(workspace.get("buildWorkbench"))
-    for block in build_workbench.get("reviewBlocks") or []:
-        if not isinstance(block, dict) or block.get("id") != source_id:
-            continue
-        status = (_text(block.get("status")) or "").casefold()
-        return status in {"accepted", "delegated", "edited", "rejected", "waived"}
-    return True
 
 
 def _decision_summary(build_workspace: dict) -> dict:
@@ -428,31 +446,28 @@ def _confirmation_summary(value: dict) -> dict:
 def _review_summary(build_workbench: dict) -> list[dict]:
     return [
         _selected_fields(
-            block,
+            event,
             (
-                "id",
-                "status",
-                "required",
-                "draftId",
-                "draftVersion",
+                "eventId",
+                "reviewUnitId",
+                "kind",
                 "contentHash",
-                "decisions",
+                "idempotencyKey",
             ),
         )
-        for block in build_workbench.get("reviewBlocks") or []
-        if isinstance(block, dict)
+        for event in build_workbench.get("reviewEvents") or []
+        if isinstance(event, dict)
     ]
 
 
-def _attention_summary(draft, build_workspace: dict, build_workbench: dict) -> dict:
+def _attention_summary(workspace: dict, draft, build_workspace: dict) -> dict:
     content = _dict(draft.get("content")) if isinstance(draft, dict) else {}
     content_sources = [
         key
         for key, value in content.items()
         if (
             key.casefold().endswith("candidates")
-            and isinstance(value, list)
-            and value
+            and _candidate_set_open(value)
         )
         or (key == "openQuestions" and bool(value))
     ]
@@ -465,18 +480,24 @@ def _attention_summary(draft, build_workspace: dict, build_workbench: dict) -> d
         if isinstance(item, dict) and item.get("status") == "proposed"
     ]
     review_sources = [
-        block.get("id")
-        for block in build_workbench.get("reviewBlocks") or []
-        if isinstance(block, dict)
-        and block.get("required") is True
-        and block.get("status")
-        not in {"accepted", "delegated", "edited", "rejected", "waived"}
+        unit["id"]
+        for unit in ReviewLedger(workspace).units()
+        if unit["blockingLevel"] == "required"
+        and unit["effectiveStatus"] != "confirmed"
     ]
     return {
         "content": sorted(content_sources),
         "agenda": sorted(agenda_sources),
         "review": sorted(item for item in review_sources if isinstance(item, str)),
     }
+
+
+def _candidate_set_open(value) -> bool:
+    if not isinstance(value, dict):
+        return False
+    selection = value.get("selection")
+    options = value.get("options")
+    return isinstance(selection, dict) and isinstance(options, list) and bool(options)
 
 
 def _selected_fields(value: dict, keys: tuple[str, ...]) -> dict:
@@ -524,3 +545,9 @@ def _text(value) -> str | None:
         return None
     value = value.strip()
     return value or None
+
+
+async def _maybe_await(value):
+    if inspect.isawaitable(value):
+        return await value
+    return value

@@ -1,19 +1,5 @@
-import hashlib
-import json
-
-import pytest
-
+from trpg_service.build_workbench.review_units import ReviewLedger
 from trpg_service.build_workbench.seal_policy import BuildSealPolicy
-
-
-def _content_hash(value) -> str:
-    encoded = json.dumps(
-        value,
-        sort_keys=True,
-        ensure_ascii=False,
-        separators=(",", ":"),
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
 
 
 def _done_confirmation(draft_id: str, version: int, **extra) -> dict:
@@ -70,7 +56,7 @@ def _passing_scenario_build_workspace(draft_id: str, version: int) -> dict:
     }
 
 
-def _validated_scenario_workspace() -> dict:
+def _validated_scenario_workspace(content: dict | None = None) -> dict:
     draft_id = "draft_scn_ready"
     version = 3
     return {
@@ -79,13 +65,21 @@ def _validated_scenario_workspace() -> dict:
                 "id": draft_id,
                 "draftType": "scenario",
                 "version": version,
-                "content": {"notes": "No review-block field is ready yet."},
+                "content": content or {"premise": "Ghost city"},
                 "validation": {"ok": True},
             }
         ],
         "buildWorkbench": {"playability": {}},
         "buildWorkspace": _passing_scenario_build_workspace(draft_id, version),
     }
+
+
+def _unit_for_pointer(workspace: dict, pointer: str) -> dict:
+    return next(
+        unit
+        for unit in ReviewLedger(workspace).units("scenario")
+        if unit["anchor"].get("jsonPointer") == pointer
+    )
 
 
 def test_policy_blocks_unknown_primary_product():
@@ -99,275 +93,113 @@ def test_policy_blocks_unknown_primary_product():
     ]
 
 
-def test_required_rejected_review_block_blocks_scenario_seal():
-    premise_hash = _content_hash("Ghost city")
-    workspace = {
-        "draftVersions": [
-            {
-                "id": "draft_scn_1",
-                "draftType": "scenario",
-                "version": 1,
-                "content": {"premise": "Ghost city"},
-                "validation": {"ok": True},
-            }
-        ],
-        "buildWorkbench": {
-            "reviewBlocks": [
-                {
-                    "id": "rb:scenario:premise",
-                    "productType": "scenario",
-                    "blockType": "premise",
-                    "blockingLevel": "required",
-                    "required": True,
-                    "status": "rejected",
-                    "draftId": "draft_scn_1",
-                    "draftVersion": 1,
-                    "contentHash": premise_hash,
-                    "shownEventIds": ["evt_show"],
-                    "shownDraftId": "draft_scn_1",
-                    "shownDraftVersion": 1,
-                    "shownContentHash": premise_hash,
-                }
-            ]
-        },
-    }
+def test_required_rejected_review_unit_blocks_scenario_seal():
+    workspace = _validated_scenario_workspace()
+    ledger = ReviewLedger(workspace)
+    premise = _unit_for_pointer(workspace, "/premise")
+    ledger.decide(
+        premise["id"],
+        "rejected",
+        premise["currentContentHash"],
+        "idem-reject",
+        "owner",
+    )
 
-    blockers = BuildSealPolicy().review_block_blockers(workspace, "scenario")
+    blockers = BuildSealPolicy().review_unit_blockers(workspace, "scenario")
 
-    assert blockers[0]["reason"] == "unconfirmed_required_review_block"
-    assert blockers[0]["reviewBlockId"] == "rb:scenario:premise"
+    assert blockers == [
+        {
+            "reason": "rejected_review_unit",
+            "reviewUnitId": premise["id"],
+            "productType": "scenario",
+            "purpose": "author-section",
+            "status": "rejected",
+        }
+    ]
 
 
-def test_required_review_block_with_blocking_level_still_blocks_when_stale():
-    old_hash = _content_hash("Ghost city")
-    workspace = {
-        "draftVersions": [
-            {
-                "id": "draft_scn_1",
-                "draftType": "scenario",
-                "version": 1,
-                "content": {"premise": "Ghost city"},
-                "validation": {"ok": True},
+def test_content_change_stales_review_unit_but_unrelated_version_change_does_not():
+    workspace = _validated_scenario_workspace(
+        {"premise": "Ghost city", "cast": [{"id": "warden"}]}
+    )
+    ledger = ReviewLedger(workspace)
+    premise = _unit_for_pointer(workspace, "/premise")
+    ledger.decide(
+        premise["id"],
+        "accepted",
+        premise["currentContentHash"],
+        "idem-accept",
+        "owner",
+    )
+    workspace["draftVersions"].append(
+        {
+            "id": "draft_scn_4",
+            "draftType": "scenario",
+            "version": 4,
+            "content": {
+                "premise": "Ghost city",
+                "cast": [{"id": "warden"}, {"id": "guest"}],
             },
-            {
-                "id": "draft_scn_2",
-                "draftType": "scenario",
-                "version": 2,
-                "content": {"premise": "Ghost city revised"},
-                "validation": {"ok": True},
+            "validation": {"ok": True},
+        }
+    )
+
+    unchanged = BuildSealPolicy().review_unit_status(workspace, "scenario")
+
+    assert not any(
+        blocker.get("reviewUnitId") == premise["id"]
+        for blocker in unchanged["blockers"]
+    )
+
+    workspace["draftVersions"].append(
+        {
+            "id": "draft_scn_5",
+            "draftType": "scenario",
+            "version": 5,
+            "content": {
+                "premise": "Ghost city revised",
+                "cast": [{"id": "warden"}, {"id": "guest"}],
             },
-        ],
-        "buildWorkbench": {
-            "reviewBlocks": [
-                {
-                    "id": "rb:scenario:premise",
-                    "productType": "scenario",
-                    "blockType": "premise",
-                    "blockingLevel": "required",
-                    "required": True,
-                    "status": "accepted",
-                    "draftId": "draft_scn_1",
-                    "draftVersion": 1,
-                    "contentHash": old_hash,
-                    "shownEventIds": ["evt_show"],
-                    "shownDraftId": "draft_scn_1",
-                    "shownDraftVersion": 1,
-                    "shownContentHash": old_hash,
-                }
-            ]
-        },
-    }
+            "validation": {"ok": True},
+        }
+    )
+    changed = BuildSealPolicy().review_unit_status(workspace, "scenario")
 
-    status = BuildSealPolicy().review_block_status(workspace, "scenario")
-
-    assert status["blockers"][0]["reason"] == "stale_review_block"
-    assert status["blockers"][0]["reviewBlockId"] == "rb:scenario:premise"
-    assert status["requiredReviewBlocks"] == 1
-    assert status["confirmedReviewBlocks"] == 0
+    assert {
+        blocker["reason"]: blocker["reviewUnitId"]
+        for blocker in changed["blockers"]
+        if blocker.get("reviewUnitId") == premise["id"]
+    } == {"stale_review_unit": premise["id"]}
 
 
-def test_stored_required_block_without_current_derived_block_is_not_confirmed():
-    old_hash = _content_hash("Ghost city")
-    workspace = {
-        "draftVersions": [
-            {
-                "id": "draft_scn_1",
-                "draftType": "scenario",
-                "version": 1,
-                "content": {"premise": "Ghost city"},
-                "validation": {"ok": True},
-            },
-            {
-                "id": "draft_scn_2",
-                "draftType": "scenario",
-                "version": 2,
-                "content": {"notes": "No review-block field is ready yet."},
-                "validation": {"ok": True},
-            },
-        ],
-        "buildWorkbench": {
-            "reviewBlocks": [
-                {
-                    "id": "rb:scenario:premise",
-                    "productType": "scenario",
-                    "blockType": "premise",
-                    "blockingLevel": "required",
-                    "required": True,
-                    "status": "accepted",
-                    "draftId": "draft_scn_1",
-                    "draftVersion": 1,
-                    "contentHash": old_hash,
-                    "shownEventIds": ["evt_show"],
-                    "shownDraftId": "draft_scn_1",
-                    "shownDraftVersion": 1,
-                    "shownContentHash": old_hash,
-                }
-            ]
-        },
-    }
+def test_removed_review_target_is_not_resurrected_from_old_events():
+    workspace = _validated_scenario_workspace({"premise": "Ghost city"})
+    ledger = ReviewLedger(workspace)
+    premise = _unit_for_pointer(workspace, "/premise")
+    ledger.decide(
+        premise["id"],
+        "accepted",
+        premise["currentContentHash"],
+        "idem-accept",
+        "owner",
+    )
+    workspace["draftVersions"].append(
+        {
+            "id": "draft_scn_4",
+            "draftType": "scenario",
+            "version": 4,
+            "content": {"notes": "A different author unit."},
+            "validation": {"ok": True},
+        }
+    )
 
-    status = BuildSealPolicy().review_block_status(workspace, "scenario")
+    status = BuildSealPolicy().review_unit_status(workspace, "scenario")
 
-    assert status == {
-        "blockers": [],
-        "requiredReviewBlocks": 0,
-        "confirmedReviewBlocks": 0,
-    }
-
-
-def test_recommended_rejected_review_block_does_not_block_scenario_seal():
-    workspace = {
-        "buildWorkbench": {
-            "reviewBlocks": [
-                {
-                    "id": "rb:scenario:tone",
-                    "productType": "scenario",
-                    "blockType": "tone",
-                    "blockingLevel": "recommended",
-                    "required": False,
-                    "status": "rejected",
-                }
-            ]
-        },
-    }
-
-    assert BuildSealPolicy().review_block_blockers(workspace, "scenario") == []
-
-
-@pytest.mark.parametrize("blocking_level", ["bogus", "", 123])
-def test_unknown_blocking_level_falls_back_to_current_requiredness(blocking_level):
-    premise_hash = _content_hash("Ghost city")
-    workspace = {
-        "draftVersions": [
-            {
-                "id": "draft_scn_1",
-                "draftType": "scenario",
-                "version": 1,
-                "content": {"premise": "Ghost city"},
-                "validation": {"ok": True},
-            }
-        ],
-        "buildWorkbench": {
-            "reviewBlocks": [
-                {
-                    "id": "rb:scenario:premise",
-                    "productType": "scenario",
-                    "blockType": "premise",
-                    "blockingLevel": blocking_level,
-                    "required": True,
-                    "status": "rejected",
-                    "draftId": "draft_scn_1",
-                    "draftVersion": 1,
-                    "contentHash": premise_hash,
-                    "shownEventIds": ["evt_show"],
-                    "shownDraftId": "draft_scn_1",
-                    "shownDraftVersion": 1,
-                    "shownContentHash": premise_hash,
-                }
-            ]
-        },
-    }
-
-    status = BuildSealPolicy().review_block_status(workspace, "scenario")
-
-    assert status["requiredReviewBlocks"] == 1
-    assert status["confirmedReviewBlocks"] == 0
-    assert status["blockers"][0]["reason"] == "unconfirmed_required_review_block"
-
-
-@pytest.mark.parametrize("blocking_level", ["recommended", "optional"])
-def test_persisted_non_required_same_id_block_overrides_current_requiredness(
-    blocking_level,
-):
-    premise_hash = _content_hash("Ghost city")
-    workspace = {
-        "draftVersions": [
-            {
-                "id": "draft_scn_1",
-                "draftType": "scenario",
-                "version": 1,
-                "content": {"premise": "Ghost city"},
-                "validation": {"ok": True},
-            }
-        ],
-        "buildWorkbench": {
-            "reviewBlocks": [
-                {
-                    "id": "rb:scenario:premise",
-                    "productType": "scenario",
-                    "blockType": "premise",
-                    "blockingLevel": blocking_level,
-                    "required": True,
-                    "status": "rejected",
-                    "draftId": "draft_scn_1",
-                    "draftVersion": 1,
-                    "contentHash": premise_hash,
-                    "shownEventIds": ["evt_show"],
-                    "shownDraftId": "draft_scn_1",
-                    "shownDraftVersion": 1,
-                    "shownContentHash": premise_hash,
-                }
-            ]
-        },
-    }
-
-    status = BuildSealPolicy().review_block_status(workspace, "scenario")
-
-    assert status == {
-        "blockers": [],
-        "requiredReviewBlocks": 0,
-        "confirmedReviewBlocks": 0,
-    }
-
-
-def test_malformed_stored_required_block_without_id_does_not_crash():
-    workspace = {
-        "draftVersions": [
-            {
-                "id": "draft_scn_1",
-                "draftType": "scenario",
-                "version": 1,
-                "content": {"notes": "No review-block field is ready yet."},
-                "validation": {"ok": True},
-            }
-        ],
-        "buildWorkbench": {
-            "reviewBlocks": [
-                {
-                    "productType": "scenario",
-                    "required": True,
-                }
-            ]
-        },
-    }
-
-    status = BuildSealPolicy().review_block_status(workspace, "scenario")
-
-    assert status == {
-        "blockers": [],
-        "requiredReviewBlocks": 0,
-        "confirmedReviewBlocks": 0,
-    }
+    assert all(
+        blocker.get("reviewUnitId") != premise["id"] for blocker in status["blockers"]
+    )
+    assert status["requiredReviewUnits"] == 1
+    assert status["confirmedReviewUnits"] == 0
 
 
 def test_build_seal_policy_blocks_scenario_without_playability_records():

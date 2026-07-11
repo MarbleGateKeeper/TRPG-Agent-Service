@@ -4,6 +4,7 @@ import pytest
 from trpg_service.ai.providers.base import ModelRequest, ModelToolCall, ModelToolSpec
 from trpg_service.ai.providers.fake import FakeModelProvider
 from trpg_service.ai.providers.openai_compatible import (
+    ModelContextOverflowError,
     ModelProviderError,
     OpenAICompatibleProvider,
 )
@@ -43,6 +44,23 @@ def test_openai_provider_builds_chat_completions_payload():
     assert payload["model"] == "model-a"
     assert payload["messages"] == [{"role": "user", "content": "hello"}]
     assert payload["temperature"] == 0.2
+
+
+def test_openai_provider_exposes_only_explicit_context_window_capability():
+    undeclared = OpenAICompatibleProvider(
+        base_url="https://api.example.test/v1",
+        api_key="key",
+        model="gpt-5.6-sol",
+    )
+    declared = OpenAICompatibleProvider(
+        base_url="https://api.example.test/v1",
+        api_key="key",
+        model="gpt-5.6-sol",
+        context_window_tokens=353_400,
+    )
+
+    assert undeclared.context_window_tokens is None
+    assert declared.context_window_tokens == 353_400
 
 
 def test_openai_provider_builds_native_tool_payload():
@@ -265,6 +283,53 @@ async def test_openai_provider_does_not_retry_non_transient_http_errors(monkeypa
         await provider.complete(ModelRequest(purpose="run", messages=[]))
 
     assert len(requests) == 1
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "maximum context length is 32768 tokens",
+        "context_length_exceeded",
+        "This model's context window was exceeded",
+        "too many tokens in the prompt",
+    ],
+)
+async def test_openai_provider_classifies_context_overflow(message):
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            400,
+            json={"error": {"message": message}},
+            request=request,
+        )
+    )
+    provider = OpenAICompatibleProvider(
+        base_url="https://api.example.test/v1",
+        api_key="key",
+        model="model-a",
+        transport=transport,
+    )
+
+    with pytest.raises(ModelContextOverflowError, match="context capacity"):
+        await provider.complete(ModelRequest(purpose="build-world", messages=[]))
+
+
+async def test_openai_provider_keeps_unrelated_400_as_generic_error():
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            400,
+            json={"error": {"message": "invalid response_format schema"}},
+            request=request,
+        )
+    )
+    provider = OpenAICompatibleProvider(
+        base_url="https://api.example.test/v1",
+        api_key="key",
+        model="model-a",
+        transport=transport,
+    )
+
+    with pytest.raises(ModelProviderError, match="invalid response_format schema"):
+        await provider.complete(ModelRequest(purpose="build-world", messages=[]))
 
 
 @pytest.mark.parametrize(
