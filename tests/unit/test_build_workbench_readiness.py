@@ -988,8 +988,8 @@ def test_readiness_for_background_package():
     readiness = build_workbench_readiness(workspace, "background-package")
 
     assert readiness["ready"] is True
-    assert readiness["counts"]["requiredReviewUnits"] == 1
-    assert readiness["counts"]["confirmedReviewUnits"] == 1
+    assert readiness["counts"]["requiredReviewUnits"] == 0
+    assert readiness["counts"]["confirmedReviewUnits"] == 0
     without_ledger = {
         **workspace,
         "buildWorkspace": {"confirmationLedgers": {}},

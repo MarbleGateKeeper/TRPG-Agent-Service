@@ -34,6 +34,28 @@ def _scenario_workspace(*, version: int = 1, premise: str = "The gate opens") ->
     }
 
 
+def _rule_package_workspace() -> dict:
+    return {
+        "draftVersions": [
+            _draft(
+                "rule-package",
+                {
+                    "rulesDoc": "# Risk",
+                    "ruleAbi": {
+                        "requestSchema": {"type": "object"},
+                        "resultSchema": {"type": "object"},
+                    },
+                    "files": {"engine.py": "def resolve(request): return request"},
+                    "content": [{"id": f"entry-{index}"} for index in range(250)],
+                    "verification": {"ok": True},
+                },
+                1,
+            )
+        ],
+        "buildWorkbench": {},
+    }
+
+
 def _premise_unit(ledger: ReviewLedger) -> dict:
     return next(
         unit
@@ -179,26 +201,52 @@ def test_shown_only_is_pending_and_applied_author_edit_is_confirmed():
     assert ledger.unit(unit["id"])["effectiveStatus"] == "confirmed"
 
 
-def test_rule_package_review_units_are_not_one_whole_package_block():
-    workspace = {
-        "draftVersions": [
-            _draft(
-                "rule-package",
-                {
-                    "rulesDoc": "# Risk",
-                    "ruleAbi": {
-                        "requestSchema": {"type": "object"},
-                        "resultSchema": {"type": "object"},
-                    },
-                    "files": {"engine.py": "def resolve(request): return request"},
-                    "content": [{"id": f"entry-{index}"} for index in range(250)],
-                    "verification": {"ok": True},
-                },
-                1,
-            )
+def test_technical_nodes_are_advisory_and_authorial_nodes_required():
+    units = ReviewLedger(_rule_package_workspace()).units("rule-package")
+    by_purpose = {unit["purpose"]: unit["blockingLevel"] for unit in units}
+
+    assert by_purpose["rule-abi"] == "advisory"
+    assert by_purpose["source"] == "advisory"
+    assert by_purpose["validation"] == "advisory"
+    assert by_purpose["rules-section"] == "required"
+    assert by_purpose["content-batch"] == "required"
+
+
+def test_custom_generic_nodes_are_advisory():
+    workspace = _scenario_workspace()
+    workspace["draftVersions"][0]["content"]["difficultyCandidates"] = {
+        "title": "难度组合",
+        "selection": {
+            "mode": "multiple",
+            "minSelections": 1,
+            "maxSelections": 2,
+            "allowCustom": True,
+        },
+        "options": [
+            {"id": "a", "label": "清晰线索", "summary": "直给信息"}
         ],
-        "buildWorkbench": {},
     }
+
+    units = ReviewLedger(workspace).units("scenario")
+    custom = [
+        unit
+        for unit in units
+        if unit["anchor"].get("jsonPointer") == "/difficultyCandidates"
+    ]
+
+    assert custom and all(unit["blockingLevel"] == "advisory" for unit in custom)
+
+
+def test_review_definitions_carry_node_id_and_excerpt():
+    ledger = ReviewLedger(_scenario_workspace(premise="The gate opens"))
+    premise = _premise_unit(ledger)
+
+    assert isinstance(premise["nodeId"], str) and premise["nodeId"]
+    assert "The gate opens" in premise["excerpt"]
+
+
+def test_rule_package_review_units_are_not_one_whole_package_block():
+    workspace = _rule_package_workspace()
 
     units = ReviewLedger(workspace).units("rule-package")
     purposes = {unit["purpose"] for unit in units}

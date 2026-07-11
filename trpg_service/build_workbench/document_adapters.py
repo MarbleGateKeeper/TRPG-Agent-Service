@@ -221,7 +221,13 @@ class ArtifactDocumentAdapter:
                     "productType": self.product_type,
                     "title": node.title,
                     "purpose": purpose,
-                    "blockingLevel": "required",
+                    "blockingLevel": _review_blocking_level(
+                        self.product_type,
+                        node,
+                        purpose,
+                    ),
+                    "nodeId": document_node["id"],
+                    "excerpt": _review_excerpt(node.payload),
                     "anchor": document_node["anchor"],
                     "currentContentHash": document_node["anchor"]["revision"][
                         "contentHash"
@@ -792,3 +798,56 @@ def _review_purpose(product_type: str, node: _ProjectedNode) -> str:
     if node.renderer == "validation":
         return "quality-summary"
     return "author-section"
+
+
+_ADVISORY_PURPOSES = {
+    "rule-abi",
+    "schema",
+    "source",
+    "validation",
+    "quality-summary",
+    "generation-contract",
+    "dependencies",
+    "overrides",
+    "conflicts",
+}
+
+
+def _review_blocking_level(
+    product_type: str,
+    node: _ProjectedNode,
+    purpose: str,
+) -> str:
+    if node.node_kind == "custom" or node.renderer == "generic":
+        return "advisory"
+    return "advisory" if purpose in _ADVISORY_PURPOSES else "required"
+
+
+def _review_excerpt(payload, limit: int = 200) -> str:
+    if isinstance(payload, str):
+        return payload.strip()[:limit]
+    if isinstance(payload, Mapping):
+        for key in ("authorText", "summary", "text"):
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()[:limit]
+        titles = [_human_title(str(key)) for key in list(payload.keys())[:3]]
+        return "、".join(titles)[:limit]
+    if isinstance(payload, list):
+        parts: list[str] = []
+        for item in payload[:3]:
+            if isinstance(item, str):
+                part = item.strip()
+            elif isinstance(item, Mapping):
+                label = item.get("title") or item.get("name")
+                part = label.strip() if isinstance(label, str) else str(item)
+            else:
+                part = str(item)
+            if part:
+                parts.append(part)
+        if parts:
+            return "、".join(parts)[:limit]
+    try:
+        return json.dumps(payload, ensure_ascii=False, sort_keys=True)[:limit]
+    except (TypeError, ValueError):
+        return ""
