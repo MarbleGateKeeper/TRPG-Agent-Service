@@ -7,7 +7,7 @@ import re
 import threading
 import time
 from copy import deepcopy
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -67,7 +67,10 @@ from trpg_service.texts import (
 )
 
 NOW = datetime(2026, 6, 26, 9, 0, tzinfo=UTC)
-ACTIVE_SESSION_EXPIRES_AT = "2026-07-11T09:00:00+00:00"
+# 动态未来时间:避免绝对时间戳过期后整个夹具会话被判定 idle-expired(410)。
+ACTIVE_SESSION_EXPIRES_AT = (
+    (datetime.now(UTC) + timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+)
 
 
 class FakeNotificationDispatcher:
@@ -2927,12 +2930,12 @@ def test_patch_malformed_map_persists_validation_failure_and_refreshes_lifecycle
 ):
     workspace = scenario_workspace()
     source_anchor = scenario_source_anchor(workspace)
-    client = owner_cookie_client(tmp_path, workspace=workspace)
+    session_data = workspace["buildWorkbench"]["session"]
+    session_data["lastActivityAt"] = "2026-06-17T00:00:00+00:00"
+    session_data["activeIdleExpiresAt"] = "2026-07-02T00:00:00+00:00"
     touch_time = datetime(2026, 6, 27, 12, 0, tzinfo=UTC)
-    monkeypatch.setattr(
-        "trpg_service.build_workbench.sessions.utcnow",
-        lambda: touch_time,
-    )
+    freeze_workbench_time(monkeypatch, touch_time)
+    client = owner_cookie_client(tmp_path, workspace=workspace)
     created = client.post(
         "/build-workbench/api/patch-proposals",
         json={
@@ -2941,7 +2944,7 @@ def test_patch_malformed_map_persists_validation_failure_and_refreshes_lifecycle
         },
     )
     proposal_id = created.json()["proposal"]["id"]
-    touch_time = datetime(2026, 6, 27, 12, 5, tzinfo=UTC)
+    freeze_workbench_time(monkeypatch, datetime(2026, 6, 27, 12, 5, tzinfo=UTC))
     expected_expiry = "2026-07-11T12:05:00+00:00"
 
     response = client.post(
@@ -3011,13 +3014,14 @@ def test_patch_changed_source_validate_persists_stale_status(tmp_path):
 
 
 def test_seal_endpoint_returns_readiness_blockers_when_not_ready(tmp_path, monkeypatch):
-    client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
+    workspace = scenario_workspace()
+    session_data = workspace["buildWorkbench"]["session"]
+    session_data["lastActivityAt"] = "2026-06-17T00:00:00+00:00"
+    session_data["activeIdleExpiresAt"] = "2026-07-02T00:00:00+00:00"
     touch_time = datetime(2026, 6, 27, 12, 0, tzinfo=UTC)
     expected_expiry = "2026-07-11T12:00:00+00:00"
-    monkeypatch.setattr(
-        "trpg_service.build_workbench.sessions.utcnow",
-        lambda: touch_time,
-    )
+    freeze_workbench_time(monkeypatch, touch_time)
+    client = owner_cookie_client(tmp_path, workspace=workspace)
 
     response = client.post("/build-workbench/api/seal", json={"productType": "scenario"})
 
