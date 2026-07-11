@@ -73,6 +73,7 @@ export const workbenchCopy = {
   workspacePlaceholder: "剧本区重建中",
   readyToSeal: "可以封包",
   pendingItems: (count: number) => `${count} 项待处理`,
+  sealChecksRemaining: (count: number) => `封包前还有 ${count} 项检查`,
   mobileWorkbenchViews: "工作台视图",
   mobileChat: "对话",
   mobileWorkspace: "剧本",

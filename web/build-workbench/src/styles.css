@@ -322,10 +322,17 @@ button {
   color: var(--bamboo);
 }
 
-.readiness-pill.is-blocked {
+.readiness-pill.is-blocked,
+.readiness-pill.is-attention {
   border-color: var(--vermilion);
   background: var(--vermilion-wash);
   color: var(--vermilion);
+}
+
+.readiness-pill.is-checks {
+  border-color: var(--amber);
+  background: var(--amber-wash);
+  color: var(--amber);
 }
 
 .secondary-button {

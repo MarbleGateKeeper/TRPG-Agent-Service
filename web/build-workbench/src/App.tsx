@@ -38,6 +38,7 @@ function WorkbenchRoute() {
   const [restartBusy, setRestartBusy] = useState(false);
   const [composerFocusSignal, setComposerFocusSignal] = useState(0);
   const [openDecisionsSignal, setOpenDecisionsSignal] = useState(0);
+  const [openSealSignal, setOpenSealSignal] = useState(0);
 
   async function restartWorkbench() {
     if (restartBusy || !window.confirm(workbenchCopy.restartConfirm)) {
@@ -108,7 +109,9 @@ function WorkbenchRoute() {
       readOnly={readOnly}
       readOnlyGuidance={terminalStatusGuidance(sessionStatus)}
       decisionCount={counts.decisions}
+      blockerCount={counts.blockers}
       onOpenDecisions={() => setOpenDecisionsSignal((current) => current + 1)}
+      onOpenSeal={() => setOpenSealSignal((current) => current + 1)}
       onRestartWorkbench={restartWorkbench}
       restartBusy={restartBusy}
       conversationPane={
@@ -143,6 +146,7 @@ function WorkbenchRoute() {
           decisionCount={counts.decisions}
           blockerCount={counts.blockers}
           openDecisionsSignal={openDecisionsSignal}
+          openSealSignal={openSealSignal}
           readOnly={readOnly}
           busy={busy}
           materialsDirty={materialsDirty}

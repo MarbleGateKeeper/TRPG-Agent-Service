@@ -28,6 +28,7 @@ export interface WorkspacePaneProps {
   decisionCount: number;
   blockerCount: number;
   openDecisionsSignal: number;
+  openSealSignal?: number;
   readOnly?: boolean;
   busy?: boolean;
   materialsDirty?: boolean;
@@ -73,6 +74,7 @@ export default function WorkspacePane({
   decisionCount,
   blockerCount,
   openDecisionsSignal,
+  openSealSignal = 0,
   readOnly = false,
   busy = false,
   materialsDirty = false,
@@ -110,6 +112,13 @@ export default function WorkspacePane({
     setActiveTab("document");
     setDecisionOpen(true);
   }, [openDecisionsSignal]);
+
+  useEffect(() => {
+    if (openSealSignal <= 0) {
+      return;
+    }
+    setActiveTab("seal");
+  }, [openSealSignal]);
 
   function selectTab(tab: WorkspaceTab) {
     setActiveTab(tab);

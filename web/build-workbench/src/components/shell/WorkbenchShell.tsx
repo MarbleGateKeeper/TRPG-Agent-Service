@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { ReactNode } from "react";
 import { statusLabel, workbenchCopy } from "../../copy";
 import type { WorkbenchPreview } from "../../types";
+import { headerPill } from "./pillModel.ts";
 import { switchMobilePane, type MobilePane } from "./shellLayout.ts";
 
 export interface WorkbenchShellProps {
@@ -11,7 +12,9 @@ export interface WorkbenchShellProps {
   conversationPane: ReactNode;
   workspacePane: ReactNode;
   decisionCount: number;
+  blockerCount: number;
   onOpenDecisions: () => void;
+  onOpenSeal: () => void;
   onOpenDownloads?: () => void;
   onRestartWorkbench?: () => void;
   restartBusy?: boolean;
@@ -24,12 +27,19 @@ export default function WorkbenchShell({
   conversationPane,
   workspacePane,
   decisionCount,
+  blockerCount,
   onOpenDecisions,
+  onOpenSeal,
   onOpenDownloads,
   onRestartWorkbench,
   restartBusy = false,
 }: WorkbenchShellProps) {
-  const readinessClass = preview.readiness.ready ? "is-ready" : "is-blocked";
+  const pill = headerPill(decisionCount, blockerCount, preview.readiness.ready);
+  const pillText = pill.label === "decisions"
+    ? workbenchCopy.pendingItems(pill.count)
+    : pill.label === "ready"
+      ? workbenchCopy.readyToSeal
+      : workbenchCopy.sealChecksRemaining(pill.count);
   const [mobilePane, setMobilePane] = useState<MobilePane>("chat");
 
   return (
@@ -42,13 +52,17 @@ export default function WorkbenchShell({
         <div className="workbench-actions" aria-label={workbenchCopy.appSubtitle}>
           <button
             type="button"
-            className={`readiness-pill ${readinessClass}`}
+            className={`readiness-pill is-${pill.tone}`}
             onClick={() => {
               setMobilePane("workspace");
-              onOpenDecisions();
+              if (pill.target === "decisions") {
+                onOpenDecisions();
+              } else {
+                onOpenSeal();
+              }
             }}
           >
-            {workbenchCopy.pendingItems(decisionCount)}
+            {pillText}
           </button>
           {preview.downloads.length > 0 && (
             <button type="button" className="secondary-button" onClick={onOpenDownloads}>
