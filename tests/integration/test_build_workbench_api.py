@@ -61,7 +61,10 @@ from trpg_service.storage.repositories import (
     append_stage_session_event,
     list_stage_session_events,
 )
-from trpg_service.texts import build_workbench_seal_notification
+from trpg_service.texts import (
+    BUILD_WORKBENCH_CONTEXT_CAPACITY_MESSAGE,
+    build_workbench_seal_notification,
+)
 
 NOW = datetime(2026, 6, 26, 9, 0, tzinfo=UTC)
 ACTIVE_SESSION_EXPIRES_AT = "2026-07-11T09:00:00+00:00"
@@ -2009,6 +2012,37 @@ def test_question_answer_flows_into_accepted_event_and_inbound_raw(tmp_path):
     assert answered["sourceKey"] == "openQuestions"
     assert answered["customText"] == "四位,兼容三到五人。"
     assert answered["selectedOptionIds"] == []
+
+
+def test_context_capacity_failure_reports_actionable_reason(tmp_path):
+    client = owner_cookie_client(tmp_path, workspace=scenario_workspace())
+    client.app.state.stage_session_service.build_model_profile = {
+        "profileId": "model-profile:test-tiny",
+        "providerId": "test",
+        "modelId": "tiny",
+        "contextWindowTokens": 1024,
+        "requestTokenCap": 1024,
+        "maxOutputTokens": 256,
+        "accountingMode": "unknown",
+        "source": "test",
+        "verifiedAt": None,
+    }
+
+    response = client.post("/build-workbench/api/messages", json={"text": "你好"})
+    assert response.status_code == 202
+    task = wait_for_turn(client, response.json()["rootTurnId"])
+
+    assert task["status"] == "failed"
+    with session_scope(client.app.state.engine) as session:
+        events = list_stage_session_events(session, "stg_workbench_api")
+        failed = next(
+            deepcopy(event.payload)
+            for event in events
+            if event.kind == "workbench-task-failed"
+        )
+    assert failed["reason"] == "context_capacity_insufficient"
+    assert failed["authorMessage"] == BUILD_WORKBENCH_CONTEXT_CAPACITY_MESSAGE
+    assert "重新发送" not in failed["authorMessage"]
 
 
 def test_message_endpoint_rejects_removed_attention_ref(tmp_path):

@@ -90,6 +90,7 @@ from trpg_service.engine_bridge.rule_package import RulePackageVerificationBridg
 from trpg_service.engine_bridge.validate import ValidationBridge
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
 from trpg_service.stage_sessions.material_tools import StageMaterialTools
+from trpg_service.stage_sessions.service import ContextCapacityInsufficientError
 from trpg_service.stage_sessions.types import StageInbound
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.repositories import (
@@ -98,6 +99,7 @@ from trpg_service.storage.repositories import (
     list_stage_session_events,
 )
 from trpg_service.texts import (
+    BUILD_WORKBENCH_CONTEXT_CAPACITY_MESSAGE,
     BUILD_WORKBENCH_TURN_FAILED_MESSAGE,
     build_workbench_seal_notification,
 )
@@ -1814,6 +1816,23 @@ async def _run_workbench_task(
             root_turn_id,
             task_result.status,
             processing["workspaceChanged"],
+        )
+    except ContextCapacityInsufficientError:
+        logger.exception(
+            "build_workbench_context_capacity_insufficient stageSessionId=%s "
+            "rootTurnId=%s",
+            stage_session_id,
+            root_turn_id,
+        )
+        _append_workbench_event(
+            runtime.engine,
+            stage_session_id,
+            "workbench-task-failed",
+            {
+                "rootTurnId": root_turn_id,
+                "reason": "context_capacity_insufficient",
+                "authorMessage": BUILD_WORKBENCH_CONTEXT_CAPACITY_MESSAGE,
+            },
         )
     except Exception:
         logger.exception(
