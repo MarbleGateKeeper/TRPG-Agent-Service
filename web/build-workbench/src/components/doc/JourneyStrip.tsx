@@ -8,10 +8,10 @@ export interface JourneyStripProps {
   ledgers: Record<string, unknown> | undefined;
   productType?: ProductType;
   pendingReviewCount: number;
-  onOpenSeal: () => void;
+  onOpenDecisions: () => void;
 }
 
-export default function JourneyStrip({ ledgers, productType = "scenario", pendingReviewCount, onOpenSeal }: JourneyStripProps) {
+export default function JourneyStrip({ ledgers, productType = "scenario", pendingReviewCount, onOpenDecisions }: JourneyStripProps) {
   const [expanded, setExpanded] = useState(false);
   const roadmap = useMemo(
     () => roadmapFromAgenda(decisionAgendaForProduct(ledgers, productType)),
@@ -46,7 +46,7 @@ export default function JourneyStrip({ ledgers, productType = "scenario", pendin
           <span className="journey-extra">{workbenchCopy.doc.journeyExtra(fallback.extraMilestones)}</span>
         ) : null}
         {pendingReviewCount > 0 && (
-          <button type="button" className="journey-pending" onClick={onOpenSeal}>
+          <button type="button" className="journey-pending" onClick={onOpenDecisions}>
             {workbenchCopy.doc.journeyPending(pendingReviewCount)}
           </button>
         )}

@@ -6,6 +6,13 @@ import { fetchWorkbenchReadiness, normalizePreview } from "./api/preview.ts";
 import { recordReviewUnitDecision } from "./api/reviews.ts";
 
 test("normalizePreview preserves playability readiness while filling preview defaults", async () => {
+  const decisionAgendas = {
+    scenario: {
+      productType: "scenario",
+      stages: [{ stage: "contract", title: "创作契约", items: [] }],
+      progress: { decided: 0, visible: 0 },
+    },
+  };
   const playability = {
     playPromise: {
       publicPitch: "调查一座会改写记忆的旧剧院。",
@@ -52,6 +59,7 @@ test("normalizePreview preserves playability readiness while filling preview def
       },
       activeProductTypes: ["scenario"],
       attentionCount: 3,
+      decisionAgendas,
       reviewCounts: { unshown: 2, confirmed: 1 },
       downloads: [],
       materials: [],
@@ -88,6 +96,7 @@ test("normalizePreview preserves playability readiness while filling preview def
     assert.deepEqual(result.materials, []);
     assert.deepEqual(result.downloads, []);
     assert.equal(result.attentionCount, 3);
+    assert.deepEqual(result.decisionAgendas, decisionAgendas);
     assert.deepEqual(result.reviewCounts, { unshown: 2, confirmed: 1 });
     assert.deepEqual(calls, []);
   } finally {
@@ -141,6 +150,27 @@ test("fetchWorkbenchReadiness requests the selected product and normalizes depen
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("normalizePreview defaults missing decision agendas to an empty object", async () => {
+  const result = await normalizePreview({
+    stageSessionId: "stage_1",
+    stage: "build",
+    session: {
+      stageSessionId: "stage_1",
+      ownerUserId: "owner_1",
+      groupId: "group_1",
+      status: "active",
+    },
+    activeProductTypes: ["scenario"],
+    attentionCount: 0,
+    reviewCounts: {},
+    materials: [],
+    downloads: [],
+    readiness: {},
+  });
+
+  assert.deepEqual(result.decisionAgendas, {});
 });
 
 test("attention answers send explicit selections, custom text, and the source hash", async () => {

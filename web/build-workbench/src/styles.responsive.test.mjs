@@ -4,7 +4,7 @@ import test from "node:test";
 
 test("document body owns one vertical scroll surface and mobile uses sheets", async () => {
   const styles = await readFile(new URL("./styles.css", import.meta.url), "utf8");
-  assert.match(styles, /\.document-workbench\s*\{[^}]*grid-template-rows:\s*auto minmax\(0,\s*1fr\)/s);
+  assert.match(styles, /\.document-workbench\s*\{[^}]*grid-template-rows:\s*auto auto minmax\(0,\s*1fr\)/s);
   assert.match(styles, /\.document-scroll\s*\{[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto/s);
   assert.doesNotMatch(styles, /\.attention-zone\s+details/);
   const mobile = styles.slice(styles.lastIndexOf("@media (max-width: 900px)"));

@@ -1,0 +1,18 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+
+test("document workbench mounts the preview-fed journey strip above its toolbar", async () => {
+  const workbench = await readFile(new URL("./DocumentWorkbench.tsx", import.meta.url), "utf8");
+  const journey = await readFile(new URL("./JourneyStrip.tsx", import.meta.url), "utf8");
+  const styles = await readFile(new URL("../../styles.css", import.meta.url), "utf8");
+
+  assert.match(workbench, /import JourneyStrip/);
+  assert.match(workbench, /<JourneyStrip/);
+  assert.match(workbench, /ledgers=\{\{ decisionAgendas: shell\.decisionAgendas \}\}/);
+  assert.match(workbench, /pendingReviewCount=\{catalog\.attentionCount\}/);
+  assert.match(workbench, /onOpenDecisions=\{openDecisions\}/);
+  assert.match(journey, /onOpenDecisions/);
+  assert.doesNotMatch(journey, /onOpenSeal/);
+  assert.match(styles, /grid-template-rows: auto auto minmax\(0, 1fr\)/);
+});

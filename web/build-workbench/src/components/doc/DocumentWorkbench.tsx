@@ -19,6 +19,7 @@ import {
 import { shownCandidateForNode } from "./reviewShownModel.ts";
 import DocumentOutline from "./DocumentOutline.tsx";
 import DecisionDrawer from "./DecisionDrawer.tsx";
+import JourneyStrip from "./JourneyStrip.tsx";
 import RendererRegistry from "./renderers/RendererRegistry.tsx";
 
 export interface DocumentWorkbenchProps {
@@ -46,6 +47,7 @@ export interface DocumentWorkbenchProps {
 }
 
 export default function DocumentWorkbench({
+  shell,
   documentState,
   readOnly = false,
   busy = false,
@@ -208,6 +210,12 @@ export default function DocumentWorkbench({
 
   return (
     <div className="document-workbench">
+      <JourneyStrip
+        ledgers={{ decisionAgendas: shell.decisionAgendas }}
+        productType={product.productType}
+        pendingReviewCount={catalog.attentionCount}
+        onOpenDecisions={openDecisions}
+      />
       <header className="document-toolbar">
         <div className="document-product-tabs" role="tablist" aria-label="制品">
           {catalog.products.map((item) => (

@@ -388,14 +388,16 @@ export interface WorkbenchPreview {
   session: WorkbenchSession;
   activeProductTypes: ProductType[];
   attentionCount: number;
+  decisionAgendas: Partial<Record<ProductType, DecisionAgendaProjection>>;
   reviewCounts: Record<string, number>;
   materials: MaterialItem[];
   downloads: DownloadableArtifact[];
   readiness: Readiness;
 }
 
-export type WorkbenchPreviewPayload = Omit<WorkbenchPreview, "title" | "materials" | "downloads" | "readiness"> & {
+export type WorkbenchPreviewPayload = Omit<WorkbenchPreview, "title" | "decisionAgendas" | "materials" | "downloads" | "readiness"> & {
   title?: string | null;
+  decisionAgendas?: Partial<Record<ProductType, DecisionAgendaProjection>>;
   materials?: MaterialItem[];
   downloads?: DownloadableArtifact[];
   readiness?: Partial<Readiness> & {

@@ -12,6 +12,7 @@ export async function normalizePreview(preview: WorkbenchPreviewPayload): Promis
     ...preview,
     title: preview.title ?? "创世织机",
     attentionCount: Number(preview.attentionCount ?? 0),
+    decisionAgendas: isRecord(preview.decisionAgendas) ? preview.decisionAgendas : {},
     reviewCounts: preview.reviewCounts ?? {},
     materials: preview.materials ?? [],
     downloads: preview.downloads ?? [],
@@ -51,4 +52,8 @@ async function fetchWorkbenchPreview(): Promise<WorkbenchPreview> {
 export async function loadWorkbenchPreview(): Promise<WorkbenchPreview> {
   await consumeOwnerTokenFromUrl();
   return fetchWorkbenchPreview();
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
