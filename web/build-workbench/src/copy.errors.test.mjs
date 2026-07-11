@@ -40,6 +40,19 @@ test("blockerLabel fallback includes the backend reason code", () => {
   );
 });
 
+test("blockerLabel maps review-unit reasons without leaking machine codes", () => {
+  for (const reason of [
+    "unshown_required_review_unit",
+    "unconfirmed_required_review_unit",
+    "stale_review_unit",
+    "rejected_review_unit",
+  ]) {
+    const label = blockerLabel({ reason, title: "示例章节" });
+    assert.ok(label.includes("示例章节"), label);
+    assert.ok(!label.includes(reason), label);
+  }
+});
+
 test("blockerLabels cover every backend readiness blocker reason", () => {
   const repoRoot = path.resolve(process.cwd(), "../..");
   const copySource = fs.readFileSync(path.join(repoRoot, "web/build-workbench/src/copy.ts"), "utf8");
@@ -58,6 +71,7 @@ test("blockerLabels cover every backend readiness blocker reason", () => {
 function backendReadinessReasons(repoRoot) {
   const files = [
     "trpg_service/build_workbench/readiness.py",
+    "trpg_service/build_workbench/review_units.py",
     "trpg_service/build_workbench/seal_policy.py",
     "trpg_service/stage_sessions/build_bundle_preseal.py",
   ];
@@ -67,6 +81,7 @@ function backendReadinessReasons(repoRoot) {
     collectReasonLiterals(source, reasons);
     collectMissingReasonArguments(source, reasons);
     collectTupleReasonValues(source, reasons);
+    collectReviewUnitReasonLiterals(source, reasons);
   }
 
   const playability = fs.readFileSync(path.join(repoRoot, "trpg_service/build_workbench/playability.py"), "utf8");
@@ -80,6 +95,14 @@ function backendReadinessReasons(repoRoot) {
     reasons.add(match[1]);
   }
   return reasons;
+}
+
+function collectReviewUnitReasonLiterals(source, reasons) {
+  for (const match of source.matchAll(/"([a-z][a-z0-9_]*)"/g)) {
+    if (match[1].endsWith("_review_unit")) {
+      reasons.add(match[1]);
+    }
+  }
 }
 
 function collectReasonLiterals(source, reasons) {

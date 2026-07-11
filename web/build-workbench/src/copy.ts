@@ -276,6 +276,42 @@ const statusLabels: Record<string, string> = {
   event: "来源记录",
 };
 
+export const reviewStatusLabels: Record<string, string> = {
+  unshown: "未查看",
+  pending: "待确认",
+  confirmed: "已确认",
+  stale: "内容已更新",
+  rejected: "已拒绝",
+};
+
+export const purposeLabels: Record<string, string> = {
+  "author-section": "作者章节",
+  "play-unit": "游玩单元",
+  "rules-difficulty": "难度规则",
+  "canon-group": "设定组",
+  "relation-group": "关系组",
+  "background-section": "背景章节",
+  "rules-section": "规则章节",
+  "content-batch": "内容批次",
+  "package-section": "包章节",
+  "rule-abi": "规则接口",
+  schema: "数据结构",
+  source: "源码文件",
+  validation: "校验结果",
+  "quality-summary": "质量摘要",
+  "generation-contract": "生成边界",
+  dependencies: "依赖",
+  overrides: "覆盖",
+  conflicts: "冲突",
+};
+
+export const attentionTypeLabels: Record<string, string> = {
+  confirmation: "确认",
+  "candidate-set": "选择",
+  question: "回答",
+  review: "审阅",
+};
+
 export const patchStatusLabel: Record<string, string> = {
   drafted: "正在整理",
   mapped: "已找到修改位置",
@@ -416,6 +452,11 @@ const reviewBlockLabels: Record<string, string> = {
 type Blocker = Readiness["blockers"][number];
 type BlockerLabelValue = string | ((blocker: Blocker) => string);
 
+const reviewUnitTitle = (blocker: Blocker) => {
+  const title = textValue(blocker.title);
+  return title ? `「${title}」` : "有一项内容";
+};
+
 const blockerLabels: Record<string, BlockerLabelValue> = {
   unsupported_primary_product_type: "当前作品类型暂不能封包。",
   missing_product_draft: "还没有生成这类作品的草稿。",
@@ -423,6 +464,14 @@ const blockerLabels: Record<string, BlockerLabelValue> = {
   stale_review_block: "有确认项来自旧版本草稿，需要重新查看。",
   unshown_required_review_block: "有确认项还没有打开查看。",
   unconfirmed_required_review_block: "有确认项还没有接受、修改或拒绝。",
+  unshown_required_review_unit: (blocker) =>
+    `${reviewUnitTitle(blocker)}还没有在文档区查看，请打开确认。`,
+  unconfirmed_required_review_unit: (blocker) =>
+    `${reviewUnitTitle(blocker)}已经看过，还差你确认。`,
+  stale_review_unit: (blocker) =>
+    `${reviewUnitTitle(blocker)}的内容更新过，需要重新确认。`,
+  rejected_review_unit: (blocker) =>
+    `${reviewUnitTitle(blocker)}被拒绝了，修改后需要重新确认。`,
   draft_not_validated: "草稿还没有通过检查。",
   draft_validation_failed: "草稿检查未通过，需要先修改。",
   pending_review_in_draft: "草稿里还有待复核标记。",
@@ -477,6 +526,27 @@ export function statusLabel(status?: string | null): string {
     return "未开始";
   }
   return statusLabels[status] ?? "待处理";
+}
+
+export function reviewStatusLabel(status?: string | null): string {
+  if (!status) {
+    return "待确认";
+  }
+  return reviewStatusLabels[status] ?? "待确认";
+}
+
+export function purposeLabel(purpose?: string | null): string {
+  if (!purpose) {
+    return "文档章节";
+  }
+  return purposeLabels[purpose] ?? "文档章节";
+}
+
+export function attentionTypeLabel(type?: string | null): string {
+  if (!type) {
+    return "审阅";
+  }
+  return attentionTypeLabels[type] ?? "审阅";
 }
 
 export function secondaryLabel(primary: string, secondary?: string | null): string | undefined {
@@ -544,7 +614,12 @@ export function blockerLabel(blocker: Readiness["blockers"][number]): string {
       ? labelValue(blocker)
       : labelValue ?? `还有一项内容需要处理(${reason})`;
   const blockType = typeof blocker.blockType === "string" ? reviewBlockLabels[blocker.blockType] : undefined;
-  const status = typeof blocker.status === "string" ? statusLabel(blocker.status) : undefined;
+  const status =
+    typeof blocker.status === "string"
+      ? reason.endsWith("_review_unit")
+        ? reviewStatusLabel(blocker.status)
+        : statusLabel(blocker.status)
+      : undefined;
   const suffix = [blockType, status].filter(Boolean).join("，");
   return suffix ? `${base}（${suffix}）` : base;
 }

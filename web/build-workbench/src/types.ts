@@ -229,6 +229,8 @@ export interface ReadinessBlocker {
   message?: string;
   severity?: "warning" | "blocker" | "info" | (string & {});
   reviewUnitId?: string;
+  title?: string;
+  nodeId?: string;
   patchProposalId?: string;
   productType?: ProductType;
   blockType?: string;
