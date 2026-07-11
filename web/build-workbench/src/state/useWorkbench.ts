@@ -408,7 +408,9 @@ export function useWorkbench(): WorkbenchState {
           } catch {
             return;
           }
+          return;
         }
+        sentShownRef.current.delete(key);
       }
     },
     [loadReviewUnits, loadShell],

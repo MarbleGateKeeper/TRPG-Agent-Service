@@ -10,7 +10,7 @@ test("document workbench mounts the preview-fed journey strip above its toolbar"
   assert.match(workbench, /import JourneyStrip/);
   assert.match(workbench, /<JourneyStrip/);
   assert.match(workbench, /ledgers=\{\{ decisionAgendas: shell\.decisionAgendas \}\}/);
-  assert.match(workbench, /pendingReviewCount=\{catalog\.attentionCount\}/);
+  assert.match(workbench, /pendingReviewCount=\{decisionCount\}/);
   assert.match(workbench, /onOpenDecisions=\{openDecisions\}/);
   assert.match(journey, /onOpenDecisions/);
   assert.doesNotMatch(journey, /onOpenSeal/);

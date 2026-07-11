@@ -43,3 +43,15 @@ test("line diff handles empty text boundaries", async () => {
     { kind: "added", text: "alpha" },
   ]);
 });
+
+test("line diff falls back to removed/added blocks beyond the size cap", async () => {
+  const { lineDiff } = await import("./lineDiff.ts");
+
+  const before = Array.from({ length: 2100 }, (_, index) => `a${index}`).join("\n");
+  const after = Array.from({ length: 2100 }, (_, index) => `b${index}`).join("\n");
+  const lines = lineDiff(before, after);
+
+  assert.equal(lines.length, 4200);
+  assert.ok(lines.slice(0, 2100).every((line) => line.kind === "removed"));
+  assert.ok(lines.slice(2100).every((line) => line.kind === "added"));
+});

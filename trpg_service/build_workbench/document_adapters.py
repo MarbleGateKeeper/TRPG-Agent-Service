@@ -839,8 +839,14 @@ def _review_excerpt(payload, limit: int = 200) -> str:
             if isinstance(item, str):
                 part = item.strip()
             elif isinstance(item, Mapping):
-                label = item.get("title") or item.get("name")
-                part = label.strip() if isinstance(label, str) else str(item)
+                label = item.get("title") or item.get("name") or item.get("id")
+                if isinstance(label, str) and label.strip():
+                    part = label.strip()
+                else:
+                    try:
+                        part = json.dumps(item, ensure_ascii=False, sort_keys=True)
+                    except (TypeError, ValueError):
+                        part = ""
             else:
                 part = str(item)
             if part:

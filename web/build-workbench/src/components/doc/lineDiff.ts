@@ -3,9 +3,17 @@ export type DiffLine = {
   text: string;
 };
 
+const MAX_DIFF_CELLS = 4_000_000;
+
 export function lineDiff(before: string, after: string): DiffLine[] {
   const beforeLines = before.split("\n");
   const afterLines = after.split("\n");
+  if ((beforeLines.length + 1) * (afterLines.length + 1) > MAX_DIFF_CELLS) {
+    return [
+      ...beforeLines.map((text): DiffLine => ({ kind: "removed", text })),
+      ...afterLines.map((text): DiffLine => ({ kind: "added", text })),
+    ];
+  }
   const longestCommonSubsequence: number[][] = Array.from(
     { length: beforeLines.length + 1 },
     () => new Array(afterLines.length + 1).fill(0),

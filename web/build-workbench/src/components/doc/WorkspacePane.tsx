@@ -101,14 +101,14 @@ export default function WorkspacePane({
   onSeal,
 }: WorkspacePaneProps) {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("document");
-  const [decisionOpenSignal, setDecisionOpenSignal] = useState(0);
+  const [decisionOpen, setDecisionOpen] = useState(false);
 
   useEffect(() => {
     if (openDecisionsSignal <= 0) {
       return;
     }
     setActiveTab("document");
-    setDecisionOpenSignal((current) => current + 1);
+    setDecisionOpen(true);
   }, [openDecisionsSignal]);
 
   function selectTab(tab: WorkspaceTab) {
@@ -120,7 +120,7 @@ export default function WorkspacePane({
 
   function openDecisionDrawer() {
     setActiveTab("document");
-    setDecisionOpenSignal((current) => current + 1);
+    setDecisionOpen(true);
   }
 
   function resolveBlocker(blocker: Readiness["blockers"][number]) {
@@ -172,7 +172,8 @@ export default function WorkspacePane({
           sentShown={sentShown}
           onReviewShown={onReviewShown}
           decisionCount={decisionCount}
-          openDecisionsSignal={decisionOpenSignal}
+          decisionOpen={decisionOpen}
+          onDecisionOpenChange={setDecisionOpen}
         />
       )}
 

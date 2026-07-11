@@ -292,3 +292,12 @@ def test_review_blockers_carry_title_and_node_id():
 
     assert blocker["title"]
     assert blocker["nodeId"]
+
+
+def test_review_excerpt_uses_item_ids_for_content_batches():
+    units = ReviewLedger(_rule_package_workspace()).units("rule-package")
+    batch = next(
+        unit for unit in units if unit["anchor"].get("jsonPointer") == "/content"
+    )
+
+    assert batch["excerpt"] == "entry-0、entry-1、entry-2"

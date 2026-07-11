@@ -1727,7 +1727,7 @@ button:disabled,
 .review-dot.is-unshown { background: transparent; color: var(--vermilion); }
 .review-dot.is-pending { background: var(--amber); color: var(--amber); }
 .review-dot.is-confirmed { background: var(--bamboo); color: var(--bamboo); }
-.review-dot.is-stale { background: var(--amber); color: var(--amber); }
+.review-dot.is-stale { background: var(--persimmon); color: var(--persimmon); }
 .review-dot.is-rejected { background: var(--vermilion); color: var(--vermilion); }
 
 .document-scroll {
@@ -1777,7 +1777,7 @@ button:disabled,
 .document-review-status.is-unshown { border-color: var(--vermilion); color: var(--vermilion); }
 .document-review-status.is-pending { border-color: var(--amber); background: var(--amber-wash); color: var(--amber); }
 .document-review-status.is-confirmed { border-color: var(--bamboo); background: var(--bamboo-wash); color: var(--bamboo); }
-.document-review-status.is-stale { border-color: var(--amber); background: var(--amber-wash); color: var(--amber); }
+.document-review-status.is-stale { border-color: var(--persimmon); background: var(--persimmon-wash); color: var(--persimmon); }
 .document-review-status.is-rejected { border-color: var(--vermilion); background: var(--vermilion-wash); color: var(--vermilion); }
 .document-node > header > button { background: var(--paper-raised); color: var(--ink); cursor: pointer; }
 
@@ -2065,6 +2065,7 @@ button:disabled,
 .anchor-toolbar.is-compact {
   gap: 2px;
   margin: 0;
+  transition: opacity 120ms ease;
 }
 
 .anchor-toolbar.is-compact button {
@@ -2086,7 +2087,6 @@ button:disabled,
 .reading-field > header .anchor-toolbar.is-compact,
 .reading-nested-field > header .anchor-toolbar.is-compact {
   opacity: 0;
-  transition: opacity 120ms ease;
 }
 
 .reading-field:hover > header .anchor-toolbar.is-compact,
@@ -2267,7 +2267,7 @@ button:disabled,
 .decision-status.is-unshown { border-color: var(--vermilion); background: transparent; color: var(--vermilion); }
 .decision-status.is-pending { border-color: var(--amber); background: var(--amber-wash); color: var(--amber); }
 .decision-status.is-confirmed { border-color: var(--bamboo); background: var(--bamboo-wash); color: var(--bamboo); }
-.decision-status.is-stale { border-color: var(--amber); background: var(--amber-wash); color: var(--amber); }
+.decision-status.is-stale { border-color: var(--persimmon); background: var(--persimmon-wash); color: var(--persimmon); }
 .decision-status.is-rejected { border-color: var(--vermilion); background: var(--vermilion-wash); color: var(--vermilion); }
 .decision-excerpt { border-left: 3px solid var(--line-strong); padding-left: var(--sp-2); }
 .decision-actions { grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); }

@@ -1,5 +1,5 @@
 import { Check, LoaderCircle, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { ApiRequestError } from "../../api/client.ts";
 import {
@@ -33,6 +33,10 @@ export default function AnchoredEditDialog({
   const [proposal, setProposal] = useState<PatchProposal | null>(null);
   const [phase, setPhase] = useState<"editing" | "mapping" | "ready" | "applying">("editing");
   const [error, setError] = useState("");
+  const diffLines = useMemo(
+    () => (phase === "ready" ? lineDiff(initialText, authorEditedText) : []),
+    [authorEditedText, initialText, phase],
+  );
 
   useEffect(() => {
     if (phase !== "mapping" || !proposal) return;
@@ -100,7 +104,7 @@ export default function AnchoredEditDialog({
           <div className="anchored-edit-diff">
             <h3>修改预览</h3>
             <pre className="anchored-diff">
-              {lineDiff(initialText, authorEditedText).map((line, index, lines) => (
+              {diffLines.map((line, index, lines) => (
                 <span className={`diff-line is-${line.kind}`} key={`${line.kind}:${index}`}>
                   {line.kind === "removed" ? "- " : line.kind === "added" ? "+ " : "  "}
                   {line.text}

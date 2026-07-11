@@ -43,7 +43,8 @@ export interface DocumentWorkbenchProps {
   sentShown: ReadonlySet<string>;
   onReviewShown: (unitId: string, contentHash: string) => Promise<void> | void;
   decisionCount: number;
-  openDecisionsSignal: number;
+  decisionOpen: boolean;
+  onDecisionOpenChange: (open: boolean) => void;
 }
 
 export default function DocumentWorkbench({
@@ -64,16 +65,16 @@ export default function DocumentWorkbench({
   sentShown,
   onReviewShown,
   decisionCount,
-  openDecisionsSignal,
+  decisionOpen,
+  onDecisionOpenChange,
 }: DocumentWorkbenchProps) {
   const [query, setQuery] = useState("");
   const [searchPage, setSearchPage] = useState<DocumentSearchPage | null>(null);
   const [searching, setSearching] = useState(false);
-  const [decisionOpen, setDecisionOpen] = useState(false);
   const [outlineOpen, setOutlineOpen] = useState(false);
   const decisionOpenerRef = useRef<HTMLButtonElement | null>(null);
   const outlineOpenerRef = useRef<HTMLButtonElement | null>(null);
-  const closeDecisions = useCallback(() => setDecisionOpen(false), []);
+  const closeDecisions = useCallback(() => onDecisionOpenChange(false), [onDecisionOpenChange]);
   const closeOutline = useCallback(() => setOutlineOpen(false), []);
   const catalog = documentState.catalog;
   const product = catalog ? selectedProduct(catalog, documentState.activeProductType) : undefined;
@@ -182,12 +183,6 @@ export default function DocumentWorkbench({
     };
   }, [closeOutline, outlineOpen]);
 
-  useEffect(() => {
-    if (openDecisionsSignal > 0) {
-      setDecisionOpen(true);
-    }
-  }, [openDecisionsSignal]);
-
   if (!catalog || !product) {
     return <p className="document-empty">当前还没有可阅读的制品。</p>;
   }
@@ -198,7 +193,7 @@ export default function DocumentWorkbench({
   }
 
   function openDecisions() {
-    setDecisionOpen(true);
+    onDecisionOpenChange(true);
     onOpenDecisions?.();
   }
 
@@ -213,7 +208,7 @@ export default function DocumentWorkbench({
       <JourneyStrip
         ledgers={{ decisionAgendas: shell.decisionAgendas }}
         productType={product.productType}
-        pendingReviewCount={catalog.attentionCount}
+        pendingReviewCount={decisionCount}
         onOpenDecisions={openDecisions}
       />
       <header className="document-toolbar">
