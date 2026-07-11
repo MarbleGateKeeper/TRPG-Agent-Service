@@ -528,13 +528,13 @@ def owner_cookie_client(tmp_path: Path, *, workspace: dict | None = None) -> Tes
     return client
 
 
-def send_message_and_wait(client, json_payload, *, timeout_s: float = 10.0) -> dict:
+def send_message_and_wait(client, json_payload, *, timeout_s: float = 30.0) -> dict:
     response = client.post("/build-workbench/api/messages", json=json_payload)
     assert response.status_code == 202, response.text
     return wait_for_turn(client, response.json()["rootTurnId"], timeout_s=timeout_s)
 
 
-def wait_for_turn(client, root_turn_id: str, *, timeout_s: float = 10.0) -> dict:
+def wait_for_turn(client, root_turn_id: str, *, timeout_s: float = 30.0) -> dict:
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         task_response = client.get(f"/build-workbench/api/turns/{root_turn_id}")

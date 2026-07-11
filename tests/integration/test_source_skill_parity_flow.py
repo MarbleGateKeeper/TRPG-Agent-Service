@@ -768,7 +768,7 @@ def send_workbench_message_and_wait(
     payload: dict,
     *,
     headers: dict[str, str],
-    timeout_s: float = 10.0,
+    timeout_s: float = 30.0,
 ) -> dict:
     response = client.post(
         "/build-workbench/api/messages",

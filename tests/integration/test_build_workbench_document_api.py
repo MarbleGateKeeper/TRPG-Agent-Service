@@ -147,6 +147,10 @@ def test_attention_answer_creates_one_root_task_with_normalized_metadata(tmp_pat
         "selectedOptionIds": ["gentle"],
         "customText": "自定档",
         "sourceHash": item["sourceHash"],
+        "type": "candidate-set",
+        "sourceKind": "draft-content",
+        "sourceKey": "difficultyCandidates",
+        "title": "难度档",
     }
     wait_for_turn(client, response.json()["rootTurnId"])
 
