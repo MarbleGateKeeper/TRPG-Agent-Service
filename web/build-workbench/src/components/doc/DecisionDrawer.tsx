@@ -142,7 +142,13 @@ export default function DecisionDrawer({
                   onSubmit={(draft) => submitCandidate(item, draft)}
                 />
               ) : (
-                <AttentionTextForm item={item} disabled={disabled} onSubmit={(draft) => submitCandidate(item, draft)} />
+                <AttentionTextForm
+                  key={`${item.id}:${Boolean(conflicts[item.id])}`}
+                  item={item}
+                  disabled={disabled}
+                  conflictDraft={conflicts[item.id]}
+                  onSubmit={(draft) => submitCandidate(item, draft)}
+                />
               )}
             </article>
           ))}

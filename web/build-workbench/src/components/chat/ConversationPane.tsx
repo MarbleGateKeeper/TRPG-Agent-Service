@@ -120,7 +120,7 @@ export default function ConversationPane({
         <PendingDecisionsBlock
           attentionItems={attentionItems}
           answeredAttention={answeredAttention}
-          busy={isTaskBusy(visibleTask)}
+          busy={isTaskBusy(visibleTask) || sending}
           readOnly={readOnly}
           onAnswer={onAnswerAttention}
           onRefreshAttention={onRefreshAttention}

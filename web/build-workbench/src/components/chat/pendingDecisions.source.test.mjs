@@ -29,3 +29,10 @@ test("pending decision labels come from copy", async () => {
   assert.match(copy, /pendingDecisionsTitle:\s*"待你拍板"/);
   assert.match(copy, /decisionSubmitted:\s*"已提交,织机处理中。"/);
 });
+
+test("inline decisions busy gate includes in-flight sends", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(new URL("./ConversationPane.tsx", import.meta.url), "utf8");
+
+  assert.match(source, /busy=\{isTaskBusy\(visibleTask\) \|\| sending\}/);
+});

@@ -53,3 +53,11 @@ test("schema roots and leaf metadata use manuscript labels", async () => {
   assert.match(source, /<strong>\{displayName\}<\/strong>/);
   assert.equal(fieldLabel("type"), "类型");
 });
+
+test("generic record paths hide the identity key promoted into the label", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(new URL("./StructureRenderer.tsx", import.meta.url), "utf8");
+
+  assert.match(source, /hiddenIdentityKey\?: string/);
+  assert.match(source, /key !== hiddenIdentityKey/);
+});

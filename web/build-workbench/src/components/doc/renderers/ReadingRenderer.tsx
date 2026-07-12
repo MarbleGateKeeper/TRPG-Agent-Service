@@ -35,7 +35,7 @@ export default function ReadingRenderer({ node, readOnly, onAnchor }: DocumentRe
   ) : !isRecord(payload) ? (
     <ReadableValue value={payload} baseAnchor={node.anchor} onAnchor={onAnchor} annotationCapabilities={annotationCapabilities} />
   ) : (
-    <ReadingRecord payload={payload} baseAnchor={node.anchor} onAnchor={onAnchor} annotationCapabilities={annotationCapabilities} />
+    <ReadingRecord payload={payload} hiddenIdentityKey={topHiddenIdentityKey(payload, node.title)} baseAnchor={node.anchor} onAnchor={onAnchor} annotationCapabilities={annotationCapabilities} />
   );
 
   return (
@@ -63,11 +63,13 @@ export default function ReadingRenderer({ node, readOnly, onAnchor }: DocumentRe
 
 function ReadingRecord({
   payload,
+  hiddenIdentityKey,
   baseAnchor,
   onAnchor,
   annotationCapabilities,
 }: {
   payload: Record<string, unknown>;
+  hiddenIdentityKey?: string;
   baseAnchor: SourceAnchor;
   onAnchor?: DocumentRendererProps["onAnchor"];
   annotationCapabilities: AnnotationCapabilities;
@@ -83,7 +85,9 @@ function ReadingRecord({
           <ReactMarkdown remarkPlugins={[remarkGfm]}>{authorText}</ReactMarkdown>
         </div>
       )}
-      {Object.entries(payload).filter(([key]) => !isTechnicalField(key)).map(([key, value]) => {
+      {Object.entries(payload)
+        .filter(([key]) => !isTechnicalField(key) && key !== hiddenIdentityKey)
+        .map(([key, value]) => {
         if (key === "authorText") {
           return null;
         }
@@ -176,6 +180,16 @@ function stableKey(value: unknown, index: number): string {
     }
   }
   return String(index);
+}
+
+// 顶层标题字段与文档头 h2 同文时隐藏,避免每节开头出现重复的"标题:同一句话"。
+function topHiddenIdentityKey(payload: Record<string, unknown>, nodeTitle: string): string | undefined {
+  const identity = identityFieldKey(payload);
+  if (!identity) {
+    return undefined;
+  }
+  const value = payload[identity];
+  return typeof value === "string" && value.trim() === nodeTitle.trim() ? identity : undefined;
 }
 
 function identityFieldKey(value: unknown): string | undefined {

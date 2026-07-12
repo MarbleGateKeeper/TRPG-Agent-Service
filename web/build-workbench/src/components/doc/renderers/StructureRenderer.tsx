@@ -306,7 +306,18 @@ function FieldGrid({ payload, hideTechnicalFields = true }: { payload: unknown; 
     <dl className="field-grid">
       {Object.entries(record)
         .filter(([key]) => !(hideTechnicalFields && isTechnicalField(key)))
-        .map(([key, value]) => <div key={key}><dt>{fieldLabel(key, value)}</dt><dd><GenericValue value={value} hideTechnicalFields={hideTechnicalFields} /></dd></div>)}
+        .map(([key, value]) => (
+          <div key={key}>
+            <dt>{fieldLabel(key, value)}</dt>
+            <dd>
+              <GenericValue
+                value={value}
+                hideTechnicalFields={hideTechnicalFields}
+                hiddenIdentityKey={asRecord(value) ? identityFieldKey(asRecord(value)!) : undefined}
+              />
+            </dd>
+          </div>
+        ))}
     </dl>
   ) : <GenericValue value={payload} hideTechnicalFields={hideTechnicalFields} />;
 }
@@ -315,10 +326,12 @@ function GenericValue({
   value,
   seen = new WeakSet<object>(),
   hideTechnicalFields = true,
+  hiddenIdentityKey,
 }: {
   value: unknown;
   seen?: WeakSet<object>;
   hideTechnicalFields?: boolean;
+  hiddenIdentityKey?: string;
 }) {
   if (value === null) return <span className="value-null">null</span>;
   if (value === undefined) return <span className="value-null">undefined</span>;
@@ -332,11 +345,18 @@ function GenericValue({
   return (
     <dl className="generic-record">
       {Object.entries(value)
-        .filter(([key]) => !(hideTechnicalFields && isTechnicalField(key)))
+        .filter(([key]) => key !== hiddenIdentityKey && !(hideTechnicalFields && isTechnicalField(key)))
         .map(([key, nested]) => (
           <div key={key}>
             <dt>{fieldLabel(key, nested)}<small>{valueType(nested)}</small></dt>
-            <dd><GenericValue value={nested} seen={seen} hideTechnicalFields={hideTechnicalFields} /></dd>
+            <dd>
+              <GenericValue
+                value={nested}
+                seen={seen}
+                hideTechnicalFields={hideTechnicalFields}
+                hiddenIdentityKey={asRecord(nested) ? identityFieldKey(asRecord(nested)!) : undefined}
+              />
+            </dd>
           </div>
         ))}
     </dl>

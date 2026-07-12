@@ -42,3 +42,11 @@ test("reading renderer delegates text selections to the floating toolbar", async
   assert.doesNotMatch(source, /onMouseUp=\{captureSelection\}/);
   assert.doesNotMatch(source, /selectionAnchor/);
 });
+
+test("top-level identity title is not repeated under the node heading", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(new URL("./ReadingRenderer.tsx", import.meta.url), "utf8");
+
+  assert.match(source, /topHiddenIdentityKey\(payload, node\.title\)/);
+  assert.match(source, /key !== hiddenIdentityKey/);
+});

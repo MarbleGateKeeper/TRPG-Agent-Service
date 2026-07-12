@@ -30,3 +30,12 @@ test("review shown refreshes shell readiness after the local unit update", async
   assert.match(markShownBody, /dispatchDocument\(\{ type: "review-updated"/);
   assert.match(markShownBody, /await loadShell\(\)/);
 });
+
+test("terminal refresh clears the locally-answered attention set", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(new URL("./useWorkbench.ts", import.meta.url), "utf8");
+  const terminal = source.slice(source.indexOf("const handleTerminal"));
+
+  assert.match(terminal, /answeredAttentionRef\.current = new Set\(\)/);
+  assert.match(terminal, /setAnsweredVersion/);
+});

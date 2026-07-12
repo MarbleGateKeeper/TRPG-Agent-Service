@@ -54,7 +54,11 @@ export default function PendingDecisionsBlock({
     } catch (reason) {
       if (await isAttentionChanged(reason)) {
         setConflicts((current) => ({ ...current, [item.id]: draft }));
-        await onRefreshAttention();
+        try {
+          await onRefreshAttention();
+        } catch {
+          // 刷新失败不阻断冲突恢复;条目会在下次刷新时对齐。
+        }
         return;
       }
       setError(reason instanceof Error ? reason.message : String(reason ?? ""));

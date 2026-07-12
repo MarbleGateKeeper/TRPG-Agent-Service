@@ -343,6 +343,9 @@ export function useWorkbench(): WorkbenchState {
       await validateMappedProposals(mapped);
       await Promise.all([loadShell(), loadCatalog(), loadPatchProposals(), loadReviewUnits()]);
     }
+    // SPEC A2:回合终态后仍存活的已答条目意味着模型没有消费答案,必须重新出现。
+    answeredAttentionRef.current = new Set();
+    setAnsweredVersion((current) => current + 1);
     setActiveRootTurnId(null);
   }, [
     loadAttention,
