@@ -2,9 +2,9 @@ import { useState } from "react";
 
 import { workbenchCopy } from "../../copy.ts";
 import type { AttentionItem, CandidateSet } from "../../types.ts";
-import { candidateSelectionState } from "./candidateModel.ts";
+import { candidateSelectionState } from "../doc/candidateModel.ts";
 
-export { candidateSelectionState } from "./candidateModel.ts";
+export { candidateSelectionState } from "../doc/candidateModel.ts";
 
 export interface CandidateDraft {
   selectedOptionIds: string[];

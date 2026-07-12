@@ -9,7 +9,8 @@ import {
   workbenchCopy,
 } from "../../copy.ts";
 import type { AttentionItem, ProductType, ReviewUnit } from "../../types.ts";
-import CandidateForm, { type CandidateDraft } from "./CandidateForm.tsx";
+import AttentionTextForm from "../decisions/AttentionTextForm.tsx";
+import CandidateForm, { type CandidateDraft } from "../decisions/CandidateForm.tsx";
 
 export interface DecisionDrawerProps {
   open: boolean;
@@ -168,29 +169,6 @@ export default function DecisionDrawer({
         </div>
       </section>
     </div>
-  );
-}
-
-function AttentionTextForm({ item, disabled, onSubmit }: { item: AttentionItem; disabled: boolean; onSubmit: (draft: CandidateDraft) => Promise<void> }) {
-  const [text, setText] = useState("");
-  const isConfirmation = item.action === "confirm";
-  return (
-    <form onSubmit={(event) => { event.preventDefault(); void onSubmit({ selectedOptionIds: [], customText: text.trim() }); }}>
-      <textarea
-        value={text}
-        onChange={(event) => setText(event.target.value)}
-        rows={4}
-        disabled={disabled}
-        placeholder={isConfirmation ? workbenchCopy.decision.confirmPlaceholder : undefined}
-      />
-      <button type="submit" disabled={disabled || (!isConfirmation && !text.trim())}>
-        {isConfirmation
-          ? text.trim()
-            ? workbenchCopy.decision.confirm
-            : workbenchCopy.decision.confirmDefault
-          : workbenchCopy.decision.submitAnswer}
-      </button>
-    </form>
   );
 }
 

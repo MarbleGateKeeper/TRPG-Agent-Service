@@ -4,7 +4,7 @@ import test from "node:test";
 
 test("decision drawer is a focus-managed dialog with conflict-preserving forms", async () => {
   const source = await readFile(new URL("./DecisionDrawer.tsx", import.meta.url), "utf8");
-  const candidateForm = await readFile(new URL("./CandidateForm.tsx", import.meta.url), "utf8");
+  const candidateForm = await readFile(new URL("../decisions/CandidateForm.tsx", import.meta.url), "utf8");
   assert.match(source, /role="dialog"/);
   assert.match(source, /aria-modal="true"/);
   assert.match(source, /Escape/);
@@ -25,7 +25,7 @@ test("decision drawer is a focus-managed dialog with conflict-preserving forms",
 });
 
 test("confirmation items can submit without text as accept-default", async () => {
-  const source = await readFile(new URL("./DecisionDrawer.tsx", import.meta.url), "utf8");
+  const source = await readFile(new URL("../decisions/AttentionTextForm.tsx", import.meta.url), "utf8");
   assert.match(source, /isConfirmation = item\.action === "confirm"/);
   assert.match(source, /disabled \|\| \(!isConfirmation && !text\.trim\(\)\)/);
   assert.match(source, /confirmDefault/);

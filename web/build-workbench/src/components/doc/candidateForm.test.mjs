@@ -33,7 +33,7 @@ test("single candidate form rejects option plus custom text", async () => {
 });
 
 test("candidate form renders decision information without hover and requires submit", async () => {
-  const source = await readFile(new URL("./CandidateForm.tsx", import.meta.url), "utf8");
+  const source = await readFile(new URL("../decisions/CandidateForm.tsx", import.meta.url), "utf8");
   assert.match(source, /option\.summary/);
   assert.match(source, /option\.impact/);
   assert.match(source, /type=\{inputType\}/);
