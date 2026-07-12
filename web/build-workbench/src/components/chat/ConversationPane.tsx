@@ -2,15 +2,18 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { workbenchCopy } from "../../copy";
 import type { PollingState } from "../../state/turnPolling";
 import type { WorkbenchSendContext } from "../../state/useWorkbench";
-import type { ConversationEntry, MaterialItem, TaskView } from "../../types";
+import type { AttentionItem, ConversationEntry, MaterialItem, TaskView } from "../../types";
 import Composer, { type ComposerContext } from "./Composer";
 import MessageCard from "./MessageCard";
+import PendingDecisionsBlock from "./PendingDecisionsBlock";
 import TurnProgressCard from "./TurnProgressCard";
 
 export interface ConversationPaneProps {
   entries: ConversationEntry[];
   hasMore: boolean;
   activeTask: TaskView | null;
+  attentionItems: AttentionItem[];
+  answeredAttention: ReadonlySet<string>;
   polling: PollingState;
   pendingLaunchIntent?: string;
   readOnly?: boolean;
@@ -21,6 +24,11 @@ export interface ConversationPaneProps {
   onLoadOlder: () => Promise<void> | void;
   onSendMessage: (text: string, ctx?: WorkbenchSendContext) => Promise<void> | void;
   onPauseTask: (rootTurnId: string) => Promise<void> | void;
+  onAnswerAttention: (
+    attentionId: string,
+    request: { selectedOptionIds: string[]; customText?: string; expectedSourceHash: string },
+  ) => Promise<unknown>;
+  onRefreshAttention: () => Promise<unknown>;
   onUploadMaterial: (file: File) => Promise<MaterialItem>;
   onJumpToSection: (path: string) => void;
 }
@@ -29,6 +37,8 @@ export default function ConversationPane({
   entries,
   hasMore,
   activeTask,
+  attentionItems,
+  answeredAttention,
   polling,
   pendingLaunchIntent = "",
   readOnly = false,
@@ -39,6 +49,8 @@ export default function ConversationPane({
   onLoadOlder,
   onSendMessage,
   onPauseTask,
+  onAnswerAttention,
+  onRefreshAttention,
   onUploadMaterial,
   onJumpToSection,
 }: ConversationPaneProps) {
@@ -58,7 +70,7 @@ export default function ConversationPane({
     if (scroller) {
       scroller.scrollTop = scroller.scrollHeight;
     }
-  }, [autoScroll, entries.length, visibleTask?.steps.length]);
+  }, [answeredAttention.size, attentionItems.length, autoScroll, entries.length, visibleTask?.steps.length]);
 
   return (
     <div className="conversation-pane">
@@ -105,6 +117,14 @@ export default function ConversationPane({
             }}
           />
         )}
+        <PendingDecisionsBlock
+          attentionItems={attentionItems}
+          answeredAttention={answeredAttention}
+          busy={isTaskBusy(visibleTask)}
+          readOnly={readOnly}
+          onAnswer={onAnswerAttention}
+          onRefreshAttention={onRefreshAttention}
+        />
       </div>
       <Composer
         initialText={initialText}

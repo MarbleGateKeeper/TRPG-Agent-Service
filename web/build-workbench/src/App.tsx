@@ -119,6 +119,8 @@ function WorkbenchRoute() {
           entries={workbench.conversation.entries}
           hasMore={workbench.conversation.hasMore}
           activeTask={workbench.conversation.activeTask}
+          attentionItems={workbench.attentionItems}
+          answeredAttention={workbench.answeredAttention}
           polling={workbench.polling}
           pendingLaunchIntent={pendingLaunchIntent}
           readOnly={readOnly}
@@ -129,6 +131,8 @@ function WorkbenchRoute() {
           onLoadOlder={workbench.loadOlder}
           onSendMessage={workbench.sendMessage}
           onPauseTask={workbench.pauseTask}
+          onAnswerAttention={workbench.answerAttention}
+          onRefreshAttention={workbench.refreshAttention}
           onUploadMaterial={async (file) => {
             const material = await workbench.uploadMaterial(file);
             setMaterialsDirty(true);

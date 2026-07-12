@@ -1,7 +1,6 @@
 import { BookOpen, Check, MessageSquareText, X } from "lucide-react";
 import { useEffect, useRef, useState, type RefObject } from "react";
 
-import { ApiRequestError } from "../../api/client.ts";
 import {
   attentionTypeLabel,
   purposeLabel,
@@ -12,6 +11,7 @@ import type { AttentionItem, ProductType, ReviewUnit } from "../../types.ts";
 import { answeredKey } from "../../state/answeredAttention.ts";
 import AttentionTextForm from "../decisions/AttentionTextForm.tsx";
 import CandidateForm, { type CandidateDraft } from "../decisions/CandidateForm.tsx";
+import { isAttentionChanged } from "../decisions/attentionConflict.ts";
 
 export interface DecisionDrawerProps {
   open: boolean;
@@ -171,14 +171,4 @@ export default function DecisionDrawer({
       </section>
     </div>
   );
-}
-
-async function isAttentionChanged(reason: unknown): Promise<boolean> {
-  if (!(reason instanceof ApiRequestError) || reason.response.status !== 409) return false;
-  try {
-    const body = await reason.response.clone().json();
-    return body?.detail?.reason === "attention_changed";
-  } catch {
-    return reason.message.includes("attention_changed");
-  }
 }

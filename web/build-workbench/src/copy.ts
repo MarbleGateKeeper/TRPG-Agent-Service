@@ -108,6 +108,8 @@ export const workbenchCopy = {
     submitChoice: "提交选择",
   },
   chat: {
+    pendingDecisionsTitle: "待你拍板",
+    decisionSubmitted: "已提交,织机处理中。",
     welcome: "欢迎来到手稿工坊。把想创作的世界、剧本或规则告诉我,也可以先上传参考材料。",
     loadOlder: "加载更早的消息",
     workLogTitle: (count: number) => `工作日志 · ${count} 步`,

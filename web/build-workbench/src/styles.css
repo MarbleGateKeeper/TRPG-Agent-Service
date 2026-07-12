@@ -431,6 +431,18 @@ button {
   scroll-behavior: smooth;
 }
 
+.pending-decisions,
+.pending-decision-list {
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.pending-decisions > h2 {
+  margin: var(--sp-2) 0 0;
+  color: var(--ink);
+  font-size: var(--fs-ui);
+}
+
 .load-older-button,
 .primary-button,
 .icon-button,
