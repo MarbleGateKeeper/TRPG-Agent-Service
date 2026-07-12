@@ -141,6 +141,7 @@ function WorkbenchRoute() {
         <WorkspacePane
           preview={workbench.preview}
           documentState={workbench.documentState}
+          answeredAttention={workbench.answeredAttention}
           reviewUnits={workbench.reviewUnits}
           patchProposals={workbench.patchProposals}
           decisionCount={counts.decisions}

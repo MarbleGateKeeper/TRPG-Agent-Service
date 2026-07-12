@@ -23,6 +23,7 @@ type WorkspaceTab = "document" | "materials" | "seal";
 export interface WorkspacePaneProps {
   preview: WorkbenchPreview;
   documentState: DocumentResourceState;
+  answeredAttention: ReadonlySet<string>;
   reviewUnits: ReviewUnit[];
   patchProposals: PatchProposal[];
   decisionCount: number;
@@ -69,6 +70,7 @@ const tabs: Array<{ id: WorkspaceTab; label: string }> = [
 export default function WorkspacePane({
   preview,
   documentState,
+  answeredAttention,
   reviewUnits,
   patchProposals,
   decisionCount,
@@ -167,6 +169,7 @@ export default function WorkspacePane({
         <DocumentWorkbench
           shell={preview}
           documentState={documentState}
+          answeredAttention={answeredAttention}
           readOnly={readOnly}
           busy={busy}
           onProductChange={onDocumentProductChange}

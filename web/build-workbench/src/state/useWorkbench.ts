@@ -56,6 +56,7 @@ import {
   reduceDocumentState,
   type DocumentResourceState,
 } from "../components/doc/documentState.ts";
+import { answeredKey, pruneAnswered } from "./answeredAttention.ts";
 import { useTurnPolling } from "./useTurnPolling.ts";
 
 export interface WorkbenchSendContext {
@@ -69,6 +70,7 @@ export interface WorkbenchState {
   documentState: DocumentResourceState;
   catalog: DocumentResourceState["catalog"];
   attentionItems: DocumentResourceState["attentionItems"];
+  answeredAttention: ReadonlySet<string>;
   reviewUnits: DocumentResourceState["reviewUnits"];
   patchProposals: PatchProposal[];
   conversation: ConversationPage;
@@ -128,6 +130,8 @@ export function useWorkbench(): WorkbenchState {
   const [activeRootTurnId, setActiveRootTurnId] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [operationError, setOperationError] = useState("");
+  const [, setAnsweredVersion] = useState(0);
+  const answeredAttentionRef = useRef(new Set<string>());
   const validatingPatchIds = useRef(new Set<string>());
   const sentShownRef = useRef(new Set<string>());
   const staleNodeRefreshRef = useRef(new Set<string>());
@@ -156,6 +160,8 @@ export function useWorkbench(): WorkbenchState {
 
   const loadAttention = useCallback(async () => {
     const attentionItems = await fetchAttentionItems();
+    answeredAttentionRef.current = pruneAnswered(answeredAttentionRef.current, attentionItems);
+    setAnsweredVersion((current) => current + 1);
     dispatchDocument({ type: "attention-loaded", attentionItems });
     return attentionItems;
   }, []);
@@ -311,6 +317,8 @@ export function useWorkbench(): WorkbenchState {
       setOperationError("");
       try {
         const accepted = await submitAttentionAnswer(attentionId, request);
+        answeredAttentionRef.current.add(answeredKey(attentionId, request.expectedSourceHash));
+        setAnsweredVersion((current) => current + 1);
         setActiveRootTurnId(accepted.rootTurnId);
         return accepted;
       } catch (error) {
@@ -538,6 +546,7 @@ export function useWorkbench(): WorkbenchState {
     documentState,
     catalog: documentState.catalog,
     attentionItems: documentState.attentionItems,
+    answeredAttention: answeredAttentionRef.current,
     reviewUnits: documentState.reviewUnits,
     patchProposals,
     conversation,

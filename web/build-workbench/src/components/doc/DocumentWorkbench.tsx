@@ -25,6 +25,7 @@ import RendererRegistry from "./renderers/RendererRegistry.tsx";
 export interface DocumentWorkbenchProps {
   shell: WorkbenchPreview;
   documentState: DocumentResourceState;
+  answeredAttention: ReadonlySet<string>;
   readOnly?: boolean;
   busy?: boolean;
   onProductChange: (productType: ProductType) => void;
@@ -50,6 +51,7 @@ export interface DocumentWorkbenchProps {
 export default function DocumentWorkbench({
   shell,
   documentState,
+  answeredAttention,
   readOnly = false,
   busy = false,
   onProductChange,
@@ -311,6 +313,7 @@ export default function DocumentWorkbench({
         open={decisionOpen}
         openerRef={decisionOpenerRef}
         attentionItems={documentState.attentionItems}
+        answeredAttention={answeredAttention}
         reviewUnits={documentState.reviewUnits}
         busy={busy}
         readOnly={readOnly}

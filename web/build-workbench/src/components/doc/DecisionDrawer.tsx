@@ -9,6 +9,7 @@ import {
   workbenchCopy,
 } from "../../copy.ts";
 import type { AttentionItem, ProductType, ReviewUnit } from "../../types.ts";
+import { answeredKey } from "../../state/answeredAttention.ts";
 import AttentionTextForm from "../decisions/AttentionTextForm.tsx";
 import CandidateForm, { type CandidateDraft } from "../decisions/CandidateForm.tsx";
 
@@ -16,6 +17,7 @@ export interface DecisionDrawerProps {
   open: boolean;
   openerRef: RefObject<HTMLButtonElement | null>;
   attentionItems: AttentionItem[];
+  answeredAttention: ReadonlySet<string>;
   reviewUnits: ReviewUnit[];
   busy?: boolean;
   readOnly?: boolean;
@@ -38,6 +40,7 @@ export default function DecisionDrawer({
   open,
   openerRef,
   attentionItems,
+  answeredAttention,
   reviewUnits,
   busy = false,
   readOnly = false,
@@ -50,7 +53,6 @@ export default function DecisionDrawer({
 }: DecisionDrawerProps) {
   const dialogRef = useRef<HTMLElement | null>(null);
   const [conflicts, setConflicts] = useState<Record<string, CandidateDraft>>({});
-  const [resolvedAttention, setResolvedAttention] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -89,7 +91,7 @@ export default function DecisionDrawer({
     (review) => review.blockingLevel === "required" && review.effectiveStatus !== "confirmed",
   );
   const visibleAttention = attentionItems.filter(
-    (item) => item.type !== "review" && !resolvedAttention.has(item.id),
+    (item) => item.type !== "review" && !answeredAttention.has(answeredKey(item.id, item.sourceHash)),
   );
   const disabled = busy || readOnly;
 
@@ -101,7 +103,6 @@ export default function DecisionDrawer({
         ...(draft.customText ? { customText: draft.customText } : {}),
         expectedSourceHash: item.sourceHash,
       });
-      setResolvedAttention((current) => new Set(current).add(item.id));
       setConflicts((current) => {
         const { [item.id]: _removed, ...rest } = current;
         return rest;
