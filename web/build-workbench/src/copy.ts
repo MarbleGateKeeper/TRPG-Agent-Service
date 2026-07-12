@@ -261,6 +261,83 @@ export const workbenchCopy = {
   },
 };
 
+export const TECHNICAL_FIELD_KEYS = new Set([
+  "id",
+  "semanticId",
+  "memberId",
+  "jsonPointer",
+  "contentHash",
+  "revision",
+  "version",
+  "schema",
+  "schemaVersion",
+  "sourceEventIds",
+  "sourceKey",
+  "sourceKind",
+]);
+
+const fieldLabels: Record<string, string> = {
+  authorText: "正文",
+  summary: "摘要",
+  playableDetail: "游玩细节",
+  stakes: "赌注",
+  agenda: "节奏目标",
+  entryConditions: "进入条件",
+  failureForward: "失败推进",
+  clues: "线索",
+  statusEffects: "状态变化",
+  rulesRefs: "规则引用",
+  clock: "时钟",
+  outcome: "结局",
+  endings: "结局",
+  impact: "影响",
+  name: "名称",
+  role: "身份",
+  goal: "目标",
+  bonds: "羁绊",
+  secrets: "秘密",
+  location: "地点",
+  trigger: "触发",
+  description: "描述",
+  notes: "备注",
+  tone: "基调",
+  hooks: "钩子",
+  npcs: "人物",
+  items: "条目",
+  question: "问题",
+  questions: "问题",
+  prompt: "说明",
+  difficulty: "难度",
+  tier: "层级",
+  mode: "模式",
+  tags: "标签",
+  title: "标题",
+  beats: "节拍",
+};
+
+export function isTechnicalField(key: string): boolean {
+  return TECHNICAL_FIELD_KEYS.has(key);
+}
+
+export function fieldLabel(key: string, value?: unknown): string {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    for (const titleKey of ["title", "name", "label"]) {
+      const candidate = (value as Record<string, unknown>)[titleKey];
+      if (typeof candidate === "string" && candidate.trim()) {
+        return candidate.trim();
+      }
+    }
+  }
+  return fieldLabels[key] ?? humanizeFieldKey(key);
+}
+
+export function humanizeFieldKey(key: string): string {
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[-_]/g, " ")
+    .replace(/^./, (letter) => letter.toUpperCase());
+}
+
 const productLabels: Record<string, string> = {
   scenario: "剧本",
   "background-package": "背景资料包",
