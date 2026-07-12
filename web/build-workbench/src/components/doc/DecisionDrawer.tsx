@@ -121,7 +121,11 @@ export default function DecisionDrawer({
     <div className="decision-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <section ref={dialogRef} className="decision-drawer decision-sheet" role="dialog" aria-modal="true" aria-labelledby="decision-title">
         <header>
-          <div><span>{workbenchCopy.decision.eyebrow}</span><h2 id="decision-title">{workbenchCopy.decision.title}</h2></div>
+          <div>
+            <span>{workbenchCopy.decision.eyebrow}</span>
+            <h2 id="decision-title">{workbenchCopy.decision.title}</h2>
+            <p className="decision-chat-note">{workbenchCopy.decision.alsoInChat}</p>
+          </div>
           <button type="button" aria-label={workbenchCopy.decision.close} onClick={onClose}><X aria-hidden="true" size={18} /></button>
         </header>
         <div className="decision-scroll">

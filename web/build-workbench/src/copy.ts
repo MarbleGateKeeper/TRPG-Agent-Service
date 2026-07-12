@@ -91,6 +91,7 @@ export const workbenchCopy = {
   decision: {
     eyebrow: "作者决定",
     title: "待你拍板",
+    alsoInChat: "这些事项也会出现在对话里,你可以在任一处理。",
     close: "关闭待处理项",
     empty: "当前没有待处理项。",
     staleNotice: "内容已变化，请重新查看后确认。",

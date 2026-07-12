@@ -2257,6 +2257,13 @@ button:disabled,
   font-size: var(--fs-panel);
 }
 
+.decision-chat-note {
+  margin: var(--sp-1) 0 0;
+  color: var(--ink-soft);
+  font-size: var(--fs-caption);
+  line-height: 1.5;
+}
+
 .decision-drawer > header button,
 .anchored-edit-dialog > header button {
   display: inline-flex;

@@ -33,3 +33,11 @@ test("confirmation items can submit without text as accept-default", async () =>
   assert.match(source, /confirmDefault/);
   assert.match(source, /confirmPlaceholder/);
 });
+
+test("decision drawer explains that pending items are also available in chat", async () => {
+  const source = await readFile(new URL("./DecisionDrawer.tsx", import.meta.url), "utf8");
+  const copy = await readFile(new URL("../../copy.ts", import.meta.url), "utf8");
+
+  assert.match(copy, /alsoInChat:\s*"这些事项也会出现在对话里,你可以在任一处理。"/);
+  assert.match(source, /workbenchCopy\.decision\.alsoInChat/);
+});
