@@ -214,6 +214,23 @@ def test_technical_nodes_are_advisory_and_authorial_nodes_required():
 
 def test_custom_generic_nodes_are_advisory():
     workspace = _scenario_workspace()
+    workspace["draftVersions"][0]["content"]["designerNotes"] = {
+        "title": "设计随笔",
+        "text": "关于难度曲线的取舍记录。",
+    }
+
+    units = ReviewLedger(workspace).units("scenario")
+    custom = [
+        unit
+        for unit in units
+        if unit["anchor"].get("jsonPointer") == "/designerNotes"
+    ]
+
+    assert custom and all(unit["blockingLevel"] == "advisory" for unit in custom)
+
+
+def test_decision_sections_produce_no_review_units():
+    workspace = _scenario_workspace()
     workspace["draftVersions"][0]["content"]["difficultyCandidates"] = {
         "title": "难度组合",
         "selection": {
@@ -226,15 +243,16 @@ def test_custom_generic_nodes_are_advisory():
             {"id": "a", "label": "清晰线索", "summary": "直给信息"}
         ],
     }
+    workspace["draftVersions"][0]["content"]["openQuestions"] = {
+        "title": "等待你回答的问题",
+        "items": ["适合几位玩家?"],
+    }
 
     units = ReviewLedger(workspace).units("scenario")
-    custom = [
-        unit
-        for unit in units
-        if unit["anchor"].get("jsonPointer") == "/difficultyCandidates"
-    ]
+    pointers = {unit["anchor"].get("jsonPointer") for unit in units}
 
-    assert custom and all(unit["blockingLevel"] == "advisory" for unit in custom)
+    assert "/difficultyCandidates" not in pointers
+    assert "/openQuestions" not in pointers
 
 
 def test_review_definitions_carry_node_id_and_excerpt():
@@ -305,17 +323,16 @@ def test_review_excerpt_uses_item_ids_for_content_batches():
 
 def test_custom_mapping_nodes_use_payload_title():
     workspace = _scenario_workspace()
-    workspace["draftVersions"][0]["content"]["difficultyCandidates"] = {
-        "title": "难度组合",
-        "selection": {"mode": "multiple", "minSelections": 1, "maxSelections": 2, "allowCustom": True},
-        "options": [{"id": "a", "label": "清晰线索", "summary": "直给信息"}],
+    workspace["draftVersions"][0]["content"]["designerNotes"] = {
+        "title": "设计随笔",
+        "text": "关于难度曲线的取舍记录。",
     }
 
     units = ReviewLedger(workspace).units("scenario")
     unit = next(
         candidate
         for candidate in units
-        if candidate["anchor"].get("jsonPointer") == "/difficultyCandidates"
+        if candidate["anchor"].get("jsonPointer") == "/designerNotes"
     )
 
-    assert unit["title"] == "难度组合"
+    assert unit["title"] == "设计随笔"

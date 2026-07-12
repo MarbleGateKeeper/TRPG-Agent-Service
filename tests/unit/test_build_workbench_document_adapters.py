@@ -198,3 +198,39 @@ def test_empty_custom_sections_are_not_projected_as_nodes():
     assert "/emptyNotes" not in pointers
     assert "/emptyMap" not in pointers
     assert "/answeredQuestions" in pointers
+
+
+def test_decision_sections_are_not_projected_as_document_nodes():
+    adapter = adapter_for_product("scenario")
+    source = {
+        "premise": {"title": "前提", "authorText": "彗星划过。"},
+        "openQuestions": {"title": "等待你回答的问题", "items": ["适合几位玩家?"]},
+        "generationTierCandidates": {
+            "title": "生成层级",
+            "prompt": "选择一个方向。",
+            "selection": {"mode": "single", "minSelections": 1, "maxSelections": 1, "allowCustom": False},
+            "options": [{"id": "a", "label": "A", "summary": "A 方案"}],
+        },
+    }
+
+    catalog = adapter.catalog(source, source_key="scenario:active-draft")
+    pointers = {node.get("jsonPointer") for node in catalog}
+
+    assert "/openQuestions" not in pointers
+    assert "/generationTierCandidates" not in pointers
+    assert "/premise" in pointers
+
+
+def test_dict_wrapped_empty_custom_sections_are_not_projected():
+    adapter = adapter_for_product("scenario")
+    source = {
+        "premise": {"title": "前提", "authorText": "彗星划过。"},
+        "resolvedNotes": {"title": "已解决", "items": []},
+        "richNotes": {"title": "笔记", "items": ["有内容"]},
+    }
+
+    catalog = adapter.catalog(source, source_key="scenario:active-draft")
+    pointers = {node.get("jsonPointer") for node in catalog}
+
+    assert "/resolvedNotes" not in pointers
+    assert "/richNotes" in pointers

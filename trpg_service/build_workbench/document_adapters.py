@@ -341,6 +341,9 @@ class ArtifactDocumentAdapter:
         for key, payload in source.items():
             if key in known_keys:
                 continue
+            # 决策类内容(开放问题/候选集)属于拍板区,不投影为文档节点。
+            if key == "openQuestions" or _looks_like_candidate_set(payload):
+                continue
             if not _has_custom_content(payload):
                 continue
             nodes.append(
@@ -830,9 +833,26 @@ def _has_custom_content(payload) -> bool:
         return False
     if isinstance(payload, str):
         return bool(payload.strip())
-    if isinstance(payload, (Mapping, list)):
-        return bool(payload)
+    if isinstance(payload, Mapping):
+        # {"title": "...", "items": []} 这类只剩标题的空壳不算有内容。
+        return any(
+            _has_custom_content(value)
+            for key, value in payload.items()
+            if key != "title"
+        )
+    if isinstance(payload, list):
+        return any(_has_custom_content(value) for value in payload)
     return True
+
+
+def _looks_like_candidate_set(payload) -> bool:
+    # 与 attention._is_candidate_set 同构;为避免循环导入在此重复。
+    return (
+        isinstance(payload, Mapping)
+        and "title" in payload
+        and "selection" in payload
+        and "options" in payload
+    )
 
 
 def _custom_node_title(key, payload) -> str:

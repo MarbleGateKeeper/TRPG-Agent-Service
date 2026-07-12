@@ -2487,3 +2487,22 @@ button:disabled,
   .entity-grid { grid-template-columns: 1fr; }
   .generic-record > div { grid-template-columns: 1fr; }
 }
+
+
+.file-renderer-note {
+  font-size: var(--fs-note);
+  color: var(--ink-faint);
+  margin: 0 0 var(--sp-2);
+}
+
+.file-renderer-source {
+  font-family: var(--font-mono);
+  font-size: var(--fs-caption);
+  line-height: 1.6;
+  background: var(--paper-inset);
+  border: var(--line-w) solid var(--line);
+  border-radius: var(--r-s);
+  padding: var(--sp-3);
+  overflow-x: auto;
+  white-space: pre;
+}

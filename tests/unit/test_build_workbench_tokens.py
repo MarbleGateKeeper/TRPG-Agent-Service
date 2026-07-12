@@ -122,15 +122,17 @@ def test_extend_session_tokens_updates_existing_query_link_expiry(tmp_path):
         expires_at=datetime(2026, 6, 28, tzinfo=UTC),
     )
 
+    # 动态未来时间:consume_token 用真实时钟,绝对时间戳会过期成炸弹。
+    extended_expiry = (datetime.now(UTC) + timedelta(days=1)).replace(microsecond=0)
     service.extend_session_tokens(
         stage_session_id=stage_session_id,
         owner_user_id="owner-1",
-        expires_at=datetime(2026, 7, 11, 12, 0, tzinfo=UTC),
+        expires_at=extended_expiry,
     )
 
     assert service.consume_token(issued.token).ok is True
     records = _token_records(engine)
-    assert records[0].expires_at == datetime(2026, 7, 11, 12, 0)
+    assert records[0].expires_at == extended_expiry.replace(tzinfo=None)
 
 
 def test_create_owner_token_rejects_mismatched_session_metadata(tmp_path):
