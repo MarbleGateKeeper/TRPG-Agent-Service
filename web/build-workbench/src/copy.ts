@@ -228,6 +228,7 @@ export const workbenchCopy = {
     blockersTitle: "阻塞项",
     resolveBlocker: "去处理",
     noBlockers: "封包前必须处理的事项都已完成。",
+    itemFallback: (index: number) => `条目 ${index}`,
     fileViewNote: "文件形态：封包时将写入成品的原始内容。",
     unboundReviewsTitle: "提醒项（不阻塞封包）",
     noUnboundReviews: "没有需要留意的提醒项。",

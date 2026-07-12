@@ -10,6 +10,19 @@ test("reading renderer keeps playable fields visible beside author text", async 
   assert.match(source, /Object\.entries/);
 });
 
+test("reading renderer uses manuscript labels and hides technical fields", async () => {
+  const source = await readFile(new URL("./ReadingRenderer.tsx", import.meta.url), "utf8");
+  const copy = await readFile(new URL("../../../copy.ts", import.meta.url), "utf8");
+
+  assert.doesNotMatch(source, /function humanizeKey/);
+  assert.match(source, /fieldLabel\(/);
+  assert.match(source, /isTechnicalField\(/);
+  assert.match(source, /\.filter\(\(\[key\]\) => !isTechnicalField\(key\)\)/);
+  assert.match(source, /workbenchCopy\.doc\.itemFallback/);
+  assert.match(source, /reading-sequence-title/);
+  assert.match(copy, /itemFallback:\s*\(index: number\) => `条目 \$\{index\}`/);
+});
+
 test("sealed renderer toolbars render no annotation controls", async () => {
   const reading = await readFile(new URL("./ReadingRenderer.tsx", import.meta.url), "utf8");
   const structure = await readFile(new URL("./StructureRenderer.tsx", import.meta.url), "utf8");

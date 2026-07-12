@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+import { fieldLabel, isTechnicalField, workbenchCopy } from "../../../copy.ts";
 import type { SourceAnchor } from "../../../types.ts";
 import AnchorToolbar from "../AnchorToolbar.tsx";
 import AnchoredEditDialog from "../AnchoredEditDialog.tsx";
@@ -82,17 +83,18 @@ function ReadingRecord({
           <ReactMarkdown remarkPlugins={[remarkGfm]}>{authorText}</ReactMarkdown>
         </div>
       )}
-      {Object.entries(payload).map(([key, value]) => {
+      {Object.entries(payload).filter(([key]) => !isTechnicalField(key)).map(([key, value]) => {
         if (key === "authorText") {
           return null;
         }
+        const label = fieldLabel(key, value);
         return (
           <section className="reading-field" key={key} data-field={key}>
             <header>
-              <h3>{humanizeKey(key)}</h3>
-              {onAnchor && <AnchorToolbar anchor={fieldAnchor(baseAnchor, key)} title={humanizeKey(key)} variant="compact" onAnchor={onAnchor} {...annotationCapabilities} />}
+              <h3>{label}</h3>
+              {onAnchor && <AnchorToolbar anchor={fieldAnchor(baseAnchor, key)} title={label} variant="compact" onAnchor={onAnchor} {...annotationCapabilities} />}
             </header>
-            <ReadableValue value={value} baseAnchor={fieldAnchor(baseAnchor, key)} onAnchor={onAnchor} annotationCapabilities={annotationCapabilities} />
+            <ReadableValue value={value} hiddenIdentityKey={identityFieldKey(value)} baseAnchor={fieldAnchor(baseAnchor, key)} onAnchor={onAnchor} annotationCapabilities={annotationCapabilities} />
           </section>
         );
       })}
@@ -103,12 +105,14 @@ function ReadingRecord({
 function ReadableValue({
   value,
   depth = 0,
+  hiddenIdentityKey,
   baseAnchor,
   onAnchor,
   annotationCapabilities,
 }: {
   value: unknown;
   depth?: number;
+  hiddenIdentityKey?: string;
   baseAnchor?: SourceAnchor;
   onAnchor?: DocumentRendererProps["onAnchor"];
   annotationCapabilities: AnnotationCapabilities;
@@ -128,37 +132,40 @@ function ReadableValue({
     }
     return (
       <div className="reading-sequence">
-        {value.map((item, index) => (
-          <section className="reading-sequence-item" key={stableKey(item, index)}>
-            <ReadableValue value={item} depth={depth + 1} baseAnchor={baseAnchor} onAnchor={onAnchor} annotationCapabilities={annotationCapabilities} />
-          </section>
-        ))}
+        {value.map((item, index) => {
+          const itemTitle = isRecord(item) ? fieldLabel("", item) : "";
+          return (
+            <section className="reading-sequence-item" key={stableKey(item, index)}>
+              <h4 className="reading-sequence-title">{itemTitle || workbenchCopy.doc.itemFallback(index + 1)}</h4>
+              <ReadableValue value={item} depth={depth + 1} hiddenIdentityKey={identityFieldKey(item)} baseAnchor={baseAnchor} onAnchor={onAnchor} annotationCapabilities={annotationCapabilities} />
+            </section>
+          );
+        })}
       </div>
     );
   }
   if (isRecord(value)) {
     return (
       <div className="reading-fields">
-        {Object.entries(value).map(([key, nested]) => (
-          <div className="reading-nested-field" key={key}>
-            <header>
-              <h4>{humanizeKey(key)}</h4>
-              {baseAnchor && onAnchor && <AnchorToolbar anchor={fieldAnchor(baseAnchor, key)} title={humanizeKey(key)} variant="compact" onAnchor={onAnchor} {...annotationCapabilities} />}
-            </header>
-            <ReadableValue value={nested} depth={depth + 1} baseAnchor={baseAnchor ? fieldAnchor(baseAnchor, key) : undefined} onAnchor={onAnchor} annotationCapabilities={annotationCapabilities} />
-          </div>
-        ))}
+        {Object.entries(value)
+          .filter(([key]) => !isTechnicalField(key))
+          .filter(([key]) => key !== hiddenIdentityKey)
+          .map(([key, nested]) => {
+            const label = fieldLabel(key, nested);
+            return (
+              <div className="reading-nested-field" key={key}>
+                <header>
+                  <h4>{label}</h4>
+                  {baseAnchor && onAnchor && <AnchorToolbar anchor={fieldAnchor(baseAnchor, key)} title={label} variant="compact" onAnchor={onAnchor} {...annotationCapabilities} />}
+                </header>
+                <ReadableValue value={nested} depth={depth + 1} hiddenIdentityKey={identityFieldKey(nested)} baseAnchor={baseAnchor ? fieldAnchor(baseAnchor, key) : undefined} onAnchor={onAnchor} annotationCapabilities={annotationCapabilities} />
+              </div>
+            );
+          })}
       </div>
     );
   }
   return <pre className="document-generic-payload">{String(value)}</pre>;
-}
-
-function humanizeKey(key: string): string {
-  return key
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/[-_]/g, " ")
-    .replace(/^./, (letter) => letter.toUpperCase());
 }
 
 function stableKey(value: unknown, index: number): string {
@@ -169,6 +176,11 @@ function stableKey(value: unknown, index: number): string {
     }
   }
   return String(index);
+}
+
+function identityFieldKey(value: unknown): string | undefined {
+  if (!isRecord(value)) return undefined;
+  return ["title", "name", "label"].find((key) => typeof value[key] === "string" && value[key].trim());
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -1891,6 +1891,13 @@ button:disabled,
   padding-left: var(--sp-3);
 }
 
+.reading-sequence-title {
+  margin: 0 0 var(--sp-2);
+  color: var(--ink);
+  font-family: var(--font-doc);
+  font-size: var(--fs-ui);
+}
+
 .document-muted,
 .value-null {
   color: var(--ink-faint);
