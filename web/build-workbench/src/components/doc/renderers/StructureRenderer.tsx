@@ -74,6 +74,7 @@ function GraphView({ payload, context }: { payload: unknown; context: DocumentRe
   const visibleEdges = edges.filter((edge) => searchableText(edge).includes(normalized));
   const positions = useMemo(() => graphPositions(nodes.length), [nodes.length]);
   const nodeIds = nodes.map(itemIdentity);
+  const nodeLabels = new Map(nodes.map((node, index) => [itemIdentity(node, index), semanticItemTitle(node, index)]));
 
   return (
     <div className="structure-graph">
@@ -111,7 +112,7 @@ function GraphView({ payload, context }: { payload: unknown; context: DocumentRe
         </section>
         <section>
           <h3>连线 ({visibleEdges.length})</h3>
-          <ul>{visibleEdges.map((edge, index) => <li key={itemIdentity(edge, index)}><GenericValue value={edge} /><TargetButton context={context} anchor={graphElementAnchor(context.node.anchor, "edge", itemIdentity(edge, index))} title={`连线 ${semanticItemTitle(edge, index)}`} /></li>)}</ul>
+          <ul>{visibleEdges.map((edge, index) => <li key={itemIdentity(edge, index)}><GenericValue value={graphEdgeForReading(edge, nodeLabels)} /><TargetButton context={context} anchor={graphElementAnchor(context.node.anchor, "edge", itemIdentity(edge, index))} title={`连线 ${semanticItemTitle(edge, index)}`} /></li>)}</ul>
         </section>
       </div>
     </div>
@@ -138,7 +139,7 @@ function TableView({
   const filtered = rows.filter((row) => searchableText(row).includes(normalized));
   const columns = tableColumns(filtered, hideTechnicalFields);
   const renderRow = (row: unknown, index: number) => (
-    <div className="structure-table-row" role="row">
+    <div className="structure-table-row" key={itemIdentity(row, index)} role="row">
       {columns.map((column) => (
         <div key={column} role="cell" title={semanticCellText(asRecord(row)?.[column] ?? row)}>
           {semanticCellText(asRecord(row)?.[column] ?? row)}
@@ -218,9 +219,10 @@ function SchemaNode({ value, pointer, name, context }: { value: unknown; pointer
   const type = typeof record?.type === "string" ? record.type : Array.isArray(value) ? "array" : typeof value;
   const required = new Set(asArray(record?.required).map(String));
   const properties = asRecord(record?.properties);
+  const displayName = name === "root" ? fieldLabel("root") : name;
   return (
     <section className="schema-node" data-json-pointer={pointer || "/"}>
-      <header><strong>{name}</strong><code>{type}</code><TargetButton context={context} anchor={schemaPointerAnchor(context.node.anchor, pointer || "/")} title={`Schema ${name}`} /></header>
+      <header><strong>{displayName}</strong><code>{type}</code><TargetButton context={context} anchor={schemaPointerAnchor(context.node.anchor, pointer || "/")} title={`Schema ${displayName}`} /></header>
       {typeof record?.description === "string" && <p>{record.description}</p>}
       {properties && Object.entries(properties).filter(([key]) => !isTechnicalField(key)).map(([key, nested]) => (
         <SchemaNode
@@ -365,6 +367,19 @@ function tableColumns(rows: unknown[], hideTechnicalFields = true): string[] {
     }
   }
   return [...keys].slice(0, 8);
+}
+
+function graphEdgeForReading(value: unknown, nodeLabels: ReadonlyMap<string, string>): unknown {
+  const record = asRecord(value);
+  if (!record) return value;
+  const readable = { ...record };
+  for (const key of ["from", "to", "source", "target"]) {
+    const reference = readable[key];
+    if (typeof reference === "string" && nodeLabels.has(reference)) {
+      readable[key] = nodeLabels.get(reference);
+    }
+  }
+  return readable;
 }
 
 const narrativeFieldKeys = ["authorText", "description", "summary"];

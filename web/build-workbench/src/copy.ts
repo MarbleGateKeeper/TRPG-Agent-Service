@@ -315,6 +315,11 @@ const fieldLabels: Record<string, string> = {
   title: "标题",
   beats: "节拍",
   root: "结构",
+  from: "起点",
+  to: "终点",
+  source: "起点",
+  target: "终点",
+  type: "类型",
 };
 
 export function isTechnicalField(key: string): boolean {
