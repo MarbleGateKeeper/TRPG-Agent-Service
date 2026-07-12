@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+import { fieldLabel, isTechnicalField, workbenchCopy } from "../../../copy.ts";
 import VirtualList from "../VirtualList.tsx";
 import AnchorToolbar from "../AnchorToolbar.tsx";
 import AnchoredEditDialog from "../AnchoredEditDialog.tsx";
@@ -97,7 +98,7 @@ function GraphView({ payload, context }: { payload: unknown; context: DocumentRe
             return (
               <g key={itemIdentity(node, index)} transform={`translate(${position.x} ${position.y})`}>
                 <circle r="30" />
-                <text textAnchor="middle" dy="4">{itemLabel(node).slice(0, 14)}</text>
+                <text textAnchor="middle" dy="4">{semanticItemTitle(node, index).slice(0, 14)}</text>
               </g>
             );
           })}
@@ -106,18 +107,26 @@ function GraphView({ payload, context }: { payload: unknown; context: DocumentRe
       <div className="graph-text-list">
         <section>
           <h3>节点 ({visibleNodes.length})</h3>
-          <ul>{visibleNodes.map((node, index) => <li key={itemIdentity(node, index)}><GenericValue value={node} /><TargetButton context={context} anchor={graphElementAnchor(context.node.anchor, "node", itemIdentity(node, index))} title={`节点 ${itemLabel(node)}`} /></li>)}</ul>
+          <ul>{visibleNodes.map((node, index) => <li key={itemIdentity(node, index)}><GenericValue value={node} /><TargetButton context={context} anchor={graphElementAnchor(context.node.anchor, "node", itemIdentity(node, index))} title={`节点 ${semanticItemTitle(node, index)}`} /></li>)}</ul>
         </section>
         <section>
           <h3>连线 ({visibleEdges.length})</h3>
-          <ul>{visibleEdges.map((edge, index) => <li key={itemIdentity(edge, index)}><GenericValue value={edge} /><TargetButton context={context} anchor={graphElementAnchor(context.node.anchor, "edge", itemIdentity(edge, index))} title={`连线 ${itemLabel(edge)}`} /></li>)}</ul>
+          <ul>{visibleEdges.map((edge, index) => <li key={itemIdentity(edge, index)}><GenericValue value={edge} /><TargetButton context={context} anchor={graphElementAnchor(context.node.anchor, "edge", itemIdentity(edge, index))} title={`连线 ${semanticItemTitle(edge, index)}`} /></li>)}</ul>
         </section>
       </div>
     </div>
   );
 }
 
-function TableView({ payload, context }: { payload: unknown; context: DocumentRendererProps }) {
+function TableView({
+  payload,
+  context,
+  hideTechnicalFields = true,
+}: {
+  payload: unknown;
+  context: DocumentRendererProps;
+  hideTechnicalFields?: boolean;
+}) {
   const record = asRecord(payload);
   const rows = asArray(
     Array.isArray(payload)
@@ -127,16 +136,16 @@ function TableView({ payload, context }: { payload: unknown; context: DocumentRe
   const [query, setQuery] = useState("");
   const normalized = query.trim().toLocaleLowerCase();
   const filtered = rows.filter((row) => searchableText(row).includes(normalized));
-  const columns = tableColumns(filtered);
+  const columns = tableColumns(filtered, hideTechnicalFields);
   const renderRow = (row: unknown, index: number) => (
     <div className="structure-table-row" role="row">
       {columns.map((column) => (
-        <div key={column} role="cell" title={primitiveText(asRecord(row)?.[column] ?? row)}>
-          {primitiveText(asRecord(row)?.[column] ?? row)}
+        <div key={column} role="cell" title={semanticCellText(asRecord(row)?.[column] ?? row)}>
+          {semanticCellText(asRecord(row)?.[column] ?? row)}
         </div>
       ))}
-      {columns.length === 0 && <div role="cell">{primitiveText(row)}</div>}
-      <TargetButton context={context} anchor={tableRowAnchor(context.node.anchor, itemIdentity(row, index))} title={`表格行 ${itemLabel(row)}`} />
+      {columns.length === 0 && <div role="cell">{semanticCellText(row) || workbenchCopy.doc.itemFallback(index + 1)}</div>}
+      <TargetButton context={context} anchor={tableRowAnchor(context.node.anchor, itemIdentity(row, index))} title={`表格行 ${semanticItemTitle(row, index)}`} />
     </div>
   );
 
@@ -149,7 +158,7 @@ function TableView({ payload, context }: { payload: unknown; context: DocumentRe
       <div className="structure-table" role="table">
         {columns.length > 0 && (
           <div className="structure-table-head" role="row">
-            {columns.map((column) => <div key={column} role="columnheader">{column}</div>)}
+            {columns.map((column) => <div key={column} role="columnheader">{fieldLabel(column)}</div>)}
           </div>
         )}
         {filtered.length > 100 ? (
@@ -166,18 +175,29 @@ function TableView({ payload, context }: { payload: unknown; context: DocumentRe
   );
 }
 
-function EntityView({ payload, context }: { payload: unknown; context: DocumentRendererProps }) {
+function EntityView({
+  payload,
+  context,
+  hideTechnicalFields = true,
+}: {
+  payload: unknown;
+  context: DocumentRendererProps;
+  hideTechnicalFields?: boolean;
+}) {
   const record = asRecord(payload);
   const entities = asArray(record?.entities ?? record?.items ?? (Array.isArray(payload) ? payload : objectRows(record)));
   return (
     <div className="entity-grid">
-      {entities.map((entity, index) => (
-        <article className="entity-item" key={itemIdentity(entity, index)}>
-          <h3>{itemLabel(entity)}</h3>
-          <GenericValue value={entity} />
-          <TargetButton context={context} anchor={graphElementAnchor(context.node.anchor, "node", itemIdentity(entity, index))} title={`实体 ${itemLabel(entity)}`} />
-        </article>
-      ))}
+      {entities.map((entity, index) => {
+        const title = semanticItemTitle(entity, index);
+        return (
+          <article className="entity-item" key={itemIdentity(entity, index)}>
+            <h3>{title}</h3>
+            {semanticFields(entity, hideTechnicalFields)}
+            <TargetButton context={context} anchor={graphElementAnchor(context.node.anchor, "node", itemIdentity(entity, index))} title={`实体 ${title}`} />
+          </article>
+        );
+      })}
     </div>
   );
 }
@@ -202,10 +222,10 @@ function SchemaNode({ value, pointer, name, context }: { value: unknown; pointer
     <section className="schema-node" data-json-pointer={pointer || "/"}>
       <header><strong>{name}</strong><code>{type}</code><TargetButton context={context} anchor={schemaPointerAnchor(context.node.anchor, pointer || "/")} title={`Schema ${name}`} /></header>
       {typeof record?.description === "string" && <p>{record.description}</p>}
-      {properties && Object.entries(properties).map(([key, nested]) => (
+      {properties && Object.entries(properties).filter(([key]) => !isTechnicalField(key)).map(([key, nested]) => (
         <SchemaNode
           key={key}
-          name={`${key}${required.has(key) ? " *" : ""}`}
+          name={`${fieldLabel(key, nested)}${required.has(key) ? " *" : ""}`}
           pointer={`${pointer}/properties/${escapePointer(key)}`}
           value={nested}
           context={context}
@@ -258,17 +278,46 @@ function ValidationView({ payload, context }: { payload: unknown; context: Docum
   );
 }
 
-function TimelineView({ payload }: { payload: unknown }) {
+function TimelineView({
+  payload,
+  hideTechnicalFields = true,
+}: {
+  payload: unknown;
+  hideTechnicalFields?: boolean;
+}) {
   const entries = asArray(Array.isArray(payload) ? payload : asRecord(payload)?.events ?? asRecord(payload)?.items ?? objectRows(asRecord(payload)));
-  return <ol className="timeline-view">{entries.map((entry, index) => <li key={itemIdentity(entry, index)}><GenericValue value={entry} /></li>)}</ol>;
+  return (
+    <ol className="timeline-view">
+      {entries.map((entry, index) => (
+        <li key={itemIdentity(entry, index)}>
+          <h3>{semanticItemTitle(entry, index)}</h3>
+          {semanticFields(entry, hideTechnicalFields)}
+        </li>
+      ))}
+    </ol>
+  );
 }
 
-function FieldGrid({ payload }: { payload: unknown }) {
+function FieldGrid({ payload, hideTechnicalFields = true }: { payload: unknown; hideTechnicalFields?: boolean }) {
   const record = asRecord(payload);
-  return record ? <dl className="field-grid">{Object.entries(record).map(([key, value]) => <div key={key}><dt>{key}</dt><dd><GenericValue value={value} /></dd></div>)}</dl> : <GenericValue value={payload} />;
+  return record ? (
+    <dl className="field-grid">
+      {Object.entries(record)
+        .filter(([key]) => !(hideTechnicalFields && isTechnicalField(key)))
+        .map(([key, value]) => <div key={key}><dt>{fieldLabel(key, value)}</dt><dd><GenericValue value={value} hideTechnicalFields={hideTechnicalFields} /></dd></div>)}
+    </dl>
+  ) : <GenericValue value={payload} hideTechnicalFields={hideTechnicalFields} />;
 }
 
-function GenericValue({ value, seen = new WeakSet<object>() }: { value: unknown; seen?: WeakSet<object> }) {
+function GenericValue({
+  value,
+  seen = new WeakSet<object>(),
+  hideTechnicalFields = true,
+}: {
+  value: unknown;
+  seen?: WeakSet<object>;
+  hideTechnicalFields?: boolean;
+}) {
   if (value === null) return <span className="value-null">null</span>;
   if (value === undefined) return <span className="value-null">undefined</span>;
   if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return <span>{String(value)}</span>;
@@ -276,9 +325,20 @@ function GenericValue({ value, seen = new WeakSet<object>() }: { value: unknown;
   if (seen.has(value)) return <span className="value-circular">[Circular]</span>;
   seen.add(value);
   if (Array.isArray(value)) {
-    return <ol className="generic-list">{value.map((item, index) => <li key={itemIdentity(item, index)}><GenericValue value={item} seen={seen} /></li>)}</ol>;
+    return <ol className="generic-list">{value.map((item, index) => <li key={itemIdentity(item, index)}><GenericValue value={item} seen={seen} hideTechnicalFields={hideTechnicalFields} /></li>)}</ol>;
   }
-  return <dl className="generic-record">{Object.entries(value).map(([key, nested]) => <div key={key}><dt>{key}<small>{valueType(nested)}</small></dt><dd><GenericValue value={nested} seen={seen} /></dd></div>)}</dl>;
+  return (
+    <dl className="generic-record">
+      {Object.entries(value)
+        .filter(([key]) => !(hideTechnicalFields && isTechnicalField(key)))
+        .map(([key, nested]) => (
+          <div key={key}>
+            <dt>{fieldLabel(key, nested)}<small>{valueType(nested)}</small></dt>
+            <dd><GenericValue value={nested} seen={seen} hideTechnicalFields={hideTechnicalFields} /></dd>
+          </div>
+        ))}
+    </dl>
+  );
 }
 
 function TargetButton({ context, anchor, title }: { context: DocumentRendererProps; anchor: import("../../../types.ts").SourceAnchor; title: string }) {
@@ -294,13 +354,75 @@ function graphPositions(count: number): Array<{ x: number; y: number }> {
   });
 }
 
-function tableColumns(rows: unknown[]): string[] {
+function tableColumns(rows: unknown[], hideTechnicalFields = true): string[] {
   const keys = new Set<string>();
   for (const row of rows.slice(0, 50)) {
     const record = asRecord(row);
-    if (record) Object.keys(record).forEach((key) => keys.add(key));
+    if (record) {
+      Object.keys(record).forEach((key) => {
+        if (!(hideTechnicalFields && isTechnicalField(key))) keys.add(key);
+      });
+    }
   }
   return [...keys].slice(0, 8);
+}
+
+const narrativeFieldKeys = ["authorText", "description", "summary"];
+
+function semanticFields(value: unknown, hideTechnicalFields = true) {
+  const record = asRecord(value);
+  if (!record) return <GenericValue value={value} hideTechnicalFields={hideTechnicalFields} />;
+  const identityKey = identityFieldKey(record);
+  const fields = Object.entries(record).filter(
+    ([key]) => key !== identityKey && !(hideTechnicalFields && isTechnicalField(key)),
+  );
+  const narrative = narrativeFieldKeys.flatMap((key) => {
+    const entry = fields.find(([fieldKey]) => fieldKey === key);
+    return entry ? [entry] : [];
+  });
+  const remaining = fields.filter(([key]) => !narrativeFieldKeys.includes(key));
+  return (
+    <>
+      {narrative.map(([key, nested]) => (
+        <div className="semantic-narrative" key={key}>
+          {typeof nested === "string"
+            ? <ReactMarkdown remarkPlugins={[remarkGfm]}>{nested}</ReactMarkdown>
+            : <GenericValue value={nested} hideTechnicalFields={hideTechnicalFields} />}
+        </div>
+      ))}
+      {remaining.length > 0 && (
+        <dl className="semantic-record generic-record">
+          {remaining.map(([key, nested]) => (
+            <div key={key}>
+              <dt>{fieldLabel(key, nested)}</dt>
+              <dd><GenericValue value={nested} hideTechnicalFields={hideTechnicalFields} /></dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </>
+  );
+}
+
+function semanticCellText(value: unknown): string {
+  const record = asRecord(value);
+  if (!record) return primitiveText(value);
+  for (const key of ["name", "title", "summary"]) {
+    const candidate = record[key];
+    if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
+  }
+  const firstReadable = Object.entries(record).find(
+    ([key, nested]) => !isTechnicalField(key) && ["string", "number", "boolean"].includes(typeof nested),
+  );
+  return firstReadable ? primitiveText(firstReadable[1]) : "";
+}
+
+function semanticItemTitle(value: unknown, index: number): string {
+  return fieldLabel("", value) || workbenchCopy.doc.itemFallback(index + 1);
+}
+
+function identityFieldKey(record: Record<string, unknown>): string | undefined {
+  return ["title", "name", "label"].find((key) => typeof record[key] === "string" && String(record[key]).trim());
 }
 
 function groupIssues(issues: unknown[]): Map<string, unknown[]> {

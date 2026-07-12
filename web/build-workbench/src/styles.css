@@ -2264,6 +2264,15 @@ button:disabled,
   font-size: var(--fs-panel);
 }
 
+.semantic-narrative {
+  color: var(--ink);
+  line-height: 1.7;
+}
+
+.semantic-narrative p {
+  margin: var(--sp-2) 0;
+}
+
 .decision-chat-note {
   margin: var(--sp-1) 0 0;
   color: var(--ink-soft);

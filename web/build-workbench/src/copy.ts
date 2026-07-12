@@ -314,6 +314,7 @@ const fieldLabels: Record<string, string> = {
   tags: "标签",
   title: "标题",
   beats: "节拍",
+  root: "结构",
 };
 
 export function isTechnicalField(key: string): boolean {
