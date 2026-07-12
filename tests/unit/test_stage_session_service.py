@@ -558,6 +558,13 @@ def test_build_workbench_runtime_prompt_requires_explicit_candidate_sets():
     assert "real, mutually exclusive candidates" not in prompt
 
 
+def test_build_workbench_runtime_prompt_requires_readable_chinese_titles():
+    prompt = BUILD_WORKBENCH_RUNTIME_PROMPT
+
+    assert "author-readable Chinese title" in prompt
+    assert "technical keys are not titles" in prompt
+
+
 
 
 class BlockingProvider:
