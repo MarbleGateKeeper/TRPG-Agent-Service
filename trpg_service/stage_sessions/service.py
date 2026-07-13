@@ -29,6 +29,7 @@ from trpg_service.build_workbench.document_contracts import (
 )
 from trpg_service.build_workbench.material_registry import selected_material_prompt_view
 from trpg_service.build_workbench.workspace_view import latest_product_drafts
+from trpg_service.diagnostic_redaction import redact_error_detail
 from trpg_service.prompt_safety import (
     contains_secret_like_prompt_string,
     contains_unsafe_prompt_string,
@@ -81,8 +82,6 @@ from trpg_service.stage_sessions.types import (
     StageToolResult,
 )
 from trpg_service.texts import BUILD_WORKBENCH_WITHHELD_PLACEHOLDER
-
-from trpg_service.diagnostic_redaction import redact_error_detail
 
 logger = logging.getLogger(__name__)
 
