@@ -218,12 +218,14 @@ def test_library_series_tables_created(tmp_path):
     assert {
         "achievement_definitions",
         "canon_nodes",
+        "content_entries",
         "content_package_versions",
         "content_packages",
         "publish_grants",
         "scenario_versions",
         "scenarios",
         "series",
+        "version_content_entries",
     } <= table_names
 
 

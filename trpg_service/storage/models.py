@@ -1,7 +1,17 @@
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    LargeBinary,
+    String,
+    Text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -583,6 +593,47 @@ class ScenarioVersionRecord(Base):
     max_players: Mapped[int | None] = mapped_column(Integer, nullable=True)
     migration_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ContentEntryRecord(Base):
+    __tablename__ = "content_entries"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("cet"))
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    payload_kind: Mapped[str] = mapped_column(String(8), nullable=False)
+    payload_json: Mapped[dict | list | int | float | bool | None] = mapped_column(
+        JSON,
+        nullable=True,
+    )
+    payload_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    payload_blob: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    search_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class VersionContentEntryRecord(Base):
+    __tablename__ = "version_content_entries"
+    __table_args__ = (
+        Index(
+            "uq_version_document_key",
+            "version_ref",
+            "document",
+            "document_key",
+            unique=True,
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("vce"))
+    version_ref: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    document: Mapped[str] = mapped_column(String(64), nullable=False)
+    document_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    entry_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("content_entries.id"),
+        nullable=False,
+        index=True,
+    )
+    audience: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
 class CanonNodeRecord(Base):
