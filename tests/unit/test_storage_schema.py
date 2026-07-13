@@ -243,7 +243,14 @@ def test_play_table_domain_tables_created_without_replacing_legacy_tables(tmp_pa
             )
         }
 
-    assert {"play_tables", "play_table_seats", "tables", "runs"} <= table_names
+    assert {
+        "card_snapshots",
+        "character_cards",
+        "play_tables",
+        "play_table_seats",
+        "runs",
+        "tables",
+    } <= table_names
 
 
 def test_active_seat_binding_unique(tmp_path):

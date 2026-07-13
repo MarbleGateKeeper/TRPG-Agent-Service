@@ -6,6 +6,7 @@ from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 
 from trpg_service.storage.accounts import AccountStore
+from trpg_service.storage.cards import CharacterCardStore
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
 from trpg_service.storage.library import ScenarioStore
 from trpg_service.storage.models import PlayTableRecord
@@ -158,12 +159,21 @@ def test_play_table_seats_track_invitation_reachability_cards_and_readiness(tmp_
 
     seats.set_reachable(seat.id, False, now=NOW + timedelta(minutes=1))
     seats.set_invite_status(seat.id, "accepted", now=NOW + timedelta(minutes=2))
-    seats.assign_card(seat.id, "card_future", now=NOW + timedelta(minutes=3))
+    card = CharacterCardStore(tables.engine).create(
+        owner_account_id=player.id,
+        series_id=None,
+        name="Future Card",
+        sheet={},
+        rule_version_ref=None,
+        forked_from=None,
+        now=NOW,
+    )
+    seats.assign_card(seat.id, card.id, now=NOW + timedelta(minutes=3))
     seats.set_ready(seat.id, True, now=NOW + timedelta(minutes=4))
     updated = seats.get(seat.id)
     assert updated.reachable is False
     assert updated.invite_status == "accepted"
-    assert updated.card_id == "card_future"
+    assert updated.card_id == card.id
     assert updated.ready is True
 
     with pytest.raises(ValueError, match="invalid_invite_status"):

@@ -1,5 +1,7 @@
 from dataclasses import dataclass
 from datetime import datetime
+from secrets import choice
+from string import ascii_uppercase, digits
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.engine import Engine
@@ -22,6 +24,10 @@ def _detach(session, record):
     if record is not None:
         session.expunge(record)
     return record
+
+
+def _new_share_code() -> str:
+    return "".join(choice(ascii_uppercase + digits) for _ in range(6))
 
 
 @dataclass(frozen=True)
@@ -386,25 +392,42 @@ class ScenarioStore:
         publish_level: str = "private",
         evolution_profile: str = "card",
     ) -> ScenarioRecord:
-        record = ScenarioRecord(
-            owner_account_id=owner_account_id,
-            series_id=series_id,
-            name=name,
-            summary=summary,
-            publish_level=publish_level,
-            evolution_profile=evolution_profile,
-            created_at=now,
-            updated_at=now,
-        )
-        with session_scope(self.engine) as session:
-            session.add(record)
-            session.flush()
-            session.refresh(record)
-            return _detach(session, record)
+        for _attempt in range(8):
+            share_code = _new_share_code()
+            record = ScenarioRecord(
+                owner_account_id=owner_account_id,
+                series_id=series_id,
+                name=name,
+                summary=summary,
+                publish_level=publish_level,
+                evolution_profile=evolution_profile,
+                share_code=share_code,
+                created_at=now,
+                updated_at=now,
+            )
+            try:
+                with session_scope(self.engine) as session:
+                    session.add(record)
+                    session.flush()
+                    session.refresh(record)
+                    return _detach(session, record)
+            except IntegrityError:
+                if self.get_by_share_code(share_code) is None:
+                    raise
+        raise RuntimeError("scenario_share_code_exhausted")
 
     def get(self, scenario_id: str) -> ScenarioRecord | None:
         with session_scope(self.engine) as session:
             return _detach(session, session.get(ScenarioRecord, scenario_id))
+
+    def get_by_share_code(self, share_code: str) -> ScenarioRecord | None:
+        with session_scope(self.engine) as session:
+            record = session.scalar(
+                select(ScenarioRecord).where(
+                    ScenarioRecord.share_code == share_code.strip().upper()
+                )
+            )
+            return _detach(session, record)
 
     def list_by_owner(self, owner_account_id: str) -> list[ScenarioRecord]:
         return self._list(ScenarioRecord.owner_account_id == owner_account_id)

@@ -555,6 +555,7 @@ class ScenarioRecord(Base):
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     publish_level: Mapped[str] = mapped_column(String(16), nullable=False, default="private")
     evolution_profile: Mapped[str] = mapped_column(String(16), nullable=False, default="card")
+    share_code: Mapped[str] = mapped_column(String(6), nullable=False, unique=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -684,6 +685,46 @@ class AchievementDefinitionRecord(Base):
     )
 
 
+class CharacterCardRecord(Base):
+    __tablename__ = "character_cards"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("card"))
+    owner_account_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("accounts.id"),
+        nullable=False,
+        index=True,
+    )
+    series_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("series.id"),
+        nullable=True,
+        index=True,
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    sheet: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    rule_version_ref: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("content_package_versions.id"),
+        nullable=True,
+        index=True,
+    )
+    forked_from: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("character_cards.id"),
+        nullable=True,
+        index=True,
+    )
+    experience_chapters: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    retired: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow,
+    )
+
+
 class PlayTableRecord(Base):
     __tablename__ = "play_tables"
 
@@ -768,7 +809,12 @@ class PlayTableSeatRecord(Base):
         default="invited",
     )
     reachable: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
-    card_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    card_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("character_cards.id"),
+        nullable=True,
+        index=True,
+    )
     ready: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
@@ -781,6 +827,34 @@ class PlayTableSeatRecord(Base):
             "uq_play_table_seat_player",
             "table_id",
             "player_account_id",
+            unique=True,
+        ),
+    )
+
+
+class CardSnapshotRecord(Base):
+    __tablename__ = "card_snapshots"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("csnp"))
+    card_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("character_cards.id"),
+        nullable=False,
+        index=True,
+    )
+    table_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("play_tables.id"),
+        nullable=False,
+        index=True,
+    )
+    sheet: Mapped[dict] = mapped_column(JSON, nullable=False)
+    taken_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    __table_args__ = (
+        Index(
+            "uq_card_snapshot_card_table",
+            "card_id",
+            "table_id",
             unique=True,
         ),
     )

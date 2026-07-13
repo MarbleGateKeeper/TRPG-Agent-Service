@@ -1,5 +1,6 @@
 from trpg_service.storage.accounts import AccountStore, GroupWhitelistStore, WebSessionStore
 from trpg_service.storage.artifact_repository import add_artifact, get_artifact
+from trpg_service.storage.cards import CardSnapshotStore, CharacterCardStore
 from trpg_service.storage.content_entries import ContentEntryStore
 from trpg_service.storage.library import (
     AchievementDefinitionStore,
@@ -57,7 +58,9 @@ from trpg_service.storage.workbench_token_repository import (
 __all__ = [
     "AccountStore",
     "AchievementDefinitionStore",
+    "CardSnapshotStore",
     "CanonNodeStore",
+    "CharacterCardStore",
     "ContentEntryStore",
     "ContentPackageStore",
     "GroupWhitelistStore",
