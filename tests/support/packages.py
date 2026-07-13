@@ -19,7 +19,7 @@ from trpg_service.artifact_packages import (
     ReadProfile,
 )
 
-_CREATED_AT = datetime(2026, 7, 3, tzinfo=UTC)
+_CREATED_AT = datetime(2030, 1, 1, tzinfo=UTC)
 
 
 def write_v2_scenario_package(
@@ -125,6 +125,57 @@ def write_v2_scenario_package(
     return ArtifactPackageWriter(path).write(
         spec,
         file_name=f"{scenario_id}.artifact-package.zip",
+    ).path
+
+
+def write_v2_background_package(
+    path: Path,
+    *,
+    package_id: str = "bg.test",
+    title: str = "Test Background",
+) -> Path:
+    spec = ArtifactPackageSpec(
+        manifest=ArtifactManifest(
+            artifact_format_version=ARTIFACT_FORMAT_VERSION,
+            package_kind="artifact-package",
+            domain_type="background-package",
+            schema_version="1.0",
+            id=package_id,
+            title=title,
+            stage=PackageStage(produced_by="build", handoff_to="none"),
+            primary_member_id="background.main",
+            created_at=_CREATED_AT,
+            source={"type": "test-builder"},
+            capabilities={
+                "backgroundPackage": {"mainMemberId": "background.main"}
+            },
+            dependencies=[],
+        ),
+        members=[
+            _member(
+                "background.main",
+                "content/background-package.json",
+                "background-package",
+                "Background package.",
+                audiences=_group(),
+            )
+        ],
+        read_profiles={
+            "prepare": ReadProfile(
+                read=(ReadPlanEntry(ref="background.main", inline="summary"),)
+            )
+        },
+        provenance={"producingStage": "build", "packageId": package_id},
+        member_contents={
+            "background.main": {
+                "meta": {"id": package_id, "title": title},
+                "canon": {"places": ["Obsidian Gate"]},
+            }
+        },
+    )
+    return ArtifactPackageWriter(path).write(
+        spec,
+        file_name=f"{package_id}.artifact-package.zip",
     ).path
 
 

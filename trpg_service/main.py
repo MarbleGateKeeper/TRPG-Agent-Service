@@ -44,6 +44,7 @@ from trpg_service.engine_bridge.validate import ValidationBridge
 from trpg_service.floor.pacing import GmPacingArbiter, ModelPacingArbiter
 from trpg_service.floor.runtime import FloorRuntime
 from trpg_service.floor.worker import ConversationWorker, ConversationWorkerScheduler
+from trpg_service.library.imports import LibraryImportService
 from trpg_service.library.service import LibraryService
 from trpg_service.logging_setup import configure_logging
 from trpg_service.materials import ConfigurableWebSearcher
@@ -163,6 +164,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         scenarios=app.state.scenario_store,
         canon_nodes=app.state.canon_node_store,
         achievements=app.state.achievement_definition_store,
+    )
+    app.state.library_import_service = LibraryImportService(
+        engine=app.state.engine,
+        artifact_root=settings.trpg_artifact_root,
+        library=app.state.library_service,
     )
     app.state.platform_clock = lambda: datetime.now(UTC)
 

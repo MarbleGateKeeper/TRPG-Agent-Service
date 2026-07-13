@@ -1,9 +1,15 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from trpg_service.api.multipart import parse_multipart_request
 from trpg_service.api.platform_auth import platform_now, require_platform_account
+from trpg_service.artifacts.types import ArtifactPackageUnsupported
+from trpg_service.library.imports import LibraryImportError
 from trpg_service.library.service import LibraryError
 from trpg_service.storage.models import (
     AccountRecord,
@@ -166,6 +172,11 @@ def _raise_library_http_error(error: LibraryError) -> None:
     if error.reason == "not_found":
         raise HTTPException(status_code=404, detail=error.reason) from error
     raise HTTPException(status_code=400, detail=error.reason) from error
+
+
+def _safe_upload_path(filename: str, directory: Path) -> Path:
+    safe_name = Path(filename or "upload.bin").name.strip() or "upload.bin"
+    return directory / safe_name
 
 
 @router.post("/series", status_code=status.HTTP_201_CREATED)
@@ -354,3 +365,54 @@ def list_works(request: Request, account: PlatformAccount):
         ],
         "scenarios": [_scenario_payload(record) for record in works.scenarios],
     }
+
+
+@router.post("/import", status_code=status.HTTP_201_CREATED)
+async def import_package(request: Request, account: PlatformAccount):
+    _, files = await parse_multipart_request(request)
+    upload = files.get("file")
+    if upload is None:
+        raise HTTPException(status_code=400, detail="missing_file")
+    artifact_root = request.app.state.settings.trpg_artifact_root
+    artifact_root.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix="library-import-", dir=artifact_root) as directory:
+        source_path = _safe_upload_path(upload.filename, Path(directory))
+        source_path.write_bytes(upload.content)
+        try:
+            imported = request.app.state.library_import_service.import_package(
+                account.id,
+                source_path,
+                now=platform_now(request),
+            )
+        except ArtifactPackageUnsupported as error:
+            raise HTTPException(status_code=400, detail=error.reason) from error
+        except LibraryImportError as error:
+            raise HTTPException(status_code=400, detail=error.reason) from error
+        except LibraryError as error:
+            _raise_library_http_error(error)
+    entity_payload = (
+        _scenario_payload(imported.entity)
+        if imported.entity_type == "scenario"
+        else _content_package_payload(imported.entity)
+    )
+    return {
+        "artifactId": imported.artifact_id,
+        "entityType": imported.entity_type,
+        "entity": entity_payload,
+    }
+
+
+@router.get("/artifacts/{artifact_id}/download")
+def download_artifact(artifact_id: str, request: Request, account: PlatformAccount):
+    try:
+        download = request.app.state.library_import_service.authorize_download(
+            account.id,
+            artifact_id,
+        )
+    except LibraryImportError as error:
+        raise HTTPException(status_code=404, detail="not_found") from error
+    return FileResponse(
+        download.path,
+        filename=download.filename,
+        media_type=download.media_type,
+    )
