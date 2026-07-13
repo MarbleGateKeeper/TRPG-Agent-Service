@@ -1,6 +1,6 @@
 from trpg_service.storage.accounts import AccountStore, GroupWhitelistStore, WebSessionStore
 from trpg_service.storage.artifact_repository import add_artifact, get_artifact
-from trpg_service.storage.library import PublishGrantStore, SeriesStore
+from trpg_service.storage.library import ContentPackageStore, PublishGrantStore, SeriesStore
 from trpg_service.storage.napcat_binding_repository import (
     get_napcat_binding_by_group,
     list_napcat_bindings,
@@ -47,6 +47,7 @@ from trpg_service.storage.workbench_token_repository import (
 
 __all__ = [
     "AccountStore",
+    "ContentPackageStore",
     "GroupWhitelistStore",
     "PublishGrantStore",
     "SeriesStore",

@@ -1,11 +1,16 @@
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.engine import Engine
 
 from trpg_service.storage.db import session_scope
-from trpg_service.storage.models import PublishGrantRecord, SeriesRecord
+from trpg_service.storage.models import (
+    ContentPackageRecord,
+    ContentPackageVersionRecord,
+    PublishGrantRecord,
+    SeriesRecord,
+)
 
 
 def _detach(session, record):
@@ -190,3 +195,113 @@ class PublishGrantStore:
             statement = statement.where(PublishGrantRecord.subject_type == subject_type)
         with session_scope(self.engine) as session:
             return list(session.scalars(statement.order_by(PublishGrantRecord.subject_id)))
+
+
+@dataclass(frozen=True)
+class ContentPackageStore:
+    engine: Engine
+
+    def create(
+        self,
+        *,
+        owner_account_id: str,
+        series_id: str | None,
+        kind: str,
+        overlay: bool,
+        name: str,
+        now: datetime,
+        summary: str | None = None,
+    ) -> ContentPackageRecord:
+        record = ContentPackageRecord(
+            owner_account_id=owner_account_id,
+            series_id=series_id,
+            kind=kind,
+            overlay=overlay,
+            name=name,
+            summary=summary,
+            created_at=now,
+            updated_at=now,
+        )
+        with session_scope(self.engine) as session:
+            session.add(record)
+            session.flush()
+            session.refresh(record)
+            return _detach(session, record)
+
+    def get(self, package_id: str) -> ContentPackageRecord | None:
+        with session_scope(self.engine) as session:
+            return _detach(session, session.get(ContentPackageRecord, package_id))
+
+    def list_by_owner(self, owner_account_id: str) -> list[ContentPackageRecord]:
+        return self._list(
+            ContentPackageRecord.owner_account_id == owner_account_id,
+        )
+
+    def list_by_series(self, series_id: str) -> list[ContentPackageRecord]:
+        return self._list(ContentPackageRecord.series_id == series_id)
+
+    def publish_version(
+        self,
+        package_id: str,
+        *,
+        artifact_id: str | None,
+        migration_notes: str | None,
+        now: datetime,
+    ) -> ContentPackageVersionRecord:
+        with session_scope(self.engine) as session:
+            current = session.scalar(
+                select(func.max(ContentPackageVersionRecord.version)).where(
+                    ContentPackageVersionRecord.package_id == package_id
+                )
+            )
+            record = ContentPackageVersionRecord(
+                package_id=package_id,
+                version=int(current or 0) + 1,
+                artifact_id=artifact_id,
+                migration_notes=migration_notes,
+                created_at=now,
+            )
+            session.add(record)
+            session.flush()
+            session.refresh(record)
+            return _detach(session, record)
+
+    def get_version(self, version_id: str) -> ContentPackageVersionRecord | None:
+        with session_scope(self.engine) as session:
+            return _detach(session, session.get(ContentPackageVersionRecord, version_id))
+
+    def latest_version(self, package_id: str) -> ContentPackageVersionRecord | None:
+        with session_scope(self.engine) as session:
+            record = session.scalar(
+                select(ContentPackageVersionRecord)
+                .where(ContentPackageVersionRecord.package_id == package_id)
+                .order_by(ContentPackageVersionRecord.version.desc())
+                .limit(1)
+            )
+            return _detach(session, record)
+
+    def versions_for(self, package_id: str) -> list[ContentPackageVersionRecord]:
+        with session_scope(self.engine) as session:
+            records = list(
+                session.scalars(
+                    select(ContentPackageVersionRecord)
+                    .where(ContentPackageVersionRecord.package_id == package_id)
+                    .order_by(ContentPackageVersionRecord.version)
+                )
+            )
+            for record in records:
+                session.expunge(record)
+            return records
+
+    def _list(self, predicate) -> list[ContentPackageRecord]:
+        with session_scope(self.engine) as session:
+            records = list(
+                session.scalars(
+                    select(ContentPackageRecord)
+                    .where(predicate)
+                    .order_by(ContentPackageRecord.name, ContentPackageRecord.id)
+                )
+            )
+            for record in records:
+                session.expunge(record)
+            return records

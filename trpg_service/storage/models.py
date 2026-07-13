@@ -467,3 +467,59 @@ class PublishGrantRecord(Base):
     grantee_type: Mapped[str] = mapped_column(String(16), nullable=False)
     grantee_id: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ContentPackageRecord(Base):
+    __tablename__ = "content_packages"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("cpk"))
+    owner_account_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("accounts.id"),
+        nullable=False,
+        index=True,
+    )
+    series_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("series.id"),
+        nullable=True,
+        index=True,
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    overlay: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow,
+    )
+
+
+class ContentPackageVersionRecord(Base):
+    __tablename__ = "content_package_versions"
+    __table_args__ = (
+        Index(
+            "uq_content_package_version",
+            "package_id",
+            "version",
+            unique=True,
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("cpv"))
+    package_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("content_packages.id"),
+        nullable=False,
+        index=True,
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    artifact_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("artifacts.id"),
+        nullable=True,
+    )
+    migration_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

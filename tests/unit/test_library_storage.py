@@ -6,8 +6,12 @@ from sqlalchemy.exc import IntegrityError
 
 from trpg_service.storage.accounts import AccountStore
 from trpg_service.storage.db import create_sqlite_engine, create_tables, session_scope
-from trpg_service.storage.library import PublishGrantStore, SeriesStore
-from trpg_service.storage.models import PublishGrantRecord
+from trpg_service.storage.library import (
+    ContentPackageStore,
+    PublishGrantStore,
+    SeriesStore,
+)
+from trpg_service.storage.models import ArtifactRecord, PublishGrantRecord
 
 NOW = datetime(2030, 1, 1, tzinfo=UTC)
 
@@ -24,6 +28,25 @@ def _account(accounts: AccountStore, qq_user_id: str):
         password_hash="hash",
         now=NOW,
     )
+
+
+def _artifact(engine, artifact_id: str) -> ArtifactRecord:
+    record = ArtifactRecord(
+        id=artifact_id,
+        kind="artifact-package",
+        path=f"packages/{artifact_id}.artifact-package.zip",
+        sha256="a" * 64,
+        size_bytes=128,
+        validation_status="skipped",
+        source={"type": "test"},
+        created_at=NOW,
+    )
+    with session_scope(engine) as session:
+        session.add(record)
+        session.flush()
+        session.refresh(record)
+        session.expunge(record)
+    return record
 
 
 def test_series_store_creates_reads_updates_and_lists_by_owner(tmp_path):
@@ -169,3 +192,121 @@ def test_publish_grant_database_constraint_rejects_duplicates(tmp_path):
                     created_at=NOW,
                 )
             )
+
+
+def test_content_package_store_manages_rule_background_and_overlay_packages(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'packages.db'}")
+    create_tables(engine)
+    accounts = AccountStore(engine)
+    series = SeriesStore(engine)
+    packages = ContentPackageStore(engine)
+    owner = _account(accounts, "11001")
+    other = _account(accounts, "11002")
+    chronicle = series.create(
+        owner_account_id=owner.id,
+        name="Package Chronicle",
+        now=NOW,
+    )
+
+    rule = packages.create(
+        owner_account_id=owner.id,
+        series_id=chronicle.id,
+        kind="rule",
+        overlay=False,
+        name="Gate Rules",
+        summary="Rules summary",
+        now=NOW,
+    )
+    background = packages.create(
+        owner_account_id=owner.id,
+        series_id=chronicle.id,
+        kind="background",
+        overlay=True,
+        name="Aftermath Rumors",
+        now=NOW,
+    )
+    packages.create(
+        owner_account_id=other.id,
+        series_id=None,
+        kind="background",
+        overlay=False,
+        name="Unrelated Background",
+        now=NOW,
+    )
+
+    assert rule.id.startswith("cpk_")
+    assert packages.get(rule.id).summary == "Rules summary"
+    assert packages.get(background.id).overlay is True
+    assert {record.id for record in packages.list_by_owner(owner.id)} == {
+        rule.id,
+        background.id,
+    }
+    assert {record.id for record in packages.list_by_series(chronicle.id)} == {
+        rule.id,
+        background.id,
+    }
+
+
+def test_content_package_versions_are_append_only_and_monotonic(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'package-versions.db'}")
+    create_tables(engine)
+    accounts = AccountStore(engine)
+    packages = ContentPackageStore(engine)
+    owner = _account(accounts, "11003")
+    package = packages.create(
+        owner_account_id=owner.id,
+        series_id=None,
+        kind="rule",
+        overlay=False,
+        name="Versioned Rules",
+        now=NOW,
+    )
+    artifact = _artifact(engine, "art_rules_v2")
+
+    first = packages.publish_version(
+        package.id,
+        artifact_id=None,
+        migration_notes=None,
+        now=NOW,
+    )
+    second = packages.publish_version(
+        package.id,
+        artifact_id=artifact.id,
+        migration_notes="Replace luck with resolve.",
+        now=NOW + timedelta(hours=1),
+    )
+
+    assert first.id.startswith("cpv_")
+    assert (first.version, first.artifact_id) == (1, None)
+    assert (second.version, second.artifact_id) == (2, artifact.id)
+    assert second.migration_notes == "Replace luck with resolve."
+    assert packages.get_version(second.id).id == second.id
+    assert packages.latest_version(package.id).id == second.id
+    assert [record.id for record in packages.versions_for(package.id)] == [
+        first.id,
+        second.id,
+    ]
+
+
+def test_content_package_version_artifact_is_a_foreign_key(tmp_path):
+    engine = create_sqlite_engine(f"sqlite:///{tmp_path / 'package-version-fk.db'}")
+    create_tables(engine)
+    accounts = AccountStore(engine)
+    packages = ContentPackageStore(engine)
+    owner = _account(accounts, "11004")
+    package = packages.create(
+        owner_account_id=owner.id,
+        series_id=None,
+        kind="background",
+        overlay=False,
+        name="Background",
+        now=NOW,
+    )
+
+    with pytest.raises(IntegrityError):
+        packages.publish_version(
+            package.id,
+            artifact_id="art_missing",
+            migration_notes=None,
+            now=NOW,
+        )
