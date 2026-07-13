@@ -379,6 +379,11 @@ button {
   gap: var(--sp-4);
 }
 
+.platform-table-detail-stack {
+  display: grid;
+  gap: var(--sp-6);
+}
+
 .platform-table-card {
   display: grid;
   align-content: start;

@@ -7,6 +7,7 @@ const consoleSource = readFileSync(new URL("./TableConsolePage.tsx", import.meta
 const apiSource = readFileSync(new URL("../../api/platformTables.ts", import.meta.url), "utf8");
 const appSource = readFileSync(new URL("../../App.tsx", import.meta.url), "utf8");
 const copySource = readFileSync(new URL("../../copy.ts", import.meta.url), "utf8");
+const stylesSource = readFileSync(new URL("../../styles.css", import.meta.url), "utf8");
 const HARDCODED_CJK = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/u;
 
 test("TablesPage covers invitations, minimal cards, assignment, and readiness", () => {
@@ -17,6 +18,15 @@ test("TablesPage covers invitations, minimal cards, assignment, and readiness", 
   assert.match(tablesSource, /<TableConsolePage/);
   assert.match(tablesSource, /disabled=\{busy/);
   assert.doesNotMatch(tablesSource, HARDCODED_CJK);
+});
+
+test("host participants keep console and preparation controls on one detail page", () => {
+  assert.match(tablesSource, /const isHostedTable =/);
+  assert.match(tablesSource, /if \(tableId && isHostedTable && preparationPanel\)/);
+  assert.match(tablesSource, /className="platform-table-detail-stack"/);
+  assert.match(tablesSource, /<TableConsolePage[\s\S]*\{preparationPanel\}/);
+  assert.match(tablesSource, /if \(tableId && isHostedTable\)/);
+  assert.match(stylesSource, /\.platform-table-detail-stack/);
 });
 
 test("TableConsolePage covers readiness, configuration, invitation, decisions, and start", () => {

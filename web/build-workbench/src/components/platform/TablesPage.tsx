@@ -128,11 +128,10 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
   if (!mine && !error) {
     return <section className="platform-workspace"><p>{copy.loading}</p></section>;
   }
-  if (tableId && mine?.hostedTables.some((item) => item.id === tableId)) {
-    return <TableConsolePage tableId={tableId} onLoggedOut={onLoggedOut} />;
-  }
-  if (tableId && preparation) {
-    return (
+  const isHostedTable = Boolean(
+    tableId && mine?.hostedTables.some((item) => item.id === tableId),
+  );
+  const preparationPanel = tableId && preparation ? (
       <section className="platform-workspace" aria-labelledby="table-preparation-title">
         <header className="platform-workspace-header">
           <DoorOpen aria-hidden="true" size={24} />
@@ -181,7 +180,20 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
           </div>
         ) : null}
       </section>
+  ) : null;
+  if (tableId && isHostedTable && preparationPanel) {
+    return (
+      <div className="platform-table-detail-stack">
+        <TableConsolePage tableId={tableId} onLoggedOut={onLoggedOut} />
+        {preparationPanel}
+      </div>
     );
+  }
+  if (tableId && isHostedTable) {
+    return <TableConsolePage tableId={tableId} onLoggedOut={onLoggedOut} />;
+  }
+  if (preparationPanel) {
+    return preparationPanel;
   }
   return (
     <section className="platform-workspace" aria-labelledby="tables-title">
