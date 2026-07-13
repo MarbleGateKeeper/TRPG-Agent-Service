@@ -117,8 +117,7 @@ class LibraryService:
         migration_notes: str | None,
         now: datetime,
     ) -> ContentPackageVersionRecord:
-        self._require_creator(owner_account_id)
-        self._owned_content_package(owner_account_id, package_id)
+        self.validate_content_package_publish(owner_account_id, package_id)
         return self.content_packages.publish_version(
             package_id,
             artifact_id=artifact_id,
@@ -162,13 +161,14 @@ class LibraryService:
         migration_notes: str | None,
         now: datetime,
     ) -> ScenarioVersionRecord:
-        self._require_creator(owner_account_id)
-        self._owned_scenario(owner_account_id, scenario_id)
-        self._validate_player_count(min_players, max_players)
-        account = self._account(owner_account_id)
-        context = viewer_context(account)
-        self._validate_stack(rule_stack, "rule", context)
-        self._validate_stack(background_stack, "background", context)
+        self.validate_scenario_publish(
+            owner_account_id,
+            scenario_id,
+            rule_stack=rule_stack,
+            background_stack=background_stack,
+            min_players=min_players,
+            max_players=max_players,
+        )
         return self.scenarios.publish_version(
             scenario_id,
             rule_stack=rule_stack,
@@ -179,6 +179,38 @@ class LibraryService:
             migration_notes=migration_notes,
             now=now,
         )
+
+    def validate_content_package_publish(
+        self,
+        owner_account_id: str,
+        package_id: str,
+        *,
+        expected_kind: str | None = None,
+    ) -> ContentPackageRecord:
+        self._require_creator(owner_account_id)
+        package = self._owned_content_package(owner_account_id, package_id)
+        if expected_kind is not None and package.kind != expected_kind:
+            raise LibraryError("invalid_package_kind")
+        return package
+
+    def validate_scenario_publish(
+        self,
+        owner_account_id: str,
+        scenario_id: str,
+        *,
+        rule_stack: list[str],
+        background_stack: list[str],
+        min_players: int | None,
+        max_players: int | None,
+    ) -> ScenarioRecord:
+        self._require_creator(owner_account_id)
+        scenario = self._owned_scenario(owner_account_id, scenario_id)
+        self._validate_player_count(min_players, max_players)
+        account = self._account(owner_account_id)
+        context = viewer_context(account)
+        self._validate_stack(rule_stack, "rule", context)
+        self._validate_stack(background_stack, "background", context)
+        return scenario
 
     def set_publish_level(
         self,
