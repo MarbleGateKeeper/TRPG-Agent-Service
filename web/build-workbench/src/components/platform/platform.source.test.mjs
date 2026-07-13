@@ -16,6 +16,7 @@ const authSource = readFileSync(
 );
 const appSource = readFileSync(new URL("../../App.tsx", import.meta.url), "utf8");
 const copySource = readFileSync(new URL("../../copy.ts", import.meta.url), "utf8");
+const viteSource = readFileSync(new URL("../../../vite.config.ts", import.meta.url), "utf8");
 
 test("platform auth client exposes cookie-backed account operations", () => {
   assert.match(authSource, /export async function login/);
@@ -78,4 +79,8 @@ test("platform user-facing copy is centralized", () => {
   ]) {
     assert.match(copySource, new RegExp(`${key}:`));
   }
+});
+
+test("vite development server proxies platform API requests", () => {
+  assert.match(viteSource, /"\/platform\/api"\s*:\s*"http:\/\/127\.0\.0\.1:8000"/);
 });
