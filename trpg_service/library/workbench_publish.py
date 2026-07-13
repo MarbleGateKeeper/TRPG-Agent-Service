@@ -1,0 +1,256 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import PurePosixPath
+from typing import Any
+
+from trpg_service.library.content import ContentEntryService
+from trpg_service.library.service import LibraryService
+from trpg_service.storage.accounts import AccountStore
+
+
+@dataclass(frozen=True)
+class SealMaterialization:
+    status: str
+    entity_id: str | None = None
+    version_id: str | None = None
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class WorkbenchSealMaterializer:
+    accounts: AccountStore
+    library: LibraryService
+    content: ContentEntryService
+
+    def materialize(
+        self,
+        *,
+        owner_user_id: str,
+        product_type: str,
+        workspace: dict,
+        draft_id: str | None,
+        now: datetime,
+    ) -> SealMaterialization:
+        account = self.accounts.get_by_qq_user_id(owner_user_id)
+        if account is None:
+            return SealMaterialization(
+                status="skipped",
+                reason="platform_account_not_found",
+            )
+        draft = _draft(workspace, product_type, draft_id)
+        if draft is None:
+            return SealMaterialization(status="skipped", reason="draft_not_found")
+        payload = draft.get("content")
+        if not isinstance(payload, dict):
+            return SealMaterialization(status="skipped", reason="invalid_draft")
+        entity_id = draft.get("entityId")
+        if not isinstance(entity_id, str) or not entity_id:
+            entity_id = self._create_entity(
+                account.id,
+                product_type,
+                name=_draft_name(draft, payload, product_type),
+                now=now,
+            )
+        version_id = self._publish_version(
+            account.id,
+            product_type,
+            entity_id,
+            now=now,
+        )
+        documents = _documents(product_type, payload)
+        for document, document_payload in documents.items():
+            self.content.persist_document(
+                version_id,
+                document,
+                document_payload,
+                audience_by_key=_audiences_for_document(
+                    product_type,
+                    document,
+                    document_payload,
+                ),
+            )
+        draft["entityId"] = entity_id
+        draft["entityVersionId"] = version_id
+        return SealMaterialization(
+            status="materialized",
+            entity_id=entity_id,
+            version_id=version_id,
+        )
+
+    def _create_entity(
+        self,
+        owner_account_id: str,
+        product_type: str,
+        *,
+        name: str,
+        now: datetime,
+    ) -> str:
+        if product_type == "scenario":
+            return self.library.create_scenario(
+                owner_account_id,
+                name=name,
+                series_id=None,
+                now=now,
+            ).id
+        return self.library.create_content_package(
+            owner_account_id,
+            name=name,
+            kind="rule" if product_type == "rule-package" else "background",
+            overlay=False,
+            series_id=None,
+            now=now,
+        ).id
+
+    def _publish_version(
+        self,
+        owner_account_id: str,
+        product_type: str,
+        entity_id: str,
+        *,
+        now: datetime,
+    ) -> str:
+        if product_type == "scenario":
+            return self.library.publish_scenario_version(
+                owner_account_id,
+                entity_id,
+                rule_stack=[],
+                background_stack=[],
+                min_players=None,
+                max_players=None,
+                artifact_id=None,
+                migration_notes=None,
+                now=now,
+            ).id
+        return self.library.publish_content_package_version(
+            owner_account_id,
+            entity_id,
+            artifact_id=None,
+            migration_notes=None,
+            now=now,
+        ).id
+
+
+def _draft(workspace: dict, product_type: str, draft_id: str | None) -> dict | None:
+    candidates = [
+        draft
+        for draft in workspace.get("draftVersions") or []
+        if isinstance(draft, dict) and draft.get("draftType") == product_type
+    ]
+    if draft_id is not None:
+        return next((draft for draft in candidates if draft.get("id") == draft_id), None)
+    return candidates[-1] if candidates else None
+
+
+def _draft_name(draft: dict, payload: dict, product_type: str) -> str:
+    meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+    for value in (draft.get("title"), meta.get("title"), meta.get("name"), meta.get("id")):
+        if isinstance(value, str) and value.strip():
+            return value.strip()[:200]
+    return product_type[:200]
+
+
+def _documents(product_type: str, payload: dict) -> dict[str, Any]:
+    if product_type == "scenario":
+        return {"scenario": payload}
+    if product_type == "background-package":
+        return {"background": payload}
+    documents: dict[str, Any] = {}
+    file_contents = {}
+    for key in ("files", "fileContents"):
+        raw = payload.get(key)
+        if isinstance(raw, dict):
+            file_contents.update(raw)
+    entry = _text(payload.get("entry")) or "engine.py"
+    rules_doc = _text(payload.get("rulesDoc")) or "rules.md"
+    engine_source = _text(payload.get("engineSource")) or _file_text(file_contents, entry)
+    rules_text = (
+        _text(payload.get("rulesText"))
+        or _text(payload.get("rulesDocText"))
+        or _file_text(file_contents, rules_doc)
+    )
+    if engine_source is not None:
+        documents[entry] = engine_source
+    if rules_text is not None:
+        documents[rules_doc] = rules_text
+    for path, value in file_contents.items():
+        normalized = _safe_document(path)
+        if normalized is None or normalized in documents:
+            continue
+        documents[normalized] = _decode_json_document(normalized, value)
+    metadata = {
+        key: value
+        for key, value in payload.items()
+        if key not in {"files", "fileContents", "engineSource", "rulesText", "rulesDocText"}
+    }
+    if metadata:
+        documents["rule-package"] = metadata
+    return documents
+
+
+def _audiences_for_document(
+    product_type: str,
+    document: str,
+    payload: Any,
+) -> Mapping[str, Sequence[str]]:
+    keys = list(payload) if isinstance(payload, dict) else ["$"]
+    if product_type == "scenario":
+        return {
+            key: (
+                ["reveal-on-settlement"]
+                if isinstance(payload, dict) and _declares_reveal(payload.get(key))
+                else ["group"]
+            )
+            for key in keys
+        }
+    if product_type == "rule-package":
+        audience = ["service"] if document.endswith((".py", ".json")) else ["group"]
+        if document == "rule-package":
+            audience = ["owner"]
+        return {key: audience for key in keys}
+    return {key: ["group"] for key in keys}
+
+
+def _declares_reveal(value: Any) -> bool:
+    if isinstance(value, dict):
+        if value.get("revealOnSettlement") is True:
+            return True
+        return any(_declares_reveal(nested) for nested in value.values())
+    if isinstance(value, list):
+        return any(_declares_reveal(nested) for nested in value)
+    return False
+
+
+def _text(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    normalized = value.strip()
+    return normalized or None
+
+
+def _file_text(files: dict, path: str) -> str | None:
+    value = files.get(path)
+    if isinstance(value, str):
+        return value
+    return None
+
+
+def _safe_document(value: Any) -> str | None:
+    if not isinstance(value, str) or "\\" in value:
+        return None
+    path = PurePosixPath(value)
+    if path.is_absolute() or not path.parts or any(part in {"", ".", ".."} for part in path.parts):
+        return None
+    return path.as_posix()
+
+
+def _decode_json_document(path: str, value: Any) -> Any:
+    if not path.endswith(".json") or not isinstance(value, str):
+        return value
+    try:
+        return json.loads(value)
+    except json.JSONDecodeError:
+        return value

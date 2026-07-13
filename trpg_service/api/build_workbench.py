@@ -88,6 +88,7 @@ from trpg_service.build_workbench.workspace_view import (
 from trpg_service.config import resolve_web_search_openai_config
 from trpg_service.engine_bridge.rule_package import RulePackageVerificationBridge
 from trpg_service.engine_bridge.validate import ValidationBridge
+from trpg_service.library.service import LibraryError
 from trpg_service.stage_sessions.build_bundle_tools import StageBuildBundleTools
 from trpg_service.stage_sessions.material_tools import StageMaterialTools
 from trpg_service.stage_sessions.service import ContextCapacityInsufficientError
@@ -2491,6 +2492,49 @@ async def seal(request: Request):
         if result.get("reason") == "workbench_not_ready":
             raise HTTPException(status_code=409, detail=_redact_paths(result))
         raise HTTPException(status_code=400, detail=_redact_paths(result))
+    result_key = {
+        "scenario": "scenarioBundle",
+        "background-package": "backgroundPackage",
+        "rule-package": "rulePackage",
+    }[product_type]
+    sealed_payload = result.get(result_key)
+    draft_id = (
+        _text(sealed_payload.get("draftId"))
+        if isinstance(sealed_payload, dict)
+        else _text(payload.get("draftId"))
+    )
+    try:
+        outcome = request.app.state.workbench_seal_materializer.materialize(
+            owner_user_id=context.owner_user_id,
+            product_type=product_type,
+            workspace=context.workspace,
+            draft_id=draft_id,
+            now=request.app.state.platform_clock(),
+        )
+    except LibraryError as error:
+        status_code = 400
+        if error.reason == "creator_capability_required":
+            status_code = 403
+        elif error.reason == "not_found":
+            status_code = 404
+        raise HTTPException(status_code=status_code, detail=error.reason) from error
+    result["rowNative"] = {
+        "status": outcome.status,
+        "entityId": outcome.entity_id,
+        "versionId": outcome.version_id,
+        "reason": outcome.reason,
+    }
+    if outcome.status == "skipped":
+        _append_workbench_event(
+            request.app.state.engine,
+            context.stage_session_id,
+            "workbench-audit",
+            {
+                "event": "row-native-materialization-skipped",
+                "productType": product_type,
+                "reason": outcome.reason,
+            },
+        )
     artifact_ids = sealed_artifact_ids(result)
     _finalize_sealed_session(request, context, artifact_ids)
     _append_workbench_event(
