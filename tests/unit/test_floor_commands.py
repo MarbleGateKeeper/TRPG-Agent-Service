@@ -6,6 +6,7 @@ from trpg_service.floor.commands import (
     classify_command,
     entry_body,
     entry_stage,
+    is_account_private_command,
     is_build_workbench_entry,
     is_run_management_command,
     is_settle_request,
@@ -68,6 +69,13 @@ def test_safety_slash_forms_are_not_unknown():
 def test_safety_bare_forms_classified():
     for text in ["x-card", "X", "叫停", "暂停"]:
         assert classify_command(text).kind == CommandKind.SAFETY
+
+
+@pytest.mark.parametrize("text", ["/登录", "/重置密码"])
+def test_account_private_commands_have_a_distinct_classification(text):
+    assert is_account_private_command(text) is True
+    assert classify_command(text).kind == CommandKind.ACCOUNT_PRIVATE
+    assert is_unknown_slash(text) is False
 
 
 def test_ordinary_text_untouched():

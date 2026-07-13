@@ -55,6 +55,9 @@ class AccountService:
         )
         return ProvisionResult(account, True, initial_password)
 
+    def get_account(self, qq_user_id: str) -> AccountRecord | None:
+        return self.accounts.get_by_qq_user_id(qq_user_id)
+
     def authenticate(
         self,
         username: str,

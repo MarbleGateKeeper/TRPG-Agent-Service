@@ -7,6 +7,7 @@ from trpg_service.runners.safety_matching import normalize_stop_signal
 
 class CommandKind(StrEnum):
     ENTRY = "entry"
+    ACCOUNT_PRIVATE = "account-private"
     RUN_MANAGEMENT = "run-management"
     SAFETY = "safety"
     UNKNOWN_SLASH = "unknown-slash"
@@ -29,6 +30,7 @@ _ENTRY_STAGES = {
     "/enter world": "run-world",
 }
 _BUILD_WORKBENCH_COMMANDS = {"/create world", "/build world", "/start world"}
+_ACCOUNT_PRIVATE_COMMANDS = {"/登录", "/重置密码"}
 _RUN_MANAGEMENT_COMMANDS = {"/join", "/leave", "/status", "/go", "/swap"}
 STRUCTURED_STOP_SIGNALS = frozenset(
     normalize_stop_signal(value)
@@ -76,6 +78,8 @@ def classify_command(text: str) -> CommandDecision:
         )
     if is_structured_safety_signal(stripped):
         return CommandDecision(CommandKind.SAFETY, normalized=normalized)
+    if normalized in _ACCOUNT_PRIVATE_COMMANDS:
+        return CommandDecision(CommandKind.ACCOUNT_PRIVATE, normalized=normalized)
     if normalized in _RUN_MANAGEMENT_COMMANDS or normalized.startswith("/swap "):
         return CommandDecision(CommandKind.RUN_MANAGEMENT, normalized=normalized)
     if stripped.startswith("/"):
@@ -99,6 +103,10 @@ def is_unknown_slash(text: str) -> bool:
 
 def is_run_management_command(text: str) -> bool:
     return classify_command(text).kind == CommandKind.RUN_MANAGEMENT
+
+
+def is_account_private_command(text: str) -> bool:
+    return classify_command(text).kind == CommandKind.ACCOUNT_PRIVATE
 
 
 def is_structured_safety_signal(text: str) -> bool:

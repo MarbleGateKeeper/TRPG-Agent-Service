@@ -22,6 +22,12 @@ ACCOUNT_PROVISIONED_PRIVATE_TEMPLATE = (
     "登录地址：{platform_url}\n"
     "首次登录后请立即修改密码。"
 )
+ACCOUNT_LOGIN_INFO_TEMPLATE = "用户名：{qq_user_id}\n登录地址：{platform_url}"
+ACCOUNT_PASSWORD_RESET_TEMPLATE = (
+    "新密码：{password}\n首次使用新密码登录后请立即修改密码。"
+)
+ACCOUNT_NOT_PROVISIONED_GUIDANCE = "请先在已开通本服务的 QQ 群里发一句话以开通账号。"
+ACCOUNT_BANNED_NOTICE = "账号已被封禁，请联系管理员。"
 PREPARE_SEAL_NOTIFICATION_TEMPLATE = "《{title}》已准备完成。发送 /enter world 即可开团。"
 BUILD_WORKBENCH_TOOL_STEP_LABELS = {
     "save_scenario_draft": "保存了剧本草稿",
@@ -70,7 +76,8 @@ BUILD_WORKBENCH_WITHHELD_PLACEHOLDER = (
 )
 NAPCAT_UNBOUND_PRIVATE_GUIDANCE = (
     "我还没有和你建立跑团上下文。请先在群里使用 /prepare world 参与准备，"
-    "或在开团后使用 /enter world 进入跑团，再来私聊我。"
+    "或在开团后使用 /enter world 进入跑团，再来私聊我。\n"
+    "如需网页登录信息，请发送 /登录。"
 )
 RUN_WITHHELD_PUBLIC_NOTICE = (
     "GM 正在整理这一段叙事，本轮暂不推进，请稍后再试或重新描述行动。"
@@ -94,6 +101,17 @@ def account_provisioned_private_message(
         password=password,
         platform_url=f"{base_url.rstrip('/')}/platform",
     )
+
+
+def account_login_info_message(qq_user_id: str, base_url: str) -> str:
+    return ACCOUNT_LOGIN_INFO_TEMPLATE.format(
+        qq_user_id=qq_user_id,
+        platform_url=f"{base_url.rstrip('/')}/platform",
+    )
+
+
+def account_password_reset_message(password: str) -> str:
+    return ACCOUNT_PASSWORD_RESET_TEMPLATE.format(password=password)
 
 
 def build_workbench_seal_notification(title: str, product_type: str) -> str:

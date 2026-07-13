@@ -3,9 +3,11 @@ import re
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
+from trpg_service.accounts.service import AccountService
 from trpg_service.adapters.napcat.onebot_api import onebot_action
 from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent
 from trpg_service.ai.providers.base import ModelProvider
@@ -14,6 +16,7 @@ from trpg_service.floor.batching import TurnBatcher
 from trpg_service.floor.commands import (
     entry_body,
     entry_stage,
+    is_account_private_command,
     is_build_workbench_entry,
     is_run_management_command,
     is_settle_request,
@@ -39,8 +42,12 @@ from trpg_service.stage_sessions.types import StageInbound, StageSessionResult
 from trpg_service.storage.db import session_scope
 from trpg_service.storage.table_run_repository import get_run_controls, set_run_controls
 from trpg_service.texts import (
+    ACCOUNT_BANNED_NOTICE,
+    ACCOUNT_NOT_PROVISIONED_GUIDANCE,
     BUILD_WORKBENCH_OPENED_GROUP,
     BUILD_WORKBENCH_UNAVAILABLE,
+    account_login_info_message,
+    account_password_reset_message,
     build_workbench_owner_link_message,
     prepare_seal_notification,
 )
@@ -226,6 +233,8 @@ class FloorRuntime:
     stage_route_store: StageRouteStore | None = None
     seat_binding_store: SeatBindingStore | None = None
     inbound_event_store: InboundEventStore | None = None
+    account_service: AccountService | None = None
+    platform_clock: Callable[[], datetime] | None = None
     private_contexts_by_user: dict[str, RuntimeContext] = field(default_factory=dict)
     active_group_stages: dict[str, str] = field(default_factory=dict)
     private_stage_contexts_by_user: dict[str, tuple[str, str]] = field(default_factory=dict)
@@ -334,6 +343,8 @@ class FloorRuntime:
         text = event.text.strip()
         if not text:
             return []
+        if event.scope == "private" and is_account_private_command(text):
+            return self._handle_account_private_command(event, text)
         command_stage = entry_stage(text)
         if command_stage == "run-world":
             if self.stage_session_service is None:
@@ -439,6 +450,37 @@ class FloorRuntime:
             return []
         self._record_message(event, context)
         return []
+
+    def _handle_account_private_command(
+        self,
+        event: NormalizedNapCatEvent,
+        command: str,
+    ) -> list[dict]:
+        if self.account_service is None or event.user_id is None:
+            return self._account_private_message(event.user_id, ACCOUNT_NOT_PROVISIONED_GUIDANCE)
+        account = self.account_service.get_account(event.user_id)
+        if account is None:
+            return self._account_private_message(event.user_id, ACCOUNT_NOT_PROVISIONED_GUIDANCE)
+        if account.status == "banned":
+            return self._account_private_message(event.user_id, ACCOUNT_BANNED_NOTICE)
+        if command.strip() == "/登录":
+            message = account_login_info_message(event.user_id, self.public_base_url)
+        else:
+            now = self.platform_clock() if self.platform_clock is not None else datetime.now(UTC)
+            password = self.account_service.reset_password(event.user_id, now=now)
+            message = account_password_reset_message(password)
+        return self._account_private_message(event.user_id, message)
+
+    @staticmethod
+    def _account_private_message(user_id: str | None, message: str) -> list[dict]:
+        if user_id is None:
+            return []
+        return [
+            onebot_action(
+                "send_private_msg",
+                {"user_id": int(user_id), "message": message},
+            )
+        ]
 
     def _is_duplicate_inbound_event(self, event: NormalizedNapCatEvent) -> bool:
         if event.message_id is None:

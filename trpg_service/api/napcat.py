@@ -10,6 +10,7 @@ from trpg_service.adapters.napcat.onebot_events import NormalizedNapCatEvent, no
 from trpg_service.floor.commands import (
     entry_body,
     entry_stage,
+    is_account_private_command,
     is_build_workbench_entry,
     is_run_management_command,
     is_unknown_slash,
@@ -250,6 +251,10 @@ async def napcat_websocket(websocket: WebSocket) -> None:
                         },
                     )
                 )
+            if normalized.scope == "private" and is_account_private_command(text):
+                for action in await runtime.handle_event(normalized):
+                    await dispatcher.send_action(action)
+                continue
             if is_unknown_slash(text):
                 continue
             stage = _stage_for_event(runtime, normalized)
