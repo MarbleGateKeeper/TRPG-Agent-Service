@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -18,6 +19,7 @@ from trpg_service.texts import (
 )
 
 FINAL_REMINDER_WINDOW = timedelta(hours=24)
+logger = logging.getLogger(__name__)
 
 
 class TableNotifier(Protocol):
@@ -34,7 +36,7 @@ class OutboxTableNotifier:
 
     def private(self, table_id: str, account_id: str, text: str) -> None:
         account = self.accounts.get_by_id(account_id)
-        if account is None or not account.qq_user_id:
+        if account is None or not account.qq_user_id or not account.qq_user_id.isdigit():
             return
         self._enqueue(
             Delivery(
@@ -75,45 +77,56 @@ class TableDeadlineScheduler:
     def tick(self, now: datetime) -> None:
         effective_now = self._storage_time(now)
         for table in self.tables.list_by_status("preparing"):
-            if effective_now >= self._storage_time(table.hard_deadline_at):
-                self.tables.transition(table.id, "cancelled", now=now)
-                message = table_hard_cancel_message(table.id)
-                self.notifier.private(table.id, table.host_account_id, message)
-                self.notifier.group(table.id, table.group_id, message)
-                continue
+            try:
+                self._tick_table(table, now, effective_now)
+            except Exception:
+                # 单桌异常(并发状态迁移、数据异常)不得中断整轮扫描。
+                logger.exception("table deadline tick failed for %s", table.id)
 
-            halfway_at = table.created_at + ((table.deadline_at - table.created_at) / 2)
-            if table.halfway_reminded_at is None and effective_now >= halfway_at:
-                self.tables.touch_reminders(table.id, halfway_at=now, now=now)
-                self._notify_unready(table.id, table_halfway_reminder(table.id))
+    def _tick_table(self, table, now: datetime, effective_now: datetime) -> None:
+        if effective_now >= self._storage_time(table.hard_deadline_at):
+            self.tables.transition(table.id, "cancelled", now=now)
+            message = table_hard_cancel_message(table.id)
+            self.notifier.private(table.id, table.host_account_id, message)
+            self.notifier.group(table.id, table.group_id, message)
+            return
 
-            final_at = table.deadline_at - FINAL_REMINDER_WINDOW
-            if table.final_reminded_at is None and effective_now >= final_at:
-                self.tables.touch_reminders(table.id, final_at=now, now=now)
-                self._notify_unready(table.id, table_final_reminder(table.id))
+        halfway_at = table.created_at + ((table.deadline_at - table.created_at) / 2)
+        if table.halfway_reminded_at is None and effective_now >= halfway_at:
+            self.tables.touch_reminders(table.id, halfway_at=now, now=now)
+            self._notify_unready(table.id, table_halfway_reminder(table.id))
 
-            if (
-                table.decision_requested_at is None
-                and effective_now >= self._storage_time(table.deadline_at)
-            ):
-                self.tables.touch_reminders(table.id, decision_at=now, now=now)
-                self.notifier.private(
-                    table.id,
-                    table.host_account_id,
-                    table_decision_private_message(table.id),
-                )
-                self.notifier.group(
-                    table.id,
-                    table.group_id,
-                    table_decision_group_message(table.id),
-                )
+        final_at = table.deadline_at - FINAL_REMINDER_WINDOW
+        if table.final_reminded_at is None and effective_now >= final_at:
+            self.tables.touch_reminders(table.id, final_at=now, now=now)
+            self._notify_unready(table.id, table_final_reminder(table.id))
+
+        if (
+            table.decision_requested_at is None
+            and effective_now >= self._storage_time(table.deadline_at)
+        ):
+            self.tables.touch_reminders(table.id, decision_at=now, now=now)
+            self.notifier.private(
+                table.id,
+                table.host_account_id,
+                table_decision_private_message(table.id),
+            )
+            self.notifier.group(
+                table.id,
+                table.group_id,
+                table_decision_group_message(table.id),
+            )
 
     def startup_scan(self, now: datetime) -> None:
         self.tick(now)
 
     async def run_forever(self) -> None:
         while True:
-            self.tick(self.clock())
+            try:
+                self.tick(self.clock())
+            except Exception:
+                # 一次 tick 异常不得永久停摆调度循环(验收 M4)。
+                logger.exception("table deadline tick crashed; continuing")
             await asyncio.sleep(self.interval)
 
     def _notify_unready(self, table_id: str, text: str) -> None:

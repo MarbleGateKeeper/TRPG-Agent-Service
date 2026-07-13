@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from sqlalchemy.exc import IntegrityError
+
 from trpg_service.accounts.service import AccountService, ProvisionResult
 from trpg_service.library.service import LibraryError, LibraryService
 from trpg_service.library.visibility import viewer_context
@@ -151,6 +153,15 @@ class TableService:
             raise TableError("not_found")
         if table.status not in {"preparing", "ready"}:
             raise TableError("table_not_preparing")
+        if accept and seat.invite_status != "accepted":
+            version = self.scenario_version_for_table(table)
+            accepted_count = sum(
+                1
+                for candidate in self.seats.seats_for(table.id)
+                if candidate.invite_status == "accepted"
+            )
+            if version.max_players is not None and accepted_count >= version.max_players:
+                raise TableError("table_full")
         self.seats.set_ready(seat.id, False, now=now)
         updated = self.seats.set_invite_status(
             seat.id,
@@ -226,6 +237,8 @@ class TableService:
             raise TableError("group_active_table_conflict")
         if self.cards is None or self.snapshots is None:
             raise RuntimeError("table_card_stores_not_configured")
+        # 清掉上一次失败 start 留下的孤儿快照,避免 (card, table) 唯一索引卡死重试。
+        self.snapshots.delete_for_table(table.id)
         snapshots = []
         for seat in accepted:
             card = self.cards.get(seat.card_id or "")
@@ -242,7 +255,12 @@ class TableService:
         try:
             started = self.tables.transition(table.id, "active", now=now)
         except ValueError as exc:
+            self.snapshots.delete_for_table(table.id)
             raise TableError(str(exc)) from exc
+        except IntegrityError as exc:
+            # 并发双开:数据库部分唯一索引兜底,后到者清快照并回并发冲突语义。
+            self.snapshots.delete_for_table(table.id)
+            raise TableError("group_active_table_conflict") from exc
         return StartResult(started, snapshots)
 
     def decide(
@@ -270,6 +288,18 @@ class TableService:
             return self.cancel(host_account_id, table.id, now=now)
         if action != "start_without_unready":
             raise TableError("invalid_decision")
+        version = self.scenario_version_for_table(table)
+        survivors = [
+            seat
+            for seat in self.seats.seats_for(table.id)
+            if seat.invite_status == "accepted" and seat.ready and seat.card_id is not None
+        ]
+        if version.min_players is not None and len(survivors) < version.min_players:
+            # 先校验后破坏:踢除后会跌破最低人数时不动任何座位。
+            raise TableError(
+                "table_not_ready",
+                {"playerCount": len(survivors), "minPlayers": version.min_players},
+            )
         for seat in self.seats.seats_for(table.id):
             if seat.invite_status not in {"invited", "accepted"}:
                 continue
@@ -320,9 +350,11 @@ class TableService:
         table = self._host_table(actor_account_id, table_id)
         if table.status not in {"preparing", "ready"}:
             raise TableError("table_not_configurable")
-        effective_deadline = deadline_at or table.deadline_at
-        if self._storage_time(effective_deadline) <= self._storage_time(now):
+        # 只校验显式传入的新时限;到期后的裁决要改 host_plays/canon,
+        # 不能被已过期的旧时限挡死(验收 M1)。
+        if deadline_at is not None and self._storage_time(deadline_at) <= self._storage_time(now):
             raise TableError("invalid_deadline")
+        effective_deadline = deadline_at or table.deadline_at
         effective_canon_id = table.canon_node_id
         if canon_node_id is not _UNSET:
             effective_canon_id = self._validate_canon_selection(table, canon_node_id)
@@ -382,6 +414,18 @@ class TableService:
             for candidate in self.tables.list_by_group(target_group_id)
         ):
             raise TableError("group_active_table_conflict")
+        # 定向群授权必须在目标群依然成立,否则迁群成为授权旁路(验收 M3)。
+        host = self.accounts.get_by_id(actor_account_id)
+        scenario = self._scenario_for_table(table)
+        if host is None:
+            raise TableError("not_found")
+        try:
+            self.library.get_visible_scenario(
+                viewer_context(host, {target_group_id}),
+                scenario.id,
+            )
+        except LibraryError as exc:
+            raise TableError("scenario_not_openable") from exc
         self.tables.migrate_group(table.id, target_group_id, now=now)
         updated = self.tables.get(table.id)
         if updated is None:

@@ -56,7 +56,7 @@ class ConfigRequest(BaseModel):
 class InviteRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    qq_user_id: str = Field(alias="qqUserId", min_length=1, max_length=64)
+    qq_user_id: str = Field(alias="qqUserId", min_length=1, max_length=64, pattern=r"^\d+$")
 
 
 class DecideRequest(BaseModel):

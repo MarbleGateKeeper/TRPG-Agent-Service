@@ -41,11 +41,20 @@ export default function TableConsolePage({ tableId, onLoggedOut }: TableConsoleP
     return copy.actionFailed;
   }
 
+  // Backend timestamps are UTC ISO; datetime-local is interpreted in the local
+  // timezone, so convert through Date first. Otherwise a UTC+8 user saving the
+  // form untouched silently moves the deadline 8 hours earlier (review H1).
+  function toLocalInputValue(iso: string): string {
+    const value = new Date(iso);
+    const offsetMs = value.getTimezoneOffset() * 60_000;
+    return new Date(value.getTime() - offsetMs).toISOString().slice(0, 16);
+  }
+
   async function load() {
     try {
       const next = await platformTables.console(tableId);
       setData(next);
-      setDeadline(next.table.deadlineAt.slice(0, 16));
+      setDeadline(toLocalInputValue(next.table.deadlineAt));
       setHostPlays(next.table.hostPlays);
       setError(null);
     } catch (cause) {
@@ -113,12 +122,12 @@ export default function TableConsolePage({ tableId, onLoggedOut }: TableConsoleP
           <article className="platform-table-card">
             <h2>{copy.readinessTitle}</h2>
             <ul className="platform-table-list">
-              {data.seats.map((seat) => <li key={seat.id}><span>{seat.qqUserId || copy.unknownPlayer}</span><span>{copy.seatState(seat.inviteStatus, seat.ready)}</span></li>)}
+              {data.seats.map((seat) => <li key={seat.id}><span>{seat.qqUserId || copy.unknownPlayer}</span><span>{copy.seatState(copy.inviteStatusLabel(seat.inviteStatus), seat.ready)}</span></li>)}
             </ul>
           </article>
           <form className="platform-table-card platform-form" onSubmit={submitInvite}>
             <h2>{copy.inviteTitle}</h2>
-            <label className="platform-field"><span>{copy.inviteQq}</span><input disabled={busy} onChange={(event) => setInviteQq(event.target.value)} required value={inviteQq} /></label>
+            <label className="platform-field"><span>{copy.inviteQq}</span><input disabled={busy} inputMode="numeric" onChange={(event) => setInviteQq(event.target.value)} pattern="\d+" required value={inviteQq} /></label>
             <button className="platform-secondary-button" disabled={busy} type="submit"><Send aria-hidden="true" size={16} />{copy.inviteAction}</button>
           </form>
           <form className="platform-table-card platform-form" onSubmit={submitConfig}>

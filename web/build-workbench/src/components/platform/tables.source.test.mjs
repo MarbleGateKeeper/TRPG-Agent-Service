@@ -97,3 +97,16 @@ test("table user-facing copy is centralized", () => {
     assert.match(copySource, new RegExp(`${key}:`));
   }
 });
+
+test("acceptance-review fixes stay in place", () => {
+  assert.match(consoleSource, /toLocalInputValue/);
+  assert.match(consoleSource, /getTimezoneOffset/);
+  assert.match(consoleSource, /inviteStatusLabel/);
+  assert.match(tablesSource, /if \(busy\)/);
+  assert.match(consoleSource, /if \(busy\)/);
+  assert.match(tablesSource, /tableStatusLabel/);
+  assert.match(tablesSource, /declinedNotice/);
+  assert.match(copySource, /declinedNotice:/);
+  assert.match(copySource, /tableStatusLabel:/);
+  assert.match(copySource, /inviteStatusLabel:/);
+});

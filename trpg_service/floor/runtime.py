@@ -519,6 +519,8 @@ class FloorRuntime:
         account = self.account_service.get_account(event.user_id)
         if account is None:
             return self._group_message(event.group_id, table_command_error_message("account_not_found"))
+        if account.status != "active":
+            return self._group_message(event.group_id, ACCOUNT_BANNED_NOTICE)
         normalized = " ".join(text.strip().split())
         command, _, argument = normalized.partition(" ")
         if command == "/开桌":

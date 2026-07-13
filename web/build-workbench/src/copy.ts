@@ -157,7 +157,23 @@ export const workbenchCopy = {
       hostedTitle: "我发起的桌",
       noInvitations: "当前没有桌邀请。",
       noHosted: "当前没有你发起的桌。",
-      tableListLabel: (name: string, status: string) => `${name} · ${status}`,
+      tableStatusLabel: (status: string) =>
+        ({
+          preparing: "筹备中",
+          ready: "已就绪",
+          active: "进行中",
+          suspended: "已挂起",
+          settled: "已结团",
+          cancelled: "已取消",
+        })[status] ?? status,
+      inviteStatusLabel: (inviteStatus: string) =>
+        ({
+          invited: "待接受",
+          accepted: "已接受",
+          declined: "已拒绝",
+          removed: "已移除",
+        })[inviteStatus] ?? inviteStatus,
+      tableListLabel: (name: string, statusLabel: string) => `${name} · ${statusLabel}`,
       tableLabel: (tableId: string) => `桌号 ${tableId}`,
       preparationEyebrow: "玩家筹备",
       invitationPending: "是否接受这次邀请？",
@@ -173,12 +189,13 @@ export const workbenchCopy = {
       ready: "标记就绪",
       withdrawReady: "撤回就绪",
       invalidJson: "卡面必须是合法的 JSON 对象。",
+      declinedNotice: "你已拒绝这次邀请。想反悔可以重新接受。",
       consoleEyebrow: "发起者控制台",
       consoleTitle: "桌控制台",
       readinessTitle: "就绪面板",
       unknownPlayer: "未知玩家",
-      seatState: (inviteStatus: string, ready: boolean) =>
-        `${inviteStatus} · ${ready ? "已就绪" : "未就绪"}`,
+      seatState: (inviteStatusLabel: string, ready: boolean) =>
+        `${inviteStatusLabel} · ${ready ? "已就绪" : "未就绪"}`,
       inviteTitle: "邀请玩家",
       inviteQq: "QQ 号",
       inviteAction: "发送邀请",

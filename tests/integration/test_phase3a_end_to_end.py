@@ -350,7 +350,7 @@ def test_phase3a_complete_table_lifecycle_invitation_deadline_and_group_authoriz
             )
         )
         denied = websocket.receive_json()
-        assert "没有在本群开这个剧本的授权" in denied["params"]["message"]
+        assert "没有找到这个剧本码,或你没有在本群开它的授权" in denied["params"]["message"]
 
     def scenario_ids_for_group(group_id: str) -> list[str]:
         result = []

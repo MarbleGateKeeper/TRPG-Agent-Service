@@ -69,7 +69,7 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
         onLoggedOut();
         return;
       }
-      setError(failureCopy(cause));
+      setError(copy.loadFailed);
     }
   }
 
@@ -179,6 +179,14 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
             </article>
           </div>
         ) : null}
+        {preparation.seat.inviteStatus === "declined" ? (
+          <article className="platform-table-card">
+            <h2>{copy.declinedNotice}</h2>
+            <button className="platform-primary-button" disabled={busy} onClick={() => void run(() => platformTables.respond(tableId, true))} type="button">
+              <Check aria-hidden="true" size={16} />{copy.accept}
+            </button>
+          </article>
+        ) : null}
       </section>
   ) : null;
   if (tableId && isHostedTable && preparationPanel) {
@@ -195,6 +203,13 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
   if (preparationPanel) {
     return preparationPanel;
   }
+  if (!mine && error) {
+    return (
+      <section className="platform-workspace">
+        <p className="platform-error" role="alert">{error}</p>
+      </section>
+    );
+  }
   return (
     <section className="platform-workspace" aria-labelledby="tables-title">
       <header className="platform-workspace-header">
@@ -203,8 +218,8 @@ export default function TablesPage({ tableId, onLoggedOut }: TablesPageProps) {
       </header>
       {error ? <p className="platform-error" role="alert">{error}</p> : null}
       <div className="platform-table-grid">
-        <section className="platform-table-card"><h2>{copy.invitationsTitle}</h2>{mine?.invitations.length ? mine.invitations.map((table) => <a href={`/platform/tables/${encodeURIComponent(table.id)}`} key={table.id}>{copy.tableListLabel(table.scenarioName, table.status)}</a>) : <p>{copy.noInvitations}</p>}</section>
-        <section className="platform-table-card"><h2>{copy.hostedTitle}</h2>{mine?.hostedTables.length ? mine.hostedTables.map((table) => <a href={`/platform/tables/${encodeURIComponent(table.id)}`} key={table.id}>{copy.tableListLabel(table.scenarioName, table.status)}</a>) : <p>{copy.noHosted}</p>}</section>
+        <section className="platform-table-card"><h2>{copy.invitationsTitle}</h2>{mine?.invitations.length ? mine.invitations.map((table) => <a href={`/platform/tables/${encodeURIComponent(table.id)}`} key={table.id}>{copy.tableListLabel(table.scenarioName, copy.tableStatusLabel(table.status))}</a>) : <p>{copy.noInvitations}</p>}</section>
+        <section className="platform-table-card"><h2>{copy.hostedTitle}</h2>{mine?.hostedTables.length ? mine.hostedTables.map((table) => <a href={`/platform/tables/${encodeURIComponent(table.id)}`} key={table.id}>{copy.tableListLabel(table.scenarioName, copy.tableStatusLabel(table.status))}</a>) : <p>{copy.noHosted}</p>}</section>
       </div>
     </section>
   );

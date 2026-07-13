@@ -2,7 +2,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.engine import Engine
 
 from trpg_service.storage.db import session_scope
@@ -109,6 +109,13 @@ class CardSnapshotStore:
     def get(self, snapshot_id: str) -> CardSnapshotRecord | None:
         with session_scope(self.engine) as session:
             return _detach(session, session.get(CardSnapshotRecord, snapshot_id))
+
+    def delete_for_table(self, table_id: str) -> int:
+        with session_scope(self.engine) as session:
+            result = session.execute(
+                delete(CardSnapshotRecord).where(CardSnapshotRecord.table_id == table_id)
+            )
+            return int(result.rowcount or 0)
 
     def get_for_card_table(
         self,
