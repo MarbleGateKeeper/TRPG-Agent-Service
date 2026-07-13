@@ -33,7 +33,7 @@ def test_admin_router_rejects_every_endpoint_when_token_is_not_configured(tmp_pa
     requests = (
         ("get", "/platform/api/admin/whitelist-groups", None),
         ("post", "/platform/api/admin/whitelist-groups", {"groupId": "20001"}),
-        ("delete", "/platform/api/admin/whitelist-groups", {"groupId": "20001"}),
+        ("delete", "/platform/api/admin/whitelist-groups/20001", None),
         ("get", "/platform/api/admin/accounts", None),
         ("post", "/platform/api/admin/accounts", {"qqUserId": "10001"}),
         ("post", "/platform/api/admin/accounts/10001/ban", None),
@@ -85,11 +85,9 @@ def test_admin_manages_group_whitelist_idempotently(tmp_path):
         "groups": [{"groupId": "20001", "note": "campaign group"}]
     }
 
-    removed = client.request(
-        "DELETE",
-        "/platform/api/admin/whitelist-groups",
+    removed = client.delete(
+        "/platform/api/admin/whitelist-groups/20001",
         headers=_headers(),
-        json={"groupId": "20001"},
     )
     assert removed.status_code == 200
     assert removed.json() == {"groupId": "20001", "removed": True}

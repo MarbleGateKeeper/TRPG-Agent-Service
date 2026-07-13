@@ -4,10 +4,14 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from trpg_service.accounts.session_tokens import hash_session_token
 from trpg_service.config import Settings
 from trpg_service.main import create_app
+from trpg_service.storage.db import session_scope
+from trpg_service.storage.models import InboundQueueRecord
+from trpg_service.storage.stage_routes import StageRouteBindingStore
 from trpg_service.texts import (
     ACCOUNT_BANNED_NOTICE,
     ACCOUNT_NOT_PROVISIONED_GUIDANCE,
@@ -149,3 +153,34 @@ def test_account_commands_in_group_chat_are_silently_ignored(tmp_path, command):
     assert delimiter["action"] == "send_private_msg"
     assert "/登录" in delimiter["params"]["message"]
     assert "登录地址" not in delimiter["params"]["message"]
+
+
+@pytest.mark.parametrize("command", ["/登录", "/重置密码"])
+def test_account_commands_in_group_with_active_stage_route_stay_out_of_batches(
+    tmp_path, command
+):
+    client = _client(tmp_path)
+    client.app.state.account_service.provision(
+        "10005",
+        now=NOW - timedelta(minutes=1),
+    )
+    StageRouteBindingStore(client.app.state.engine).activate_group_stage(
+        "20001", "run-world"
+    )
+
+    with client.websocket_connect("/ws/napcat?access_token=test-token") as websocket:
+        websocket.send_json(
+            _group_event(message_id=31, group_id=20001, user_id=10005, text=command)
+        )
+        websocket.send_json(_private_event(message_id=32, user_id=10005, text="/登录"))
+        reply = websocket.receive_json()
+
+    assert reply["action"] == "send_private_msg"
+    assert "登录地址" in reply["params"]["message"]
+    with session_scope(client.app.state.engine) as session:
+        group_texts = list(
+            session.scalars(
+                select(InboundQueueRecord.text).where(InboundQueueRecord.scope == "group")
+            )
+        )
+    assert group_texts == []

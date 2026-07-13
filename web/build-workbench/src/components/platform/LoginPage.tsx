@@ -1,32 +1,47 @@
 import { useState, type FormEvent } from "react";
 import { KeyRound, LogIn } from "lucide-react";
 
-import { platformAuth, type PlatformAccount } from "../../api/platformAuth";
+import { PlatformAuthError, platformAuth, type PlatformAccount } from "../../api/platformAuth";
 import { workbenchCopy } from "../../copy";
 
 type LoginPageProps = {
   onAuthenticated: (account: PlatformAccount) => void;
 };
 
+type LoginError = "none" | "invalid" | "banned" | "unavailable";
+
 export default function LoginPage({ onAuthenticated }: LoginPageProps) {
   const copy = workbenchCopy.platform;
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<LoginError>("none");
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setBusy(true);
-    setError(false);
+    setError("none");
     try {
       onAuthenticated(await platformAuth.login(username.trim(), password));
-    } catch {
-      setError(true);
+    } catch (cause) {
+      if (cause instanceof PlatformAuthError && cause.message === "account_banned") {
+        setError("banned");
+      } else if (cause instanceof PlatformAuthError && cause.status === 401) {
+        setError("invalid");
+      } else {
+        setError("unavailable");
+      }
     } finally {
       setBusy(false);
     }
   }
+
+  const errorCopy = {
+    none: null,
+    invalid: copy.loginFailed,
+    banned: copy.loginBanned,
+    unavailable: copy.loginUnavailable,
+  }[error];
 
   return (
     <main className="platform-page">
@@ -60,7 +75,7 @@ export default function LoginPage({ onAuthenticated }: LoginPageProps) {
               required
             />
           </label>
-          {error ? <p className="platform-error" role="alert">{copy.loginFailed}</p> : null}
+          {errorCopy ? <p className="platform-error" role="alert">{errorCopy}</p> : null}
           <button className="platform-primary-button" disabled={busy} type="submit">
             <LogIn aria-hidden="true" size={18} />
             {busy ? copy.loginBusy : copy.loginAction}

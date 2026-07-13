@@ -343,7 +343,9 @@ class FloorRuntime:
         text = event.text.strip()
         if not text:
             return []
-        if event.scope == "private" and is_account_private_command(text):
+        if is_account_private_command(text):
+            if event.scope != "private":
+                return []
             return self._handle_account_private_command(event, text)
         command_stage = entry_stage(text)
         if command_stage == "run-world":

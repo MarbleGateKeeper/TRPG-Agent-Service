@@ -61,11 +61,11 @@ def list_whitelist_groups(request: Request):
     }
 
 
-@router.delete("/whitelist-groups")
-def remove_whitelist_group(payload: WhitelistGroupRequest, request: Request):
+@router.delete("/whitelist-groups/{group_id}")
+def remove_whitelist_group(group_id: str, request: Request):
     return {
-        "groupId": payload.group_id,
-        "removed": request.app.state.group_whitelist_store.remove(payload.group_id),
+        "groupId": group_id,
+        "removed": request.app.state.group_whitelist_store.remove(group_id),
     }
 
 

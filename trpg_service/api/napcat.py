@@ -251,9 +251,10 @@ async def napcat_websocket(websocket: WebSocket) -> None:
                         },
                     )
                 )
-            if normalized.scope == "private" and is_account_private_command(text):
-                for action in await runtime.handle_event(normalized):
-                    await dispatcher.send_action(action)
+            if is_account_private_command(text):
+                if normalized.scope == "private":
+                    for action in await runtime.handle_event(normalized):
+                        await dispatcher.send_action(action)
                 continue
             if is_unknown_slash(text):
                 continue

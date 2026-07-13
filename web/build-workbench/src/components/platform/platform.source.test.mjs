@@ -25,11 +25,16 @@ test("platform auth client exposes cookie-backed account operations", () => {
   assert.match(authSource, /credentials:\s*"include"/);
 });
 
-test("LoginPage submits through platformAuth and renders copy-driven failure state", () => {
+const HARDCODED_CJK = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/u;
+
+test("LoginPage submits through platformAuth and renders copy-driven failure states", () => {
   assert.match(loginSource, /platformAuth\.login/);
   assert.match(loginSource, /workbenchCopy\.platform/);
   assert.match(loginSource, /loginFailed/);
-  assert.doesNotMatch(loginSource, /[\u3400-\u9fff]/u);
+  assert.match(loginSource, /loginBanned/);
+  assert.match(loginSource, /loginUnavailable/);
+  assert.match(loginSource, /PlatformAuthError/);
+  assert.doesNotMatch(loginSource, HARDCODED_CJK);
 });
 
 test("AccountPage renders password change form and conditional first-login notice", () => {
@@ -39,14 +44,22 @@ test("AccountPage renders password change form and conditional first-login notic
   assert.match(accountSource, /account\.mustChangePassword\s*\?/);
   assert.match(accountSource, /mustChangePasswordNotice/);
   assert.match(accountSource, /workbenchCopy\.platform/);
-  assert.doesNotMatch(accountSource, /[\u3400-\u9fff]/u);
+  assert.doesNotMatch(accountSource, HARDCODED_CJK);
+});
+
+test("AccountPage treats lost sessions as logged out instead of surfacing form errors", () => {
+  assert.match(accountSource, /PlatformAuthError/);
+  assert.match(accountSource, /status === 401/);
+  assert.match(accountSource, /onLoggedOut\(\)/);
+  assert.match(accountSource, /logoutFailed/);
 });
 
 test("App routes platform paths through the platform auth surface", () => {
-  assert.match(appSource, /pathname\.startsWith\("\/platform"\)/);
+  assert.match(appSource, /pathname === "\/platform" \|\| pathname\.startsWith\("\/platform\/"\)/);
   assert.match(appSource, /<LoginPage/);
   assert.match(appSource, /<AccountPage/);
   assert.match(appSource, /platformAuth\.me/);
+  assert.doesNotMatch(appSource, HARDCODED_CJK);
 });
 
 test("platform user-facing copy is centralized", () => {
@@ -56,9 +69,12 @@ test("platform user-facing copy is centralized", () => {
     "usernameLabel",
     "passwordLabel",
     "loginFailed",
+    "loginBanned",
+    "loginUnavailable",
     "mustChangePasswordNotice",
     "changePasswordTitle",
     "logout",
+    "logoutFailed",
   ]) {
     assert.match(copySource, new RegExp(`${key}:`));
   }

@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { KeyRound, LogOut, ShieldCheck, UserRound } from "lucide-react";
 
-import { platformAuth, type PlatformAccount } from "../../api/platformAuth";
+import { PlatformAuthError, platformAuth, type PlatformAccount } from "../../api/platformAuth";
 import { workbenchCopy } from "../../copy";
 
 type AccountPageProps = {
@@ -9,6 +9,8 @@ type AccountPageProps = {
   onAccountChange: (account: PlatformAccount) => void;
   onLoggedOut: () => void;
 };
+
+type AccountError = "none" | "change" | "logout";
 
 export default function AccountPage({
   account,
@@ -20,21 +22,29 @@ export default function AccountPage({
   const [newPassword, setNewPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [success, setSuccess] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<AccountError>("none");
+
+  function sessionLost(cause: unknown): boolean {
+    return cause instanceof PlatformAuthError && cause.status === 401;
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setBusy(true);
     setSuccess(false);
-    setError(false);
+    setError("none");
     try {
       const updated = await platformAuth.changePassword(currentPassword, newPassword);
       onAccountChange(updated);
       setCurrentPassword("");
       setNewPassword("");
       setSuccess(true);
-    } catch {
-      setError(true);
+    } catch (cause) {
+      if (sessionLost(cause)) {
+        onLoggedOut();
+        return;
+      }
+      setError("change");
     } finally {
       setBusy(false);
     }
@@ -42,12 +52,16 @@ export default function AccountPage({
 
   async function logout() {
     setBusy(true);
-    setError(false);
+    setError("none");
     try {
       await platformAuth.logout();
       onLoggedOut();
-    } catch {
-      setError(true);
+    } catch (cause) {
+      if (sessionLost(cause)) {
+        onLoggedOut();
+        return;
+      }
+      setError("logout");
       setBusy(false);
     }
   }
@@ -93,7 +107,12 @@ export default function AccountPage({
             />
           </label>
           {success ? <p className="platform-success" role="status">{copy.changePasswordSuccess}</p> : null}
-          {error ? <p className="platform-error" role="alert">{copy.changePasswordFailed}</p> : null}
+          {error === "change" ? (
+            <p className="platform-error" role="alert">{copy.changePasswordFailed}</p>
+          ) : null}
+          {error === "logout" ? (
+            <p className="platform-error" role="alert">{copy.logoutFailed}</p>
+          ) : null}
           <div className="platform-actions">
             <button className="platform-primary-button" disabled={busy} type="submit">
               <KeyRound aria-hidden="true" size={18} />

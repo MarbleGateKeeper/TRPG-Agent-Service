@@ -148,7 +148,7 @@ def test_admin_write_endpoints_reject_when_admin_token_is_not_configured(tmp_pat
     )
     writes = (
         ("POST", "/platform/api/admin/whitelist-groups", {"groupId": "20001"}),
-        ("DELETE", "/platform/api/admin/whitelist-groups", {"groupId": "20001"}),
+        ("DELETE", "/platform/api/admin/whitelist-groups/20001", None),
         ("POST", "/platform/api/admin/accounts", {"qqUserId": "10001"}),
         ("POST", "/platform/api/admin/accounts/10001/ban", None),
         ("POST", "/platform/api/admin/accounts/10001/unban", None),

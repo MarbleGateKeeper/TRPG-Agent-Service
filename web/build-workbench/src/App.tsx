@@ -25,8 +25,12 @@ function isPrivateWorkbenchRoute(pathname: string): boolean {
   return Boolean(segment) && segment !== "api" && segment !== "assets";
 }
 
+function isPlatformRoute(pathname: string): boolean {
+  return pathname === "/platform" || pathname.startsWith("/platform/");
+}
+
 export default function App() {
-  if (window.location.pathname.startsWith("/platform")) {
+  if (isPlatformRoute(window.location.pathname)) {
     return <PlatformRoute />;
   }
   if (!isPrivateWorkbenchRoute(window.location.pathname)) {
@@ -47,6 +51,7 @@ function PlatformRoute() {
 
   useEffect(() => {
     let cancelled = false;
+    document.title = copy.eyebrow;
     platformAuth.me().then(
       (account) => {
         if (!cancelled) {
@@ -62,7 +67,7 @@ function PlatformRoute() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [copy.eyebrow]);
 
   if (auth.status === "loading") {
     return <main className="screen-guard"><p>{copy.loading}</p></main>;

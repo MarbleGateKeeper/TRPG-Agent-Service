@@ -83,6 +83,10 @@ def test_login_hides_unknown_user_and_wrong_password_but_reports_ban(tmp_path):
     assert response.status_code == 403
     assert response.json() == {"detail": "account_banned"}
 
+    response = _login(client, "10001", "wrong-password")
+    assert response.status_code == 401
+    assert response.json() == {"detail": "invalid_credentials"}
+
 
 def test_me_requires_active_session_and_returns_account_summary(tmp_path):
     client = _client(tmp_path)

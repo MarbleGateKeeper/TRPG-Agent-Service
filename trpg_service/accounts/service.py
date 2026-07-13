@@ -68,10 +68,10 @@ class AccountService:
         account = self.accounts.get_by_qq_user_id(username)
         if account is None:
             raise AccountAuthError("invalid_credentials")
-        if account.status == "banned":
-            raise AccountAuthError("account_banned")
         if not verify_password(password, account.password_hash):
             raise AccountAuthError("invalid_credentials")
+        if account.status == "banned":
+            raise AccountAuthError("account_banned")
         self.accounts.touch_login(account.id, now=now)
         return self._account_by_id(account.id)
 
